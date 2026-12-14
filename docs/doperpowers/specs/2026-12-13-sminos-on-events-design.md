@@ -30,7 +30,7 @@ Terms:
 - [x] (2026-12-13) Architectural spec review folded (`doperpowers:adversarial-reviewer`, 10 findings, all taken).
 - [x] (2026-12-13) M0 — the fleet benchmark and today's baseline (macOS, 30 and 100 sessions; Outcomes, Baseline (M0)).
 - [x] (2026-12-13) M1 — the waiter, inputs, recovery, the projection's session layer (shadow only; Outcomes, M1).
-- [ ] M2 — the projection's members, cursors, equivalence with `view_of`.
+- [x] (2026-12-13) M2 — the projection's members, cursors, equivalence with `view_of` (shadow only; Outcomes, M2).
 - [ ] M3 — `daemon run` on the projection: obligations and deadlines.
 - [ ] M4 — the uplink on baseline and deltas.
 - [ ] M5 — bridges and the Task Board.
@@ -70,7 +70,7 @@ It is built from the files at start and kept current from facts (E2). It is neve
 
 **Equivalence before switching.** No consumer moves off `view_of` until the projection's member rows match `view_of` on the hard cases:
 - a session moving between projects;
-- joins queued for a writer head;
+- appends queued for a writer head (the operator writer's, `<name>/human`, which waits for its head under a new enrolment; a session's `joined` never waits: `waits_for_head`, `tests/test_heads.py`), and their release above the head with the ts they were said at;
 - hand-offs written by earlier versions;
 - a restart over an older store;
 - a sender whose notification arrives after its upload.
@@ -205,7 +205,7 @@ When a compatible daemon answers, the CLI resolves the address through the proje
 
 ### Empirical Unknowns
 
-- **Projection equivalence** with `view_of` on the E1 cases: settled by M2's golden comparison before any consumer switches.
+- **Projection equivalence** with `view_of` on the E1 cases: settled by M2's golden comparison before any consumer switches. **Verdict (M2, 2026-12-13): equal on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7** (Outcomes, M2). The one shape that could still differ is a writer whose events span two files with its clock gone back.
 - **Real devcloud limits** (inotify watches and instances, fds) and behavior at 1,000 projects: measured in M0 and on a devcloud VM in M7.
 - **Whether every headless `claude -p` run writes a session record:** discovery does not depend on it, but presence for such runs would. **Verdict (M1, 2026-12-13, engine 2.1.346 on the MacBook): it does.** A plain `claude -p` wrote `sessions/<pid>.json` at its start (`entrypoint` `sdk-cli`, `kind` `interactive`, a `sessionId`, `status` `idle`, its pid the process's own) and removed it at a clean exit. It ran under a scratch `SMINOS_HOME`. Live records also carry `entrypoint` `cli` and `sdk-ts`. So presence for headless runs comes from the same records as any session's, and so does T3's churn, which E3 makes cost O(that session).
 
@@ -437,5 +437,58 @@ The presence comparison runs at most every 10 s, over the engine's records (abou
 - This run's waiter timing sampled the trace only once, at the moment each write reached the endpoint, so its waiter figures came back empty. The bench now waits for each fact on its own, up to one pass plus a margin (`sc_overflow`).
 - **Re-run with that fix** (22:52, load 10.5; `m1-fleet-30-overflow-v2.{json,txt}`), with the waiter at its default `SWEEP_EVERY` of 60 s. On macOS the waiter found every unannounced append to a cold writer within one pass, none missed: one append at 61 s, and a burst of 50 at p50 47 s, p95 47 s. After the injected overflow, with every poke dropped, the repair found the next append in 0.30 s, and the burst after it fell to the next pass (p50 59.7 s, none missed). Today's path delivered them all meanwhile (a burst at p50 2.5 s). `daemon run` held 2,262 descriptors and ran at 27% of a core in a window that includes its tick at 1.16 s a tick. That is today's tick, unchanged; the waiter's own part is the table above.
 - So on macOS an older copy's unannounced append to a cold writer is found by the pass, not at once. The latency budget for that case is `SWEEP_EVERY`, as E6 says. M4 decides whether its consumers need it sooner (for instance a shorter `SWEEP_EVERY` over writer files alone).
+
+### M2 — the member layer from per-writer cursors, and equivalence with `view_of` (shadow)
+
+What landed. Nothing switches: today's tick still draws every member from `view_of`.
+- `sminos_members.py`:
+  - **Cursors (E3).** Each writer file of each project's log has a cursor: its stat key, the bytes folded through the last newline, a guard (the 32 bytes before that point) and a provisional tail (a last line with no newline that parses, which today's reader takes too). A file that grew, with its guard and tail intact, is read from the cursor on. Any other change is a reset of that file alone: another inode, a shrink, the same size under a moved mtime, or a guard or tail that differs. A file that is gone holds nothing; one that cannot be read keeps what it held.
+  - **Rows.** Each session's row is `_projection`'s row of it, folded from its own events alone. An appended event that sorts after every event of its session (a later (ts, writer), a higher seq of its writer) is folded on; any other folds that one session again. Cross-writer append order is never assumed. Each project's rows are an `Info`: a dict in the log's order of first appearance, keeping its thread index.
+  - **Queries** (`Members`), for M3's duties, M4's uplink and M6's CLI: `view(project)` (members, seat rows, retired, ended, info, generation), `members`, `member(project, sid)`, `match_members` (sminos's rule over these rows), `addresses(project)` (every name a member answers to, as a resolver's candidate index), `bindings(sid)` (each project whose log holds its membership, current and previous, with its threads), `here` and `departures(project)` (the plane's tombstones), `generation` and `subscribe`. Every query drains first; `fresh=True` also re-reads the project's files by stat key, which is fresh against writes nobody announced (E7's rule, for M6).
+  - **Threads.** The waiter thread only notes a writer file's path (`Logs.note`). Folding and queries run on one owner thread, the tick's in `daemon run`, because member rows touch sminos's caches.
+  - The member shadow (`Shadow`), on the tick's thread. It compares each project's view that the tick drew (through `sminos.VIEW_TAP`) with the projection's, only when the projection's files are the ones that view read (its signature). So the two sides read the same bytes, and any difference is a real one. `daemon status` shows its line.
+- `sminos.py`: `_projection` is split into `projection_step` (one event moves its own session's row, nothing else) and `projection_finish` (`continues`, `status`). `view_of`'s assembly after reconciliation is `view_parts`, which the projection calls too: one rule for member rows, with no second copy to drift. `thread_sessions` reads a kept index when its info has one. `match_members` takes `members_of`.
+
+What it proved, on macOS 27.2 and Linux (colima, kernel 6.8, Python 3.12; the module imports and folds on 3.10), as `sminos/tests/test_members.py` and `sminos/tests/test_members_golden.py`:
+- **Rows from cursors equal `_projection` of the whole merged log** after every kind of change. A fuzz of 400 seeds × 150 operations checks this after each step, and the suite runs 40 × 60. The operations are appends across writers and streams in any cross-writer ts order, late imports, another machine's writer, torn lines completed, shrinks, atomic replacements, rewrites in place, and deletions. The thread index is checked too, as is the order of first appearance.
+- **Item 8, the golden comparison.** Each comparison runs `view_of` first (it reconciles, as the tick does), then reads the projection fresh. Equal means: the member rows (every field but the ages), seat rows, retired and ended rows, every session's row, `match_members` for every name a member answers to under each of its modes, and the plane's `here` and `left` (`Plane.refresh`). 80 comparisons were equal over 39 case runs:
+  - **A session moving between projects.** The dual membership of one tick, then the move's retirement. `bindings` shows the destination as current and the origin as previous, reason `moved`.
+  - **Hand-offs written by earlier versions.** Each copy (1.27.10, 1.51.0, 1.95.7 and this code) wrote the `retired continued` itself, and the job's row `continues` the old session.
+  - **A restart over an older store.** A projection built from the files alone, after each copy wrote joins, a charge, a status, an end and a rename. It is equal to `view_of` and to the projection kept from facts across the same writes.
+  - **A seat, a vacant seat and a fork** (this code, 1.51.0, 1.95.7; 1.27.10 has no such seat verbs).
+  - **Appends queued for their writer head.** Under a new enrolment, a person's status and charge lines for a member wait in `queued/`, in no log file, and neither side shows them. The endpoint's `have` releases them above the head with the ts they were said at, after a later write of the member's own. Both sides then show the charge, and the member's own later status. A session's `joined` never waits (`waits_for_head`), so the E1 case is stated now as the appends that do.
+  - **A seat handed off** (this code, 1.51.0, 1.95.7). The job holds the seat, and `bindings` names the seat as the job's and the old session's membership as previous, reason `continued`.
+  - **A sender whose notification arrives after its upload.** Another machine's `say` is imported before its `joined`, which carries an earlier ts. The projection is told late, and is equal once told. A write never announced is folded by the coverage pass's sync.
+  - **On a real `daemon run`**, the member shadow compared the tick's views through a join, a status, a move and a charge: 0 mismatches.
+- **Where they could differ.** No E1 case differs. One shape could still differ: a writer whose events span two files, with its clock gone back. Ranks (below) are kept per file, so a session's events there could be ordered otherwise than the whole log's merge orders them. Each writer's seq order, the authority, is the same either way. A `view_of` holding an append of its own reconciliation that waits for its writer's head (seq None) would show what no file holds yet. Today no reconciliation appends through a writer that waits; the shadow passes such a view by, and the projection, which holds what the files hold (N1), is right.
+- **Merge order is kept exactly, even where a writer's clock went back.** `_merge` takes the next event from the stream whose head has the least (ts, writer). So an event's place in the merged log is (its rank, its writer, its seq), where its rank is the highest ts of its writer up to it, over every event of the writer, `say`s included. The member layer merges each session's events by that rank. The fuzz includes writers whose clocks go back, with `say`s between, and shuffled replacements; the rows and the order of first appearance are equal throughout.
+
+**Cost.** Per-writer cursors make an append cost what was appended (`~/.local/share/sminos-uplink-events/m2-cost.txt`, macOS, one project of 300 sessions):
+
+| events in the log | baseline (all files read once) | today's re-read and projection after one append | one append folded, p50 / p95 |
+|---|---|---|---|
+| 10,000 | 0.04 s | 28 ms | 0.042 / 0.105 ms |
+| 100,000 | 0.33 s | 253 ms | 0.046 / 0.130 ms |
+| 400,000 | 1.38 s | 1,150 ms | 0.040 / 0.090 ms |
+
+After round 1's ranks (`m2-cost-r1.txt`), the baseline is about 15% slower (1.65 s at 400,000 events) and an append is unchanged (0.044 / 0.064 ms). An append to a 3,000-event history read fewer than 300 bytes and folded no session again; a late event folds only its own session. A query's assembly (`view_parts`) is still O(the sessions the project's log has ever held) for its filters, and O(machine) for its local inputs (M3's line above).
+
+**The fleet bench at 30 sessions, quiet and active** (macOS, 23:52, load 5 to 32; `~/.local/share/sminos-uplink-events/m2-fleet-30-a.{json,out}`). `daemon run` with the waiter and the member shadow ran at 22.3% of a core in the quiet window (M0: 24.3%; M1's overflow runs: 26–27%), at a tick of 1.11 s CPU, unchanged. Its RSS was 334 MB against about 270 MB in M1's runs. The difference is the member layer's lifecycle events, held beside today's caches of every event while both run; M3's switch retires those caches.
+
+Facts learned that later milestones build on:
+- The member rows' local inputs come from today's readers, called machine-wide at each query (see M3's added line).
+- `sminos status` and `sminos charge` take the member as their first argument.
+- **Bindings** (`bindings(sid)`) leave out channels' logs (an older copy's `joined` there binds no one). Each project's entry names the seats its joins named, and `seat` is the seat of this machine that holds the session now.
+- **Review (high), round 1:** 7 findings, all taken:
+  - merge order across a writer's clock going back (above);
+  - a failed read is read again at each drain, and a view names the project's unread files (`unread`), for a caller that must be fresh;
+  - a file a fact said was removed is read whole;
+  - a cursor checks the file's first 512 bytes and its birth time;
+  - the queued case proved on the real writer, and its E1 statement corrected;
+  - channels left out of bindings, and seats added to them;
+  - the shadow compares with the tick's own seat read and title mode, and checks the files after drawing its view.
+
+  Each has a test in `ReviewedTest` (or the golden file) that fails on the reviewed head.
+- A rewrite in place within one tick of a coarse clock (Linux's timestamps) keeps a file's stat key. That is T4's racy key, which the coverage pass reads again; the cursor's guard catches it only when the bytes before the cursor moved.
 
 Retrospective: pending, at the initiative's end.

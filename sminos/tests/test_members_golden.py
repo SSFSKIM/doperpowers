@@ -314,6 +314,30 @@ class Golden(unittest.TestCase):
         self.assertNotIn(fork, [m.session for m in mine.members])
         self.assertIn("spare", [r.alias for r in mine.rows])
         self.assertIn(a, [m.session for m in mine.members if m.seat])
+        b = self.members.bindings(a)
+        self.assertEqual((b["seat"] or {}).get("alias"), "worker", b)
+        self.assertEqual(b["seat"]["project"], self.project("alpha").id)
+
+    def test_a_seat_handed_off(self):
+        if self.VERSION == "1.27.10":
+            self.skipTest("the seat verbs of this code")
+        old = self.session("w")
+        code, out = self.cli("seat", "add", "g", "worker", "--session", old)
+        self.assertEqual(code, 0, out)
+        self.cli("list")
+        seat = self.members.bindings(old)["seat"]
+        self.assertEqual(seat["alias"], "worker")
+        self.end(old)
+        job = str(uuidlib.uuid4())
+        self.handoff_transcript(old, job)
+        self.session("w-bg", sid=job, source="derived")
+        self.cli("list")
+        self.compare("alpha", case="a seat handed off")
+        now, before = self.members.bindings(job), self.members.bindings(old)
+        self.assertEqual((now["seat"] or {}).get("seat"), seat["seat"], "the job holds the seat now")
+        self.assertEqual([(x["project"], x["reason"], x["to"]) for x in before["previous"]],
+                         [(self.project("alpha").id, "continued", job)], before)
+        self.assertIsNone(before["seat"])
 
 
 class GoldenQueuedAndLate(Golden):
@@ -321,42 +345,54 @@ class GoldenQueuedAndLate(Golden):
     sender whose notification arrives after its upload."""
 
     test_a_session_moves_between_projects = test_a_hand_off = test_a_restart_over_the_store = None
-    test_a_seat_a_fork_and_a_thread = None
+    test_a_seat_a_fork_and_a_thread = test_a_seat_handed_off = None
 
-    def test_a_join_queued_for_its_writer_head(self):
-        a = self.session("ann")
-        self.cli("list")
-        p = self.project("alpha")
-        new = str(uuidlib.uuid4())
-        said = sminos.now(ms=True)
-        queued = {"ts": said, "writer": "testhost/" + new, "seq": None, "kind": "joined", "session": new,
-                  "alias": "nova", "machine": "testhost", "cwd": self.repos["alpha"]}
-        real = sminos._reconcile
-
-        def reconcile(*args, **kw):
-            return real(*args, **kw) + [dict(queued)]
+    def test_appends_queued_for_their_writer_head(self):
+        """The writer that waits for its head is the machine's operator writer (`<name>/human`; a session's
+        `joined` never waits: waits_for_head, test_heads.py). A person's status and charge lines for a member,
+        said while the enrolment is new, wait in `queued/`, in no log file: view_of and the projection both
+        leave them out. The endpoint's `have` releases them above the head with the ts they were said at,
+        after later appends of others: a late append, folded into its member's row alone."""
+        import sminos_hublog as hublog
+        import sminos_rl10 as rl10
+        sys.path.insert(0, HERE)
+        from test_heads import Rl10
+        os.makedirs(os.path.join(os.environ["SMINOS_HOME"], "daemon"), exist_ok=True)
+        rl10._SAID.update(find=None, revoked=None)
         sminos.forget_caches()
-        with mock.patch.object(sminos, "_reconcile", reconcile):
-            theirs = sminos.view_of(p, titles=False)
-        mine = self.members.view(p, fresh=True)
-        self.assertIn(new, [m.session for m in theirs.members], "view_of holds the waiting append")
-        self.assertNotIn(new, [m.session for m in mine.members], "no file holds it: the projection does not")
-        self.assertEqual([m.session for m in theirs.members if m.session != new], [m.session for m in mine.members])
-        # The shadow passes such a view by: it is no difference of the projection's.
-        shadow = M.Shadow(members=self.members)
-        try:
-            shadow.tap(p, theirs, sminos._store_whole(p, "log")[0])
-            self.assertEqual(shadow.compare(), {})
-            self.assertEqual(shadow.figures["skipped"], 1)
-        finally:
-            shadow.close()
-        # The release: appended above the head with the ts it was said at, after later writes of others.
+        p = sminos.make_project("6e000004-0000-4000-8000-000000000001", "work", "", "",
+                                {"url": "http://127.0.0.1:9", "org": "org-1"})
+        sminos.project_path(p, "log")
+        far = "6e000001-0000-4000-8000-0000000000e1"
+        sminos.log_append(p, "otherhost/" + far, "joined", session=far, alias="far", name_source="user",
+                          machine="otherhost", cwd="/w", session_kind="interactive")
+        rl10.welcomed(Rl10.WELCOME)
+        human = "testhost/human"
+        waiting = [sminos.log_append(p, human, "status", session=far, text="said while it waits"),
+                   sminos.log_append(p, human, "in-charge", session=far, source="set", text="the plan")]
+        self.assertEqual([e["seq"] for e in waiting], [None, None], "the operator writer waits for its head")
+        self.assertTrue(os.path.exists(sminos.queued_path(p, human)))
         time.sleep(0.01)
-        self.assertEqual(self.cli("status", "ann", "later", session=a)[0], 0)
-        sminos._append(p, "testhost/" + new, [{k: v for k, v in queued.items() if k not in ("writer", "seq")}],
-                       released=True)
-        self.compare("alpha", case="a join queued for its writer head, released")
-        self.assertIn(new, [m.session for m in self.members.members(p)])
+        sminos.log_append(p, "otherhost/" + far, "status", session=far, text="its own, later")
+
+        def same(case):
+            sminos.forget_caches()
+            theirs = sminos.view_of(p, titles=False)
+            mine = self.members.view(p, fresh=True)
+            self.assertEqual(M.differences(theirs, mine, info=True), [], case)
+            COUNT["comparisons"] += 1
+            COUNT["cases"].append("current " + case)
+            return mine
+        mine = same("operator appends waiting for their writer's head")
+        self.assertEqual([(m.charge_source, m.status) for m in mine.members if m.session == far],
+                         [("name", "its own, later")], "no file holds the set charge or the person's status yet")
+        hublog.HubLog(p, {"key": None, "machine": "testhost"}).on_have({"have": {}})
+        released = [e for e in sminos.log_read(p) if e["writer"] == human]
+        self.assertEqual([(e["seq"], e["ts"]) for e in released], [(1, waiting[0]["ts"]), (2, waiting[1]["ts"])],
+                         "released above the head, at the ts they were said at")
+        mine = same("operator appends released above their writer's head")
+        self.assertEqual([(m.charge, m.status) for m in mine.members if m.session == far],
+                         [("the plan", "its own, later")])
 
     def test_a_sender_whose_notification_arrives_after_its_upload(self):
         self.session("ann")
@@ -397,7 +433,7 @@ class DaemonShadow(Golden):
     projection kept from the waiter's facts, through a join, a status, a move and a charge."""
 
     test_a_session_moves_between_projects = test_a_hand_off = test_a_restart_over_the_store = None
-    test_a_seat_a_fork_and_a_thread = None
+    test_a_seat_a_fork_and_a_thread = test_a_seat_handed_off = None
 
     def report(self):
         try:

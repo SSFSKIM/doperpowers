@@ -68,7 +68,7 @@ class Store:
     def path(self, writer):
         return os.path.join(self.log, writer.replace("/", ".") + ".jsonl")
 
-    def ts(self, writer, back=False):
+    def ts(self, writer, back=False, rewind=False):
         """Each writer's clock never goes back (an older copy's, an import's alike); `back`, a writer that
         stays behind the others (a late import, a release of events said earlier): its own last, else a
         start behind every other writer's."""
@@ -78,12 +78,14 @@ class Store:
         t = self.clock[writer] + self.rng.randint(0, 3)
         if not back:
             t = max(t, now)
+        if rewind:
+            t = self.clock[writer] - self.rng.randint(1, 300)   # this writer's clock went back
         self.clock[writer] = t
         return "2026-12-13T10:%02d:%02d.%03dZ" % (t // 6000 % 60, t // 100 % 60, t % 100 * 10)
 
-    def event(self, writer, kind, sid, back=False, **f):
+    def event(self, writer, kind, sid, back=False, rewind=False, **f):
         self.seq[writer] = self.seq.get(writer, 0) + 1
-        return {"ts": self.ts(writer, back), "writer": writer, "seq": self.seq[writer], "kind": kind,
+        return {"ts": self.ts(writer, back, rewind), "writer": writer, "seq": self.seq[writer], "kind": kind,
                 "session": sid, **f}
 
     def write(self, writer, events, raw=b""):
@@ -107,9 +109,9 @@ class Store:
         return self.logs.info(self.project.home)
 
 
-def random_event(store, rng, writer, sid, back=False):
+def random_event(store, rng, writer, sid, back=False, rewind=False):
     kind = rng.choice(["joined", "joined", "retired", "renamed", "state", "titled", "in-charge", "status", "status",
-                       "unlisted", "channels"])
+                       "unlisted", "channels", "say"])
     f = {}
     if kind == "joined":
         f = {"alias": rng.choice(["ann", "bob", "cy", ""]), "machine": "testhost", "cwd": "/w"}
@@ -145,7 +147,7 @@ def random_event(store, rng, writer, sid, back=False):
         f = {"channels": [], "thread": rng.choice(THREADS), "op": "set"}
     if rng.random() < 0.4 and kind != "joined":
         f["thread"] = rng.choice(THREADS)
-    return store.event(writer, kind, sid, back, **f)
+    return store.event(writer, kind, sid, back, rewind, **f)
 
 
 class RowsFromCursors(unittest.TestCase):
@@ -174,7 +176,8 @@ class RowsFromCursors(unittest.TestCase):
                 for sid in SIDS[:3]:
                     writers[sid].append("testhost/%s~%016x" % (sid, rng.getrandbits(64)))
                     writers[sid].append("oldname/" + sid)
-                ops = ["append"] * 8 + ["late", "other", "torn", "shrink", "replace", "inplace", "gone", "import"]
+                ops = ["append"] * 8 + ["late", "other", "torn", "shrink", "replace", "inplace", "gone", "import",
+                                        "rewind", "regrow"]
                 for step in range(int(os.environ.get("MEMBERS_FUZZ_STEPS", "60"))):
                     op = rng.choice(ops)
                     sid = rng.choice(SIDS)
@@ -183,6 +186,19 @@ class RowsFromCursors(unittest.TestCase):
                     noted = (path,) if rng.random() < 0.7 else ()
                     if op == "append":
                         store.write(writer, [random_event(store, rng, writer, sid) for _ in range(rng.randint(1, 4))])
+                    elif op == "rewind":
+                        # A writer's clock goes back: `say`s and lifecycle events behind its own earlier ones.
+                        store.write(writer, [random_event(store, rng, writer, sid, rewind=rng.random() < 0.7)
+                                             for _ in range(rng.randint(1, 4))])
+                    elif op == "regrow" and os.path.exists(path):
+                        # Removed and written again before anyone read it (the fact said so; its inode may be reused).
+                        with open(path, "rb") as f:
+                            lines = [x for x in f.read().split(b"\n") if x]
+                        os.unlink(path)
+                        store.logs.note(path, "gone")
+                        with open(path, "wb") as f:
+                            f.write(b"".join(x + b"\n" for x in reversed(lines)))
+                        store.write(writer, [random_event(store, rng, writer, sid)])
                     elif op == "late":
                         # Another writer's events with an earlier ts (a release that waited for its head, an import).
                         store.write(writer, [random_event(store, rng, writer, sid, back=True)])
@@ -284,6 +300,113 @@ class RowsFromCursors(unittest.TestCase):
             self.assertEqual(info[sid]["latest"]["kind"], "joined")
         finally:
             os.chmod(path, 0o600)
+
+
+class ReviewedTest(unittest.TestCase):
+    """The branch review's cases (high, round 1), each failing on the code before its fix."""
+
+    def store(self):
+        return Store(self, random.Random(9))
+
+    def test_a_writer_whose_clock_went_back_keeps_the_whole_logs_order(self):
+        """One stream holds a `say` at 03 then the session's `joined` at 01 (seq order); another of its writers
+        holds its `retired` at 02. The whole log's merge takes the retirement first and leaves it joined."""
+        st = self.store()
+        sid = SIDS[0]
+        a, b = "testhost/" + sid, "testhost/%s~%016x" % (sid, 7)
+        st.write(a, [{"ts": "2026-12-13T10:00:03.000Z", "writer": a, "seq": 1, "kind": "say", "session": sid},
+                     {"ts": "2026-12-13T10:00:01.000Z", "writer": a, "seq": 2, "kind": "joined", "session": sid,
+                      "alias": "ann"}])
+        st.write(b, [{"ts": "2026-12-13T10:00:02.000Z", "writer": b, "seq": 1, "kind": "retired", "session": sid,
+                      "reason": "ended"}])
+        mine, truth = st.mine(), st.truth()
+        self.assertEqual(truth[sid]["latest"]["kind"], "joined")
+        self.assertEqual(mine[sid], truth[sid])
+
+    def test_a_read_that_failed_is_tried_again_without_another_write(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads every file")
+        st = self.store()
+        sid = SIDS[0]
+        w = "testhost/" + sid
+        path = st.write(w, [st.event(w, "joined", sid, alias="ann", machine="testhost")])
+        st.mine((path,))
+        st.write(w, [st.event(w, "retired", sid, reason="ended")])
+        os.chmod(path, 0)
+        try:
+            self.assertEqual(st.mine((path,))[sid]["latest"]["kind"], "joined", "what it held stands")
+        finally:
+            os.chmod(path, 0o600)
+        st.logs.drain()   # no new note
+        self.assertEqual(st.logs.info(st.project.home)[sid]["latest"]["kind"], "retired")
+
+    def test_a_file_removed_and_written_again_is_read_whole(self):
+        st = self.store()
+        sid = SIDS[0]
+        w = "testhost/" + sid
+        path = st.write(w, [st.event(w, "joined", sid, alias="ann", machine="testhost")])
+        st.mine((path,))
+        with open(path, "rb") as f:
+            data = f.read()
+        os.unlink(path)
+        st.logs.note(path, "gone")
+        with open(path, "wb") as f:
+            f.write(data.replace(b'"ann"', b'"bob"'))
+        st.write(w, [st.event(w, "state", sid, state="idle")])
+        self.assertEqual(st.mine((path,))[sid]["joined"]["alias"], "bob")
+        self.assertEqual(dict(st.logs.info(st.project.home)), st.truth())
+
+    def test_a_first_line_rewritten_in_place_as_the_file_grew_is_read_whole(self):
+        st = self.store()
+        sid = SIDS[0]
+        w = "testhost/" + sid
+        path = st.write(w, [st.event(w, "joined", sid, alias="ann", machine="testhost")] +
+                        [st.event(w, "state", sid, state="busy") for _ in range(3)])
+        st.mine((path,))
+        with open(path, "r+b") as f:
+            data = f.read()
+            f.seek(data.index(b'"ann"'))
+            f.write(b'"bob"')
+        st.write(w, [st.event(w, "state", sid, state="idle")])
+        self.assertEqual(st.mine((path,))[sid]["joined"]["alias"], "bob")
+
+    def test_a_channels_log_binds_no_one(self):
+        """An older copy's `joined` in a channel's log: no member there (view_of's rule), and no binding."""
+        st = self.store()
+        sid = SIDS[0]
+        chan = os.path.join(os.environ["SMINOS_HOME"], "projects", "0a0b0c0d-0e0f-8000-8000-000000000001", "log")
+        os.makedirs(chan)
+        w = "testhost/" + sid
+        with open(os.path.join(chan, "testhost.%s.jsonl" % sid), "w") as f:
+            f.write(json.dumps({"ts": "2026-12-13T10:00:01.000Z", "writer": w, "seq": 1, "kind": "joined",
+                                "session": sid, "alias": "ann", "machine": "testhost"}) + "\n")
+        st.write(w, [st.event(w, "joined", sid, alias="ann", machine="testhost")])
+        members = M.Members(st.logs)
+        b = members.bindings(sid, all_seats=[])
+        self.assertEqual([x["project"] for x in b["current"]], ["p-1"])
+
+    def test_the_shadow_passes_by_a_view_whose_log_moved_since(self):
+        """A write between the tick's read and the comparison is no difference: the next view is compared."""
+        st = self.store()
+        sid = SIDS[0]
+        w = "testhost/" + sid
+        path = st.write(w, [st.event(w, "joined", sid, alias="ann", machine="other")])
+        sminos.forget_caches()
+        view = sminos.view_of(st.project, titles=False)
+        sig = sminos._store_whole(st.project, "log")[0]
+        st.write(w, [st.event(w, "renamed", sid, alias="bob")])
+        st.logs.note(path)
+        shadow = M.Shadow(members=M.Members(st.logs))
+        try:
+            shadow.tap(st.project, view, sig, [], False)
+            self.assertEqual(shadow.compare(), {})
+            self.assertEqual((shadow.figures["skipped"], shadow.figures["mismatches"]), (1, 0))
+            sminos.forget_caches()
+            sminos.view_of(st.project, titles=False)   # the tap takes the next view
+            self.assertEqual(shadow.compare(), {})
+            self.assertEqual((shadow.figures["compared"], shadow.figures["mismatches"]), (1, 0))
+        finally:
+            shadow.close()
 
 
 if __name__ == "__main__":

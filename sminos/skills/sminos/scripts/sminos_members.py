@@ -9,29 +9,36 @@ every member from `sminos.view_of`, and `Shadow` compares the two.
 stat key, the bytes folded (through the last newline), a guard (the bytes
 just before that point) and a provisional tail (a last line with no
 newline that parses, which today's reader takes too). A file that grew
-with its guard and tail intact is read from the cursor on: only what was
-appended. Any other change — another inode, a shrink, the same size under
-a moved mtime, a guard or tail that differs — is a reset: the file is read
-whole and only the sessions it held before or holds now are folded again.
-A file that is gone holds nothing; one that cannot be read keeps what it
-held (unreadable is never absent, E2).
+with its first bytes, guard and tail intact (and its birth time, where
+the system keeps one), its appended seqs above its writers' last, is read
+from the cursor on: only what was appended. Any other change — another
+inode, a shrink, the same size under a moved mtime, a guard or tail that
+differs, a fact that said the file was removed — is a reset: the file is
+read whole and only the sessions it held before or holds now are folded
+again. Writers only append; a rewrite in place that grew and kept both
+guards is not seen until the file's next reset (or the next start). A
+file that is gone holds nothing; one that cannot be read keeps what it
+held (unreadable is never absent, E2), and is read again at each drain
+until it reads.
 
 **Rows.** A session's row is `sminos._projection`'s row of it, folded from
 its own events alone (`sminos.projection_step` moves one session's row and
 nothing else): its lifecycle events from every file, each writer's in seq
-order, merged by (ts, writer) as `sminos._merge` merges the whole log. An
-appended event that sorts after every event the session holds (a later
-(ts, writer), a higher seq of its writer) is folded on; any other — a late
+order, merged as `sminos._merge` merges the whole log: by rank (the
+highest ts of its writer up to it, over every event of the writer) and
+writer, which places an event where that merge does even where a
+writer's clock went back. An appended event that sorts after every event
+the session holds (a later (rank, writer), a higher seq of its writer) is
+folded on; any other — a late
 import, a release that waited for its writer's head, an earlier ts on
 another writer — folds that session again from its events. Cross-writer
 append order is never assumed. The whole-log step (`projection_finish`:
 `continues`, `status`) is kept per session as its inputs move. Each
 project's rows are an `Info`, a dict in the log's order of first
 appearance (the order today's projection has) that keeps its thread index
-(`sminos.thread_sessions` reads it). One known difference, by design: a
-writer whose own events' ts go backwards can order a session's events
-otherwise than the whole log's merge does (that merge is no sort then);
-each writer's seq order, the authority, is the same.
+(`sminos.thread_sessions` reads it). Ranks are kept per file: a writer
+whose events span two files, its clock gone back, is the one shape whose
+order could differ.
 
 **Threads.** `note(path, kind)` is the waiter thread's (any thread's): it
 only records a path to read. Everything else runs on one owner thread,
@@ -59,6 +66,7 @@ import time
 import sminos
 
 GUARD = 32               # the bytes before a cursor checked at each append: a rewrite in place is a reset
+HEAD = 512               # and the file's first bytes (its first event, most often whole)
 SHADOW_EVERY = 10.0      # the member shadow's comparison, at most this often
 SHADOW_FULL = 300.0      # and every project's, info included, this often
 AGE_FIELDS = ("state_age", "active_age", "charge_age", "summary_age")
@@ -91,11 +99,47 @@ def _parse(data):
 
 
 class Cursor:
-    """One writer file's cursor (the module docstring)."""
-    __slots__ = ("key", "offset", "guard", "tail", "by_sid")
+    """One writer file's cursor (the module docstring). `by_sid` holds each
+    session's lifecycle events of the file as (rank, event); `rmax`, each
+    writer's highest ts so far in the file, over every event of it (`say`s
+    too): an event's rank (merge_rank)."""
+    __slots__ = ("key", "born", "offset", "head", "guard", "tail", "by_sid", "rmax", "smax")
 
     def __init__(self):
-        self.key, self.offset, self.guard, self.tail, self.by_sid = None, 0, b"", b"", {}
+        self.key, self.born, self.offset, self.head, self.guard, self.tail = None, None, 0, b"", b"", b""
+        self.by_sid, self.rmax, self.smax = {}, {}, {}
+
+    def in_order(self, events):
+        """Whether `events`, appended, each come after their writer's highest
+        seq in the file: else the ranks of what follows them move, and the
+        file is read whole."""
+        smax = dict(self.smax)
+        for e in events:
+            if e["seq"] <= smax.get(e["writer"], 0):
+                return False
+            smax[e["writer"]] = e["seq"]
+        return True
+
+    def ranked(self, events):
+        """[(rank, event)] of `events` (the whole file, or what was appended in
+        order after it), each writer's ranked in its seq order, as _merge
+        sorts its stream."""
+        out = []
+        for e in sorted(events, key=lambda e: (e["writer"], e["seq"])) if not self.smax else events:
+            self.smax[e["writer"]] = max(self.smax.get(e["writer"], 0), e["seq"])
+            w = e["writer"]
+            r = self.rmax.get(w)
+            r = e["ts"] if r is None or e["ts"] > r else r
+            self.rmax[w] = r
+            out.append((r, e))
+        return out
+
+
+# An event's rank: `sminos._merge` takes the next event from the stream whose head has the least (ts, writer),
+# so an event comes out only after every earlier event of its writer, whatever its own ts. Its place in the
+# merged log is (its rank, its writer, its seq), its rank the highest ts of its writer up to it — over every
+# event of the writer, a `say` too, though only lifecycle events are kept. A session's events merged by it come
+# in the order the whole log's merge gives them, even where a writer's clock went back.
 
 
 class Session:
@@ -111,26 +155,26 @@ class Session:
         self.raw, self.fold = {}, sminos.threads_module().Fold()
         self.status_last = {}     # writer → its latest status event, in first-seen order (latest_across_writers)
         self.last_seq = {}        # writer → the highest seq folded
-        self.max_key = None       # the highest (ts, writer) folded
-        self.first_key = None     # (ts, writer, seq) of the first event that made its row: its place in the log
+        self.max_key = None       # the highest (rank, writer) folded
+        self.first_key = None     # (rank, writer, seq) of the first event that made its row: its place in the log
 
-    def follows(self, e):
-        """Whether `e` sorts after every event folded (the fast path)."""
+    def follows(self, r, e):
+        """Whether `e` (of rank `r`) sorts after every event folded (the fast path)."""
         last = self.last_seq.get(e["writer"])
-        return (last is None or e["seq"] > last) and (self.max_key is None or (e["ts"], e["writer"]) >= self.max_key)
+        return (last is None or e["seq"] > last) and (self.max_key is None or (r, e["writer"]) >= self.max_key)
 
-    def step(self, sid, e):
+    def step(self, sid, r, e):
         sminos.projection_step(self.raw, self.fold, e)
         w = e["writer"]
         if e["kind"] == "status":
             self.status_last[w] = e
         if w not in self.last_seq or e["seq"] > self.last_seq[w]:
             self.last_seq[w] = e["seq"]
-        key = (e["ts"], w)
+        key = (r, w)
         if self.max_key is None or key > self.max_key:
             self.max_key = key
         if _row_creating(e, sid):
-            k = (e["ts"], w, e["seq"])
+            k = (r, w, e["seq"])
             if self.first_key is None or k < self.first_key:
                 self.first_key = k
 
@@ -174,6 +218,8 @@ class Logs:
         self.where = collections.defaultdict(set)   # session → project homes whose rows hold its own
         self.lock = threading.Lock()
         self.noted = set()
+        self.gone = set()         # paths a fact said were removed: read again whole, whatever their key says
+        self.unread = set()       # files, and log directories, whose last read failed: read again at each drain
         self.listeners = []
         self.synced = False
         self.stats = {"appends": 0, "resets": 0, "refolds": 0, "steps": 0, "bytes": 0, "gone": 0}
@@ -184,6 +230,8 @@ class Logs:
         """A writer file may have moved (any thread): read at the next drain."""
         with self.lock:
             self.noted.add(path)
+            if kind == "gone":
+                self.gone.add(path)
 
     # ------------------------------------------------ the owner's side
 
@@ -207,11 +255,19 @@ class Logs:
             self.sync_all()
         with self.lock:
             paths, self.noted = self.noted, set()
+            gone, self.gone = self.gone, set()
+        for home in sorted(x for x in self.unread if x in self.projects or os.path.dirname(x) == self.projects_root):
+            self.unread.discard(home)
+            self.sync_home(home)
+        paths |= {x for x in self.unread if x not in self.projects}
         touched = collections.defaultdict(set)
         for path in sorted(paths):
             home = self.project_of(path)
             if home is not None:
-                touched[home] |= self._advance(self._project(home), path)
+                p = self._project(home)
+                if path in gone and path in p.cursors:
+                    p.cursors[path].key = None   # removed since its read: whatever is there now is read whole
+                touched[home] |= self._advance(p, path)
         for home, sids in touched.items():
             self._apply(self.projects[home], sids)
 
@@ -242,7 +298,9 @@ class Logs:
         except FileNotFoundError:
             listed = set()
         except OSError:
-            return   # a listing that failed is no evidence a file is gone
+            self.unread.add(home)   # a listing that failed is no evidence a file is gone: read again
+            return
+        self.unread.discard(home)
         p = self.projects.get(home)
         if p is None and not listed:
             return
@@ -266,28 +324,36 @@ class Logs:
         try:
             f = open(path, "rb")
         except FileNotFoundError:
+            self.unread.discard(path)
             return self._drop(p, path) if c is not None else set()
         except OSError:
-            return set()   # unreadable: what it held stands
+            self.unread.add(path)   # unreadable: what it held stands, and it is read again at each drain
+            return set()
         with f:
             try:
                 st = os.fstat(f.fileno())
                 key = (st.st_ino, st.st_size, st.st_mtime_ns)
                 if c is not None and c.key == key:
+                    self.unread.discard(path)
                     return set()
                 if c is None or c.key is None or not self._extends(f, c, st):
-                    return self._reset(p, path, f, key)
+                    got = self._reset(p, path, f, key, st)
+                    self.unread.discard(path)
+                    return got
                 f.seek(c.offset)
                 data = f.read()
             except OSError:
+                self.unread.add(path)
                 return set()
+        self.unread.discard(path)
         self.stats["bytes"] += len(data)
         skip = 0
         if c.tail:
             # The provisional tail, folded already: still the first line, or the file is not what was read.
             nl = data.find(b"\n")
             if nl < 0 or data[:nl].rstrip(b"\r") != c.tail.rstrip(b"\r"):
-                return self._redo(p, path)
+                c.key = None
+                return self._advance(p, path)
             skip = nl + 1
         body = data[skip:]
         whole, ended, rest = body.rpartition(b"\n")
@@ -296,36 +362,37 @@ class Logs:
             rest = body
         new = _parse(complete)
         tail_events = _parse(rest) if rest.strip() else []
+        if not c.in_order(new + tail_events):
+            c.key = None   # a seq below its writer's last: what follows it ranks again, so the file is read whole
+            return self._advance(p, path)
         c.key = key
         c.guard = (c.guard + data[:skip + len(complete)])[-GUARD:]
+        if len(c.head) < HEAD:
+            c.head = (c.head + data[:skip + len(complete)])[:HEAD]
         c.offset += skip + len(complete)
         c.tail = rest if tail_events else b""
         self.stats["appends"] += 1
-        return self._fold_appended(p, path, c, new + tail_events)
+        return self._fold_appended(p, path, c, c.ranked(new + tail_events))
 
     def _extends(self, f, c, st):
-        """Whether the file is the one the cursor read, grown: the same inode,
-        no shorter, a moved size (a same-size change is a rewrite), the guard
-        and the provisional tail still there."""
-        if st.st_ino != c.key[0] or st.st_size < c.offset + len(c.tail) or st.st_size == c.key[1]:
+        """Whether the file is the one the cursor read, grown: the same inode
+        (and birth time, where the system keeps one: a removed file's inode
+        can be another file's), no shorter, a moved size (a same-size change
+        is a rewrite), its first bytes, the guard and the provisional tail
+        still there. Writers only append (`sminos._append`); a rewrite in
+        place that also grew, keeping both guards, is not seen here (its
+        next reset, or the next start, reads it)."""
+        if st.st_ino != c.key[0] or getattr(st, "st_birthtime", None) != c.born \
+                or st.st_size < c.offset + len(c.tail) or st.st_size == c.key[1]:
             return False
-        if c.guard:
-            f.seek(c.offset - len(c.guard))
-            if f.read(len(c.guard)) != c.guard:
-                return False
+        for at, want in ((0, c.head), (c.offset - len(c.guard), c.guard)):
+            if want:
+                f.seek(at)
+                if f.read(len(want)) != want:
+                    return False
         return True
 
-    def _redo(self, p, path):
-        try:
-            with open(path, "rb") as f:
-                st = os.fstat(f.fileno())
-                return self._reset(p, path, f, (st.st_ino, st.st_size, st.st_mtime_ns))
-        except FileNotFoundError:
-            return self._drop(p, path)
-        except OSError:
-            return set()
-
-    def _reset(self, p, path, f, key):
+    def _reset(self, p, path, f, key, st=None):
         """The file read whole: only the sessions it held or holds refold."""
         f.seek(0)
         data = f.read()
@@ -338,14 +405,16 @@ class Logs:
         tail_events = _parse(rest) if rest.strip() else []
         c = Cursor()
         c.key, c.offset = key, len(whole) + 1 if ended else 0
+        c.born = getattr(st, "st_birthtime", None) if st is not None else None
+        c.head = data[:min(HEAD, c.offset)]
         c.guard = data[max(0, c.offset - GUARD):c.offset]
         c.tail = rest if tail_events else b""
         old = p.cursors.get(path)
         before = set(old.by_sid) if old is not None else set()
         p.cursors[path] = c
-        for e in events + tail_events:
+        for r, e in c.ranked(events + tail_events):
             if _wanted(e):
-                c.by_sid.setdefault(e["session"], []).append(e)
+                c.by_sid.setdefault(e["session"], []).append((r, e))
         after = set(c.by_sid)
         for sid in before - after:
             s = p.sessions.get(sid)
@@ -371,11 +440,11 @@ class Logs:
 
     def _fold_appended(self, p, path, c, events):
         moved = set()
-        for e in events:
+        for r, e in events:
             if not _wanted(e):
                 continue
             sid = e["session"]
-            c.by_sid.setdefault(sid, []).append(e)
+            c.by_sid.setdefault(sid, []).append((r, e))
             s = p.sessions.get(sid)
             if s is None:
                 s = p.sessions[sid] = Session()
@@ -383,8 +452,8 @@ class Logs:
             moved.add(sid)
             if sid in p.redo:
                 continue
-            if s.follows(e):
-                s.step(sid, e)
+            if s.follows(r, e):
+                s.step(sid, r, e)
                 self.stats["steps"] += 1
             else:
                 p.redo.add(sid)
@@ -399,15 +468,15 @@ class Logs:
         s.reset()
         streams = {}
         for path in sorted(s.files):
-            for e in p.cursors[path].by_sid.get(sid, ()):
-                streams.setdefault(e["writer"], []).append(e)
+            for re_ in p.cursors[path].by_sid.get(sid, ()):
+                streams.setdefault(re_[1]["writer"], []).append(re_)
         if not streams:
             del p.sessions[sid]
             return
         for stream in streams.values():
-            stream.sort(key=lambda e: e["seq"])
-        for e in heapq.merge(*streams.values(), key=lambda e: (e["ts"], e["writer"])):
-            s.step(sid, e)
+            stream.sort(key=lambda re_: re_[1]["seq"])
+        for r, e in heapq.merge(*streams.values(), key=lambda re_: (re_[0], re_[1]["writer"])):
+            s.step(sid, r, e)
 
     # ------------------------------------------------ rows
 
@@ -541,11 +610,17 @@ class Logs:
         p = self.projects.get(os.path.abspath(home))
         return {path: c.key for path, c in p.cursors.items()} if p is not None else {}
 
+    def unread_in(self, home):
+        home = os.path.abspath(home)
+        return tuple(sorted(x for x in self.unread if x == home or x.startswith(home + os.sep)))
+
     def homes_of(self, sid):
         return sorted(self.where.get(sid, ()))
 
 
-PView = collections.namedtuple("PView", "members rows retired ended info generation")
+# `unread`: the project's files (or its log directory) whose last read failed: what they held stands, and they
+# are read again at each drain; a caller that must be fresh against every write (M6's resolver) refuses while any.
+PView = collections.namedtuple("PView", "members rows retired ended info generation unread")
 
 
 class Members:
@@ -565,13 +640,14 @@ class Members:
             self.logs.sync(project)
         info = self.logs.info(project.home)
         gen = self.logs.generation(project.home)
+        unread = self.logs.unread_in(project.home)
         if sminos.is_channel_id(project.id):
-            return PView([], [], [], [], Info(), gen)   # a channel has no member (CH1, C1), as view_of says
+            return PView([], [], [], [], Info(), gen, unread)   # a channel has no member (CH1, C1), as view_of says
         all_seats = sminos.seats() if all_seats is None else all_seats
         by_session = sminos.seats_by_session(project, all_seats)
         local = sminos._local_sessions(project, all_seats)
         out, rows, retired, ended = sminos.view_parts(project, info, all_seats, by_session, local, titles)
-        return PView(out, rows, retired, ended, info, gen)
+        return PView(out, rows, retired, ended, info, gen, unread)
 
     def members(self, project, **kw):
         return self.view(project, **kw).members
@@ -624,16 +700,23 @@ class Members:
                     out[name].append((m.session, how))
         return dict(out)
 
-    def bindings(self, sid):
-        """What binds the session, per project whose log holds a membership of
-        its own: {"current": [...], "previous": [...]}, each {"project",
-        "state" (joined | retired), "reason", "to" (a hand-off's session),
-        "moved" (a move's project), "since" (its membership event's ts),
-        "thread" (row_thread), "threads" (every thread its episodes name)};
-        current, its `joined`s in effect, newest first; previous, the rest."""
+    def bindings(self, sid, all_seats=None):
+        """What binds the session (E1): {"current": [...], "previous": [...],
+        "seat": ...}. Per project whose log holds a membership of its own (a
+        channel's log binds no member: CH1, C1), {"project", "state" (joined
+        | retired), "reason", "to" (a hand-off's session), "moved" (a move's
+        project), "since" (its membership event's ts), "thread" (row_thread),
+        "threads" (every thread its episodes name), "seats" (every seat its
+        episodes' joins name)}; current, its `joined`s in effect, newest
+        first; previous, the rest. "seat": the seat of this machine that
+        holds it now ({"seat", "alias", "group", "project"}), the one in a
+        project it is a member of first (seats_by_session's rule); None for
+        none."""
         self.logs.drain()
         cur, prev = [], []
         for home in self.logs.homes_of(sid):
+            if sminos.is_channel_id(os.path.basename(home)):
+                continue
             r = self.logs.info(home).get(sid)
             latest = (r or {}).get("latest")
             if not latest:
@@ -642,11 +725,21 @@ class Members:
                  "reason": str(latest.get("reason") or ""), "to": r["to"],
                  "moved": str(latest.get("project") or "") if latest.get("reason") == "moved" else "",
                  "since": str(latest.get("ts") or ""), "thread": sminos.row_thread(r),
-                 "threads": tuple(dict.fromkeys(ep[1] for ep in r["episodes"] if ep[1]))}
+                 "threads": tuple(dict.fromkeys(ep[1] for ep in r["episodes"] if ep[1])),
+                 "seats": tuple(dict.fromkeys(str(ep[2].get("seat")) for ep in r["episodes"]
+                                              if isinstance(ep[2], dict) and ep[2].get("seat")))}
             (cur if latest["kind"] == "joined" else prev).append(b)
         cur.sort(key=lambda b: (b["since"], b["project"]), reverse=True)
         prev.sort(key=lambda b: (b["since"], b["project"]), reverse=True)
-        return {"current": cur, "previous": prev}
+        held = []
+        for s in (sminos.seats() if all_seats is None else all_seats):
+            if s["current"] == sid:
+                q = sminos.seat_project(s)
+                held.append({"seat": s["seat_id"], "alias": s["alias"], "group": s["group"],
+                             "project": q.id if q is not None else ""})
+        mine = {b["project"] for b in cur}
+        held.sort(key=lambda x: (x["project"] not in mine, x["seat"]))
+        return {"current": cur, "previous": prev, "seat": held[0] if held else None}
 
     def here(self, project, view=None):
         """{session: cwd} of the sessions that joined the project from this
@@ -738,8 +831,8 @@ class Shadow:
         if sminos.VIEW_TAP and sminos.VIEW_TAP[0] == self.tap:
             sminos.VIEW_TAP[:] = []
 
-    def tap(self, project, view, sig):
-        self.taken[project.id] = (project, view, sig)
+    def tap(self, project, view, sig, all_seats=None, titles=False):
+        self.taken[project.id] = (project, view, sig, all_seats, titles)
 
     def maybe_compare(self):
         if self.p is not None and (not self.p.ready.is_set() or self.p.failed):
@@ -760,18 +853,20 @@ class Shadow:
         found = {}
         f = self.figures
         self.m.logs.drain()
-        for pid, (project, view, sig) in sorted(self.taken.items()):
+        for pid, (project, view, sig, all_seats, titles) in sorted(self.taken.items(), key=lambda x: x[0]):
             if not full and self.compared.get(pid) == sig:
                 continue
             if any(e.get("seq") is None for e in view.events[-8:]):
                 f["skipped"] += 1
                 continue
-            self.m.logs.sync(project)
+            # The projection's view drawn first, with the tick's own seat read and title mode, then its files
+            # checked against the ones the tick's view read: a write since makes it a later comparison's.
+            mine = self.m.view(project, all_seats=all_seats, titles=titles, fresh=True)
             if self.m.logs.keys(project.home) != {path: key for path, key in sig if key is not None}:
-                f["skipped"] += 1   # the log moved since the tick read it: its next view is compared
+                f["skipped"] += 1
                 continue
             self.compared[pid] = sig
-            diff = differences(view, self.m.view(project), info=full)
+            diff = differences(view, mine, info=full)
             f["compared"] += 1
             if diff:
                 found[pid] = diff

@@ -8252,8 +8252,9 @@ def project_view(project):
     return view_of(project)[:2]
 
 
-# [fn(project, view, sig)]: told of every View view_of draws, with the signature of the log files it read
-# (sminos_members.Shadow, which compares the projection's member rows with the tick's own views); empty, nothing.
+# [fn(project, view, sig, all_seats, titles)]: told of every View view_of draws, with the signature of the log
+# files it read and the seat read and title mode it drew with (sminos_members.Shadow, which compares the
+# projection's member rows with the tick's own views); empty, nothing.
 VIEW_TAP = []
 
 
@@ -8333,7 +8334,7 @@ def view_of(project, all_seats=None, titles=True):
         if titles:
             _VIEWS[project.id] = view
         if VIEW_TAP:
-            VIEW_TAP[0](project, view, sig)
+            VIEW_TAP[0](project, view, sig, all_seats, titles)
         return view
     # The projection of a log no file of which moved is the one made last:
     # a read-only View, as the generation's cache (_VIEWS) shares it too.
@@ -8349,7 +8350,7 @@ def view_of(project, all_seats=None, titles=True):
     if titles:
         _VIEWS[project.id] = view
     if VIEW_TAP:
-        VIEW_TAP[0](project, view, sig)
+        VIEW_TAP[0](project, view, sig, all_seats, titles)
     return view
 
 
