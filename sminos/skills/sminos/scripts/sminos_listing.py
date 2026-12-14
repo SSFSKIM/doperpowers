@@ -115,7 +115,7 @@ def run(argv):
 
 
 def hosts_text():
-    rows, notes = sminos.sibling_module("sminos_agent_threads").hosts_view()
+    rows, notes = sminos.sibling_module("sminos_agent_threads").hosts_view(os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
     out = ['Where a thread can start from this session (the Agent tool, subagent_type "sminos:thread[@<machine>]"):']
     width = max(len(r["machine"]) for r in rows)
     out += ["  %s  %s" % (r["machine"].ljust(width), r["how"]) for r in rows if r["start"]]

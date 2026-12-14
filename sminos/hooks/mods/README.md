@@ -1036,11 +1036,12 @@ project's sessions and then the session's own subagents; its filters are
 a member's subagents, and `view: "machines"` the hosts a thread can start
 on from this session (this machine, each live devcloud VM of the org, a new
 VM where devcloud is installed), told apart from the rest of the org's
-directory by the threads' own routes. Each row opens with the address
-SendMessage's `to` takes for it: the first of its alias, its alias in its
+directory by the threads' own routes and the VM driver's own checks of
+this machine and the session (`sminos_on.route_refusal`). A session's row
+opens with the address SendMessage's `to` takes for it: the first of its alias, its alias in its
 project, its short and its whole id that `say --to` resolves to that very
-session from the caller; a subagent's is its agent address, in the project
-its session is a member of. No `@` in a row names a machine (`on
+session from the caller; a subagent's row ends with its agent address, in
+the project its session is a member of. No `@` in a row names a machine (`on
 <machine>`). The CLI checks the input; its refusal is the call's. The
 design is the sminos agent tools spec
 (`docs/doperpowers/specs/2026-12-12-sminos-agent-tools-design.md`, B7).

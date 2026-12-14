@@ -50,8 +50,10 @@ subagents, and are the first way to find, message, start and stop them.
 Elsewhere the CLI below does all of it.
 
 - **ListSessions**, in place of ListAgents: your project's sessions and
-  your subagents in one call, each row opening with the address
-  SendMessage takes for it; `list`'s filters (projects, org, machines,
+  your subagents in one call. A session's row opens with the address
+  SendMessage takes for it; a subagent's row ends with its `@` agent
+  address, the one to copy (its leading id reaches only your own
+  subagents); a row with no address says why. `list`'s filters (projects, org, machines,
   here, channels, states, words), a `question` (`find`), an address
   (`who`), a member's subagents, and `view: "machines"`, where a thread can
   start from this session.

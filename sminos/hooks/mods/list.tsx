@@ -36,14 +36,14 @@ export const LISTAGENTS = 'ListAgents'
 /** find spends a small-model call (its own bound is 120 s) and the machine view asks devcloud (up to 60 s). */
 export const LIST_TIMEOUT_MS = 180_000
 
-export const LIST_DESCRIPTION = `Lists the Claude sessions you can reach and your own subagents, in place of ListAgents. Each row opens with its address, spelled as SendMessage's \`to\` takes it: send to that, never an address you composed.
+export const LIST_DESCRIPTION = `Lists the Claude sessions you can reach and your own subagents, in place of ListAgents. A session's row opens with its address, spelled as SendMessage's \`to\` takes it; a subagent's row opens with its id and ends with its @ address (the last column): copy that @ address, never compose one. A row with no address says why (an ended or vacant session, or a subagent of a session that is no member here).
 
 With no input: the sessions of your project (and of each channel you are in), then your own subagents. Sessions are persistent Claude sessions (sminos), across this org's projects and machines; a stopped one is woken by a message. The filters (projects, org, machines, here, channels, states, words) widen to every project known here, then narrow, as \`sminos list\`'s flags do; ended sessions show only with all.
 
 Other views, one a call:
 - question: the sessions best placed to answer it, in plain words (spends one small-model call).
 - who: one session by its address (@alias, @short, @project/alias): who it is now, what it is doing and has made.
-- view "subagents": your subagents alone (done: the N that ended last; depth: the top levels), or subagents_of a member's on this machine. A subagent's @ address reaches it from anywhere, and revives one that ended; one of yours is also reached by its name or id.
+- view "subagents": your subagents alone (done: the N that ended last; depth: the top levels), or subagents_of a member's on this machine. A subagent's @ address (the last column) reaches it from anywhere, and revives one that ended; one of yours is also reached by its name or id, which reaches no other session's.
 - view "machines": the machines a thread (the Agent tool's sminos:thread) can start on from this session, told apart from the rest of the org's directory.`
 
 const stringList = (description: string) => ({ type: 'array', items: { type: 'string' }, description })

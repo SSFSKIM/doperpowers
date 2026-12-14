@@ -69,7 +69,7 @@ Other Claude sessions (sminos): a \`to\` that opens with @ is a list of sminos a
 - @<alias>, @<short id>, @<project>/<alias>, @<channel>/<alias>: one session.
 - @all: every live session of this project but you; @<channel>/all: every live member of that channel but you. Each stands alone.
 - @<log>/<session id>.<agent id>: one subagent of a session, as a reply line gives it (one of this session's own agents too, by the address handed out for it).
-- @org, @here, @project:<p>, @machine:<m>, @state:<w>: every live session of that scope but you (ListSessions with the same filters lists them); scopes combine with each other, never with names.
+- @org, @here, @project:<p>, @machine:<m>, @state:<w>: every live session of that scope but you, the stopped and ended ones a listing shows left out; scopes combine with each other, never with names.
 - @log, @log:<channel>: a note in the project's (or the channel's) log that prompts no one; it stands alone.
 The text is never read for addresses: a message that opens with @all or @name is just text. A \`to\` without a leading @ is one of your own agents by its name, as above, and stands alone: a list of @ addresses takes no such name.`
 

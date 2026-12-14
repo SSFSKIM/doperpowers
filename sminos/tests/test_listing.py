@@ -26,6 +26,7 @@ import os
 import re
 import sys
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -129,13 +130,9 @@ class Listing(Rig):
         code, out = self.listing(a, {"machines": ["no-such-machine"]})
         self.assertEqual((code, self.addresses(out)), (0, []), out)
 
-    def test_a_question_is_finds_and_an_address_whos_with_sendmessage_named(self):
+    def test_an_address_is_whos_with_sendmessage_named(self):
         a = self.live_sender("sender-a")
         rover, _ = self.live("rover")
-        asked = []
-        with mock.patch.object(sminos, "cmd_find", lambda ns: asked.append((ns.question, ns.all))):
-            code, out = self.listing(a, {"question": "who knows the parser?"})
-        self.assertEqual((code, asked), (0, [(["who knows the parser?"], False)]), out)
         code, out = self.listing(a, {"who": "@rover"})
         self.assertEqual(code, 0, out)
         self.assertIn('reach: SendMessage to "@rover"', out)
@@ -160,6 +157,78 @@ class Listing(Rig):
         self.assertFalse(sminos.LISTING, "a call leaves the plain rendering behind it")
 
 
+def across_cases():
+    """Rows beyond the caller's project, on test_channels_say.Say's machine (enrolled; `app` a hub project of the org
+    beside the machine's own; the channel `desk`): another project, a channel, a machine picked, and find's answer
+    with only its model call stubbed. Each row's address reaches its session through `say --to`."""
+    import test_channels_say as cs
+
+    class Across(cs.Say):
+        def listing(self, sid, given):
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": sid}), \
+                    mock.patch.object(sys, "stdin", io.StringIO(json.dumps(given))):
+                return self.cli("listing", "-")
+
+        def shorts(self, out):
+            return sorted(re.search(r"\[(\w{8})\]", ln).group(1) for ln in out.splitlines() if ROW.match(ln))
+
+        def listed(self, sid, *argv):
+            code, out = self.as_session(sid, "list", *argv, "--json")
+            self.assertEqual(code, 0, out)
+            return sorted(r["short"] for r in json.loads(out[:out.rindex("]") + 1]) if r.get("short"))
+
+        def reaches(self, sender, out, received, short):
+            row = re.compile(r"^\s*(@\S+|@\"[^\"]+\") \[%s\]" % short)
+            [to] = [m.group(1) for m in map(row.match, out.splitlines()) if m]
+            text = "for %s from %s" % (short, sender[:8])
+            code, said = self.as_session(sender, "say", "--to", to, text)
+            self.assertEqual(code, 0, said)
+            self.assertEqual(len(self.got(received, text)), 1, (to, said))
+            return to
+
+        def test_another_project_a_channel_and_a_machine_pick_list_s_rows_whose_addresses_reach_them(self):
+            rtid, rsid, rbox = self.live("reader")
+            wtid, wsid, wbox = self.live("writer")
+            ftid, fsid, fbox = self.outsider("far")
+            code, out = self.listing(wsid, {"projects": ["app"]})
+            self.assertEqual(code, 0, out)
+            self.assertEqual(self.shorts(out), self.listed(wsid, "--project", "app"))
+            self.assertIn(fsid[:8], self.shorts(out))
+            to = self.reaches(wsid, out, fbox, fsid[:8])
+            self.assertNotEqual(to, "@far", "a bare alias of another project's session would not reach it")
+            code, out = self.listing(wsid, {"channels": ["desk"]})
+            self.assertEqual(code, 0, out)
+            self.assertIn("# desk", out)
+            self.assertEqual(sorted(set(self.shorts(out))), sorted({rsid[:8], wsid[:8]}))
+            self.reaches(wsid, out, rbox, rsid[:8])
+            code, out = self.listing(fsid, {"machines": [sminos.host_name()]})
+            self.assertEqual(code, 0, out)
+            self.assertEqual(self.shorts(out), self.listed(fsid, "--machine", sminos.host_name()))
+            self.assertTrue({rsid[:8], wsid[:8], fsid[:8]} <= set(self.shorts(out)), out)
+            self.reaches(fsid, out, rbox, rsid[:8])
+
+        def test_a_question_is_finds_answer_its_rows_addressed_only_the_model_call_stubbed(self):
+            rtid, rsid, rbox = self.live("reader")
+            ftid, fsid, fbox = self.outsider("far")
+            fork = sminos.sibling_module("sminos_fork")
+            asked = []
+            answer = json.dumps({"matches": [{"short": rsid[:8], "why": "it reads the parser"}], "note": ""})
+            with mock.patch.object(fork, "ask_model", lambda prompt, timeout=None: asked.append(prompt)
+                                   or fork.ForkAnswer(answer, "model", fork._result_usage(None), False)):
+                code, out = self.listing(fsid, {"question": "who knows the parser?"})
+            self.assertEqual(code, 0, out)
+            self.assertEqual(len(asked), 1)
+            self.assertIn("who knows the parser?", asked[0])
+            self.assertIn("why: it reads the parser", out)
+            to = self.reaches(fsid, out, rbox, rsid[:8])
+            self.assertIn('reach: SendMessage to "%s"' % to, out)
+
+    return Across
+
+
+Across = across_cases()
+
+
 class Argv(unittest.TestCase):
     """The input as list's flags: each filter the flag `sminos list` takes for it."""
 
@@ -178,43 +247,79 @@ class Argv(unittest.TestCase):
 
 
 class Hosts(unittest.TestCase):
-    """The machine view, by the routes route_now and locate take (B10)."""
+    """The machine view, by the routes the call takes (B10): route_now's and locate's for the host, and the VM driver's
+    own checks of this machine and of the session (sminos_on.route_refusal), the primitives beneath them stubbed."""
 
-    def view(self, hosts, names, retired=(), enrolled=True, devcloud=True):
-        with mock.patch.object(sminos, "enrollment", lambda: {"machine": "macbook"} if enrolled else None), \
+    SID = "1a000001-0000-4000-8000-000000000001"
+
+    def view(self, hosts, names, retired=(), enrolled=True, devcloud=True, member=True, carried="", reach="",
+             marker=False):
+        on = sminos.sibling_module("sminos_on")
+        project = types.SimpleNamespace(id="p1", name="proj")
+        with mock.patch.object(sminos, "enrollment", lambda: {"machine": "macbook", "org": "o"} if enrolled else None), \
                 mock.patch.object(sminos, "host_name", lambda: "macbook"), \
                 mock.patch.object(sminos, "is_self", lambda n, *a, **k: n.lower() == "macbook"), \
                 mock.patch.object(sminos, "machine_retired", lambda n: n in retired), \
+                mock.patch.object(sminos, "address_of", lambda s, cwd: ("lead", project) if member else None), \
+                mock.patch.object(sminos, "not_carried", lambda p, org: carried), \
+                mock.patch.object(on, "reach_refusal", lambda s: reach), \
+                mock.patch.object(on, "HOST_MARKER", __file__ if marker else "/nonexistent/devcloud/boot.env"), \
                 mock.patch.object(sminos.threads_module(), "find_devcloud",
-                                  lambda: ("plugin", "/x/devcloud") if devcloud else (None, "nowhere")), \
+                                  lambda: ("$SMINOS_DEVCLOUD", "/x/devcloud") if devcloud else (None, "nowhere")), \
                 mock.patch.object(agent_threads, "devcloud_hosts", lambda: hosts), \
                 mock.patch.object(agent_threads, "org_names",
                                   lambda: ({n.lower(): n for n in names}, "") if names is not None else (None, "unread")):
-            rows, notes = agent_threads.hosts_view()
+            rows, notes = agent_threads.hosts_view(self.SID)
         return {r["machine"]: (r["start"], r.get("how") or r.get("why")) for r in rows}, notes
 
+    HOSTS = ({"dc-a": {"name": "dc-a", "state": "running"}, "dc-b": {"name": "dc-b", "state": "stopped"},
+              "dc-x": {"name": "dc-x", "state": "online"}}, "")
+    NAMES = ["macbook", "mini", "dc-a", "dc-b", "dc-old"]
+
+    def starts(self, got):
+        return {m for m, (start, _) in got.items() if start}
+
     def test_this_machine_live_vms_and_a_new_vm_start_one_and_the_rest_say_why_not(self):
-        hosts = ({"dc-a": {"name": "dc-a", "state": "running"}, "dc-b": {"name": "dc-b", "state": "stopped"},
-                  "dc-x": {"name": "dc-x", "state": "online"}}, "")
-        got, notes = self.view(hosts, ["macbook", "mini", "dc-a", "dc-b", "dc-old"], retired=("dc-old",))
-        self.assertEqual({m for m, (start, _) in got.items() if start}, {"macbook", "(a new VM)", "dc-a"})
+        got, _ = self.view(self.HOSTS, self.NAMES, retired=("dc-old",))
+        self.assertEqual(self.starts(got), {"macbook", "(a new VM)", "dc-a"})
         self.assertIn('subagent_type "sminos:thread@dc-a"', got["dc-a"][1])
         self.assertIn("another Mac", got["mini"][1])
         self.assertIn("not live (stopped)", got["dc-b"][1])
         self.assertIn("retired", got["dc-old"][1])
         self.assertIn("does not list", got["dc-x"][1], "a devcloud host outside the org's directory starts none")
         self.assertIn('isolation "remote"', got["(a new VM)"][1])
-        self.assertTrue(any("reach" in n for n in notes))
 
     def test_where_devcloud_cannot_answer_a_machine_is_unknown_never_guessed(self):
         got, _ = self.view((None, "devcloud vm ls gave no answer"), ["macbook", "mini"])
         self.assertEqual(got["mini"][0], False)
         self.assertIn("not known whether it is a devcloud VM", got["mini"][1])
 
-    def test_not_enrolled_or_without_devcloud_this_machine_alone(self):
-        got, notes = self.view(({}, ""), ["mini"], enrolled=False, devcloud=False)
-        self.assertEqual(list(got), ["macbook"])
+    def test_not_enrolled_with_devcloud_this_machine_alone_and_the_new_vm_barred_with_why(self):
+        got, notes = self.view(({}, ""), ["mini"], enrolled=False)
+        self.assertEqual(self.starts(got), {"macbook"})
+        self.assertEqual(got["(a new VM)"][0], False)
+        self.assertIn("not enrolled", got["(a new VM)"][1])
         self.assertIn("not enrolled", notes[0])
+
+    def test_without_devcloud_no_vm_route(self):
+        got, _ = self.view((None, ""), self.NAMES, devcloud=False)
+        self.assertEqual(self.starts(got), {"macbook"})
+        self.assertIn("no devcloud CLI was found", got["(a new VM)"][1])
+
+    def test_a_session_the_driver_refuses_has_its_vm_routes_unavailable_in_the_drivers_words(self):
+        on = sminos.sibling_module("sminos_on")
+        for kw, words in (({"reach": on.NOT_DEFAULT % "its access is private"}, "reach is not this machine's default"),
+                          ({"carried": "the hub does not serve it"}, "is not one this machine's enrollment carries"),
+                          ({"member": False}, "no member of a project yet"),
+                          ({"marker": True}, "this machine is a devcloud host")):
+            with self.subTest(**{k: str(v)[:20] for k, v in kw.items()}):
+                got, _ = self.view(self.HOSTS, self.NAMES, **kw)
+                self.assertEqual(self.starts(got), {"macbook"})
+                self.assertIn("refuses it here", got["dc-a"][1])
+                self.assertIn(words, got["dc-a"][1])
+                self.assertIn(words, got["(a new VM)"][1])
+                self.assertNotIn("spawn --on:", got["dc-a"][1] + got["(a new VM)"][1])
+                self.assertNotIn("nothing was spawned", got["dc-a"][1] + got["(a new VM)"][1])
 
 
 if __name__ == "__main__":

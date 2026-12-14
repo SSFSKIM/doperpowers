@@ -106,7 +106,7 @@ describe('what the model reads', () => {
     expect(Object.keys(LIST_SCHEMA.properties).sort()).toEqual(
       ['all', 'channels', 'depth', 'done', 'here', 'machines', 'org', 'projects', 'question', 'states', 'subagents_of', 'view', 'who', 'words'],
     )
-    for (const words of ['in place of ListAgents', "SendMessage's `to`", 'question', 'who', 'view "subagents"', 'view "machines"', 'sminos:thread', 'small-model call']) {
+    for (const words of ['in place of ListAgents', "SendMessage's `to`", 'question', 'who', 'view "subagents"', 'view "machines"', 'sminos:thread', 'small-model call', 'ends with its @ address (the last column)', 'never compose one', 'A row with no address says why']) {
       expect(LIST_DESCRIPTION).toContain(words)
     }
   })

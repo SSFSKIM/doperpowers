@@ -684,14 +684,12 @@ def spawn_on(a, track=None, thread=None):
 def checked_and_run(c):
     """spawn_on's steps after usage, in §7's order."""
     a = c.a
-    if os.path.exists(HOST_MARKER):
-        c.refuse("spawn --on: this machine is a devcloud host, and devcloud's driver, which makes and reaches hosts, "
-                 "runs on a Mac only: nothing was spawned. Run it from a session on a Mac; here, sminos spawn without "
-                 "--on spawns on this machine")
+    on_host = host_refusal()
+    if on_host:
+        c.refuse(on_host)
     enrolled = sminos.enrollment()
     if enrolled is None:
-        c.refuse("spawn --on: this machine is not enrolled in the org, so a session on another machine could tell "
-                 "this one nothing and would not be listed here: nothing was spawned")
+        c.refuse(NOT_ENROLLED)
     if not c.new and a.on.lower() == sminos.host_name().lower():
         c.refuse("spawn --on: %s is this machine: drop --on" % a.on, sminos.EXIT_USAGE)
     by = route_back(c, enrolled) if c.session else None
@@ -763,22 +761,56 @@ def usage(c):
     sminos.parse_stamps(a.stamp)   # as the other machine's spawn reads them, refused here before anything is made
 
 
+NOT_ENROLLED = ("spawn --on: this machine is not enrolled in the org, so a session on another machine could tell "
+                "this one nothing and would not be listed here: nothing was spawned")
+
+
+def host_refusal():
+    """Why the driver runs on no machine of devcloud's own (its host marker), else ""."""
+    if os.path.exists(HOST_MARKER):
+        return ("spawn --on: this machine is a devcloud host, and devcloud's driver, which makes and reaches hosts, "
+                "runs on a Mac only: nothing was spawned. Run it from a session on a Mac; here, sminos spawn without "
+                "--on spawns on this machine")
+    return ""
+
+
+def member_refusal(session, enrolled):
+    """(the session's address as address_of gives it, or None; why (e) refuses it, else ""): no member yet, or its
+    project not carried by this enrollment (its reach is reach_refusal's). Reads, and writes nothing."""
+    named = sminos.address_of(session, os.getcwd())
+    if named is None:
+        return None, ("spawn --on: this session is no member of a project yet (sminos who prints no address), so the "
+                      "session opened there would have no one to answer: nothing was spawned")
+    why = sminos.not_carried(named[1], enrolled["org"])
+    if why:
+        return named, ("spawn --on: this session's project, %s, is not one this machine's enrollment carries (%s), so "
+                       "nothing a session on another machine says would reach it: nothing was spawned. Run it from a "
+                       "session in a project the org shares" % (named[1].name, why))
+    return named, ""
+
+
+def route_refusal(session):
+    """Why the driver would refuse `session` any VM before it asks devcloud for one, else "": the checks of
+    checked_and_run up to devcloud's (a devcloud host, no enrollment, (e)'s member, carriage and reach, (f)'s
+    devcloud and its version), in its order, each in its words. Reads, and writes nothing: the listing's machine
+    view asks it (sminos_agent_threads.hosts_view), so what it offers is what the driver takes."""
+    enrolled = sminos.enrollment()
+    why = host_refusal() or ("" if enrolled is not None else NOT_ENROLLED)
+    if not why and session:
+        why = member_refusal(session, enrolled)[1] or reach_refusal(session)
+    return why or devcloud_found()[1]
+
+
 def route_back(c, enrolled):
     """(e): the calling session's address, its project carried by this
     enrollment, its reach; the spawner the request names, its alias, short
     id and project as sminos holds them (address_of), never read back out
     of the formatted line."""
-    named = sminos.address_of(c.session, os.getcwd())
-    if named is None:
-        c.refuse("spawn --on: this session is no member of a project yet (sminos who prints no address), so the "
-                 "session opened there would have no one to answer: nothing was spawned")
-    alias, project = named
-    why = sminos.not_carried(project, enrolled["org"])
+    named, why = member_refusal(c.session, enrolled)
     if why:
-        c.refuse("spawn --on: this session's project, %s, is not one this machine's enrollment carries (%s), so "
-                 "nothing a session on another machine says would reach it: nothing was spawned. Run it from a "
-                 "session in a project the org shares" % (project.name, why))
+        c.refuse(why)
     reach(c)
+    alias, project = named
     return {"alias": alias or c.session[:8], "short": c.session[:8],
             "project": project.id, "project_name": project.name,
             "machine": sminos.host_name(), "session": c.session}
@@ -789,20 +821,29 @@ def reach(c):
         c.refuse(why)
 
 
-def devcloud(c):
-    """(f): devcloud's CLI, found as owned_by finds it, at DEVCLOUD_ON_MIN
-    or later (the copy SMINOS_DEVCLOUD names is taken at its word)."""
+def devcloud_found():
+    """(f)'s reading: (devcloud's CLI, found as owned_by finds it, ""), or (None, why the driver refuses it): none
+    found, or one older than DEVCLOUD_ON_MIN (the copy SMINOS_DEVCLOUD names is taken at its word)."""
     threads = sminos.threads_module()
     where, path = threads.find_devcloud()
     if where is None:
-        c.refuse("spawn --on: no devcloud CLI was found here (looked at: %s), and the devcloud plugin is what makes "
-                 "and reaches a VM: nothing was spawned" % path)
+        return None, ("spawn --on: no devcloud CLI was found here (looked at: %s), and the devcloud plugin is what "
+                      "makes and reaches a VM: nothing was spawned" % path)
     if where != "$SMINOS_DEVCLOUD":
         version = threads.plugin_version(path)
         if version is None or version < DEVCLOUD_ON_MIN:
-            c.refuse("spawn --on: the devcloud at %s is %s, and spawn --on needs %s or later: update the devcloud "
-                     "plugin; nothing was spawned" % (path, ".".join(map(str, version)) if version
-                                                      else "of no readable version", ".".join(map(str, DEVCLOUD_ON_MIN))))
+            return None, ("spawn --on: the devcloud at %s is %s, and spawn --on needs %s or later: update the devcloud "
+                          "plugin; nothing was spawned" % (path, ".".join(map(str, version)) if version
+                                                           else "of no readable version",
+                                                           ".".join(map(str, DEVCLOUD_ON_MIN))))
+    return path, ""
+
+
+def devcloud(c):
+    """(f): devcloud's CLI (devcloud_found), or the call refused."""
+    path, why = devcloud_found()
+    if why:
+        c.refuse(why)
     c.devcloud = path
 
 
