@@ -996,7 +996,7 @@ class Bridge:
                     # subscription ends and takes a fresh snapshot: the stream
                     # ending is the one discontinuity a subscriber sees.
                     if self.ready:
-                        self._end_subscribers()
+                        self._end_subscribers(resync=True)
                     self.ready = True
                     self.changed.notify_all()
                     continue
@@ -1054,8 +1054,10 @@ class Bridge:
             self.ended.popitem(last=False)
         return False
 
-    def _end_subscribers(self):
+    def _end_subscribers(self, resync=False):
         for sub in list(self.subscribers):
+            if resync and sub.only is not None and sub.only <= {"status"}:
+                continue   # it holds nothing a resync replaces: its line, if moved, is pushed (push_status)
             self.subscribers.discard(sub)
             sub.cut = True
             try:

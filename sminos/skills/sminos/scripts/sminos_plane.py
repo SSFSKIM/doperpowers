@@ -223,6 +223,9 @@ TOMBSTONE_MARGIN = 60.0   # s: a session that left this long before that time is
 DIFF_MAX = 4 << 20        # bytes of diff text; the rest is cut and said so
 GIT_TIMEOUT = 30
 PROBE_TIMEOUT = 1.0
+STATUS_EXPIRY = 75.0       # s: a status stream that says nothing this long is stale (the bridge says its line again
+#                            at least every sminos_bridge.STATUS_LEASE while its mod beats): closed, and probed
+STATUS_QUERY = "/events?only=status"   # the bridge's status line, pushed (E8); a bridge older than M5 ignores the query
 CONNECT_WAIT = 10.0       # s: the bridge holds GET /events until ready, at most 5 s
 NOT_READY_WINDOW = 5.0    # s: a 503 (not ready) is asked again this long, as `sminos watch` does
 # s: a running session's bridge socket that refuses the connect (nobody listens: its child was killed) is dialled
@@ -2501,6 +2504,12 @@ def record_body(rec):
     return {k: rec[k] for k in RECORD_FIELDS if k in rec} if rec is not None else None
 
 
+def push_wanted():
+    """Whether the uplink on the projection follows each bridge's pushed status line (E8) rather than probing it
+    every BRIDGE_RECHECK: SMINOS_BRIDGE_PUSH=0 is the rollback to probes alone."""
+    return os.environ.get("SMINOS_BRIDGE_PUSH", "1") != "0"
+
+
 class Bridges:
     """Whether each session's bridge answers (DX5's `GET /status` with its
     session id), learned off the uplink's thread: `answers` returns what is
@@ -2508,17 +2517,36 @@ class Bridges:
     BRIDGE_RECHECK old, one at a time per session, each on a thread of its
     own; a probe whose answer differs wakes the uplink. A bridge that listens
     and never answers holds only its own probe. Kept across streams. Probes
-    are numbered, across sessions, in the order they begin (`answering`)."""
+    are numbered, across sessions, in the order they begin (`answering`).
 
-    def __init__(self):
+    With `push` (the uplink on the projection, M5's E8), each bridge's status
+    line is followed instead (StatusStreams: one subscription a socket,
+    GET /events?only=status, on one thread for all of them): the
+    subscription's snapshot is its first answer, numbered as a probe begun
+    when it was asked for, and each line it pushes after is the answer as
+    it moves, so no probe falls due for it. A bridge whose snapshot carries
+    no status line (one older than M5), or that refuses the subscription, is
+    silent: probed as before, for as long as that socket stands. A stream
+    that ends (its child gone or replaced) or says nothing for
+    STATUS_EXPIRY is probed at once and followed again. A session `due`
+    is asked to keep in evidence (a reload's, sminos_rpc.effects, which
+    needs a probe begun after the op) is probed on the old cadence too."""
+
+    def __init__(self, push=False):
         self.lock = threading.Lock()
         # session → [socket inode, answered, probed at, probing, the child that answered (inode, pid), its
         # capabilities, the number of the probe that answered, the launch it named (O12 M7), the mode it
         # read (DX4 ModeReading)]
         self.held = {}
-        self.probes = 0   # probes begun
+        self.probes = 0   # probes begun (status subscriptions counted among them)
         self.wake = lambda: None
         self.changed = set()   # sessions whose answer moved since the uplink last took them (take_changed)
+        self.push = push
+        self.streams = StatusStreams(self) if push else None
+        self.streamed = {}     # session → (socket inode, the subscription's number): a stream that answered
+        self.asked = {}        # session → socket inode: a subscription asked for, not yet answered nor ended
+        self.silent = {}       # session → socket inode: a bridge that pushes no status line there (probed)
+        self.figures = {"subscriptions": 0, "pushed": 0, "streamEnds": 0, "silent": 0}
 
     def answers(self, sid, now, socks=None):
         """`socks`: the sessions with a socket in the bridges' directory as
@@ -2535,15 +2563,61 @@ class Bridges:
         except OSError:
             with self.lock:
                 self.held.pop(sid, None)
+                self.streamed.pop(sid, None)
+                self.asked.pop(sid, None)
             return False
         with self.lock:
             h = self.held.setdefault(sid, [ino, False, None, False, None, None, 0, None, None])
-            if not h[3] and (h[0] != ino or h[2] is None or now - h[2] >= BRIDGE_RECHECK):
+            if self.push and self.silent.get(sid) != ino and self.asked.get(sid) != ino \
+                    and (self.streamed.get(sid) or (None,))[0] != ino:
+                self.probes += 1
+                self.asked[sid] = ino
+                self.figures["subscriptions"] += 1
+                self.streams.follow(sid, bridge.endpoint(sid), ino, self.probes)
+            followed = (self.streamed.get(sid) or (None,))[0] == ino
+            if not h[3] and not followed and (h[0] != ino or h[2] is None or now - h[2] >= BRIDGE_RECHECK):
                 h[3] = True
                 self.probes += 1
                 threading.Thread(target=self.probe, args=(sid, bridge.endpoint(sid), ino, now, self.probes),
                                  name="plane-probe", daemon=True).start()
             return h[1]
+
+    def pushed(self, sid, ino, number, body):
+        """A status line from the session's stream (StatusStreams' thread): its snapshot's, or one pushed."""
+        caps = body["capabilities"] if isinstance(body.get("capabilities"), dict) else None
+        launch = body["launch"] if isinstance(body.get("launch"), str) and body["launch"] else None
+        mode = mode_reading(body)
+        with self.lock:
+            if self.asked.get(sid) == ino:
+                del self.asked[sid]
+            self.streamed[sid] = (ino, number)
+            self.figures["pushed"] += 1
+            h = self.held.get(sid)
+            if h is None or h[0] != ino:
+                h = self.held[sid] = [ino, False, None, False, None, None, 0, None, None]
+            changed = h[1] is not True or h[5] != caps or h[7] != launch or h[8] != mode
+            h[:] = [ino, True, time.monotonic(), h[3], [ino, body.get("pid")], caps, number, launch, mode]
+            if changed:
+                self.changed.add(sid)
+        if changed:
+            self.wake()
+
+    def ended(self, sid, ino, silent):
+        """The session's stream ended (StatusStreams' thread): `silent`, its bridge pushes no status line there
+        (probed from now on, for as long as that socket stands); else it is probed at once and followed again."""
+        with self.lock:
+            if self.asked.get(sid) == ino:
+                del self.asked[sid]
+            if (self.streamed.get(sid) or (None,))[0] == ino:
+                del self.streamed[sid]
+            self.figures["streamEnds"] += 1
+            if silent:
+                self.silent[sid] = ino
+                self.figures["silent"] += 1
+            h = self.held.get(sid)
+            if h is not None and h[0] == ino:
+                h[2] = time.monotonic() - BRIDGE_RECHECK   # due now: a probe, and a subscription with it
+        self.wake()
 
     def probe(self, sid, path, ino, now, number):
         answered, child, caps, launch, mode = False, None, None, None, None
@@ -2568,16 +2642,20 @@ class Bridges:
         if changed:
             self.wake()
 
-    def due(self, now):
+    def due(self, now, evidence=()):
         """(The sessions whose answer is BRIDGE_RECHECK old: a probe is due;
         when the next one falls due, or None.) The uplink on the projection
-        keeps P5 O9's probe cadence by these. A probe in flight is looked at
-        again within PROBE_TIMEOUT: its end wakes no one unless its answer
-        moved, and it sets the time the next one is due from."""
+        keeps P5 O9's probe cadence by these for a bridge it does not follow
+        by its pushed line, and for each session in `evidence` (a reload's).
+        A probe in flight is looked at again within PROBE_TIMEOUT: its end
+        wakes no one unless its answer moved, and it sets the time the next
+        one is due from."""
         with self.lock:
             out, nxt = set(), None
             for sid, h in self.held.items():
                 if h[2] is None and not h[3]:
+                    continue
+                if sid not in evidence and (self.streamed.get(sid) or (None,))[0] == h[0] and not h[3]:
                     continue
                 at = now + PROBE_TIMEOUT if h[3] else h[2] + BRIDGE_RECHECK
                 if at <= now and not h[3]:
@@ -2585,6 +2663,25 @@ class Bridges:
                 elif nxt is None or at < nxt:
                     nxt = at
             return out, nxt
+
+    def counts(self):
+        """For the uplink's status file: probes begun, subscriptions asked, streams ended, bridges found silent,
+        and how many are followed now (the lines pushed are not counted here: a quiet stream's lease would move
+        the file)."""
+        with self.lock:
+            return {"probes": self.probes, "followed": len(self.streamed), "push": self.push,
+                    **{k: v for k, v in self.figures.items() if k != "pushed"}}
+
+    def evidence_probe(self, sid, now):
+        """A probe begun now for a session kept in evidence (due's), its stream notwithstanding."""
+        with self.lock:
+            h = self.held.get(sid)
+            if h is None or h[3]:
+                return
+            h[3] = True
+            self.probes += 1
+            threading.Thread(target=self.probe, args=(sid, bridge.endpoint(sid), h[0], now, self.probes),
+                             name="plane-probe", daemon=True).start()
 
     def take_changed(self):
         """The sessions whose answer moved since the last take (the uplink on
@@ -2644,6 +2741,135 @@ def mode_reading(status):
     if isinstance(at, bool) or not isinstance(at, (int, float)) or at != at or at in (float("inf"), float("-inf")):
         return None
     return {"mode": mode, "at": at}
+
+
+class StatusStreams:
+    """One thread following every bridge's status line (E8: GET /events?only=status): a non-blocking
+    subscription a socket on one selector, so a quiet fleet of bridges costs one blocked thread and a
+    descriptor each, waking only when a line comes (a change, or the lease at most every STATUS_LEASE). Each
+    snapshot's `status` and each pushed line goes to Bridges.pushed; a stream that ends, that a bridge answers
+    with anything but 200, whose snapshot carries no line (a bridge older than M5: `silent`), or that says
+    nothing for STATUS_EXPIRY, to Bridges.ended."""
+
+    def __init__(self, bridges):
+        self.bridges = bridges
+        self.lock = threading.Lock()
+        self.new = []           # (sid, path, ino, number) to subscribe
+        self.thread = None
+        self.r, self.w = os.pipe()
+        os.set_blocking(self.r, False)
+        os.set_blocking(self.w, False)
+
+    def follow(self, sid, path, ino, number):
+        with self.lock:
+            self.new.append((sid, path, ino, number))
+            if self.thread is None:
+                self.thread = threading.Thread(target=self.run, name="plane-status", daemon=True)
+                self.thread.start()
+        try:
+            os.write(self.w, b"x")
+        except OSError:
+            pass
+
+    def run(self):
+        import selectors
+        sel = selectors.DefaultSelector()
+        sel.register(self.r, selectors.EVENT_READ, None)
+        live = {}   # socket → [sid, ino, number, buffer, head done, snapshot seen, last line (monotonic)]
+        while True:
+            now = time.monotonic()
+            deadlines = [st[6] + STATUS_EXPIRY for st in live.values()]
+            timeout = max(0.0, min(deadlines) - now) if deadlines else None
+            for key, _ in sel.select(timeout):
+                if key.data is None:
+                    try:
+                        while os.read(self.r, 4096):
+                            pass
+                    except OSError:
+                        pass
+                    with self.lock:
+                        new, self.new = self.new, []
+                    for sid, path, ino, number in new:
+                        s = self.open(path)
+                        if s is None:
+                            self.bridges.ended(sid, ino, False)
+                            continue
+                        live[s] = [sid, ino, number, b"", False, False, time.monotonic()]
+                        sel.register(s, selectors.EVENT_READ, "stream")
+                    continue
+                s = key.fileobj
+                st = live[s]
+                try:
+                    data = s.recv(65536)
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    data = b""
+                verdict = self.take(st, data) if data else ("end", False)
+                if verdict is not None:
+                    sel.unregister(s)
+                    s.close()
+                    del live[s]
+                    self.bridges.ended(st[0], st[1], verdict[1])
+            now = time.monotonic()
+            for s, st in list(live.items()):
+                if now - st[6] >= STATUS_EXPIRY:
+                    sel.unregister(s)
+                    s.close()
+                    del live[s]
+                    self.bridges.ended(st[0], st[1], False)
+
+    @staticmethod
+    def open(path):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.settimeout(PROBE_TIMEOUT)
+            s.connect(path)
+            s.sendall(("GET %s HTTP/1.1\r\nHost: bridge\r\nConnection: close\r\n\r\n" % STATUS_QUERY).encode())
+            s.setblocking(False)
+            return s
+        except OSError:
+            s.close()
+            return None
+
+    def take(self, st, data):
+        """Bytes read from one stream: None while it goes on, ("end", silent) once it is over."""
+        st[3] += data
+        st[6] = time.monotonic()
+        if not st[4]:
+            head, sep, rest = st[3].partition(b"\r\n\r\n")
+            if not sep:
+                return ("end", True) if len(st[3]) > 65536 else None
+            st[4], st[3] = True, rest
+            try:
+                code = int(head.split(b"\r\n", 1)[0].split()[1])
+            except (IndexError, ValueError):
+                return ("end", True)
+            if code == 503:
+                return ("end", False)   # not ready yet: probed, and followed again
+            if code != 200:
+                return ("end", True)
+        while b"\n" in st[3]:
+            line, st[3] = st[3].split(b"\n", 1)
+            if not line.strip():
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                return ("end", False)
+            if not isinstance(e, dict):
+                continue
+            if not st[5]:
+                st[5] = True
+                status = e.get("status") if e.get("type") == "snapshot" else None
+                if not (isinstance(status, dict) and status.get("session") == st[0]):
+                    return ("end", True)    # a bridge that pushes no status line
+                self.bridges.pushed(st[0], st[1], st[2], status)
+            elif e.get("type") == "status" and e.get("session") == st[0]:
+                self.bridges.pushed(st[0], st[1], st[2], e)
+        if len(st[3]) > bridge.BODY_MAX:
+            return ("end", False)
+        return None
 
 
 def _stat_key(path):

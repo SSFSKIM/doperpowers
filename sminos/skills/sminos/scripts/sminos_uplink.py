@@ -3667,7 +3667,7 @@ class Link:
             cands.append(mono + plane.WARM_EVERY)
         if self.warm_owed and self.plane.warmer.next_round is not None:
             cands.append(self.plane.warmer.next_round)
-        _, probe = self.plane.bridges.due(mono)
+        _, probe = self.plane.bridges.due(mono, self.rpcs.evidence())
         if probe is not None:
             cands.append(probe)
         due = self.nudge_due(mono)
@@ -3726,11 +3726,16 @@ class Link:
         if changed:
             self.want.presence |= self.sessions_projects(changed)
             self.want.members = True
-        probe, _ = self.plane.bridges.due(mono)   # P5 O9: a bridge's mode re-read every BRIDGE_RECHECK; an
-        if probe:                                  # answer that moved comes back as take_changed's
+        # P5 O9: a bridge's mode re-read every BRIDGE_RECHECK where it pushes no status line (one older than
+        # M5) and where a reload's evidence is owed; an answer that moved comes back as take_changed's.
+        evidence = self.rpcs.evidence()
+        probe, _ = self.plane.bridges.due(mono, evidence)
+        if probe:
             socks = self.socks()
             for sid in probe:
                 self.plane.bridges.answers(sid, mono, socks)
+                if sid in evidence:
+                    self.plane.bridges.evidence_probe(sid, mono)
         due = self.nudge_due(mono)
         if due is not None and mono >= due:
             # A nudge nothing specific accounted for: every open project's upload pass, every words and reach
@@ -3935,7 +3940,7 @@ class Link:
                            "lastDrained": win["lastDrained"]},
                 "reconciles": sminos.RECONCILES[0], "figures": dict(self.figures), "owed": len(self.owed),
                 "logs": dict(self.words_index.stats) if self.words_index is not None else None,   # E3: "whole" reads
-                "connection": self.generation}
+                "connection": self.generation, "bridges": self.plane.bridges.counts()}
 
     def write_status(self, force=False):
         """daemon/uplink-status.json, when what it says moved, at most every
@@ -4210,7 +4215,9 @@ class Kept:
     op again."""
 
     def __init__(self, cred, feed=None, words_index=None, watch=None):
-        self.bridges, self.warmer = plane.Bridges(), plane.Warmer()
+        # On the projection each bridge's pushed status line is followed (M5, E8; SMINOS_BRIDGE_PUSH=0: probes
+        # alone); the polling uplink keeps its probes.
+        self.bridges, self.warmer = plane.Bridges(push=feed is not None and plane.push_wanted()), plane.Warmer()
         self.feed, self.words_index, self.watch = feed, words_index, watch   # on the projection (M4)
         self.wake = lambda: None   # the connection's in hand (serve)
         self.cred = None

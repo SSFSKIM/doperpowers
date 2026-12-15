@@ -5425,6 +5425,50 @@ class UplinkOnRl10(unittest.TestCase):
                          "the same reading, read again, sends no presence")
         self.assertLess(reaches("plan", 1761000004000), plane.BRIDGE_RECHECK + 1.5)
 
+    def test_l_a_bridge_that_pushes_its_status_is_followed_not_probed(self):
+        """M5, E8's status line: the uplink on the projection follows a bridge's pushed line (its snapshot the
+        first answer) and probes it no more; a switch of mode reaches presence as it is pushed, not at a probe;
+        a bridge that pushes none (older than M5: here the scripted one) is probed as before."""
+        import sminos_uplink
+
+        def bridges():
+            try:
+                with open(sminos_uplink.status_path()) as f:
+                    return json.load(f).get("bridges") or {}
+            except (OSError, ValueError):
+                return {}
+
+        def until(fn, seconds):
+            end = time.monotonic() + seconds
+            while time.monotonic() < end and not fn():
+                time.sleep(0.1)
+            return fn()
+
+        self.fake.stop_bridge()
+        count = len(self.hub.messages())
+        self.fake.start_bridge(real=True)
+        self.assertIsNotNone(self.hub.wait(lambda ms: any(p["bridge"] for p in self.presences(ms[count:])), timeout=5))
+        self.assertTrue(until(lambda: bridges().get("followed", 0) >= 1, 10), bridges())
+        probes = bridges()["probes"]
+        time.sleep(3 * plane.BRIDGE_RECHECK + 1.5)
+        self.assertEqual(bridges()["probes"], probes, "no probe of a bridge whose line is followed: %s" % bridges())
+        count = len(self.hub.messages())
+        began = time.monotonic()
+        self.fake.post([{"type": "heartbeat", "state": {
+            "mainTurn": None, "isStreaming": False, "tools": [], "permissionMode": "acceptEdits",
+            "permissionModeAt": 1762000000000, "permissionModeFrom": "permission_mode_changed"}, "t": 0}])
+        got = self.hub.wait(lambda ms: any(p.get("mode") == {"mode": "acceptEdits", "at": 1762000000000}
+                                           for p in self.presences(ms[count:])), timeout=5)
+        self.assertIsNotNone(got, "the switch reached the session's presence")
+        self.assertLess(time.monotonic() - began, 1.5, "as it was pushed")
+        self.fake.stop_bridge()
+        self.fake.start_bridge(real=False)   # the scripted endpoint: no status line on its stream
+        self.assertTrue(until(lambda: bridges().get("silent", 0) >= 1, 10), bridges())
+        probes = bridges()["probes"]
+        time.sleep(2 * plane.BRIDGE_RECHECK + 1.5)
+        self.assertGreater(bridges()["probes"], probes, "a bridge that pushes nothing is probed on the old cadence")
+        self.fake.stop_bridge()
+
 
 if __name__ == "__main__":
     try:
