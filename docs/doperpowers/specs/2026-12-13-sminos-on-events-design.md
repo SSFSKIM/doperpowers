@@ -33,7 +33,7 @@ Terms:
 - [x] (2026-12-13) M2 — the projection's members, cursors, equivalence with `view_of` (shadow only; Outcomes, M2).
 - [x] (2026-12-14) M3 — `daemon run` on the projection: obligations and deadlines (the uplink on today's path until M4; Outcomes, M3).
 - [x] (2026-12-14) M4 — the uplink on baseline and deltas (switched; item 3's uplink bench run moved to M7 by the MacBook's load; Outcomes, M4).
-- [x] (2026-12-14) M5 — bridges and the Task Board (switched; item 2's per-session residual at live 3 moved to M7 by the MacBook's load; Outcomes, M5).
+- [x] (2026-12-14) M5 — bridges and the Task Board (switched; item 2's per-session residual measured at live 3 in a quiet window; Outcomes, M5).
 - [ ] M6 — the thin CLI.
 - [ ] M7 — scale acceptance on both platforms.
 
@@ -348,7 +348,7 @@ Each milestone lands on `main` as its own PR. New paths sit behind today's behav
 - A subscription or RPC for a row the feed lacks waits for its sync on the RL10 dispatch thread, up to 5 s while the provider is away (M4's review, recorded); defer it by sync id if the VM's traces show it.
 - The waiter, projection, feed and uplink tests on Python 3.10 (colima or the VM); M4's Linux run was CI's Ubuntu runners.
 **Also in this milestone (from M5):**
-- Item 2's per-session residual with the integrated bridges and mods: `bench_fleet.py` at live 3 on the MacBook, and at 30 and 300 on the VM. `tests/fleet_session.py` now reads the producer's files as tasks.tsx does and posts the bridge mod's heartbeat every 5 s, so the figure includes both. The MacBook's 1-minute load never fell under 15 during M5 (140 to 850).
+- Item 2's per-session residual at 30 and 300 on the VM, and on Linux (M5 measured it at live 3 on the MacBook only; Outcomes, M5). At live 3 a bridge is 0.010% of a core, so 300 bridges would be about 3% of a core: against item 2's 1% for the whole machine, the bridges' share is M7's to settle.
 - The bridge mod's heartbeat is now most of a quiet bridge's cost (Outcomes, M5: about 0.6 ms of the child's CPU and 9 context switches each, every 5 s). If the fleet puts it past item 2's share, slowing the heartbeat that is posted is the lever, not the mod's `beat()` callback around it: that callback also catches a missed session switch, rechecks an unknown turn state and refreshes agents and the catalog, which must keep their pace. On the receiving side, the status line's lease and the uplink's expiry depend on the posted heartbeat's timing.
 - The uplink's requests reader still takes every line of each bridge's unfiltered stream, the heartbeat-driven ones included. `only=` would narrow it, but the scripted endpoint of `fake_session` refuses a query path; measure the reader's share at 300 before narrowing it.
 - A store change rewrites every session's file (E8: the store's `seq` is in each answer), about 100 ms at 300 sessions (Outcomes, M5). Measure how often the fleet changes the store; this only matters if changes are frequent.
@@ -656,8 +656,19 @@ What it proved, against M0 (macOS, under a 1-minute load of 140 to 850; CPU-seco
 
 **A stated limit (agreed with the design session).** One engine record serves all of a session's dialogs. With two dialogs drawn at once, a terminal flip of waiting, then busy, then waiting closes both. Closing withdraws the remote offer only: no command or decision reaches the mod, and the request stays pending for the terminal (`test_two_dialogs_a_flip_between_them_withdraws_only_the_offer`).
 
+**Item 2's per-session residual, on the bench** (`bench_fleet.py --live 3 --scenarios quiet`, 60 s window, macOS, both copies run one after the other in a quiet window at a 1-minute load of 4.7 to 6.8; `~/.local/share/sminos-uplink-events/m5/bench-{m5,base}-3.{out,json}`). `tests/fleet_session.py` now reads the producer's files as tasks.tsx does and posts the bridge mod's heartbeat every 5 s, so both copies carry both.
+
+| per session, quiet | origin/main (M4) | M5 |
+|---|---|---|
+| bridge CPU | 0.071% | 0.010% |
+| bridge context switches | 18.1/s | 2.2/s |
+| bridge RSS, threads | 54.3 MB, 5 | 34.5 MB, 4 |
+| mod CPU (the `task status` it starts) | 0.194% | 0.000% |
+| mod launches | 0.050/s | 0 |
+
+For the whole machine at live 3, sminos fell from 2.86% to 1.74% of a core and from 96.8 to 27.5 context switches a second (daemon run 1.44% to 1.27%, the uplink 0.63% to 0.44% with 27.0 to 11.2 switches a second, its bridge probes gone). The residual per session is now the bridge child at about 0.010% of a core, most of it the mod's heartbeat, and the mod's in-process stats (not measurable on the bench: the stand-in runs outside the engine).
+
 Not proven here:
-- Item 2's per-session residual on the bench at live 3. The MacBook's load never fell under 15, so it moves to M7, and `fleet_session.py` now carries the mod's file reads and heartbeat for that run.
-- Linux ran on CI's Ubuntu runners only, and Python 3.10 nowhere.
+- The per-session residual at 30 and 300, and on Linux (M7). Linux ran on CI's Ubuntu runners only, and Python 3.10 nowhere.
 
 Retrospective: pending, at the initiative's end.

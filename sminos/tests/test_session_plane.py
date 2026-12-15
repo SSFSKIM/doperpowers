@@ -2697,6 +2697,17 @@ class PushedStatus(unittest.TestCase):
         self.answering_probe(sid, 1, 100.0, old, 111)
         self.assertTrue(b.held[sid][3], "and a stale end leaves the successor's probe running")
 
+    def test_a_socket_replaced_in_place_under_a_probe_is_probed_anew(self):
+        b, sid = self.b, self.sid
+        b.answers(sid, 100.0, {sid: 1})   # the first child's probe, in flight (the stub)
+        old = b.probing[sid]
+        b.answers(sid, 100.5, {sid: 2})   # replaced in place by an older child: never seen missing, never pushing
+        new = b.probing.get(sid)
+        self.assertNotEqual(new, old, "the new socket probed at once")
+        self.answering_probe(sid, 2, 100.5, new, 222)
+        self.answering_probe(sid, 1, 100.0, old, 111)
+        self.assertEqual(b.answering(sid)[0], [2, 222], "the first child's late answer does not come back")
+
     def test_a_reloads_evidence_is_paced_by_its_own_probes_and_kept_across_lines(self):
         b, sid = self.b, self.sid
         b.answers(sid, 100.0, {sid: 1})

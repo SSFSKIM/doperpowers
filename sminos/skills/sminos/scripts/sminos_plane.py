@@ -2583,6 +2583,11 @@ class Bridges:
             return False
         with self.lock:
             h = self.held.setdefault(sid, [ino, False, None, False, None, None, 0, None, None])
+            if h[0] != ino and h[3]:
+                # The socket replaced in place (os.replace: never seen missing) under a probe of the one before:
+                # that probe's end is no answer for this one, and this one is probed now.
+                self.probing.pop(sid, None)
+                h[3] = False
             if (self.streamed.get(sid) or (None,))[0] not in (None, ino):
                 del self.streamed[sid]   # its socket replaced: that stream no longer speaks for the session
             if self.push and self.silent.get(sid) != ino and (self.asked.get(sid) or (None,))[0] != ino \
