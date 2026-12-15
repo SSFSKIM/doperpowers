@@ -1060,8 +1060,8 @@ class Queries:
         decided the event answers at once; else the files are read (the
         append's poke may not have been told yet), the recipient's next pass
         runs `due`, and the first pass done that decided the event, or that
-        began after the ask, answers; at once with nothing done when no
-        pass is to run (nothing of it owed: settled before any here)."""
+        was made after the ask, answers; "today" when no pass is to run
+        (nothing of it owed here: turned)."""
         import sminos
         try:
             p = unpack(sminos.Project, ask["project"])
@@ -1088,14 +1088,17 @@ class Queries:
     def turned(self, pid):
         """After a project's log turn on the loop's thread: an asked
         recipient whose pass neither runs nor waits to run was given none
-        (nothing of it owed: settled meanwhile), answered with nothing done."""
+        (nothing of it owed here: settled meanwhile, or words the endpoint
+        decides), answered "today": the child's own pass says what today's
+        says of it (sent elsewhere, or recorded for the endpoint's verdict),
+        at the cost of a pass that finds nothing to push."""
         d = self.loop.deliveries
         for key in [k for k in self.delivering if k[0] == pid]:
             if not d.busy(key) and key not in d.again:
                 d.due_keys.discard(key)
                 d.scripts.pop(key, None)
                 for link, ask, _after, _w, _s in self.delivering.pop(key):
-                    answer(link, ask, {"t": "result", "result": {"delivered": 0, "pending": 0, "outcomes": []}})
+                    answer(link, ask, {"t": "today", "why": "no pass owed"})
 
     def done(self, job, result, error, number, due):
         """A pass's done, on the loop's thread: kept a while (RECENT) when it
