@@ -835,6 +835,28 @@ class Units(unittest.TestCase):
                 self.assertFalse(got["paced"]("s1", "hub/m", entry, e), "due again once PUSH_PACE went by")
 
 
+    def test_a_standalone_delivery_meeting_a_held_lock_leaves_it_owed(self):
+        link, uplink, _ = self.link()
+        link.feed.mode = "standalone"
+        link.owed, link.deferred_now = {}, set()
+        lock = os.path.join(tempfile.mkdtemp(prefix="l", dir=BASE), "delivered.lock")
+        holder = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nf = open(sys.argv[1], 'a')\n"
+                                   "fcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(3)", lock],
+                                  stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.wait)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+
+        def deliver_standalone(hl):
+            with uplink.sminos.flocked(lock):   # deliver_next's recipient lock
+                return False
+        link.deliver_standalone = deliver_standalone
+        hl = types.SimpleNamespace(project=types.SimpleNamespace(id="p1", name="p1"))
+        began = time.monotonic()
+        link.deliver_owed_here(hl)
+        self.assertLess(time.monotonic() - began, 1.0, "the RL10 thread waited out another process's lock")
+        self.assertIn(("deliver", "p1"), link.owed)
+
+
 class Window(Machine):
     """item 9's upload window across a restart of `daemon run`."""
 

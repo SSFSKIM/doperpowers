@@ -183,6 +183,7 @@ WORDS_TIMES = "SMINOS_WORDS_TIMES"
 # nothing above that is a period (POLL, SCAN_EVERY, UPLOAD_EVERY, CHECKOUTS_EVERY, WORDS_EVERY, the plane's
 # PRESENCE_EVERY and MEMBERS_*) runs there. SMINOS_UPLINK_LOOP=poll (or SMINOS_DAEMON_LOOP=tick) keeps the polling
 # uplink whole: the rollback, until M7 retires it.
+LOCK_WAIT = 0.05           # s a standalone delivery waits for a lock another process holds (daemon run's LOCK_WAIT)
 PUSH_PACE = 5.0           # s a standalone uplink's failed push waits before it is pushed again (daemon run's interval)
 FOLLOWUPS = 3             # reacts a react's own asks run at once, in a row, before they wait RETRY_FIRST
 RETRY_FIRST = 0.5         # an owed scope runs again after this, doubling while it stays unclean, up to the backstop
@@ -3419,11 +3420,20 @@ class Link:
         doubling to the backstop) while anything stays owed or it failed;
         no daemon runs here to deliver it otherwise."""
         scope = ("deliver", hl.project.id)
+        # On the RL10 thread: a recipient's lock another process holds is waited for at most LOCK_WAIT, as daemon
+        # run's loop bounds its own (sminos.bound_locks); what it left is owed (sminos.deferred), never waited out.
+        sminos.deferred_reset()
+        sminos.bound_locks(LOCK_WAIT)
         try:
             pending = self.deliver_standalone(hl)
+        except sminos.LockBusy:
+            pending = True
         except (Exception, SystemExit) as e:  # noqa: BLE001 — owed still, run again at its pace
             log("delivering what was imported into %s failed: %r" % (hl.project.name, e))
             pending = True
+        finally:
+            sminos.bound_locks(None)
+        pending = pending or sminos.deferred() > 0
         if pending:
             self.deferred_now.discard(scope)   # owed again however this react or an earlier one left it
             self.defer(scope)
