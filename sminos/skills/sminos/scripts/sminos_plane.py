@@ -2554,7 +2554,7 @@ class Bridges:
         self.subscribed = {}   # session → (socket inode, when its last subscription there was asked, monotonic)
         self.pushed_at = {}    # session → when its stream last pushed a line (monotonic)
         self.evidence_at = {}  # session → when its last probe for a reload's evidence began (monotonic): its pace
-        self.probing = {}      # session → the number of its probe in flight: only that one's end is its answer
+        self.probing = {}      # session → (socket inode, number) of its probe in flight: only that one's end answers
         self.silent = {}       # session → socket inode: a bridge that pushes no status line there (probed)
         self.figures = {"subscriptions": 0, "pushed": 0, "streamEnds": 0, "silent": 0}
 
@@ -2583,9 +2583,10 @@ class Bridges:
             return False
         with self.lock:
             h = self.held.setdefault(sid, [ino, False, None, False, None, None, 0, None, None])
-            if h[0] != ino and h[3]:
+            if h[3] and (self.probing.get(sid) or (ino,))[0] != ino:
                 # The socket replaced in place (os.replace: never seen missing) under a probe of the one before:
-                # that probe's end is no answer for this one, and this one is probed now.
+                # that probe's end is no answer for this one, and this one is probed now (once: its own probe
+                # names this inode).
                 self.probing.pop(sid, None)
                 h[3] = False
             if (self.streamed.get(sid) or (None,))[0] not in (None, ino):
@@ -2603,7 +2604,7 @@ class Bridges:
             if not h[3] and not followed and (h[0] != ino or h[2] is None or now - h[2] >= BRIDGE_RECHECK):
                 h[3] = True
                 self.probes += 1
-                self.probing[sid] = self.probes
+                self.probing[sid] = (ino, self.probes)
                 threading.Thread(target=self.probe, args=(sid, bridge.endpoint(sid), ino, now, self.probes),
                                  name="plane-probe", daemon=True).start()
             return h[1]
@@ -2667,7 +2668,7 @@ class Bridges:
             pass
         with self.lock:
             h = self.held.get(sid)
-            if h is None or self.probing.get(sid) != number:
+            if h is None or self.probing.get(sid) != (ino, number):
                 return   # not the session's probe in flight (its socket since gone or replaced): nothing of it is kept
             del self.probing[sid]
             if (self.streamed.get(sid) or (None,))[0] == ino == h[0] \
@@ -2730,7 +2731,7 @@ class Bridges:
                 return
             h[3] = True
             self.probes += 1
-            self.probing[sid] = self.probes
+            self.probing[sid] = (h[0], self.probes)
             self.evidence_at[sid] = now
             threading.Thread(target=self.probe, args=(sid, bridge.endpoint(sid), h[0], now, self.probes),
                              name="plane-probe", daemon=True).start()
