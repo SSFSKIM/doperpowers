@@ -185,8 +185,15 @@ class StatusFiles(Rig):
         self.assertEqual(f["status"]["board"], {"url": "http://127.0.0.1:9/local"})
         self.assertEqual(f["remoteBoard"], {"url": "https://board.example/remote"})
         self.assertTrue(self.agrees(s1))
-        with mock.patch.dict(os.environ, {"SSH_CONNECTION": "10.0.0.2 50000 10.0.0.1 22"}):
-            self.assertEqual(tasks.board_of(), f["remoteBoard"], "the address task status gives over SSH")
+
+        def mods_answer(ssh):
+            """What tasks.tsx takes from the file in a session with that SSH_CONNECTION (its fromFiles)."""
+            return dict(f["status"], board=f["remoteBoard"]) if ssh else f["status"]
+        # Whatever address the client reached this machine by (its tailnet, its LAN): the rule asks only whether
+        # the session is over SSH, so one remoteBoard is every such session's answer.
+        for ssh in ("", "100.101.102.103 50000 100.64.0.7 22", "192.168.1.20 50001 192.168.1.10 22"):
+            told = json.loads(self.ok("status", "--session", s1, "--json", env={"SSH_CONNECTION": ssh}))
+            self.assertEqual(mods_answer(ssh), told, "the mod's answer is task status's under SSH_CONNECTION=%r" % ssh)
 
     def test_g_a_failed_write_stays_owed_whole_and_no_mark_is_stamped_meanwhile(self):
         """A board that came while no file could be written: once they can, every file has it (the address is

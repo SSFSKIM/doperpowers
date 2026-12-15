@@ -14,7 +14,10 @@ A session's file is written (whole, by rename) only when its answer changes in m
 included (the mod's first-adoption notification floor reads it), and removed once the session is no longer
 live. `status` is the answer for a session local to this machine; the board's address depends on the asker's
 environment (`SSH_CONNECTION`, board_registrations), which the daemon's own is not, so the file carries the
-address for a session over SSH beside it, and a mod in such a session reads that one as its `board`. The mark is the producer's: `v` the protocol it writes, `epoch` new at every image of `daemon run`
+address for a session over SSH beside it, and a mod in such a session reads that one as its `board`. One such
+address serves every session over SSH: the rule asks only whether `SSH_CONNECTION` is set, never which of this
+machine's addresses (its tailnet's, its LAN's) the client reached, so no session's answer depends on its own
+connection. A rule that came to read the connection would have to put its candidates in the file instead. The mark is the producer's: `v` the protocol it writes, `epoch` new at every image of `daemon run`
 (EPOCH, minted at import, so a restart in place, which keeps the pid and its start, has a new one), `pass` the
 last moment the producer was current over the Task Board's inputs. The mod trusts a session's file only while
 the mark names a protocol it reads, the file's epoch is the mark's and `pass` is at most FRESH_MS old; otherwise
