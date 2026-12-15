@@ -430,6 +430,7 @@ class Nudges(unittest.TestCase):
         link.opened = {"p1", "p2"}
         link.figures = __import__("collections").Counter()
         link.nudge_at, link.specific_at, link.fanout_at = None, -1e9, -1e9
+        link.unlisted = {}
         link.words_index, link.serves_channels = None, False
         return link, uplink
 
