@@ -49,7 +49,6 @@ hints are lost without one (what a dead watch looks like from here).
 """
 
 import ctypes
-import ctypes.util
 import errno
 import heapq
 import itertools
@@ -358,6 +357,7 @@ else:
                 return lib
             except (OSError, AttributeError):
                 pass
+        import ctypes.util
         return ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
 
     _libc = _load_libc()

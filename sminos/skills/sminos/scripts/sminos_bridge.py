@@ -160,7 +160,6 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import sminos as S
 import sminos_holder as H
-import sminos_waiter as W
 
 PROTOCOL = 1
 SOCKET_PATH_MAX = 103          # sun_path on macOS (104 with the NUL); Linux allows 107
@@ -2028,6 +2027,9 @@ class Idle:
 
     def __init__(self, bridge, server, parent, path, mine):
         self.b, self.server, self.parent, self.path, self.mine = bridge, server, parent, path, mine
+        # Imported here, by the child alone: the modules that import this one for its helpers (the manager,
+        # the uplink) never load the waiter's platform half (ctypes, libc) for it.
+        import sminos_waiter as W
         self.w = W.Waiter(lazy_inotify=True)
         self.armed = False       # the watch on the record stands
         self.polling = False     # its PRESENCE_EVERY read is due instead
