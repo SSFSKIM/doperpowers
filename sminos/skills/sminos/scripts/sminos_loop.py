@@ -485,29 +485,32 @@ class Deliveries:
         self.stats = {"passes": 0, "paced": 0, "failed": 0, "max_ms": 0.0}
         # A sender's call served by the executor (sminos_executor.Queries.deliver): its recipient's next pass runs
         # as that call's own would (`due`, unpaced, its reply line naming the sender's CLI), and is told when done.
-        self.started = 0          # passes begun, numbered: an ask is answered by a pass begun after it
-        self.due_keys = set()     # keys whose next pass is a sender's call
+        self.made = 0             # passes made, numbered as each takes its snapshot of the log (submit): an ask is
+        #                           answered by a pass made after it, which read what the ask's sync read
+        self.due_keys = set()     # keys whose next pass made is a sender's call
         self.scripts = {}         # key → the sender's scripts directory, for that pass's frames
 
     def busy(self, key):
-        return key in self.running or any(j.key == key for j in self.queue)
+        return key in self.running or any(q[0].key == key for q in self.queue)
 
     def submit(self, job):
+        """On the loop's thread, the job made with its snapshot of the log
+        just now: numbered here, and a sender's call's (due) here, so an ask
+        is answered only by a pass that could see its event."""
         if self.busy(job.key):
             self.again.add(job.key)
             return
-        self.queue.append(job)
+        self.made += 1
+        due = job.key in self.due_keys
+        self.due_keys.discard(job.key)
+        self.queue.append((job, self.made, due, self.scripts.pop(job.key, None) if due else None))
         self._start()
 
     def _start(self):
         while self.queue and len(self.running) < self.workers and not self.closed:
-            job = self.queue.popleft()
+            job, number, due, scripts = self.queue.popleft()
             self.running.add(job.key)
-            self.started += 1
-            due = job.key in self.due_keys
-            self.due_keys.discard(job.key)
-            t = threading.Thread(target=self._run, args=(job, self.started, due, self.scripts.pop(job.key, None)),
-                                 name="delivery", daemon=True)
+            t = threading.Thread(target=self._run, args=(job, number, due, scripts), name="delivery", daemon=True)
             self.threads.add(t)
             t.start()
 
@@ -561,14 +564,14 @@ class Deliveries:
             sminos.REPLY_CLI.dir = None
         ms = (time.monotonic() - began) * 1000
         self.threads.discard(threading.current_thread())
-        self.loop.post(("done", job, result, error, after, ms, number))
+        self.loop.post(("done", job, result, error, after, ms, number, due))
 
-    def done(self, job, result, error, after, ms, number=0):
+    def done(self, job, result, error, after, ms, number=0, due=False):
         """On the loop's thread: what the pass left, each obligation given its
         reason to run again (E5)."""
         self.running.discard(job.key)
         self.stats["passes"] += 1
-        self.loop.queries.done(job, result, error, number)
+        self.loop.queries.done(job, result, error, number, due)
         self.stats["max_ms"] = max(self.stats["max_ms"], round(ms, 1))
         loop, D = self.loop, self.loop.D
         project, sid = job.project, job.member.session
@@ -624,7 +627,7 @@ class Deliveries:
 class Loop:
     """`daemon run`'s loop on the projection (the module docstring)."""
 
-    def __init__(self, projection, interval=5.0, log=None, out=None, feed=None):
+    def __init__(self, projection, interval=5.0, log=None, out=None, feed=None, queries=False):
         import sminos_daemon as D
         self.D = D
         self.server = feed        # sminos_feed.Server: the uplink's baseline and deltas, served from this loop (M4)
@@ -646,7 +649,8 @@ class Loop:
         self.members = members_mod.Members(self.logs, forks=lambda: self.inputs.forks)
         self.deliveries = Deliveries(self)
         self.queries = sminos.sibling_module("sminos_executor").Queries(self)   # the thin CLI's asks (M6)
-        self.query_server = None  # sminos_executor.QueryServer, at install
+        self.query_server = None  # sminos_executor.QueryServer, at install, where `queries` (an executor runs)
+        self.serve_queries = queries
         self.barriers = []        # (token, coverage): the waiter's barriers, answered once the batch drained
         self.cv = threading.Condition()
         self.inbox = collections.deque()
@@ -825,10 +829,10 @@ class Loop:
             for sid in self.p.sessions.live():
                 self.feed.on_presence(sid)
             self.server.attach(self.feed, lambda sub, ident, pid: self.post(("feed-sync", sub, ident, pid)))
-        executor = sminos.sibling_module("sminos_executor")
-        if executor.enabled():
+        if self.serve_queries:
             try:
-                self.query_server = executor.QueryServer(self.p.home, self.post).start()
+                self.query_server = sminos.sibling_module("sminos_executor").QueryServer(
+                    os.path.abspath(sminos.root()), self.post).start()
             except OSError as e:
                 self.log("daemon run: the thin CLI's queries could not be served (%s): its calls resolve and deliver "
                          "today's way" % e)

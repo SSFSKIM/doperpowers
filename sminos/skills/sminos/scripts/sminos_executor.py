@@ -778,11 +778,57 @@ class Served:
 # ------------------------------------------------------------ daemon run's side: the children's asks
 
 
+class Link:
+    """One child's connection on daemon run's side: answers queued by any
+    thread (the loop's, never blocked by a child that does not read) and
+    written by its own writer thread; reads stay the reader's alone."""
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.out = collections.deque()
+        self.cv = threading.Condition()
+        self.closed = False
+        threading.Thread(target=self._write, name="query-write", daemon=True).start()
+
+    def put(self, msg):
+        with self.cv:
+            if not self.closed:
+                self.out.append(msg)
+                self.cv.notify()
+
+    def close(self):
+        with self.cv:
+            self.closed = True
+            self.cv.notify()
+
+    def _write(self):
+        try:
+            while True:
+                with self.cv:
+                    while not self.out and not self.closed:
+                        self.cv.wait()
+                    if not self.out:
+                        return
+                    msg = self.out.popleft()
+                _send(self.conn, msg)
+        except (OSError, ValueError):
+            pass
+        finally:
+            with self.cv:
+                self.closed = True
+                self.out.clear()
+            try:
+                self.conn.close()
+            except OSError:
+                pass
+
+
 class QueryServer:
     """`daemon/query.sock` in `daemon run`: one thread accepts, one reads
-    each child's asks and posts each to the loop (`post(("query", conn,
-    ask))`), which answers through `answer` from its own thread or a
-    delivery's done. Owner-only; another uid is refused."""
+    each child's asks and posts each to the loop (`post(("query", link,
+    ask))`), which answers through `answer` (a Link's queue) from its own
+    thread or a delivery's done. Owner-only; another uid, or one not
+    known, is refused."""
 
     def __init__(self, home, post):
         self.path = sock_path(home, QUERY_SOCKET)
@@ -816,10 +862,13 @@ class QueryServer:
             threading.Thread(target=self._serve, args=(conn,), name="query-serve", daemon=True).start()
 
     def _serve(self, conn):
+        link = None
         try:
             uid, _pid = peer(conn)
-            if uid is not None and uid != os.getuid():
+            if uid != os.getuid():
+                conn.close()
                 return
+            link = Link(conn)
             f = conn.makefile("rb")
             while True:
                 line = f.readline(LINE_MAX)
@@ -831,26 +880,19 @@ class QueryServer:
                     continue
                 if isinstance(ask, dict):
                     if ask.get("v") != PROTOCOL:
-                        answer(conn, ask, {"t": "today", "why": "protocol %d only" % PROTOCOL})
+                        answer(link, ask, {"t": "today", "why": "protocol %d only" % PROTOCOL})
                         continue
-                    self.post(("query", conn, ask))
+                    self.post(("query", link, ask))
         except OSError:
             pass
         finally:
-            try:
-                conn.close()
-            except OSError:
-                pass
+            if link is not None:
+                link.close()   # its writer closes the socket once what is queued is written
 
 
-def answer(conn, ask, msg):
-    """Any thread: an answer to one ask; a child that is gone, or that does
-    not take it at once, is no one's to wait for."""
-    try:
-        conn.settimeout(1.0)
-        _send(conn, dict(msg, id=ask.get("id")))
-    except (OSError, ValueError):
-        pass
+def answer(link, ask, msg):
+    """Any thread: an answer to one ask, queued on its child's Link."""
+    link.put(dict(msg, id=ask.get("id")))
 
 
 class Queries:
@@ -860,24 +902,25 @@ class Queries:
 
     def __init__(self, loop):
         self.loop = loop
-        self.waiting = {}        # barrier token → [(conn, ask)]
-        self.names = None        # known_logs, until a registration or seat moves or a pass
-        self.delivering = collections.defaultdict(list)   # (project id, session) → [(conn, ask, after, writer, seq)]
+        self.waiting = {}        # barrier token → [(link, ask)]
+        self.names = None        # (known_logs, its seats' checkouts' signature), until a registration or seat moves
+        #                          or a pass
+        self.delivering = collections.defaultdict(list)   # (project id, session) → [(link, ask, after, writer, seq)]
         self.recent = {}         # (project id, session) → [(monotonic, a pass's result that decided anything)]
         self.stats = collections.Counter()
         self.n = 0
 
-    def ask(self, conn, ask):
+    def ask(self, link, ask):
         t = ask.get("t")
         if t in ("resolve", "channel"):
             self.n += 1
             token = ("query", self.n)
-            self.waiting[token] = (conn, ask)
+            self.waiting[token] = (link, ask)
             self.loop.p.barrier(token)
         elif t == "deliver":
-            self.deliver(conn, ask)
+            self.deliver(link, ask)
         else:
-            answer(conn, ask, {"t": "today", "why": "unknown ask"})
+            answer(link, ask, {"t": "today", "why": "unknown ask"})
 
     def barrier(self, token, coverage):
         """On the loop's thread, every fact before the ask taken (the batch
@@ -885,10 +928,10 @@ class Queries:
         held = self.waiting.pop(token, None)
         if held is None:
             return
-        conn, ask = held
+        link, ask = held
         if coverage != "full":
             self.stats["today: coverage"] += 1
-            answer(conn, ask, {"t": "today", "why": "coverage %s" % coverage})
+            answer(link, ask, {"t": "today", "why": "coverage %s" % coverage})
             return
         try:
             got = self.channel(ask) if ask.get("t") == "channel" else self.resolve(ask)
@@ -899,24 +942,42 @@ class Queries:
             sminos.daemon_log("query: %s failed: %r" % (ask.get("t"), e))
             got = {"t": "today", "why": "failed"}
         self.stats[got["t"] if got["t"] != "today" else "today: " + got.get("why", "")] += 1
-        answer(conn, ask, got)
+        answer(link, ask, got)
 
     def moved(self):
         """A registration or a seat moved, or a pass looked: the name index drawn again at its next use."""
         self.names = None
 
     def _names(self):
+        """known_logs as the loop holds it, or None where it may not stand:
+        a seat's checkout moved (its .smns or git, a T1 input nothing
+        watches, by resolution_sig) since the index was drawn, and the loop
+        has not resolved it again (its next pass, which calls moved)."""
         import sminos
+        sig = self._seats_sig()
         if self.names is None:
-            self.names = sminos.known_logs(self.loop.inputs.seats)
-        return self.names
+            self.names = (sminos.known_logs(self.loop.inputs.seats), sig)
+        return self.names[0] if self.names[1] == sig else None
+
+    def _seats_sig(self):
+        import sminos
+        loop_mod = sys.modules.get("sminos_loop") or sminos.sibling_module("sminos_loop")
+        memo = {}
+        out = []
+        for s in self.loop.inputs.seats or ():
+            cwd = s.get("cwd") if isinstance(s, dict) else None
+            out.append(loop_mod.resolution_sig(cwd, memo) if isinstance(cwd, str) and cwd else None)
+        return tuple(out)
 
     def channel(self, ask):
         import sminos
         q = ask.get("q")
         if not isinstance(q, str) or not q or sminos.is_channel_id(q):
             return {"t": "today", "why": "channel id"}
-        out, clash = sminos._name_tiers(q, self._names())
+        names = self._names()
+        if names is None:
+            return {"t": "today", "why": "a seat's checkout moved"}
+        out, clash = sminos._name_tiers(q, names)
         if clash or (out and sminos.is_channel_id(out[0].id)):
             return {"t": "today", "why": "channel or clash"}
         return {"t": "none"}
@@ -934,7 +995,10 @@ class Queries:
         if q:
             if sminos.is_channel_id(q):
                 return {"t": "today", "why": "channel id"}
-            tiers, clash = sminos._name_tiers(q, self._names())
+            names = self._names()
+            if names is None:
+                return {"t": "today", "why": "a seat's checkout moved"}
+            tiers, clash = sminos._name_tiers(q, names)
             if clash or not tiers or sminos.is_channel_id(tiers[0].id):
                 return {"t": "today", "why": "name"}
             tiers = [p for p in tiers if not sminos.org_retired(p.id)]
@@ -951,7 +1015,9 @@ class Queries:
         home = unpack(sminos.Project, ask["home"])
         if sminos.is_channel_id(home.id):
             return {"t": "today", "why": "channel"}
-        if sid and sminos.channels_module().shared_rows(sid):
+        if sid and any(sminos.is_channel_id(c) for c in sminos.channels_module().channels_of(sid)):
+            # Its channels' rosters are looked up too (shared_rows): today's code in the child, never a sweep of
+            # every roster on this thread.
             return {"t": "today", "why": "in channels"}
         v = self._view(home)
         if v is None:
@@ -967,7 +1033,7 @@ class Queries:
 
     # --------------------------------------------------- delivery
 
-    def deliver(self, conn, ask):
+    def deliver(self, link, ask):
         """The recipient's pass for the sender's own call. The pass that
         settles the call's event answers it, whoever asked for that pass:
         the append's own poke has most often started one before the ask
@@ -983,16 +1049,16 @@ class Queries:
             p = unpack(sminos.Project, ask["project"])
             sid, writer, seq = ask["session"], ask["writer"], ask["seq"]
         except (KeyError, TypeError, ValueError, EOFError):
-            answer(conn, ask, {"t": "today"})
+            answer(link, ask, {"t": "today"})
             return
         key = (p.id, sid)
         self.stats["deliver"] += 1
-        for at, result in self.recent.get(key, ()):
-            if time.monotonic() - at < RECENT and _decides(result, writer, seq):
-                answer(conn, ask, {"t": "result", "result": result})
+        for at, result, due in self.recent.get(key, ()):
+            if time.monotonic() - at < RECENT and _decides(result, writer, seq, due):
+                answer(link, ask, {"t": "result", "result": result})
                 return
         d = self.loop.deliveries
-        self.delivering[key].append((conn, ask, d.started, writer, seq))
+        self.delivering[key].append((link, ask, d.made, writer, seq))
         d.due_keys.add(key)
         if isinstance(ask.get("scripts"), str) and ask["scripts"]:
             d.scripts[key] = ask["scripts"]
@@ -1008,19 +1074,21 @@ class Queries:
             if not d.busy(key) and key not in d.again:
                 d.due_keys.discard(key)
                 d.scripts.pop(key, None)
-                for conn, ask, _after, _w, _s in self.delivering.pop(key):
-                    answer(conn, ask, {"t": "result", "result": {"delivered": 0, "pending": 0, "outcomes": []}})
+                for link, ask, _after, _w, _s in self.delivering.pop(key):
+                    answer(link, ask, {"t": "result", "result": {"delivered": 0, "pending": 0, "outcomes": []}})
 
-    def done(self, job, result, error, started):
+    def done(self, job, result, error, number, due):
         """A pass's done, on the loop's thread: kept a while (RECENT) when it
-        decided anything, and the answer of each ask it decided or that was
-        made before it began."""
+        decided anything, and the answer of each ask it decided (a hold
+        only from a sender's own pass, `due`: today's call is not held by a
+        failed wake's schedule) or that was made before its snapshot."""
         ok = error is None and isinstance(result, dict)
+        if ok:
+            result = _slim(result)
         if ok and result.get("outcomes"):
-            result = _jsonable(result)
             now = time.monotonic()
-            kept = [(at, r) for at, r in self.recent.get(job.key, ()) if now - at < RECENT][-7:]
-            self.recent[job.key] = kept + [(now, result)]
+            kept = [x for x in self.recent.get(job.key, ()) if now - x[0] < RECENT][-7:]
+            self.recent[job.key] = kept + [(now, result, due)]
             for k in [k for k, v in self.recent.items() if not v or now - v[-1][0] >= RECENT]:
                 del self.recent[k]
         held = self.delivering.get(job.key)
@@ -1028,11 +1096,11 @@ class Queries:
             return
         keep = []
         for item in held:
-            conn, ask, after, writer, seq = item
-            if ok and (_decides(result, writer, seq) or started > after):
-                answer(conn, ask, {"t": "result", "result": _jsonable(result)})
-            elif not ok and started > after:
-                answer(conn, ask, {"t": "today"})
+            link, ask, after, writer, seq = item
+            if ok and (_decides(result, writer, seq, due) or number > after):
+                answer(link, ask, {"t": "result", "result": result})
+            elif not ok and number > after:
+                answer(link, ask, {"t": "today"})
             else:
                 keep.append(item)
         if keep:
@@ -1045,14 +1113,25 @@ class Queries:
         return dict(self.stats)
 
 
-def _decides(result, writer, seq):
-    """Whether a pass's result says what became of the event (writer, seq)."""
+def _decides(result, writer, seq, due):
+    """Whether a pass's result says what became of the event (writer, seq)
+    as the sender's own pass would: a hold only from a `due` pass."""
     return any(isinstance(ev, dict) and ev.get("writer") == writer and ev.get("seq") == seq
-               for ev, _o in result.get("outcomes") or ())
+               and (due or not str(o).startswith("held:"))
+               for ev, o in result.get("outcomes") or ())
 
 
-def _jsonable(result):
-    return json.loads(json.dumps(result, default=str))
+def _slim(result):
+    """What deliver_say reads of a pass's result, and no more (no event's
+    body crosses the socket): counts, each outcome's event by writer and
+    seq, the gated events likewise."""
+    def ref(ev):
+        return {"writer": ev.get("writer"), "seq": ev.get("seq")} if isinstance(ev, dict) else {}
+    out = {k: result[k] for k in ("delivered", "pending") if isinstance(result.get(k), int)}
+    out["outcomes"] = [[ref(ev), str(o)] for ev, o in result.get("outcomes") or ()]
+    if result.get("gated"):
+        out["gated"] = [ref(ev) for ev in result["gated"]]
+    return out
 
 
 if __name__ == "__main__":

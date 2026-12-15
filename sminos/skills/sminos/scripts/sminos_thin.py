@@ -150,6 +150,7 @@ def call(argv):
     root = home(os.environ)
     if root is None:
         return False
+    fds = _fds()   # before the socket, which takes the lowest free number: a closed 0 would be it
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         s.settimeout(READY_WAIT)
@@ -157,7 +158,7 @@ def call(argv):
         req = {"t": "call", "v": PROTOCOL, "argv": list(argv), "env": dict(os.environ), "cwd": _cwd(), "ppid": os.getppid(),
                "scripts": os.path.dirname(os.path.realpath(__file__)), "executable": sys.executable,
                "argv0": sys.argv[0] if sys.argv else "", "stdio": _stdio()}
-        req["fds"] = fds = _fds()
+        req["fds"] = fds
         data = (json.dumps(req, separators=(",", ":"), ensure_ascii=False, default=str) + "\n").encode(
             "utf-8", "surrogateescape")
         sent = s.sendmsg([data], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))])

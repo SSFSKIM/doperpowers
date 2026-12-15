@@ -3500,7 +3500,7 @@ def run_loop(waiter, interval, stop, watch, code, uplink, feed=None, executor=No
     True when it returned because the restart in place failed or was
     refused (the caller exits); "tick" when the loop never started (its
     waiter failed or was not ready: the caller runs the tick's loop)."""
-    loop = sminos.sibling_module("sminos_loop").Loop(waiter, interval=interval, feed=feed)
+    loop = sminos.sibling_module("sminos_loop").Loop(waiter, interval=interval, feed=feed, queries=executor is not None)
     loop.watch = watch
     looked = [time.time()]
 
