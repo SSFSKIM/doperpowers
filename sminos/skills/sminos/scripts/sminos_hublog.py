@@ -83,6 +83,7 @@ Its writes are best effort, never stopping the frame in hand; one that would
 have lowered it removes the file instead (`keep`).
 """
 
+import bisect
 import fnmatch
 import glob
 import json
@@ -114,6 +115,12 @@ MESSAGE_MAX = 2000  # a rejection's message, as the hub admits it
 HOT_FOR = 600.0
 RACY_NS = 1_000_000_000
 RAN_KEEP = 256   # sessions past HOT_FOR the hot look's memory may hold before it is pruned
+# An own writer file's upload index (HubLog.events_past): a checkpoint at the first line UPLOAD_MARK or more past the
+# last, and the file's first bytes and its last line before the indexed end (at most UPLOAD_GUARD of it: it names its
+# writer and seq) checked when it grew.
+UPLOAD_MARK = 64 * 1024
+UPLOAD_HEAD = 512
+UPLOAD_GUARD = 4096
 # The reason an event that verifies is refused for its position (another event
 # holds it here, or it is spent).
 CONFLICT_REASON = "conflict"
@@ -356,6 +363,23 @@ def read_events(path):
         return []
 
 
+class UploadIndex:
+    """One own writer file's checkpoints as HubLog.events_past last read it:
+    its stat key and birth time, the offset through its last newline
+    (`end`) and the highest seq before it (`top`), its first bytes and
+    the line before `end` (`guard`), and line starts `offs` with the highest
+    seq before each (`tops`, never falling; the first is the file's start,
+    before any event)."""
+    __slots__ = ("key", "born", "end", "top", "head", "guard", "offs", "tops")
+
+    def __init__(self, key, born):
+        self.key, self.born, self.end, self.top, self.head, self.guard = key, born, 0, NO_SEQ, b"", b""
+        self.offs, self.tops = [0], [NO_SEQ]
+
+
+NO_SEQ = float("-inf")   # the highest seq before the first event
+
+
 def writer_and_last(path):
     """A writer file's writer (its first event's), last seq (its last
     well-formed line's, as an appender reads it) and first event's kind;
@@ -449,6 +473,8 @@ class HubLog:
         #                       host pass last walked it (Link.host_pass)
         self.own_names = None  # (machine, machine_identity() it was built from, the own names): is_own's
         self.host_listing = None  # ((host store dir, its inode, mtime_ns, ctime_ns), its writer files): host_paths
+        self.indexes = {}    # own writer file → its UploadIndex (events_past), kept while the file only grows
+        self.read_stats = {"bytes": 0, "whole": 0}   # what events_past read: its flatness test counts it
         self.reset()
 
     def reset(self):
@@ -1246,10 +1272,10 @@ class HubLog:
     def uploads(self, live=None, state=None):
         """`events` frames of this machine's writers the hub lacks, each with
         the (writer, seq) it brings the hub to, drawn as they are taken: each
-        writer's file is read, and its events sealed, only once the frames
-        before them were taken. Yields (frame, {writer: seq}). `live`: a hot
-        look (writers); `state`: uplink.json as the caller read it just
-        now."""
+        writer's file is read past what was sent (events_past), and its
+        events sealed, only once the frames before them were taken. Yields
+        (frame, {writer: seq}). `live`: a hot look (writers); `state`:
+        uplink.json as the caller read it just now."""
         if self.have is None:
             return
         batch, reach, size = [], {}, 0
@@ -1274,8 +1300,7 @@ class HubLog:
             if writer in self.stuck or last <= self.sent.get(writer, 0):
                 continue
             voids = voided.get(writer, ())
-            for e in sorted((e for e in read_events(path) if e["seq"] > self.sent.get(writer, 0)),
-                            key=lambda e: e["seq"]):
+            for e in sorted(self.events_past(path, self.sent.get(writer, 0)), key=lambda e: e["seq"]):
                 if e["seq"] in voids:
                     e = self.void_of(e)
                     if e is None:
@@ -1299,6 +1324,83 @@ class HubLog:
                 size += n
         if batch:
             yield frame()
+
+    def events_past(self, path, sent):
+        """The events of an own writer file whose seq is past `sent`, in the
+        file's order: what [e for e in read_events(path) if e["seq"] > sent]
+        gives, [] for a file that cannot be read, as read_events gives it.
+        Read from the latest of the file's checkpoints (UploadIndex) before
+        which no event's seq is past `sent`: exact by construction, so the
+        draw that follows an append reads what was appended, not the
+        writer's history. The index grows as the file is read, a
+        checkpoint at the first line UPLOAD_MARK or more past the last, so
+        a draw from below the indexed end reads at most that much and a
+        line before what it owes; the file is read whole
+        and indexed again when it is new to it, when its inode or birth
+        time (where the system keeps one), its first bytes or the line
+        before its indexed end moved, when it is shorter than when read, or
+        when its size is the same under another stat key (a rewrite in
+        place). Writers only append (sminos._append, import_event): a
+        rewrite in place that also grew between two reads and kept both
+        guards (the same event at the same offset), or kept the stat key,
+        is not seen, as the member layer's cursors do not see it
+        (sminos_members). A last line with no newline is parsed as
+        read_events takes it and never indexed. SMINOS_UPLOAD_READ=whole
+        reads the file whole, as before (the rollback, until M8's soak)."""
+        if os.environ.get("SMINOS_UPLOAD_READ") == "whole":
+            return [e for e in read_events(path) if e["seq"] > sent]
+        idx = self.indexes.get(path)
+        read = 0
+        try:
+            with open(path, "rb") as f:
+                st = os.fstat(f.fileno())
+                key = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                born = getattr(st, "st_birthtime", None)
+                if idx is not None and key != idx.key and not (
+                        st.st_ino == idx.key[0] and born == idx.born and st.st_size > idx.key[1]):
+                    idx = None
+                if idx is not None and key != idx.key:
+                    for at, want in ((0, idx.head), (idx.end - len(idx.guard), idx.guard)):
+                        if want:
+                            f.seek(at)
+                            got = f.read(len(want))
+                            read += len(got)
+                            if got != want:
+                                idx = None
+                                break
+                if idx is None:
+                    idx = UploadIndex(key, born)
+                    self.read_stats["whole"] += 1
+                start = idx.end if idx.top <= sent else idx.offs[bisect.bisect_right(idx.tops, sent) - 1]
+                f.seek(start)
+                data = f.read()
+                read += len(data)
+        except OSError:
+            self.indexes.pop(path, None)
+            return []
+        finally:
+            self.read_stats["bytes"] += read
+        parsed = sminos.parse_lines_at(data, start)
+        done = start + data.rfind(b"\n") + 1 if b"\n" in data else idx.end
+        if done > idx.end:
+            top = idx.top
+            for at, e in parsed:
+                if at >= done:
+                    break
+                if at >= idx.end:
+                    if at >= idx.offs[-1] + UPLOAD_MARK:
+                        idx.offs.append(at)
+                        idx.tops.append(top)
+                    if e["seq"] > top:
+                        top = e["seq"]
+            new = data[idx.end - start:done - start]
+            if len(idx.head) < UPLOAD_HEAD:
+                idx.head = (idx.head + new)[:UPLOAD_HEAD]
+            idx.guard = new[new.rfind(b"\n", 0, len(new) - 1) + 1:][-UPLOAD_GUARD:]
+            idx.end, idx.top = done, top
+        idx.key, idx.born = key, born
+        self.indexes[path] = idx
+        return [e for _, e in parsed if e["seq"] > sent]
 
     def owes_upload(self, live=None):
         """Whether an own writer holds an event past what was sent, told by

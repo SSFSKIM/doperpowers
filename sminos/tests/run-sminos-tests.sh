@@ -732,6 +732,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_own_membership.py"; then
     pass "a seat-less recipient's membership read on the delivery path equals today's whole read after every kind of change, reading only what was appended (test_own_membership.py)"
   else fail "a seat-less recipient's membership read on the delivery path equals today's whole read after every kind of change, reading only what was appended (test_own_membership.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_upload_read.py"; then
+    pass "the upload pass's read of a writer past what was sent equals today's whole read after every kind of change and for any sent, reading only what was appended (test_upload_read.py)"
+  else fail "the upload pass's read of a writer past what was sent equals today's whole read after every kind of change and for any sent, reading only what was appended (test_upload_read.py)"; fi
   # M3: daemon run's loop on the projection, its obligations and deadlines (sminos_loop).
   if python3 -B "$SCRIPT_DIR/test_loop.py"; then
     pass "daemon run on the projection: local delivery's latency, every obligation's reason to run again, hints never counted, durations, no durable effect without current absence, a restart's reconstruction (test_loop.py)"
