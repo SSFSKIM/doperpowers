@@ -23,7 +23,11 @@ effect yet: today's tick still drives every behavior. They are:
   holds, else armed again: a dead watch; new config roots) and known
   contents (every tracked file's stat key), and a key seen within RACY_S of
   its mtime is looked at again RACY_S later (T4). A file no hint announced
-  and the pass found is counted as recovered.
+  and the pass found is counted as recovered. The pass lists a directory
+  again only when its own key moved since a listing it can trust
+  (`Coverage.unmoved` states when), and every directory at least every
+  LIST_WHOLE passes; it never skips a known file's stat, the only thing
+  that finds an older copy's append to a cold writer on macOS.
 - **Sessions** (E1's session layer, E2's process exits): each engine record
   read when its fact comes, each process incarnation (pid and recorded
   start) watched for its exit, and from them the presence facts: `live()`
@@ -62,6 +66,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import sminos  # noqa: E402
@@ -82,6 +87,7 @@ def _env_seconds(name, default):
 
 SWEEP_EVERY = 60.0      # the coverage pass (E6, provisional); SMINOS_SWEEP_EVERY overrides it
 RACY_S = 1.0            # a stat key this close to its mtime is looked at again this much later (T4)
+LIST_WHOLE = 10         # the pass lists every directory, whatever its key, at least every this many passes
 REPAIR_SETTLE = 0.05    # an overflow's repair starts this long after it, so a burst is one
 REPAIR_MIN = 1.0        # repairs start at most this often; a later overflow gets a trailing one
 HOT_FILES = 256         # macOS: writer files with a watch of their own, the most recently active
@@ -167,6 +173,13 @@ def _key(st):
     return (st.st_ino, st.st_size, st.st_mtime_ns)
 
 
+def _dir_key(st):
+    """A directory's key: any entry made, removed or renamed in or out moves
+    its mtime (and its ctime, nlink or size with it); a change of its mode or
+    owner, which can make it unreadable, moves its ctime."""
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_nlink, st.st_size)
+
+
 def _absent(path):
     """Whether `path` is positively not there: lstat says so. A permission
     or I/O error is no evidence of absence (os.path.lexists says False to
@@ -184,10 +197,12 @@ Fact = collections.namedtuple("Fact", "kind cls path source at")
 
 
 class Dir:
-    __slots__ = ("kind", "ident", "names", "armed")
+    __slots__ = ("kind", "ident", "names", "armed", "listed", "subdirs")
 
     def __init__(self, kind):
         self.kind, self.ident, self.names, self.armed = kind, None, {}, False
+        self.listed = None    # its key at a listing the pass may trust (Coverage.unmoved), else None
+        self.subdirs = ()     # the names of its tracked directories at that listing
 
 
 class Coverage:
@@ -216,6 +231,9 @@ class Coverage:
         self.last_pass = None       # {"at", "ms"}
         self.last_writer_pass = None
         self.wanted[self.home] = "home"
+        # SMINOS_SWEEP_RELIST=1: every pass lists every directory, the pass before M7 (a rollout lever until M8).
+        self.relist = os.environ.get("SMINOS_SWEEP_RELIST") == "1"
+        self.list_whole = LIST_WHOLE   # None: no rolling slice (the tests)
 
     # ------------------------------------------------ arming
 
@@ -258,7 +276,7 @@ class Coverage:
             self._unreadable(path, e)
             return
         d.ident = (st.st_dev, st.st_ino)
-        self.scan(path, source)
+        self.scan(path, source, st)
 
     def _unreadable(self, path, e):
         """A directory that is there and cannot be read now: what it held
@@ -299,12 +317,21 @@ class Coverage:
             return e
         return out
 
-    def scan(self, path, source):
+    def scan(self, path, source, st=None):
         """The directory listed against what it held: a name new or of
-        another inode is looked at, a name gone is gone."""
+        another inode is looked at, a name gone is gone. `st`, its stat
+        taken before this listing (taken here when not given): the key the
+        listing is trusted under, when it is (`unmoved`)."""
         d = self.dirs.get(path)
         if d is None:
             return
+        d.listed = None
+        if st is None:
+            try:
+                st = os.stat(path)
+            except OSError:
+                pass   # the listing says what is there; no key to trust it under
+        began = time.time()
         entries = self._entries(path)
         if isinstance(entries, OSError):
             if isinstance(entries, FileNotFoundError):
@@ -316,14 +343,48 @@ class Coverage:
         old = d.names
         d.names = {n: ino for n, (ino, _) in entries.items()}
         passing = source in ("sweep", "repair")
+        subdirs, whole = [], True
         for name, (ino, is_dir) in entries.items():
+            rule = _rule(d.kind, name, is_dir)
+            if rule is None:
+                continue
+            p = os.path.join(path, name)
             # A pass re-checks every directory here, every file it tracks in its own
             # loop (rescan), and every file it does not track yet: one whose first
             # look failed is looked at again.
-            if old.get(name) != ino or (passing and (is_dir or os.path.join(path, name) not in self.files)):
+            if old.get(name) != ino or (passing and (is_dir or p not in self.files)):
                 self._entry(path, name, is_dir, source)
+            if rule[0] == "dir":
+                if p in self.dirs:
+                    subdirs.append(name)
+                else:
+                    whole = False
+            elif p not in self.files:
+                whole = False   # its first look failed: listed again until it is tracked
         for name in set(old) - set(entries):
             self._removed(os.path.join(path, name), source)
+        d.subdirs = tuple(subdirs)
+        if whole and st is not None and d.ident == (st.st_dev, st.st_ino) and began - st.st_mtime >= RACY_S:
+            d.listed = _dir_key(st)
+
+    def slice_due(self, path):
+        """Whether the pass running lists `path` whatever its key: each
+        directory has a fixed slot of LIST_WHOLE, so every one is listed
+        whole at least every LIST_WHOLE passes (a filesystem whose directory
+        times are not to be trusted costs at most that long)."""
+        return bool(self.list_whole) and zlib.crc32(path.encode()) % self.list_whole == self.pass_n % self.list_whole
+
+    def unmoved(self, d, path, st):
+        """Whether a pass may skip listing `path` (stat'd as `st` now): its
+        key is the one of its last listing and that listing is trusted —
+        every entry with a rule was tracked by it, and it began at least
+        RACY_S past the directory's mtime, so any later change of its
+        entries stamps another mtime (T4, as for files; a timestamp coarser
+        than RACY_S is not one this rule is for). Not when its slice is due
+        or SMINOS_SWEEP_RELIST=1. What it holds is looked at all the same:
+        each tracked directory checked, each known file stat'd (rescan)."""
+        return (not self.relist and d.listed is not None and d.listed == _dir_key(st)
+                and not self.slice_due(path))
 
     def _entry(self, parent, name, is_dir, source):
         d = self.dirs.get(parent)
@@ -357,10 +418,18 @@ class Coverage:
             if sub.ident is not None and sub.armed:
                 self.stats["deadWatches"] += 1
             self._replace(path, kind, source)
-        else:
-            if not self.w.watching(path):
-                sub.armed = self._watch(path)
-            self.scan(path, source)
+            return
+        armed_now = False
+        if not self.w.watching(path):
+            sub.armed = armed_now = self._watch(path)
+        if armed_now or source not in ("sweep", "repair") or not self.unmoved(sub, path, st):
+            self.scan(path, source, st)   # a watch armed now: listed after it, as `arm` does
+            return
+        for name in sub.subdirs:
+            p = os.path.join(path, name)
+            child = self.dirs.get(p)
+            if child is not None:
+                self._check_dir(p, child.kind, source)
 
     def _replace(self, path, kind, source):
         """`path` is another directory now: every watch under the old one
@@ -378,7 +447,7 @@ class Coverage:
         d = self.dirs.get(path)
         if d is None:
             d = self.dirs[path] = Dir(kind)
-        d.names, d.armed = {}, False
+        d.names, d.armed, d.listed, d.subdirs = {}, False, None, ()
         self.arm(path, kind, source)
         for p in held:
             if p in self.files and _absent(p):
