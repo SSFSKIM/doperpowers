@@ -1167,6 +1167,8 @@ class Link:
         self.restate_scanned = self.members_whole = False
         self.log_lane = self.session_lane = self.transport.lane()
         self.want.everything()   # on the projection: everything again on this connection (react)
+        if self.feed is not None and self.feed.mode == "standalone":
+            self.backlog_due = True   # what is owed here, from the files, once the scan opened the projects
         log("connected to the endpoint (RL10, local-only) as %s (connection %d)"
             % (self.cred["machine"], self.generation))
         self.welcomed_rl10(frame)
@@ -3382,12 +3384,19 @@ class Link:
         else:
             self.owed.pop(scope, None)
 
+    def backlog_after(self, ran):
+        """The backlog delivered once a scan ran whole this react (the
+        projects it opened are the backlog's); a blocked or failed scan
+        leaves it due for the next."""
+        if self.backlog_due and ("scan",) in ran and ("scan",) not in self.deferred_now and not self.failing:
+            self.deliver_backlog()
+            self.backlog_due = False
+
     def deliver_backlog(self):
         """Standalone, at a baseline and the backstop: every open project
         with members here delivered from the files (deliver_owed_here), so
         an import whose delivery failed before a restart or a reconnect is
         delivered though no new line comes for it."""
-        self.backlog_due = False
         for pid in sorted(self.opened):
             hl = self.logs.get(pid)
             if hl is not None and self.plane.member_rows.get(pid):
@@ -3719,7 +3728,7 @@ class Link:
             if self.feed.mode == "standalone":
                 self.feed.source.backstop()
                 self.take_feed()
-                self.deliver_backlog()
+                self.backlog_due = True
             self.resync_words()
         for scope, held in list(self.owed.items()):
             if held["at"] <= mono or (self.credit and scope[0] in ("project", "members", "words", "scan", "machine",
@@ -3753,8 +3762,7 @@ class Link:
         ran = set()
         try:
             self.react_passes(w, ran)
-            if self.backlog_due:
-                self.deliver_backlog()   # after the scan: the projects it opened
+            self.backlog_after(ran)
         finally:
             for scope in ran - self.deferred_now:
                 self.owed.pop(scope, None)

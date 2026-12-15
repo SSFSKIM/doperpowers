@@ -756,6 +756,22 @@ class Units(unittest.TestCase):
         self.assertEqual(hl.undrawn, 1, "the window found nothing owed: the spent draw dropped")
 
 
+    def test_the_standalone_backlog_waits_for_a_scan_that_ran_whole(self):
+        link, uplink, _ = self.link()
+        delivered = []
+        link.deliver_backlog = lambda: delivered.append(1)
+        link.backlog_due, link.deferred_now, link.failing = True, set(), ""
+        link.backlog_after({("members",)})
+        link.deferred_now = {("scan",)}
+        link.backlog_after({("scan",)})
+        link.deferred_now, link.failing = set(), "OSError()"
+        link.backlog_after({("scan",)})
+        self.assertEqual((delivered, link.backlog_due), ([], True), "no scan, a blocked one, a failed one")
+        link.failing = ""
+        link.backlog_after({("scan",)})
+        self.assertEqual((delivered, link.backlog_due), ([1], False))
+
+
 class Window(Machine):
     """item 9's upload window across a restart of `daemon run`."""
 
