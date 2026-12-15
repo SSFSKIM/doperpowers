@@ -178,8 +178,9 @@ Main hears of it through its fallback prompt.
 ### Compaction of S's loop
 
 `session.compact` with `agentId` S keeps what S has not read whole, by the
-same rule as main's (`keepUnread`), against S's entry, with the frame taken
-off a row before it is read as a notification.
+same rule as main's (`keepUnread`), against S's entry. A row read back, here
+or for main's read in S's place, counts as a notification with the frame or
+without: `$.session.messages` gave S's row without the frame its file holds.
 
 ## Why this cannot lose text
 

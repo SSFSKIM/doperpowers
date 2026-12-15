@@ -618,8 +618,10 @@ What the engine shows, read on 2.1.346 and 2.1.347 (live, both modes):
   which runs the model at the same turn's next step. `$.session.send` to a
   parked subagent wakes it; to a finished one, resumes it.
 - On the main loop, `turn.start`'s `text` is the notification as built; in a
-  subagent's loop it, and its row, carry the engine's frame
-  ("[SYSTEM NOTIFICATION - NOT USER INPUT]" and three more lines) first.
+  subagent's loop it, and its row on disk, carry the engine's frame
+  ("[SYSTEM NOTIFICATION - NOT USER INPUT]" and three more lines) first. The
+  same row as `$.session.messages({ agentId })` gives it was read without the
+  frame (a parse that required it found nothing, twice; 2.1.347).
   A `turn.step` hook that answers an empty `end_turn` without `next` sends
   no request and stores nothing: the notification row stays, and the next
   turn's model reads it with what woke that turn.
@@ -648,8 +650,8 @@ exactly):
   started by its Bash call; ended by a notice in its rows, a turn it starts,
   or the rows a compaction folds, or by its TaskStop), and no park it owes is
   past the wait. A full window of its rows (4096) rests nothing, since a
-  shell's end may lie beyond it. Only a framed notification counts there, and
-  only a bare one in main. What it owes is kept per agent
+  shell's end may lie beyond it. A turn's text counts framed there and bare
+  in main, and a row read back counts either way. What it owes is kept per agent
   (`interimUnreadAgents`) and cleared by its own model request.
 - A tick from `session.start`, each job apart so none waits on another: a
   read main has owed for 10 minutes wakes it with a prompt naming the parked

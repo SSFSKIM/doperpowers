@@ -365,11 +365,13 @@ describe('subagent rest', () => {
     return h
   }
 
-  test('reads a subagent\'s park under its loop\'s exact frame only, and main\'s bare only', () => {
-    expect(readInterim(framed(PARKED), true)).toEqual(readInterim(PARKED))
-    expect(readInterim(framed(PARKED).replace('NOT USER INPUT', 'not user input'), true)).toBeUndefined()
-    expect(readInterim(PARKED, true)).toBeUndefined()
+  test('a subagent\'s turn is read under its loop\'s exact frame only, main\'s bare only, and a row read back either way', () => {
+    expect(readInterim(framed(PARKED), 'required')).toEqual(readInterim(PARKED))
+    expect(readInterim(framed(PARKED).replace('NOT USER INPUT', 'not user input'), 'required')).toBeUndefined()
+    expect(readInterim(PARKED, 'required')).toBeUndefined()
     expect(readInterim(framed(PARKED))).toBeUndefined()
+    expect(readInterim(framed(PARKED), 'optional')).toEqual(readInterim(PARKED))
+    expect(readInterim(PARKED, 'optional')).toEqual(readInterim(PARKED))
   })
 
   test('a subagent\'s turn begun by one parked text rests while a shell of its own runs, what it owes kept apart from main\'s', async () => {
@@ -475,6 +477,14 @@ describe('subagent rest', () => {
     expect(over.world.submitted[0]).toContain('Waiting for the VMAF results.')
     expect(over.world.owedAgents).toBeNull()
     expect(over.world.sent).toEqual([])
+
+    // The subagent's rows as `$.session.messages` gave them live: without the frame.
+    const bare = await restable()
+    bare.world.agentRows[S] = [answer(), user(PARKED)]
+    bare.world.owedAgents = { [S]: { since, parks: owedOf().parks } }
+    bare.world.agents = [{ id: S, status: 'killed', description: 'Run the plan' }]
+    await bare.tick()
+    expect(bare.world.submitted[0]).toContain('Waiting for the VMAF results.')
 
     const overdue = await restable()
     overdue.world.owedAgents = { [S]: { since: Date.now() - 2 * NUDGE_AFTER_MS, nudgedAt: Date.now() - 1_000, parks: owedOf().parks } }

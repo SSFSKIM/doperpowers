@@ -65,14 +65,17 @@ export type Interim = {
 }
 
 /**
- * Reads an interim notification: bare as main gets one, or, `isFramed`, under
- * the frame of a subagent's loop, which a subagent's text must carry and
- * main's never does (a framed text main is given was pasted, not notified).
- * Anything else, the final one among them, is not one.
+ * Reads an interim notification, its frame as `frame` says: `'none'`, bare, as
+ * main's turn begins with one (a framed text there was pasted, not notified);
+ * `'required'`, as a subagent's turn begins with one; `'optional'`, a row
+ * read back, which `$.session.messages` gave without the frame a subagent's
+ * row holds on disk (2.1.347). Anything else, the final one among them, is
+ * not one.
  */
-export function readInterim(text: string, isFramed = false): Interim | undefined {
+export function readInterim(text: string, frame: 'none' | 'required' | 'optional' = 'none'): Interim | undefined {
   const trimmed = text.trim()
-  const body = !isFramed ? trimmed : trimmed.startsWith(FRAME) ? trimmed.slice(FRAME.length) : undefined
+  const isFramed = trimmed.startsWith(FRAME)
+  const body = isFramed && frame !== 'none' ? trimmed.slice(FRAME.length) : !isFramed && frame !== 'required' ? trimmed : undefined
   const groups = body === undefined ? undefined : ENVELOPE.exec(body)?.groups
   if (groups?.taskId === undefined || groups.result === undefined) {
     return undefined
@@ -224,10 +227,10 @@ export function nudgeText(parks: readonly UnreadPark[], waitedMs = NUDGE_AFTER_M
 export function mainReadsText(agent: string, why: string, parks: readonly UnreadPark[], rows: readonly SessionMessage[], mark: string): string {
   const texts = parks.map((park) => {
     const row = rows.find((r) => {
-      const interim = r.role === 'user' ? readInterim(r.text, true) : undefined
+      const interim = r.role === 'user' ? readInterim(r.text, 'optional') : undefined
       return interim !== undefined && interim.taskId === park.taskId && fingerprint(interim.result) === park.print
     })
-    const text = row === undefined ? undefined : readInterim(row.text, true)?.result
+    const text = row === undefined ? undefined : readInterim(row.text, 'optional')?.result
     const where = park.outputFile !== undefined ? `, transcript ${park.outputFile}` : ''
     return text !== undefined
       ? `<parked-report agent=${JSON.stringify(park.label)} task-id="${park.taskId}"${where !== '' ? ` transcript="${park.outputFile}"` : ''}>\n${text}\n</parked-report>`
@@ -296,11 +299,11 @@ export function resetInterim() {
  * subagent, by the mark of the prompt that brought it, which carries it once. A tool result in the span keeps its
  * call: the span reaches back to the answer row that made it. `owed` is
  * undefined when it could not be read: the span is then what follows the last
- * answer. `isFramed`: the rows are a subagent's, its notifications framed. A
+ * answer. A notification is read with its frame or without. A
  * row core kept stays where core put it; a missing one goes before the first
  * kept row that came after it.
  */
-export function keepUnread(before: readonly SessionMessage[], after: readonly SessionMessage[], owed: Unread | undefined, isFramed = false): SessionMessage[] {
+export function keepUnread(before: readonly SessionMessage[], after: readonly SessionMessage[], owed: Unread | undefined): SessionMessage[] {
   const at = new Map<string, number>()
   before.forEach((row, i) => row.handle !== undefined && at.set(row.handle, i))
   let first = before.length
@@ -312,7 +315,7 @@ export function keepUnread(before: readonly SessionMessage[], after: readonly Se
         if (row.text.includes(broughtBy(park.brought))) copies.push(i)
         return
       }
-      const interim = readInterim(row.text, isFramed)
+      const interim = readInterim(row.text, 'optional')
       if (interim !== undefined && interim.taskId === park.taskId && fingerprint(interim.result) === park.print) copies.push(i)
     })
     const i = copies[Math.max(0, copies.length - (park.copies ?? 1))]
@@ -640,7 +643,7 @@ export function registerInterim(on: On) {
       // A background shell notifies its owner only when it ends.
       retireShells(e.agentId, (id) => e.text.includes(`<task-id>${id}</task-id>`))
     }
-    const interim = readInterim(e.text, e.agentId !== undefined)
+    const interim = readInterim(e.text, e.agentId !== undefined ? 'required' : 'none')
     if (interim !== undefined && !isEmpty(interim.result)) {
       if (wakes.size >= WAKES_KEPT) wakes.clear()
       wakes.set(e.turnId, interim)
@@ -690,7 +693,7 @@ export function registerInterim(on: On) {
       log($, `whether a read is owed could not be read, so the compaction keeps every unread row: ${errorText(error)}`)
     }
     const compacted = await next(e)
-    return owed === null || compacted.skip !== undefined ? compacted : { ...compacted, messages: keepUnread(e.messages, compacted.messages, owed, e.agentId !== undefined) }
+    return owed === null || compacted.skip !== undefined ? compacted : { ...compacted, messages: keepUnread(e.messages, compacted.messages, owed) }
   })
 
   // A subagent's background shells, the lease a rest of its loop stands on.
