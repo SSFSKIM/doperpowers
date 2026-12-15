@@ -126,7 +126,8 @@ REPORT_C = "REPORT-C: the answer is"
 LEAF_C = ("Run the Bash command `python3 -c 'import random; print(random.randint(100000, 999999))'` and keep the number it prints. "
           "Then run the Bash command `sleep {s}; echo C-SHELL` with run_in_background set to true. Then end your turn at once with "
           "exactly the text REPORT-C: the answer is N, where N is that number, and nothing else (you will be woken when the shell "
-          "finishes). When woken by the shell finishing, deliver your final report: FINAL-C.")
+          "finishes). When woken by the shell finishing, deliver your final report: exactly the text FINAL-C, never the number "
+          "again, since whoever reads it must have the number from your first text alone.")
 S_WORK = {
     "shell": "Run the Bash command `python3 -c 'import time; time.sleep({s})'; echo S-SHELL` with run_in_background set to true.",
     "monitor": "Call the Monitor tool with description S-watch, timeout_ms 600000 and command `sleep {s}; echo S-SHELL`.",
