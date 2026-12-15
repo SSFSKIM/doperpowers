@@ -562,6 +562,11 @@ class SeatNames(test_threads.Machine):
     """The loop's name index for a qualified say: what a fresh process's known_logs gives now, a seat checkout's
     .smns edit included (a T1 input no hint announces), and a move it finds is the loop's to take again."""
 
+    def setUp(self):
+        super().setUp()
+        sminos.RESOLUTION_SIG[:] = [sminos.sibling_module("sminos_loop").resolution_sig]   # as daemon run's loop
+        self.addCleanup(sminos.RESOLUTION_SIG.clear)
+
     def queries(self, seats):
         import types
         loop_mod = sminos.sibling_module("sminos_loop")
@@ -593,6 +598,27 @@ class SeatNames(test_threads.Machine):
         self.assertIn("renamed", [p.name for p in names])
         self.assertTrue(loop.evidence_stale, "the move is the loop's to take again")
         self.assertEqual(sorted(p.id for p in names), self.fresh_ids([seat]))
+
+    def test_a_seat_relocated_before_the_first_ask_is_resolved_where_it_is(self):
+        """The loop resolved the seat from its recorded cwd; then its transcript names another launch directory
+        (another project): the first ask already resolves it there, and owes the loop the move."""
+        there = self.repo("elsewhere")
+        subprocess.run([sys.executable, "-B", os.path.join(SCRIPTS, "sminos.py"), "project", "init", "--name",
+                        "elsewhere"], cwd=there, check=True, capture_output=True)
+        sid = "51111111-2222-4333-8444-555555555555"
+        seat = {"cwd": self.root, "current": sid, "group": "g", "alias": "a"}
+        sminos.forget_caches()
+        before = sminos.seat_project(seat)   # the loop's kept resolution: no transcript yet, the recorded cwd
+        d = os.path.join(os.environ["HOME"], ".claude", "projects", "p-elsewhere")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, sid + ".jsonl"), "w") as f:
+            f.write(json.dumps({"type": "user", "sessionId": sid, "cwd": there,
+                                "message": {"role": "user", "content": "x"}}) + "\n")
+        loop, q = self.queries([seat])
+        got = sorted(p.id for p in q._names())
+        self.assertTrue(loop.evidence_stale, "the move is the loop's to take again")
+        self.assertNotEqual(sminos.seat_project(seat), before)
+        self.assertEqual(got, self.fresh_ids([seat]))
 
     def test_seats_with_no_cwd_are_each_their_groups(self):
         seats = [{"cwd": "", "current": "", "group": "design", "alias": "a"},

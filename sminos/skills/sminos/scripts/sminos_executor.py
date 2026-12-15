@@ -964,20 +964,28 @@ class Queries:
             self.names = sminos._known([])
         projects, channels = dict(self.names[0]), dict(self.names[1])
         seats = [s for s in self.loop.inputs.seats or () if isinstance(s, dict)]
-        memo, stale, wheres = {}, set(), {}
+        memo, stale, wheres, unseen = {}, set(), {}, []
         for s in seats:
             cwd = str(s.get("cwd") or "")
             if not cwd:
                 continue   # a seat with no cwd is its group's local project: nothing on disk to look at
             key = (str(s.get("current") or ""), cwd)
             where = wheres[key] = sminos.seat_cwd(s, fresh=True)
-            if self.seat_names.get(key, where) != where:
+            if key not in self.seat_names:
+                unseen.append((s, key))   # which directory its kept project came from is not known here
+            elif self.seat_names[key] != where:
                 stale.add(where)   # its launch directory moved: what the seat resolved to was another's
             for d in (where, cwd):
                 if d in sminos._PROJECTS and sminos._PROJECT_SIGS.get(d) != loop_mod.resolution_sig(d, memo):
                     stale.add(d)
         if stale:
             self.loop.drop_resolutions(sorted(stale))
+        for s, key in unseen:
+            # Resolved again from its launch directory as it is now; one that differs from the loop's kept one
+            # is a move the loop takes again too.
+            kept = sminos._SEAT_PROJECTS.pop(key, None)
+            if kept is not None and sminos.seat_project(s) != kept:
+                self.loop.drop_resolutions([wheres[key]])
         self.seat_names = wheres
         for s in seats:
             p = sminos.seat_project(s)

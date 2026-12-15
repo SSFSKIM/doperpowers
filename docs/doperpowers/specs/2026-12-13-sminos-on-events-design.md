@@ -34,7 +34,7 @@ Terms:
 - [x] (2026-12-14) M3 — `daemon run` on the projection: obligations and deadlines (the uplink on today's path until M4; Outcomes, M3).
 - [x] (2026-12-14) M4 — the uplink on baseline and deltas (switched; item 3's uplink bench run moved to M7 by the MacBook's load; Outcomes, M4).
 - [x] (2026-12-14) M5 — bridges and the Task Board (switched; item 2's per-session residual measured at live 3 in a quiet window; Outcomes, M5).
-- [ ] M6 — the thin CLI.
+- [x] (2026-12-15) M6 — the thin CLI (served by `daemon run`'s executor; item 4's `say` leg measured in the test home, the fleet bench's moved to M7 by the MacBook's load; Outcomes, M6).
 - [ ] M7 — scale acceptance on both platforms.
 
 ## Architecture & Binding Commitments
@@ -354,6 +354,10 @@ Each milestone lands on `main` as its own PR. New paths sit behind today's behav
 - The uplink's requests reader still takes every line of each bridge's unfiltered stream, the heartbeat-driven ones included. `only=` would narrow it, but the scripted endpoint of `fake_session` refuses a query path; measure the reader's share at 300 before narrowing it.
 - A store change rewrites every session's file (E8: the store's `seq` is in each answer), about 100 ms at 300 sessions (Outcomes, M5). Measure how often the fleet changes the store; this only matters if changes are frequent.
 - The bridge child, the producer and the mod's stand-in on Python 3.10 and on the VM's Linux (M5's Linux run was CI's Ubuntu runners).
+**Also in this milestone (from M6):**
+- Item 4's `say` leg on the fleet: `bench_fleet.py --scenarios active` at live 3 and at 30 and 300 on the VM, with `--daemon-env SMINOS_THIN=0` beside it for today's path. M6 measured it only in `test_thin.py`'s home (Outcomes, M6); the MacBook's load never fell under 15 while M6 was open.
+- The executor's cost on the fleet: its re-warm after each burst (`known_logs` and `seats`, 0.6 ms in the test home) at 1,000 projects, its RSS (about 100 MB on macOS beside `daemon run`'s 115 MB), and a qualified say's name index (`Queries._names`: every seat's launch directory and `resolution_sig` per ask) with the fleet's seats.
+- The thin path on Python 3.10 and on the VM's Linux (M6's Linux run was CI's Ubuntu runners).
 
 ## Outcomes & Retrospective
 
@@ -673,5 +677,20 @@ For the whole machine at live 3, sminos fell from 2.86% to 1.74% of a core and f
 
 Not proven here:
 - The per-session residual at 30 and 300, and on Linux (M7). Linux ran on CI's Ubuntu runners only, and Python 3.10 nowhere.
+
+### M6 — the thin CLI (served)
+
+What landed. `say`, `who`, `list` and the hooks' `record` go first to an executor `daemon run` keeps (`sminos_executor.py`): a child that imported sminos once and forks one process per call, which runs today's `sminos.main` in the caller's context (its descriptors 0–2 passed over the socket, its directory, environment, `sys.argv`, `sys.executable`, and its pid from the socket's peer credentials). The client (`sminos_thin.py`, imported by `sminos_cli.py`) imports nothing of `sminos.py`. A served say asks `daemon run`'s loop for its two O(fleet) reads: the tag's resolution, over the member layer's rows fresh against every write before the ask (a waiter barrier, then the candidate projects' writers re-read by stat key, and the name index's seats checked by the loop's own signature), and the recipient's delivery pass, run by the loop's workers as the sender's own (`due`, unpaced), answered by the pass that settled the event or by one made after the ask, within 10 s. Anything short of one member or one answer is today's code in the child. E8's thin-client row has the shape; E7 states the one intended difference (no reconciliation of a served call's own, within `ABSENT_GRACE`), agreed with the design session.
+
+What it proved (macOS, `test_thin.py`, 31 cases; Linux on CI's Ubuntu runners):
+- **Item 4's `say` leg**, through `bin/sminos` as a session runs it, from the process's start to the recipient's inbox: served p50 70 ms, p95 83 ms (20 calls), against today's path in the same home p50 123 ms, at a 1-minute load of 11. Inside the forked child the verb takes 15–18 ms (resolution about 1.3 ms, delivery 4–5 ms); the rest is the launcher, Python's start and the client. M0's figure for a peer say was p50 4.3 s and p95 6.1 s at 30 live sessions (v1, under load); the fleet bench's leg is M7's.
+- **Item 7**: with no daemon, with the lever pulled in the daemon's environment, with another interpreter setting, and with other code, the CLI runs today's path, whole, with today's output; a byte-identical copy of the scripts elsewhere is served. A session's and a person's say, `who` and `list` (seven forms, with and without a session) give today's output; each say appends today's event. Eight interleaved callers each append once and are delivered once. The /clear pair (test_tasks' own cases) and a spawned child's launch claim (test_threads' own cases), through the served `record` under a non-default config directory, keep their order and record the caller's directory. A member by its host's mark (`SMNS_MEMBER`, the engine's parent) records and says as today. **Freshness:** an older copy's rename of a third session to `beta`, appended to its cold writer with no poke, makes the next served `say @beta` refuse as today's does (exit 4, nothing appended); with the barrier's `fresh=True` removed it sends uniquely (checked on macOS). A seat checkout's `.smns` edit is in the next ask's name index. **Acceptance:** the child killed after `go` is an unknown outcome (exit 4), never sent again; a caller killed after `go` ends its child before it acts further. A stalled inbox answers with today's pending line within today's bound.
+- **The executor's idle cost** (test home): no CPU while idle (0.27 CPU-s at its start, unchanged after 20 s), one re-warm after a burst of calls (0.6 ms), RSS about 100 MB beside `daemon run`'s 115 MB.
+
+**Review.** `doperpowers:review-code` at high, four rounds. The first's findings shaped the loop's side: answers written by each child's own writer thread (never from the loop, never a timeout on the reader's socket) carrying no message body; an ask answered only by a pass made after it, numbered when it takes its snapshot of the log; a hold or a failed push answering only from the sender's own pass; the name index's seats checked by signature and a move given to the loop (`drop_resolutions`); a sender in a channel sent to today's code with no roster swept on the loop; the caller's descriptors read before its socket takes a number; a peer whose uid cannot be read refused. One finding was dismissed: a candidate log the daemon cannot read goes to today's code in the child, whose reader skips it exactly as today's CLI does. The tests caught a child's watch that killed `os.getpid()` after `_context` had made it the caller's pid; the rule (a pid meaning the running process takes the child's own) is in `_context`'s docstring, and a static guard lists where code signals, waits on or inspects its own pid.
+
+Not proven here:
+- Item 4's `say` leg on the fleet bench (M7): the MacBook's 1-minute load stayed between 20 and 130 through M6.
+- The executor's cost at 1,000 projects and the name index's with the fleet's seats (M7).
 
 Retrospective: pending, at the initiative's end.
