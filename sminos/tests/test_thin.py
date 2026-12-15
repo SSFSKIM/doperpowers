@@ -600,20 +600,26 @@ class SeatNames(test_threads.Machine):
         self.assertEqual(sorted(p.id for p in names), self.fresh_ids([seat]))
 
     def test_a_seat_relocated_before_the_first_ask_is_resolved_where_it_is(self):
-        """The loop resolved the seat from its recorded cwd; then its transcript names another launch directory
-        (another project): the first ask already resolves it there, and owes the loop the move."""
+        """The loop resolved the seat from its transcript's launch directory; then the engine appends a
+        `relocated` row naming another (another project's checkout), which moves no .smns or git anywhere: the
+        first ask already resolves the seat there, and owes the loop the move."""
         there = self.repo("elsewhere")
         subprocess.run([sys.executable, "-B", os.path.join(SCRIPTS, "sminos.py"), "project", "init", "--name",
                         "elsewhere"], cwd=there, check=True, capture_output=True)
         sid = "51111111-2222-4333-8444-555555555555"
-        seat = {"cwd": self.root, "current": sid, "group": "g", "alias": "a"}
-        sminos.forget_caches()
-        before = sminos.seat_project(seat)   # the loop's kept resolution: no transcript yet, the recorded cwd
-        d = os.path.join(os.environ["HOME"], ".claude", "projects", "p-elsewhere")
+        d = os.path.join(os.environ["HOME"], ".claude", "projects", "p-work")
         os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, sid + ".jsonl"), "w") as f:
-            f.write(json.dumps({"type": "user", "sessionId": sid, "cwd": there,
+        path = os.path.join(d, sid + ".jsonl")
+        with open(path, "w") as f:
+            f.write(json.dumps({"type": "user", "sessionId": sid, "cwd": self.root,
                                 "message": {"role": "user", "content": "x"}}) + "\n")
+        seat = {"cwd": self.root, "current": sid, "group": "g", "alias": "a"}
+        sminos._TINDEX.at = None
+        sminos._TINDEXES.clear()
+        sminos.forget_caches()
+        before = sminos.seat_project(seat)   # the loop's kept resolution, from the launch directory then
+        with open(path, "a") as f:
+            f.write(json.dumps({"type": "relocated", "sessionId": sid, "relocatedCwd": there}) + "\n")
         loop, q = self.queries([seat])
         got = sorted(p.id for p in q._names())
         self.assertTrue(loop.evidence_stale, "the move is the loop's to take again")
