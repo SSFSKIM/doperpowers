@@ -451,6 +451,20 @@ describe('subagent rest', () => {
     expect(h.world.submitted).toEqual([])
   })
 
+  test('a subagent stopped while its nudge is recorded is not sent it, which would resume it: main reads in its place', async () => {
+    const h = await restable()
+    h.world.owedAgents = { [S]: { since: Date.now() - NUDGE_AFTER_MS, parks: owedOf().parks } }
+    h.world.agents = [{ id: S, status: 'waiting', description: 'Run the plan' }]
+    let lists = 0
+    h.world.onList = () => { if (++lists === 2) h.world.agents = [{ id: S, status: 'killed', description: 'Run the plan' }] }
+    await h.tick()
+    expect(h.world.sent).toEqual([])
+    expect(h.world.submitted).toEqual([])
+    await h.tick()
+    expect(h.world.sent).toEqual([])
+    expect(h.world.submitted[0]).toContain('ended (killed) before reading them')
+  })
+
   test('main reads in the subagent\'s place once its run is over, or twice the wait has passed, the text copied from its rows', async () => {
     const over = await restable()
     over.world.owedAgents = { [S]: { since: Date.now() - 60_000, parks: owedOf().parks } }
@@ -545,8 +559,10 @@ describe('subagent rest', () => {
     await h.tick()
     expect(h.world.owedAgents).toEqual({ [S]: { since: 5, parks: [later] } })
     expect(h.world.owed?.parks).toEqual(owedOf().parks)
-    const row = user(h.world.submitted[0]!, 'h2')
-    expect((await h.compact({ messages: [handed(answer(), 'h1'), row] }, [user('Summary.')])).messages).toEqual([user('Summary.'), row])
+    // Kept through a compaction, a row a plugin built after it (a Read with no model call) notwithstanding.
+    const row = user(`The doperpowers plugin sent a message:\n${h.world.submitted[0]!}`, 'h2')
+    const built = [calling('t1', 'h4'), results('t1', 'An image the human attached.', 'h5')]
+    expect((await h.compact({ messages: [handed(answer(), 'h1'), row, ...built] }, [user('Summary.')])).messages).toEqual([user('Summary.'), row, ...built])
     await h.turn('Main\'s turn, cut short.', { usage: null })
     expect(h.world.owed).not.toBeNull()
     await h.turn('Main\'s turn.')

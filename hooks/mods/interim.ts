@@ -288,7 +288,8 @@ export function resetInterim() {
  * attachment), and a read clears the obligation, so none came after an owed
  * notification. An owed notification is found by counting its copies back
  * from the end, as many as rested, so an older one with the same words, read
- * long ago, does not pull the span back. A tool result in the span keeps its
+ * long ago, does not pull the span back; a park main took over from a
+ * subagent, by the prompt that brought its text. A tool result in the span keeps its
  * call: the span reaches back to the answer row that made it. `owed` is
  * undefined when it could not be read: the span is then what follows the last
  * answer. `isFramed`: the rows are a subagent's, its notifications framed. A
@@ -302,8 +303,11 @@ export function keepUnread(before: readonly SessionMessage[], after: readonly Se
   for (const park of owed?.parks ?? []) {
     const copies: number[] = []
     before.forEach((row, i) => {
-      const interim = row.role === 'user' ? readInterim(row.text, isFramed) : undefined
-      if (interim !== undefined && interim.taskId === park.taskId && fingerprint(interim.result) === park.print) copies.push(i)
+      if (row.role !== 'user') return
+      const interim = readInterim(row.text, isFramed)
+      // In main, a park moved over from a subagent is found by the prompt that brought its text.
+      const isBrought = !isFramed && row.text.includes(MAIN_READS_LEAD) && row.text.includes(park.taskId)
+      if ((interim !== undefined && interim.taskId === park.taskId && fingerprint(interim.result) === park.print) || isBrought) copies.push(i)
     })
     const i = copies[Math.max(0, copies.length - (park.copies ?? 1))]
     first = i === undefined ? first : Math.min(first, i)
@@ -552,6 +556,10 @@ async function nudgeAgents($: EngineInterface) {
       }
       // Recorded first, as main's: a send that leads to no read is repeated a whole wait later, and twice the wait has main read.
       if (await changeAgents($, (record) => (record[agentId]?.since === owed.since ? { ...record, [agentId]: { ...record[agentId] as AgentUnread, nudgedAt: now } } : undefined))) {
+        // Looked up again at the last moment: a send to an agent stopped since the round began would resume it.
+        if ((await $.agent.list()).find((a) => a.id === agentId)?.status !== 'waiting') {
+          continue
+        }
         const sent = await $.session.send({ to: { agentId }, text: nudgeText(owed.parks, nudgeAfterMs, true) })
         if (!sent.isDelivered) {
           log($, `the nudge of ${agentId} was not delivered: ${sent.reason}`)

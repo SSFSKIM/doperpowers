@@ -140,7 +140,14 @@ the prompt is admitted, it is dropped if S's entry has gone or been replaced
 meanwhile: S read them. Once it has entered, the parks it carries are added
 to main's own record (`interimUnread`), and only then leave S's entry, so at
 no moment does neither owe them: main's next answered request clears them,
-and main's nudge covers a turn cut short before its model answered. A submit
+and main's nudge covers a turn cut short before its model answered. A
+compaction of main keeps the prompt that brought them, found by its lead and
+the parked agent's id. The move lands just after the prompt entered, so the
+request that reads it may have begun before it; that request's answer then
+leaves the debt standing, and main is nudged once more a wait later: a second
+read, never none. A nudge goes only to an S still `waiting` when looked up
+again just before the send, since a send to one stopped meanwhile would resume
+it; a stopped S's record stays for main to read. A submit
 that fails, or a write to main's record that misses, leaves S's entry for the
 next tick (a second copy at worst). This copies the stored row at the moment
 the fallback is taken, and holds nothing before that. A text that cannot be
