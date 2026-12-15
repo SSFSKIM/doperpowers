@@ -468,6 +468,8 @@ run_suites_a() {
   echo
   if "$SCRIPT_DIR/test-bridge-order.sh"; then pass "the bridge's row order and snapshot cut (test-bridge-order.sh)"; else
     fail "the bridge's row order and snapshot cut (test-bridge-order.sh)"; fi
+  if python3 -B "$SCRIPT_DIR/test_bridge_events.py"; then pass "the bridge child on events: no idle wakeups, the dialog's observation bound to its dialog, the pushed status line (test_bridge_events.py)"; else
+    fail "the bridge child on events: no idle wakeups, the dialog's observation bound to its dialog, the pushed status line (test_bridge_events.py)"; fi
 }
 run_suites_b() {
   # The child's gate client on MAWS's holder socket and its relay to the mod (O12 M4a), O16's fixture replayed at the

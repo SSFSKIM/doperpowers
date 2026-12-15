@@ -219,6 +219,15 @@ def write_line(obj):
             data = data[os.write(1, data):]
 
 
+def _status_lease():
+    """STATUS_LEASE, or SMINOS_BRIDGE_STATUS_LEASE (s) where a test sets it."""
+    try:
+        v = float(os.environ.get("SMINOS_BRIDGE_STATUS_LEASE") or STATUS_LEASE)
+        return v if v > 0 else STATUS_LEASE
+    except ValueError:
+        return STATUS_LEASE
+
+
 def _ready_wait():
     """How long a subscription waits for the mod's first resync (s)."""
     try:
@@ -1023,7 +1032,7 @@ class Bridge:
         stream is stale (the daemon's expiry)."""
         line = self.status_line()
         now = time.monotonic()
-        if line == self.status_said and not (lease and now - self.status_at >= STATUS_LEASE):
+        if line == self.status_said and not (lease and now - self.status_at >= _status_lease()):
             return
         self.status_said, self.status_at = line, now
         self._fan_out(dict(line, t=_now_ms()))
