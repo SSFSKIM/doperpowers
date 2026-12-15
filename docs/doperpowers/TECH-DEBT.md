@@ -478,7 +478,8 @@ the spec's Decision Log entry "the branch review round"
 - **Collision residual.** An agent whose whole answer is byte for byte the
   engine's waiting sentence is taken for the placeholder and lost, outside
   the hand-back contract (bypass mode, and a queued notice at main's
-  backstop); a fork's never is (7.254.0). Only that exact sentence can be
+  backstop); a fork's never is (7.254.0 at `agent.report`, 7.255.0 at the
+  backstop, which keeps a notice whose agent is a fork or no longer listed). Only that exact sentence can be
   lost. Trigger: any observed agent-authored answer equal to the
   placeholder.
 - ~~**A first notice that entered mid-turn is not seen.** The engine folds a
@@ -503,6 +504,20 @@ the spec's Decision Log entry "the branch review round"
 - ~~**A bypass-mode final report taken by mistake can end a parent that
   waited on it alone**~~ **Moot since 7.254.0**: the filter no longer takes
   an agent's text (holding it again without loss is #885).
+- **Subagent loops are not rested (7.255.0, #885).** A park that wakes a
+  subagent loop still runs its model: where that loop's other children's
+  reports land is the engine's undisclosed choice, so no later wake can be
+  promised. Trigger: #887 (a probe matrix pinning the routing, then the
+  main loop's rules with a `$.session.send` nudge).
+- **The compaction keep is unit-tested only.** A live check cannot compact
+  a headless main while it rests. When the obligation cannot be read at a
+  compaction and a plugin-built answer row follows the park, the park falls
+  before the kept span and is summarized; two faults at once. Trigger: a
+  parked text found summarized rather than whole after a compaction.
+- **What rides a rested request waits for the next read**, up to the
+  nudge's 10 minutes: attachments, hook context, a plugin's user row waiting
+  for main's next request (a sminos delivery receipt never rides one).
+  Trigger: a delivery seen to need reading sooner.
 - **`ask.tsx` type errors against the 2.1.302 typings** (lines 1462, 1504),
   seen by `tsc` during this work; the mods tests pass. Trigger: next
   `ask.tsx` change.

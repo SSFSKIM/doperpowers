@@ -576,19 +576,16 @@ re-read. Nested agents multiply it: a grandchild's park wakes its parent,
 whose relay ("the executor is still waiting") wakes the next one up, and so
 on to the main session (a 2026-12-11 session, three turns per park).
 
-The mod absorbs only what carries nothing an agent wrote: the engine's
-placeholder, the whole of an interim report under the hand-back contract.
-An agent's own parked text passes as it came, since it can be the agent's
+Nothing an agent wrote is ever taken or held: no legitimate report may be
+lost (the owner's bar, 2026-12-14), and a parked text can be the agent's
 real report ("Status: DONE", written while a keepalive `sleep` or a `tail -f`
-monitor still runs, with no later report to follow). No report may be lost
-(the owner's bar, 2026-12-14), and holding such a text made this module its
-only keeper. From 7.246.0 to 7.253.2 the mod held it, and two reviews found
-it could be lost or misrouted: across a plugin reload, by a send that was
-only queued, on `/clear`, or with an agent that never reported again. Holding
-parked text with the session's state as its keeper is issue #885.
+monitor still runs, with no later report to follow). From 7.246.0 to 7.253.2
+the mod held such texts itself, and two reviews found ways to lose them (a
+plugin reload, a send that was only queued, `/clear`, an agent that never
+reported again). The design that replaced holding, and why:
+`docs/doperpowers/specs/2026-12-14-interim-rest-design.md`.
 
-What the engine shows, read on 2.1.346 with `agent.report`,
-`prompt.submit`, `turn.start` and a status poll (live, both modes):
+What the engine shows, read on 2.1.346 and 2.1.347 (live, both modes):
 
 - Under the hand-back contract (auto mode, every agent but a fork) an
   interim report's text, at `agent.report` and in the notification, is the
@@ -599,46 +596,67 @@ What the engine shows, read on 2.1.346 with `agent.report`,
   review is `cleared` or another verdict.
 - Outside the contract (bypassPermissions, default) the text is the agent's
   own, the review `off`. A fork is outside it in every mode: it never hands
-  back, so in auto mode too its interim is its own words ("Waiting."), and
-  auto mode reviews it like a final report. At `agent.report` nothing tells
-  interim from final: `$.agent.list()` shows the agent `running` for both
-  while the hook runs, and only 100 to 300 ms after it returns `waiting`
-  (interim) or `completed` (final). The notification's `<note>` ("This agent
-  stopped with background work of its own still running") is the first place
-  the engine says which, and only a main-session notification passes a hook
-  (`prompt.submit`); a subagent parent's is queued with none.
+  back, so in auto mode too its interim is its own words. At `agent.report`
+  nothing tells interim from final: `$.agent.list()` shows the agent
+  `running` for both while the hook runs, and only 100 to 300 ms after it
+  returns `waiting` (interim) or `completed` (final). The notification's
+  `<note>` ("This agent stopped with background work of its own still
+  running") is the first place the engine says which.
 - `{ consumed }` at `agent.report` leaves the parent unwoken and the agent's
-  later report and notification intact, for a main-session parent and a
-  subagent parent alike.
-- Where a report lands is the engine's: in bypass, a child's reports went to
-  the main session while its parent waited on a shell of its own; in auto,
-  the same child's interim woke that parent.
+  later report and notification intact.
+- Where a report lands is the engine's choice, and `agent.report`'s
+  `parentAgentId` names the spawner, not that place. A background subagent
+  that ends its turn with only agents of its own running completes, and
+  their reports go to main; one parked on a `sleep` shell of its own had its
+  children's reports go to main too (2.1.347), while a plan-executor parked
+  on its own monitor was woken by its fork's park the same day.
+- On the main loop, `turn.start`'s `text` is the notification as built; in a
+  subagent's loop it is wrapped ("[SYSTEM NOTIFICATION - NOT USER INPUT]").
+  A `turn.step` hook that answers an empty `end_turn` without `next` sends
+  no request and stores nothing: the notification row stays, and the next
+  turn's model reads it with what woke that turn.
+- A hot reload of the module raises `session.start` in the new copy (the
+  debug log's "session.start: raised for doperpowers (loaded later)"), and
+  `$.state` stands across it: a nudge due a minute after a park came on
+  that deadline with a reload in between (interactive, 2.1.347). A headless
+  run neither reloads on a module file's change nor takes `/reload-plugins`
+  ("isn't available over a remote connection").
 
-So the mod works in two places.
+So the mod works in these places (the header of `interim.ts` says each rule
+exactly):
 
-- `agent.report`, every loop's: the placeholder is consumed. Nothing else
-  is touched.
-- `prompt.submit` in the main session: an interim notification (the envelope
-  alone, with that note) that would start a turn (no `turnId`) and carries
-  only the placeholder, or nothing, is held: a backstop for one the
-  `agent.report` hook did not see. Its worktree, when it names one, reads
-  beside the next prompt that enters, of any origin, as context, with the
-  agent's transcript (`<output-file>`); a slash command carries none, and a
-  prompt dropped beneath puts it back. The agent's final notification names
-  the worktree again, so losing this context (a reload) loses no report.
-  Anything else passes: an agent's own text, one delivered into a running
-  turn (it wakes no one), the pointer ("This agent's report was delivered
-  to you as a message ..."), and a text the envelope does not match.
+- `agent.report`, every loop's: the placeholder is consumed while another
+  agent of the session runs, or while main owes itself no read; else it
+  passes and wakes main, so the last runner's park cannot leave a parked
+  text unread with nothing to wake main.
+- The main loop of an interactive session: a turn whose prompt is one
+  interim notification carrying the agent's text rests (no model call)
+  while another agent runs, once the read it owes is recorded in the
+  session's state (`interimUnread`, kept with the transcript). A request the
+  model answers clears it. A sminos delivery receipt riding the request, a
+  read that fails, a headless run: the model runs.
+- A tick from `session.start`: a read owed for 10 minutes wakes main with a
+  prompt naming the parked agents, repeated a whole wait later if it leads
+  to no read; one that finds the read done meanwhile is dropped.
+- `session.compact`, main: owed notification rows are kept whole.
+- `prompt.submit`, main: a placeholder notification the `agent.report` hook
+  missed is dropped by the same rule, its worktree read beside the next
+  prompt.
 
-What it gives up: every park of an agent outside the hand-back contract (in
-bypassPermissions or default mode, and a fork in any mode) wakes its parent,
-and each held placeholder notification leaves a line in the main transcript,
-"Prompt dropped by a hook: interim agent notification held: its work still
-runs", the engine's `system` notice for every `prompt.submit` that ends
-without entering, drawn where no render hook reaches.
+What it gives up: a subagent loop's model runs for every park that wakes it
+(where its other children's reports land is not knowable, so a later wake
+cannot be promised: #887); a park with no other agent running wakes main at once;
+what rides a rested request (attachments, a plugin's row waiting for main's
+next request) is read up to 10 minutes later; and each placeholder dropped
+at `prompt.submit` leaves "Prompt dropped by a hook: interim agent
+notification held: its work still runs" in the transcript, the engine's
+notice for a prompt that ends without entering, drawn where no render hook
+reaches.
 
-`tests/mods/live-interim-check.py` runs the engine facts above against a live
-session, both modes.
+`tests/mods/live-interim-check.py` runs the engine facts and the rest
+against live sessions, both modes, the reload in an interactive one under
+tmux; its knob `DOPERPOWERS_INTERIM_TEST` lets a headless run rest and
+shortens the nudge's wait.
 
 ## end_run (`end-run.ts`)
 

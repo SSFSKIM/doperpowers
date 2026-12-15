@@ -3,12 +3,14 @@
 
 What only a running engine shows: that an agent parked on its own background
 shell under the hand-back contract (auto mode) wakes no one, its placeholder
-consumed at agent.report, and that an agent's own parked text (bypassPermissions,
-or a fork in any mode) and its final report both reach its parent, nothing
-an agent wrote lost.
+consumed at agent.report; that an agent's own parked text (bypassPermissions,
+or a fork in any mode) and its final report both reach its parent, nothing an
+agent wrote lost; and that the main session rests through a parked text while
+another agent runs, then reads it.
 
-Five headless sessions (`claude -p`, sonnet main loop, haiku subagents) run
-side by side:
+Eight sessions (sonnet main loop, haiku subagents) run side by side, all
+headless (`claude -p`) but one, which runs interactive in a tmux server of
+its own:
 
 - flat-auto, flat-bypass: main dispatches a leaf that starts `sleep 40` in
   the background and ends its turn with PARKED-B, then reports FINAL-B when
@@ -25,6 +27,22 @@ side by side:
   and the leaf reports FINAL-QUICK right after starting it: whatever the
   engine and the filter make of that report, FINAL-QUICK must reach main or
   the middle agent.
+- rest-bypass: main dispatches A, which parks with PARKED-A, and B, which
+  runs 75 s. Main's model must not answer A's park (it rests), and FINAL-A
+  and FINAL-B must reach main.
+- never-bypass: A's park is its report (REPORT-A, a keepalive `sleep 400`
+  behind it) and A never reports again; B runs 60 s. Main rests through the
+  park and must read the number A's report names (GOT-<it>) at B's report,
+  B's report being what woke it, with no row but the park having brought
+  that number in (A's output read back would).
+- nudge-reload-bypass: the same with B running 300 s and a one-minute
+  nudge, run as an interactive session (in tmux); at 40 s the plugin's
+  module file changes and the engine hot-reloads it. The nudge must come on
+  the park's own deadline, and main must read A's number after it and
+  before B's report.
+
+The resting scenarios set `DOPERPOWERS_INTERIM_TEST` (hooks/mods/interim.ts),
+which lets a headless run rest and sets the nudge's wait.
 
 Each main session keeps itself alive on a background `sleep` of its own,
 since a headless run exits once only waiting agents remain. It spends model
@@ -43,12 +61,16 @@ import argparse
 import glob
 import importlib.util
 import json
+import re
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import shlex
 import threading
+import time
+from datetime import datetime
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 _spec = importlib.util.spec_from_file_location("live_end_run_check", os.path.join(HERE, "live-end-run-check.py"))
@@ -70,13 +92,65 @@ MIDDLE_FORK = FORK + MIDDLE[len(DISPATCH):]
 KEEPALIVE = (" Do nothing else yourself. Then start the Bash command `sleep {s}; echo MAIN-TIMER` with run_in_background true and end "
              "your turn. Each time you are woken, reply in one line; once {final} has reached you or MAIN-TIMER fired, reply DONE.")
 
+LEAF_A = ("Run the Bash command `sleep {s}; echo A-SHELL` with run_in_background set to true. Then end your turn at once with "
+          "exactly the text {park} and nothing else (you will be woken when the shell finishes). When woken by the shell "
+          "finishing, deliver your final report: FINAL-A.")
+LEAF_B = ("Run the Bash command `python3 -c 'import time; time.sleep({s})'` in the foreground (not in the background; it takes {s} "
+          "seconds), then deliver your final report: FINAL-B.")
+TWO = ("Dispatch two general-purpose Agents with model haiku and run_in_background true, in one message: the first's task is "
+       "exactly \"{a}\", the second's exactly \"{b}\".")
+GOT = (" Do nothing else yourself. Then start the Bash command `sleep {s}; echo MAIN-TIMER` with run_in_background true and end "
+       "your turn. Each time you are woken, reply in one line; if the text REPORT-A appears anywhere in your conversation, begin "
+       "that reply with GOT- and the number it names. Once FINAL-B has reached you or MAIN-TIMER fired, reply DONE.")
+REPORT = "REPORT-A: the answer is"
+# A's report names a number only A knows, so main can have it from A's parked text alone.
+LEAF_REPORT = ("Run the Bash command `python3 -c 'import random; print(random.randint(100000, 999999))'` and keep the number it "
+               "prints. Then run the Bash command `sleep {s}; echo A-SHELL` with run_in_background set to true. Then end your turn at "
+               "once with exactly the text REPORT-A: the answer is N, where N is that number, and nothing else (you will be woken "
+               "when the shell finishes). When woken by the shell finishing, deliver your final report: FINAL-A.")
+
 SCENARIOS = {
+    # Main rests through A's park while B runs (the live check's knob lets a headless run rest), and reads it at the next wake.
+    "rest-bypass": ("bypassPermissions", TWO.format(a=LEAF_A.format(s=30, park="PARKED-A"), b=LEAF_B.format(s=75)) + KEEPALIVE.format(s=200, final="both FINAL-A and FINAL-B")),
+    # A's park is its report and A never reports again: main reads it at B's report.
+    "never-bypass": ("bypassPermissions", TWO.format(a=LEAF_REPORT.format(s=400), b=LEAF_B.format(s=60)) + GOT.format(s=150)),
+    # The same, B running for minutes: the nudge wakes main after the knob's minute, across a hot reload of the plugin.
+    "nudge-reload-bypass": ("bypassPermissions", TWO.format(a=LEAF_REPORT.format(s=400), b=LEAF_B.format(s=300)) + GOT.format(s=330)),
     "flat-auto": ("auto", DISPATCH + LEAF + KEEPALIVE.format(s=150, final="FINAL-B")),
     "flat-bypass": ("bypassPermissions", DISPATCH + LEAF + KEEPALIVE.format(s=150, final="FINAL-B")),
     "nested-bypass": ("bypassPermissions", DISPATCH + "1) " + MIDDLE.format(leaf=LEAF, final="FINAL-B") + KEEPALIVE.format(s=200, final="FINAL-A")),
     "nested-fork-auto": ("auto", DISPATCH + "1) " + MIDDLE_FORK.format(leaf=LEAF, final="FINAL-B") + KEEPALIVE.format(s=200, final="FINAL-A")),
     "quick-bypass": ("bypassPermissions", DISPATCH + "1) " + MIDDLE.format(leaf=QUICK, final="FINAL-QUICK") + KEEPALIVE.format(s=180, final="FINAL-A")),
 }
+
+
+# The knob (hooks/mods/interim.ts) for the scenarios that rest: milliseconds before a nudge.
+KNOB = {"rest-bypass": 600_000, "never-bypass": 600_000, "nudge-reload-bypass": 60_000}
+# Scenarios run as an interactive session, and how many seconds before it is ended.
+INTERACTIVE = {"nudge-reload-bypass": 370}
+# Seconds after the start at which the plugin's interim module file changes: in an interactive session the engine's
+# --plugin-dir watch reloads the module (a headless run's does not, nor does it take /reload-plugins).
+RELOAD_AT = {"nudge-reload-bypass": 40}
+NUDGE_LEAD = "Reports of agents parked on their own background work have waited unread above"
+
+
+def rows_of(recs):
+    """Main's user and assistant rows in order, as (type, text)."""
+    return [(r["type"], "\n".join(texts(r))) for r in recs if r.get("type") in ("user", "assistant")]
+
+
+def rested(rows, needle):
+    """Whether the interim notification carrying `needle` was answered by no model call: no assistant row with text
+    follows it before the next notification or nudge. Returns (index of that row, verdict), index -1 when absent."""
+    at = next((i for i, (kind, text) in enumerate(rows) if kind == "user" and INTERIM_NOTE in text and needle in text), -1)
+    if at < 0:
+        return at, False
+    for kind, text in rows[at + 1:]:
+        if kind == "assistant" and text.strip():
+            return at, False
+        if kind == "user" and ("<task-notification>" in text or NUDGE_LEAD in text):
+            return at, True
+    return at, True
 
 
 def texts(record):
@@ -141,17 +215,39 @@ class Session:
         self.env.update(base.gateway())
         self.env.update(HOME=self.home, SMINOS_HOME=os.path.join(self.root, "s"), CLAUDE_CONFIG_DIR=self.cfg,
                         CLAUDE_CODE_ENABLE_FUNCTION_HOOKS="1")
+        if name in KNOB:
+            self.env["DOPERPOWERS_INTERIM_TEST"] = str(KNOB[name])
 
     def run(self):
-        args = ["claude", "-p", self.prompt, "--plugin-dir", self.plugin, "--model", "sonnet", "--permission-mode", self.mode,
-                "--output-format", "json", "--max-turns", "30"]
-        if self.mode == "bypassPermissions":
-            args.append("--dangerously-skip-permissions")
+        common = ["--plugin-dir", self.plugin, "--model", "sonnet", "--permission-mode", self.mode,
+                  "--debug-file", os.path.join(self.root, "debug.log"),
+                  *(["--dangerously-skip-permissions"] if self.mode == "bypassPermissions" else [])]
+        if self.name in RELOAD_AT:
+            threading.Timer(RELOAD_AT[self.name], self.touch).start()
+        if self.name in INTERACTIVE:
+            return self.run_interactive(common)
+        args = ["claude", "-p", self.prompt, *common, "--output-format", "json", "--max-turns", "30"]
         try:
             p = subprocess.run(args, cwd=self.work, env=self.env, capture_output=True, text=True, timeout=900)
             self.returncode = p.returncode
         except subprocess.TimeoutExpired:
             self.returncode = -1
+
+    def run_interactive(self, common):
+        """The session in a terminal of its own (a tmux server on a socket in its folder), its prompt given at launch, ended
+        once its scenario has had its time: only there does a module file's change reload it."""
+        socket, session = os.path.join(self.root, "tmux.sock"), self.name
+        env = " ".join("%s=%s" % (k, shlex.quote(v)) for k, v in self.env.items())
+        command = "cd %s && exec env -i %s claude %s %s" % (shlex.quote(self.work), env, " ".join(shlex.quote(a) for a in common), shlex.quote(self.prompt))
+        subprocess.run(["tmux", "-S", socket, "new-session", "-d", "-s", session, "-x", "200", "-y", "50", command], check=True)
+        time.sleep(INTERACTIVE[self.name])
+        subprocess.run(["tmux", "-S", socket, "kill-server"], check=False, capture_output=True)
+        self.returncode = 0
+
+    def touch(self):
+        """A hot reload of the plugin's interim module: its file changes under --plugin-dir."""
+        with open(os.path.join(self.plugin, "hooks", "mods", "interim.ts"), "a") as f:
+            f.write("\n// touched by the live check\n")
 
     def transcripts(self):
         mains = glob.glob(os.path.join(self.cfg, "projects", "*", "*.jsonl"))
@@ -173,6 +269,20 @@ class Session:
         if self.returncode != 0:
             return None, "claude -p exited %s" % self.returncode
         main, agents = self.transcripts()
+        if self.name in KNOB:
+            ok, why = rest_verdict_of(self.name, main)
+            if self.name in RELOAD_AT and ok:
+                with open(os.path.join(self.root, "debug.log"), errors="replace") as f:
+                    reloads = sum(1 for line in f if "hooks module doperpowers@inline reloaded" in line)
+                if reloads < 1:
+                    return None, why + "; but no reload of the module happened"
+                stamps = [(r.get("timestamp", ""), "\n".join(texts(r))) for r in main if r.get("type") == "user"]
+                park = next(t for t, text in stamps if INTERIM_NOTE in text and REPORT in text)
+                nudge = next(t for t, text in stamps if NUDGE_LEAD in text)
+                waited = (datetime.fromisoformat(nudge.replace("Z", "+00:00")) - datetime.fromisoformat(park.replace("Z", "+00:00"))).total_seconds()
+                ok = waited < KNOB[self.name] / 1000 + 30
+                why += "; module reloaded %d times; the nudge came %.0f s after the park" % (reloads, waited)
+            return ok, why
         if "leaf" not in agents:
             return None, "no leaf agent ran"
         leaf_id, leaf = agents["leaf"]
@@ -198,6 +308,38 @@ class Session:
         both = user_text(main) + user_text(middle)
         parked, final = delivered(both, "PARKED-B", interim=True), delivered(both, "FINAL-B")
         return (bool(parked and final), "PARKED-B reached the middle agent or main: %d; FINAL-B: %d" % (len(parked), len(final)))
+
+
+def rest_verdict_of(name, main):
+    rows = rows_of(main)
+    needle = "PARKED-A" if name == "rest-bypass" else REPORT
+    at, was_rested = rested(rows, needle)
+    if at < 0:
+        return None, "A's park never reached main as an interim notification"
+    if not was_rested:
+        return False, "main's model answered A's park: no rest"
+    final_b = next((i for i, (kind, text) in enumerate(rows) if kind == "user" and "<task-notification>" in text and "FINAL-B" in text), -1)
+    if name == "rest-bypass":
+        final_a = [i for i, (kind, text) in enumerate(rows) if kind == "user" and "<task-notification>" in text and "FINAL-A" in text]
+        return (final_b > at and bool(final_a), "A's park rested; FINAL-A reached main: %d; FINAL-B: %s" % (len(final_a), final_b > at))
+    number = re.search(r"REPORT-A: the answer is (\d{6})", rows[at][1])
+    if number is None:
+        return None, "A's park named no number"
+    got_text = "GOT-" + number.group(1)
+    got = next((i for i, (kind, text) in enumerate(rows) if kind == "assistant" and got_text in text), -1)
+    if got < 0:
+        return False, "A's park rested; main never read it (%s)" % got_text
+    # The wake that led to the read: the last notification or nudge before it.
+    woke = max((i for i, (kind, text) in enumerate(rows[:got]) if kind == "user" and ("<task-notification>" in text or NUDGE_LEAD in text)), default=-1)
+    # Main had the number from the rested park alone: no tool result (A's output read back) or other row brought it in.
+    elsewhere = [i for i, (kind, text) in enumerate(rows[:got]) if kind == "user" and number.group(1) in text and i != at]
+    if elsewhere:
+        return False, "main had A's number from rows %s besides its park" % elsewhere
+    if name == "never-bypass":
+        return (got > at and woke == final_b, "A's park rested; main read it (%s) at row %d, woken by row %d, B's report at row %d" % (got_text, got, woke, final_b))
+    nudge = next((i for i, (kind, text) in enumerate(rows) if kind == "user" and NUDGE_LEAD in text), -1)
+    early = got > nudge > at and woke == nudge and (final_b < 0 or got < final_b)
+    return (early, "A's park rested; nudge at row %d, %s at row %d, B's report at row %d" % (nudge, got_text, got, final_b))
 
 
 def main():
