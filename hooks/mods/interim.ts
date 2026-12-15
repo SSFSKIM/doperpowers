@@ -91,8 +91,12 @@ export function parkedContext(entries: ReadonlyMap<string, Parked>): string {
 /** Parked agents whose worktree the main session has not been told of yet. */
 const parked = new Map<string, Parked>()
 
-/** A parked text the main conversation rested on: whose, and a fingerprint of the text to find its row by. */
-export type UnreadPark = { taskId: string; label: string; print: string }
+/**
+ * A parked text the main conversation rested on: whose, a fingerprint of the
+ * text to find its row by, and how many times that text rested under this
+ * obligation (absent: once), so a compaction can find the first of its rows.
+ */
+export type UnreadPark = { taskId: string; label: string; print: string; copies?: number }
 
 /** What the main conversation owes itself a read of: since when (moved on by each nudge), and whose parked texts. */
 export type Unread = { since: number; parks: UnreadPark[] }
@@ -193,10 +197,10 @@ export function resetInterim() {
  * earliest owed notification, not after the last answer: a row reads as an
  * answer when a plugin built it with no model read (sminos's Read of an
  * attachment), and a read clears the obligation, so none came after an owed
- * notification. Each owed notification counts at its latest copy, so an older
- * one with the same words, read long ago, does not pull the span back. A span
- * that would open on tool results takes the answer rows that made the calls.
- * `owed` is undefined when it could not be read: the span is then what follows
+ * notification. An owed notification is found by counting its copies back
+ * from the end, as many as rested, so an older one with the same words, read
+ * long ago, does not pull the span back. A tool result in the span keeps its
+ * call: the span reaches back to the answer row that made it. `owed` is undefined when it could not be read: the span is then what follows
  * the last answer. A row core kept stays where core put it; a missing one goes
  * before the first kept row that came after it.
  */
@@ -205,15 +209,20 @@ export function keepUnread(before: readonly SessionMessage[], after: readonly Se
   before.forEach((row, i) => row.handle !== undefined && at.set(row.handle, i))
   let first = before.length
   for (const park of owed?.parks ?? []) {
-    const i = before.findLastIndex((row) => {
+    const copies: number[] = []
+    before.forEach((row, i) => {
       const interim = row.role === 'user' ? readInterim(row.text) : undefined
-      return interim !== undefined && interim.taskId === park.taskId && fingerprint(interim.result) === park.print
+      if (interim !== undefined && interim.taskId === park.taskId && fingerprint(interim.result) === park.print) copies.push(i)
     })
-    first = i >= 0 ? Math.min(first, i) : first
+    const i = copies[Math.max(0, copies.length - (park.copies ?? 1))]
+    first = i === undefined ? first : Math.min(first, i)
   }
   let start = before.slice(0, first).findLastIndex((row) => row.role === 'assistant') + 1
-  if ((before[start]?.toolResults?.length ?? 0) > 0) {
-    while (start > 0 && before[start - 1]?.role === 'assistant') start--
+  for (;;) {
+    const answered = new Set(before.slice(start).flatMap((row) => (row.toolResults ?? []).map((result) => result.tool_use_id)))
+    const caller = before.findIndex((row, i) => i < start && row.toolUses.some((use) => answered.has(use.tool_use_id)))
+    if (caller < 0) break
+    start = caller
   }
   const kept = new Set(after.map((row) => row.handle))
   const missing = before.filter((row, i) => row.handle !== undefined && !kept.has(row.handle) && i >= start)
@@ -269,7 +278,8 @@ async function mayRest($: EngineInterface, interim: Interim) {
     }
     const held = await $.state.get(UNREAD)
     const park = { taskId: interim.taskId, label: labelOf(interim), print: fingerprint(interim.result) }
-    const parks = [...(held.value?.parks ?? []).filter((p) => p.taskId !== park.taskId || p.print !== park.print), park]
+    const same = (held.value?.parks ?? []).find((p) => p.taskId === park.taskId && p.print === park.print)
+    const parks = [...(held.value?.parks ?? []).filter((p) => p !== same), same === undefined ? park : { ...park, copies: (same.copies ?? 1) + 1 }]
     // Full: this request reads the whole backlog rather than one record being dropped.
     if (parks.length > PARKS_KEPT) {
       return false

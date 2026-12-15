@@ -50,12 +50,13 @@ type Hook = { event: string; matcher: unknown; handler: (...args: unknown[]) => 
 type Report = { text?: string; review?: string; consumed?: string }
 type Submitted = { text?: string; drop?: string; context?: readonly string[] }
 type Agent = { id: string; status: string; kind?: string; spawnedBy?: string; type?: string }
-type Row = { role: 'user' | 'assistant'; text: string; toolUses: never[]; toolResults?: { tool_use_id: string; text: string; isError: boolean }[]; handle?: string }
+type Row = { role: 'user' | 'assistant'; text: string; toolUses: { tool_use_id: string; tool: string; input: Record<string, unknown> }[]; toolResults?: { tool_use_id: string; text: string; isError: boolean }[]; handle?: string }
 type Step = { sent: boolean; result: { answer: string; stopReason: string | null; usage: unknown } }
 
 const user = (text: string, handle?: string): Row => ({ role: 'user', text, toolUses: [], ...(handle !== undefined && { handle }) })
 const answer = (text = 'ok'): Row => ({ role: 'assistant', text, toolUses: [] })
 const handed = (row: Row, handle: string): Row => ({ ...row, handle })
+const calling = (id: string, handle: string): Row => ({ role: 'assistant', text: '', toolUses: [{ tool_use_id: id, tool: 'Read', input: {} }], handle })
 const results = (id: string, text: string, handle: string): Row => ({ role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: id, text, isError: false }], handle })
 const OTHER = 'b2other'
 
@@ -185,6 +186,10 @@ describe('rest', () => {
     expect((await h.turn(other)).sent).toBe(false)
     expect(h.world.owed?.since).toBe(since)
     expect(h.world.owed?.parks.map((p) => p.taskId)).toEqual([TASK, 'a2second'])
+    // The first one's same words rest again: counted, so a compaction finds the first of them.
+    h.world.rows = [answer(), user(PARKED), user(other), user(PARKED)]
+    expect((await h.turn(PARKED)).sent).toBe(false)
+    expect(h.world.owed?.parks.map((p) => [p.taskId, p.copies ?? 1])).toEqual([['a2second', 1], [TASK, 2]])
   })
 
   test('the model runs: a headless run, no other agent running, the reporter alone, or a state write that misses', async () => {
@@ -317,7 +322,7 @@ describe('session.compact', () => {
 
   test('an answer after an owed notification was built, not read: the span runs from the notification, the answer and its tool results in it', async () => {
     const before = user('<system-reminder>An answer the human gave first.</system-reminder>', 'h1b')
-    const built = handed(answer(''), 'h4')
+    const built = calling('t1', 'h4')
     const read = results('t1', 'An image the human attached.', 'h5')
     const rows = [older, handed(answer(), 'h1'), before, parked, ridden, built, read]
     expect(keepUnread(rows, [summary], owedOf())).toEqual([summary, before, parked, ridden, built, read])
@@ -330,10 +335,20 @@ describe('session.compact', () => {
     expect(keepUnread([copy, handed(answer(), 'h1'), parked, ridden], [summary], owedOf())).toEqual([summary, parked, ridden])
   })
 
-  test('a span that would open on tool results takes the answer rows that called them', async () => {
-    const calls = [handed(answer(''), 'h1'), handed(answer(''), 'h2')]
+  test('the same text rested twice: the span opens at its first unread copy, not an older read one', async () => {
+    const copy = user(PARKED, 'h0')
+    const again = user(PARKED, 'h6')
+    const rows = [copy, handed(answer(), 'h1'), parked, ridden, calling('t1', 'h4'), results('t1', 'An image.', 'h5'), again]
+    const twice: Unread = { ...owedOf(), parks: [{ ...owedOf().parks[0]!, copies: 2 }] }
+    expect(keepUnread(rows, [summary], twice)).toEqual([summary, ...rows.slice(2)])
+  })
+
+  test('a tool result in the span keeps its call, across a row a plugin added while the tool ran', async () => {
+    const calls = [calling('t1', 'h1'), calling('t2', 'h2')]
     const rows = [user('Go.', 'h0'), ...calls, results('t1', 'one', 'h3'), results('t2', 'two', 'h4')]
     expect(keepUnread(rows, [summary], undefined)).toEqual([summary, ...rows.slice(1)])
+    const steered = [user('Go.', 'h0'), calling('t1', 'h1'), user('<system-reminder>A steer.</system-reminder>', 'h1s'), results('t1', 'one', 'h3'), parked]
+    expect(keepUnread(steered, [summary], owedOf())).toEqual([summary, ...steered.slice(1)])
   })
 
   test('main\'s compaction keeps them while a read is owed or cannot be read; not otherwise, nor a subagent\'s or a skipped one', async () => {

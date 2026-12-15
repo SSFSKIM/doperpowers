@@ -332,7 +332,7 @@ def rest_verdict_of(name, main):
     # The wake that led to the read: the last notification or nudge before it.
     woke = max((i for i, (kind, text) in enumerate(rows[:got]) if kind == "user" and ("<task-notification>" in text or NUDGE_LEAD in text)), default=-1)
     # Main had the number from the rested park alone: no tool result (A's output read back) or other row brought it in.
-    elsewhere = [i for i, (kind, text) in enumerate(rows[:got]) if kind == "user" and number.group(1) in text and INTERIM_NOTE not in text]
+    elsewhere = [i for i, (kind, text) in enumerate(rows[:got]) if kind == "user" and number.group(1) in text and i != at]
     if elsewhere:
         return False, "main had A's number from rows %s besides its park" % elsewhere
     if name == "never-bypass":

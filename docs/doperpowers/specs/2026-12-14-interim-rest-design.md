@@ -136,11 +136,12 @@ compacts), a compaction of main keeps what main has not read whole, by the
 engine's handle and in transcript order: every row from the first unread one
 on (the rested notifications and whatever rode their turns in, a sminos ask's
 answer among them). That span opens after the last answer before the earliest
-owed notification (each found at its latest copy, by task id and
-fingerprint), not after the last answer: a plugin can write an answer row
-with no model read (sminos's Read of an attachment), and since a read clears
-the obligation, no read follows an owed notification. A span that would open
-on tool results takes the answer rows that called them. When the obligation
+owed notification (found by task id and fingerprint, counting back from the
+end as many copies as rested, so an older copy already read stays out), not
+after the last answer: a plugin can write an answer row with no model read
+(sminos's Read of an attachment), and since a read clears the obligation, no
+read follows an owed notification. A tool result in the span keeps its call,
+matched by id, whatever rows a plugin added between them. When the obligation
 cannot be read, the span is what follows the last answer. A row core kept
 stays where it is; a missing one goes before the first kept row that came
 after it.
