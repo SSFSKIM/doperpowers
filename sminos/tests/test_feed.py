@@ -290,6 +290,10 @@ class Syncs(unittest.TestCase):
         answered = []
         loop.feed = types.SimpleNamespace(mark_pid=lambda pid: None, flush=lambda: None, failed=set(),
                                           synced=lambda sub, ident: answered.append(ident))
+        import sminos
+        strict = mock.patch.object(sminos, "known_project_strictly", return_value=project)
+        strict.start()
+        self.addCleanup(strict.stop)
         loop.syncs = [("sub", "s1", "p1")]
         loop.feed_flush()
         self.assertEqual(answered, [], "a partial read answers nothing")
