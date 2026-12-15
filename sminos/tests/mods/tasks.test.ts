@@ -1,7 +1,7 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 import type { EngineInterface, On } from 'claude-code'
 
-import { BACKOFF_MAX_TICKS, FORCED_TICKS, TICK_MS, registerTaskBand, registerTasks, resetTasks } from '../../hooks/mods/tasks'
+import { BACKOFF_MAX_TICKS, FORCED_TICKS, MARK_FRESH_MS, TICK_MS, registerTaskBand, registerTasks, resetTasks } from '../../hooks/mods/tasks'
 
 tier('user')
 
@@ -30,7 +30,7 @@ function harness(options: { env?: Record<string, string>; held?: boolean } = {})
   }) as unknown as On
   registerTaskBand(on)
   registerTasks(on)
-  const world = { session: S1, stat: 'file:10:1' as string | undefined }
+  const world = { session: S1, stat: 'file:10:1' as string | undefined, now: 1_800_000_000_000, files: new Map<string, { text: string; n: number }>(), reads: 0 }
   const answers: (string | Error | { exitCode: number })[] = []
   const runs: string[][] = []
   const notes: string[] = []
@@ -52,10 +52,21 @@ function harness(options: { env?: Record<string, string>; held?: boolean } = {})
     },
     fs: {
       stat: async (path: string) => {
-        expect(path).toBe(`${HOME}/tasks/state.json`)
+        if (path !== `${HOME}/tasks/state.json`) {
+          expect(path.startsWith(`${HOME}/daemon/tasks-status/`)).toBe(true)
+          const f = world.files.get(path)
+          if (f === undefined) throw new Error('ENOENT')
+          return { kind: 'file', size: f.text.length, mtimeMs: f.n, isLink: false }
+        }
         if (world.stat === undefined) throw new Error('ENOENT')
         const [kind, size, mtimeMs] = world.stat.split(':')
         return { kind, size: Number(size), mtimeMs: Number(mtimeMs), isLink: false }
+      },
+      read: async (path: string) => {
+        world.reads += 1
+        const f = world.files.get(path)
+        if (f === undefined) throw new Error('ENOENT')
+        return f.text
       },
     },
     ui: {
@@ -70,6 +81,7 @@ function harness(options: { env?: Record<string, string>; held?: boolean } = {})
       resolve: () => ({ Box: 'Box', Text: 'Text' }),
     },
     clock: {
+      now: async () => world.now,
       every: (ms: number, fn: () => void) => {
         timers.push({ ms, fn })
         return () => undefined
@@ -96,7 +108,12 @@ function harness(options: { env?: Record<string, string>; held?: boolean } = {})
     releases.shift()?.()
     await settle()
   }
-  return { hooks, world, answers, runs, notes, timers, start, fire, band, tick, release, redraws: () => redraws }
+  let n = 0
+  /** The producer's files as it writes them (each a new stat). */
+  const write = (name: string, body: unknown) => world.files.set(`${HOME}/daemon/tasks-status/${name}.json`, { text: JSON.stringify(body), n: ++n })
+  const mark = (over: Record<string, unknown> = {}) => write('mark', { v: 1, epoch: 'e1', pass: world.now, pid: 7, every: 20, ...over })
+  const file = (status: string, over: Record<string, unknown> = {}) => write(world.session, { v: 1, epoch: 'e1', session: world.session, status: JSON.parse(status), ...over })
+  return { hooks, world, answers, runs, notes, timers, start, fire, band, tick, release, redraws: () => redraws, mark, file }
 }
 
 /** The line a band holds above what was beneath. */
@@ -264,5 +281,99 @@ describe('the line', () => {
     h.answers.push(answer(3, [2, 1], [], { url: 'http://tasks.localhost:47590/board' }))
     await h.tick()
     expect(h.redraws()).toBe(redraws + 1)
+  })
+})
+
+describe("the status daemon run keeps (the events spec's M5)", () => {
+  test('a trusted file is the answer: no process, and a quiet hour reads nothing again', async () => {
+    const h = harness()
+    h.mark()
+    h.file(answer(3, [1, 0]))
+    await h.start()
+    expect(h.runs).toEqual([])
+    expect(lineOf(await h.band())[0]).toBe('1 task for the human · sminos task list')
+    const reads = h.world.reads
+    for (let i = 0; i < 720; i++) {
+      h.world.now += TICK_MS
+      if (i % 4 === 0) h.mark()   // the producer's stamp every 20 s
+      await h.tick()
+    }
+    expect(h.runs).toEqual([])
+    expect(h.world.reads - reads).toBe(180)   // the mark, as its stat moved; the file never again
+  })
+
+  test('a stalled producer falls back to the command, forced once, and the files come back', async () => {
+    const h = harness()
+    h.mark()
+    h.file(answer(3, [1, 0]))
+    await h.start()
+    h.world.now += MARK_FRESH_MS + 1
+    h.answers.push(answer(4, [2, 0]))
+    await h.tick()
+    expect(h.runs.length).toBe(1)   // the store did not move: the fall back is a forced read
+    expect(lineOf(await h.band())[0]).toBe('2 tasks for the human · sminos task list')
+    await h.tick(3)
+    expect(h.runs.length).toBe(1)   // then the command's own pace
+    h.mark()
+    h.file(answer(5, [0, 0]))
+    await h.tick()
+    expect(h.runs.length).toBe(1)
+    expect(await h.band()).toBe('beneath')
+  })
+
+  test('a mark of a protocol this mod does not read, newer or older, is the command', async () => {
+    for (const v of [2, 0]) {
+      const h = harness()
+      h.mark({ v })
+      h.file(answer(3, [1, 0]), { v })
+      h.answers.push(answer(3, [4, 0]))
+      await h.start()
+      expect(h.runs.length).toBe(1)
+      expect(lineOf(await h.band())[0]).toBe('4 tasks for the human · sminos task list')
+    }
+  })
+
+  test("a file of another epoch (a restart in place), session or protocol is not trusted", async () => {
+    for (const over of [{ epoch: 'e0' }, { session: S2 }, { v: 2 }]) {
+      const h = harness()
+      h.mark()
+      h.file(answer(3, [1, 0]), over)
+      h.answers.push(answer(3, [6, 0]))
+      await h.start()
+      expect(h.runs.length).toBe(1)
+      h.file(answer(3, [1, 0]))   // written again under the mark's epoch
+      await h.tick()
+      expect(lineOf(await h.band())[0]).toBe('1 task for the human · sminos task list')
+      expect(h.runs.length).toBe(1)
+    }
+  })
+
+  test('a new blocking task raises one notification, whichever source told it', async () => {
+    const h = harness()
+    const old = { id: 't1', title: 'Rotate the key', born: 3 }
+    const fresh = { id: 't2', title: 'Log in to the console', born: 7 }
+    h.mark()
+    h.file(answer(5, [1, 1], [old]))
+    await h.start()
+    h.file(answer(7, [2, 2], [fresh, old]))
+    await h.tick()
+    expect(h.notes).toEqual(['A blocking task for you: Log in to the console'])
+    h.world.now += MARK_FRESH_MS + 1
+    h.answers.push(answer(7, [2, 2], [fresh, old]))
+    await h.tick()
+    h.mark()
+    h.file(answer(8, [2, 2], [fresh, old]))
+    await h.tick()
+    expect(h.notes.length).toBe(1)
+  })
+
+  test('SMINOS_TASKS_FILES=0 keeps the command alone', async () => {
+    const h = harness({ env: { SMINOS_TASKS_FILES: '0' } })
+    h.mark()
+    h.file(answer(3, [1, 0]))
+    h.answers.push(answer(3, [2, 0]))
+    await h.start()
+    expect(h.runs.length).toBe(1)
+    expect(h.world.reads).toBe(0)
   })
 })

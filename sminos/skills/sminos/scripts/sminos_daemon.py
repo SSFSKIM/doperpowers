@@ -3424,6 +3424,9 @@ def cmd_run(a):
                 stop.append(True)
             elif feed is not None:
                 feed.refuse("daemon run's loop runs the tick: no projection serves the feed")
+        if not stop:
+            # The tick keeps no Task Board status (M5): its mark withdrawn, so every mod runs `task status`.
+            sminos.sibling_module("sminos_task_status").withdraw()
         while not stop:
             started, nudge = time.time(), nudged_at()
             watch.look(nudge)
@@ -3593,12 +3596,14 @@ def service_env():
     where devcloud finds its seed key and profile (DEVCLOUD_SEED_FILE,
     DEVCLOUD_PROFILE) when this environment sets them, since the census
     asks devcloud, whose exit 6 is only as good as the environment it was
-    asked in (T1's M5). SMINOS_DAEMON_LOOP and SMINOS_UPLINK_LOOP when set:
-    the rollbacks to the tick's loop and the polling uplink (`SMINOS_DAEMON_LOOP=tick
-    sminos daemon install`, then the service reloaded) hold for the service
-    it installs."""
+    asked in (T1's M5). SMINOS_DAEMON_LOOP, SMINOS_UPLINK_LOOP,
+    SMINOS_TASKS_STATUS and SMINOS_BRIDGE_PUSH when set: the rollbacks to the
+    tick's loop, the polling uplink, the mods' own `task status` and the
+    bridges' probes (`SMINOS_DAEMON_LOOP=tick sminos daemon install`, then
+    the service reloaded) hold for the service it installs."""
     env = {"SMINOS_HOME": sminos.root(), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-    for k in ("DAEMON_HOST", "DEVCLOUD_SEED_FILE", "DEVCLOUD_PROFILE", "SMINOS_DAEMON_LOOP", "SMINOS_UPLINK_LOOP"):
+    for k in ("DAEMON_HOST", "DEVCLOUD_SEED_FILE", "DEVCLOUD_PROFILE", "SMINOS_DAEMON_LOOP", "SMINOS_UPLINK_LOOP",
+              "SMINOS_TASKS_STATUS", "SMINOS_BRIDGE_PUSH"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     for k in sminos.gateway_env_keys():

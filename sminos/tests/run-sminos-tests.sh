@@ -745,6 +745,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_uplink_events.py"; then
     pass "the uplink on the feed: item 4's endpoint legs, an older copy's nudge, a feed gap's rebaseline, no reconciliation, the upload window across a restart (test_uplink_events.py)"
   else fail "the uplink on the feed: item 4's endpoint legs, an older copy's nudge, a feed gap's rebaseline, no reconciliation, the upload window across a restart (test_uplink_events.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_task_status.py"; then
+    pass "the Task Board's status kept by daemon run: task status's answer through the store, the board, a hand-off, sessions, a restart in place, a stopped producer (test_task_status.py)"
+  else fail "the Task Board's status kept by daemon run: task status's answer through the store, the board, a hand-off, sessions, a restart in place, a stopped producer (test_task_status.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a

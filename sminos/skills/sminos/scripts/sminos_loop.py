@@ -672,6 +672,7 @@ class Loop:
         self.evidence_stale = False   # kept resolutions dropped: the seats and sessions' evidence owed again
         self.started = False
         self.restart = False
+        self.tasks = None         # sminos_task_status.Producer: the Task Board's per-session status (M5), at install
 
     # ------------------------------------------------ the waiter's side
 
@@ -785,6 +786,11 @@ class Loop:
         self.p.sessions.record_listeners.append(lambda sids: self.post(("records", tuple(sids))))
         self.logs.subscribe(self.rows_moved)
         self.logs.subscribe_log(self.log_moved)
+        status = sminos.sibling_module("sminos_task_status")
+        if status.enabled():
+            self.tasks = status.Producer(self)
+        else:
+            status.withdraw()
         if self.server is not None:
             feed_mod = sminos.sibling_module("sminos_feed")
             self.feed = feed_mod.Producer(self.p.sessions, self.logs, self.members, home=self.p.home,
@@ -898,6 +904,8 @@ class Loop:
         self.next_pass = time.time() + self.sweep_every
         self.at(self.next_pass, ("pass",))
         self.started = True
+        if self.tasks is not None:
+            self.tasks.begin()
         self.batch([])
         self.stats["firstMs"] = round((time.monotonic() - began) * 1000, 1)
 
@@ -1024,10 +1032,15 @@ class Loop:
                     self.fact(item[1])
                 elif kind == "feed-sync":
                     self.syncs.append(item[1:])
+                elif kind == "pid-exit":
+                    if self.tasks is not None:
+                        self.tasks.pid_exit(item[1])
             except self.D.MachineClaimed:
                 raise
             except Exception as e:  # noqa: BLE001 — one item's failure is not the batch's
                 self.item_failed(item, e)
+        if presence and self.tasks is not None:
+            self.tasks.presence()
         if presence:
             # The facts' sessions alone: their records, and whether an internal fork holds each (view_parts'
             # forks), with no walk of every live session (a flip is one session's).
@@ -1111,6 +1124,8 @@ class Loop:
         if self.started and not self.backlog and "startMs" not in self.stats:
             self.started_whole()
         self.start_side()
+        if self.tasks is not None:
+            self.tasks.step()
         if self.feed is not None:
             self.feed_flush(presence)
         self.D.mark_tick()
@@ -1168,6 +1183,8 @@ class Loop:
 
     def fact(self, f):
         cls, path = f.cls, f.path
+        if self.tasks is not None:
+            self.tasks.fact(cls, path)
         if cls == "log":
             home = self.logs.project_of(path)
             if home is not None:
@@ -1296,6 +1313,9 @@ class Loop:
         elif what == "retry":
             if key[1] in self.owed:
                 self.rerun(key[1])
+        elif what == "tasks":
+            if self.tasks is not None:
+                self.tasks.due(key[1])
         elif what in ("rows", "turns"):
             pass   # the batch takes them (take_rows, the turns' slices)
         elif what == "code":
@@ -2161,4 +2181,6 @@ class Loop:
         return {**self.stats, "deliveries": dict(self.deliveries.stats),
                 "pending": sum(1 for s in self.owed if s[0] == "recipient"), "owed": len(self.owed),
                 "running": len(self.deliveries.running), "lingering": len(self.inputs.lingering),
-                "whole": self.logs.stats.get("whole", 0), "deadlines": len(self.keyed)}
+                "whole": self.logs.stats.get("whole", 0), "deadlines": len(self.keyed),
+                **({"tasks": {k: v for k, v in self.tasks.figures().items() if k != "marks"}}
+                   if self.tasks is not None else {})}
