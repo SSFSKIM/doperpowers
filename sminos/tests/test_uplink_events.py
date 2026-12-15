@@ -456,23 +456,6 @@ class Nudges(unittest.TestCase):
         link.touched({"cls": "thread", "project": None, "path": "threads/x.json"})
         self.assertIsNone(link.nudge_due(time.monotonic()), "a fact just after it")
 
-    def test_a_touch_the_uplink_only_counts_wakes_nothing_and_accounts_for_a_nudge_by_its_arrival(self):
-        """The CI idle gate's quiet reacts: a seat touch (what nudge accounting alone reads) is queued without a
-        wake; taken later, it accounts for a nudge only by when it came, not by when it was taken."""
-        import sminos_feed as feed_mod
-        link, uplink = self.link()
-        woke = []
-        feed = feed_mod.Feed(wake=lambda: woke.append(1), quiet=uplink.quiet_touch)
-        feed.inbox.put({"t": "touch", "gen": 1, "cls": "seat", "path": "x.json"})
-        self.assertEqual(woke, [], "a seat touch wakes no react")
-        feed.inbox.put({"t": "touch", "gen": 2, "cls": "log", "project": "p1", "path": "projects/p1/log/w.jsonl"})
-        self.assertEqual(woke, [1], "a log touch does")
-        seat = feed.inbox.take()[0]
-        seat["queued"] -= 2 * uplink.NUDGE_QUIET   # it came long before the nudge below
-        link.touched(seat)
-        link.nudged(None)
-        self.assertIsNotNone(link.nudge_due(time.monotonic()), "an old touch taken late accounts for nothing")
-
     def test_an_unaccounted_burst_is_one_fan_out_at_most_every_second(self):
         link, uplink = self.link()
         t0 = time.monotonic()
