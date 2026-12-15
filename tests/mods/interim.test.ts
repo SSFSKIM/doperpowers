@@ -467,10 +467,11 @@ describe('subagent rest', () => {
 
   test('main reads in the subagent\'s place once its run is over, or twice the wait has passed, the text copied from its rows', async () => {
     const over = await restable()
-    over.world.owedAgents = { [S]: { since: Date.now() - 60_000, parks: owedOf().parks } }
+    const since = Date.now() - 60_000
+    over.world.owedAgents = { [S]: { since, parks: owedOf().parks } }
     over.world.agents = [{ id: S, status: 'killed', description: 'Run the plan' }]
     await over.tick()
-    expect(over.world.submitted).toEqual([mainReadsText(`Agent "Run the plan" (${S})`, 'ended (killed) before reading them', owedOf().parks, over.world.agentRows[S]!)])
+    expect(over.world.submitted).toEqual([mainReadsText(`Agent "Run the plan" (${S})`, 'ended (killed) before reading them', owedOf().parks, over.world.agentRows[S]!, `${S}@${since}`)])
     expect(over.world.submitted[0]).toContain('Waiting for the VMAF results.')
     expect(over.world.owedAgents).toBeNull()
     expect(over.world.sent).toEqual([])
@@ -558,7 +559,7 @@ describe('subagent rest', () => {
     }
     await h.tick()
     expect(h.world.owedAgents).toEqual({ [S]: { since: 5, parks: [later] } })
-    expect(h.world.owed?.parks).toEqual(owedOf().parks)
+    expect(h.world.owed?.parks).toEqual(owedOf().parks.map((park) => ({ ...park, brought: `${S}@5` })))
     // Kept through a compaction, a row a plugin built after it (a Read with no model call) notwithstanding.
     const row = user(`The doperpowers plugin sent a message:\n${h.world.submitted[0]!}`, 'h2')
     const built = [calling('t1', 'h4'), results('t1', 'An image the human attached.', 'h5')]
@@ -653,6 +654,20 @@ describe('session.compact', () => {
     const rows = [copy, handed(answer(), 'h1'), parked, ridden, calling('t1', 'h4'), results('t1', 'An image.', 'h5'), again]
     const twice: Unread = { ...owedOf(), parks: [{ ...owedOf().parks[0]!, copies: 2 }] }
     expect(keepUnread(rows, [summary], twice)).toEqual([summary, ...rows.slice(2)])
+  })
+
+  test('a park main took over from a subagent anchors on the prompt carrying its mark, once, apart from the notifications', async () => {
+    const S = 'a5sub'
+    const brought = (mark: string) => user(`The doperpowers plugin sent a message:\n${mainReadsText(`Agent "Run the plan" (${S})`, 'ended (killed) before reading them', owedOf().parks, [], mark)}`, `p${mark}`)
+    const built = [calling('t1', 'h4'), results('t1', 'An image.', 'h5')]
+    // S's own park, unread, and then main's read of S's child's in its place: the prompt names S, and must not stand for S's park.
+    const own = user(notification(INTERIM_TEXT, 'S half done.', 'completed', S), 'h2')
+    const rows = [handed(answer(), 'h1'), own, ...built, brought(`${S}@5`)]
+    const owed: Unread = { since: 1, parks: [{ taskId: S, label: 'An agent', print: fingerprint('S half done.') }, { ...owedOf().parks[0]!, brought: `${S}@5` }] }
+    expect(keepUnread(rows, [summary], owed)).toEqual([summary, ...rows.slice(1)])
+    // An older read in main's place for the same child, read long ago, is not pulled back by a copies count.
+    const older = [brought(`${S}@1`), handed(answer(), 'h6'), brought(`${S}@5`)]
+    expect(keepUnread(older, [summary], { since: 1, parks: [{ ...owedOf().parks[0]!, copies: 2, brought: `${S}@5` }] })).toEqual([summary, older[2]])
   })
 
   test('a tool result in the span keeps its call, across a row a plugin added while the tool ran', async () => {

@@ -141,8 +141,8 @@ meanwhile: S read them. Once it has entered, the parks it carries are added
 to main's own record (`interimUnread`), and only then leave S's entry, so at
 no moment does neither owe them: main's next answered request clears them,
 and main's nudge covers a turn cut short before its model answered. A
-compaction of main keeps the prompt that brought them, found by its lead and
-the parked agent's id. The move lands just after the prompt entered, so the
+compaction of main keeps the prompt that brought them, found by the mark it
+carries (S's id and the record's `since`), which each moved park records. The move lands just after the prompt entered, so the
 request that reads it may have begun before it; that request's answer then
 leaves the debt standing, and main is nudged once more a wait later: a second
 read, never none. A nudge goes only to an S still `waiting` when looked up

@@ -108,9 +108,13 @@ const parked = new Map<string, Parked>()
  * A parked text a loop rested on: whose, a fingerprint of the text to find its
  * row by, how many times that text rested under this obligation (absent:
  * once), so a compaction can find the first of its rows, and the parked
- * agent's transcript.
+ * agent's transcript. `brought`: main took it over from a subagent, and its
+ * row is the prompt carrying this mark (`broughtBy`), not a notification.
  */
-export type UnreadPark = { taskId: string; label: string; print: string; copies?: number; outputFile?: string }
+export type UnreadPark = { taskId: string; label: string; print: string; copies?: number; outputFile?: string; brought?: string }
+
+/** How main's read in a subagent's place carries its mark: a record's own, the subagent's id and its `since`. */
+const broughtBy = (mark: string) => `<parked-reports read="${mark}">`
 
 /** What the main conversation owes itself a read of: since when (moved on by each nudge), and whose parked texts. */
 export type Unread = { since: number; parks: UnreadPark[] }
@@ -217,7 +221,7 @@ export function nudgeText(parks: readonly UnreadPark[], waitedMs = NUDGE_AFTER_M
  * them, and each text is copied from the subagent's rows (`rows`), else named
  * by its agent's transcript.
  */
-export function mainReadsText(agent: string, why: string, parks: readonly UnreadPark[], rows: readonly SessionMessage[]): string {
+export function mainReadsText(agent: string, why: string, parks: readonly UnreadPark[], rows: readonly SessionMessage[], mark: string): string {
   const texts = parks.map((park) => {
     const row = rows.find((r) => {
       const interim = r.role === 'user' ? readInterim(r.text, true) : undefined
@@ -229,7 +233,7 @@ export function mainReadsText(agent: string, why: string, parks: readonly Unread
       ? `<parked-report agent=${JSON.stringify(park.label)} task-id="${park.taskId}"${where !== '' ? ` transcript="${park.outputFile}"` : ''}>\n${text}\n</parked-report>`
       : `- ${park.label} (${park.taskId})${where}: its text could not be read back from ${agent}'s conversation; read it in that transcript.`
   })
-  return `${MAIN_READS_LEAD}: ${agent} ${why}, and these reports from agents it started were left unread in its conversation. You read them in its place; each agent was still running when it wrote, and its text may be its report.\n\n${texts.join('\n\n')}`
+  return `${MAIN_READS_LEAD}: ${agent} ${why}, and these reports from agents it started were left unread in its conversation. You read them in its place; each agent was still running when it wrote, and its text may be its report.\n\n${broughtBy(mark)}\n${texts.join('\n\n')}\n</parked-reports>`
 }
 
 /** Turns begun by one parked text, main's or a subagent's, by turn id, from `turn.start` to the turn's first request. */
@@ -289,7 +293,7 @@ export function resetInterim() {
  * notification. An owed notification is found by counting its copies back
  * from the end, as many as rested, so an older one with the same words, read
  * long ago, does not pull the span back; a park main took over from a
- * subagent, by the prompt that brought its text. A tool result in the span keeps its
+ * subagent, by the mark of the prompt that brought it, which carries it once. A tool result in the span keeps its
  * call: the span reaches back to the answer row that made it. `owed` is
  * undefined when it could not be read: the span is then what follows the last
  * answer. `isFramed`: the rows are a subagent's, its notifications framed. A
@@ -304,10 +308,12 @@ export function keepUnread(before: readonly SessionMessage[], after: readonly Se
     const copies: number[] = []
     before.forEach((row, i) => {
       if (row.role !== 'user') return
+      if (park.brought !== undefined) {
+        if (row.text.includes(broughtBy(park.brought))) copies.push(i)
+        return
+      }
       const interim = readInterim(row.text, isFramed)
-      // In main, a park moved over from a subagent is found by the prompt that brought its text.
-      const isBrought = !isFramed && row.text.includes(MAIN_READS_LEAD) && row.text.includes(park.taskId)
-      if ((interim !== undefined && interim.taskId === park.taskId && fingerprint(interim.result) === park.print) || isBrought) copies.push(i)
+      if (interim !== undefined && interim.taskId === park.taskId && fingerprint(interim.result) === park.print) copies.push(i)
     })
     const i = copies[Math.max(0, copies.length - (park.copies ?? 1))]
     first = i === undefined ? first : Math.min(first, i)
@@ -446,13 +452,14 @@ const without = (all: Record<string, AgentUnread>, agentId: string) => Object.fr
 
 const isSame = (a: UnreadPark, b: UnreadPark) => a.taskId === b.taskId && a.print === b.print
 
-/** Adds `parks` to what main owes, by compare-and-set; whether it landed. */
-async function oweMain($: EngineInterface, parks: readonly UnreadPark[]) {
+/** Adds `parks`, brought by the prompt marked `mark`, to what main owes, by compare-and-set; whether it landed. */
+async function oweMain($: EngineInterface, parks: readonly UnreadPark[], mark: string) {
+  const brought = parks.map(({ copies: _, ...park }) => ({ ...park, brought: mark }))
   for (let i = 0; i < 4; i++) {
     const held = await $.state.get(UNREAD)
     const mine = held.value?.parks ?? []
     // No cap, unlike a rest: a park handed over is never dropped, and a long list only stops main's rests.
-    const value = { since: held.value?.since ?? Date.now(), parks: [...mine, ...parks.filter((park) => !mine.some((other) => isSame(park, other)))] }
+    const value = { since: held.value?.since ?? Date.now(), parks: [...mine, ...brought.filter((park) => !mine.some((other) => isSame(park, other) && other.brought === mark))] }
     if ((await $.state.set(UNREAD, value, { ifVersion: held.version, lasts: 'transcript' })).isSet) {
       return true
     }
@@ -475,7 +482,8 @@ async function mainReads($: EngineInterface, agentId: string, since: number, why
     return
   }
   const read = await $.session.messages({ agentId }).catch(() => undefined)
-  const text = mainReadsText(name, why, owed.parks, Array.isArray(read) ? read : [])
+  const mark = `${agentId}@${since}`
+  const text = mainReadsText(name, why, owed.parks, Array.isArray(read) ? read : [], mark)
   pendingReads.set(text, { agentId, since })
   let entered: { drop?: string }
   try {
@@ -487,7 +495,7 @@ async function mainReads($: EngineInterface, agentId: string, since: number, why
     log($, `main's read of what ${agentId} owed did not enter: ${entered.drop}`)
     return
   }
-  if (!(await oweMain($, owed.parks))) {
+  if (!(await oweMain($, owed.parks, mark))) {
     // Left with the subagent: the next tick reads it again, a copy rather than a loss.
     log($, `main's read of what ${agentId} owed entered, but main's record of it could not be written`)
     return
