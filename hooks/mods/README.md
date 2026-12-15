@@ -583,7 +583,8 @@ monitor still runs, with no later report to follow). From 7.246.0 to 7.253.2
 the mod held such texts itself, and two reviews found ways to lose them (a
 plugin reload, a send that was only queued, `/clear`, an agent that never
 reported again). The design that replaced holding, and why:
-`docs/doperpowers/specs/2026-12-14-interim-rest-design.md`.
+`docs/doperpowers/specs/2026-12-14-interim-rest-design.md`; its extension to
+subagent loops: `docs/doperpowers/specs/2026-12-15-interim-subagent-rest-design.md`.
 
 What the engine shows, read on 2.1.346 and 2.1.347 (live, both modes):
 
@@ -604,14 +605,23 @@ What the engine shows, read on 2.1.346 and 2.1.347 (live, both modes):
   running") is the first place the engine says which.
 - `{ consumed }` at `agent.report` leaves the parent unwoken and the agent's
   later report and notification intact.
-- Where a report lands is the engine's choice, and `agent.report`'s
-  `parentAgentId` names the spawner, not that place. A background subagent
-  that ends its turn with only agents of its own running completes, and
-  their reports go to main; one parked on a `sleep` shell of its own had its
-  children's reports go to main too (2.1.347), while a plan-executor parked
-  on its own monitor was woken by its fork's park the same day.
+- Where a report lands, `agent.report`'s `parentAgentId` does not say: it
+  names the spawner. A background subagent that ends its turn with only
+  agents of its own running completes, and their reports go to main. One
+  parked on work of its own (a shell or a monitor) gets its children's
+  reports in an interactive session only; headless, they go to main (16
+  probe sessions, 2.1.346 and .347, 2026-12-15).
+- A rested turn of a subagent parked on a shell of its own leaves it
+  `waiting`; its children's reports and its shell's end still wake it, and
+  its next model turn reads the rested row. Parked on a Monitor only, an
+  auto-mode subagent's empty turn draws the engine's hand-back enforcement,
+  which runs the model at the same turn's next step. `$.session.send` to a
+  parked subagent wakes it; to a finished one, resumes it.
 - On the main loop, `turn.start`'s `text` is the notification as built; in a
-  subagent's loop it is wrapped ("[SYSTEM NOTIFICATION - NOT USER INPUT]").
+  subagent's loop it, and its row on disk, carry the engine's frame
+  ("[SYSTEM NOTIFICATION - NOT USER INPUT]" and three more lines) first. The
+  same row as `$.session.messages({ agentId })` gives it was read without the
+  frame (a parse that required it found nothing, twice; 2.1.347).
   A `turn.step` hook that answers an empty `end_turn` without `next` sends
   no request and stores nothing: the notification row stays, and the next
   turn's model reads it with what woke that turn.
@@ -635,19 +645,36 @@ exactly):
   session's state (`interimUnread`, kept with the transcript). A request the
   model answers clears it. A sminos delivery receipt riding the request, a
   read that fails, a headless run: the model runs.
-- A tick from `session.start`: a read owed for 10 minutes wakes main with a
-  prompt naming the parked agents, repeated a whole wait later if it leads
-  to no read; one that finds the read done meanwhile is dropped.
-- `session.compact`, main: owed notification rows are kept whole.
+- A subagent's loop, interactive: a turn begun by one park of an agent it
+  started rests the same way while a background shell of its own runs (seen
+  started by its Bash call; ended by a notice in its rows, a turn it starts,
+  or the rows a compaction folds, or by its TaskStop), and no park it owes is
+  past the wait. A full window of its rows (4096) rests nothing, since a
+  shell's end may lie beyond it. A turn's text counts framed there and bare
+  in main, and a row read back counts either way. What it owes is kept per agent
+  (`interimUnreadAgents`) and cleared by its own model request.
+- A tick from `session.start`, each job apart so none waits on another: a
+  read main has owed for 10 minutes wakes it with a prompt naming the parked
+  agents, repeated a whole wait later if it leads to no read; one that finds
+  the read done meanwhile is dropped. A waiting subagent that owes a read is
+  sent the like by message, once a wait. One whose run is over, or that has
+  owed a read twice the wait, has main read the parked texts in its place,
+  copied from its rows: the prompt enters main's running turn (`wait:
+  false`), is dropped if the subagent read them meanwhile, and once in, its
+  parks become main's own to read (`interimUnread`), so main's nudge covers a
+  turn cut short before its model answered.
+- `session.compact`, every loop: owed notification rows are kept whole.
 - `prompt.submit`, main: a placeholder notification the `agent.report` hook
   missed is dropped by the same rule, its worktree read beside the next
   prompt.
 
-What it gives up: a subagent loop's model runs for every park that wakes it
-(where its other children's reports land is not knowable, so a later wake
-cannot be promised: #887); a park with no other agent running wakes main at once;
+What it gives up: a subagent parked on a Monitor alone, or on a shell the
+module did not see start (before a reload), runs its model for every park
+that wakes it; a park with no other agent running wakes main at once;
 what rides a rested request (attachments, a plugin's row waiting for main's
-next request) is read up to 10 minutes later; and each placeholder dropped
+next request) is read up to 10 minutes later, and a park a subagent rested
+through up to 20 minutes and a tick later, by main if not by the subagent;
+and each placeholder dropped
 at `prompt.submit` leaves "Prompt dropped by a hook: interim agent
 notification held: its work still runs" in the transcript, the engine's
 notice for a prompt that ends without entering, drawn where no render hook
