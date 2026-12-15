@@ -504,11 +504,18 @@ the spec's Decision Log entry "the branch review round"
 - ~~**A bypass-mode final report taken by mistake can end a parent that
   waited on it alone**~~ **Moot since 7.254.0**: the filter no longer takes
   an agent's text (holding it again without loss is #885).
-- **Subagent loops are not rested (7.255.0, #885).** A park that wakes a
-  subagent loop still runs its model: where that loop's other children's
-  reports land is the engine's undisclosed choice, so no later wake can be
-  promised. Trigger: #887 (a probe matrix pinning the routing, then the
-  main loop's rules with a `$.session.send` nudge).
+- ~~**Subagent loops are not rested (7.255.0, #885).**~~ **Resolved in
+  7.256.0 (#887)** for a subagent parked on a shell of its own, in an
+  interactive session. Still not rested: one parked on a Monitor alone (the
+  engine's hand-back enforcement runs its model anyway), and one whose shell
+  the module did not see start (before a reload). Trigger: Monitor-parked
+  subagents seen among the woken loops (`~/.local/share/interim-audit/subcost.py`).
+- **A subagent's shell ending in the instant of its rest ends its run
+  (7.256.0).** If S's last shell ends between the rest's decision and the
+  empty turn's end, the empty turn completes S. Main then reads the parked
+  texts in S's place at the next tick, but S's own work stops there. The gap
+  is a turn with no request: milliseconds against a shell's lifetime.
+  Trigger: a subagent seen completing right after a rest.
 - **The compaction keep is unit-tested only.** A live check cannot compact
   a headless main while it rests. When the obligation cannot be read at a
   compaction and a plugin-built answer row follows the park, the park falls
