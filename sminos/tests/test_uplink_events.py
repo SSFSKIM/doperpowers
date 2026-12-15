@@ -715,6 +715,47 @@ class Units(unittest.TestCase):
         self.assertEqual((draws, told), ([], [True]), "the backlog is neither drawn nor put back to count it")
 
 
+    def test_a_retained_draw_that_ended_is_drawn_afresh_and_a_spent_one_dropped_at_the_window(self):
+        link, uplink, _ = self.link()
+        link.held_back = lambda hl: False
+        link.senders_before = lambda *a, **k: True
+        link.channels = set()
+        sent, told = [], []
+        link.window_deferred = lambda pid, waiting=True: told.append(waiting)
+        link.log_lane = types.SimpleNamespace(queued=lambda: uplink.UPLOAD_AHEAD if sent else 0,
+                                              send=lambda frames, then=None: sent.extend(frames))
+        frame = ({"t": "events", "project": "p1", "events": [{"writer": "m/s", "seq": 2}]}, {"m/s": 2})
+
+        class Hl:
+            project = types.SimpleNamespace(id="p1", name="p1")
+            drawing = "suspended"   # the last pass's draw, at its last yield
+            undrawn = 0
+
+            def next_upload(self, live=None, state=None):
+                if self.drawing == "suspended":
+                    self.drawing = None
+                    return None   # its StopIteration: what it held went
+                return frame
+
+            def owes_upload(self, live=None):
+                return not sent   # seq 2 was appended after the draw began
+
+            def undraw(self):
+                self.undrawn += 1
+                self.drawing = None
+
+            def epoch(self, w):
+                return 0
+
+            def took(self, reach):
+                pass
+        hl = Hl()
+        link.upload(hl)
+        self.assertEqual(len(sent), 1, "seq 2 drawn afresh, not left for a later pass")
+        self.assertEqual(told, [False])
+        self.assertEqual(hl.undrawn, 1, "the window found nothing owed: the spent draw dropped")
+
+
 class Window(Machine):
     """item 9's upload window across a restart of `daemon run`."""
 

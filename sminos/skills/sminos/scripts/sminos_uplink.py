@@ -2148,9 +2148,12 @@ class Link:
             return
         pid = hl.project.id
         while self.log_lane.queued() < UPLOAD_AHEAD:
+            retained = getattr(hl, "drawing", None) is not None
             got = hl.next_upload(live, state)
             state = None   # a later draw in this call reads it as it is then
             if got is None:
+                if retained and self.feed is not None and hl.owes_upload(live):
+                    continue   # a draw kept from an earlier pass ended: what was appended since is drawn afresh
                 if self.feed is not None:
                     self.window_deferred(pid, waiting=False)
                 return
@@ -2179,6 +2182,7 @@ class Link:
             if hl.owes_upload(live):
                 self.window_deferred(pid)
             else:
+                hl.undraw()   # the draw kept is spent: the next pass draws afresh, whatever is appended meanwhile
                 self.window_deferred(pid, waiting=False)
 
     def deliveries(self, hl):
