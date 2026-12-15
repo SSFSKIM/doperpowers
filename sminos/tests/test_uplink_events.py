@@ -857,6 +857,19 @@ class Units(unittest.TestCase):
         self.assertIn(("deliver", "p1"), link.owed)
 
 
+    def test_an_expired_ask_behind_a_full_member_lane_is_dropped(self):
+        link, uplink = self.passes_link()
+        link.members_unsent = {"s"}
+        link.asked, link.message_silent = {("c1", "t", "w"): "a1"}, set()
+        link.asks = {"a1": {"deadline": time.monotonic() - 1, "key": ("c1", "t", "w"), "channel": True, "t": "words?",
+                            "event": {"writer": "w", "seq": 1}, "project": types.SimpleNamespace(name="c1")}}
+        w, ran = uplink.Wants(), set()
+        w.words_all = True
+        link.react_passes(w, ran)
+        self.assertEqual(link.asks, {}, "its deadline would keep every wait at zero")
+        self.assertIn(("words",), link.owed, "asked again once the lane has room")
+
+
 class Window(Machine):
     """item 9's upload window across a restart of `daemon run`."""
 

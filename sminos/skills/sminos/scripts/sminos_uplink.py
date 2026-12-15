@@ -3922,6 +3922,9 @@ class Link:
             if w.words_all or w.words:
                 ran.add(("words",))
                 if held:
+                    # Behind the member set no ask goes, but one past its deadline is dropped now (and asked again
+                    # when the lane has room): an expired deadline left in place would make every wait zero.
+                    self.expire_asks(time.monotonic())
                     self.defer(("words",))
                 else:
                     self.words_pass(self.member_known, only=None if w.words_all else w.words)
