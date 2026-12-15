@@ -220,6 +220,16 @@ def status_path():
     return daemon.daemon_path(STATUS_FILE)
 
 
+# Touch classes the uplink reads for nudge accounting alone (touched: what a bare nudge beside them asked for): queued
+# without a wake, each taken with the next react, by when it came. A bench machine's seat files woke a quiet uplink
+# six times a second for nothing else.
+QUIET_TOUCHES = ("seat", "config-dir")
+
+
+def quiet_touch(msg):
+    return msg.get("t") == "touch" and msg.get("cls") in QUIET_TOUCHES
+
+
 class Wants:
     """What a react runs, as the feed, the frames and the deadlines asked
     for it: `whole` (every pass over everything: a baseline, a welcome, the
@@ -3491,7 +3501,8 @@ class Link:
         cls, pid, path = t.get("cls"), t.get("project"), t.get("path") or ""
         w = self.want
         if cls != "nudge":
-            self.specific_at = time.monotonic()   # what a nudge beside it asks for (nudged)
+            # What a nudge beside it asks for (nudged), as of when it came: a quiet touch is taken late.
+            self.specific_at = max(self.specific_at, t.get("queued") or time.monotonic())
         if cls == "log":
             if pid:
                 w.projects.add(pid)
@@ -4289,7 +4300,7 @@ def run_rl10(ended, halt):
             # The projection's feed (sminos_feed: daemon run's when it answers, else one of this uplink's own),
             # the words index, the watch: made once, before the first connection is served, and kept across them.
             if "feed" not in held:
-                feed = feed_mod.Feed(wake=lambda: kept_wake())
+                feed = feed_mod.Feed(wake=lambda: kept_wake(), quiet=quiet_touch)
                 feed_mod.connect(feed, ended=ended)
                 log("on the projection: %s (feed epoch %s, generation %s)" % (
                     "daemon run's feed" if feed.mode == "provider" else "a projection of its own (no provider)",

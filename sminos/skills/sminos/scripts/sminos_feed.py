@@ -366,13 +366,16 @@ class Producer:
 
 class Subscriber:
     """A queue a producer puts into (any thread) and a reader takes from;
-    past QUEUE_MAX it is dropped (put → False) and `dropped` set."""
+    past QUEUE_MAX it is dropped (put → False) and `dropped` set. A message
+    `quiet(msg)` holds is queued without the wake, a copy stamped `queued`
+    (time.monotonic() as it came): its reader takes it with what wakes it next."""
 
-    def __init__(self, wake=lambda: None, limit=QUEUE_MAX):
+    def __init__(self, wake=lambda: None, limit=QUEUE_MAX, quiet=None):
         self.q = collections.deque()
         self.cv = threading.Condition()
         self.wake = wake
         self.limit = limit
+        self.quiet = quiet
         self.dropped = False
         self.closed = False
 
@@ -386,9 +389,11 @@ class Subscriber:
                 self.cv.notify_all()
                 self.wake()
                 return False
-            self.q.append(msg)
+            quiet = self.quiet is not None and self.quiet(msg)
+            self.q.append(dict(msg, queued=time.monotonic()) if quiet else msg)
             self.cv.notify_all()
-        self.wake()
+        if not quiet:
+            self.wake()
         return True
 
     def take(self):
@@ -605,9 +610,10 @@ class Feed:
     through its Subscriber `inbox`; `wake` asks the uplink's main thread to
     look."""
 
-    def __init__(self, wake=lambda: None):
+    def __init__(self, wake=lambda: None, quiet=None):
         self.wake = wake
-        self.inbox = Subscriber(wake=lambda: self.wake())
+        self.quiet = quiet   # what the uplink is not woken for (Subscriber)
+        self.inbox = Subscriber(wake=lambda: self.wake(), quiet=quiet)
         self.mode = None
         self.epoch = None
         self.gen = None
@@ -624,7 +630,7 @@ class Feed:
         if self.inbox.dropped:
             # Past QUEUE_MAX untaken: what was queued is gone; a new baseline.
             self.stats["dropped"] += 1
-            self.inbox = Subscriber(wake=lambda: self.wake())
+            self.inbox = Subscriber(wake=lambda: self.wake(), quiet=self.quiet)
             self.source.rebase(self.inbox, "the uplink fell behind its feed")
             return ch
         for msg in msgs:
