@@ -9,6 +9,12 @@ but `wake` and the `inject_*` hooks, which any thread may call. It holds:
   write to a file inside it, so a file whose appends matter has its own;
   on Linux a directory watch reports its files' writes by name, and
   `watch_file` is a no-op);
+- a watch on one file of its own (`watch_own_file`), on both platforms: for
+  a process that watches no directory (a bridge child watching its own
+  session record while a dialog is drawn, E4); with `lazy_inotify` a Linux
+  waiter holds no inotify instance until such a watch is asked for and
+  closes it when the last one goes (128 instances a user by default, so a
+  process per session must not hold one at idle);
 - process exits (`watch_pid`), for pids this process did not start;
 - readable descriptors (`add_reader`: sockets);
 - deadlines (`call_at`, `cancel`), a heap that sets the wait's timeout.
@@ -206,7 +212,7 @@ if not LINUX:
         kind = KIND
         files_need_watch = True
 
-        def __init__(self):
+        def __init__(self, lazy_inotify=False):
             super().__init__()
             self.kq = select.kqueue()
             self._fd = {}        # fd → (kind, path)
@@ -237,6 +243,10 @@ if not LINUX:
             self._vnode(path, "dir")
 
         def watch_file(self, path):
+            self._vnode(path, "file")
+
+        def watch_own_file(self, path):
+            """A file watched for its own writes and its replacement (a kqueue descriptor: no scarce instance)."""
             self._vnode(path, "file")
 
         def watching(self, path):
@@ -351,6 +361,8 @@ else:
     _DIRMASK = (IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE
                 | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR)
     _HDR = struct.Struct("iIII")
+    # A file watched alone (watch_own_file): its writes, its link count (a rename over it), itself gone.
+    _FILEMASK = IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF
 
     def _proc_int(name):
         try:
@@ -363,29 +375,60 @@ else:
         kind = KIND
         files_need_watch = False
 
-        def __init__(self):
+        def __init__(self, lazy_inotify=False):
             super().__init__()
             self.sel = selectors.DefaultSelector()
-            self.ifd = _libc.inotify_init1(IN_NONBLOCK | IN_CLOEXEC)
-            # No instance (max_user_instances reached): directory watches fail
-            # as EMFILE, and pids, readers and deadlines still work.
-            self.init_error = None if self.ifd >= 0 else ctypes.get_errno()
-            if self.ifd >= 0:
-                self.sel.register(self.ifd, selectors.EVENT_READ, ("inotify", None))
+            self.lazy = lazy_inotify
+            self.ifd, self.init_error = -1, None
+            if not lazy_inotify:
+                self._inotify_init()
             self.sel.register(self._wake_r, selectors.EVENT_READ, ("wake", None))
             self._wd = {}      # wd → path
             self._path = {}    # path → wd
+            self._own = set()  # paths watched as files of their own (watch_own_file)
             self._pidfd = {}   # pid → pidfd
 
-        def watch_dir(self, path):
-            if path in self._path:
-                return
+        def _inotify_init(self):
+            """The inotify instance. None to be had (max_user_instances reached): watches fail as EMFILE, and
+            pids, readers and deadlines still work."""
+            self.ifd = _libc.inotify_init1(IN_NONBLOCK | IN_CLOEXEC)
+            self.init_error = None if self.ifd >= 0 else ctypes.get_errno()
+            if self.ifd >= 0:
+                self.sel.register(self.ifd, selectors.EVENT_READ, ("inotify", None))
+
+        def _ensure_inotify(self, path):
+            if self.ifd < 0 and self.lazy:
+                self._inotify_init()
             if self.ifd < 0:
                 raise OSError(self.init_error or errno.EMFILE, "no inotify instance: %s"
                               % os.strerror(self.init_error or errno.EMFILE), path)
-            wd = _libc.inotify_add_watch(self.ifd, os.fsencode(path), _DIRMASK)
+
+        def _release_inotify(self):
+            """A lazy waiter's instance closed once it holds no watch."""
+            if self.lazy and self.ifd >= 0 and not self._wd:
+                try:
+                    self.sel.unregister(self.ifd)
+                except (KeyError, ValueError):
+                    pass
+                os.close(self.ifd)
+                self.ifd = -1
+
+        def watch_dir(self, path):
+            self._add(path, _DIRMASK)
+
+        def watch_own_file(self, path):
+            """One file watched for its own writes and its replacement (an inotify watch on the file itself)."""
+            self._add(path, _FILEMASK)
+            self._own.add(path)
+
+        def _add(self, path, mask):
+            if path in self._path:
+                return
+            self._ensure_inotify(path)
+            wd = _libc.inotify_add_watch(self.ifd, os.fsencode(path), mask)
             if wd < 0:
                 e = ctypes.get_errno()
+                self._release_inotify()
                 raise OSError(e, os.strerror(e), path)
             old = self._wd.get(wd)
             if old is not None and old != path:
@@ -401,9 +444,11 @@ else:
 
         def unwatch(self, path):
             wd = self._path.pop(path, None)
+            self._own.discard(path)
             if wd is not None:
                 self._wd.pop(wd, None)
                 _libc.inotify_rm_watch(self.ifd, wd)
+                self._release_inotify()
 
         def watch_pid(self, pid):
             pid = int(pid)
@@ -446,7 +491,8 @@ else:
             return pid in self._pidfd
 
         def counts(self):
-            return {"dirs": len(self._path), "files": 0, "pids": len(self._pidfd)}
+            return {"dirs": len(self._path) - len(self._own), "files": len(self._own), "pids": len(self._pidfd),
+                    "instances": 1 if self.ifd >= 0 else 0}
 
         def watches(self):
             return len(self._path)
@@ -479,6 +525,15 @@ else:
                         self._wd.pop(wd, None)
                         if self._path.get(path) == wd:
                             del self._path[path]
+                            self._own.discard(path)
+                            out.append(("gone", path, None))
+                        self._release_inotify()
+                    elif path in self._own:
+                        if mask & (IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB):
+                            out.append(("file", path, "write"))
+                        if mask & (IN_DELETE_SELF | IN_MOVE_SELF) and self._path.get(path) == wd:
+                            # Replaced or removed: the path, if it is there again, is another file.
+                            self.unwatch(path)
                             out.append(("gone", path, None))
                     elif mask & (IN_DELETE_SELF | IN_MOVE_SELF):
                         if mask & IN_MOVE_SELF and self._path.get(path) == wd:
