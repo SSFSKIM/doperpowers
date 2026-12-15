@@ -18,11 +18,17 @@ the engine's share, reported apart from sminos's.
   its hello read, the session's start and a resync posted under the hello's
   nonce (as tests/bridge_standin.py does), a `deliver` command answered
   `submitted` and logged, any other command refused as an unknown op.
-- **The Task Board mod** (hooks/mods/tasks.tsx): a stat of
-  `$SMINOS_HOME/tasks/state.json` every TICK s, `sminos task status
-  --session <id> --json` started when it moved since the last read that
-  answered, every FORCED-th tick regardless, and once at the start; one read
-  at a time, a failure holding the looks for a doubling number of ticks.
+- **The Task Board mod** (hooks/mods/tasks.tsx): every TICK s, first the
+  status `daemon run` keeps (M5): a stat of `daemon/tasks-status/mark.json`
+  and of the session's file, each read only when its stat moved, the file
+  taken while the mark is of protocol 1, its epoch the file's and its pass
+  at most MARK_FRESH s old; else a stat of `$SMINOS_HOME/tasks/state.json`,
+  `sminos task status --session <id> --json` started when it moved since the
+  last read that answered (forced once as the files stop being trusted),
+  every FORCED-th tick regardless, and once at the start; one read at a
+  time, a failure holding the looks for a doubling number of ticks.
+- **The bridge mod's heartbeat** (bridge.tsx's HEARTBEAT_MS): a `heartbeat`
+  posted to the child every BEAT s.
 - **The name mod** (hooks/mods/name.tsx): the pending name file read every
   NAME_EVERY s (no process unless one is pending, which the bench never
   writes).
@@ -56,6 +62,8 @@ import sys
 import time
 
 TICK, FORCED, RUN_TIMEOUT, BACKOFF_MAX = 5.0, 12, 10.0, 60   # tasks.tsx: TICK_MS, FORCED_TICKS, RUN_TIMEOUT_MS
+MARK_FRESH = 60.0                                            # tasks.tsx: MARK_FRESH_MS
+BEAT = 5.0                                                   # bridge.tsx: HEARTBEAT_MS
 NAME_EVERY = 15.0                                            # name.tsx: POLL_MS
 GO_EVERY = 0.5
 NONCE_HEADER = "X-Bridge-Nonce"
@@ -102,6 +110,10 @@ class Session:
         self.names = os.path.join(c["home"], "names", self.sid + ".json")
         self.ticks = self.failures = self.held_until = 0
         self.answered = None
+        self.status_dir = os.path.join(c["home"], "daemon", "tasks-status")
+        self.mark = (None, None)   # (its stat, what it said)
+        self.file = None           # the stat of the session's file last taken
+        self.trusted = False
         self.reading = None       # (proc, stat, started, buffer)
         self.again = None
         self.env = None
@@ -180,10 +192,53 @@ class Session:
         except OSError:
             return "absent"
 
+    @staticmethod
+    def key(path):
+        try:
+            s = os.stat(path)
+            return (s.st_ino, s.st_size, s.st_mtime_ns)
+        except OSError:
+            return None
+
+    def from_files(self):
+        """tasks.tsx's fromFiles: whether the producer's file is the answer (no process)."""
+        mk = self.key(os.path.join(self.status_dir, "mark.json"))
+        if mk is None:
+            return False
+        if self.mark[0] != mk:
+            try:
+                with open(os.path.join(self.status_dir, "mark.json")) as f:
+                    self.mark = (mk, json.load(f))
+            except (OSError, ValueError):
+                self.mark = (mk, {})
+        m = self.mark[1] if isinstance(self.mark[1], dict) else {}
+        if m.get("v") != 1 or not isinstance(m.get("pass"), (int, float)) or time.time() * 1000 - m["pass"] > MARK_FRESH * 1000:
+            return False
+        path = os.path.join(self.status_dir, self.sid + ".json")
+        fk = self.key(path)
+        if fk is None:
+            return False
+        if self.trusted and fk == self.file:
+            return True
+        try:
+            with open(path) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return False
+        if d.get("v") != 1 or d.get("epoch") != m.get("epoch") or d.get("session") != self.sid or not status_ok(d.get("status")):
+            return False
+        self.file, self.trusted = fk, True
+        self.log("task-file")
+        return True
+
     def look(self, forced=False):
         if self.reading is not None:
             self.again = forced or bool(self.again)
             return
+        if self.from_files():
+            return
+        if self.trusted:
+            self.trusted, self.answered, self.held_until, forced = False, None, 0, True
         if self.ticks < self.held_until:
             return
         stat = self.stat()
@@ -287,7 +342,7 @@ class Session:
                             self.env = json.load(f)
                         self.start_bridge()
                         self.look()   # the session's start (registerTasks)
-                        due.update(tick=now + TICK, name=now + NAME_EVERY)
+                        due.update(tick=now + TICK, name=now + NAME_EVERY, beat=now + BEAT)
                     else:
                         due["go"] = now + (GO_EVERY if go_at is None else max(0.0, go_at + self.c["delay"] - now))
                 elif what == "tick":
@@ -296,6 +351,11 @@ class Session:
                 elif what == "name":
                     due["name"] += NAME_EVERY
                     self.name_look()
+                elif what == "beat":
+                    due["beat"] += BEAT
+                    if self.nonce:
+                        self.post({"type": "heartbeat", "state": {"mainTurn": None, "isStreaming": False, "tools": []},
+                                   "t": int(time.time() * 1000)})
             if self.reading is not None and now - self.reading[2] > RUN_TIMEOUT:
                 self.read_done(timed_out=True)
             wait = min(due.values()) - time.monotonic()
