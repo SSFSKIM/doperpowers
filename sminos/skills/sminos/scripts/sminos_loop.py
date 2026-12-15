@@ -483,6 +483,11 @@ class Deliveries:
         self.closed = False       # no pass starts once the loop ends
         self.lock = threading.Lock()
         self.stats = {"passes": 0, "paced": 0, "failed": 0, "max_ms": 0.0}
+        # A sender's call served by the executor (sminos_executor.Queries.deliver): its recipient's next pass runs
+        # as that call's own would (`due`, unpaced, its reply line naming the sender's CLI), and is told when done.
+        self.started = 0          # passes begun, numbered: an ask is answered by a pass begun after it
+        self.due_keys = set()     # keys whose next pass is a sender's call
+        self.scripts = {}         # key → the sender's scripts directory, for that pass's frames
 
     def busy(self, key):
         return key in self.running or any(j.key == key for j in self.queue)
@@ -498,7 +503,11 @@ class Deliveries:
         while self.queue and len(self.running) < self.workers and not self.closed:
             job = self.queue.popleft()
             self.running.add(job.key)
-            t = threading.Thread(target=self._run, args=(job,), name="delivery", daemon=True)
+            self.started += 1
+            due = job.key in self.due_keys
+            self.due_keys.discard(job.key)
+            t = threading.Thread(target=self._run, args=(job, self.started, due, self.scripts.pop(job.key, None)),
+                                 name="delivery", daemon=True)
             self.threads.add(t)
             t.start()
 
@@ -523,12 +532,18 @@ class Deliveries:
             if not isinstance(w, dict) or w.get("pending") != k[2] or k[2] <= int(w.get("settled") or 0):
                 self.fail_at.pop(k, None)
 
-    def _run(self, job):
+    def _run(self, job, number=0, due=False, scripts=None):
         began = time.monotonic()
         result, error, after = None, None, None
+        sminos.REPLY_CLI.dir = scripts
         try:
-            result = sminos.deliver_next(job.project, job.member, log=job.log,
-                                         paced=lambda w, entry, e: self.paced(job.key, w, entry, e))
+            if due:
+                # A sender's own call, as today's say makes it inline: a failed wake's schedule does not hold it,
+                # and a failed push is tried again now (that call is no hint).
+                result = sminos.deliver_next(job.project, job.member, due=True, log=job.log)
+            else:
+                result = sminos.deliver_next(job.project, job.member, log=job.log,
+                                             paced=lambda w, entry, e: self.paced(job.key, w, entry, e))
             if job.held:
                 outcomes = sminos.sibling_module("sminos_outcomes")
                 to = job.owed
@@ -542,15 +557,18 @@ class Deliveries:
                                                             sminos.reader_key(job.member.session) + ".json")))
         except Exception as e:  # noqa: BLE001 — one recipient's failure is no other's
             error = "%r\n%s" % (e, traceback.format_exc(limit=6))
+        finally:
+            sminos.REPLY_CLI.dir = None
         ms = (time.monotonic() - began) * 1000
         self.threads.discard(threading.current_thread())
-        self.loop.post(("done", job, result, error, after, ms))
+        self.loop.post(("done", job, result, error, after, ms, number))
 
-    def done(self, job, result, error, after, ms):
+    def done(self, job, result, error, after, ms, number=0):
         """On the loop's thread: what the pass left, each obligation given its
         reason to run again (E5)."""
         self.running.discard(job.key)
         self.stats["passes"] += 1
+        self.loop.queries.done(job, result, error, number)
         self.stats["max_ms"] = max(self.stats["max_ms"], round(ms, 1))
         loop, D = self.loop, self.loop.D
         project, sid = job.project, job.member.session
@@ -627,6 +645,9 @@ class Loop:
         self.inputs = Inputs(self)
         self.members = members_mod.Members(self.logs, forks=lambda: self.inputs.forks)
         self.deliveries = Deliveries(self)
+        self.queries = sminos.sibling_module("sminos_executor").Queries(self)   # the thin CLI's asks (M6)
+        self.query_server = None  # sminos_executor.QueryServer, at install
+        self.barriers = []        # (token, coverage): the waiter's barriers, answered once the batch drained
         self.cv = threading.Condition()
         self.inbox = collections.deque()
         self.heap = []
@@ -804,8 +825,18 @@ class Loop:
             for sid in self.p.sessions.live():
                 self.feed.on_presence(sid)
             self.server.attach(self.feed, lambda sub, ident, pid: self.post(("feed-sync", sub, ident, pid)))
+        executor = sminos.sibling_module("sminos_executor")
+        if executor.enabled():
+            try:
+                self.query_server = executor.QueryServer(self.p.home, self.post).start()
+            except OSError as e:
+                self.log("daemon run: the thin CLI's queries could not be served (%s): its calls resolve and deliver "
+                         "today's way" % e)
 
     def uninstall(self):
+        if self.query_server is not None:
+            self.query_server.close()
+            self.query_server = None
         sminos.LOCAL_SESSIONS[:] = []
         sminos.PEER_RECORDS[:] = []
         sminos.PRESENCE[:] = []
@@ -1032,6 +1063,10 @@ class Loop:
                     self.fact(item[1])
                 elif kind == "feed-sync":
                     self.syncs.append(item[1:])
+                elif kind == "query":
+                    self.queries.ask(item[1], item[2])
+                elif kind == "barrier":
+                    self.barriers.append(item[1:])
                 elif kind == "pid-exit":
                     if self.tasks is not None:
                         self.tasks.pid_exit(item[1])
@@ -1062,6 +1097,12 @@ class Loop:
             self.inputs.restated = {}
         self.logs.drain()
         self.take_rows()
+        if self.barriers:
+            # The thin CLI's resolutions, every fact before each ask drained above: before any turn, so no backlog
+            # holds a say up (sminos_executor.Queries).
+            barriers, self.barriers = self.barriers, []
+            for token, coverage in barriers:
+                self.queries.barrier(token, coverage)
         now = time.time()
         while self.heap and self.heap[0][0] <= now:
             when, _, key = heapq.heappop(self.heap)
@@ -1201,6 +1242,7 @@ class Loop:
                     # which finds nothing).
                     self.ask_side(("mirror", pid))
         elif cls == "seat":
+            self.queries.moved()
             for pid in self.inputs.read_seats():
                 self.dirty(pid, FULL)
             sid = os.path.basename(path)[:-len(".json")]
@@ -1223,6 +1265,7 @@ class Loop:
             for home in self.logs.homes_of(sid):
                 self.dirty(os.path.basename(home), FULL)
         elif cls == "project":
+            self.queries.moved()
             pid = os.path.basename(os.path.dirname(path))
             self.stale_resolutions()   # a registration changed: no kept resolution stands in for its checkout
             for moved in self.evidence_again() | self.refresh_known() | {pid}:
@@ -1331,6 +1374,7 @@ class Loop:
         passed again, every thread swept (its ending pass on its own
         spacing), the side passes. No subprocess runs here: git and the
         duties keep their own deadlines."""
+        self.queries.moved()   # a seat's checkout may name another project now (T1)
         self.passes += 1
         self.revalidate()
         live = self.p.sessions.live()
@@ -1839,6 +1883,7 @@ class Loop:
         clean &= self.deliver_members(p, view, view.members, present)
         for key in [k for k in D._HELD_PASSES if k[0] == p.id and k not in present]:
             del D._HELD_PASSES[key]
+        self.queries.turned(p.id)
         for scope in [s for s in self.owed if s[0] == "recipient" and s[1] == p.id]:
             # Deliverable here no more (its member left, moved or is no longer addressed): no recipient's run is
             # owed; what its leaving owes (ended or closed debts, above) keeps the project's own scope dirty.
@@ -1865,7 +1910,8 @@ class Loop:
             held = sminos.hold_for(m.session)
             memory = D._HELD_PASSES.get(key)
             reads = D.held_reads(p, view, m.session) if held else None
-            if memory is not None and reads is not None and D._same_reads(memory, reads) and not D._fell_due(reads):
+            if memory is not None and reads is not None and D._same_reads(memory, reads) and not D._fell_due(reads) \
+                    and key not in self.deliveries.due_keys:   # a sender's call runs its pass, held or not
                 continue
             D._HELD_PASSES.pop(key, None)
             owed = sminos._owed(to[m.session], m.session, sminos.delivered_load(p, m.session))
@@ -2182,5 +2228,6 @@ class Loop:
                 "pending": sum(1 for s in self.owed if s[0] == "recipient"), "owed": len(self.owed),
                 "running": len(self.deliveries.running), "lingering": len(self.inputs.lingering),
                 "whole": self.logs.stats.get("whole", 0), "deadlines": len(self.keyed),
+                **({"thin": self.queries.figures()} if self.queries.stats else {}),
                 **({"tasks": {k: v for k, v in self.tasks.figures().items() if k != "marks"}}
                    if self.tasks is not None else {})}

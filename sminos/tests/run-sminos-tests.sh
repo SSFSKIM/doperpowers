@@ -748,6 +748,10 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_task_status.py"; then
     pass "the Task Board's status kept by daemon run: task status's answer through the store, the board, a hand-off, sessions, a restart in place, a stopped producer (test_task_status.py)"
   else fail "the Task Board's status kept by daemon run: task status's answer through the store, the board, a hand-off, sessions, a restart in place, a stopped producer (test_task_status.py)"; fi
+  # M6: the thin CLI (sminos_thin, sminos_executor).
+  if python3 -B "$SCRIPT_DIR/test_thin.py"; then
+    pass "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)"
+  else fail "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a

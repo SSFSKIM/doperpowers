@@ -7,12 +7,20 @@ the time. Imported, it is read from its cached bytecode. The module is then `smi
 
 Its own directory is put on the path first: Python adds a script's directory only where safe-path mode is off, and a
 runner such as runpy.run_path adds none.
+
+The common verbs go to `daemon run`'s executor first (sminos_thin, the events spec's M6): served there, sminos.py is
+never imported here; anything short of the executor's acceptance runs today's path below, whole.
 """
 
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import sminos_thin  # noqa: E402
+
+if sminos_thin.wanted(sys.argv[1:]):
+    sminos_thin.call(sys.argv[1:])   # returns only when today's path is to run the verb
 
 import sminos  # noqa: E402
 

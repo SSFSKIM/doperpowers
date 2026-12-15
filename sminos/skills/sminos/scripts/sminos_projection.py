@@ -1124,6 +1124,7 @@ class Projection(threading.Thread):
         self.pids_wanted = set()
         self.pids_watched = set()
         self.pids_told = set()     # wanted pids whose exit was told: not armed again while still wanted
+        self.barriers = []         # tokens asked of `barrier`, told once every hint the kernel holds is read
 
     # ------------------------------------------------ setup
 
@@ -1160,6 +1161,8 @@ class Projection(threading.Thread):
                         self.log("waiter: %r on %r" % (e, h[:2]))
                 if self.pids_wanted - self.pids_told != self.pids_watched:
                     self._pids()
+                if self.barriers:
+                    self._barrier()
                 self._status()
         except Exception as e:  # noqa: BLE001
             self.failed = repr(e)
@@ -1180,6 +1183,35 @@ class Projection(threading.Thread):
             self.w.wake()
         if self.is_alive():
             self.join(timeout)
+
+    def barrier(self, token):
+        """Any thread: `("barrier", token, coverage)` told to the owner once
+        every hint the kernel held at this call is read and routed — every
+        watched write and every poke made before it is a fact before the
+        barrier, since the kernel queues a hint within the write's own call
+        (the thin CLI's freshness, sminos_executor). `coverage` is "full"
+        or "degraded" at that moment: a degraded one may have lost hints."""
+        with self.lock:
+            self.barriers.append(token)
+        if self.w is not None:
+            self.w.wake()
+
+    def _barrier(self):
+        with self.lock:
+            tokens, self.barriers = self.barriers, []
+        for _ in range(64):   # a writer faster than this reads is no reason to answer never
+            hints = self.w.wait(0)
+            if not hints:
+                break
+            for h in hints:
+                try:
+                    self._route(h)
+                except Exception as e:  # noqa: BLE001 — one hint's failure is not the waiter's
+                    self.log("waiter: %r on %r" % (e, h[:2]))
+        state, _why = self.coverage.coverage(self.sessions.problems) \
+            if self.coverage is not None else ("degraded", [])
+        for token in tokens:
+            self._tell(("barrier", token, state))
 
     def watch_pids(self, pids):
         """Any thread: the processes (not sessions) whose exit the loop is to be told of, as a whole set."""
