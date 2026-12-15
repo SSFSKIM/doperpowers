@@ -1309,6 +1309,11 @@ class Raised(Machine):
     def test_a_raise_past_the_lanes_bound_keeps_the_socket_and_is_decided_from_its_draw(self):
         ep = self.endpoint(policy={"read_only": False, "ceiling": "default"})
         self.uplink()
+        # The welcome cuts the machine over; the session's join waited for it, and a standalone uplink reconciles
+        # nothing (the events spec's E1, M4): reconciled here as `daemon run` would.
+        wait_for(lambda: self.identity())
+        sminos.forget_caches()
+        sminos.reconcile(self.own)
         ep.wait(lambda f: f["t"] == "member" and f.get("session") == S1 and f.get("launch") == self.LAUNCH)
         whole = {"file_path": "/w/huge", "content": "y" * (17 << 20)}
         for rid in ("toolu_huge1", "toolu_huge2"):

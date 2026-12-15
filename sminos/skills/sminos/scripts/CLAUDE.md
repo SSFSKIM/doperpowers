@@ -31,7 +31,8 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_plane.py` — the session plane: presence, subscriptions, transcript indexes and their warmer.
 - `sminos_projection.py` — `daemon run`'s projection of the machine kept from facts (the events spec, `docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md`): coverage and recovery, the session layer, the waiter thread, `daemon/waiter.json`, the nudge's writer pass, the presence shadow (on the tick's loop only).
 - `sminos_members.py` — the projection's member layer (the events spec's M2): per-writer cursors over every project's log, each session's `_projection` row kept from them, member rows through `sminos.view_parts` (view_of's own rule), the addressed index delivery reads (`Delivery`, `ProjectedLog`), addresses, bindings and departures; the member shadow against view_of (on the tick's loop only).
-- `sminos_loop.py` — `daemon run`'s loop on the projection (the events spec's M3): facts, obligations and deadlines instead of the tick, delivery on worker threads, git and the slow passes on a side thread. `SMINOS_DAEMON_LOOP=tick` keeps the old loop (the uplink and `daemon tick` still run it).
+- `sminos_loop.py` — `daemon run`'s loop on the projection (the events spec's M3): facts, obligations and deadlines instead of the tick, delivery on worker threads, git and the slow passes on a side thread. `SMINOS_DAEMON_LOOP=tick` keeps the old loop (and the polling uplink with it); `daemon tick` still runs it.
+- `sminos_feed.py` — the projection's baseline and deltas from `daemon run` to the uplink over `daemon/feed.sock` (the events spec's M4, E8), and the uplink's own read-only projection when no provider answers; its docstring states the contract.
 - `sminos_poke.py` — a writer's hint about its own write (the events spec's poke datagram, E8): its shape, a reader's rules, sending that never blocks.
 - `sminos_policy.py` — the machine's policy (read_only, ceiling) and its known checkouts.
 - `sminos_profile.py` — `daemon profile`: a live loop profiles itself on request.
@@ -48,7 +49,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_task_links.py` — the Task Board's writer's reading: the links to files a text holds, held to `types/tasks/examples/links.json`, and the places and names never copied.
 - `sminos_threads.py` — lane A thread records, the lifecycle stamp, the membership reducer and its journal.
 - `sminos_tui.py` — the org chart as a terminal screen.
-- `sminos_uplink.py` — `daemon uplink`: the endpoint connection, its writer lanes, the main-thread pump.
+- `sminos_uplink.py` — `daemon uplink`: the endpoint connection, its writer lanes, the main-thread pump; on the projection's feed it reacts to facts and owes per scope (its docstring's "On the projection"). `SMINOS_UPLINK_LOOP=poll` keeps the polling uplink.
 - `sminos_visibility.py` — `access` and `share`: who may reach a session, as its owner sets it.
 - `sminos_waiter.py` — one kernel queue for a process's hints and deadlines: kqueue on macOS, epoll with inotify and pidfds on Linux.
 - `sminos_wake.py` — what waking a stopped thread reads and says, with no effects of its own.

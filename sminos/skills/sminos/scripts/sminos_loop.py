@@ -606,9 +606,12 @@ class Deliveries:
 class Loop:
     """`daemon run`'s loop on the projection (the module docstring)."""
 
-    def __init__(self, projection, interval=5.0, log=None, out=None):
+    def __init__(self, projection, interval=5.0, log=None, out=None, feed=None):
         import sminos_daemon as D
         self.D = D
+        self.server = feed        # sminos_feed.Server: the uplink's baseline and deltas, served from this loop (M4)
+        self.feed = None          # its Producer, made at install
+        self.syncs = []           # (subscriber, id, project id): the feed's syncs, answered after the batch's flush
         self.p = projection
         self.logs = projection.logs
         self.interval = float(interval)
@@ -704,6 +707,8 @@ class Loop:
         if rank[kind] > rank.get(self.turns.get(pid), -1):
             self.turns[pid] = kind
         self.backlog.discard(pid)   # asked for by a fact: ahead of the start's backlog
+        if self.feed is not None:
+            self.feed.mark_pid(pid)   # whatever moves a project's turn may move the rows the uplink publishes
 
     def said(self, line):
         self.out(line)
@@ -780,6 +785,19 @@ class Loop:
         self.p.sessions.record_listeners.append(lambda sids: self.post(("records", tuple(sids))))
         self.logs.subscribe(self.rows_moved)
         self.logs.subscribe_log(self.log_moved)
+        if self.server is not None:
+            feed_mod = sminos.sibling_module("sminos_feed")
+            self.feed = feed_mod.Producer(self.p.sessions, self.logs, self.members, home=self.p.home,
+                                          project_of=lambda pid: self.known.get(pid) or sminos.known_project(pid))
+            self.p.taps.append(self.feed.on_fact)
+            self.p.inject_hooks["feed-gap"] = self.feed.lose
+            self.p.nudge_taps.append(self.feed.on_nudge)
+            self.p.delivered_taps.append(self.feed.on_delivered)
+            self.p.sessions.subscribe(self.feed.on_presence)
+            self.logs.subscribe_log(self.feed.mark)
+            for sid in self.p.sessions.live():
+                self.feed.on_presence(sid)
+            self.server.attach(self.feed, lambda sub, ident, pid: self.post(("feed-sync", sub, ident, pid)))
 
     def uninstall(self):
         sminos.LOCAL_SESSIONS[:] = []
@@ -1004,6 +1022,8 @@ class Loop:
                 elif kind == "fact":
                     self.stats["facts"] += 1
                     self.fact(item[1])
+                elif kind == "feed-sync":
+                    self.syncs.append(item[1:])
             except self.D.MachineClaimed:
                 raise
             except Exception as e:  # noqa: BLE001 — one item's failure is not the batch's
@@ -1091,6 +1111,8 @@ class Loop:
         if self.started and not self.backlog and "startMs" not in self.stats:
             self.started_whole()
         self.start_side()
+        if self.feed is not None:
+            self.feed_flush(presence)
         self.D.mark_tick()
         self.p.note_loop(self.figures())
         # The whole log is read only by an action's path, and kept for nothing past this batch.
@@ -1098,6 +1120,34 @@ class Loop:
         sminos._MERGED.clear()
         sminos._PROJECTED.clear()
         sminos._MEMOS.clear()
+
+    def feed_flush(self, presence=()):
+        """The uplink's rows (sminos_feed): each session whose evidence moved
+        marks its projects, each sync asked is read from its project's files
+        now (Logs.sync), and the marked projects' rows are computed and
+        emitted; each sync answered behind them."""
+        for sid in presence:
+            self.feed.mark_session(sid)
+        syncs, self.syncs = self.syncs, []
+        partial = set()
+        for _, _, pid in syncs:
+            # Read strictly now, a project the loop knows included: what a sync answers is the registration as it
+            # is, and a torn one is no answer at all.
+            p, read = sminos.sibling_module("sminos_feed").registered_strictly(pid)
+            if not read:
+                partial.add(pid)   # its registration could not be read: no answer says it is none
+            if p is not None:
+                if not self.logs.sync(p):
+                    partial.add(pid)
+                self.feed.mark_pid(p.id)
+        self.feed.flush()
+        for sub, ident, pid in syncs:
+            # Only a whole read and its rows answer: an unread file is no evidence a member is absent (E5), so the
+            # sync stays unanswered and the uplink asks again after its SYNC_WAIT, waiting meanwhile.
+            if pid not in partial and pid not in self.feed.failed:
+                self.feed.synced(sub, ident)
+        if syncs and (self.turns or self.rows_owed):
+            self.at(time.time(), ("turns",))   # what the syncs' reads moved: the next batch's
 
     def item_failed(self, item, e):
         """One inbox item that raised: said, and what it held kept owed — a
@@ -1162,6 +1212,8 @@ class Loop:
                 self.dirty(moved, FULL)
         elif cls == "words":
             self.ask_side("replies")
+        elif cls == "policy":
+            self.policy_moved()
         elif cls == "bridge-kept":
             self.bridge_kept(os.path.basename(path)[:-len(".json")])
         elif cls == "uplink":
@@ -1275,6 +1327,8 @@ class Loop:
         self.titles()
         self.policy_moved()
         self.backstop()
+        if self.feed is not None:
+            self.feed.mark_emitted()   # the uplink's rows of every project that has any, computed again
         for pid, p in self.known.items():
             if p.hub is not None and p.remote:
                 self.ask_side(("archive", pid))   # its due (sminos_archive.due) reads uplink.json alone

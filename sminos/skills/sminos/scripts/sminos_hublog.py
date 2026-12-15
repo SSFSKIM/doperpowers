@@ -344,6 +344,7 @@ def append_verbatim(project, e, spent=(), same=same_uncoded):
                 if f.read(1) != b"\n":
                     f.write(b"\n")
             f.write((json.dumps(e, ensure_ascii=False) + "\n").encode("utf-8"))
+    sminos.poked(path)   # `daemon run` delivers what an import owes its members (the events spec's M4)
     return "appended"
 
 
@@ -1298,6 +1299,24 @@ class HubLog:
                 size += n
         if batch:
             yield frame()
+
+    def owes_upload(self, live=None):
+        """Whether an own writer holds an event past what was sent, told by
+        each writer's last seq (writers: read from its end, again only once
+        it changed), never by drawing: what a pass stopped at the window
+        asks, so its figures say a deferral without reading or sealing the
+        backlog again."""
+        if self.have is None:
+            return False
+        state = self.state()
+        dead = self.dead(state)
+        for writer, (last, _) in self.writers(own=True, live=live).items():
+            if not self.own(writer) or writer in self.stuck or last <= self.sent.get(writer, 0):
+                continue
+            if writer in dead and (dead[writer].get("final") or last <= dead[writer]["last"]):
+                continue
+            return True
+        return False
 
     def undraw(self):
         """The draw dropped: a frame drawn and not sent is drawn again, from

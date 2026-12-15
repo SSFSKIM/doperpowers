@@ -3401,6 +3401,15 @@ def cmd_run(a):
         if waiter and not looping else None
     members = sminos.sibling_module("sminos_members").Shadow(waiter, log=sminos.daemon_log) \
         if waiter and not looping else None
+    feed = None
+    if looping:
+        # The uplink's baseline and deltas (sminos_feed, M4 of the events spec): bound before the uplink starts,
+        # so it finds the provider it will be served by; served once the loop's first flush is made.
+        try:
+            feed = sminos.sibling_module("sminos_feed").Server().bind()
+        except OSError as e:
+            sminos.daemon_log("daemon run (pid %d): the uplink's feed could not be bound (%s): the uplink runs on a "
+                              "projection of its own" % (os.getpid(), e))
     uplink = UplinkSupervisor()
     uplink.start()
     watch = profile.Watch("run")   # `daemon profile --of run`: looked for at a new nudge only
@@ -3408,11 +3417,13 @@ def cmd_run(a):
         if looping:
             # The tick replaced by facts, obligations and deadlines (sminos_loop, M3 of the events spec);
             # SMINOS_DAEMON_LOOP=tick keeps today's loop below.
-            got = run_loop(waiter, interval, stop, watch, code, uplink)
+            got = run_loop(waiter, interval, stop, watch, code, uplink, feed)
             if got is True:
                 return
             if got != "tick":
                 stop.append(True)
+            elif feed is not None:
+                feed.refuse("daemon run's loop runs the tick: no projection serves the feed")
         while not stop:
             started, nudge = time.time(), nudged_at()
             watch.look(nudge)
@@ -3459,13 +3470,15 @@ def cmd_run(a):
                 time.sleep(0.05)
     finally:
         uplink.stop()
+        if feed is not None:
+            feed.close()
         if waiter is not None:
             waiter.stop()
         sheet_file(False)
     sminos.daemon_log("daemon run stopped (pid %d)" % os.getpid())
 
 
-def run_loop(waiter, interval, stop, watch, code, uplink):
+def run_loop(waiter, interval, stop, watch, code, uplink, feed=None):
     """`daemon run` on the projection (sminos_loop.Loop) until SIGTERM or a
     change of its code, which, once its scripts hold still, stops the
     uplink and restarts in place as the tick's loop does. Its code is
@@ -3473,7 +3486,7 @@ def run_loop(waiter, interval, stop, watch, code, uplink):
     True when it returned because the restart in place failed or was
     refused (the caller exits); "tick" when the loop never started (its
     waiter failed or was not ready: the caller runs the tick's loop)."""
-    loop = sminos.sibling_module("sminos_loop").Loop(waiter, interval=interval)
+    loop = sminos.sibling_module("sminos_loop").Loop(waiter, interval=interval, feed=feed)
     loop.watch = watch
     looked = [time.time()]
 
@@ -3508,6 +3521,8 @@ def run_loop(waiter, interval, stop, watch, code, uplink):
     if stop:
         return False
     sheet_file(False)
+    if feed is not None:
+        feed.close()
     waiter.stop()
     try:
         restart_in_place()
@@ -3578,11 +3593,12 @@ def service_env():
     where devcloud finds its seed key and profile (DEVCLOUD_SEED_FILE,
     DEVCLOUD_PROFILE) when this environment sets them, since the census
     asks devcloud, whose exit 6 is only as good as the environment it was
-    asked in (T1's M5). SMINOS_DAEMON_LOOP when set: the rollback to the
-    tick's loop (`SMINOS_DAEMON_LOOP=tick sminos daemon install`, then the
-    service reloaded) holds for the service it installs."""
+    asked in (T1's M5). SMINOS_DAEMON_LOOP and SMINOS_UPLINK_LOOP when set:
+    the rollbacks to the tick's loop and the polling uplink (`SMINOS_DAEMON_LOOP=tick
+    sminos daemon install`, then the service reloaded) hold for the service
+    it installs."""
     env = {"SMINOS_HOME": sminos.root(), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-    for k in ("DAEMON_HOST", "DEVCLOUD_SEED_FILE", "DEVCLOUD_PROFILE", "SMINOS_DAEMON_LOOP"):
+    for k in ("DAEMON_HOST", "DEVCLOUD_SEED_FILE", "DEVCLOUD_PROFILE", "SMINOS_DAEMON_LOOP", "SMINOS_UPLINK_LOOP"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     for k in sminos.gateway_env_keys():

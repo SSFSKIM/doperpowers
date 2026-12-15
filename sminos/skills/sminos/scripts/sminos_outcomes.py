@@ -117,6 +117,7 @@ class Outbox:
             fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a") as f:
                 f.write(line)
+        sminos.poked(self.path)   # the uplink posts it (the events spec's M4)
 
     def take(self):
         """(the records waiting, oldest first; how many lines they took): a

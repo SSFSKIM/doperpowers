@@ -42,10 +42,12 @@ a --warmup:
 - `saturation`: the endpoint stops reading for --stall seconds while more
   than an upload window (UPLOAD_AHEAD) of events is written to cold
   writers, then reads again, and the backlog is timed until all of it is
-  up; then it drops the connection, and the uplink reconnects. A backlog
-  test: nothing here observes the uplink refusing at its window (today's
-  uplink exposes no such signal), so it shows recovery from a stalled
-  endpoint, not that the window filled.
+  up; then it drops the connection, and the uplink reconnects. An uplink
+  on the projection (the events spec's M4) says in
+  daemon/uplink-status.json when it deferred an upload at its window and
+  when the window drained: the scenario reports both (`window`), so it
+  shows the window filled and drained; an older uplink says neither, and
+  the scenario is then a backlog test only.
 - `overflow`: writes no writer announces: an event appended to a cold
   writer file directly, as an older copy writes one (no nudge, no poke), one
   alone and then --burst at once across as many writers, each timed to the
@@ -55,6 +57,11 @@ a --warmup:
   and the scenario then injects an overflow and drops every poke through
   the waiter's hook (SMINOS_WAITER_INJECT) and times the same writes again
   over other cold writers (`injected`).
+- `upload`: the uplink's share of item 3 (M4): the `_writer` helper
+  appends a `say` to a member of another machine every --rate seconds and
+  nudges as `sminos say` then does; each event timed to the endpoint, the
+  uplink's CPU per event up against quiet windows either side, and its
+  nudges and fan-outs in the window (daemon/uplink-status.json).
 - `deliver`: `daemon run`'s own cost and latency per delivered change
   (items 3 and 4's local leg on the daemon's path), no CLI in it: a
   helper process of the bench's (`_writer`, its CPU and launches its own
@@ -178,7 +185,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import bench_scale as B  # noqa: E402
 
-SCENARIOS = ("quiet", "active", "longlog", "churn", "blocked", "saturation", "overflow", "deliver")
+SCENARIOS = ("quiet", "active", "longlog", "churn", "blocked", "saturation", "overflow", "deliver", "upload")
 # The fleet's machine: about 1,000 projects (rooted + followed + 2 machine projects + retired + local).
 # The rest is the MacBook's shape (bench_scale's PRESETS["macbook"], 2026-11-12), seats and records grown
 # with the fleet.
@@ -1293,9 +1300,17 @@ def sc_saturation(run):
     from its write to its upload."""
     pairs = run.hub_pairs()[:run.a.active_projects]
 
+    def window():
+        try:
+            with open(os.path.join(run.env.sh, "daemon", "uplink-status.json")) as f:
+                return json.load(f).get("window")
+        except (OSError, ValueError):
+            return None
+
     def during(end):
         cold = cold_writers(run)
         n = UPLOAD_AHEAD // SATURATE_EVENT + 8
+        w0 = window()
         run.ep.ctl("stall", {"on": True})
         t_stall = time.time()
         said = [raw_append(run, *cold[k % len(cold)], "x" * SATURATE_EVENT) for k in range(n)]
@@ -1306,6 +1321,8 @@ def sc_saturation(run):
         drained = run.wait(lambda: all(run.frames.first(lambda r, m=m: m in r.get("markers", ()), 0) for m in said),
                            t_release + run.a.probe_timeout, 0.1)
         t_drained = time.time()
+        time.sleep(1.5)   # the status file is written at most every second
+        w1 = window()
         t_drop = time.time()
         run.ep.ctl("drop")
         m = marker()
@@ -1317,6 +1334,13 @@ def sc_saturation(run):
         hello = run.frames.first(lambda r: r.get("t") == "hello", t_drop)
         return {"stalled_s": t_release - t_stall, "stalled_events": n, "stalled_bytes": n * SATURATE_EVENT,
                 "upload_window_bytes": UPLOAD_AHEAD, "up_before_release": up_before,
+                "window": None if w1 is None else {
+                    "deferrals": w1.get("deferrals", 0) - ((w0 or {}).get("deferrals") or 0),
+                    "filled_after_stall_s": (w1["lastDeferred"] - t_stall) if w1.get("lastDeferred")
+                    and w1["lastDeferred"] >= t_stall else None,
+                    "drained_after_release_s": (w1["lastDrained"] - t_release) if w1.get("lastDrained")
+                    and w1["lastDrained"] >= t_release else None,
+                    "waiting_at_end": w1.get("waiting")},
                 "drained_after_release_s": (t_drained - t_release) if drained else None,
                 "reconnect_hello_s": (hello["at"] - t_drop) if hello else None,
                 "after_drop_own_event_s": (up["at"] - written) if up and written else None}
@@ -1395,6 +1419,8 @@ def writer_main(scripts):
             e = sminos._append(sminos.known_project(req["project"]), sminos.writer_id(req["sender"]), [
                 {"kind": "say", "session": req["sender"], "from": req["from"],
                  "to": [{"session": req["to"], "alias": req["alias"]}], "text": req["text"]}])
+            if req.get("nudge"):
+                sminos.nudge_daemon()   # as `sminos say` nudges after a say to a member of another machine
             out = {"ts": ts_seconds(e[0]["ts"]), "writer": e[0]["writer"], "seq": e[0]["seq"]}
         except Exception as ex:  # noqa: BLE001 — said to the bench, a write that missed
             out = {"error": repr(ex)}
@@ -1411,10 +1437,10 @@ class Writer:
                          stderr=open(os.path.join(run.env.root, "writer.err"), "a"), text=True)
         run.roles[self.p.pid] = "writer"
 
-    def say(self, project, sender, recipient, text, alias_from, alias_to):
+    def say(self, project, sender, recipient, text, alias_from, alias_to, nudge=False):
         try:
             self.p.stdin.write(json.dumps({"project": project, "sender": sender, "from": alias_from, "to": recipient,
-                                           "alias": alias_to, "text": text}) + "\n")
+                                           "alias": alias_to, "text": text, "nudge": nudge}) + "\n")
             self.p.stdin.flush()
             line = self.p.stdout.readline()
         except OSError as e:   # the helper gone (writer.err says why): a write that missed, not the run's end
@@ -1578,6 +1604,75 @@ def sc_deliver(run):
     return out
 
 
+REMOTE = "6f0000ff-0000-4000-8000-0000000000ff"   # the upload scenario's recipient: a member of another machine
+
+
+def uplink_figures(run):
+    """The uplink's daemon/uplink-status.json `figures` (an uplink on the projection, M4), or {}."""
+    try:
+        with open(os.path.join(run.env.sh, "daemon", "uplink-status.json")) as f:
+            return json.load(f).get("figures") or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def sc_upload(run):
+    """The uplink's share of item 3 (M4): a `say` to a member of another
+    machine appended every --rate s by the `_writer` helper in a hub
+    checkout, then nudged as `sminos say` nudges after such a send (a
+    nudge naming no project); each timed from its event's `ts` to the
+    endpoint, and the uplink's CPU in the window less the mean of the quiet
+    windows on either side, over the events up in the window. With the
+    uplink's nudges and fan-outs in the window (its status file): a nudge a
+    specific fact accounts for is no fan-out."""
+    out = {"settle": settle(run)}
+    w = Writer(run)
+
+    def quiet():
+        q = run.measure(run.a.window)
+        q.pop("extra", None)
+        return q
+    try:
+        sender, _ = run.hub_pairs()[0]
+        pid = sender["project"]
+        quiets = [quiet()]
+        f0 = uplink_figures(run)
+
+        def during(end):
+            writes, t = [], time.time()
+            while t < end:
+                m = marker()
+                r = w.say(pid, sender["sid"], REMOTE, "@far %s upload" % m,
+                          sender.get("alias") or sender["rec"]["name"], "far", nudge=True)
+                writes.append((m, r))
+                t += run.a.rate
+                time.sleep(max(0.0, t - time.time()))
+            return writes
+        m = run.measure(run.a.window, during)
+        writes = m.pop("extra") or []
+        ok = [(mk, r["ts"]) for mk, r in writes if "ts" in r]
+        last = max((ts for _, ts in ok), default=time.time())
+
+        def up(mk):
+            return run.frames.first(lambda r, mk=mk: mk in r.get("markers", ()), 0)
+        run.wait(lambda: all(up(mk) for mk, _ in ok), last + run.a.probe_timeout, 0.1)
+        f1 = uplink_figures(run)
+        quiets.append(quiet())
+        got = {mk: up(mk) for mk, _ in ok}
+        lat = [got[mk]["at"] - ts if got[mk] else None for mk, ts in ok]
+        uploaded = sum(1 for mk, _ in ok if got[mk] and got[mk]["at"] <= m["end"])
+        m["latency"] = latency_summary({"own-event": lat})
+        m["quiet"] = quiets
+        m["uplink_figures"] = {k: f1.get(k, 0) - f0.get(k, 0) for k in set(f0) | set(f1)}
+        m.update(written=len(ok), uploaded=sum(1 for v in got.values() if v), uploaded_in_window=uploaded,
+                 project=pid, cpu={r: cpu_per_change(m, quiets, r, uploaded) for r in ("daemon run", "uplink")})
+        m["uplink_ms_per_change"] = m["cpu"]["uplink"]["ms_per_change"]
+        out["upload"] = m
+    finally:
+        w.close()
+    return out
+
+
 def restart_in_place(run):
     """`daemon run` stopped (SIGTERM, as its service stops it) and started
     again over the same home, timed by first_delivery: its loop's figures
@@ -1692,7 +1787,8 @@ def subscribe(run, sessions):
 
 Run.subscribe = subscribe
 RUNNERS = {"quiet": sc_quiet, "active": sc_active, "longlog": sc_longlog, "churn": sc_churn, "blocked": sc_blocked,
-           "saturation": sc_saturation, "overflow": sc_overflow, "deliver": sc_deliver}
+           "saturation": sc_saturation, "overflow": sc_overflow, "deliver": sc_deliver,
+           "upload": sc_upload}
 
 
 # ------------------------------------------------------------- reporting

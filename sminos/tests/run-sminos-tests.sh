@@ -736,6 +736,13 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_daemon_children.py"; then
     pass "daemon run reaps the children an image before a restart in place left, in both loops, and never a pid that is no longer the one found (test_daemon_children.py)"
   else fail "daemon run reaps the children an image before a restart in place left, in both loops, and never a pid that is no longer the one found (test_daemon_children.py)"; fi
+  # M4: the uplink on the projection's baseline and deltas (sminos_feed).
+  if python3 -B "$SCRIPT_DIR/test_feed.py"; then
+    pass "the projection's feed: a baseline and gap-free deltas, a gap, an epoch and a fallen-behind subscriber each rebaselined, a sync after its rows, the owner's socket alone (test_feed.py)"
+  else fail "the projection's feed: a baseline and gap-free deltas, a gap, an epoch and a fallen-behind subscriber each rebaselined, a sync after its rows, the owner's socket alone (test_feed.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_uplink_events.py"; then
+    pass "the uplink on the feed: item 4's endpoint legs, an older copy's nudge, a feed gap's rebaseline, no reconciliation, the upload window across a restart (test_uplink_events.py)"
+  else fail "the uplink on the feed: item 4's endpoint legs, an older copy's nudge, a feed gap's rebaseline, no reconciliation, the upload window across a restart (test_uplink_events.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a

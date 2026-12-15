@@ -1492,6 +1492,7 @@ class Rpcs:
         its outcome and is followed to its end (rearm, recover_ops)."""
         now = self.clock()
         self.next_reconcile = now + RECONCILE_EVERY
+        self.claims_waiting = 0
         for op, outcome in list(self.unwritten.items()):
             try:
                 self.ledger.answer(op, outcome)
@@ -1504,6 +1505,7 @@ class Rpcs:
                 continue
             outcome, window = trace(op, e)
             if outcome is None and window and now - e.get("at", 0) < window:
+                self.claims_waiting += 1   # looked at again next_reconcile (next_due)
                 continue
             if outcome is None:
                 outcome = failed("interrupted", "the daemon stopped while it ran: it is not run again")
@@ -1521,6 +1523,22 @@ class Rpcs:
                 continue
             log("%s %s, claimed before a stop, reconciled: %s" % (e.get("rpc"), op, outcome["state"]))
         self.recover_ops()
+
+    def next_due(self):
+        """When (this clock) the uplink on the projection looks at the RPCs
+        again with nothing else asking: while a claim waits for its trace, an
+        outcome waits to be kept, or a reload waits for its effect, the next
+        reconciliation; None when nothing waits (results, workers and the
+        bridges' events wake it as they come; an op's end a bridge kept is a
+        `bridge-kept` fact, which asks for a reconciliation: reconcile_soon)."""
+        if getattr(self, "claims_waiting", 1) or self.unwritten \
+                or any(op.get("name") == RELOAD for op in self.op_ids.values()):
+            return self.next_reconcile
+        return None
+
+    def reconcile_soon(self):
+        """At the next look (due), not at the next interval."""
+        self.next_reconcile = 0.0
 
     def results(self, pids, again):
         """`rpc-result` frames of these projects not yet acknowledged; with

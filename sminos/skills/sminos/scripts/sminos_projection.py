@@ -40,7 +40,10 @@ effect yet: today's tick still drives every behavior. They are:
   queries; this thread reads no log.
 - **Projection**: the one waiter thread that runs both, the poke listener,
   the status file `daemon/waiter.json` (`daemon status` reads it), and the
-  test and bench hooks (SMINOS_WAITER_INJECT, SMINOS_WAITER_TRACE).
+  test and bench hooks (SMINOS_WAITER_INJECT, SMINOS_WAITER_TRACE). Its
+  `taps` see every fact first (sminos_feed's touches for the uplink); the
+  uplink with no provider runs one of its own (listener `uplink`, no
+  status file).
 
 The waiter thread shares the process with the tick, which owns sminos's
 module caches (`forget_caches`): nothing here calls a sminos function that
@@ -115,6 +118,8 @@ def _rule(kind, name, is_dir):
             return ("dir", name) if name in ("log", "host") else None
         if name == "project.json":
             return ("file", "project")
+        if name == "outcomes.jsonl":
+            return ("file", "outcomes")   # what delivery made of events from outside, owed to the hub (the uplink's)
         return ("file", "uplink") if name == "uplink.json" else None   # the hub's answers: the archive's confirmation
     if kind in ("log", "host"):
         return ("file", kind) if not is_dir and name.endswith(".jsonl") else None
@@ -137,9 +142,15 @@ def _rule(kind, name, is_dir):
     if kind == "bridge":
         # A bridge child's kept file (sminos_bridge.kept_path, written whole by rename, every version alike): a
         # refusal it keeps is the daemon's to report (sminos_outcomes.report_refused).
+        if not is_dir and name.endswith(".sock"):
+            return ("file", "bridge-sock")   # a bridge child's endpoint came or went (the uplink's presence)
         return ("file", "bridge-kept") if not is_dir and name.endswith(".json") else None
     if kind == "daemon":
-        return ("file", "nudge") if not is_dir and name == "nudge" else None   # the rest is the daemon's own
+        if is_dir:
+            return None
+        # The machine's policy and the org's directory (both written whole by rename), which the uplink publishes
+        # from; the rest is the daemon's own.
+        return {"nudge": ("file", "nudge"), "policy.json": ("file", "policy"), "org.json": ("file", "org")}.get(name)
     return None
 
 
@@ -1064,8 +1075,15 @@ class Projection(threading.Thread):
     `stop()`. Never raises into its caller: a failure is in the status
     file and daemon.log, and today's paths go on."""
 
-    def __init__(self, home=None, sweep_every=None, inject=None, trace=None, fd_budget=None, log=None):
+    def __init__(self, home=None, sweep_every=None, inject=None, trace=None, fd_budget=None, log=None,
+                 listener="run", status=True):
         super().__init__(name="waiter", daemon=True)
+        self.listener_name = listener   # the poke socket's name: `run` for daemon run's, `uplink` for its own (feed)
+        self.writes_status = status     # daemon/waiter.json is daemon run's: a projection of the uplink's writes none
+        self.taps = []                  # fn(fact), on this thread, for every fact (sminos_feed's touches)
+        self.nudge_taps = []            # fn(project id or None), on this thread, for each nudge poke (sminos_feed)
+        self.delivered_taps = []        # fn(project id), on this thread, for each poke of a delivery record (sminos_feed)
+        self.inject_hooks = {}          # the inject hook's other cases, by name: fn(seconds) (sminos_feed's feed-gap)
         self.home = os.path.abspath(home or sminos.root())
         self.sweep_every = sweep_every or _env_seconds("SMINOS_SWEEP_EVERY", SWEEP_EVERY)
         self.inject = os.environ.get("SMINOS_WAITER_INJECT") == "1" if inject is None else inject
@@ -1102,7 +1120,7 @@ class Projection(threading.Thread):
                                  on_state=lambda: self._status(force=True))
         self.sessions.gaps = lambda: self.coverage.gaps("sessions")
         try:
-            self.listener = poke.Listener("run", root=self.home)
+            self.listener = poke.Listener(self.listener_name, root=self.home)
             self.w.add_reader(self.listener.fileno(), "poke")
             self.pokes["listening"] = True
         except OSError as e:
@@ -1213,7 +1231,21 @@ class Projection(threading.Thread):
         if body.get("kind") == "nudge":
             self.nudge_poked = True
             project = body.get("project")
-            self._tell(("nudge", "poke", project if isinstance(project, str) else None))
+            project = project if isinstance(project, str) else None
+            self._tell(("nudge", "poke", project))
+            for tap in self.nudge_taps:
+                try:
+                    tap(project)
+                except Exception as e:  # noqa: BLE001 — a tap's failure is not the waiter's
+                    self.log("waiter: a nudge tap failed: %r" % (e,))
+        if body.get("kind") == "delivered" and isinstance(body.get("project"), str):
+            # A delivery record is no input of the projection's: told to the feed alone, its file never watched.
+            for tap in self.delivered_taps:
+                try:
+                    tap(body["project"])
+                except Exception as e:  # noqa: BLE001 — a tap's failure is not the waiter's
+                    self.log("waiter: a delivery tap failed: %r" % (e,))
+            return
         self.coverage.poke(body)
 
     def _tell(self, item):
@@ -1258,6 +1290,8 @@ class Projection(threading.Thread):
             self.coverage.hold_repair = seconds
         elif what == "sweep":
             self.sweep()
+        elif what in self.inject_hooks:
+            self.inject_hooks[what](seconds)
 
     def _fact(self, fact):
         if fact.cls == "log":
@@ -1266,6 +1300,13 @@ class Projection(threading.Thread):
             self.sessions.on_fact(fact)
         elif fact.cls == "config-dir":
             self.coverage.set_engine(self.sessions.set_registry(self.sessions.registry()))
+        # The taps after the fact is noted: a consumer a tap wakes (the uplink's own projection, sminos_feed.Local)
+        # drains what the fact noted before it acts on the tap's touch.
+        for tap in self.taps:
+            try:
+                tap(fact)
+            except Exception as e:  # noqa: BLE001 — a tap's failure is not the waiter's
+                self.log("waiter: a tap failed on %r: %r" % (fact.path, e))
         if fact.cls == "nudge":
             if fact.kind == "changed" and fact.source not in ("baseline",):
                 self._nudged()
@@ -1321,6 +1362,8 @@ class Projection(threading.Thread):
         """The status file written when what it says changed in meaning (or
         `force`: start, each pass, a stop); the meaning is cheap to read
         after every batch, the body is built only to be written."""
+        if not self.writes_status:
+            return
         meaning = self._meaning()
         if not force and meaning == self._said:
             return
