@@ -3692,6 +3692,18 @@ class Link:
         else:
             self.react()
 
+    def paced_reruns(self, rerun, mono):
+        """After the passes: a scope this react ran again that no pass
+        cleared or deferred anew, and that is still due, is next due one
+        backoff later (its tries one more: 0.5, 1, 2, 4 s ... up to the
+        backstop), never at once again: a scope nothing clears waits, it does
+        not spin."""
+        for scope in rerun:
+            held = self.owed.get(scope)
+            if held is not None and scope not in self.deferred_now and held["at"] <= mono:
+                held["tries"] += 1
+                held["at"] = mono + min(RETRY_FIRST * 2 ** min(held["tries"] - 1, 16), backstop_every())
+
     def ran_credit(self):
         """A write of the lane was taken: what waits for its room may run."""
         self.credit = True
@@ -3738,16 +3750,12 @@ class Link:
                 self.feed.source.backstop()
                 self.take_feed()
             self.resync_words()
+        rerun = []
         for scope, held in list(self.owed.items()):
             if held["at"] <= mono or (self.credit and scope[0] in ("project", "members", "words", "scan", "machine",
                                                                    "checkouts")):
                 self.rerun(scope)
-                held = self.owed.get(scope)
-                if held is not None and held["at"] <= mono:
-                    # Asked for again; until a pass reports it run (or defers it anew) it is next due a backoff
-                    # later, never at once again: a scope no pass clears waits, it does not spin.
-                    held["tries"] += 1
-                    held["at"] = mono + min(RETRY_FIRST * 2 ** min(held["tries"] - 1, 16), backstop_every())
+                rerun.append(scope)
         self.credit = False
         w, self.want = self.want, Wants()
         if w.whole:
@@ -3773,6 +3781,7 @@ class Link:
         finally:
             for scope in ran - self.deferred_now:
                 self.owed.pop(scope, None)
+            self.paced_reruns(rerun, mono)
             if self.watch is not None:
                 now = time.monotonic()
                 self.watch.want({p for p in (s.path(now) for s in self.plane.subs.values()) if p})

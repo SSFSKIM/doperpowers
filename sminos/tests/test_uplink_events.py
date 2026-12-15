@@ -845,6 +845,25 @@ class Units(unittest.TestCase):
         self.assertEqual(link.next_checkouts, 0.0, "read afresh by the scan")
 
 
+    def test_a_rerun_nothing_clears_backs_off_doubling_once_a_pass(self):
+        link, uplink, _ = self.link()
+        link.owed, link.deferred_now = {}, set()
+        link.defer(("scan",))
+        mono = time.monotonic()
+        gaps = [link.owed[("scan",)]["at"] - mono]
+        for _ in range(3):
+            mono = link.owed[("scan",)]["at"]   # it fell due; the pass ran it and neither cleared nor deferred it
+            link.deferred_now = set()
+            link.paced_reruns([("scan",)], mono)
+            gaps.append(link.owed[("scan",)]["at"] - mono)
+        self.assertEqual([round(g, 3) for g in gaps], [0.5, 1.0, 2.0, 4.0])
+        tries = link.owed[("scan",)]["tries"]
+        link.deferred_now = set()
+        link.defer(("scan",))   # a pass that deferred it anew: the one step is defer's
+        link.paced_reruns([("scan",)], link.owed[("scan",)]["at"] - 1)
+        self.assertEqual(link.owed[("scan",)]["tries"], tries + 1)
+
+
 class Window(Machine):
     """item 9's upload window across a restart of `daemon run`."""
 
