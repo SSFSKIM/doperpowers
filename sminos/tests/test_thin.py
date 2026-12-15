@@ -559,19 +559,28 @@ class AnswerRules(unittest.TestCase):
 
 
 class SeatNames(test_threads.Machine):
-    """The loop's name index for a qualified say: a seat's project as its checkout says now (a .smns edit is a
-    T1 input no hint announces), never the loop's kept resolution of it."""
+    """The loop's name index for a qualified say: what a fresh process's known_logs gives now, a seat checkout's
+    .smns edit included (a T1 input no hint announces), and a move it finds is the loop's to take again."""
 
-    def test_a_seat_checkouts_rename_is_seen_by_the_next_ask(self):
+    def queries(self, seats):
         import types
+        loop_mod = sminos.sibling_module("sminos_loop")
+        loop = types.SimpleNamespace(inputs=types.SimpleNamespace(seats=seats), evidence_stale=False)
+        loop.drop_resolutions = lambda cwds: loop_mod.Loop.drop_resolutions(loop, cwds)
+        return loop, X.Queries(loop)
+
+    def fresh_ids(self, seats):
+        sminos.forget_caches()
+        return sorted(p.id for p in sminos.known_logs(seats))
+
+    def test_a_seat_checkouts_edit_is_seen_by_the_next_ask_and_owed_to_the_loop(self):
         root = self.repo("design-co")
         subprocess.run([sys.executable, "-B", os.path.join(SCRIPTS, "sminos.py"), "project", "init", "--name",
                         "design"], cwd=root, check=True, capture_output=True)
         seat = {"cwd": root, "current": "", "group": "g", "alias": "a"}
         sminos.forget_caches()
         sminos.seat_project(seat)   # the loop's kept resolution, made before the edit
-        loop = types.SimpleNamespace(inputs=types.SimpleNamespace(seats=[seat]))
-        q = X.Queries(loop)
+        loop, q = self.queries([seat])
         self.assertIn("design", [p.name for p in q._names()])
         smns = os.path.join(root, ".smns")
         with open(smns) as f:
@@ -580,8 +589,17 @@ class SeatNames(test_threads.Machine):
         time.sleep(0.01)
         with open(smns, "w") as f:
             json.dump(d, f)
-        names = [p.name for p in q._names()]
-        self.assertIn("renamed", names)
+        names = q._names()
+        self.assertIn("renamed", [p.name for p in names])
+        self.assertTrue(loop.evidence_stale, "the move is the loop's to take again")
+        self.assertEqual(sorted(p.id for p in names), self.fresh_ids([seat]))
+
+    def test_seats_with_no_cwd_are_each_their_groups(self):
+        seats = [{"cwd": "", "current": "", "group": "design", "alias": "a"},
+                 {"cwd": "", "current": "", "group": "other", "alias": "b"}]
+        _loop, q = self.queries(seats)
+        self.assertEqual(sorted(p.id for p in q._names()), self.fresh_ids(seats))
+        self.assertLessEqual({"design", "other"}, {p.name for p in q._names()})
 
 
 class ExecutorOnly:

@@ -904,7 +904,7 @@ class Queries:
         self.loop = loop
         self.waiting = {}        # barrier token → [(link, ask)]
         self.names = None        # _known([]): the registrations' half of the name index, until one moves
-        self.seat_names = {}     # (session, cwd) → ((launch directory, its resolution_sig), the seat's project)
+        self.seat_names = {}     # (session, cwd) → the seat's launch directory at the last ask
         self.delivering = collections.defaultdict(list)   # (project id, session) → [(link, ask, after, writer, seq)]
         self.recent = {}         # (project id, session) → [(monotonic, a pass's result that decided anything)]
         self.stats = collections.Counter()
@@ -951,32 +951,38 @@ class Queries:
     def _names(self):
         """known_logs' answer as a fresh process would give it now: the
         registrations (watched: a registration's fact calls moved) as the
-        loop holds them, and each seat's project resolved here and kept
-        only while what it rests on signs as it did — its launch directory
-        (the transcript's, as the engine has it now) and resolution_sig
-        there, the .smns and git a T1 change moves with no hint. Never the
-        loop's own kept resolution of a seat, which may predate a change
-        its next pass would see."""
+        loop holds them, and each seat's project as the loop resolves it,
+        after the loop's own check of what that rests on (its launch
+        directory as the transcript has it now, and resolution_sig there:
+        the .smns and git a T1 change moves with no hint). A move found is
+        the loop's (drop_resolutions: its seats' and sessions' evidence
+        owed again at its next batch), never a resolution of this side's
+        that the loop would not know of."""
         import sminos
         loop_mod = sys.modules.get("sminos_loop") or sminos.sibling_module("sminos_loop")
         if self.names is None:
             self.names = sminos._known([])
         projects, channels = dict(self.names[0]), dict(self.names[1])
-        memo, kept = {}, {}
-        for s in self.loop.inputs.seats or ():
-            if not isinstance(s, dict):
-                continue
+        seats = [s for s in self.loop.inputs.seats or () if isinstance(s, dict)]
+        memo, stale, wheres = {}, set(), {}
+        for s in seats:
             cwd = str(s.get("cwd") or "")
+            if not cwd:
+                continue   # a seat with no cwd is its group's local project: nothing on disk to look at
             key = (str(s.get("current") or ""), cwd)
-            where = sminos.seat_cwd(s, fresh=True) if cwd else ""
-            sig = (where, loop_mod.resolution_sig(where, memo) if where else None)
-            held = self.seat_names.get(key)
-            if held is None or held[0] != sig:
-                held = (sig, sminos.seat_project(s, fresh=True))
-            kept[key] = held
-            if held[1]:
-                projects.setdefault(held[1].id, held[1])
-        self.seat_names = kept
+            where = wheres[key] = sminos.seat_cwd(s, fresh=True)
+            if self.seat_names.get(key, where) != where:
+                stale.add(where)   # its launch directory moved: what the seat resolved to was another's
+            for d in (where, cwd):
+                if d in sminos._PROJECTS and sminos._PROJECT_SIGS.get(d) != loop_mod.resolution_sig(d, memo):
+                    stale.add(d)
+        if stale:
+            self.loop.drop_resolutions(sorted(stale))
+        self.seat_names = wheres
+        for s in seats:
+            p = sminos.seat_project(s)
+            if p:
+                projects.setdefault(p.id, p)
         return list(projects.values()) + list(channels.values())
 
     def channel(self, ask):
