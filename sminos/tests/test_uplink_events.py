@@ -864,6 +864,15 @@ class Units(unittest.TestCase):
         self.assertEqual(link.owed[("scan",)]["tries"], tries + 1)
 
 
+    def test_a_status_wake_a_hair_early_writes(self):
+        link, uplink = self.waiting_link()
+        link.status_said, link.status_at = {"old": 1}, time.monotonic() - (uplink.STATUS_EVERY - 0.004)
+        link.status_now = lambda: {"new": 1}
+        with mock.patch.object(uplink.sminos, "write_json") as wrote:
+            link.write_status()
+        self.assertEqual(len(wrote.call_args_list), 1, "not one more wake 4 ms later for it")
+
+
 class Window(Machine):
     """item 9's upload window across a restart of `daemon run`."""
 

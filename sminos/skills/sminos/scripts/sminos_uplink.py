@@ -191,6 +191,7 @@ STATUS_FILE = "uplink-status.json"   # under daemon/: the uplink's mode, its fee
 NUDGE_QUIET = 0.5         # a nudge naming nothing that no specific fact accounts for within this long, either side,
 #                           is a fan-out (an older copy's write the daemon's writer pass finds comes as a fact well in it)
 FANOUT_EVERY = 1.0        # the nudges' fan-outs at most this often: a burst of them costs one
+STATUS_SLACK = 0.05        # s early a status wake may be and still write (write_status)
 STATUS_EVERY = 1.0        # written at most this often, when what it says moved
 
 
@@ -3941,7 +3942,9 @@ class Link:
         STATUS_EVERY (the bench's saturation scenario reads the window;
         the tests read the reconciliations, none on the projection)."""
         body = self.status_now()
-        if not force and (body == self.status_said or time.monotonic() - self.status_at < STATUS_EVERY):
+        # A wake for the write (wait_for's status deadline) may come a hair early: within STATUS_SLACK it writes,
+        # rather than leave the write to one more wake a few milliseconds later.
+        if not force and (body == self.status_said or time.monotonic() - self.status_at < STATUS_EVERY - STATUS_SLACK):
             return
         self.status_said, self.status_at = body, time.monotonic()
         try:
