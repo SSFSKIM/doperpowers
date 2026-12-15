@@ -534,6 +534,12 @@ class AnswerRules(unittest.TestCase):
         self.assertEqual([m["t"] for m in sent], ["result"])
         self.assertEqual((loop.deliveries.due_keys, loop.deliveries.scripts), (set(), {}))
 
+    def test_words_a_hints_pass_left_to_the_endpoint_answer_the_senders_ask(self):
+        """The verdict may settle them before the sender looks: the pass that gated them says what they are."""
+        gated = {"outcomes": [], "gated": [{"writer": "w", "seq": 3}]}
+        self.assertTrue(X._mentions(gated, "w", 3) and X._decides(gated, "w", 3, False))
+        self.assertFalse(X._mentions(gated, "w", 4))
+
     def test_a_result_crosses_without_bodies(self):
         got = X._slim({"delivered": 1, "pending": 0, "outcomes": [({"writer": "w", "seq": 3, "text": "x" * 9999},
                                                                     "sent")],

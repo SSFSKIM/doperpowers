@@ -12167,9 +12167,9 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             woken = {"woken": "sent (woken)", "woken?": "sent? (woken)"}   # §5: a live push's words, woken
             print("%s: %s" % (name(r), woken.get(mine[0], mine[0])))
             continue
-        if any(ev["writer"] == writer for ev in result.get("gated", ())):
-            # Before the settlement's look: words this call's pass left to the endpoint may be settled on its verdict
-            # by the time it looks (at once when daemon run's pass made it, sminos_executor), still these words.
+        if any(ev["writer"] == writer and ev["seq"] == e["seq"] for ev in result.get("gated", ())):
+            # This very event left to the endpoint by its pass, before the settlement's look: the endpoint's verdict
+            # may have settled it by then (at once when daemon run's pass made it, sminos_executor).
             print("%s: %s" % (name(r), WORDS_RECORDED))
             nudge_daemon()
             continue
@@ -12177,6 +12177,10 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
                        else e["seq"] <= _delivery(record(), writer)["settled"]):
             pushed, said = settled_words(dest, session, e, name(r))
             print("%s: %s" % (name(r), "sent (%s)" % said if pushed else said))
+            continue
+        if any(ev["writer"] == writer for ev in result.get("gated", ())):
+            print("%s: %s" % (name(r), WORDS_RECORDED))
+            nudge_daemon()
             continue
         held = next((o_ for ev, o_ in result["outcomes"] if ev["writer"] == writer), "")
         print("%s: pending%s" % (name(r), " behind an earlier undelivered message (%s)" % held if held else ""))

@@ -1108,7 +1108,7 @@ class Queries:
         ok = error is None and isinstance(result, dict)
         if ok:
             result = _slim(result)
-        if ok and result.get("outcomes"):
+        if ok and (result.get("outcomes") or result.get("gated")):
             now = time.monotonic()
             kept = [x for x in self.recent.get(job.key, ()) if now - x[0] < RECENT][-7:]
             self.recent[job.key] = kept + [(now, result, due)]
@@ -1142,7 +1142,14 @@ class Queries:
 
 def _mentions(result, writer, seq):
     return any(isinstance(ev, dict) and ev.get("writer") == writer and ev.get("seq") == seq
-               for ev, _o in result.get("outcomes") or ())
+               for ev, _o in result.get("outcomes") or ()) or _gated(result, writer, seq)
+
+
+def _gated(result, writer, seq):
+    """The event left to the endpoint's verdict by this pass (words or reach gate, whoever's pass it was): what
+    the sender's own pass would have found, though the verdict may settle it before the sender looks."""
+    return any(isinstance(ev, dict) and ev.get("writer") == writer and ev.get("seq") == seq
+               for ev in result.get("gated") or ())
 
 
 def _decides(result, writer, seq, due):
@@ -1151,9 +1158,9 @@ def _decides(result, writer, seq, due):
     another, only one that settled it — a hold (a failed wake's schedule)
     or a failed push (its paced retry) is what today's inline call would
     have tried again at once."""
-    return any(isinstance(ev, dict) and ev.get("writer") == writer and ev.get("seq") == seq
-               and (due or not str(o).startswith(("held:", "failed")))
-               for ev, o in result.get("outcomes") or ())
+    return _gated(result, writer, seq) or any(
+        isinstance(ev, dict) and ev.get("writer") == writer and ev.get("seq") == seq
+        and (due or not str(o).startswith(("held:", "failed"))) for ev, o in result.get("outcomes") or ())
 
 
 def _slim(result):
