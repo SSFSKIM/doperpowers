@@ -226,6 +226,61 @@ class WaiterTest(unittest.TestCase):
         self.assertIn(("overflow", None, None), self.w.wait(1))
 
 
+class OwnFileTest(unittest.TestCase):
+    """A file watched alone (watch_own_file, M5's bridge child: its own
+    session record while a dialog is drawn): its in-place writes and its
+    replacement said on both platforms; a lazy waiter holds no inotify
+    instance but while such a watch stands."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir=BASE)
+        self.w = W.Waiter(lazy_inotify=True)
+
+    def tearDown(self):
+        self.w.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_an_in_place_write_and_a_replacement_are_said(self):
+        path = os.path.join(self.dir, "123.json")
+        with open(path, "w") as f:
+            f.write('{"status": "busy"}')
+        self.w.watch_own_file(path)
+        with open(path, "r+") as f:
+            f.write('{"status": "wait"}')
+        got = collect(self.w, lambda hs: ("file", path, "write") in hs)
+        self.assertIn(("file", path, "write"), got, "an in-place rewrite is a file hint")
+        tmp = os.path.join(self.dir, ".t")
+        with open(tmp, "w") as f:
+            f.write("{}")
+        os.replace(tmp, path)
+        got = collect(self.w, lambda hs: ("gone", path, None) in hs)
+        self.assertIn(("gone", path, None), got, "a replacement says the watched file is gone")
+        self.assertFalse(self.w.watching(path), "and its watch is dropped: the path is another file")
+        self.w.watch_own_file(path)
+        with open(path, "a") as f:
+            f.write(" ")
+        got = collect(self.w, lambda hs: ("file", path, "write") in hs)
+        self.assertIn(("file", path, "write"), got, "the path watched again is the new file")
+        os.unlink(path)   # the lazy instance's last watch ends inside the buffer being read (Linux)
+        got = collect(self.w, lambda hs: ("gone", path, None) in hs)
+        self.assertIn(("gone", path, None), got, "a removal says it too, and the waiter goes on")
+        self.assertEqual(self.w.wait(0), [])
+
+    def test_a_lazy_waiter_holds_no_instance_at_idle(self):
+        if not W.LINUX:
+            self.skipTest("inotify instances are Linux's")
+        self.assertEqual(self.w.counts()["instances"], 0, "none before a watch")
+        path = os.path.join(self.dir, "1.json")
+        open(path, "w").close()
+        self.w.watch_own_file(path)
+        self.assertEqual(self.w.counts()["instances"], 1)
+        self.w.unwatch(path)
+        self.assertEqual(self.w.counts()["instances"], 0, "closed with its last watch")
+        with self.assertRaises(OSError):
+            self.w.watch_own_file(os.path.join(self.dir, "missing.json"))
+        self.assertEqual(self.w.counts()["instances"], 0, "a watch that failed leaves none")
+
+
 class PokeTest(unittest.TestCase):
     def setUp(self):
         self.root = os.path.join(BASE, "s")

@@ -632,9 +632,9 @@ class Units(unittest.TestCase):
         link.warm_owed, link.nudge_at, link.status_said = False, None, None
         link.next_confirm = time.time() + 3600
         link.plane = types.SimpleNamespace(subs={}, warmer=types.SimpleNamespace(round=None, next_round=None),
-                                           bridges=types.SimpleNamespace(due=lambda mono: ((), None)))
+                                           bridges=types.SimpleNamespace(due=lambda mono, evidence=(): ((), None)))
         link.requests = types.SimpleNamespace(retry_at={}, followed=set(), readers=set(), holding={}, stale=set())
-        link.rpcs = types.SimpleNamespace(next_due=lambda: None, clock=time.time)
+        link.rpcs = types.SimpleNamespace(next_due=lambda: None, clock=time.time, evidence=lambda: ())
         link.followups = 0
         return link, uplink
 

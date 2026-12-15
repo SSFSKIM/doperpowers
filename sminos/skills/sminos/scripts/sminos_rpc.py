@@ -1392,6 +1392,12 @@ class Rpcs:
                 log("reload-plugins end id=%s session=%s how=%s ok=%s" %
                     (oid, sid, how, (e.get("settled") or {}).get("ok")))
 
+    def evidence(self):
+        """The sessions with a `/reload-plugins` op this daemon finishes by its effect (effects): their bridges
+        are probed on the old cadence, the pushed status line notwithstanding, so a probe begun after the op
+        was first looked at comes."""
+        return {op["session"] for op in list(self.op_ids.values()) if op.get("name") == RELOAD}
+
     def effects(self, answering):
         """The ops this daemon finishes itself, by their effect: a
         `/reload-plugins` reloads the bridge mod, whose successor says nothing

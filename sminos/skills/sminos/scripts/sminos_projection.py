@@ -98,7 +98,8 @@ REWRITTEN = ("engine-record",)   # classes written in place: every hint is a re-
 # Directory kinds: each entry of a directory of that kind is a file of a
 # class, a directory of a kind, or nothing tracked.
 _HOME_DIRS = {"projects": "projects", "threads": "threads", "session-records": "records",
-              "config-dirs": "config-dirs", "doors": "doors", "daemon": "daemon", "bridge": "bridge"}
+              "config-dirs": "config-dirs", "doors": "doors", "daemon": "daemon", "bridge": "bridge",
+              "tasks": "tasks"}
 NUDGE_MATCH = 0.05      # a touch of daemon/nudge with no poke of this version within this long is an older copy's
 NUDGE_PASS_MIN = 0.5    # its writer pass (known contents of the writer files) at most this often, a trailing one
 
@@ -145,6 +146,14 @@ def _rule(kind, name, is_dir):
         if not is_dir and name.endswith(".sock"):
             return ("file", "bridge-sock")   # a bridge child's endpoint came or went (the uplink's presence)
         return ("file", "bridge-kept") if not is_dir and name.endswith(".json") else None
+    if kind == "tasks":
+        # The Task Board's store and the boards' registrations (MAWS rewrites its own every 10 s, by rename):
+        # daemon run's per-session status follows them (M5, E4); nothing else under tasks/ is anyone's input.
+        if is_dir:
+            return ("dir", "surfaces") if name == "surfaces" else None
+        return ("file", "tasks-store") if name == "state.json" else None
+    if kind == "surfaces":
+        return ("file", "surface") if not is_dir and name.endswith(".json") else None
     if kind == "daemon":
         if is_dir:
             return None
@@ -1110,6 +1119,11 @@ class Projection(threading.Thread):
         self._said = None
         self._trace = None
         self.lock = threading.Lock()
+        # Other processes whose exit is a fact for the loop (a Task Board surface's, M5): the loop asks for the
+        # set (watch_pids, any thread), this thread watches them; each exit is told as ("pid-exit", pid).
+        self.pids_wanted = set()
+        self.pids_watched = set()
+        self.pids_told = set()     # wanted pids whose exit was told: not armed again while still wanted
 
     # ------------------------------------------------ setup
 
@@ -1144,6 +1158,8 @@ class Projection(threading.Thread):
                         self._route(h)
                     except Exception as e:  # noqa: BLE001 — one hint's failure is not the waiter's
                         self.log("waiter: %r on %r" % (e, h[:2]))
+                if self.pids_wanted - self.pids_told != self.pids_watched:
+                    self._pids()
                 self._status()
         except Exception as e:  # noqa: BLE001
             self.failed = repr(e)
@@ -1165,6 +1181,33 @@ class Projection(threading.Thread):
         if self.is_alive():
             self.join(timeout)
 
+    def watch_pids(self, pids):
+        """Any thread: the processes (not sessions) whose exit the loop is to be told of, as a whole set."""
+        with self.lock:
+            self.pids_wanted = set(pids)
+        if self.w is not None:
+            self.w.wake()
+
+    def _pids(self):
+        """This thread: the wanted exit watches armed, the unwanted let go; one already gone told at once."""
+        with self.lock:
+            wanted = set(self.pids_wanted)
+        self.pids_told &= wanted
+        for pid in wanted - self.pids_watched - self.pids_told:
+            try:
+                armed = self.w.watch_pid(pid)
+            except OSError:
+                armed = None   # none to be had: the loop's own pass finds the exit
+            if armed:
+                self.pids_watched.add(pid)
+            elif armed is False:
+                self.pids_told.add(pid)
+                self._tell(("pid-exit", pid))
+        for pid in self.pids_watched - wanted:
+            self.pids_watched.discard(pid)
+            if not (self.sessions is not None and self.sessions.by_pid.get(pid)):
+                self.w.unwatch_pid(pid)
+
     # ------------------------------------------------ routing
 
     def _route(self, h):
@@ -1177,6 +1220,10 @@ class Projection(threading.Thread):
         elif kind == "gone":
             cov.gone_hint(a)
         elif kind == "pid":
+            if a in self.pids_watched:
+                self.pids_watched.discard(a)
+                self.pids_told.add(a)
+                self._tell(("pid-exit", a))
             self.sessions.pid_exit(a)
         elif kind == "overflow":
             cov.overflow()

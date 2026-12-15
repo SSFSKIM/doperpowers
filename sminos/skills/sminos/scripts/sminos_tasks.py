@@ -373,6 +373,7 @@ def _replace(state):
             os.fsync(f.fileno())
         os.chmod(tmp, 0o600)
         os.replace(tmp, state_path())
+        sminos.poked(state_path())   # daemon run's Task Board status (the events spec's M5) looks here
     except Exception:
         try:
             os.unlink(tmp)
@@ -3342,19 +3343,30 @@ MINE_MAX = 50      # the open blocking tasks `status` names a session as having 
 
 
 def board_of(now=None):
-    """The board's address for a session's line (X4): the registrations under tasks/surfaces/ read by the rule the
+    """The board's address for a session's line: `{"url"}` as registered (X4: the board's own complete address,
+    not an origin) of the registration board_registrations chooses, or None."""
+    chosen = next((r for r in board_registrations(now) if r["chosen"]), None)
+    return {"url": chosen["url"]} if chosen else None
+
+
+def board_registrations(now=None):
+    """Every registration board_of reads, in its order, each {url, reach, alive, beat (epoch s or None), pid,
+    chosen}; the rule is board_of's (below). daemon run's Task Board status (the events spec's M5) keeps its
+    deadlines and its exit watches by these: a heartbeat going stale, a pid ending.
+
+    The rule, for the board's address on a session's line (X4): the registrations under tasks/surfaces/ read by the rule the
     sheet's command read its own version-1 ones by (sminos_sheet.surfaces): only names ending in `.json`, the
     sheet's fields and bounds, alive while the heartbeat is at most 30 s old and the pid runs; `mawsd` first, then
     by name; a `local` one does not suit a session over SSH, a `remote` one does. The sheet's own suiting moved with
     its registration's version 2 (MAWS's C6.4: no version-1 registration suits a session over SSH there); the
     board's registration has no second version, so its rule is kept here as it was. One whose date or pid cannot be
-    read is not alive. `{"url"}` as registered (X4: the board's own complete address, not an origin), or None."""
+    read is not alive."""
     sheet, now = sminos.sheet_module(), clock() if now is None else now
     d = os.path.join(tasks_dir(), "surfaces")
     try:
         names = sorted(n for n in os.listdir(d) if n.endswith(".json"))
     except OSError:
-        return None
+        return []
     regs = []
     for n in names:
         try:
@@ -3373,10 +3385,28 @@ def board_of(now=None):
             alive = beat is not None and now - beat <= sheet.HEARTBEAT_S and sminos.pid_alive(r["pid"])
         except (ValueError, OverflowError, OSError):
             alive = False
-        regs.append((r["name"] != "mawsd", r["name"], n, {"url": r["url"], "reach": r["reach"], "alive": alive}))
-    remote = bool(os.environ.get("SSH_CONNECTION"))
-    chosen = next((r for r in (x[-1] for x in sorted(regs, key=lambda x: x[:3]))
-                   if r["alive"] and (r["reach"] == "remote" or not remote)), None)
+        try:
+            beat_at = epoch(r["heartbeatAt"])
+        except (ValueError, OverflowError):
+            beat_at = None
+        regs.append((r["name"] != "mawsd", r["name"], n, {"url": r["url"], "reach": r["reach"], "alive": alive,
+                                                           "beat": beat_at, "pid": r["pid"], "chosen": False}))
+    out = [x[-1] for x in sorted(regs, key=lambda x: x[:3])]
+    chosen = _chosen(out, bool(os.environ.get("SSH_CONNECTION")))
+    if chosen is not None:
+        chosen["chosen"] = True
+    return out
+
+
+def _chosen(regs, remote):
+    return next((r for r in regs if r["alive"] and (r["reach"] == "remote" or not remote)), None)
+
+
+def board_choice(regs, remote):
+    """board_of's answer from board_registrations' list for a session local to this machine or (`remote`) one over
+    SSH, whatever this process's own environment: daemon run's Task Board status keeps both, and each session's
+    mod takes the one its own environment names."""
+    chosen = _chosen(regs, remote)
     return {"url": chosen["url"]} if chosen else None
 
 
@@ -3387,17 +3417,23 @@ def cmd_status(a):
     session = session_arg(a.session)
     if not a.json:
         raise Refused(EXIT_USAGE, "status answers --json only")
-    state, memo, day = _reader_state(), {}, today()
+    print(jline(status_answer(session, _reader_state(), {}, today(), board_of())))
+    return 0
+
+
+def status_answer(session, state, memo, day, board):
+    """`status`'s answer for `session` (§4), over a store read once, a call's memo (target_of's), the day and the
+    board's address, which a caller answering many sessions (daemon run's Task Board status, the events spec's
+    M5) shares across them."""
     open_ = [t for t in state["tasks"].values() if t.get("state") == "open"]
     # What waits on the human now: a task whose deferral stands is not counted (B8's L11); `mine` is as it was.
     target = [t for t in open_ if target_session(state, t, memo) == session and deferred_of(t, day) is None]
     mine = sorted((t for t in open_ if t.get("class") == "blocking" and (t.get("askers") or [{}])[0].get("session")
                    == session), key=lambda t: -t["born"])[:MINE_MAX]
-    print(jline({"v": V, "seq": state["seq"],
-                 "open": {"count": len(target), "blocking": sum(1 for t in target if t.get("class") == "blocking")},
-                 "mine": [{"id": t["id"], "title": t["title"], "born": t["born"]} for t in mine],
-                 "board": board_of()}))
-    return 0
+    return {"v": V, "seq": state["seq"],
+            "open": {"count": len(target), "blocking": sum(1 for t in target if t.get("class") == "blocking")},
+            "mine": [{"id": t["id"], "title": t["title"], "born": t["born"]} for t in mine],
+            "board": board}
 
 
 VERBS = {"assign": cmd_assign, "revise": cmd_revise, "comment": cmd_comment, "withdraw": cmd_withdraw,

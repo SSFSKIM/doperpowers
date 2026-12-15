@@ -46,7 +46,7 @@ MAX_BYTES = 1024
 # A listener's receive buffer: a burst of writes (one poke each) is held
 # rather than dropped. macOS's default is a few kilobytes.
 RCVBUF = 1 << 20
-KINDS = ("log", "seat", "session-record", "thread", "words", "nudge", "outcomes", "delivered")
+KINDS = ("log", "seat", "session-record", "thread", "words", "nudge", "outcomes", "delivered", "tasks")
 SUFFIX = ".sock"
 
 _SOCK = [None]       # this process's sending socket, made at the first poke
@@ -135,6 +135,8 @@ def classify(rel):
     if parts[0] == "projects" and len(parts) == 4 and parts[2] == "delivered" and name.endswith(".json") \
             and not name.endswith(".notices.json"):
         return "delivered", {"project": parts[1]}
+    if rel == "tasks/state.json":
+        return "tasks", {}   # the Task Board's store (M5: daemon run's per-session status follows it)
     return None
 
 
