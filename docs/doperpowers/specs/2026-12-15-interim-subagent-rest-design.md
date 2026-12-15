@@ -90,43 +90,67 @@ that reads everything and clears what S owed.
 ### What S owes, and when it is read
 
 `$.state` `{ plugin: 'doperpowers', key: 'interimUnreadAgents' }` maps each
-owing subagent's id to the same record main uses: `{ since, parks }`, each
-park its task id, label, text fingerprint and copies. It is written with
-`ifVersion`, `lasts: 'transcript'`, before the rest; a write that misses
-means no rest. A step of S whose response carries `usage`, with S's entry
-standing when the step began, removes S's entry, retrying the compare-and-set
-a few times against other agents' writes. A rest cannot happen while S's
-step is in flight, so the entry removed is the one the step read. The cap of
-32 parks per agent stands: a 33rd distinct park runs the model.
+owing subagent's id to `{ since, nudgedAt?, parks }`:
+- `since` is when its first unread park rested, never moved;
+- `nudgedAt` is the last nudge;
+- each park is its task id, label, text fingerprint and copies, as main's.
 
-### The bound: a nudge by message
+It is written with `ifVersion`, `lasts: 'transcript'`, before the rest; a
+write that misses means no rest. A step of S whose response carries `usage`,
+with S's entry standing when the step began, removes S's entry, retrying the
+compare-and-set a few times against other agents' writes. A rest cannot
+happen while S's step is in flight, so the entry removed is the one the step
+read. The cap of 32 parks per agent stands: a 33rd distinct park runs the
+model. Neither does S rest once its oldest unread park is past the wait: from
+then on, whatever wakes S runs its model.
 
-The tick that nudges main also walks the agents' entries. For an entry older
-than the wait (`NUDGE_AFTER_MS`, 10 minutes, or the knob), it looks S up in
-`$.agent.list()`:
+### The bound: a nudge by message, then main
 
-- `waiting`: move `since` to now (compare-and-set), then
-  `$.session.send({ to: { agentId: S }, text })` with the same naming text
-  main's nudge uses. S wakes and its model reads the rested rows (fact 5);
-- `running` or `pending`: no nudge; the step under way reads them;
-- anything else, or not listed: S's run is over (killed, failed, stopped). No
-  model turn of S can read the rows now; the entry is dropped and logged.
-  Sending would resume a finished agent, which is not ours to do.
+The tick that nudges main also walks the agents' entries, looking each S up
+in `$.agent.list()`:
+
+- **S `waiting`**, and the wait has passed since `nudgedAt` (or `since`):
+  record `nudgedAt` (compare-and-set), then send
+  `$.session.send({ to: { agentId: S }, text })` naming the parked agents. S
+  wakes and its model reads the rested rows (fact 5). A send goes only to a
+  waiting S, never to a finished one, which it would resume.
+- **S `running` or `pending`**: no nudge. A step under way, or the next one
+  (no rest past the wait), reads the rows.
+- **S not listed, or in any other status** (completed, failed, killed): S's
+  run ended without reading them.
+- **Twice the wait has passed since `since`**, whatever S's status: a nudge
+  was refused, lost, or led to no read.
+
+In the last two cases main reads in S's place. The module reads the owed rows
+from S's transcript (`$.session.messages({ agentId: S })`, by fingerprint)
+and submits them to main with `$.prompt.submit`. The prompt names S and each
+parked agent, says S did not read them, and quotes each text with the
+child's `.output` path. Once main's prompt has entered, S's entry is removed;
+a submit that fails leaves it for the next tick. This copies the stored row
+at the moment the fallback is taken, and holds nothing before that. A text
+that cannot be read from S's transcript is named by its agent and `.output`
+path, which holds the child's own transcript. Main may then resume S itself:
+that is the model's call, not the module's.
+
+So a parked text waits at most twice the wait, plus a tick, before a model
+reads it. Main's own nudge is unchanged.
 
 ### After a rest
 
 S stays parked, and the engine reports S's park again to S's parent (fact 4).
-That report carries nothing S wrote at that turn: the placeholder, or in
-bypass mode the empty answer. `agent.report` consumes a report from an agent
-rested in the last few seconds whose text is empty or the placeholder. Main's
-existing absorb would take most of these, but a fork's empty re-report would
-otherwise wake its parent.
+The module adds no consumption for it. The engine's placeholder goes through
+main's existing absorb rule unchanged, and anything else passes. A report
+right after a rest cannot be proven to be engine-written: a fork's own words
+may equal the placeholder, and a continuation may have run the model. So
+passing it, at the cost of an extra wake, is the safe side.
 
-A second or so after a rest, the module checks S's status. If S is neither
-`waiting` nor `running` (its shell ended between the decision and the turn's
-end, and the empty turn completed it), the nudge goes at once: a send resumes
-S, whose model then reads the rows and goes on. S's empty report from that
-completion falls under the consume above.
+If S's shell ended between the decision and the turn's end and the empty turn
+completed S, S is no longer listed as waiting or running. The next tick finds
+S's entry standing and has main read the texts. Nothing waits on a one-shot
+timer, and a reload loses nothing: the entry lives in `$.state`. S's own work
+was cut short in that case. That is the race this design accepts: the gap is
+the few milliseconds of a turn with no request, against a shell's lifetime.
+Main hears of it through its fallback prompt.
 
 ### Compaction of S's loop
 
@@ -139,11 +163,14 @@ off a row before it is read as a notification.
 - The text is never taken. It is a row of S's conversation before any hook
   decides, and it is kept whole through a compaction of S.
 - A rest needs a running shell of S's own, which keeps S parked and wakes it
-  when it ends (fact 3). An empty turn that completes S anyway (a shell ended
-  in the gap) is caught and S resumed.
+  when it ends (fact 3). If an empty turn completes S anyway (a shell ended in
+  the gap), the standing record has main read the texts at the next tick.
 - What S owes is a host-kept record written before the rest, cleared only by
-  a model request of S. It stands across reloads, and a nudge wakes S within
-  the wait whether or not anything else does.
+  a model request of S. It stands across reloads. A nudge wakes S after the
+  wait; no rest follows past it. At twice the wait, or once S's run is over,
+  main reads the texts instead.
+- No report is consumed that was not consumed before: the rest adds no
+  absorb.
 - Every failure (a state write that misses, a read that fails, an unknown
   shape) falls back to the model running.
 
@@ -161,9 +188,9 @@ running shell of their own. Out:
 
 ## Done when
 
-- `tests/mods/interim.test.ts` covers the subagent rest, its conditions, the
-  per-agent record, the nudge by message, the consume after a rest, the
-  resume of a subagent an empty turn completed, and S's compaction.
+- `tests/mods/interim.test.ts` covers the subagent rest and its conditions,
+  the per-agent record, the nudge by message, main's reading in S's place
+  (S over, or the bound passed), and S's compaction.
 - `tests/mods/live-interim-check.py` gains interactive subagent scenarios
   that pass:
   - a shell-parked S rests through C's park and reads C's number at C's final;
