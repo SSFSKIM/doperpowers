@@ -555,7 +555,16 @@ def _stream(fd, mode, spec, tty):
 
 
 def _context(sminos, req, fds, peer_pid):
-    """The caller's context made this process's (the module docstring)."""
+    """The caller's context made this process's (the module docstring).
+
+    `os.getpid` answers the caller's pid from here on: right wherever the
+    pid names "the CLI's process" (a lock's holder, a temporary name, a
+    poke's sender), as today's process is the caller. Wrong wherever code
+    needs the process actually running: a signal to itself, a wait on
+    itself, a read of its own state by pid (`ps -p`, its start time,
+    /proc/<pid>). Such code in a served path takes this process's real pid
+    from before this call, as `_watch` does; test_thin's static guard
+    lists the places that do either."""
     named = req.get("fds") if isinstance(req.get("fds"), list) else []
     passed = dict(zip(named, fds)) if len(named) == len(fds) and all(x in (0, 1, 2) for x in named) else {}
     for target in (0, 1, 2):

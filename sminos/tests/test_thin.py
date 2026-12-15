@@ -462,6 +462,26 @@ class ContextTest(Thin):
                                        "sminos_uplink.py",
                                        "sminos_thin.py", "sminos_executor.py"}, readers)
 
+    # Where code uses its own pid as the process running rather than as a name for the CLI's process: a signal to
+    # itself, a wait on itself, its own state read by pid or through /proc/self's view of the process (os.getpid
+    # names the caller in a served child, _context). Each place that does, and why no served verb reaches it.
+    SELF = re.compile(r"kill\(os\.getpid\(\)|waitpid\(os\.getpid\(\)|proc_start\(os\.getpid\(\)|"
+                      r"\"-p\", str\(os\.getpid\(\)|/proc/%d\S*\" % os\.getpid\(\)|/proc/self/(environ|cmdline|cwd|exe|stat)|"
+                      r"children_of\(os\.getpid\(\)")
+    SELF_KNOWN = {
+        ("sminos_daemon.py", "proc_start(os.getpid()"),     # census_published: the census child, never a served verb
+        ("sminos_daemon.py", "children_of(os.getpid()"),    # daemon run's own reaping
+    }
+
+    def test_no_served_verb_uses_its_pid_as_the_running_process(self):
+        found = set()
+        for name in os.listdir(SCRIPTS):
+            if name.endswith(".py") and name not in ("sminos_bridge.py", "sminos_holder.py", "sminos_uplink.py"):
+                with open(os.path.join(SCRIPTS, name)) as f:
+                    for m in self.SELF.finditer(f.read()):
+                        found.add((name, m.group(0)))
+        self.assertLessEqual(found, self.SELF_KNOWN, found - self.SELF_KNOWN)
+
 
 class ForkSafetyTest(Thin):
 
