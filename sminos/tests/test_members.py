@@ -160,6 +160,25 @@ def random_event(store, rng, writer, sid, back=False, rewind=False):
     return store.event(writer, kind, sid, back, rewind, **f)
 
 
+def lineage_event(store, rng, writer, sid, back=False, rewind=False):
+    """An event for the lineage fuzz: membership most often, a `continued` retirement naming one of two
+    successors (often a session the fuzz also writes, so chains form)."""
+    r = rng.random()
+    if r < 0.35:
+        return store.event(writer, "retired", sid, back, rewind, reason="continued",
+                           to=rng.choice(SIDS[:2] + ["not-a-session"] * (rng.random() < 0.1)))
+    if r < 0.45:
+        return store.event(writer, "retired", sid, back, rewind, reason=rng.choice(["ended", "moved", "replaced"]))
+    if r < 0.8:
+        f = {"alias": "a", "machine": "testhost", "cwd": "/w"}
+        if rng.random() < 0.5:
+            f["origin"] = {"kind": rng.choice(["spawn", "terminal"])}
+        if rng.random() < 0.5:
+            f["thread"] = rng.choice(THREADS)
+        return store.event(writer, "joined", sid, back, rewind, **f)
+    return random_event(store, rng, writer, sid, back, rewind)
+
+
 class RowsFromCursors(unittest.TestCase):
 
     def check(self, store, noted=()):
@@ -185,6 +204,9 @@ class RowsFromCursors(unittest.TestCase):
         sminos._MERGED.clear()
         whole = sminos._store_whole(store.project, "log")[1]
         self.assertEqual(store.logs.memberships(store.project.home), sminos._memberships(whole))
+        # M7: the lineage index a reconciliation's publish_owners and lineage_of read (sminos._lineage_index),
+        # from the member layer, equal to _lineage_scan of the merged log.
+        self.assertEqual(store.logs.lineage(store.project.home), sminos._lineage_scan(whole))
         to = sminos._addressees(whole)
         d = store.logs.delivery(store.project.home)
         self.assertEqual(set(d.recipients()), set(to))
@@ -204,7 +226,17 @@ class RowsFromCursors(unittest.TestCase):
 
     def test_fuzz(self):
         """Random changes of every kind, each followed by a comparison with today's whole-log projection."""
-        for seed in range(int(os.environ.get("MEMBERS_FUZZ_SEEDS", "40"))):
+        self.fuzz(random_event, int(os.environ.get("MEMBERS_FUZZ_SEEDS", "40")))
+
+    def test_lineage_fuzz(self):
+        """M7: the same changes over histories dense in what the lineage index reads — `continued`
+        retirements, several sessions naming one successor, rejoins after them (which reset a row's `to`, not
+        the index), publishing joins, a writer's clock gone back — so the latest retirement naming a session is
+        decided by the log's merge order and not by the order folded."""
+        self.fuzz(lineage_event, int(os.environ.get("MEMBERS_FUZZ_SEEDS", "40")))
+
+    def fuzz(self, random_event, seeds):
+        for seed in range(seeds):
             with self.subTest(seed=seed):
                 rng = random.Random(seed)
                 store = Store(self, rng)

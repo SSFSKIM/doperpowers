@@ -21,7 +21,8 @@ due name, nothing else:
   only; a state turn for sessions whose records alone moved (a busy/idle
   flip) is theirs alone (`state_turn`: their rows, words, renames and
   delivery, no other member's row). Reconciliation reads the rows' memberships
-  (Logs.memberships), never the whole log; an action that iterates
+  and lineage index (Logs.memberships, Logs.lineage), never the whole log, so
+  a quiet full turn's cost does not grow with history; an action that iterates
   `view.events` reads it whole (counted: Logs.stats["whole"]).
 - **Local inputs** (`Inputs`): this machine's seats and sessions per
   project, kept from facts — a seat's write (every seat read again: rare),

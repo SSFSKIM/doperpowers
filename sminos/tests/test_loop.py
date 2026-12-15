@@ -1674,5 +1674,126 @@ class Units(Rig):
             self.assertNotIn("SMINOS_DAEMON_LOOP", self.daemon.service_env())
 
 
+class HistoryFlat(Rig):
+    """M7 of the events spec: the rolling full turn of a project whose local member has a final record and a
+    current publication reads nothing of the log whole (sminos_members.ProjectedLog: Logs.stats["whole"]), so its
+    cost does not grow with the log's history; nor does a hub project's look for writers under a former name."""
+
+    def fill(self, n, seed=0, writers=40, prefix="otherhost"):
+        """n events by `writers` other writers: joins, states, says, `continued` retirements, rejoins."""
+        import random
+        import uuid
+        rng = random.Random(seed)
+        sids = [str(uuid.UUID(int=rng.getrandbits(128), version=4)) for _ in range(writers)]
+        seqs, files, joined = {s: 0 for s in sids}, {s: [] for s in sids}, set()
+        t0 = time.time() - n - 60
+        for i in range(n):
+            sid = rng.choice(sids)
+            seqs[sid] += 1
+            e = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t0 + i)) + ".000Z",
+                 "writer": "%s/%s" % (prefix, sid), "seq": seqs[sid], "session": sid}
+            r = rng.random()
+            if sid not in joined or r < 0.03:
+                e.update(kind="joined", alias="a" + sid[:4], machine=prefix, cwd="/x", by="",
+                         origin={"kind": "terminal"})
+                joined.add(sid)
+            elif r < 0.05:
+                e.update(kind="retired", by="", reason="continued", to=rng.choice(sids))
+                joined.discard(sid)
+            elif r < 0.3:
+                e.update(kind="state", state=rng.choice(["busy", "idle"]))
+            else:
+                e.update(kind="say", text="hello %d" % i)
+            files[sid].append(e)
+        for sid, evs in files.items():
+            with open(sminos.writer_path(self.p, "%s/%s" % (prefix, sid)), "a") as f:
+                f.write("".join(json.dumps(e) + "\n" for e in evs))
+        sminos.forget_caches()
+        return sids
+
+    def quiet_turns(self, n, turns=5):
+        """(CPU seconds a quiet full turn, whole reads over them, the old whole-log index's scans), at a log of n
+        events besides the member's own."""
+        from unittest import mock
+        self.fresh()
+        sys.path.insert(0, SCRIPTS)
+        import sminos_loop as mod
+        records = sminos.records_module()
+        sid, _ = self.opened(name="alpha")
+        records.establish(sid, records.default_provenance("hook"))   # final: publish_owners is reached
+        self.fill(n, seed=n)
+        loop = mod.Loop(Stub(os.environ["SMINOS_HOME"]), interval=1.0)
+        loop.known = {self.p.id: self.p}
+        loop.started = True
+        sminos.RESOLUTION_SIG[:] = [mod.resolution_sig]
+        self.addCleanup(sminos.RESOLUTION_SIG.clear)
+
+        def turn():
+            sminos.forget_caches(keep_resolution=True)
+            loop.logs.sync(self.p)   # what the waiter's facts would have drained
+            loop.turn(self.p, mod.FULL)
+        for _ in range(3):
+            turn()   # its publication made, and read back: quiet from here
+        self.assertTrue(sminos.publication_current(
+            sminos.publication(loop.logs.lineage(self.p.home)[1][sid]), sminos.published_provenance(sid)))
+        whole = loop.logs.stats["whole"]
+        scans = []
+        real = sminos._lineage_scan
+        with mock.patch.object(sminos, "_lineage_scan", lambda events: scans.append(1) or real(events)):
+            best = None
+            for _ in range(turns):
+                t0 = time.process_time()
+                turn()
+                took = time.process_time() - t0
+                best = took if best is None else min(best, took)
+        return best, loop.logs.stats["whole"] - whole, len(scans)
+
+    def test_a_quiet_full_turn_reads_no_whole_log_and_does_not_grow_with_history(self):
+        small = self.quiet_turns(1000)
+        big = self.quiet_turns(10000)
+        for n, (cpu, whole, scans) in ((1000, small), (10000, big)):
+            self.assertEqual(whole, 0, "%d events: the log read whole on a quiet full turn" % n)
+            self.assertEqual(scans, 0, "%d events: the lineage index scanned from the log" % n)
+        # The structural assertions above are the proof; the CPU ratio has generous slack for loaded runners
+        # (the measured figures, about 1.0, are in the spec's Outcomes).
+        self.assertLess(big[0], max(small[0], 0.002) * 3.0,
+                        "CPU %.4f s at 10k against %.4f s at 1k" % (big[0], small[0]))
+
+    def test_the_former_writers_look_reads_no_log_unless_a_late_writer_is_unsaid(self):
+        """notice_former_writers on a hub project of a renamed machine: a writer under a former name that wrote
+        only before the enrollment costs no read of the log; one that wrote a second past it is said once."""
+        from unittest import mock
+        sys.path.insert(0, SCRIPTS)
+        import sminos_members
+        olds = self.fill(2000, prefix="oldname")
+        since = int(time.time()) - 30   # every filled event is before it
+        logs = sminos_members.Logs(os.environ["SMINOS_HOME"])
+        logs.sync(self.p)
+        said = []
+        with mock.patch.object(sminos, "machine_identity", return_value=("testhost", {"oldname": frozenset()})), \
+                mock.patch.object(self.daemon, "enrolled_at", return_value=since), \
+                mock.patch.object(sminos, "daemon_log", lambda text: said.append(text)):
+            record = {}
+
+            def look():
+                view = sminos.View([], [], [], sminos_members.ProjectedLog(logs, self.p), logs.info(self.p.home), 0,
+                                   ())
+                self.daemon.notice_former_writers(self.p, view, record)
+            look()
+            self.assertEqual((logs.stats["whole"], said), (0, []), "only before the enrollment: nothing read")
+            w = "oldname/" + olds[0]
+            with open(sminos.writer_path(self.p, w), "a") as f:
+                f.write(json.dumps({"ts": sminos.now(ms=True), "writer": w, "seq": 10 ** 6, "session": olds[0],
+                                    "kind": "say", "text": "late"}) + "\n")
+            logs.sync(self.p)
+            look()
+            self.assertEqual(logs.stats["whole"], 1, "a late writer not said yet: the log read to say it")
+            self.assertEqual(len(said), 1, said)
+            self.assertIn("still writes as oldname", said[0])
+            self.assertEqual(record.get("former_writers"), [w])
+            look()
+            self.assertEqual((logs.stats["whole"], len(said)), (1, 1), "said: never read again for it")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

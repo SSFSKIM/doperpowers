@@ -857,9 +857,15 @@ def notice_former_writers(project, view, record):
     said = record.get("former_writers")
     said = [w for w in said if isinstance(w, str)] if isinstance(said, list) else []
     names = tuple(sorted(former))
-    writers = view.events.writers() if hasattr(view.events, "writers") else None
-    if writers is not None and not any(w.partition("/")[0] in former for w in writers):
-        return   # the projection's cursors: no writer under a former name, nothing of the log read
+    latest = view.events.writer_latest() if hasattr(view.events, "writer_latest") else None
+    if latest is not None:
+        # The projection's cursors: a writer under a former name not said yet whose latest ts is a second past
+        # the enrollment, or nothing of the log is read. Every rolling full turn of a hub project reached here
+        # (M7). A ts is a fixed-width UTC string (sminos.now), so one past `after` sorts at or above it, and the
+        # writer's highest sorts above that.
+        after = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since + 1))
+        if not any(w.partition("/")[0] in former and w not in said and str(ts) >= after for w, ts in latest.items()):
+            return
     late = sminos.log_memo(view.events, ("former writers", names, since),
                            lambda events: late_former_writers(events, names, since))
     late = {w: e for w, e in late.items() if w not in said}

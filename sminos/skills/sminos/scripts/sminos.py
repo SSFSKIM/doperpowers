@@ -5627,7 +5627,13 @@ def _lineage_index(events):
     a log as read, in one pass: each `continued` retirement in its writer's
     own file, the latest naming a session winning. Kept for the events last
     asked about (their identity and length), so a reconciliation indexes
-    its log once, and a member whose publication is current costs no scan."""
+    its log once, and a member whose publication is current costs no scan.
+    A log the daemon's projection drew (sminos_members.ProjectedLog) answers
+    from its member layer (`lineage`), the same index kept per generation of
+    its rows, never read whole for it (not even for its length)."""
+    projected = getattr(events, "lineage", None)
+    if projected is not None:
+        return projected()
     if _LINEAGE_INDEX[0] is events and _LINEAGE_INDEX[1] == len(events):
         return _LINEAGE_INDEX[2]
     index = log_memo(events, "lineage", _lineage_scan)
