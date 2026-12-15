@@ -310,7 +310,11 @@ def resolution_sig(cwd, memo=None):
     if sminos.read_refused(cwd):
         return ("refused",)
     memo = {} if memo is None else memo
-    out = [_key(sminos.org_path()), _key(sminos.sibling_module("sminos_rl10").identity_path())]
+    shared = memo.get(("identity",))
+    if shared is None:   # the same two files for every directory a pass signs: stat'd once a memo
+        shared = memo[("identity",)] = [_key(sminos.org_path()),
+                                        _key(sminos.sibling_module("sminos_rl10").identity_path())]
+    out = list(shared)
     real = _real(cwd, memo) if sminos.TCC else os.path.realpath(cwd)
     if real is None:
         out.append("?")

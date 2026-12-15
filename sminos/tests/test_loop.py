@@ -1795,5 +1795,89 @@ class HistoryFlat(Rig):
             self.assertEqual((logs.stats["whole"], len(said)), (1, 1), "said: never read again for it")
 
 
+class FleetFlat(Rig):
+    """M7 of the events spec: the coverage pass (Loop.pass_) over a fleet of registered checkouts where nothing
+    moved resolves no root again (refresh_known's resolutions are kept by resolution_sig), and costs about the
+    same per project at 10x the projects; a .smns written under one root is resolved again at the next pass,
+    that root alone, and every root at the RESOLVE_WHOLE pass."""
+
+    def fleet(self, n):
+        import shutil
+        template = os.path.join(self.home, "template")
+        if not os.path.isdir(template):
+            subprocess.run(["git", "init", "-q", template], check=True)
+        base = os.path.join(self.home, "fleet%d" % n)
+        roots = []
+        for i in range(n):
+            root = os.path.join(base, "r%05d" % i)
+            os.makedirs(root)
+            shutil.copytree(os.path.join(template, ".git"), os.path.join(root, ".git"))
+            sminos.project_path(sminos.resolve_project(root), "log")
+            roots.append(root)
+        sminos.forget_caches()
+        return roots
+
+    def passes(self, n, quiet=4):
+        """(CPU seconds of the cheapest quiet pass, roots resolved over the quiet passes, the loop, its roots)."""
+        from unittest import mock
+        self.fresh()
+        sys.path.insert(0, SCRIPTS)
+        import sminos_loop as mod
+        roots = self.fleet(n)
+        loop = mod.Loop(Stub(os.environ["SMINOS_HOME"]), interval=1.0)
+        sminos.RESOLUTION_SIG[:] = [mod.resolution_sig]
+        self.addCleanup(sminos.RESOLUTION_SIG.clear)
+        loop.started = True
+        for i in range(2):
+            loop.passes = i   # the first is the RESOLVE_WHOLE pass
+            sminos.forget_caches(keep_resolution=True)
+            loop.pass_()
+        resolved = []
+        real = sminos._read_project
+        best = None
+        with mock.patch.object(sminos, "_read_project", lambda cwd, fresh: resolved.append(cwd) or real(cwd, fresh)):
+            for i in range(quiet):
+                loop.passes = 10 * i   # pass_ adds one: never the RESOLVE_WHOLE pass
+                sminos.forget_caches(keep_resolution=True)
+                t0 = time.process_time()
+                loop.pass_()
+                took = time.process_time() - t0
+                best = took if best is None else min(best, took)
+        return best, resolved, loop, roots
+
+    def test_a_quiet_pass_resolves_nothing_again_and_costs_the_same_per_project(self):
+        small, resolved, _, _ = self.passes(30)
+        self.assertEqual(resolved, [], "30 projects: a quiet pass resolved a root again")
+        big, resolved, loop, roots = self.passes(300)
+        self.assertEqual(resolved, [], "300 projects: a quiet pass resolved a root again")
+        self.assertGreaterEqual(len(loop.known), 300)
+        # Per project, with generous slack for loaded runners (the measured ratio, about 1.0, is in the spec's
+        # Outcomes): no part of the pass grows faster than the fleet.
+        self.assertLess(big / 300, max(small / 30, 0.00005) * 3.0,
+                        "CPU %.4f s at 300 projects against %.4f s at 30" % (big, small))
+
+    def test_a_smns_written_is_seen_at_the_next_pass_and_only_its_root_resolved(self):
+        from unittest import mock
+        _, _, loop, roots = self.passes(20, quiet=1)
+        target = roots[7]
+        before = loop.known.copy()
+        with open(os.path.join(target, ".smns"), "w") as f:
+            json.dump({"project": "moved-here"}, f)
+        resolved = []
+        real = sminos._read_project
+        with mock.patch.object(sminos, "_read_project", lambda cwd, fresh: resolved.append(cwd) or real(cwd, fresh)):
+            loop.passes = 20
+            sminos.forget_caches(keep_resolution=True)
+            loop.pass_()
+            self.assertEqual(sorted(set(resolved)), [os.path.abspath(target)], "that root alone")
+            self.assertEqual(sminos.resolve_project(target).id, "moved-here")
+            del resolved[:]
+            loop.passes = 29   # pass_ makes it 30: the RESOLVE_WHOLE pass
+            sminos.forget_caches(keep_resolution=True)
+            loop.pass_()
+        self.assertTrue(set(map(os.path.abspath, roots)) <= set(resolved), "every root at the RESOLVE_WHOLE pass")
+        self.assertEqual(set(before) - set(loop.known), set(), "no registration lost")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

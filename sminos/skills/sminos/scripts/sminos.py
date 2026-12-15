@@ -981,6 +981,9 @@ def _under(path, folder):
     return p == f or p.startswith(f + "/")
 
 
+_PROTECTED = [None, ()]   # [(HOME, protected_folders) they were made from, ((folder, its casefolded form + "/"))]
+
+
 def protected_folders():
     home = os.path.expanduser("~")
     return [os.path.join(home, f) for f in PROTECTED_IN_HOME]
@@ -988,9 +991,16 @@ def protected_folders():
 
 def protected_folder(path):
     """The protected folder an absolute path is in, or is ("/Volumes/<name>"
-    for a volume's), or ""."""
-    for f in protected_folders():
-        if _under(path, f):
+    for a volume's), or "". The folders are made again only when HOME (what
+    expanduser reads) moved: a pass's resolution signatures ask this of every
+    folder they look at (and when protected_folders is another function: a
+    test's)."""
+    made = (os.environ.get("HOME"), protected_folders)
+    if _PROTECTED[0] != made or made[0] is None:
+        _PROTECTED[:] = [made, tuple((f, f.casefold().rstrip("/") + "/") for f in protected_folders())]
+    p = path.casefold() + "/"
+    for f, folded in _PROTECTED[1]:
+        if p.startswith(folded):   # _under's rule: the folder itself, or inside it
             return f
     parts = path.split("/")
     return "/".join(parts[:3]) if len(parts) > 2 and parts[1].casefold() == "volumes" and parts[2] else ""
