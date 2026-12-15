@@ -1,8 +1,8 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { INTERIM_NOTE, NUDGE_AFTER_MS, WAITING, fingerprint, keepUnread, nudgeText, readInterim, registerInterim, resetInterim } from '../../hooks/mods/interim'
-import type { Unread } from '../../hooks/mods/interim'
+import { FRAME, INTERIM_NOTE, NUDGE_AFTER_MS, WAITING, fingerprint, keepUnread, mainReadsText, nudgeText, readInterim, registerInterim, resetInterim, shellEnded } from '../../hooks/mods/interim'
+import type { AgentUnread, Unread } from '../../hooks/mods/interim'
 
 tier('user')
 
@@ -49,7 +49,7 @@ describe('readInterim', () => {
 type Hook = { event: string; matcher: unknown; handler: (...args: unknown[]) => unknown }
 type Report = { text?: string; review?: string; consumed?: string }
 type Submitted = { text?: string; drop?: string; context?: readonly string[] }
-type Agent = { id: string; status: string; kind?: string; spawnedBy?: string; type?: string }
+type Agent = { id: string; status: string; kind?: string; spawnedBy?: string; type?: string; description?: string }
 type Row = { role: 'user' | 'assistant'; text: string; toolUses: { tool_use_id: string; tool: string; input: Record<string, unknown> }[]; toolResults?: { tool_use_id: string; text: string; isError: boolean }[]; handle?: string }
 type Step = { sent: boolean; result: { answer: string; stopReason: string | null; usage: unknown } }
 
@@ -73,6 +73,12 @@ function harness() {
     rows: [answer()] as Row[] | { deny: string },
     owed: null as Unread | null,
     version: 0,
+    owedAgents: null as Record<string, AgentUnread> | null,
+    agentsVersion: 0,
+    agentRows: {} as Record<string, Row[]>,
+    sent: [] as { to: { agentId: string }; text: string }[],
+    isSendRefused: false,
+    submitDrop: undefined as string | undefined,
     isStateBroken: false,
     knob: undefined as string | undefined,
     ticks: [] as (() => void)[],
@@ -80,20 +86,36 @@ function harness() {
   }
   const $ = {
     agent: { list: async () => { if (world.agents instanceof Error) throw world.agents; return world.agents.map((a) => ({ kind: 'local_agent', ...a })) } },
-    session: { messages: async () => world.rows },
+    session: {
+      messages: async (args?: { agentId?: string }) => (args?.agentId !== undefined ? world.agentRows[args.agentId] ?? { deny: 'no such agent' } : world.rows),
+      send: async (input: { to: { agentId: string }; text: string }) => {
+        if (world.isSendRefused) return { isDelivered: false, reason: 'gone' }
+        world.sent.push(input)
+        return { isDelivered: true }
+      },
+    },
     state: {
-      get: async () => { if (world.isStateBroken) throw new Error('state down'); return { value: world.owed ?? undefined, version: world.version } },
-      set: async (_: unknown, value: Unread | null, options?: { ifVersion?: number }) => {
+      get: async (ref: { key: string }) => {
         if (world.isStateBroken) throw new Error('state down')
+        return ref.key === 'interimUnreadAgents' ? { value: world.owedAgents ?? undefined, version: world.agentsVersion } : { value: world.owed ?? undefined, version: world.version }
+      },
+      set: async (ref: { key: string }, value: unknown, options?: { ifVersion?: number }) => {
+        if (world.isStateBroken) throw new Error('state down')
+        if (ref.key === 'interimUnreadAgents') {
+          if (options?.ifVersion !== undefined && options.ifVersion !== world.agentsVersion) return { isSet: false, version: world.agentsVersion }
+          world.owedAgents = value as Record<string, AgentUnread> | null
+          world.agentsVersion += 1
+          return { isSet: true, version: world.agentsVersion }
+        }
         if (options?.ifVersion !== undefined && options.ifVersion !== world.version) return { isSet: false, version: world.version }
-        world.owed = value
+        world.owed = value as Unread | null
         world.version += 1
         return { isSet: true, version: world.version }
       },
     },
     env: { get: async () => world.knob },
     clock: { every: (_: number, fn: () => void) => void world.ticks.push(fn) },
-    prompt: { submit: async ({ text }: { text: string }) => (world.submitted.push(text), {}) },
+    prompt: { submit: async ({ text }: { text: string }) => (world.submitted.push(text), world.submitDrop !== undefined ? { drop: world.submitDrop } : {}) },
     ui: { log: () => {} },
   }
   const entered: Submitted[] = []
@@ -125,12 +147,15 @@ function harness() {
     compact: (e: Record<string, unknown>, kept: Row[] | { skip: string }) =>
       of('session.compact')($, { trigger: 'auto', ...e }, async () => (Array.isArray(kept) ? { messages: kept } : kept)) as Promise<{ messages?: Row[]; skip?: string }>,
     tick: async () => { for (const fn of world.ticks) fn(); await flush() },
+    /** A Bash call of `agentId`'s, answered with a record that names a background shell when `shell` is given. */
+    bash: (agentId: string | undefined, shell?: string) =>
+      of('tool.call')($, { tool: 'Bash', command: 'sleep 300', ...(agentId !== undefined && { agentId }) }, async () => ({ result: { stdout: '', ...(shell !== undefined && { backgroundTaskId: shell }) } })),
     flush,
   }
 }
 
 const isDrop = (s: Submitted) => typeof s.drop === 'string' && s.text === undefined
-const owedOf = (taskId = TASK, result = 'Waiting for the VMAF results.'): Unread => ({ since: Date.now(), parks: [{ taskId, label: '"Execute C10 sessions plan"', print: fingerprint(result) }] })
+const owedOf = (taskId = TASK, result = 'Waiting for the VMAF results.'): Unread => ({ since: Date.now(), parks: [{ taskId, label: '"Execute C10 sessions plan"', print: fingerprint(result), outputFile: output(taskId) }] })
 
 describe('agent.report', () => {
   test('takes the placeholder from any parent while another agent runs, or while main owes no read', async () => {
@@ -178,7 +203,7 @@ describe('rest', () => {
     const step = await h.turn(PARKED)
     expect(step.sent).toBe(false)
     expect(step.result).toMatchObject({ answer: '', stopReason: 'end_turn', usage: null })
-    expect(h.world.owed?.parks).toEqual([{ taskId: TASK, label: '"Execute C10 sessions plan"', print: fingerprint('Waiting for the VMAF results.') }])
+    expect(h.world.owed?.parks).toEqual([{ taskId: TASK, label: '"Execute C10 sessions plan"', print: fingerprint('Waiting for the VMAF results.'), outputFile: output(TASK) }])
     // A second park keeps the first's time and adds itself.
     const since = h.world.owed!.since
     const other = notification(INTERIM_TEXT, 'Build half done.', 'completed', 'a2second')
@@ -304,6 +329,166 @@ describe('nudge', () => {
     expect(isDrop(await h.submit(nudge, plugin))).toBe(true)
     h.world.owed = owedOf()
     expect(await h.submit(nudge, plugin)).toEqual({ text: nudge })
+  })
+})
+
+describe('subagent rest', () => {
+  const S = 'a5sub'
+  const SHELL = 'bsh1'
+  const framed = (text: string) => FRAME + text
+  const ended = (task: string) => user(framed(`<task-notification>\n<task-id>${task}</task-id>\n<status>completed</status>\n<summary>Background command "sleep 300" completed (exit code 0)</summary>\n</task-notification>`))
+  const restable = async (isInteractive = true) => {
+    const h = harness()
+    await h.start(isInteractive)
+    await h.bash(S, SHELL)
+    h.world.agentRows[S] = [answer(), user(framed(PARKED))]
+    return h
+  }
+
+  test('reads a park under the frame of a subagent\'s loop, and only under that exact frame', () => {
+    expect(readInterim(framed(PARKED))).toEqual(readInterim(PARKED))
+    expect(readInterim(framed(PARKED).replace('NOT USER INPUT', 'not user input'))).toBeUndefined()
+  })
+
+  test('a subagent\'s turn begun by one parked text rests while a shell of its own runs, what it owes kept apart from main\'s', async () => {
+    const h = await restable()
+    const step = await h.turn(framed(PARKED), { agentId: S })
+    expect(step.sent).toBe(false)
+    expect(step.result).toMatchObject({ answer: '', stopReason: 'end_turn', usage: null })
+    expect(h.world.owedAgents?.[S]?.parks).toEqual([{ taskId: TASK, label: '"Execute C10 sessions plan"', print: fingerprint('Waiting for the VMAF results.'), outputFile: output(TASK) }])
+    expect(h.world.owed).toBeNull()
+    // A second park of the same words keeps the first one's time and counts the copy.
+    const since = h.world.owedAgents![S]!.since
+    expect((await h.turn(framed(PARKED), { agentId: S })).sent).toBe(false)
+    expect(h.world.owedAgents?.[S]).toMatchObject({ since, parks: [{ taskId: TASK, copies: 2 }] })
+  })
+
+  test('its model runs: no shell of its own seen, the shell ended or stopped, a headless run, the placeholder, or the wait passed', async () => {
+    const none = harness()
+    await none.start()
+    none.world.agentRows[S] = [answer()]
+    expect((await none.turn(framed(PARKED), { agentId: S })).sent).toBe(true)
+    await none.bash(S)
+    expect((await none.turn(framed(PARKED), { agentId: S })).sent).toBe(true)
+
+    const over = await restable()
+    over.world.agentRows[S] = [answer(), ended(SHELL), user(framed(PARKED))]
+    expect((await over.turn(framed(PARKED), { agentId: S })).sent).toBe(true)
+    // Ended for good: the shell is forgotten, not looked up again.
+    over.world.agentRows[S] = [answer()]
+    expect((await over.turn(framed(PARKED), { agentId: S })).sent).toBe(true)
+
+    const stopped = await restable()
+    stopped.world.agentRows[S] = [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'u1', tool: 'TaskStop', input: { task_id: SHELL } }] }]
+    expect((await stopped.turn(framed(PARKED), { agentId: S })).sent).toBe(true)
+
+    const folded = await restable()
+    folded.world.agentRows[S] = [results('u2', `<task-notification>\n<task-id>${SHELL}</task-id>\n<status>killed</status>\n</task-notification>`, 'h9')]
+    expect((await folded.turn(framed(PARKED), { agentId: S })).sent).toBe(true)
+
+    expect((await (await restable(false)).turn(framed(PARKED), { agentId: S })).sent).toBe(true)
+    expect((await (await restable()).turn(framed(notification(INTERIM_TEXT)), { agentId: S })).sent).toBe(true)
+
+    const late = await restable()
+    late.world.owedAgents = { [S]: { since: Date.now() - NUDGE_AFTER_MS, parks: [] } }
+    expect((await late.turn(framed(PARKED), { agentId: S })).sent).toBe(true)
+
+    const missed = await restable()
+    missed.world.isStateBroken = true
+    expect((await missed.turn(framed(PARKED), { agentId: S })).sent).toBe(true)
+  })
+
+  test('a request of the subagent that the model answers clears what it owed, and no one else\'s', async () => {
+    const h = await restable()
+    await h.turn(framed(PARKED), { agentId: S })
+    h.world.owedAgents = { ...h.world.owedAgents, other: { since: 1, parks: [] } }
+    h.world.owed = owedOf()
+    await h.turn('A prompt.', { agentId: S, usage: null })
+    expect(h.world.owedAgents?.[S]).toBeDefined()
+    await h.turn('A prompt.', { agentId: 'other2' })
+    expect(h.world.owedAgents?.[S]).toBeDefined()
+    await h.turn('A prompt.', { agentId: S })
+    expect(Object.keys(h.world.owedAgents ?? {})).toEqual(['other'])
+    expect(h.world.owed).not.toBeNull()
+  })
+
+  test('a waiting subagent past the wait is sent a nudge, once a wait; a running one is left to its step', async () => {
+    const h = await restable()
+    const owed: AgentUnread = { since: Date.now() - NUDGE_AFTER_MS, parks: owedOf().parks }
+    h.world.owedAgents = { [S]: owed }
+    h.world.agents = [{ id: S, status: 'running', description: 'Run the plan' }]
+    await h.tick()
+    expect(h.world.sent).toEqual([])
+    h.world.agents = [{ id: S, status: 'waiting', description: 'Run the plan' }]
+    await h.tick()
+    expect(h.world.sent).toEqual([{ to: { agentId: S }, text: nudgeText(owed.parks, NUDGE_AFTER_MS, true) }])
+    expect(h.world.owedAgents?.[S]?.since).toBe(owed.since)
+    expect(Date.now() - (h.world.owedAgents?.[S]?.nudgedAt ?? 0)).toBeLessThan(5_000)
+    await h.tick()
+    expect(h.world.sent).toHaveLength(1)
+    expect(h.world.submitted).toEqual([])
+  })
+
+  test('main reads in the subagent\'s place once its run is over, or twice the wait has passed, the text copied from its rows', async () => {
+    const over = await restable()
+    over.world.owedAgents = { [S]: { since: Date.now() - 60_000, parks: owedOf().parks } }
+    over.world.agents = [{ id: S, status: 'killed', description: 'Run the plan' }]
+    await over.tick()
+    expect(over.world.submitted).toEqual([mainReadsText(`Agent "Run the plan" (${S})`, 'ended (killed) before reading them', owedOf().parks, over.world.agentRows[S]!)])
+    expect(over.world.submitted[0]).toContain('Waiting for the VMAF results.')
+    expect(over.world.owedAgents).toBeNull()
+    expect(over.world.sent).toEqual([])
+
+    const overdue = await restable()
+    overdue.world.owedAgents = { [S]: { since: Date.now() - 2 * NUDGE_AFTER_MS, nudgedAt: Date.now() - 1_000, parks: owedOf().parks } }
+    overdue.world.agents = [{ id: S, status: 'waiting', description: 'Run the plan' }]
+    await overdue.tick()
+    expect(overdue.world.submitted).toHaveLength(1)
+    expect(overdue.world.submitted[0]).toContain('Waiting for the VMAF results.')
+    expect(overdue.world.owedAgents).toBeNull()
+
+    const gone = await restable()
+    gone.world.owedAgents = { [S]: { since: Date.now(), parks: owedOf().parks } }
+    delete gone.world.agentRows[S]
+    await gone.tick()
+    expect(gone.world.submitted[0]).toContain(`its text could not be read back from Agent ${S}'s conversation`)
+    expect(gone.world.submitted[0]).toContain(output(TASK))
+  })
+
+  test('a read in main\'s place that does not enter, or a nudge not delivered, leaves the record for the next tick', async () => {
+    const h = await restable()
+    h.world.owedAgents = { [S]: { since: Date.now(), parks: owedOf().parks } }
+    h.world.submitDrop = 'a hook refused it'
+    await h.tick()
+    expect(h.world.submitted).toHaveLength(1)
+    expect(h.world.owedAgents?.[S]).toBeDefined()
+    h.world.submitDrop = undefined
+    await h.tick()
+    expect(h.world.owedAgents).toBeNull()
+
+    const refused = await restable()
+    refused.world.owedAgents = { [S]: { since: Date.now() - NUDGE_AFTER_MS, parks: owedOf().parks } }
+    refused.world.agents = [{ id: S, status: 'waiting', description: 'Run the plan' }]
+    refused.world.isSendRefused = true
+    await refused.tick()
+    expect(refused.world.owedAgents?.[S]?.nudgedAt).toBeDefined()
+    expect(refused.world.submitted).toEqual([])
+  })
+
+  test('a compaction of the subagent\'s loop keeps the parks it owes whole, under the frame', async () => {
+    const h = await restable()
+    const parkedRow = user(framed(PARKED), 'h2')
+    const ridden = user('<system-reminder>Riding.</system-reminder>', 'h3')
+    const summary = user('Summary.')
+    h.world.owedAgents = { [S]: { since: Date.now(), parks: owedOf().parks } }
+    expect((await h.compact({ messages: [handed(answer(), 'h1'), parkedRow, ridden], agentId: S }, [summary])).messages).toEqual([summary, parkedRow, ridden])
+    expect((await h.compact({ messages: [handed(answer(), 'h1'), parkedRow, ridden], agentId: 'other' }, [summary])).messages).toEqual([summary])
+  })
+
+  test('shellEnded reads a notice of the shell anywhere in the rows, and the agent\'s own stop of it', () => {
+    expect(shellEnded([answer()], SHELL)).toBe(false)
+    expect(shellEnded([ended(SHELL)], SHELL)).toBe(true)
+    expect(shellEnded([ended('bother')], SHELL)).toBe(false)
   })
 })
 

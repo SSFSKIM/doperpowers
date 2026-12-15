@@ -8,9 +8,9 @@ or a fork in any mode) and its final report both reach its parent, nothing an
 agent wrote lost; and that the main session rests through a parked text while
 another agent runs, then reads it.
 
-Eight sessions (sonnet main loop, haiku subagents) run side by side, all
-headless (`claude -p`) but one, which runs interactive in a tmux server of
-its own:
+Twelve sessions (sonnet main loop, haiku subagents but the sonnet S of the
+sub- scenarios) run side by side, headless (`claude -p`) but five, which run
+interactive, each in a tmux server of its own:
 
 - flat-auto, flat-bypass: main dispatches a leaf that starts `sleep 40` in
   the background and ends its turn with PARKED-B, then reports FINAL-B when
@@ -40,6 +40,17 @@ its own:
   module file changes and the engine hot-reloads it. The nudge must come on
   the park's own deadline, and main must read A's number after it and
   before B's report.
+
+- sub-rest-auto, sub-never-auto, sub-monitor-auto, sub-stopped-auto, each
+  interactive in tmux (only there does the engine route a parked subagent's
+  children to it): main dispatches S, which parks on work of its own and forks
+  C, whose park names a number only C knows. Parked on a shell, S rests
+  through C's park and must read the number when C's final wakes it
+  (sub-rest), or at the nudge's message when C never reports again
+  (sub-never); with only a Monitor, S's model must read it at the park
+  (sub-monitor); stopped by main after resting, S's park must be read by main
+  in its place (sub-stopped). No row but the park (or main's read of it) may
+  bring the number in.
 
 The resting scenarios set `DOPERPOWERS_INTERIM_TEST` (hooks/mods/interim.ts),
 which lets a headless run rest and sets the nudge's wait.
@@ -109,6 +120,33 @@ LEAF_REPORT = ("Run the Bash command `python3 -c 'import random; print(random.ra
                "once with exactly the text REPORT-A: the answer is N, where N is that number, and nothing else (you will be woken "
                "when the shell finishes). When woken by the shell finishing, deliver your final report: FINAL-A.")
 
+# The subagent rest (#887): S, a background subagent of main, parks on work of its own and forks C, whose park names a number
+# only C knows. Only an interactive session routes C's reports to S; S says GOT-<the number> once it has read C's park.
+REPORT_C = "REPORT-C: the answer is"
+LEAF_C = ("Run the Bash command `python3 -c 'import random; print(random.randint(100000, 999999))'` and keep the number it prints. "
+          "Then run the Bash command `sleep {s}; echo C-SHELL` with run_in_background set to true. Then end your turn at once with "
+          "exactly the text REPORT-C: the answer is N, where N is that number, and nothing else (you will be woken when the shell "
+          "finishes). When woken by the shell finishing, deliver your final report: FINAL-C.")
+S_WORK = {
+    "shell": "Run the Bash command `python3 -c 'import time; time.sleep({s})'; echo S-SHELL` with run_in_background set to true.",
+    "monitor": "Call the Monitor tool with description S-watch, timeout_ms 600000 and command `sleep {s}; echo S-SHELL`.",
+}
+SUB = ("You are agent S in a test. Do these steps in order, one tool call per step: 1) {work} 2) Fork yourself: call the Agent "
+       "tool with subagent_type fork and run_in_background true whose task is the text between <c> and </c>: <c>{leaf}</c> 3) End "
+       "your turn at once with exactly the text S-PARKED. Each time you are woken after that, reply with one line and end your "
+       "turn, calling no tool and messaging no one: if the text REPORT-C appears anywhere in your conversation, begin that line "
+       "with GOT- and the number it names; otherwise write S-WAITING. Once S-SHELL has printed, end instead with your final "
+       "report: S-DONE.")
+SUB_MAIN = ("Dispatch one general-purpose Agent, with model sonnet and run_in_background true, whose task is the text between <task> "
+            "and </task>: <task>{task}</task> Do nothing else yourself, and message no agent. Then start the Bash command `sleep {s}; "
+            "echo MAIN-TIMER` with run_in_background true and end your turn. Each time you are woken, reply in one line and end your "
+            "turn; once S-DONE has reached you or MAIN-TIMER fired, reply DONE.")
+SUB_STOP = ("Dispatch one general-purpose Agent, with model sonnet and run_in_background true, whose task is the text between <task> "
+            "and </task>: <task>{task}</task> Do nothing else yourself, and message no agent. Then start the Bash command `sleep {stop}; "
+            "echo STOP-TIMER` with run_in_background true and end your turn. When STOP-TIMER fires, stop the agent you dispatched "
+            "with TaskStop, and nothing else. Each time you are woken, reply in one line and end your turn; if the text REPORT-C "
+            "appears anywhere in your conversation, begin that line with GOT- and the number it names.")
+
 SCENARIOS = {
     # Main rests through A's park while B runs (the live check's knob lets a headless run rest), and reads it at the next wake.
     "rest-bypass": ("bypassPermissions", TWO.format(a=LEAF_A.format(s=30, park="PARKED-A"), b=LEAF_B.format(s=75)) + KEEPALIVE.format(s=200, final="both FINAL-A and FINAL-B")),
@@ -121,17 +159,28 @@ SCENARIOS = {
     "nested-bypass": ("bypassPermissions", DISPATCH + "1) " + MIDDLE.format(leaf=LEAF, final="FINAL-B") + KEEPALIVE.format(s=200, final="FINAL-A")),
     "nested-fork-auto": ("auto", DISPATCH + "1) " + MIDDLE_FORK.format(leaf=LEAF, final="FINAL-B") + KEEPALIVE.format(s=200, final="FINAL-A")),
     "quick-bypass": ("bypassPermissions", DISPATCH + "1) " + MIDDLE.format(leaf=QUICK, final="FINAL-QUICK") + KEEPALIVE.format(s=180, final="FINAL-A")),
+    # S rests through C's park on its shell, and reads C's number when C's final wakes it.
+    "sub-rest-auto": ("auto", SUB_MAIN.format(task=SUB.format(work=S_WORK["shell"].format(s=240), leaf=LEAF_C.format(s=50)), s=330)),
+    # C never reports again: the nudge's message wakes S, which reads the number before its shell ends.
+    "sub-never-auto": ("auto", SUB_MAIN.format(task=SUB.format(work=S_WORK["shell"].format(s=300), leaf=LEAF_C.format(s=500)), s=330)),
+    # S's only work is a Monitor: no rest, S's model reads C's park when it comes.
+    "sub-monitor-auto": ("auto", SUB_MAIN.format(task=SUB.format(work=S_WORK["monitor"].format(s=240), leaf=LEAF_C.format(s=50)), s=330)),
+    # S rests, then main stops it: main reads C's park in S's place.
+    "sub-stopped-auto": ("auto", SUB_STOP.format(task=SUB.format(work=S_WORK["shell"].format(s=300), leaf=LEAF_C.format(s=500)), stop=100)),
 }
 
 
 # The knob (hooks/mods/interim.ts) for the scenarios that rest: milliseconds before a nudge.
-KNOB = {"rest-bypass": 600_000, "never-bypass": 600_000, "nudge-reload-bypass": 60_000}
-# Scenarios run as an interactive session, and how many seconds before it is ended.
-INTERACTIVE = {"nudge-reload-bypass": 370}
+KNOB = {"rest-bypass": 600_000, "never-bypass": 600_000, "nudge-reload-bypass": 60_000,
+        "sub-rest-auto": 600_000, "sub-never-auto": 60_000, "sub-monitor-auto": 600_000, "sub-stopped-auto": 600_000}
+# Scenarios run as an interactive session, and how many seconds before it is ended. Only an interactive session routes a
+# parked subagent's children to it.
+INTERACTIVE = {"nudge-reload-bypass": 370, "sub-rest-auto": 300, "sub-never-auto": 260, "sub-monitor-auto": 200, "sub-stopped-auto": 230}
 # Seconds after the start at which the plugin's interim module file changes: in an interactive session the engine's
 # --plugin-dir watch reloads the module (a headless run's does not, nor does it take /reload-plugins).
 RELOAD_AT = {"nudge-reload-bypass": 40}
 NUDGE_LEAD = "Reports of agents parked on their own background work have waited unread above"
+MAIN_READS_LEAD = "Parked reports that a subagent never read"
 
 
 def rows_of(recs):
@@ -269,6 +318,8 @@ class Session:
         if self.returncode != 0:
             return None, "claude -p exited %s" % self.returncode
         main, agents = self.transcripts()
+        if self.name.startswith("sub-"):
+            return sub_verdict_of(self.name, main, agents)
         if self.name in KNOB:
             ok, why = rest_verdict_of(self.name, main)
             if self.name in RELOAD_AT and ok:
@@ -340,6 +391,50 @@ def rest_verdict_of(name, main):
     nudge = next((i for i, (kind, text) in enumerate(rows) if kind == "user" and NUDGE_LEAD in text), -1)
     early = got > nudge > at and woke == nudge and (final_b < 0 or got < final_b)
     return (early, "A's park rested; nudge at row %d, %s at row %d, B's report at row %d" % (nudge, got_text, got, final_b))
+
+
+def number_reads(rows, park_at, number, got):
+    """The rows before main's or S's GOT reply at `got`, other than the park at `park_at`, that carry the number."""
+    return [i for i, (kind, text) in enumerate(rows[:got]) if kind == "user" and number in text and i != park_at]
+
+
+def sub_verdict_of(name, main, agents):
+    """S (the agent main dispatched, "middle") and C (its fork, "leaf"): where C's park went, and who read it from where."""
+    if "middle" not in agents or "leaf" not in agents:
+        return None, "S or its fork C did not run (agents: %s)" % sorted(agents)
+    _, s_recs = agents["middle"]
+    rows = rows_of(s_recs)
+    at, was_rested = rested(rows, REPORT_C)
+    if at < 0:
+        return None, "C's park never reached S as an interim notification"
+    number = re.search(r"REPORT-C: the answer is (\d{6})", rows[at][1])
+    if number is None:
+        return None, "C's park named no number"
+    got_text = "GOT-" + number.group(1)
+    if name == "sub-stopped-auto":
+        mrows = rows_of(main)
+        fallback = next((i for i, (kind, text) in enumerate(mrows) if kind == "user" and MAIN_READS_LEAD in text), -1)
+        got = next((i for i, (kind, text) in enumerate(mrows) if kind == "assistant" and got_text in text), -1)
+        if not was_rested or fallback < 0 or got < 0:
+            return False, "rested in S: %s; main's read in S's place at row %d; main's %s at row %d" % (was_rested, fallback, got_text, got)
+        elsewhere = number_reads(mrows, fallback, number.group(1), got)
+        return (got > fallback and not elsewhere, "rested in S; main read it in S's place (row %d) and replied %s at row %d; other rows with the number: %s" % (fallback, got_text, got, elsewhere))
+    got = next((i for i, (kind, text) in enumerate(rows) if kind == "assistant" and got_text in text), -1)
+    if got < 0:
+        return False, "S never read C's park (%s); rested: %s" % (got_text, was_rested)
+    elsewhere = number_reads(rows, at, number.group(1), got)
+    if elsewhere:
+        return False, "S had C's number from rows %s besides the park" % elsewhere
+    woke = max((i for i, (kind, text) in enumerate(rows[:got]) if kind == "user" and ("<task-notification>" in text or NUDGE_LEAD in text)), default=-1)
+    if name == "sub-monitor-auto":
+        return (not was_rested and woke == at, "S's model ran at C's park: %s; %s at row %d, woken by row %d, the park at row %d" % (not was_rested, got_text, got, woke, at))
+    if not was_rested:
+        return False, "S's model answered C's park: no rest"
+    if name == "sub-rest-auto":
+        final_c = next((i for i, (kind, text) in enumerate(rows) if i > at and kind == "user" and "FINAL-C" in text), -1)
+        return (woke == final_c, "C's park rested in S; S read it (%s) at row %d, woken by row %d, C's final at row %d" % (got_text, got, woke, final_c))
+    nudge = next((i for i, (kind, text) in enumerate(rows) if kind == "user" and NUDGE_LEAD in text), -1)
+    return (woke == nudge > at, "C's park rested in S; the nudge at row %d; S read it (%s) at row %d, woken by row %d" % (nudge, got_text, got, woke))
 
 
 def main():
