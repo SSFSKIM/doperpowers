@@ -321,6 +321,11 @@ class Syncs(unittest.TestCase):
             loop.syncs = [("sub", "s2", pid)]
             loop.feed_flush()
         self.assertEqual(answered, ["s2"], "none registered: the answer is that")
+        loop.known = {pid: types.SimpleNamespace(id=pid, home="/nowhere")}   # cached from an earlier read
+        with mock.patch.object(sminos, "known_project_strictly", side_effect=sminos.PositionsUnread("torn")):
+            loop.syncs = [("sub", "s3", pid)]
+            loop.feed_flush()
+        self.assertEqual(answered, ["s2"], "a project the loop knows is read strictly too: torn, unanswered")
 
     def test_the_member_layer_says_a_read_was_not_whole(self):
         import sminos_members

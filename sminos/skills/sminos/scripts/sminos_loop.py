@@ -1131,8 +1131,9 @@ class Loop:
         syncs, self.syncs = self.syncs, []
         partial = set()
         for _, _, pid in syncs:
-            p, read = (self.known[pid], True) if isinstance(pid, str) and pid in self.known \
-                else sminos.sibling_module("sminos_feed").registered_strictly(pid)
+            # Read strictly now, a project the loop knows included: what a sync answers is the registration as it
+            # is, and a torn one is no answer at all.
+            p, read = sminos.sibling_module("sminos_feed").registered_strictly(pid)
             if not read:
                 partial.add(pid)   # its registration could not be read: no answer says it is none
             if p is not None:
