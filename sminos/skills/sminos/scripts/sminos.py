@@ -13394,13 +13394,14 @@ _OWN_FILES = {}
 _OWN_FILES_LOCK = threading.Lock()
 OWN_FILES_MAX = 4096
 _OWN_STATS = {"bytes": 0, "whole": 0, "appends": 0}   # what own_membership read: its flatness test counts it
-OWN_GUARD = 32     # the bytes before the offset checked when a file grew: a rewrite there is a whole read
+OWN_GUARD = 4096   # the last line before the offset (at most this much of it), checked when a file grew: it names
+#                    its writer and seq, so a file rewritten or shrunk and grown back is a whole read
 OWN_HEAD = 512     # and the file's first bytes
 
 
 class _OwnFile(NamedTuple):
     """One writer file as own_membership last read it: its stat key and
-    birth time, the offset through its last newline, the bytes before it
+    birth time, the offset through its last newline, the line before it
     (`guard`) and its first bytes (`head`), the highest ts of its events
     before the offset (`top`), and its membership events before the offset
     from its last `joined` on, as (rank, event) (_own_ranked)."""
@@ -13413,12 +13414,17 @@ class _OwnFile(NamedTuple):
     kept: tuple
 
 
-def _own_lines(data):
-    """The events of `data` (bytes), as today's reader parses a file opened
-    as text: universal newlines, undecodable bytes replaced, a malformed
-    line skipped. A newline byte never sits inside a UTF-8 sequence, so
-    lines split as bytes decode as the whole file's would."""
+def parse_lines_at(data, base=0):
+    """[(offset, event)] of the lines of `data` (bytes) that begin at byte
+    `base` of their file, as today's reader parses a file opened as text:
+    universal newlines, undecodable bytes replaced, a malformed line
+    skipped, a last line with no newline taken when it parses. Each event
+    has the offset of the byte line (split at b"\n") it is in; a byte line
+    holding a lone `\r` is two lines, both with its offset. A newline byte
+    never sits inside a UTF-8 sequence, so lines split as bytes decode as
+    the whole file's would, and a read may begin after any newline."""
     out = []
+    at = base
     for raw in data.split(b"\n"):
         if raw.strip():
             text = raw.decode("utf-8", "replace")
@@ -13426,8 +13432,14 @@ def _own_lines(data):
                 if line.strip():
                     e = parse_event(line)
                     if e is not None:
-                        out.append(e)
+                        out.append((at, e))
+        at += len(raw) + 1
     return out
+
+
+def _own_lines(data):
+    """The events of `data` (bytes), as parse_lines_at reads them."""
+    return [e for _, e in parse_lines_at(data)]
 
 
 def _own_ranked(events, top):
@@ -13455,12 +13467,13 @@ def _own_file(path):
     stopped when the file only grew; None when it cannot be opened or read
     (today's read leaves it out). A file
     is read whole when it is new to this cache or its inode, birth time
-    (where the system keeps one), first bytes or the guard before the
+    (where the system keeps one), first bytes or the line before the
     offset moved, when it is shorter than when read, or when its size is
     the same under another stat key (a rewrite in place). Writers only
-    append (_append): a rewrite in place that also grew and kept both
-    guards, or kept the stat key itself, is not seen, as the member layer's
-    cursors do not see it (sminos_members). The last line with no newline
+    append (_append): a rewrite in place that also grew between two reads
+    and kept both guards (the same event at the same offset), or kept the
+    stat key itself, is not seen, as the member layer's cursors do not see
+    it (sminos_members). The last line with no newline
     is parsed at every read as today's reader takes it, never kept."""
     with _OWN_FILES_LOCK:
         held = _OWN_FILES.get(path)
@@ -13501,9 +13514,10 @@ def _own_file(path):
         last = next((i for i in range(len(more) - 1, -1, -1) if more[i][1]["kind"] == "joined"), None)
         kept = tuple(more[last:]) if last is not None else kept + tuple(more)
     done = held.offset + len(body) + (1 if ended else 0)
-    seen = held.head + data[:len(data) - len(rest)]
-    now = _OwnFile(key, born, done, (held.guard + data[:len(data) - len(rest)])[-OWN_GUARD:],
-                   held.head if len(held.head) >= OWN_HEAD else seen[:OWN_HEAD], top, kept)
+    new = data[:len(data) - len(rest)]
+    guard = new[new.rfind(b"\n", 0, len(new) - 1) + 1:][-OWN_GUARD:] if new else held.guard
+    now = _OwnFile(key, born, done, guard, held.head if len(held.head) >= OWN_HEAD else (held.head + new)[:OWN_HEAD],
+                   top, kept)
     tail = _own_ranked(_own_lines(rest), top)[0] if rest.strip() else []
     with _OWN_FILES_LOCK:
         _OWN_FILES.pop(path, None)   # the most recently read last

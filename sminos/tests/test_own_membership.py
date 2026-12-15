@@ -146,8 +146,10 @@ class Equivalence(unittest.TestCase):
             self.check(store)
             store.append(w, line[cut:])
         elif op < 0.72:
-            with open(path, "r+b") as f:   # a shrink, at a line's end or inside one
+            with open(path, "r+b") as f:   # a shrink, at a line's end or inside one, and grown back unread sometimes
                 f.truncate(rng.randint(0, size - 1))
+            if rng.random() < 0.5:
+                store.append(w, b"".join(store.line(w) for _ in range(rng.randint(1, 12))))
         elif op < 0.8:
             # An atomic replacement: another inode, its history redone (a release, a copy restored).
             with open(path, "rb") as f:
