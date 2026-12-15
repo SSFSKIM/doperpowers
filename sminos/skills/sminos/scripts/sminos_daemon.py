@@ -991,7 +991,7 @@ def all_held(result, owed):
         and {e["writer"] for e, _ in outcomes} == {e["writer"] for e in owed}
 
 
-def deliver_owed(project, view):
+def deliver_owed(project, view, paced=None, failed=None):
     """Duty 4: for each local member with anything owed to it, deliver_next —
     the same operation the sender's fast path calls — in writer order from
     its settled prefix. Returns (events delivered, the aliases reached).
@@ -1014,7 +1014,12 @@ def deliver_owed(project, view):
     falls due. A writer's head the skip passes by is so always an addressed event
     a full pass found nothing to settle for, and a held backlog costs a tick
     that one comparison: no read of the log, no enumeration of the backlog,
-    no lock, no ask. The memory of a session that left the view goes."""
+    no lock, no ask. The memory of a session that left the view goes.
+
+    `paced(session, writer, entry, event)` (an uplink delivering on its own
+    projection): deliver_next's `paced` for each member, a failed push not
+    due again; `failed(session, result)` is told each pass's result, so the
+    caller keeps when each push failed."""
     outcomes = sminos.sibling_module("sminos_outcomes")
     try:
         # What reached the log for a thread after it ended is settled as its end settled what was held (M4).
@@ -1045,7 +1050,10 @@ def deliver_owed(project, view):
         owed = sminos._owed(to[m.session], m.session, sminos.delivered_load(project, m.session))
         if not owed:
             continue
-        result = sminos.deliver_next(project, m)
+        result = sminos.deliver_next(project, m, paced=None if paced is None else (
+            lambda writer, entry, e, sid=m.session: paced(sid, writer, entry, e)))
+        if failed is not None:
+            failed(m.session, result)
         if held:
             try:
                 outcomes.report_held(project, m.session, to[m.session])

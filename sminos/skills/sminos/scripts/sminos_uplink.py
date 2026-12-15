@@ -183,6 +183,7 @@ WORDS_TIMES = "SMINOS_WORDS_TIMES"
 # nothing above that is a period (POLL, SCAN_EVERY, UPLOAD_EVERY, CHECKOUTS_EVERY, WORDS_EVERY, the plane's
 # PRESENCE_EVERY and MEMBERS_*) runs there. SMINOS_UPLINK_LOOP=poll (or SMINOS_DAEMON_LOOP=tick) keeps the polling
 # uplink whole: the rollback, until M7 retires it.
+PUSH_PACE = 5.0           # s a standalone uplink's failed push waits before it is pushed again (daemon run's interval)
 FOLLOWUPS = 3             # reacts a react's own asks run at once, in a row, before they wait RETRY_FIRST
 RETRY_FIRST = 0.5         # an owed scope runs again after this, doubling while it stays unclean, up to the backstop
 SUBS_EVERY = POLL         # while a desk subscription is open, it is pumped at least this often (its own timers)
@@ -1060,6 +1061,7 @@ class Link:
         self.window = {"deferrals": 0, "waiting": set(), "since": None, "lastDeferred": None, "lastDrained": None}
         self.status_said = None
         self.status_at = 0.0
+        self.push_failed = {}     # standalone: (project id, session, writer, seq) → when its push last failed (epoch)
         self.followups = 0        # reacts in a row run at once for what the one before asked (wait_for)
         self.backlog_due = False  # standalone: a baseline came; what is owed here is delivered from the files
         self.warm_owed = False    # the warmer was handed the members and its round has not begun since
@@ -3383,7 +3385,26 @@ class Link:
         local.p.logs.sync(hl.project)
         sminos.forget_caches()
         view = local.members.drawn(hl.project, sminos.seats())
-        total, reached = daemon.deliver_owed(hl.project, view)
+        pid = hl.project.id
+        fails = self.push_failed
+
+        def paced(sid, writer, entry, e):
+            # The daemon loop's rule (sminos_loop.Deliveries.paced): a counted failure is pushed again only once
+            # PUSH_PACE went by, whatever ran the pass (an import, the owed retry, the backlog).
+            if entry.get("pending") != e["seq"] or not entry.get("attempts") or entry.get("pushed"):
+                return False
+            at = fails.get((pid, sid, writer, e["seq"]))
+            return at is not None and time.time() - at < PUSH_PACE
+
+        def failed(sid, result):
+            now = time.time()
+            for e, outcome in result.get("outcomes", ()):
+                if isinstance(outcome, str) and outcome.startswith("failed"):
+                    fails[(pid, sid, e["writer"], e["seq"])] = now
+            if not result.get("pending") and not result.get("paced"):
+                for k in [k for k in fails if k[0] == pid and k[1] == sid]:
+                    del fails[k]
+        total, reached = daemon.deliver_owed(hl.project, view, paced=paced, failed=failed)
         if total:
             log("delivered %d in %s to %s" % (total, hl.project.name, ", ".join(reached)))
         # Whether anything stays owed to a member here (a push that failed, a held recipient, a receipt or a

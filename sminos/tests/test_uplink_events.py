@@ -809,6 +809,32 @@ class Units(unittest.TestCase):
         self.assertFalse(link.members_before(p, {sid}), "its writer moved since the answer: looked for again")
 
 
+    def test_a_standalone_failed_push_is_paced_across_passes(self):
+        link, uplink, _ = self.link()
+        link.push_failed = {}
+        view = types.SimpleNamespace(events=[], members=[])
+        local = types.SimpleNamespace(step=lambda: None, p=types.SimpleNamespace(logs=types.SimpleNamespace(
+            sync=lambda p: True)), members=types.SimpleNamespace(drawn=lambda p, seats: view))
+        link.feed.source = local
+        got = {}
+
+        def deliver_owed(project, v, paced=None, failed=None):
+            got.update(paced=paced, failed=failed)
+            return 0, []
+        hl = types.SimpleNamespace(project=types.SimpleNamespace(id="p1", name="p1", home="/nowhere"))
+        e, entry = {"writer": "hub/m", "seq": 3}, {"pending": 3, "attempts": 1}
+        with mock.patch.object(uplink.daemon, "deliver_owed", deliver_owed), \
+                mock.patch.object(uplink.sminos, "seats", return_value=[]):
+            link.deliver_standalone(hl)
+            self.assertIsNotNone(got.get("paced"), "the daemon loop's pacing, here too")
+            self.assertFalse(got["paced"]("s1", "hub/m", entry, e), "never failed: pushed")
+            got["failed"]("s1", {"outcomes": [(e, "failed: refused")], "pending": 1})
+            link.deliver_standalone(hl)   # the next pass (an import, the retry, the backlog)
+            self.assertTrue(got["paced"]("s1", "hub/m", entry, e), "not due again yet")
+            with mock.patch.object(uplink.time, "time", return_value=time.time() + uplink.PUSH_PACE + 1):
+                self.assertFalse(got["paced"]("s1", "hub/m", entry, e), "due again once PUSH_PACE went by")
+
+
 class Window(Machine):
     """item 9's upload window across a restart of `daemon run`."""
 
