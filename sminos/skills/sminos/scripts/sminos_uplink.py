@@ -183,8 +183,6 @@ WORDS_TIMES = "SMINOS_WORDS_TIMES"
 # nothing above that is a period (POLL, SCAN_EVERY, UPLOAD_EVERY, CHECKOUTS_EVERY, WORDS_EVERY, the plane's
 # PRESENCE_EVERY and MEMBERS_*) runs there. SMINOS_UPLINK_LOOP=poll (or SMINOS_DAEMON_LOOP=tick) keeps the polling
 # uplink whole: the rollback, until M7 retires it.
-LOCK_WAIT = 0.05           # s a standalone delivery waits for a lock another process holds (daemon run's LOCK_WAIT)
-PUSH_PACE = 5.0           # s a standalone uplink's failed push waits before it is pushed again (daemon run's interval)
 FOLLOWUPS = 3             # reacts a react's own asks run at once, in a row, before they wait RETRY_FIRST
 RETRY_FIRST = 0.5         # an owed scope runs again after this, doubling while it stays unclean, up to the backstop
 SUBS_EVERY = POLL         # while a desk subscription is open, it is pumped at least this often (its own timers)
@@ -1062,9 +1060,7 @@ class Link:
         self.window = {"deferrals": 0, "waiting": set(), "since": None, "lastDeferred": None, "lastDrained": None}
         self.status_said = None
         self.status_at = 0.0
-        self.push_failed = {}     # standalone: (project id, session, writer, seq) → when its push last failed (epoch)
         self.followups = 0        # reacts in a row run at once for what the one before asked (wait_for)
-        self.backlog_due = False  # standalone: a baseline came; what is owed here is delivered from the files
         self.warm_owed = False    # the warmer was handed the members and its round has not begun since
         self.nudge_at = None      # monotonic: a nudge naming nothing, not accounted for yet (nudged)
         self.specific_at = -1e9   # monotonic: the last specific fact the feed told
@@ -1191,8 +1187,6 @@ class Link:
         self.restate_scanned = self.members_whole = False
         self.log_lane = self.session_lane = self.transport.lane()
         self.want.everything()   # on the projection: everything again on this connection (react)
-        if self.feed is not None and self.feed.mode == "standalone":
-            self.backlog_due = True   # what is owed here, from the files, once the scan opened the projects
         log("connected to the endpoint (RL10, local-only) as %s (connection %d)"
             % (self.cred["machine"], self.generation))
         self.welcomed_rl10(frame)
@@ -1735,7 +1729,10 @@ class Link:
                 self.words_soon(pid)
                 self.upload_soon(pid)
                 if self.feed.mode == "standalone":
-                    self.deliver_owed_here(hl)
+                    try:
+                        self.deliver_standalone(hl)
+                    except (Exception, SystemExit) as e:  # noqa: BLE001 — daemon run delivers what is still owed
+                        log("delivering what was imported into %s failed: %r" % (hl.project.name, e))
             if self.feed.mode == "standalone":
                 sminos.nudge_daemon()
             return
@@ -3342,12 +3339,6 @@ class Link:
             self.want.words_all = True
         elif what == "revoked":
             self.revoked_due = True
-        elif what == "deliver":
-            hl = self.logs.get(scope[1])
-            if hl is not None and self.feed is not None and self.feed.mode == "standalone":
-                self.deliver_owed_here(hl)
-            else:
-                self.owed.pop(scope, None)
         else:
             self.want.everything()
 
@@ -3374,9 +3365,13 @@ class Link:
         return log_.for_delivery(sid) if log_ is not None and sid else None
 
     def deliver_standalone(self, hl):
-        """What an import made owed to this machine's members, delivered from
-        the uplink's own projection (standalone): its rows as the files give
-        them (Members.drawn), nothing reconciled. A channel's is the daemon's."""
+        """What an import made owed to this machine's members, delivered once
+        from the uplink's own projection (standalone): its rows as the files
+        give them (Members.drawn), nothing reconciled, as the polling uplink
+        delivered an import. Retries are `daemon run`'s: it runs beside a
+        standalone uplink (whose parent it is) and delivers from the import's
+        log poke with its own pacing, so nothing is kept owed here. A
+        channel's is the daemon's."""
         if sminos.is_channel_id(hl.project.id):
             return
         local = self.feed.source
@@ -3386,77 +3381,9 @@ class Link:
         local.p.logs.sync(hl.project)
         sminos.forget_caches()
         view = local.members.drawn(hl.project, sminos.seats())
-        pid = hl.project.id
-        fails = self.push_failed
-
-        def paced(sid, writer, entry, e):
-            # The daemon loop's rule (sminos_loop.Deliveries.paced): a counted failure is pushed again only once
-            # PUSH_PACE went by, whatever ran the pass (an import, the owed retry, the backlog).
-            if entry.get("pending") != e["seq"] or not entry.get("attempts") or entry.get("pushed"):
-                return False
-            at = fails.get((pid, sid, writer, e["seq"]))
-            return at is not None and time.time() - at < PUSH_PACE
-
-        def failed(sid, result):
-            now = time.time()
-            for e, outcome in result.get("outcomes", ()):
-                if isinstance(outcome, str) and outcome.startswith("failed"):
-                    fails[(pid, sid, e["writer"], e["seq"])] = now
-            if not result.get("pending") and not result.get("paced"):
-                for k in [k for k in fails if k[0] == pid and k[1] == sid]:
-                    del fails[k]
-        total, reached = daemon.deliver_owed(hl.project, view, paced=paced, failed=failed)
+        total, reached = daemon.deliver_owed(hl.project, view)
         if total:
             log("delivered %d in %s to %s" % (total, hl.project.name, ", ".join(reached)))
-        # Whether anything stays owed to a member here (a push that failed, a held recipient, a receipt or a
-        # verdict not in): the caller runs it again at the delivery pace, as the polling tick did every turn.
-        to = sminos.addressees(view.events)
-        return any(m.local and m.session in to and sminos._owed(to[m.session], m.session,
-                                                                 sminos.delivered_load(hl.project, m.session))
-                   for m in view.members)
-
-    def deliver_owed_here(self, hl):
-        """deliver_standalone, kept owed (("deliver", pid): RETRY_FIRST,
-        doubling to the backstop) while anything stays owed or it failed;
-        no daemon runs here to deliver it otherwise."""
-        scope = ("deliver", hl.project.id)
-        # On the RL10 thread: a recipient's lock another process holds is waited for at most LOCK_WAIT, as daemon
-        # run's loop bounds its own (sminos.bound_locks); what it left is owed (sminos.deferred), never waited out.
-        sminos.deferred_reset()
-        sminos.bound_locks(LOCK_WAIT)
-        try:
-            pending = self.deliver_standalone(hl)
-        except sminos.LockBusy:
-            pending = True
-        except (Exception, SystemExit) as e:  # noqa: BLE001 — owed still, run again at its pace
-            log("delivering what was imported into %s failed: %r" % (hl.project.name, e))
-            pending = True
-        finally:
-            sminos.bound_locks(None)
-        pending = pending or sminos.deferred() > 0
-        if pending:
-            self.deferred_now.discard(scope)   # owed again however this react or an earlier one left it
-            self.defer(scope)
-        else:
-            self.owed.pop(scope, None)
-
-    def backlog_after(self, ran):
-        """The backlog delivered once a scan ran whole this react (the
-        projects it opened are the backlog's); a blocked or failed scan
-        leaves it due for the next."""
-        if self.backlog_due and ("scan",) in ran and ("scan",) not in self.deferred_now and not self.failing:
-            self.deliver_backlog()
-            self.backlog_due = False
-
-    def deliver_backlog(self):
-        """Standalone, at a baseline and the backstop: every open project
-        with members here delivered from the files (deliver_owed_here), so
-        an import whose delivery failed before a restart or a reconnect is
-        delivered though no new line comes for it."""
-        for pid in sorted(self.opened):
-            hl = self.logs.get(pid)
-            if hl is not None and self.plane.member_rows.get(pid):
-                self.deliver_owed_here(hl)
 
     def fed_rows(self, pids=None):
         """The feed's rows of these projects (every one: None) into the
@@ -3489,8 +3416,6 @@ class Link:
             raise FeedLost("the provider refused the feed: %s" % ch.refused)
         if ch.rebased:
             self.figures["rebases"] += 1
-            if self.feed.mode == "standalone":
-                self.backlog_due = True   # what is owed here, reconstructed from the files (deliver_backlog)
             # A miss and its answer were read against the history this baseline replaces: asked again (E5).
             self.unlisted.clear()
             self.synced_at.clear()
@@ -3793,7 +3718,6 @@ class Link:
             if self.feed.mode == "standalone":
                 self.feed.source.backstop()
                 self.take_feed()
-                self.backlog_due = True
             self.resync_words()
         for scope, held in list(self.owed.items()):
             if held["at"] <= mono or (self.credit and scope[0] in ("project", "members", "words", "scan", "machine",
@@ -3827,7 +3751,6 @@ class Link:
         ran = set()
         try:
             self.react_passes(w, ran)
-            self.backlog_after(ran)
         finally:
             for scope in ran - self.deferred_now:
                 self.owed.pop(scope, None)

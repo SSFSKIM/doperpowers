@@ -524,30 +524,6 @@ class Units(unittest.TestCase):
         self.assertEqual(link.want.words, {"c1"})
 
 
-    def test_a_standalone_delivery_left_owed_runs_again_and_a_baseline_delivers_the_backlog(self):
-        link, uplink, _ = self.link()
-        link.feed.mode = "standalone"
-        link.owed, link.deferred_now = {}, set()
-        hl = types.SimpleNamespace(project=types.SimpleNamespace(id="p1", name="p1"))
-        link.logs, link.opened = {"p1": hl, "p2": types.SimpleNamespace(project=types.SimpleNamespace(id="p2"))}, \
-            {"p1", "p2"}
-        link.plane = types.SimpleNamespace(member_rows={"p1": {"s": object()}})
-        pending = [True]
-        ran = []
-        link.deliver_standalone = lambda h: ran.append(h.project.id) or pending[0]
-        link.deliver_owed_here(hl)
-        self.assertIn(("deliver", "p1"), link.owed, "a failed push or a held recipient stays owed")
-        link.deferred_now.add(("deliver", "p1"))   # an earlier react's
-        link.rerun(("deliver", "p1"))
-        self.assertEqual(link.owed[("deliver", "p1")]["tries"], 2, "run again at its pace, doubling")
-        pending[0] = False
-        link.rerun(("deliver", "p1"))
-        self.assertNotIn(("deliver", "p1"), link.owed)
-        ran.clear()
-        link.deliver_backlog()
-        self.assertEqual(ran, ["p1"], "every open project with members here, from the files")
-
-
     def test_on_inotify_a_desk_subscriptions_transcript_is_watched_by_its_directory(self):
         import sminos_uplink as uplink
         told = []
@@ -757,22 +733,6 @@ class Units(unittest.TestCase):
         self.assertEqual(hl.undrawn, 1, "the window found nothing owed: the spent draw dropped")
 
 
-    def test_the_standalone_backlog_waits_for_a_scan_that_ran_whole(self):
-        link, uplink, _ = self.link()
-        delivered = []
-        link.deliver_backlog = lambda: delivered.append(1)
-        link.backlog_due, link.deferred_now, link.failing = True, set(), ""
-        link.backlog_after({("members",)})
-        link.deferred_now = {("scan",)}
-        link.backlog_after({("scan",)})
-        link.deferred_now, link.failing = set(), "OSError()"
-        link.backlog_after({("scan",)})
-        self.assertEqual((delivered, link.backlog_due), ([], True), "no scan, a blocked one, a failed one")
-        link.failing = ""
-        link.backlog_after({("scan",)})
-        self.assertEqual((delivered, link.backlog_due), ([1], False))
-
-
     def test_an_unanswered_standalone_sync_returns_at_once_and_is_owed(self):
         link, uplink, _ = self.link()
         link.feed.mode = "standalone"
@@ -810,54 +770,6 @@ class Units(unittest.TestCase):
         self.assertFalse(link.members_before(p, {sid}), "its writer moved since the answer: looked for again")
 
 
-    def test_a_standalone_failed_push_is_paced_across_passes(self):
-        link, uplink, _ = self.link()
-        link.push_failed = {}
-        view = types.SimpleNamespace(events=[], members=[])
-        local = types.SimpleNamespace(step=lambda: None, p=types.SimpleNamespace(logs=types.SimpleNamespace(
-            sync=lambda p: True)), members=types.SimpleNamespace(drawn=lambda p, seats: view))
-        link.feed.source = local
-        got = {}
-
-        def deliver_owed(project, v, paced=None, failed=None):
-            got.update(paced=paced, failed=failed)
-            return 0, []
-        hl = types.SimpleNamespace(project=types.SimpleNamespace(id="p1", name="p1", home="/nowhere"))
-        e, entry = {"writer": "hub/m", "seq": 3}, {"pending": 3, "attempts": 1}
-        with mock.patch.object(uplink.daemon, "deliver_owed", deliver_owed), \
-                mock.patch.object(uplink.sminos, "seats", return_value=[]):
-            link.deliver_standalone(hl)
-            self.assertIsNotNone(got.get("paced"), "the daemon loop's pacing, here too")
-            self.assertFalse(got["paced"]("s1", "hub/m", entry, e), "never failed: pushed")
-            got["failed"]("s1", {"outcomes": [(e, "failed: refused")], "pending": 1})
-            link.deliver_standalone(hl)   # the next pass (an import, the retry, the backlog)
-            self.assertTrue(got["paced"]("s1", "hub/m", entry, e), "not due again yet")
-            with mock.patch.object(uplink.time, "time", return_value=time.time() + uplink.PUSH_PACE + 1):
-                self.assertFalse(got["paced"]("s1", "hub/m", entry, e), "due again once PUSH_PACE went by")
-
-
-    def test_a_standalone_delivery_meeting_a_held_lock_leaves_it_owed(self):
-        link, uplink, _ = self.link()
-        link.feed.mode = "standalone"
-        link.owed, link.deferred_now = {}, set()
-        lock = os.path.join(tempfile.mkdtemp(prefix="l", dir=BASE), "delivered.lock")
-        holder = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nf = open(sys.argv[1], 'a')\n"
-                                   "fcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(3)", lock],
-                                  stdout=subprocess.PIPE, text=True)
-        self.addCleanup(holder.wait)
-        self.assertEqual(holder.stdout.readline().strip(), "held")
-
-        def deliver_standalone(hl):
-            with uplink.sminos.flocked(lock):   # deliver_next's recipient lock
-                return False
-        link.deliver_standalone = deliver_standalone
-        hl = types.SimpleNamespace(project=types.SimpleNamespace(id="p1", name="p1"))
-        began = time.monotonic()
-        link.deliver_owed_here(hl)
-        self.assertLess(time.monotonic() - began, 1.0, "the RL10 thread waited out another process's lock")
-        self.assertIn(("deliver", "p1"), link.owed)
-
-
     def test_an_expired_ask_behind_a_full_member_lane_is_dropped(self):
         link, uplink = self.passes_link()
         link.members_unsent = {"s"}
@@ -869,6 +781,27 @@ class Units(unittest.TestCase):
         link.react_passes(w, ran)
         self.assertEqual(link.asks, {}, "its deadline would keep every wait at zero")
         self.assertIn(("words",), link.owed, "asked again once the lane has room")
+
+
+    def test_a_standalone_import_is_delivered_once_from_a_fresh_read_and_nothing_kept_owed(self):
+        link, uplink, _ = self.link()
+        link.feed.mode = "standalone"
+        link.owed, link.opened = {}, {"p1"}
+        calls = []
+        view = types.SimpleNamespace(events=[], members=[])
+        link.feed.source = types.SimpleNamespace(
+            step=lambda: calls.append("step"),
+            p=types.SimpleNamespace(logs=types.SimpleNamespace(sync=lambda p: calls.append("sync") or True)),
+            members=types.SimpleNamespace(drawn=lambda p, seats: calls.append("drawn") or view))
+        hl = types.SimpleNamespace(project=types.SimpleNamespace(id="p1", name="p1"))
+        link.imported = {"p1": hl}
+        with mock.patch.object(uplink.daemon, "deliver_owed", lambda p, v: calls.append("deliver") or (0, [])), \
+                mock.patch.object(uplink.sminos, "seats", return_value=[]), \
+                mock.patch.object(uplink.sminos, "nudge_daemon", lambda *a: calls.append("nudge")):
+            link.deliver_imports()
+        self.assertEqual(calls, ["step", "sync", "drawn", "deliver", "nudge"],
+                         "the import's append read by its files, delivered once, daemon run nudged")
+        self.assertEqual(link.owed, {}, "retries are daemon run's")
 
 
 class Window(Machine):
