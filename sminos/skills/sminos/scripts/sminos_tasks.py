@@ -3391,12 +3391,23 @@ def board_registrations(now=None):
             beat_at = None
         regs.append((r["name"] != "mawsd", r["name"], n, {"url": r["url"], "reach": r["reach"], "alive": alive,
                                                            "beat": beat_at, "pid": r["pid"], "chosen": False}))
-    remote = bool(os.environ.get("SSH_CONNECTION"))
     out = [x[-1] for x in sorted(regs, key=lambda x: x[:3])]
-    chosen = next((r for r in out if r["alive"] and (r["reach"] == "remote" or not remote)), None)
+    chosen = _chosen(out, bool(os.environ.get("SSH_CONNECTION")))
     if chosen is not None:
         chosen["chosen"] = True
     return out
+
+
+def _chosen(regs, remote):
+    return next((r for r in regs if r["alive"] and (r["reach"] == "remote" or not remote)), None)
+
+
+def board_choice(regs, remote):
+    """board_of's answer from board_registrations' list for a session local to this machine or (`remote`) one over
+    SSH, whatever this process's own environment: daemon run's Task Board status keeps both, and each session's
+    mod takes the one its own environment names."""
+    chosen = _chosen(regs, remote)
+    return {"url": chosen["url"]} if chosen else None
 
 
 def cmd_status(a):

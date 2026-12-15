@@ -2528,7 +2528,13 @@ class Bridges:
     no status line (one older than M5), or that refuses the subscription, is
     silent: probed as before, for as long as that socket stands. A stream
     that ends (its child gone or replaced) or says nothing for
-    STATUS_EXPIRY is probed at once and followed again. A session `due`
+    STATUS_EXPIRY is probed at once and followed again, a subscription
+    asked again on the same socket at most once a BRIDGE_RECHECK (a new
+    socket at once). Only the session's
+    current subscription speaks for it (its socket's inode and its number):
+    a line or an end from one its socket replaced is not believed. A probe
+    of a followed session that a pushed line overtook leaves the line's
+    answer (its number still evidence: the line is newer). A session `due`
     is asked to keep in evidence (a reload's, sminos_rpc.effects, which
     needs a probe begun after the op) is probed on the old cadence too."""
 
@@ -2544,7 +2550,9 @@ class Bridges:
         self.push = push
         self.streams = StatusStreams(self) if push else None
         self.streamed = {}     # session → (socket inode, the subscription's number): a stream that answered
-        self.asked = {}        # session → socket inode: a subscription asked for, not yet answered nor ended
+        self.asked = {}        # session → (socket inode, number): a subscription asked for, not answered nor ended
+        self.subscribed = {}   # session → (socket inode, when its last subscription there was asked, monotonic)
+        self.pushed_at = {}    # session → when its stream last pushed a line (monotonic)
         self.silent = {}       # session → socket inode: a bridge that pushes no status line there (probed)
         self.figures = {"subscriptions": 0, "pushed": 0, "streamEnds": 0, "silent": 0}
 
@@ -2565,13 +2573,21 @@ class Bridges:
                 self.held.pop(sid, None)
                 self.streamed.pop(sid, None)
                 self.asked.pop(sid, None)
+                self.subscribed.pop(sid, None)
+                self.pushed_at.pop(sid, None)
+                self.silent.pop(sid, None)
             return False
         with self.lock:
             h = self.held.setdefault(sid, [ino, False, None, False, None, None, 0, None, None])
-            if self.push and self.silent.get(sid) != ino and self.asked.get(sid) != ino \
-                    and (self.streamed.get(sid) or (None,))[0] != ino:
+            if (self.streamed.get(sid) or (None,))[0] not in (None, ino):
+                del self.streamed[sid]   # its socket replaced: that stream no longer speaks for the session
+            if self.push and self.silent.get(sid) != ino and (self.asked.get(sid) or (None,))[0] != ino \
+                    and (self.streamed.get(sid) or (None,))[0] != ino \
+                    and ((self.subscribed.get(sid) or (None,))[0] != ino
+                         or now - self.subscribed[sid][1] >= BRIDGE_RECHECK):
                 self.probes += 1
-                self.asked[sid] = ino
+                self.asked[sid] = (ino, self.probes)
+                self.subscribed[sid] = (ino, now)
                 self.figures["subscriptions"] += 1
                 self.streams.follow(sid, bridge.endpoint(sid), ino, self.probes)
             followed = (self.streamed.get(sid) or (None,))[0] == ino
@@ -2588,9 +2604,12 @@ class Bridges:
         launch = body["launch"] if isinstance(body.get("launch"), str) and body["launch"] else None
         mode = mode_reading(body)
         with self.lock:
-            if self.asked.get(sid) == ino:
+            if self.asked.get(sid) == (ino, number):
                 del self.asked[sid]
+            elif self.streamed.get(sid) != (ino, number):
+                return   # a subscription no longer the session's (its socket replaced, or the session gone)
             self.streamed[sid] = (ino, number)
+            self.pushed_at[sid] = time.monotonic()
             self.figures["pushed"] += 1
             h = self.held.get(sid)
             if h is None or h[0] != ino:
@@ -2602,21 +2621,24 @@ class Bridges:
         if changed:
             self.wake()
 
-    def ended(self, sid, ino, silent):
+    def ended(self, sid, ino, number, silent):
         """The session's stream ended (StatusStreams' thread): `silent`, its bridge pushes no status line there
-        (probed from now on, for as long as that socket stands); else it is probed at once and followed again."""
+        (probed from now on, for as long as that socket stands); else it is probed at once and followed again.
+        The end of a subscription no longer the session's changes nothing."""
         with self.lock:
-            if self.asked.get(sid) == ino:
-                del self.asked[sid]
-            if (self.streamed.get(sid) or (None,))[0] == ino:
-                del self.streamed[sid]
             self.figures["streamEnds"] += 1
+            if self.asked.get(sid) == (ino, number):
+                del self.asked[sid]
+            elif self.streamed.get(sid) == (ino, number):
+                del self.streamed[sid]
+            else:
+                return
             if silent:
                 self.silent[sid] = ino
                 self.figures["silent"] += 1
             h = self.held.get(sid)
             if h is not None and h[0] == ino:
-                h[2] = time.monotonic() - BRIDGE_RECHECK   # due now: a probe, and a subscription with it
+                h[2] = time.monotonic() - BRIDGE_RECHECK   # due now: a probe (a subscription again at its floor)
         self.wake()
 
     def probe(self, sid, path, ino, now, number):
@@ -2634,6 +2656,14 @@ class Bridges:
         with self.lock:
             h = self.held.get(sid)
             if h is None:
+                return
+            if (self.streamed.get(sid) or (None,))[0] == ino == h[0] \
+                    and (not answered or self.pushed_at.get(sid, now) > now):
+                # Followed, and either its line overtook this probe or the probe failed while the stream stands:
+                # the line's answer stays. Begun after the op, the probe is still evidence when it answered.
+                h[3] = False
+                if answered:
+                    h[6] = max(h[6], number)
                 return
             changed = h[1] != answered or h[5] != caps or h[7] != launch or h[8] != mode
             h[:] = [ino, answered, now, False, child, caps, number, launch, mode]
@@ -2792,7 +2822,7 @@ class StatusStreams:
                     for sid, path, ino, number in new:
                         s = self.open(path)
                         if s is None:
-                            self.bridges.ended(sid, ino, False)
+                            self.bridges.ended(sid, ino, number, False)
                             continue
                         live[s] = [sid, ino, number, b"", False, False, time.monotonic()]
                         sel.register(s, selectors.EVENT_READ, "stream")
@@ -2805,19 +2835,20 @@ class StatusStreams:
                     continue
                 except OSError:
                     data = b""
-                verdict = self.take(st, data) if data else ("end", False)
+                # An end before any snapshot is a bridge that answers this path with no stream (silent).
+                verdict = self.take(st, data) if data else ("end", not st[5])
                 if verdict is not None:
                     sel.unregister(s)
                     s.close()
                     del live[s]
-                    self.bridges.ended(st[0], st[1], verdict[1])
+                    self.bridges.ended(st[0], st[1], st[2], verdict[1])
             now = time.monotonic()
             for s, st in list(live.items()):
                 if now - st[6] >= STATUS_EXPIRY:
                     sel.unregister(s)
                     s.close()
                     del live[s]
-                    self.bridges.ended(st[0], st[1], False)
+                    self.bridges.ended(st[0], st[1], st[2], False)
 
     @staticmethod
     def open(path):
@@ -2856,7 +2887,7 @@ class StatusStreams:
             try:
                 e = json.loads(line)
             except ValueError:
-                return ("end", False)
+                return ("end", not st[5])
             if not isinstance(e, dict):
                 continue
             if not st[5]:

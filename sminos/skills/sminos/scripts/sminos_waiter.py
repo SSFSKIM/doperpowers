@@ -348,7 +348,19 @@ if not LINUX:
 else:
     import selectors
 
-    _libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+    def _load_libc():
+        """The process's own libc, found without `find_library`, which runs `ldconfig` at import: a bridge child
+        imports this at every session's start, and a process that refuses children must import it too."""
+        for name in (None, "libc.so.6"):
+            try:
+                lib = ctypes.CDLL(name, use_errno=True)
+                lib.inotify_init1
+                return lib
+            except (OSError, AttributeError):
+                pass
+        return ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+
+    _libc = _load_libc()
     _libc.inotify_init1.argtypes = [ctypes.c_int]
     _libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
     _libc.inotify_rm_watch.argtypes = [ctypes.c_int, ctypes.c_int]
@@ -504,6 +516,8 @@ else:
         def _inotify(self):
             out = []
             while True:
+                if self.ifd < 0:
+                    return out   # a lazy instance released by its last watch's end, in the buffer just read
                 try:
                     buf = os.read(self.ifd, 65536)
                 except BlockingIOError:

@@ -261,6 +261,10 @@ class OwnFileTest(unittest.TestCase):
             f.write(" ")
         got = collect(self.w, lambda hs: ("file", path, "write") in hs)
         self.assertIn(("file", path, "write"), got, "the path watched again is the new file")
+        os.unlink(path)   # the lazy instance's last watch ends inside the buffer being read (Linux)
+        got = collect(self.w, lambda hs: ("gone", path, None) in hs)
+        self.assertIn(("gone", path, None), got, "a removal says it too, and the waiter goes on")
+        self.assertEqual(self.w.wait(0), [])
 
     def test_a_lazy_waiter_holds_no_instance_at_idle(self):
         if not W.LINUX:

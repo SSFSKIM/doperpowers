@@ -179,6 +179,7 @@ PATH_EVERY = 60.0              # s: the lease on which the child looks whether i
 #                                child says so at once: POST /superseded; one of an older version does not)
 PARENT_EVERY = 1.0             # s: its parent looked at this often only where no exit watch can be had
 STATUS_LEASE = 30.0            # s: a status line said again, at the mod's next heartbeat, once this old (E8)
+SUBSCRIBER_LEASE = 60.0        # s: a quiet subscription looks once this long whether its subscriber went away
 POLL_HOLD_MAX = 20000          # ms: the mod's poll is held this long at most, under its 30 s fetch bound
 SETTLED_KEPT = 100             # recent settlements a late subscriber still sees
 PRESENCE_EVERY = 0.25          # s: the session record read this often while a dialog is drawn and no watch on it
@@ -219,13 +220,17 @@ def write_line(obj):
             data = data[os.write(1, data):]
 
 
-def _status_lease():
-    """STATUS_LEASE, or SMINOS_BRIDGE_STATUS_LEASE (s) where a test sets it."""
+def _lease(name, default):
+    """A lease in seconds, or the environment's `name` where a test sets it."""
     try:
-        v = float(os.environ.get("SMINOS_BRIDGE_STATUS_LEASE") or STATUS_LEASE)
-        return v if v > 0 else STATUS_LEASE
+        v = float(os.environ.get(name) or default)
+        return v if v > 0 else default
     except ValueError:
-        return STATUS_LEASE
+        return default
+
+
+def _status_lease():
+    return _lease("SMINOS_BRIDGE_STATUS_LEASE", STATUS_LEASE)
 
 
 def _ready_wait():
@@ -1817,11 +1822,19 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write((json.dumps(snap) + "\n").encode())
             self.wfile.flush()
             n = 0
-            # No timeout: the stream's end is a None put by the cut of a
-            # resync or the child's end (close); a subscriber cut for its
-            # backlog (queue full) drains it and ends.
+            # The stream's end is a None put by the cut of a resync or the
+            # child's end (close); a subscriber cut for its backlog (queue
+            # full) drains it and ends. A subscriber that went away while
+            # nothing was said (the daemon expiring a stream a session with
+            # no heartbeat leaves silent) is found once SUBSCRIBER_LEASE
+            # passes with nothing to say: a lease, not a poll.
             while not bridge.closing.is_set():
-                e = q.get()
+                try:
+                    e = q.get(timeout=_lease("SMINOS_BRIDGE_SUBSCRIBER_LEASE", SUBSCRIBER_LEASE))
+                except queue.Empty:
+                    if _peer_gone(self.connection):
+                        return
+                    continue
                 if e is None:
                     return
                 n += 1
@@ -1834,6 +1847,16 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             bridge.unsubscribe(q)
             self.close_connection = True
+
+
+def _peer_gone(conn):
+    """Whether a subscriber's end of its connection is closed (an EOF waiting, or the socket in error)."""
+    try:
+        return conn.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
 
 
 class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):

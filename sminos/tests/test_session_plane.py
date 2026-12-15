@@ -2609,6 +2609,61 @@ class Desk(unittest.TestCase):
         self.assertIsNone(self.bridges.capabilities(self.sid))
 
 
+class PushedStatus(unittest.TestCase):
+    """M5's followed status lines (Bridges with `push`), held in memory: only the session's current subscription
+    speaks for it, a subscription is asked at most once a BRIDGE_RECHECK, and a probe a line overtook or that
+    failed while the stream stands leaves the line's answer."""
+
+    def setUp(self):
+        self.b = plane.Bridges(push=True)
+        self.asked = []
+        self.b.streams = types.SimpleNamespace(follow=lambda sid, path, ino, n: self.asked.append((ino, n)))
+        self.b.probe = lambda *a: None   # no probe thread: each is driven by hand below
+        self.sid = new_session()
+
+    def line(self, mode, at):
+        return {"session": self.sid, "pid": 1, "permissionMode": mode, "permissionModeAt": at}
+
+    def test_a_replaced_or_removed_subscription_is_not_believed(self):
+        b, sid = self.b, self.sid
+        b.answers(sid, 100.0, {sid: 1})
+        (ino1, n1), = self.asked
+        b.pushed(sid, ino1, n1, self.line("plan", 1))
+        self.assertEqual(b.mode(sid)["mode"], "plan")
+        b.answers(sid, 100.0 + plane.BRIDGE_RECHECK, {sid: 2})   # a newer child's socket
+        self.assertEqual(self.asked[-1][0], 2, "the new socket is subscribed")
+        b.pushed(sid, ino1, n1, self.line("default", 2))
+        self.assertEqual(b.mode(sid)["mode"], "plan", "a buffered line of the replaced stream is not believed")
+        b.ended(sid, ino1, n1, True)
+        self.assertNotIn(sid, b.silent, "nor its end")
+        b.answers(sid, 100.0 + plane.BRIDGE_RECHECK, {})   # the session gone
+        b.pushed(sid, *self.asked[-1], self.line("plan", 3))
+        self.assertFalse(b.known(sid), "a late line does not bring a gone session back")
+
+    def test_a_stream_that_ends_is_followed_again_no_sooner_than_the_recheck(self):
+        b, sid = self.b, self.sid
+        b.answers(sid, 100.0, {sid: 1})
+        b.pushed(sid, 1, self.asked[0][1], self.line("plan", 1))
+        b.ended(sid, 1, self.asked[0][1], False)
+        b.answers(sid, 100.5, {sid: 1})
+        self.assertEqual(len(self.asked), 1, "not again at once: the probe's cadence meanwhile")
+        b.answers(sid, 100.0 + plane.BRIDGE_RECHECK, {sid: 1})
+        self.assertEqual(len(self.asked), 2)
+        b.answers(sid, 100.0 + plane.BRIDGE_RECHECK + 0.1, {sid: 3})
+        self.assertEqual(self.asked[-1][0], 3, "a new socket is followed at once")
+
+    def test_a_probe_overtaken_by_a_line_or_failing_under_a_stream_keeps_the_line(self):
+        b, sid = self.b, self.sid
+        b.answers(sid, 100.0, {sid: 1})
+        b.pushed(sid, 1, self.asked[0][1], self.line("plan", 1))
+        began = time.monotonic()
+        b.held[sid][3] = True
+        plane.Bridges.probe(b, sid, "/nonexistent/bridge.sock", 1, began, 99)   # fails: no socket there
+        self.assertTrue(b.known(sid), "a failed probe does not unsay a standing stream")
+        self.assertEqual(b.mode(sid)["mode"], "plan")
+        self.assertFalse(b.held[sid][3], "and it is over")
+
+
 class McpDisabled(unittest.TestCase):
     """`read mcp` (MW1): the bridge names the servers whose tools the model
     has; the plane adds the ones the session's project disables, from the
@@ -5446,9 +5501,14 @@ class UplinkOnRl10(unittest.TestCase):
 
         self.fake.stop_bridge()
         count = len(self.hub.messages())
+        asked = bridges().get("subscriptions", 0)
         self.fake.start_bridge(real=True)
         self.assertIsNotNone(self.hub.wait(lambda ms: any(p["bridge"] for p in self.presences(ms[count:])), timeout=5))
-        self.assertTrue(until(lambda: bridges().get("followed", 0) >= 1, 10), bridges())
+        # Followed on this bridge's socket (a subscription asked since it started; the last test's may still
+        # stand until the new socket is seen), and its first probe, begun at the sight of the socket, over.
+        self.assertTrue(until(lambda: bridges().get("subscriptions", 0) > asked
+                              and bridges().get("followed", 0) >= 1, 10), bridges())
+        time.sleep(plane.PROBE_TIMEOUT)
         probes = bridges()["probes"]
         time.sleep(3 * plane.BRIDGE_RECHECK + 1.5)
         self.assertEqual(bridges()["probes"], probes, "no probe of a bridge whose line is followed: %s" % bridges())

@@ -31,7 +31,10 @@ import type { Status } from './tasks-model'
  * moved, and takes the session's file as the answer while all of these hold:
  * the mark names a protocol this mod reads (`SUPPORTED`), the file's
  * protocol, epoch and session are the mark's and this session's, and the
- * mark's `pass` is at most MARK_FRESH_MS old. It starts no process then.
+ * mark's `pass` is at most MARK_FRESH_MS old. It starts no process then. A
+ * session over SSH (`SSH_CONNECTION`) takes the file's `remoteBoard` as its
+ * answer's `board`: the address `task status` gives depends on the asker's
+ * environment, which the daemon's is not.
  * When any fails (no producer, an older or newer one, a stopped one, a
  * session it has not written yet) the look is the command's read below, a
  * read forced once as the files stop being trusted, and it comes back to the
@@ -92,6 +95,8 @@ export type TasksPort = {
   now: () => Promise<number>
   /** The producer's directory (daemon/tasks-status), or undefined where its files are not to be read. */
   statusDir?: string
+  /** The session runs over SSH (its `SSH_CONNECTION`): the file's `remoteBoard` is its board's address. */
+  remote?: boolean
   session: () => Promise<string>
   notify: (text: string) => void
   redraw: () => void
@@ -205,7 +210,11 @@ async function fromFiles(port: TasksPort, session: string): Promise<'adopted' | 
   if (tasks.source === 'file' && held !== undefined && held.key === key && held.session === session && held.epoch === mark.epoch) return 'same'
   const f = recordOf(await port.readText(path).catch(() => ''))
   if (f === undefined || f.v !== mark.v || f.epoch !== mark.epoch || f.session !== session) return 'untrusted'
-  const status = statusOf(JSON.stringify(f.status))
+  // The address `task status` would give in this session's own environment (the daemon's is not it).
+  if (port.remote === true && !('remoteBoard' in f)) return 'untrusted'
+  const isRecord = typeof f.status === 'object' && f.status !== null && !Array.isArray(f.status)
+  const raw = port.remote === true && isRecord ? { ...(f.status as Record<string, unknown>), board: f.remoteBoard } : f.status
+  const status = statusOf(JSON.stringify(raw))
   if (status === undefined) return 'untrusted'
   tasks.file = { key, session, epoch: mark.epoch }
   tasks.source = 'file'
@@ -282,7 +291,7 @@ async function sminosHome($: EngineInterface): Promise<string> {
 }
 
 /** The engine, as the tasks' mod reaches it: closures made here, in its own hook. */
-function portOf($: EngineInterface, home: string, files: boolean): TasksPort {
+function portOf($: EngineInterface, home: string, files: boolean, remote = false): TasksPort {
   const command = `${$.plugin.root}/skills/sminos/scripts/sminos`
   const store = `${home}/tasks/state.json`
   const statOf = (path: string) =>
@@ -297,6 +306,7 @@ function portOf($: EngineInterface, home: string, files: boolean): TasksPort {
     readText: (path) => $.fs.read(path),
     now: () => $.clock.now(),
     statusDir: files ? `${home}/daemon/tasks-status` : undefined,
+    remote,
     session: () => $.session.id(),
     notify: (text) => void $.ui.notify(text).catch((error: unknown) => $.ui.log(`tasks: the notification failed (${message(error)})`, { to: 'debug' })),
     redraw: () => $.ui.invalidate('ui.render'),
@@ -354,7 +364,8 @@ export function registerTasks(on: On) {
     if ((await $.env.get('SMNS_INTERNAL')) !== undefined || tasks.port !== undefined) {
       return result
     }
-    const port = portOf($, await sminosHome($), (await $.env.get('SMINOS_TASKS_FILES')) !== '0')
+    const port = portOf($, await sminosHome($), (await $.env.get('SMINOS_TASKS_FILES')) !== '0',
+      Boolean(await $.env.get('SSH_CONNECTION')))
     tasks.port = port
     $.clock.every(TICK_MS, () => tick(port))
     void look(port)

@@ -831,7 +831,8 @@ class Env:
         first ANSWERING of them answering from a thread of this process
         `GET /status` (DX5) and `GET /events`, the requests' stream, held
         open after its snapshot of nothing pending, as a quiet session's
-        bridge holds it; the rest a socket nothing listens on (a child gone)."""
+        bridge holds it, and `GET /events?only=status` (M5) the same way; the
+        rest a socket nothing listens on (a child gone)."""
         import http.server
         import socketserver
         d = os.path.join(self.sh, "bridge")
@@ -857,13 +858,19 @@ class Env:
                     "turns": [], "streaming": [], "agents": [], "usage": None, "override": None,
                     "capabilities": {"send": True, "interrupt": True, "ask": True}, "cut": {},
                     "namedBlocks": True, "pending": [], "settled": []}) + "\n").encode()
+                status_snapshot = (json.dumps({
+                    "type": "snapshot", "session": s["sid"], "protocol": 1, "pid": s["pid"],
+                    "status": dict(json.loads(body), type="status", protocol=1)}) + "\n").encode()
 
                 def do_GET(self):
-                    if self.path == "/events":
+                    if self.path in ("/events", "/events?only=status"):
+                        # The requests' stream, or (M5) the status line's, as a bridge of this version answers
+                        # it: the line in its snapshot, then nothing while nothing moves.
+                        snap = self.snapshot if self.path == "/events" else self.status_snapshot
                         self.send_response(200)
                         self.send_header("content-type", "application/x-ndjson")
                         self.end_headers()
-                        self.wfile.write(self.snapshot)
+                        self.wfile.write(snap)
                         self.wfile.flush()
                         self.stopping.wait()
                         self.close_connection = True

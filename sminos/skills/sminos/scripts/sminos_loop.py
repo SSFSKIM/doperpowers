@@ -1040,7 +1040,7 @@ class Loop:
             except Exception as e:  # noqa: BLE001 — one item's failure is not the batch's
                 self.item_failed(item, e)
         if presence and self.tasks is not None:
-            self.tasks.presence()
+            self.tasks.presence(presence)
         if presence:
             # The facts' sessions alone: their records, and whether an internal fork holds each (view_parts'
             # forks), with no walk of every live session (a flip is one session's).

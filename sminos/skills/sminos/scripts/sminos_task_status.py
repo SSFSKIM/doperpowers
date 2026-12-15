@@ -6,12 +6,15 @@ on a timer: three process launches a session a minute. `daemon run` computes the
 machine (sminos_tasks.status_answer, the one rule `task status` prints) and keeps it in a file the mod stats
 in-process:
 
-    $SMINOS_HOME/daemon/tasks-status/<session>.json   {"v": 1, "epoch", "session", "status": <task status's answer>}
+    $SMINOS_HOME/daemon/tasks-status/<session>.json   {"v": 1, "epoch", "session", "status": <task status's answer>,
+                                                       "remoteBoard": <its `board` for a session over SSH>}
     $SMINOS_HOME/daemon/tasks-status/mark.json        {"v": 1, "epoch", "pass": <epoch ms>, "pid", "every": <s>}
 
 A session's file is written (whole, by rename) only when its answer changes in meaning, the store's `seq`
 included (the mod's first-adoption notification floor reads it), and removed once the session is no longer
-live. The mark is the producer's: `v` the protocol it writes, `epoch` new at every image of `daemon run`
+live. `status` is the answer for a session local to this machine; the board's address depends on the asker's
+environment (`SSH_CONNECTION`, board_registrations), which the daemon's own is not, so the file carries the
+address for a session over SSH beside it, and a mod in such a session reads that one as its `board`. The mark is the producer's: `v` the protocol it writes, `epoch` new at every image of `daemon run`
 (EPOCH, minted at import, so a restart in place, which keeps the pid and its start, has a new one), `pass` the
 last moment the producer was current over the Task Board's inputs. The mod trusts a session's file only while
 the mark names a protocol it reads, the file's epoch is the mark's and `pass` is at most FRESH_MS old; otherwise
@@ -29,12 +32,13 @@ input the producer holds as a fact or a deadline (E5):
   alive heartbeat going stale (a deadline): the board read again;
 - the next local midnight (a deadline): every answer again (a deferral's day);
 - a thread record a task's target can read (an asker's thread, a /clear pair's): every answer again;
-- a session joining or leaving the live set: its own file, or every answer when the store holds /clear pairs
-  (whose targets follow which sessions run).
+- a session joining or leaving the live set (only the sessions the batch's facts name are looked at): its own
+  file, or every answer when a /clear pair names it (a pair's targets follow which of its sessions run).
 
 While nothing is owed the producer is current, and the mark is stamped every MARK_EVERY without computing
-anything. Anything not finished (an exception, a write that failed) stays owed and runs again at its pace (the
-loop's interval, doubling up to SWEEP_EVERY), and no mark is stamped meanwhile, so the mods fall back once it is
+anything. Anything not finished (an exception, a write that failed) makes the next run whole, held to its pace (the
+loop's interval, doubling up to SWEEP_EVERY, whatever facts come meanwhile), and no mark is stamped meanwhile; a
+beat of the mark that falls while work is owed is stamped by the run that does it, so the mods fall back once it is
 FRESH_MS old: the same goes for a loop that stalls. A rolling whole pass every WHOLE_EVERY computes every answer
 again whatever the facts said: the bound on anything a fact missed (dirty until clean, as sminos_loop's scopes).
 
@@ -92,7 +96,10 @@ def withdraw(root=None):
 
 def _write(path, body):
     d = os.path.dirname(path)
-    os.makedirs(d, mode=0o700, exist_ok=True)
+    try:
+        os.mkdir(d, 0o700)   # the leaf alone: a home removed under a running daemon is not made again
+    except FileExistsError:
+        pass
     tmp = "%s.%d.tmp" % (path, os.getpid())
     with open(tmp, "w") as f:
         json.dump(body, f, separators=(",", ":"))
@@ -113,16 +120,19 @@ class Producer:
         self.tasks = sminos.sibling_module("sminos_tasks")
         self.mark_every = _seconds("SMINOS_TASKS_MARK_EVERY", 20.0)
         self.whole_every = _seconds("SMINOS_TASKS_WHOLE_EVERY", 300.0)
-        self.written = {}         # session → the answer its file holds
+        self.written = {}         # session → the body its file holds, the epoch aside
         self.live = set()         # the live sessions the last computation saw
         self.whole = True         # every answer owed
-        self.board = True         # the board owed a read (its answer moves every file only when the address moved)
+        self.board = True         # the board owed a read (its answer moves every file only when an address moved)
         self.sids = set()         # sessions whose own file is owed
-        self.look = False         # the live set may have moved: compared at the step
+        self.look = set()         # sessions whose presence moved: whether each came or went is looked at the step
         self.tries = 0            # failed runs in a row (the retry's pace)
-        self.address = None       # the board's answer as last computed
+        self.held = 0.0           # no run before this (epoch s): a failure's retry
+        self.stamp_owed = False   # a mark fell due while work was owed: stamped once that work is done
+        self.address = None       # the board's address for a local session, as last computed
+        self.remote = None        # and for a session over SSH
         self.threads = set()      # thread ids a task's target reads
-        self.pairs = False        # the store holds /clear pairs
+        self.pair_sids = set()    # the sessions the store's /clear pairs name: one coming or going moves every target
         self.passed = None        # epoch ms the producer was last current (the mark's `pass`)
         self.stats = {"computed": 0, "writes": 0, "removed": 0, "failed": 0, "marks": 0, "lastMs": None,
                       "lastSessions": 0}
@@ -130,7 +140,7 @@ class Producer:
     # ------------------------------------------------ what moved
 
     def owed(self):
-        return self.whole or self.board or self.look or bool(self.sids)
+        return self.whole or self.board or bool(self.look) or bool(self.sids)
 
     def fact(self, cls, path):
         if cls == "tasks-store":
@@ -141,16 +151,18 @@ class Producer:
             if os.path.basename(path)[:-len(".json")] in self.threads:
                 self.whole = True
 
-    def presence(self):
-        """A session's presence moved (the batch's): whether the live set did is looked at by the step."""
-        self.look = True
+    def presence(self, sids):
+        """These sessions' presence moved (the batch's): whether each came or went is looked at by the step."""
+        self.look |= set(sids)
 
     def pid_exit(self, pid):
         self.board = True
 
     def due(self, what):
         if what == "mark":
-            if not self.owed():
+            if self.owed():
+                self.stamp_owed = True   # stamped by the step that does the work, once it is done
+            else:
                 self.stamp()
             self.loop.at(time.time() + self.mark_every, ("tasks", "mark"))
         elif what == "whole":
@@ -160,7 +172,8 @@ class Producer:
             self.whole = True
         elif what == "board":
             self.board = True
-        # "retry": whatever is owed runs at the step
+        elif what == "retry":
+            self.held = 0.0
 
     # ------------------------------------------------ the work
 
@@ -172,73 +185,88 @@ class Producer:
         self.loop.at(time.time() + self.whole_every, ("tasks", "whole"))
 
     def step(self):
-        if not self.owed():
+        if not self.owed() or time.time() < self.held:
             return
         began = time.monotonic()
-        whole, board, sids = self.whole, self.board, set(self.sids)
-        self.whole, self.board, self.sids, self.look = False, False, set(), False
+        whole, board, sids, look = self.whole, self.board, set(self.sids), set(self.look)
+        self.whole, self.board, self.sids, self.look = False, False, set(), set()
         try:
-            n = self.compute(whole, board, sids)
-        except Exception as e:  # noqa: BLE001 — owed again, at its pace; no mark meanwhile
-            self.whole, self.board, self.sids = self.whole or whole, self.board or board, self.sids | sids
-            self.look = True
+            n = self.compute(whole, board, sids, look)
+        except Exception as e:  # noqa: BLE001 — owed again, whole, at its pace; no mark meanwhile
+            # Whatever it had done is not trusted: the next run reads the board and computes every answer.
+            self.whole, self.board = True, True
             self.tries += 1
             self.stats["failed"] += 1
             sminos.daemon_log("daemon run: the Task Board status was not computed (%d in a row): %r" % (self.tries, e))
-            self.loop.at(time.time() + min(self.loop.interval * 2 ** min(self.tries - 1, 16), self.loop.sweep_every),
-                         ("tasks", "retry"))
+            self.held = time.time() + min(self.loop.interval * 2 ** min(self.tries - 1, 16), self.loop.sweep_every)
+            self.loop.at(self.held, ("tasks", "retry"))
             return
-        self.tries = 0
+        self.tries, self.held = 0, 0.0
         if n is not None:
             self.stats["lastMs"] = round((time.monotonic() - began) * 1000, 2)
             self.stats["lastSessions"] = n
-        if self.passed is None:
-            self.stamp()   # the first time current: the mark at once, so a start's mods need not wait for the beat
+        if self.passed is None or self.stamp_owed:
+            # Current now: the mark at once at the first pass (a start's mods need not wait for the beat), and
+            # for a beat that fell while work was owed.
+            self.stamp_owed = False
+            self.stamp()
 
-    def compute(self, whole, board, sids):
-        """The owed answers computed and written; the number of sessions computed, or None for none."""
+    def compute(self, whole, board, sids, look):
+        """The owed answers computed and written; the number of sessions computed, or None for none. What it
+        learns (the addresses, the live set) is kept only once every write is done: a failure makes the next run
+        whole (step)."""
         T = self.tasks
         now = T.clock()
-        regs = T.board_registrations(now)
-        chosen = next((r for r in regs if r["chosen"]), None)
-        address = {"url": chosen["url"]} if chosen else None
-        alive = [r for r in regs if r["alive"]]
-        stale = [r["beat"] + sminos.sheet_module().HEARTBEAT_S for r in alive if r["beat"] is not None]
-        if stale:
-            self.loop.at(min(stale) + 0.05, ("tasks", "board"))
-        self.loop.p.watch_pids({r["pid"] for r in alive})
-        if address != self.address:
-            whole = True
-        self.address = address
-        live = set(self.loop.p.sessions.live())
-        moved = live ^ self.live   # a session that came or went: its own file, or every answer under /clear pairs
-        if moved:
-            if self.pairs:
-                whole = True       # a pair's target follows which sessions run
+        address, remote = self.address, self.remote
+        if board or whole:
+            regs = T.board_registrations(now)
+            address, remote = T.board_choice(regs, False), T.board_choice(regs, True)
+            alive = [r for r in regs if r["alive"]]
+            stale = [r["beat"] + sminos.sheet_module().HEARTBEAT_S for r in alive if r["beat"] is not None]
+            if stale:
+                self.loop.at(min(stale) + 0.05, ("tasks", "board"))
+            self.loop.p.watch_pids({r["pid"] for r in alive})
+            if (address, remote) != (self.address, self.remote):
+                whole = True
+        if not whole and look:
+            # Only the sessions whose presence moved: which of them came and which went.
+            running = set(self.loop.p.sessions.live_of(look))
+            came, went = running - self.live, (look - running) & self.live
+            moved = came | went
+            if moved & self.pair_sids:
+                whole = True   # a /clear pair's link came or went: its targets follow which sessions run
             sids |= moved
-        self.live = live
+            live = (self.live | came) - went
+        else:
+            live = self.live
+        if whole:
+            live = set(self.loop.p.sessions.live())
         if not (whole or sids):
+            self.address, self.remote, self.live = address, remote, live
             return None
         state = T._reader_state()
-        self.pairs = bool(state.get("successors"))
-        threads = set()
+        threads, pair_sids = set(), set()
         for t in state["tasks"].values():
             if t.get("state") == "open":
                 a = (t.get("askers") or [{}])[0]
                 if a.get("thread"):
                     threads.add(a["thread"])
-        for pair in (state.get("successors") or {}).values():
-            if isinstance(pair, dict) and pair.get("thread"):
-                threads.add(pair["thread"])
-        self.threads = threads
+        for first, pair in (state.get("successors") or {}).items():
+            pair_sids.add(first)
+            if isinstance(pair, dict):
+                if pair.get("thread"):
+                    threads.add(pair["thread"])
+                if pair.get("session"):
+                    pair_sids.add(str(pair["session"]))
         self.loop.at(_next_midnight(now), ("tasks", "day"))
         memo, day = {}, T.today(now)
         targets = live if whole else (sids & live)
         for sid in sorted(targets):
             answer = T.status_answer(sid, state, memo, day, address)
-            if self.written.get(sid) != answer:
-                _write(session_path(sid), {"v": PROTOCOL, "epoch": EPOCH, "session": sid, "status": answer})
-                self.written[sid] = answer
+            body = {"v": PROTOCOL, "session": sid, "status": answer, "remoteBoard": remote}
+            if self.written.get(sid) != body:
+                _write(session_path(sid), dict(body, epoch=EPOCH))
+                self.written[sid] = body
                 self.stats["writes"] += 1
         gone = (set(self.written) - live) if whole else (sids - live)
         if whole:
@@ -254,6 +282,8 @@ class Producer:
             except FileNotFoundError:
                 pass
             self.written.pop(sid, None)
+        self.address, self.remote, self.live = address, remote, live
+        self.threads, self.pair_sids = threads, pair_sids
         self.stats["computed"] += len(targets)
         return len(targets)
 

@@ -304,6 +304,17 @@ class StatusTest(Base):
         self.assertEqual([e["type"] for e in st.lines], ["snapshot", "raised", "settled"])
         self.assertNotIn("status", st.lines[0])
 
+    def test_a_subscriber_gone_while_nothing_was_said_is_let_go_at_its_lease(self):
+        """The daemon expires a stream that says nothing (a session whose mod stopped beating); its handler,
+        with nothing to write, finds the closed peer at the subscriber lease and ends."""
+        c = self.child(env={"SMINOS_BRIDGE_SUBSCRIBER_LEASE": "0.5"})
+        st = Stream(c.sock, "?only=status")
+        until(lambda: st.lines)
+        subscribers = lambda: call(c.sock, "GET", "/status")[1].get("subscribers")
+        self.assertEqual(subscribers(), 1)
+        st.close()
+        self.assertTrue(until(lambda: subscribers() == 0, 3.0), "the silent subscription let go")
+
 
 class DialogTest(Base):
     """E4: the terminal's answer, observed only while a dialog is drawn, bound to that dialog."""
@@ -443,8 +454,9 @@ class DialogTest(Base):
         self.assertEqual(status, 200, "still pending: only the terminal settles it")
 
     def test_a_racing_remote_decision_and_the_terminal_never_both_win(self):
-        """A client's decision against the terminal's answer, raced: the poll is handed the decision exactly
-        when the client was told it was taken, and ends as the terminal's exactly when the client was refused."""
+        """A client's decision against the terminal's answer: the poll is handed the decision exactly when the
+        client was told it was taken, and ends as the terminal's exactly when the client was refused. Each
+        ordering once for certain (the decision first, the terminal first), then raced."""
         c = self.child()
         for i in range(12):
             rid = "toolu_r%d" % i
@@ -453,15 +465,34 @@ class DialogTest(Base):
             time.sleep(0.15)
             got = {}
             t = threading.Thread(target=lambda: got.setdefault("d", c.decide(rid)))
-            if i % 2:
+            if i == 0:
+                t.start()
+                t.join(5)
+                c.write_record("busy")
+            elif i == 1:
+                c.write_record("busy")
+                time.sleep(0.5)   # the watch sees it at once; the dialog is the terminal's before the decision
+                t.start()
+            elif i % 2:
                 t.start()
                 c.write_record("busy")
             else:
                 c.write_record("busy")
                 t.start()
             t.join(5)
-            until(lambda: c.wait(rid, 0)[0] != 204 or got["d"][0] == 200, 2.0)
-            poll = c.wait(rid, 0)
+            first = {}
+
+            def answered():
+                r = c.wait(rid, 0)   # a decision is handed once: the first answer that is not 204 is the one
+                if r[0] != 204:
+                    first["poll"] = r
+                return "poll" in first
+            self.assertTrue(until(answered, 3.0), "the poll ends (%s)" % rid)
+            poll = first["poll"]
+            if i == 0:
+                self.assertEqual(got["d"][0], 200, "a decision before the terminal's answer is taken")
+            if i == 1:
+                self.assertEqual(got["d"][0], 409, "a decision after the terminal's answer is refused")
             if got["d"][0] == 200:
                 self.assertEqual(poll[0], 200, "a decision taken is the one handed out (%s)" % rid)
             else:

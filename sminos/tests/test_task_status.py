@@ -64,13 +64,13 @@ class Rig(DaemonRun, test_tasks.Board):
                 and f["status"] == self.status(sid)
         return wait_for(same, seconds)
 
-    def surface(self, name, pid, beat_age=0.0, url="http://127.0.0.1:9/board"):
+    def surface(self, name, pid, beat_age=0.0, url="http://127.0.0.1:9/board", reach="local"):
         d = os.path.join(tasks.tasks_dir(), "surfaces")
         os.makedirs(d, exist_ok=True)
         beat = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - beat_age)) + ".000Z"
         tmp = os.path.join(d, ".%s.tmp" % name)
         with open(tmp, "w") as f:
-            json.dump({"v": 1, "name": name, "pid": pid, "url": url, "reach": "local", "heartbeatAt": beat}, f)
+            json.dump({"v": 1, "name": name, "pid": pid, "url": url, "reach": reach, "heartbeatAt": beat}, f)
         os.replace(tmp, os.path.join(d, name + ".json"))
 
     def sleeper(self):
@@ -170,6 +170,107 @@ class StatusFiles(Rig):
         finally:
             proc.send_signal(signal.SIGCONT)
         self.assertTrue(wait_for(lambda: self.mark()["pass"] > passed, 5), "and stamps again once it runs")
+
+    def test_f_a_session_over_ssh_has_its_own_address_beside_the_local_one(self):
+        """The address depends on the asker's SSH_CONNECTION, which the daemon's own environment is not: the
+        file carries both, `status` the local one (task status's answer here) and `remoteBoard` the other."""
+        s1, _ = self.live(name="alpha")
+        self.start_daemon()
+        self.assertTrue(self.agrees(s1))
+        local, remote = self.sleeper(), self.sleeper()
+        self.surface("mawsd", local.pid, url="http://127.0.0.1:9/local")
+        self.surface("tailnet", remote.pid, url="https://board.example/remote", reach="remote")
+        self.assertTrue(wait_for(lambda: (self.file(s1) or {}).get("remoteBoard") is not None, 5))
+        f = self.file(s1)
+        self.assertEqual(f["status"]["board"], {"url": "http://127.0.0.1:9/local"})
+        self.assertEqual(f["remoteBoard"], {"url": "https://board.example/remote"})
+        self.assertTrue(self.agrees(s1))
+        with mock.patch.dict(os.environ, {"SSH_CONNECTION": "10.0.0.2 50000 10.0.0.1 22"}):
+            self.assertEqual(tasks.board_of(), f["remoteBoard"], "the address task status gives over SSH")
+
+    def test_g_a_failed_write_stays_owed_whole_and_no_mark_is_stamped_meanwhile(self):
+        """A board that came while no file could be written: once they can, every file has it (the address is
+        not taken as known until it is written), and the mark stood still meanwhile."""
+        s1, _ = self.live(name="alpha")
+        self.start_daemon()
+        self.assertTrue(self.agrees(s1))
+        d = TS.status_dir()
+        os.chmod(d, 0o500)
+        self.addCleanup(os.chmod, d, 0o700)
+        board = self.sleeper()
+        self.surface("mawsd", board.pid)
+        time.sleep(2.5)
+        passed = self.mark()["pass"]
+        time.sleep(2.0)
+        self.assertEqual(self.mark()["pass"], passed, "no mark while the work is owed")
+        self.assertIsNone(self.file(s1)["status"]["board"])
+        os.chmod(d, 0o700)
+        self.assertTrue(wait_for(lambda: self.file(s1)["status"]["board"] is not None, 20), self.daemon_log())
+        self.assertTrue(self.agrees(s1))
+        self.assertTrue(wait_for(lambda: self.mark()["pass"] > passed, 5), "and the mark again")
+
+
+class FakeLoop:
+    interval, sweep_every = 1.0, 60.0
+
+    def __init__(self):
+        self.deadlines = {}
+        self.p = mock.Mock()
+
+    def at(self, when, key):
+        self.deadlines[key] = min(when, self.deadlines.get(key, when))
+
+
+class ProducerSteps(unittest.TestCase):
+    """The producer's obligations, its work stubbed: a beat of the mark that falls while work is owed is stamped
+    by the run that does it; a failure's retry is held to its pace whatever facts come meanwhile."""
+
+    def setUp(self):
+        self.p = TS.Producer(FakeLoop())
+        self.runs, self.marks, self.fail = 0, 0, False
+        self.p.compute = self.compute
+        self.p.stamp = self.stamp
+        self.p.passed = 1   # stamped once already
+        logged = mock.patch.object(TS.sminos, "daemon_log", lambda *a: None)
+        logged.start()
+        self.addCleanup(logged.stop)
+
+    def compute(self, *a):
+        self.runs += 1
+        self.args = a
+        if self.fail:
+            raise OSError("no space")
+        return 1
+
+    def stamp(self):
+        self.marks += 1
+
+    def test_a_mark_due_in_a_busy_batch_is_stamped_once_its_work_is_done(self):
+        self.p.whole = False
+        self.p.board = False
+        for i in range(4):
+            self.p.presence({"s%d" % i})   # a batch with an engine record's change in it, and the beat
+            self.p.due("mark")
+            self.p.step()
+            self.assertEqual(self.marks, i + 1, "stamped by the step after the work")
+
+    def test_a_failure_is_retried_at_its_pace_not_at_every_batch(self):
+        self.fail = True
+        self.p.step()
+        self.assertEqual(self.runs, 1)
+        for i in range(5):
+            self.p.presence({"s%d" % i})
+            self.p.step()
+        self.assertEqual(self.runs, 1, "held until the retry")
+        self.p.due("mark")
+        self.assertEqual(self.marks, 0, "no mark while owed")
+        self.fail = False
+        self.p.due("retry")
+        self.p.step()
+        self.assertEqual(self.runs, 2)
+        self.assertTrue(self.args[0] and self.args[1], "the run after a failure is whole, the board read again")
+        self.assertEqual(self.marks, 1, "the beat that fell meanwhile, stamped once current")
+        self.assertFalse(self.p.owed())
 
 
 class Units(unittest.TestCase):

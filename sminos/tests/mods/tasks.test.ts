@@ -367,6 +367,28 @@ describe("the status daemon run keeps (the events spec's M5)", () => {
     expect(h.notes.length).toBe(1)
   })
 
+  test("a session over SSH takes the file's address for one, a local session the other", async () => {
+    const LOCAL = { url: 'http://tasks.localhost:47590/board' }
+    const REMOTE = { url: 'https://board.example.ts.net/board' }
+    const local = harness()
+    local.mark()
+    local.file(answer(3, [1, 0], [], LOCAL), { remoteBoard: REMOTE })
+    await local.start()
+    expect(lineOf(await local.band())[0]).toBe('1 task for the human · http://tasks.localhost:47590/board')
+    const ssh = harness({ env: { SSH_CONNECTION: '10.0.0.2 50000 10.0.0.1 22' } })
+    ssh.mark()
+    ssh.file(answer(3, [1, 0], [], LOCAL), { remoteBoard: REMOTE })
+    await ssh.start()
+    expect(ssh.runs).toEqual([])
+    expect(lineOf(await ssh.band())[0]).toBe('1 task for the human · https://board.example.ts.net/board')
+    const older = harness({ env: { SSH_CONNECTION: '10.0.0.2 50000 10.0.0.1 22' } })
+    older.mark()
+    older.file(answer(3, [1, 0], [], LOCAL))
+    older.answers.push(answer(3, [1, 0]))
+    await older.start()
+    expect(older.runs.length).toBe(1)   // a file with no address for it: the command, in this environment
+  })
+
   test('SMINOS_TASKS_FILES=0 keeps the command alone', async () => {
     const h = harness({ env: { SMINOS_TASKS_FILES: '0' } })
     h.mark()
