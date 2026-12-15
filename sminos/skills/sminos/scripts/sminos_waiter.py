@@ -357,8 +357,8 @@ else:
                 return lib
             except (OSError, AttributeError):
                 pass
-        import ctypes.util
-        return ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+        from ctypes import util as ctypes_util   # not `import ctypes.util`: that makes `ctypes` this function's local
+        return ctypes.CDLL(ctypes_util.find_library("c") or "libc.so.6", use_errno=True)
 
     _libc = _load_libc()
     _libc.inotify_init1.argtypes = [ctypes.c_int]
