@@ -2639,11 +2639,14 @@ class Link:
             # now, and what depends on them waits for that answer (the caller defers); after it, one still not
             # there is no member here, as a fresh read finds it today.
             absent = {sid for sid in missing if sid not in self.plane.member_rows.get(pid, {})}
+            answered = {}
             if absent:
-                if not self.ask_sync(project, absent):
+                answered = self.ask_sync(project, absent)
+                if not answered:
                     return False
             self.member_known.setdefault(pid, project)
-            self.unlisted.update(((pid, sid), writer_files(project, sid)) for sid in missing
+            # Kept with the writer files as they were when the read was asked: it stands only while they do.
+            self.unlisted.update(((pid, sid), answered.get(sid)) for sid in missing
                                  if sid not in self.plane.member_rows.get(pid, {}))
         elif missing:
             sminos.forget_caches()   # the engine's records as they are now (Plane.tick)
@@ -3497,6 +3500,11 @@ class Link:
                     # join) is newer evidence, so it is looked for again, its upload waiting for a fresh read.
                     name = path.rsplit("/", 1)[-1]
                     self.unlisted = {k: v for k, v in self.unlisted.items() if k[0] != pid or k[1] not in name}
+                answered = self.synced_at.get(pid)
+                if answered:
+                    # An answer not yet spent, about a session that wrote since: no longer one that it is absent.
+                    self.synced_at[pid] = {sid: keys for sid, keys in answered.items()
+                                           if sid not in path.rsplit("/", 1)[-1]}
                 if pid not in self.opened and sminos.is_channel_id(pid):
                     # A channel this machine left: a request or a message written in it brings it back
                     # (may_leave), which only a scan decides; nothing else names it (the high review, M4).
@@ -3563,25 +3571,36 @@ class Link:
         return False
 
     def ask_sync(self, project, sessions):
-        """members_before's fresh read, not waited for: whether the feed has
-        answered one asked for these sessions since they were missed (then
-        one still not in the rows is no member there); else one is asked
-        (once, for every session missed so far), and the caller defers until
-        its `synced`. An answer holds only for the sessions it was asked
-        for, and is spent by the check it answers: a later miss asks afresh."""
+        """members_before's fresh read, not waited for: {session: its writer
+        files (writer_files) when the read was asked} once the feed has
+        answered a read asked for these sessions (then one still not in the
+        rows is no member there); else False, and one is asked (once, for
+        every session missed so far), the caller deferring until its
+        `synced`. The answer is bound to the read it asked for: it holds only
+        for the sessions it was asked for, only while their writer files are
+        as they were when it was asked (a join written meanwhile may postdate
+        the read), and is spent by the check it answers."""
         pid = project.id
+
+        def standing(answered):
+            return answered is not None and sessions <= set(answered) and all(
+                answered[sid] is not None and answered[sid] == writer_files(project, sid) for sid in sessions)
+
         answered = self.synced_at.pop(pid, None)
-        if answered is not None and sessions <= answered:
-            return True
+        if standing(answered):
+            return answered
         asked = self.sync_asked.get(pid)
-        if asked is None or not sessions <= asked[2] or time.monotonic() - asked[1] > SYNC_WAIT:
-            want = set(sessions) | (asked[2] if asked is not None else set())
-            self.sync_asked[pid] = (self.feed.sync(pid), time.monotonic(), want)
+        if asked is None or not sessions <= set(asked[2]) or time.monotonic() - asked[1] > SYNC_WAIT \
+                or not all(asked[2][sid] is not None and asked[2][sid] == writer_files(project, sid)
+                           for sid in sessions):
+            keys = dict(asked[2]) if asked is not None else {}
+            keys.update({sid: writer_files(project, sid) for sid in sessions})   # taken before the read is asked
+            self.sync_asked[pid] = (self.feed.sync(pid), time.monotonic(), keys)
             if self.feed.mode == "standalone":
                 self.take_feed()
                 answered = self.synced_at.pop(pid, None)
-                if answered is not None and sessions <= answered:
-                    return True
+                if standing(answered):
+                    return answered
         return False
 
     def socks(self):

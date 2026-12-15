@@ -506,7 +506,8 @@ class Units(unittest.TestCase):
 
     def test_a_syncs_answer_holds_for_the_sessions_it_was_asked_for_and_once(self):
         link, _, asked = self.link()
-        p = types.SimpleNamespace(id="p1")
+        p = types.SimpleNamespace(id="p1", home=tempfile.mkdtemp(prefix="p", dir=BASE))
+        os.makedirs(os.path.join(p.home, "log"))
         self.assertFalse(link.ask_sync(p, {"a"}))
         self.assertEqual(asked, ["p1"])
         link.synced_at["p1"] = link.sync_asked.pop("p1")[2]   # its answer (take_feed)
@@ -802,6 +803,27 @@ class Units(unittest.TestCase):
         self.assertEqual(calls, ["step", "sync", "drawn", "deliver", "nudge"],
                          "the import's append read by its files, delivered once, daemon run nudged")
         self.assertEqual(link.owed, {}, "retries are daemon run's")
+
+
+    def test_a_negative_answer_is_bound_to_the_read_it_asked_for(self):
+        link, uplink, asked = self.link()
+        p = types.SimpleNamespace(id="p1", home=tempfile.mkdtemp(prefix="p", dir=BASE))
+        os.makedirs(os.path.join(p.home, "log"))
+        sid = "6a000002-0000-4000-8000-000000000002"
+        self.assertFalse(link.ask_sync(p, {sid}))
+        with open(os.path.join(p.home, "log", "testhost.%s.jsonl" % sid), "a") as f:
+            f.write("{}\n")   # its join, written after the read was asked: the answer may predate it
+        link.synced_at["p1"] = link.sync_asked.pop("p1")[2]   # the answer comes: not among the rows
+        self.assertFalse(link.ask_sync(p, {sid}), "its writer moved since the ask: asked again")
+        self.assertEqual(len(asked), 2)
+        link.synced_at["p1"] = link.sync_asked.pop("p1")[2]
+        self.assertTrue(link.ask_sync(p, {sid}), "unchanged since this ask: the answer stands")
+        # A touch of its writer drops an answer not yet spent.
+        self.assertFalse(link.ask_sync(p, {sid}))
+        link.synced_at["p1"] = link.sync_asked.pop("p1")[2]
+        link.specific_at, link.words_index, link.serves_channels, link.opened = -1e9, None, False, {"p1"}
+        link.touched({"cls": "log", "project": "p1", "path": "projects/p1/log/testhost.%s.jsonl" % sid})
+        self.assertFalse(link.ask_sync(p, {sid}), "a write told since: no longer an answer that it is absent")
 
 
 class Window(Machine):
