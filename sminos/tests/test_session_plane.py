@@ -2658,6 +2658,7 @@ class PushedStatus(unittest.TestCase):
         b.pushed(sid, 1, self.asked[0][1], self.line("plan", 1))
         began = time.monotonic()
         b.held[sid][3] = True
+        b.probing[sid] = 99
         plane.Bridges.probe(b, sid, "/nonexistent/bridge.sock", 1, began, 99)   # fails: no socket there
         self.assertTrue(b.known(sid), "a failed probe does not unsay a standing stream")
         self.assertEqual(b.mode(sid)["mode"], "plan")
@@ -2680,6 +2681,21 @@ class PushedStatus(unittest.TestCase):
         self.assertEqual(b.answering(sid)[0], [2, 222], "the first child's late answer does not come back")
         self.assertEqual(b.launch(sid), "new")
         self.assertFalse(b.held[sid][3])
+
+    def test_a_late_probe_never_answers_for_a_silent_successor_nor_ends_its_probe(self):
+        b, sid = self.b, self.sid
+        b.answers(sid, 100.0, {sid: 1})   # the first child's probe, in flight (the stub)
+        old = b.probing[sid]
+        b.answers(sid, 101.0, {})         # its socket gone
+        b.answers(sid, 102.0, {sid: 2})   # an older child's socket: probed, never pushing
+        new = b.probing[sid]
+        self.answering_probe(sid, 2, 102.0, new, 222)
+        self.answering_probe(sid, 1, 100.0, old, 111)
+        self.assertEqual(b.answering(sid)[0], [2, 222], "the first child's late answer does not come back")
+        b.held[sid][3] = True             # the successor's next probe in flight
+        b.probing[sid] = new + 1
+        self.answering_probe(sid, 1, 100.0, old, 111)
+        self.assertTrue(b.held[sid][3], "and a stale end leaves the successor's probe running")
 
     def test_a_reloads_evidence_is_paced_by_its_own_probes_and_kept_across_lines(self):
         b, sid = self.b, self.sid
