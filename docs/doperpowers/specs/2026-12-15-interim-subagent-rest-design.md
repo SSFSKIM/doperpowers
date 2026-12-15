@@ -68,16 +68,23 @@ by an empty `end_turn` and no model call, when all of these hold:
 
 - the session is interactive, or the live check's knob is set. Headless,
   children report to main, whose own rest covers them;
-- the turn's text, with the engine's frame taken off, is exactly one interim
-  notification whose result is agent text: not empty, not the placeholder.
-  Anything riding along makes it a different text;
+- the turn's text is the engine's frame and exactly one interim notification
+  whose result is agent text: not empty, not the placeholder. Anything riding
+  along makes it a different text. Only a subagent's turn is read with the
+  frame; main's notifications come bare, so a framed text in main was pasted
+  and runs the model;
 - S has a background shell of its own still running, the one configuration
   the probe saw stay parked through an empty turn (fact 3). The module learns
   S's shells from its own `Bash` calls (`tool.call`'s result carries
   `backgroundTaskId`). One is still running unless S's transcript shows
   either a terminal notification for it (`<status>` completed, failed,
   killed or stopped, at a turn start or folded into a tool result) or S's own
-  `TaskStop` of it. A Monitor does not count (fact 6), nor do child agents
+  `TaskStop` of it. The module retires a shell as it sees its end: in S's
+  rows at a rest's decision, in the text of a turn S starts, and in the rows
+  a compaction of S is about to fold into a summary, the last look at them.
+  `$.session.messages` returns S's newest 4096 rows at most, so a full window,
+  which may have lost an end notice off its old end, rests nothing. A Monitor
+  does not count (fact 6), nor do child agents
   (a subagent with only children running completes on an empty turn). A shell
   the module did not see start (before a reload) does not count either, so a
   reload costs rests, never safety;
@@ -107,7 +114,9 @@ then on, whatever wakes S runs its model.
 ### The bound: a nudge by message, then main
 
 The tick that nudges main also walks the agents' entries, looking each S up
-in `$.agent.list()`:
+in `$.agent.list()`. Each job of the tick runs apart, guarded against itself
+only: main's nudge waits for main to be idle, and must hold up no subagent's
+nudge or read, nor the next tick.
 
 - **S `waiting`**, and the wait has passed since `nudgedAt` (or `since`):
   record `nudgedAt` (compare-and-set), then send
@@ -121,16 +130,23 @@ in `$.agent.list()`:
 - **Twice the wait has passed since `since`**, whatever S's status: a nudge
   was refused, lost, or led to no read.
 
-In the last two cases main reads in S's place. The module reads the owed rows
-from S's transcript (`$.session.messages({ agentId: S })`, by fingerprint)
-and submits them to main with `$.prompt.submit`. The prompt names S and each
-parked agent, says S did not read them, and quotes each text with the
-child's `.output` path. Once main's prompt has entered, S's entry is removed;
-a submit that fails leaves it for the next tick. This copies the stored row
-at the moment the fallback is taken, and holds nothing before that. A text
-that cannot be read from S's transcript is named by its agent and `.output`
-path, which holds the child's own transcript. Main may then resume S itself:
-that is the model's call, not the module's.
+In the last two cases main reads in S's place. The module reads S's entry
+afresh, then the owed rows from S's transcript (`$.session.messages({
+agentId: S })`, by fingerprint), and submits them to main with
+`$.prompt.submit({ wait: false })`, entering main's running turn rather than
+waiting for main to be idle. The prompt names S and each parked agent, says S
+did not read them, and quotes each text with the child's `.output` path. As
+the prompt is admitted, it is dropped if S's entry has gone or been replaced
+meanwhile: S read them. Once it has entered, the parks it carries are added
+to main's own record (`interimUnread`), and only then leave S's entry, so at
+no moment does neither owe them: main's next answered request clears them,
+and main's nudge covers a turn cut short before its model answered. A submit
+that fails, or a write to main's record that misses, leaves S's entry for the
+next tick (a second copy at worst). This copies the stored row at the moment
+the fallback is taken, and holds nothing before that. A text that cannot be
+read from S's transcript is named by its agent and `.output` path, which
+holds the child's own transcript. Main may then resume S itself: that is the
+model's call, not the module's.
 
 So a parked text waits at most twice the wait, plus a tick, before a model
 reads it. Main's own nudge is unchanged.
@@ -168,7 +184,8 @@ off a row before it is read as a notification.
 - What S owes is a host-kept record written before the rest, cleared only by
   a model request of S. It stands across reloads. A nudge wakes S after the
   wait; no rest follows past it. At twice the wait, or once S's run is over,
-  main reads the texts instead.
+  main reads the texts instead, and they pass to main's record as they enter
+  main, cleared only by a model request of main.
 - No report is consumed that was not consumed before: the rest adds no
   absorb.
 - Every failure (a state write that misses, a read that fails, an unknown

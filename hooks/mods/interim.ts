@@ -64,10 +64,16 @@ export type Interim = {
   outputFile?: string
 }
 
-/** Reads an interim notification, bare or under a subagent loop's frame; anything else, the final one among them, is not one. */
-export function readInterim(text: string): Interim | undefined {
+/**
+ * Reads an interim notification: bare as main gets one, or, `isFramed`, under
+ * the frame of a subagent's loop, which a subagent's text must carry and
+ * main's never does (a framed text main is given was pasted, not notified).
+ * Anything else, the final one among them, is not one.
+ */
+export function readInterim(text: string, isFramed = false): Interim | undefined {
   const trimmed = text.trim()
-  const groups = ENVELOPE.exec(trimmed.startsWith(FRAME) ? trimmed.slice(FRAME.length) : trimmed)?.groups
+  const body = !isFramed ? trimmed : trimmed.startsWith(FRAME) ? trimmed.slice(FRAME.length) : undefined
+  const groups = body === undefined ? undefined : ENVELOPE.exec(body)?.groups
   if (groups?.taskId === undefined || groups.result === undefined) {
     return undefined
   }
@@ -214,10 +220,10 @@ export function nudgeText(parks: readonly UnreadPark[], waitedMs = NUDGE_AFTER_M
 export function mainReadsText(agent: string, why: string, parks: readonly UnreadPark[], rows: readonly SessionMessage[]): string {
   const texts = parks.map((park) => {
     const row = rows.find((r) => {
-      const interim = r.role === 'user' ? readInterim(r.text) : undefined
+      const interim = r.role === 'user' ? readInterim(r.text, true) : undefined
       return interim !== undefined && interim.taskId === park.taskId && fingerprint(interim.result) === park.print
     })
-    const text = row === undefined ? undefined : readInterim(row.text)?.result
+    const text = row === undefined ? undefined : readInterim(row.text, true)?.result
     const where = park.outputFile !== undefined ? `, transcript ${park.outputFile}` : ''
     return text !== undefined
       ? `<parked-report agent=${JSON.stringify(park.label)} task-id="${park.taskId}"${where !== '' ? ` transcript="${park.outputFile}"` : ''}>\n${text}\n</parked-report>`
@@ -231,8 +237,22 @@ const wakes = new Map<string, Interim>()
 
 const WAKES_KEPT = 64
 
-/** The background shells each subagent started, from its Bash calls' records; a reload forgets them, which costs rests only. */
+/**
+ * The background shells each subagent started, from its Bash calls' records,
+ * until a notice of one's end is seen (its rows, a turn it starts, the rows a
+ * compaction is about to fold away); a reload forgets them, which costs rests
+ * only.
+ */
 const shells = new Map<string, Set<string>>()
+
+/** Forgets the shells of `agentId` that `ended` says are over. */
+function retireShells(agentId: string, ended: (id: string) => boolean) {
+  const started = shells.get(agentId)
+  for (const id of [...started ?? []]) if (ended(id)) started?.delete(id)
+}
+
+/** The newest rows `$.session.messages` returns at most: a full window may have lost a shell's end notice off its old end. */
+const ROWS_WINDOW = 4096
 
 /** Agents whose report passed this module's `agent.report` hook, and when. */
 const reported = new Map<string, number>()
@@ -240,16 +260,22 @@ const reported = new Map<string, number>()
 /** Whether main may rest: an interactive session, or the live check's headless one. */
 let isResting = false
 let nudgeAfterMs = NUDGE_AFTER_MS
-let isNudging = false
+
+/** The tick's jobs in flight, each by its own key, so one waiting on main holds up none of the others or the next tick. */
+const busy = new Set<string>()
+
+/** Main's reads in a subagent's place on their way in, by text: whose record and which, to drop one the subagent read meanwhile. */
+const pendingReads = new Map<string, { agentId: string; since: number }>()
 
 export function resetInterim() {
   parked.clear()
   reported.clear()
   wakes.clear()
   shells.clear()
+  busy.clear()
+  pendingReads.clear()
   isResting = false
   nudgeAfterMs = NUDGE_AFTER_MS
-  isNudging = false
 }
 
 /**
@@ -263,18 +289,20 @@ export function resetInterim() {
  * notification. An owed notification is found by counting its copies back
  * from the end, as many as rested, so an older one with the same words, read
  * long ago, does not pull the span back. A tool result in the span keeps its
- * call: the span reaches back to the answer row that made it. `owed` is undefined when it could not be read: the span is then what follows
- * the last answer. A row core kept stays where core put it; a missing one goes
- * before the first kept row that came after it.
+ * call: the span reaches back to the answer row that made it. `owed` is
+ * undefined when it could not be read: the span is then what follows the last
+ * answer. `isFramed`: the rows are a subagent's, its notifications framed. A
+ * row core kept stays where core put it; a missing one goes before the first
+ * kept row that came after it.
  */
-export function keepUnread(before: readonly SessionMessage[], after: readonly SessionMessage[], owed: Unread | undefined): SessionMessage[] {
+export function keepUnread(before: readonly SessionMessage[], after: readonly SessionMessage[], owed: Unread | undefined, isFramed = false): SessionMessage[] {
   const at = new Map<string, number>()
   before.forEach((row, i) => row.handle !== undefined && at.set(row.handle, i))
   let first = before.length
   for (const park of owed?.parks ?? []) {
     const copies: number[] = []
     before.forEach((row, i) => {
-      const interim = row.role === 'user' ? readInterim(row.text) : undefined
+      const interim = row.role === 'user' ? readInterim(row.text, isFramed) : undefined
       if (interim !== undefined && interim.taskId === park.taskId && fingerprint(interim.result) === park.print) copies.push(i)
     })
     const i = copies[Math.max(0, copies.length - (park.copies ?? 1))]
@@ -368,10 +396,10 @@ async function mayRestAgent($: EngineInterface, agentId: string, interim: Interi
       return false
     }
     const rows = await $.session.messages({ agentId })
-    if (!Array.isArray(rows)) {
+    if (!Array.isArray(rows) || rows.length >= ROWS_WINDOW) {
       return false
     }
-    for (const id of [...started]) if (shellEnded(rows, id)) started.delete(id)
+    retireShells(agentId, (id) => shellEnded(rows, id))
     if (started.size === 0) {
       return false
     }
@@ -412,16 +440,72 @@ async function changeAgents($: EngineInterface, change: (all: Record<string, Age
 
 const without = (all: Record<string, AgentUnread>, agentId: string) => Object.fromEntries(Object.entries(all).filter(([id]) => id !== agentId))
 
-/** Main reads, in subagent `agentId`'s place, what it owed: its record goes once main's prompt has entered. */
-async function mainReads($: EngineInterface, agentId: string, owed: AgentUnread, why: string, name: string) {
+const isSame = (a: UnreadPark, b: UnreadPark) => a.taskId === b.taskId && a.print === b.print
+
+/** Adds `parks` to what main owes, by compare-and-set; whether it landed. */
+async function oweMain($: EngineInterface, parks: readonly UnreadPark[]) {
+  for (let i = 0; i < 4; i++) {
+    const held = await $.state.get(UNREAD)
+    const mine = held.value?.parks ?? []
+    // No cap, unlike a rest: a park handed over is never dropped, and a long list only stops main's rests.
+    const value = { since: held.value?.since ?? Date.now(), parks: [...mine, ...parks.filter((park) => !mine.some((other) => isSame(park, other)))] }
+    if ((await $.state.set(UNREAD, value, { ifVersion: held.version, lasts: 'transcript' })).isSet) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Main reads, in subagent `agentId`'s place, the parks it still owes under
+ * `since`: read afresh as the prompt is built and again as it is admitted, so
+ * a record the subagent read meanwhile is never read twice. The prompt enters
+ * main's running turn, not waiting for idle. Once it has entered, what it
+ * carries becomes main's own debt (`interimUnread`), which a request main's
+ * model answers clears and main's nudge covers until then, and only then
+ * leaves the subagent's record: at no point is it owed by neither.
+ */
+async function mainReads($: EngineInterface, agentId: string, since: number, why: string, name: string) {
+  const owed = (await $.state.get(AGENTS_UNREAD)).value?.[agentId]
+  if (owed === undefined || owed.since !== since) {
+    return
+  }
   const read = await $.session.messages({ agentId }).catch(() => undefined)
-  const entered = await $.prompt.submit({ text: mainReadsText(name, why, owed.parks, Array.isArray(read) ? read : []) })
+  const text = mainReadsText(name, why, owed.parks, Array.isArray(read) ? read : [])
+  pendingReads.set(text, { agentId, since })
+  let entered: { drop?: string }
+  try {
+    entered = await $.prompt.submit({ text, wait: false })
+  } finally {
+    pendingReads.delete(text)
+  }
   if (entered.drop !== undefined) {
     log($, `main's read of what ${agentId} owed did not enter: ${entered.drop}`)
     return
   }
-  // Only the record main read: a park that rested meanwhile stays owed.
-  await changeAgents($, (all) => (all[agentId]?.since === owed.since ? without(all, agentId) : undefined))
+  if (!(await oweMain($, owed.parks))) {
+    // Left with the subagent: the next tick reads it again, a copy rather than a loss.
+    log($, `main's read of what ${agentId} owed entered, but main's record of it could not be written`)
+    return
+  }
+  // Only the parks main read: one that rested meanwhile stays owed.
+  await changeAgents($, (all) => {
+    const now = all[agentId]
+    if (now?.since !== since) return undefined
+    const left = now.parks.filter((park) => !owed.parks.some((other) => isSame(park, other)))
+    return left.length > 0 ? { ...all, [agentId]: { ...now, parks: left } } : without(all, agentId)
+  })
+}
+
+/** Runs `job` unless the one of the same `key` is still in flight; never awaited, its failure logged. */
+function once($: EngineInterface, key: string, job: () => Promise<void>) {
+  if (busy.has(key)) {
+    return
+  }
+  busy.add(key)
+  void job()
+    .catch((error: unknown) => log($, `${key} failed: ${errorText(error)}`))
+    .finally(() => busy.delete(key))
 }
 
 async function nudgeMain($: EngineInterface) {
@@ -443,7 +527,8 @@ async function nudgeMain($: EngineInterface) {
 /**
  * Each subagent that owes a read: a waiting one is sent a nudge once the wait
  * has passed since its last; one whose run is over, or whose first unread park
- * is twice the wait old, has main read the texts in its place.
+ * is twice the wait old, has main read the texts in its place, each such read
+ * a job of its own.
  */
 async function nudgeAgents($: EngineInterface) {
   const all = (await $.state.get(AGENTS_UNREAD)).value ?? {}
@@ -452,38 +537,36 @@ async function nudgeAgents($: EngineInterface) {
   }
   const agents = await $.agent.list()
   for (const [agentId, owed] of Object.entries(all)) {
-    const now = Date.now()
-    const agent = agents.find((a) => a.id === agentId)
-    const isOver = agent === undefined || !['waiting', 'running', 'pending'].includes(agent.status)
-    const name = agent !== undefined ? `Agent "${agent.description}" (${agentId})` : `Agent ${agentId}`
-    if (isOver || now - owed.since >= 2 * nudgeAfterMs) {
-      await mainReads($, agentId, owed, isOver ? `ended (${agent?.status ?? 'no longer listed'}) before reading them` : `was not woken to read them for ${Math.round((now - owed.since) / 60_000)} minutes`, name)
-      continue
-    }
-    if (agent?.status !== 'waiting' || now - (owed.nudgedAt ?? owed.since) < nudgeAfterMs) {
-      continue
-    }
-    // Recorded first, as main's: a send that leads to no read is repeated a whole wait later, and twice the wait has main read.
-    if (await changeAgents($, (record) => (record[agentId]?.since === owed.since ? { ...record, [agentId]: { ...record[agentId] as AgentUnread, nudgedAt: now } } : undefined))) {
-      const sent = await $.session.send({ to: { agentId }, text: nudgeText(owed.parks, nudgeAfterMs, true) })
-      if (!sent.isDelivered) {
-        log($, `the nudge of ${agentId} was not delivered: ${sent.reason}`)
+    try {
+      const now = Date.now()
+      const agent = agents.find((a) => a.id === agentId)
+      const isOver = agent === undefined || !['waiting', 'running', 'pending'].includes(agent.status)
+      const name = agent !== undefined ? `Agent "${agent.description}" (${agentId})` : `Agent ${agentId}`
+      if (isOver || now - owed.since >= 2 * nudgeAfterMs) {
+        const why = isOver ? `ended (${agent?.status ?? 'no longer listed'}) before reading them` : `was not woken to read them for ${Math.round((now - owed.since) / 60_000)} minutes`
+        once($, `main's read for ${agentId}`, () => mainReads($, agentId, owed.since, why, name))
+        continue
       }
+      if (agent?.status !== 'waiting' || now - (owed.nudgedAt ?? owed.since) < nudgeAfterMs) {
+        continue
+      }
+      // Recorded first, as main's: a send that leads to no read is repeated a whole wait later, and twice the wait has main read.
+      if (await changeAgents($, (record) => (record[agentId]?.since === owed.since ? { ...record, [agentId]: { ...record[agentId] as AgentUnread, nudgedAt: now } } : undefined))) {
+        const sent = await $.session.send({ to: { agentId }, text: nudgeText(owed.parks, nudgeAfterMs, true) })
+        if (!sent.isDelivered) {
+          log($, `the nudge of ${agentId} was not delivered: ${sent.reason}`)
+        }
+      }
+    } catch (error) {
+      log($, `what ${agentId} owes could not be served this tick: ${errorText(error)}`)
     }
   }
 }
 
-async function tick($: EngineInterface) {
-  if (isNudging) {
-    return
-  }
-  isNudging = true
-  try {
-    await nudgeMain($)
-    await nudgeAgents($)
-  } finally {
-    isNudging = false
-  }
+/** Main's nudge and the subagents' round, apart: main's waits for idle, and must not hold up a subagent's. */
+function tick($: EngineInterface) {
+  once($, 'the nudge of main', () => nudgeMain($))
+  once($, 'the subagents\' round', () => nudgeAgents($))
 }
 
 /**
@@ -506,14 +589,16 @@ async function tick($: EngineInterface) {
  *   text of an agent it started rests the same way, while a background shell
  *   of its own (`tool.call`, Bash) still runs and no park it owes is past the
  *   wait; what it owes is kept per agent (`interimUnreadAgents`).
- * - A tick from `session.start`: what main has owed `NUDGE_AFTER_MS` wakes it
- *   with a prompt naming the parked agents; a waiting subagent is sent the
- *   like by message; what a subagent owed and could not read (its run over, or
- *   twice the wait passed) main reads in its place.
+ * - A tick from `session.start`, its jobs apart: what main has owed
+ *   `NUDGE_AFTER_MS` wakes it with a prompt naming the parked agents; a
+ *   waiting subagent is sent the like by message; what a subagent owed and
+ *   could not read (its run over, or twice the wait passed) main reads in its
+ *   place, entering main's running turn, and owes as its own once it entered.
  * - `session.compact`, every loop: the owed notifications are kept whole.
  * - `prompt.submit`, main: a placeholder notification the first hook missed
  *   is dropped by the same rule, its worktree read beside the next prompt; a
- *   nudge that finds nothing owed any more is dropped.
+ *   nudge, or a read in a subagent's place, that finds nothing owed any more
+ *   is dropped.
  *
  * Every failure falls back to the model running, as with no filter.
  */
@@ -527,7 +612,7 @@ export function registerInterim(on: On) {
     isResting = e.isInteractive || knob > 0
     if (isResting) {
       // At once too: a reload stops the old copy's interval, and a read may already be overdue.
-      const due = () => void tick($).catch((error: unknown) => log($, `the nudge tick failed: ${errorText(error)}`))
+      const due = () => tick($)
       due()
       $.clock.every(Math.max(1_000, Math.min(NUDGE_TICK_MS, nudgeAfterMs / 4)), due)
     }
@@ -535,7 +620,11 @@ export function registerInterim(on: On) {
   })
 
   on('turn.start', { text: /<task-notification>/ }, async (_, e, next) => {
-    const interim = readInterim(e.text)
+    if (e.agentId !== undefined) {
+      // A background shell notifies its owner only when it ends.
+      retireShells(e.agentId, (id) => e.text.includes(`<task-id>${id}</task-id>`))
+    }
+    const interim = readInterim(e.text, e.agentId !== undefined)
     if (interim !== undefined && !isEmpty(interim.result)) {
       if (wakes.size >= WAKES_KEPT) wakes.clear()
       wakes.set(e.turnId, interim)
@@ -573,6 +662,10 @@ export function registerInterim(on: On) {
   })
 
   on('session.compact', { trigger: /./ }, async ($, e, next) => {
+    if (e.agentId !== undefined) {
+      // The last look at the rows that say a shell ended, before they fold into a summary.
+      retireShells(e.agentId, (id) => shellEnded(e.messages, id))
+    }
     // Read before core compacts; a read that fails keeps every row after the last answer.
     let owed: Unread | null | undefined
     try {
@@ -581,7 +674,7 @@ export function registerInterim(on: On) {
       log($, `whether a read is owed could not be read, so the compaction keeps every unread row: ${errorText(error)}`)
     }
     const compacted = await next(e)
-    return owed === null || compacted.skip !== undefined ? compacted : { ...compacted, messages: keepUnread(e.messages, compacted.messages, owed) }
+    return owed === null || compacted.skip !== undefined ? compacted : { ...compacted, messages: keepUnread(e.messages, compacted.messages, owed, e.agentId !== undefined) }
   })
 
   // A subagent's background shells, the lease a rest of its loop stands on.
@@ -620,6 +713,13 @@ export function registerInterim(on: On) {
       const owed = await $.state.get(UNREAD).catch(() => undefined)
       if (owed !== undefined && (owed.value ?? null) === null) {
         return { drop: 'interim nudge: the parked reports were read meanwhile' }
+      }
+    }
+    const pending = e.origin.kind === 'plugin' && e.origin.name === 'doperpowers' ? pendingReads.get(e.text) : undefined
+    if (pending !== undefined) {
+      const owed = await $.state.get(AGENTS_UNREAD).catch(() => undefined)
+      if (owed !== undefined && owed.value?.[pending.agentId]?.since !== pending.since) {
+        return { drop: 'interim: the subagent read its parked reports meanwhile' }
       }
     }
     const taken = [...parked]

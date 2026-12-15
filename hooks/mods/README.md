@@ -645,15 +645,22 @@ exactly):
   read that fails, a headless run: the model runs.
 - A subagent's loop, interactive: a turn begun by one park of an agent it
   started rests the same way while a background shell of its own runs (seen
-  started by its Bash call, not ended by a notice or its TaskStop since), and
-  no park it owes is past the wait. What it owes is kept per agent
+  started by its Bash call; ended by a notice in its rows, a turn it starts,
+  or the rows a compaction folds, or by its TaskStop), and no park it owes is
+  past the wait. A full window of its rows (4096) rests nothing, since a
+  shell's end may lie beyond it. Only a framed notification counts there, and
+  only a bare one in main. What it owes is kept per agent
   (`interimUnreadAgents`) and cleared by its own model request.
-- A tick from `session.start`: a read main has owed for 10 minutes wakes it
-  with a prompt naming the parked agents, repeated a whole wait later if it
-  leads to no read; one that finds the read done meanwhile is dropped. A
-  waiting subagent that owes a read is sent the like by message, once a wait.
-  One whose run is over, or that has owed a read twice the wait, has main read
-  the parked texts in its place, copied from its rows.
+- A tick from `session.start`, each job apart so none waits on another: a
+  read main has owed for 10 minutes wakes it with a prompt naming the parked
+  agents, repeated a whole wait later if it leads to no read; one that finds
+  the read done meanwhile is dropped. A waiting subagent that owes a read is
+  sent the like by message, once a wait. One whose run is over, or that has
+  owed a read twice the wait, has main read the parked texts in its place,
+  copied from its rows: the prompt enters main's running turn (`wait:
+  false`), is dropped if the subagent read them meanwhile, and once in, its
+  parks become main's own to read (`interimUnread`), so main's nudge covers a
+  turn cut short before its model answered.
 - `session.compact`, every loop: owed notification rows are kept whole.
 - `prompt.submit`, main: a placeholder notification the `agent.report` hook
   missed is dropped by the same rule, its worktree read beside the next
@@ -663,7 +670,9 @@ What it gives up: a subagent parked on a Monitor alone, or on a shell the
 module did not see start (before a reload), runs its model for every park
 that wakes it; a park with no other agent running wakes main at once;
 what rides a rested request (attachments, a plugin's row waiting for main's
-next request) is read up to 10 minutes later; and each placeholder dropped
+next request) is read up to 10 minutes later, and a park a subagent rested
+through up to 20 minutes and a tick later, by main if not by the subagent;
+and each placeholder dropped
 at `prompt.submit` leaves "Prompt dropped by a hook: interim agent
 notification held: its work still runs" in the transcript, the engine's
 notice for a prompt that ends without entering, drawn where no render hook

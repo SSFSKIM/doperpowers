@@ -68,6 +68,7 @@ function harness() {
     hooks.push({ event, matcher, handler })
   }) as unknown as On)
   const of = (event: string) => hooks.find((hook) => hook.event === event)!.handler
+  const viaHooks = { run: async (_: string): Promise<Submitted> => ({}) }
   const world = {
     agents: [] as Agent[] | Error,
     rows: [answer()] as Row[] | { deny: string },
@@ -79,13 +80,19 @@ function harness() {
     sent: [] as { to: { agentId: string }; text: string }[],
     isSendRefused: false,
     submitDrop: undefined as string | undefined,
+    /** What a submission waits on after its hooks: a busy main, by its text. */
+    submitGate: undefined as ((text: string) => Promise<void> | undefined) | undefined,
+    /** What happens while a submission is on its way, before its hooks. */
+    onSubmit: undefined as (() => void) | undefined,
+    onList: undefined as (() => void) | undefined,
+    waits: [] as (boolean | undefined)[],
     isStateBroken: false,
     knob: undefined as string | undefined,
     ticks: [] as (() => void)[],
     submitted: [] as string[],
   }
   const $ = {
-    agent: { list: async () => { if (world.agents instanceof Error) throw world.agents; return world.agents.map((a) => ({ kind: 'local_agent', ...a })) } },
+    agent: { list: async () => { world.onList?.(); if (world.agents instanceof Error) throw world.agents; return world.agents.map((a) => ({ kind: 'local_agent', ...a })) } },
     session: {
       messages: async (args?: { agentId?: string }) => (args?.agentId !== undefined ? world.agentRows[args.agentId] ?? { deny: 'no such agent' } : world.rows),
       send: async (input: { to: { agentId: string }; text: string }) => {
@@ -115,11 +122,24 @@ function harness() {
     },
     env: { get: async () => world.knob },
     clock: { every: (_: number, fn: () => void) => void world.ticks.push(fn) },
-    prompt: { submit: async ({ text }: { text: string }) => (world.submitted.push(text), world.submitDrop !== undefined ? { drop: world.submitDrop } : {}) },
+    // As the engine's: the plugin's prompt passes the hooks, this mod's among them, then may wait to enter.
+    prompt: {
+      submit: async ({ text, wait }: { text: string; wait?: boolean }) => {
+        world.submitted.push(text)
+        world.waits.push(wait)
+        world.onSubmit?.()
+        const entered = await viaHooks.run(text)
+        await world.submitGate?.(text)
+        return entered.drop !== undefined ? { drop: entered.drop } : {}
+      },
+    },
     ui: { log: () => {} },
   }
+  viaHooks.run = (text) => of('prompt.submit')($, { text, origin: { kind: 'plugin', name: 'doperpowers' } },
+    async (e: Submitted): Promise<Submitted> => (world.submitDrop !== undefined ? { drop: world.submitDrop } : { text: e.text })) as Promise<Submitted>
   const entered: Submitted[] = []
-  const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
+  // The tick's jobs run detached: enough microtask turns for each to settle, no timer.
+  const flush = async () => { for (let i = 0; i < 200; i++) await Promise.resolve() }
   return {
     world,
     entered,
@@ -345,9 +365,11 @@ describe('subagent rest', () => {
     return h
   }
 
-  test('reads a park under the frame of a subagent\'s loop, and only under that exact frame', () => {
-    expect(readInterim(framed(PARKED))).toEqual(readInterim(PARKED))
-    expect(readInterim(framed(PARKED).replace('NOT USER INPUT', 'not user input'))).toBeUndefined()
+  test('reads a subagent\'s park under its loop\'s exact frame only, and main\'s bare only', () => {
+    expect(readInterim(framed(PARKED), true)).toEqual(readInterim(PARKED))
+    expect(readInterim(framed(PARKED).replace('NOT USER INPUT', 'not user input'), true)).toBeUndefined()
+    expect(readInterim(PARKED, true)).toBeUndefined()
+    expect(readInterim(framed(PARKED))).toBeUndefined()
   })
 
   test('a subagent\'s turn begun by one parked text rests while a shell of its own runs, what it owes kept apart from main\'s', async () => {
@@ -483,6 +505,95 @@ describe('subagent rest', () => {
     h.world.owedAgents = { [S]: { since: Date.now(), parks: owedOf().parks } }
     expect((await h.compact({ messages: [handed(answer(), 'h1'), parkedRow, ridden], agentId: S }, [summary])).messages).toEqual([summary, parkedRow, ridden])
     expect((await h.compact({ messages: [handed(answer(), 'h1'), parkedRow, ridden], agentId: 'other' }, [summary])).messages).toEqual([summary])
+  })
+
+  test('main\'s nudge waiting on a busy main holds up no subagent\'s read, nor the next round; a read in flight is not sent twice', async () => {
+    const h = await restable()
+    const isNudge = (text: string) => text.startsWith('Reports of agents parked')
+    const isRead = (text: string) => text.startsWith('Parked reports that a subagent never read')
+    let release = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    h.world.submitGate = (text) => (isNudge(text) ? new Promise<void>(() => {}) : text.includes('(a9third)') ? held : undefined)
+    h.world.owed = { ...owedOf('a7main'), since: Date.now() - NUDGE_AFTER_MS }
+    h.world.owedAgents = { [S]: { since: Date.now(), parks: owedOf().parks } }
+    h.world.agents = [{ id: S, status: 'killed', description: 'Run the plan' }, { id: 'a8second', status: 'failed' }, { id: 'a9third', status: 'killed' }]
+    await h.tick()
+    expect(h.world.submitted.filter(isNudge)).toHaveLength(1)
+    expect(h.world.submitted.filter(isRead)).toHaveLength(1)
+    expect(h.world.waits[h.world.submitted.findIndex(isRead)]).toBe(false)
+    expect(h.world.owedAgents).toBeNull()
+    h.world.owedAgents = { a8second: { since: Date.now(), parks: owedOf('a1x', 'X.').parks }, a9third: { since: Date.now(), parks: owedOf('a2y', 'Y.').parks } }
+    await h.tick()
+    await h.tick()
+    expect(h.world.submitted.filter(isNudge)).toHaveLength(1)
+    expect(h.world.submitted.filter(isRead)).toHaveLength(3)
+    expect(Object.keys(h.world.owedAgents ?? {})).toEqual(['a9third'])
+    release()
+    await h.flush()
+    expect(h.world.owedAgents).toBeNull()
+  })
+
+  test('what main reads in a subagent\'s place becomes main\'s to read once it entered, cleared only by a request main\'s model answers; a park that rested meanwhile stays the subagent\'s', async () => {
+    const h = await restable()
+    const later = { taskId: 'a8later', label: 'An agent', print: fingerprint('Later.') }
+    h.world.owedAgents = { [S]: { since: 5, parks: owedOf().parks } }
+    h.world.agents = [{ id: S, status: 'waiting', description: 'Run the plan' }]
+    h.world.onSubmit = () => {
+      h.world.owedAgents = { [S]: { since: 5, parks: [...owedOf().parks, later] } }
+      h.world.agentsVersion += 1
+    }
+    await h.tick()
+    expect(h.world.owedAgents).toEqual({ [S]: { since: 5, parks: [later] } })
+    expect(h.world.owed?.parks).toEqual(owedOf().parks)
+    const row = user(h.world.submitted[0]!, 'h2')
+    expect((await h.compact({ messages: [handed(answer(), 'h1'), row] }, [user('Summary.')])).messages).toEqual([user('Summary.'), row])
+    await h.turn('Main\'s turn, cut short.', { usage: null })
+    expect(h.world.owed).not.toBeNull()
+    await h.turn('Main\'s turn.')
+    expect(h.world.owed).toBeNull()
+  })
+
+  test('a read in main\'s place is withdrawn once the subagent read its record meanwhile, before the prompt is built or as it is admitted', async () => {
+    const built = await restable()
+    built.world.owedAgents = { [S]: { since: 5, parks: owedOf().parks } }
+    built.world.agents = [{ id: S, status: 'killed' }]
+    built.world.onList = () => { built.world.owedAgents = null }
+    await built.tick()
+    expect(built.world.submitted).toEqual([])
+
+    const admitted = await restable()
+    admitted.world.owedAgents = { [S]: { since: 5, parks: owedOf().parks } }
+    admitted.world.agents = [{ id: S, status: 'killed' }]
+    // Read, then a new park rested under a new record: the old prompt is not the new record's.
+    const fresh = { [S]: { since: 6, parks: owedOf('a2new', 'New.').parks } }
+    admitted.world.onSubmit = () => { admitted.world.owedAgents = fresh }
+    await admitted.tick()
+    expect(admitted.world.submitted).toHaveLength(1)
+    expect(admitted.world.owed).toBeNull()
+    expect(admitted.world.owedAgents).toEqual(fresh)
+  })
+
+  test('a shell\'s end seen as a turn starts, or in the rows a compaction folds away, retires it; a full window of rows rests nothing', async () => {
+    const compacted = await restable()
+    await compacted.compact({ messages: [answer(), ended(SHELL)], agentId: S }, [user('Summary.')])
+    expect((await compacted.turn(framed(PARKED), { agentId: S })).sent).toBe(true)
+
+    const woken = await restable()
+    await woken.turn(ended(SHELL).text, { agentId: S })
+    expect((await woken.turn(framed(PARKED), { agentId: S })).sent).toBe(true)
+
+    const full = await restable()
+    full.world.agentRows[S] = [...Array.from({ length: 4095 }, () => answer()), user(framed(PARKED))]
+    expect((await full.turn(framed(PARKED), { agentId: S })).sent).toBe(true)
+  })
+
+  test('main given a framed text (pasted, never notified) runs its model', async () => {
+    const h = harness()
+    await h.start()
+    h.world.agents = [{ id: TASK, status: 'running' }, { id: OTHER, status: 'running' }]
+    h.world.rows = [answer(), user(framed(PARKED))]
+    expect((await h.turn(framed(PARKED))).sent).toBe(true)
+    expect(h.world.owed).toBeNull()
   })
 
   test('shellEnded reads a notice of the shell anywhere in the rows, and the agent\'s own stop of it', () => {
