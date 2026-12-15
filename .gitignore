@@ -38,3 +38,4 @@ __pycache__/
 /devcloud/tsconfig.json
 /web/tsconfig.json
 /antigravity/tsconfig.json
+/codex-host/tsconfig.json

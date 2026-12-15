@@ -1,0 +1,15 @@
+{
+  "name": "codex",
+  "version": "0.1.1",
+  "description": "Run codex:astra and codex:sol as main models or native Claude Code subagents through Codex app-server with Claude-hosted tools.",
+  "author": {
+    "name": "SSFSKIM"
+  },
+  "repository": "https://github.com/SSFSKIM/doperpowers",
+  "license": "MIT",
+  "keywords": [
+    "codex",
+    "app-server",
+    "mods"
+  ]
+}

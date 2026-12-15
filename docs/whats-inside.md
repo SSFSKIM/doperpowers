@@ -1,6 +1,6 @@
 # What's inside
 
-Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `task` plugin's skills, by what it is for. Skills trigger from their own descriptions; the ones marked *manual* run only when you type their slash command. The marketplace also carries `devcloud`, `web`, `task` (the `task` command, for tickets and for the human's tasks), `antigravity` and `ci-kit`, each documented in its own directory.
+Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `task` plugin's skills, by what it is for. Skills trigger from their own descriptions; the ones marked *manual* run only when you type their slash command. The marketplace also carries `devcloud`, `web`, `task` (the `task` command, for tickets and for the human's tasks), `antigravity`, `codex` and `ci-kit`, each documented in its own directory.
 
 ## doperpowers: skills
 
@@ -121,6 +121,10 @@ The report view for sessions under the `to-human` output style; it installs `smi
 ## antigravity
 
 Opt-in sibling plugin that runs Gemini 4 Neon through unmodified Google Antigravity ACP (`agy acp`): both as `antigravity:neon` subagents (`SendMessage`, `TaskStop`, `isolation: "worktree"`) and as a main-session `/model` option (`Gemini 4 Neon (ACP)`) that streams turns via `turn.step` and uses a custom `--agent claude-host-neon` allowlist to hide competing built-in subagent/swarm/question/schedule tools while exposing Claude-host extensions (`Agent`, `SendMessage`, `TaskStop`, `ListAgents`, `Skill`, `Workflow`, `Monitor`, `Cron*`, Plan-mode tools, `AskUserQuestion`, `to-human` message, and session `mcp__*` tools/resources) over a loopback HTTP MCP bridge with live ACP mid-turn steering. Requires `agy` on `PATH` and `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`; see [`antigravity/CLAUDE.md`](../antigravity/CLAUDE.md).
+
+## codex
+
+Opt-in sibling plugin, in [`codex-host/`](../codex-host/) (not [`codex/`](../codex/), the Codex ports of the review agents), that runs the native Codex agent loop through unmodified `codex app-server`: `codex:astra` (`gpt-6.3-astra`) and `codex:sol` (`gpt-6.2-sol`) as main-session `/model` options and as registered agent types, beside the gateway's `astra` and `sol` rather than replacing them. Codex owns login, model calls and thread history; workspace actions use Claude tools under Claude’s permissions and hooks. Requires a signed-in Codex and `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`; see [`codex-host/README.md`](../codex-host/README.md).
 
 ## Not loaded by any harness
 
