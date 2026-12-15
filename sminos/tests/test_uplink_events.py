@@ -617,6 +617,18 @@ class Units(unittest.TestCase):
         link.rerun(("machine",))
         link.rerun(("checkouts",))
         self.assertTrue(link.want.machine and link.want.checkouts)
+        # The lane drained: the pass that runs them retires the debt (react's finally pops what ran).
+        link.members_unsent = set()
+        presented = []
+        link.sync_policy = lambda: None
+        link.machine_presence = lambda mono: presented.append(mono)
+        w, ran, link.deferred_now = link.want, set(), set()
+        link.react_passes(w, ran)
+        for scope in ran - link.deferred_now:
+            link.owed.pop(scope, None)
+        self.assertEqual(len(presented), 1)
+        self.assertNotIn(("machine",), link.owed)
+        self.assertNotIn(("checkouts",), link.owed)
 
     def test_a_whole_pass_that_ran_clears_a_failed_ones_debt(self):
         link, uplink = self.passes_link()

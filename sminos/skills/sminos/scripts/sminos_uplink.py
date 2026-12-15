@@ -3721,6 +3721,12 @@ class Link:
             if held["at"] <= mono or (self.credit and scope[0] in ("project", "members", "words", "scan", "machine",
                                                                    "checkouts")):
                 self.rerun(scope)
+                held = self.owed.get(scope)
+                if held is not None and held["at"] <= mono:
+                    # Asked for again; until a pass reports it run (or defers it anew) it is next due a backoff
+                    # later, never at once again: a scope no pass clears waits, it does not spin.
+                    held["tries"] += 1
+                    held["at"] = mono + min(RETRY_FIRST * 2 ** min(held["tries"] - 1, 16), backstop_every())
         self.credit = False
         w, self.want = self.want, Wants()
         if w.whole:
@@ -3787,11 +3793,15 @@ class Link:
                     if w.whole or w.checkouts:
                         self.next_checkouts = 0.0
                     self.scan_now()
+                    ran.update({("machine",), ("checkouts",)})   # a scan's machine presence, its checkouts read
             elif (w.machine or w.checkouts) and not held:
                 self.sync_policy()   # a policy file moved: a change made here is asked of the endpoint
                 if w.checkouts:
                     self.next_checkouts = 0.0
                 self.machine_presence(time.monotonic())
+                ran.add(("machine",))
+                if w.checkouts:
+                    ran.add(("checkouts",))
             every = archive.archive_every()
             if every > 0 and now >= self.next_confirm and not held:
                 self.next_confirm = now + every
