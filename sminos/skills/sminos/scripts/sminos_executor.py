@@ -903,8 +903,8 @@ class Queries:
     def __init__(self, loop):
         self.loop = loop
         self.waiting = {}        # barrier token → [(link, ask)]
-        self.names = None        # (known_logs, its seats' checkouts' signature), until a registration or seat moves
-        #                          or a pass
+        self.names = None        # _known([]): the registrations' half of the name index, until one moves
+        self.seat_names = {}     # (session, cwd) → ((launch directory, its resolution_sig), the seat's project)
         self.delivering = collections.defaultdict(list)   # (project id, session) → [(link, ask, after, writer, seq)]
         self.recent = {}         # (project id, session) → [(monotonic, a pass's result that decided anything)]
         self.stats = collections.Counter()
@@ -945,39 +945,46 @@ class Queries:
         answer(link, ask, got)
 
     def moved(self):
-        """A registration or a seat moved, or a pass looked: the name index drawn again at its next use."""
+        """A registration moved, or a pass looked: the registrations' half of the name index drawn again."""
         self.names = None
 
     def _names(self):
-        """known_logs as the loop holds it, or None where it may not stand:
-        a seat's checkout moved (its .smns or git, a T1 input nothing
-        watches, by resolution_sig) since the index was drawn, and the loop
-        has not resolved it again (its next pass, which calls moved)."""
-        import sminos
-        sig = self._seats_sig()
-        if self.names is None:
-            self.names = (sminos.known_logs(self.loop.inputs.seats), sig)
-        return self.names[0] if self.names[1] == sig else None
-
-    def _seats_sig(self):
+        """known_logs' answer as a fresh process would give it now: the
+        registrations (watched: a registration's fact calls moved) as the
+        loop holds them, and each seat's project resolved here and kept
+        only while what it rests on signs as it did — its launch directory
+        (the transcript's, as the engine has it now) and resolution_sig
+        there, the .smns and git a T1 change moves with no hint. Never the
+        loop's own kept resolution of a seat, which may predate a change
+        its next pass would see."""
         import sminos
         loop_mod = sys.modules.get("sminos_loop") or sminos.sibling_module("sminos_loop")
-        memo = {}
-        out = []
+        if self.names is None:
+            self.names = sminos._known([])
+        projects, channels = dict(self.names[0]), dict(self.names[1])
+        memo, kept = {}, {}
         for s in self.loop.inputs.seats or ():
-            cwd = s.get("cwd") if isinstance(s, dict) else None
-            out.append(loop_mod.resolution_sig(cwd, memo) if isinstance(cwd, str) and cwd else None)
-        return tuple(out)
+            if not isinstance(s, dict):
+                continue
+            cwd = str(s.get("cwd") or "")
+            key = (str(s.get("current") or ""), cwd)
+            where = sminos.seat_cwd(s, fresh=True) if cwd else ""
+            sig = (where, loop_mod.resolution_sig(where, memo) if where else None)
+            held = self.seat_names.get(key)
+            if held is None or held[0] != sig:
+                held = (sig, sminos.seat_project(s, fresh=True))
+            kept[key] = held
+            if held[1]:
+                projects.setdefault(held[1].id, held[1])
+        self.seat_names = kept
+        return list(projects.values()) + list(channels.values())
 
     def channel(self, ask):
         import sminos
         q = ask.get("q")
         if not isinstance(q, str) or not q or sminos.is_channel_id(q):
             return {"t": "today", "why": "channel id"}
-        names = self._names()
-        if names is None:
-            return {"t": "today", "why": "a seat's checkout moved"}
-        out, clash = sminos._name_tiers(q, names)
+        out, clash = sminos._name_tiers(q, self._names())
         if clash or (out and sminos.is_channel_id(out[0].id)):
             return {"t": "today", "why": "channel or clash"}
         return {"t": "none"}
@@ -995,10 +1002,7 @@ class Queries:
         if q:
             if sminos.is_channel_id(q):
                 return {"t": "today", "why": "channel id"}
-            names = self._names()
-            if names is None:
-                return {"t": "today", "why": "a seat's checkout moved"}
-            tiers, clash = sminos._name_tiers(q, names)
+            tiers, clash = sminos._name_tiers(q, self._names())
             if clash or not tiers or sminos.is_channel_id(tiers[0].id):
                 return {"t": "today", "why": "name"}
             tiers = [p for p in tiers if not sminos.org_retired(p.id)]
@@ -1053,10 +1057,12 @@ class Queries:
             return
         key = (p.id, sid)
         self.stats["deliver"] += 1
-        for at, result, due in self.recent.get(key, ()):
-            if time.monotonic() - at < RECENT and _decides(result, writer, seq, due):
-                answer(link, ask, {"t": "result", "result": result})
-                return
+        for at, result, due in reversed(self.recent.get(key, ())):
+            if time.monotonic() - at < RECENT and _mentions(result, writer, seq):
+                if _decides(result, writer, seq, due):   # the newest pass that met the event, and settled it
+                    answer(link, ask, {"t": "result", "result": result})
+                    return
+                break
         d = self.loop.deliveries
         self.delivering[key].append((link, ask, d.made, writer, seq))
         d.due_keys.add(key)
@@ -1107,17 +1113,29 @@ class Queries:
             self.delivering[job.key] = keep
             self.loop.deliveries.due_keys.add(job.key)
         else:
+            # Every ask answered (an earlier pass may have settled it): no later pass of this recipient is a
+            # sender's, nor names a sender's CLI.
             del self.delivering[job.key]
+            self.loop.deliveries.due_keys.discard(job.key)
+            self.loop.deliveries.scripts.pop(job.key, None)
 
     def figures(self):
         return dict(self.stats)
 
 
+def _mentions(result, writer, seq):
+    return any(isinstance(ev, dict) and ev.get("writer") == writer and ev.get("seq") == seq
+               for ev, _o in result.get("outcomes") or ())
+
+
 def _decides(result, writer, seq, due):
     """Whether a pass's result says what became of the event (writer, seq)
-    as the sender's own pass would: a hold only from a `due` pass."""
+    as the sender's own pass would: any outcome from a `due` pass; from
+    another, only one that settled it — a hold (a failed wake's schedule)
+    or a failed push (its paced retry) is what today's inline call would
+    have tried again at once."""
     return any(isinstance(ev, dict) and ev.get("writer") == writer and ev.get("seq") == seq
-               and (due or not str(o).startswith("held:"))
+               and (due or not str(o).startswith(("held:", "failed")))
                for ev, o in result.get("outcomes") or ())
 
 

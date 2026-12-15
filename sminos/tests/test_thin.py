@@ -513,6 +513,27 @@ class AnswerRules(unittest.TestCase):
         self.assertTrue(X._decides({"outcomes": [[ev, "sent"]]}, "w", 3, False))
         self.assertFalse(X._decides({"outcomes": [[ev, "sent"]]}, "w", 4, False))
 
+    def test_a_failed_push_from_a_hints_pass_does_not_answer(self):
+        ev = {"writer": "w", "seq": 3}
+        self.assertFalse(X._decides({"outcomes": [[ev, "failed: refused"]]}, "w", 3, False))
+        self.assertTrue(X._decides({"outcomes": [[ev, "failed: refused"]]}, "w", 3, True))
+
+    def test_an_ask_an_earlier_pass_answers_leaves_no_senders_pass_behind(self):
+        import types
+        loop_mod = sminos.sibling_module("sminos_loop")
+        loop = types.SimpleNamespace(deliveries=loop_mod.Deliveries(loop=None, workers=0),
+                                     logs=types.SimpleNamespace(sync=lambda p: None), dirty=lambda *a: None)
+        q = X.Queries(loop)
+        sent = []
+        link = types.SimpleNamespace(put=sent.append)
+        p = sminos.make_project("p1", "p1", "", "")
+        q.deliver(link, {"id": 1, "project": X.pack(p), "session": "s", "writer": "w", "seq": 3, "scripts": "/x"})
+        self.assertIn(("p1", "s"), loop.deliveries.due_keys)
+        job = loop_mod.Job(("p1", "s"), p, None, None, False, None, None)
+        q.done(job, {"outcomes": [({"writer": "w", "seq": 3}, "sent")]}, None, 0, False)   # the poke's own pass
+        self.assertEqual([m["t"] for m in sent], ["result"])
+        self.assertEqual((loop.deliveries.due_keys, loop.deliveries.scripts), (set(), {}))
+
     def test_a_result_crosses_without_bodies(self):
         got = X._slim({"delivered": 1, "pending": 0, "outcomes": [({"writer": "w", "seq": 3, "text": "x" * 9999},
                                                                     "sent")],
@@ -535,6 +556,32 @@ class AnswerRules(unittest.TestCase):
         d.submit(job)
         self.assertEqual((d.queue[0][1] > after, d.queue[0][2]), (True, True))
         self.assertNotIn(("p", "s"), d.due_keys)
+
+
+class SeatNames(test_threads.Machine):
+    """The loop's name index for a qualified say: a seat's project as its checkout says now (a .smns edit is a
+    T1 input no hint announces), never the loop's kept resolution of it."""
+
+    def test_a_seat_checkouts_rename_is_seen_by_the_next_ask(self):
+        import types
+        root = self.repo("design-co")
+        subprocess.run([sys.executable, "-B", os.path.join(SCRIPTS, "sminos.py"), "project", "init", "--name",
+                        "design"], cwd=root, check=True, capture_output=True)
+        seat = {"cwd": root, "current": "", "group": "g", "alias": "a"}
+        sminos.forget_caches()
+        sminos.seat_project(seat)   # the loop's kept resolution, made before the edit
+        loop = types.SimpleNamespace(inputs=types.SimpleNamespace(seats=[seat]))
+        q = X.Queries(loop)
+        self.assertIn("design", [p.name for p in q._names()])
+        smns = os.path.join(root, ".smns")
+        with open(smns) as f:
+            d = json.load(f)
+        d.update(project="0c8cbeea-b4a5-4fab-aad6-ea0a6ef8e6d0", name="renamed")   # another project, unregistered
+        time.sleep(0.01)
+        with open(smns, "w") as f:
+            json.dump(d, f)
+        names = [p.name for p in q._names()]
+        self.assertIn("renamed", names)
 
 
 class ExecutorOnly:
@@ -574,16 +621,22 @@ class ExecutorOnly:
 
 class ThinClear(ExecutorOnly, test_tasks.ClearedPair):
     """test_tasks' /clear pair, its record hook run as the engine runs it (smns-record.sh, the launcher, the thin
-    path): the pair written before the alias is released and bound to the new session's thread, served."""
+    path), the hook under a non-default config directory: the pair written before the alias is released, bound
+    to the new session's thread, and the new session's config directory recorded, served. (The rig's engine
+    records stay in the default directory, where its in-process half reads them; the hook's own directory is
+    what a served call has to carry.)"""
 
     def record(self):
         self.run_hook("smns-record.sh")
-        self.served_record()
 
     def run_hook(self, name, env=None):
-        done = super().run_hook(name, env=env)
+        conf = os.path.join(self.home, "conf")
+        os.makedirs(conf, exist_ok=True)
+        done = super().run_hook(name, env=dict(env or {}, CLAUDE_CONFIG_DIR=conf))
         if name == "smns-record.sh":
             self.served_record()
+            sminos.forget_caches()
+            self.assertEqual(sminos.json_at(sminos.config_dir_path(self.NEW)).get("configDir"), conf)
         return done
 
 

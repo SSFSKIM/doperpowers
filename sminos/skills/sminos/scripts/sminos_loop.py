@@ -1378,7 +1378,7 @@ class Loop:
         passed again, every thread swept (its ending pass on its own
         spacing), the side passes. No subprocess runs here: git and the
         duties keep their own deadlines."""
-        self.queries.moved()   # a seat's checkout may name another project now (T1)
+        self.queries.moved()   # the thin CLI's name index: its registrations drawn again
         self.passes += 1
         self.revalidate()
         live = self.p.sessions.live()
