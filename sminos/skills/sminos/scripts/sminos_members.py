@@ -364,6 +364,7 @@ class Logs:
         self.listeners = []
         self.log_listeners = []
         self.synced = False
+        self.ahead = set()        # project homes read ahead of the baseline (read_ahead), until it is read
         self.stats = {"appends": 0, "resets": 0, "refolds": 0, "steps": 0, "bytes": 0, "gone": 0, "whole": 0}
 
     # ------------------------------------------------ the waiter's side
@@ -448,6 +449,7 @@ class Logs:
             return
         self.unread.discard(self.projects_root)
         self.synced = True
+        self.ahead = set()
         homes = {os.path.join(self.projects_root, n) for n in names}
         for home in sorted(homes | set(self.projects)):
             self.sync_home(home)
@@ -458,11 +460,26 @@ class Logs:
         whole: False while a listing or a file of it failed (what it held
         stands, unread), which is no answer a sync may give."""
         home = os.path.abspath(project.home)
-        if not self.synced and not self.partial:
+        if not self.synced and not self.partial and home not in self.ahead:
             self.sync_all()
             if self.synced:
                 return not self.incomplete(home)
-        self.sync_home(home)   # the root could not be listed: the project named still is
+        self.sync_home(home)   # read ahead of the baseline, or the root could not be listed: the project named still is
+        return not self.incomplete(home)
+
+    def read_ahead(self, project):
+        """The project's files read by stat key before the baseline (the
+        start's first slice, sminos_loop.Loop.begin): this project alone is
+        then as fresh as a sync makes it, and a sync of it before the
+        baseline reads it alone again. Every other project stays unread —
+        nothing may be asked of one then, since unread reads as empty —
+        until the first drain, which reads them all (this one by stat key:
+        nothing again). Whether the read was whole."""
+        if self.synced or self.partial:
+            return self.sync(project)
+        home = os.path.abspath(project.home)
+        self.ahead.add(home)
+        self.sync_home(home)
         return not self.incomplete(home)
 
     def incomplete(self, home):

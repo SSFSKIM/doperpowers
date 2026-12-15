@@ -1879,5 +1879,126 @@ class FleetFlat(Rig):
         self.assertEqual(set(before) - set(loop.known), set(), "no registration lost")
 
 
+
+class LiveStub(Stub):
+    """Stub, with these live sessions (their engine records) as the session layer would hold them."""
+
+    def __init__(self, home, live):
+        super().__init__(home)
+        self.sessions.live = lambda: dict(live)
+        self.sessions.live_of = lambda sids: {s: live[s] for s in sids if s in live}
+        self.sessions.presence = lambda sid: "running" if sid in live else "absent"
+
+
+class StartFlat(Rig):
+    """M7 of the events spec: the start's first delivery. Before the member layer's baseline (every project's log
+    read) the start reads the projects with local evidence here alone and gives them their start turns, so a say
+    pending for a local recipient is handed to its delivery pass at a cost that does not grow with the projects
+    this machine knows; nothing in that window reads a project not read yet as empty."""
+
+    def fleet(self, n, events=10):
+        import shutil
+        import uuid
+        template = os.path.join(self.home, "template")
+        if not os.path.isdir(template):
+            subprocess.run(["git", "init", "-q", template], check=True)
+        for i in range(n):
+            root = os.path.join(self.home, "fleet", "r%05d" % i)
+            os.makedirs(root)
+            shutil.copytree(os.path.join(template, ".git"), os.path.join(root, ".git"))
+            q = sminos.resolve_project(root)
+            sminos.project_path(q, "log")
+            sids = [str(uuid.uuid4()) for _ in range(3)]
+            for k, sid in enumerate(sids):
+                evs = [{"kind": "joined", "session": sid, "alias": "r%d" % k, "machine": "remote%d" % k}]
+                evs += [{"kind": "say", "session": sid, "from": "r%d" % k, "to": [{"session": sids[(k + 1) % 3]}],
+                         "text": "hello %d" % j} for j in range(events)]
+                sminos._append(q, "remote%d/%s" % (k, sid), evs)
+        sminos.forget_caches()
+
+    def live_records(self):
+        out = {}
+        d = os.path.join(os.environ["HOME"], ".claude", "sessions")
+        for name in os.listdir(d):
+            with open(os.path.join(d, name)) as f:
+                r = json.load(f)
+            out[r["sessionId"]] = r
+        return out
+
+    def start(self, n, cold=False, **env):
+        """(CPU seconds from begin to the first delivery pass of the pending say, the projects the member layer
+        had read then, the reads of the member layer in that window of a project not read yet, the loop)."""
+        from unittest import mock
+        self.fresh()
+        sys.path.insert(0, SCRIPTS)
+        import sminos_loop as mod
+        a, _ = self.opened(name="alpha")
+        if cold:
+            b, _ = self.live(name="beta")   # a recipient no join names yet: a member once reconciled
+        else:
+            b, _ = self.opened(name="beta")
+        self.fleet(n)
+        sminos._append(self.p, sminos.writer_id(a),
+                       [{"kind": "say", "session": a, "from": "s-alpha", "to": [{"session": b}], "text": "pending"}])
+        sminos.forget_caches()
+        loop = mod.Loop(LiveStub(os.environ["SMINOS_HOME"], self.live_records()), interval=1.0)
+        logs = loop.logs
+        first, unread = [], []
+        t0 = []
+
+        def submit(job):
+            if not first and job.key == (self.p.id, b):
+                first.append((time.process_time() - t0[0], len(logs.projects)))
+
+        def watched(name):
+            real = getattr(logs, name)
+
+            def call(home, *a, **k):
+                home = os.path.abspath(home)
+                if not logs.synced and home not in logs.ahead:
+                    unread.append((name, os.path.basename(home)))
+                return real(home, *a, **k)
+            return call
+        loop.deliveries.submit = submit
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.multiple(logs, **{x: watched(x) for x in ("info", "memberships", "lineage", "delivery",
+                                                                     "writer_latest", "log_generation")}):
+            loop.install()
+            try:
+                t0.append(time.process_time())
+                loop.begin()
+                for _ in range(200):
+                    if not loop.backlog and not loop.turns:
+                        break
+                    loop.batch([])
+            finally:
+                loop.uninstall()
+        self.assertTrue(first, "the pending say was handed to its delivery pass")
+        self.assertFalse(loop.backlog, "every project's first full turn taken")
+        self.assertTrue(logs.synced and len(logs.projects) >= n + 1, "every project read after the slice")
+        return first[0][0], first[0][1], unread, loop
+
+    def test_the_first_delivery_reads_the_projects_here_alone_and_does_not_grow_with_the_fleet(self):
+        small, read, unread, _ = self.start(30)
+        self.assertEqual(unread, [], "a project not read yet was read as empty")
+        self.assertEqual(read, 1, "the projects here alone read before the first delivery")
+        big, read, unread, _ = self.start(300)
+        self.assertEqual(unread, [])
+        self.assertEqual(read, 1, "the projects here alone, whatever the fleet")
+        # The structural assertion above is the proof; the CPU ratio has generous slack for loaded runners (the
+        # measured figures are in the spec's Outcomes).
+        self.assertLess(big, max(small, 0.01) * 3.0, "CPU %.3f s at 300 projects against %.3f s at 30" % (big, small))
+
+    def test_a_cold_homes_recipient_is_joined_and_delivered_before_the_baseline(self):
+        _, read, unread, loop = self.start(30, cold=True)
+        self.assertEqual(unread, [])
+        self.assertEqual(read, 1, "its full turn joined it, its delivery handed over, before the rest was read")
+        self.assertNotIn(self.p.id, loop.backlog)
+
+    def test_the_lever_reads_every_project_first(self):
+        _, read, unread, _ = self.start(30, SMINOS_START_AHEAD="0")
+        self.assertEqual(read, 31, "the baseline first, as before")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

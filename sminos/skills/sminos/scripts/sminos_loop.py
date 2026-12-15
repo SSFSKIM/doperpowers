@@ -73,7 +73,9 @@ due name, nothing else:
   synced at once, one that stops being one is forgotten.
 - **The start** gives every known project a full turn, in START_SLICE
   batches: first a log turn (delivery from the rows as the log holds
-  them) of each project with members here, then the full turns — those
+  them) of each project with members here — those read and turned ahead
+  of the member layer's baseline (start_ahead), so the first delivery does
+  not wait for every log to be read — then the full turns — those
   whose log addresses a session with evidence here (a cold home's
   recipients are members only once reconciled), then those with members
   here, then the rest; a fact's turn goes ahead of the backlog, and
@@ -916,24 +918,33 @@ class Loop:
     def begin(self):
         """The start: every input read, every known project a full turn,
         every thread swept, the side passes run — what the files say is owed
-        is found again (a restart in place reconstructs this way)."""
+        is found again (a restart in place reconstructs this way). The local
+        evidence is read first (it reads no log), and the projects it names
+        take their start turns before the member layer's baseline reads
+        every other log (start_ahead)."""
         began = time.monotonic()
         sminos.forget_caches()
-        self.logs.drain()
-        self.stats["drainMs"] = round((time.monotonic() - began) * 1000, 1)
         self.inputs.read_seats()
         live = self.p.sessions.live()
         self.inputs.all_sessions(live)
         self.relocated(live)   # seeds what each live session was launched in
+        done = set()
+        if os.environ.get("SMINOS_START_AHEAD") != "0":
+            done = self.start_ahead()
+        self.stats["aheadMs"] = round((time.monotonic() - began) * 1000, 1)
+        drained = time.monotonic()
+        self.logs.drain()
+        self.stats["drainMs"] = round((time.monotonic() - drained) * 1000, 1)
         self.refresh_known()
         self.stats["inputsMs"] = round((time.monotonic() - began) * 1000, 1)
         for pid in self.known:
-            self.dirty(pid, FULL)
-        self.backlog = set(self.known)   # each its first full turn, in slices (batch), members here first
+            if pid not in done:   # one whose full turn ran ahead keeps only what moved since (its own writes)
+                self.dirty(pid, FULL)
+        self.backlog = set(self.known) - done   # each its first full turn, in slices (batch), members here first
         # A cold home's recipients are no members until reconciled, so its log turn delivers nothing: the projects
         # whose log addresses a session of this machine take their full turns before the rest.
-        self.start_owed = {pid for pid, p in self.known.items()
-                           if set(self.logs.delivery(p.home).recipients()) & set(self.inputs.local(p))}
+        self.start_owed = {pid for pid, p in self.known.items() if pid not in done
+                           and set(self.logs.delivery(p.home).recipients()) & set(self.inputs.local(p))}
         self.began = began
         self.threads_owed = None   # every thread
         self.policy_moved()        # seeded: the start's full turns publish what it says
@@ -948,6 +959,63 @@ class Loop:
             self.tasks.begin()
         self.batch([])
         self.stats["firstMs"] = round((time.monotonic() - began) * 1000, 1)
+
+    def start_ahead(self):
+        """The start's first slice, before the member layer's baseline: the
+        projects with local evidence here (seats, live records: read without
+        any log) read alone (Logs.read_ahead), then each given its start's
+        log turn (delivery from the rows as its log holds them) and those
+        whose log addresses a session with evidence here (a cold home's
+        recipients are members only once reconciled) their full turns, for
+        START_SLICE at most; the rest are the backlog's, ahead of every other
+        project. So the first delivery does not wait for every project's log
+        to be read. Only a project with local evidence here can deliver here
+        (a delivery goes to a member with evidence in that project:
+        deliver_members), so no project left for the baseline holds anything
+        for a local session that this slice could have delivered. Nothing in
+        it asks the member layer of another project: a turn reads its own
+        project's rows, and facts, the feed and the thin CLI's queries wait
+        in the inbox for the batches after the baseline.
+        SMINOS_START_AHEAD=0 reads every log first, the start before M7 (a
+        rollout lever until M8). The projects whose full turn ran clean."""
+        with self.inputs.lock:
+            here = set(self.inputs.peer_part) | set(self.inputs.seat_part)
+        read = {}
+        for pid in sorted(here):
+            if sminos.is_channel_id(pid):
+                continue
+            p = self.known.get(pid) or self.registered(pid)
+            if p is not None and self.logs.read_ahead(p):
+                read[pid] = p   # one that would not read whole is left to the baseline, which reads it again
+        self.stats["ahead"] = len(read)
+        for pid, p in read.items():
+            self.start_delivered.add(pid)
+            self.turn(p, LOG)
+        began, done = time.monotonic(), set()
+        for pid, p in read.items():
+            if time.monotonic() - began > START_SLICE:
+                break   # the rest are start_owed's, first in the backlog
+            if set(self.logs.delivery(p.home).recipients()) & set(self.inputs.local(p)):
+                ok = self.turn(p, FULL)
+                self.settled(("project", pid), ok, FULL)
+                if ok:
+                    done.add(pid)
+        return done
+
+    def registered(self, pid):
+        """The project `pid` as refresh_known would know it: its registration
+        (or a seat's naming it) resolved from its checkout as it is now."""
+        p = sminos.known_project(pid)
+        if p is None:
+            p = next((q for q in (sminos.seat_project(s) for s in self.inputs.seats) if q is not None and q.id == pid),
+                     None)
+        return self.resolved(p) if p is not None else None
+
+    def resolved(self, p):
+        """A known project resolved as its .smns says now (tick_all's rule)."""
+        got = sminos.resolve_project(p.root) if p.root and not sminos.read_refused(p.root) \
+            and os.path.isdir(p.root) else None
+        return got if got is not None and got.id == p.id else p
 
     def started_whole(self):
         """Every project's first full turn taken: the start's figure."""
@@ -1027,11 +1095,7 @@ class Loop:
         """The registrations read, each project resolved as its .smns says now
         (tick_all's rule): the projects new or moved since."""
         known, channels = sminos.known_kinds(self.inputs.seats)
-        fresh = {}
-        for p in known:
-            got = sminos.resolve_project(p.root) if p.root and not sminos.read_refused(p.root) \
-                and os.path.isdir(p.root) else None
-            fresh[p.id] = got if got is not None and got.id == p.id else p
+        fresh = {p.id: self.resolved(p) for p in known}
         moved = {pid for pid, p in fresh.items() if self.known.get(pid) != p}
         before, self.known = self.known, fresh
         self.channels = {c.id: c for c in channels}
