@@ -239,7 +239,8 @@ class Producer:
             if moved & self.pair_sids:
                 whole = True   # a /clear pair's link came or went: its targets follow which sessions run
             sids |= moved
-            live = (self.live | came) - went
+            # A flip (nothing came or went) copies nothing: E3's one session's cost.
+            live = ((self.live | came) - went) if moved else self.live
         else:
             live = self.live
         if whole:

@@ -2663,6 +2663,45 @@ class PushedStatus(unittest.TestCase):
         self.assertEqual(b.mode(sid)["mode"], "plan")
         self.assertFalse(b.held[sid][3], "and it is over")
 
+    def answering_probe(self, sid, ino, began, number, pid):
+        body = {"session": sid, "pid": pid, "launch": "launch-%d" % pid, "permissionMode": "default",
+                "permissionModeAt": 1}
+        with mock.patch.object(plane.bridge, "request", lambda *a, **k: (200, body)):
+            plane.Bridges.probe(self.b, sid, "/unused", ino, began, number)
+
+    def test_a_late_probe_of_a_replaced_socket_is_not_the_sessions_answer(self):
+        b, sid = self.b, self.sid
+        b.answers(sid, 100.0, {sid: 1})
+        b.pushed(sid, 1, self.asked[0][1], dict(self.line("plan", 1), pid=111, launch="old"))
+        b.held[sid][3] = True   # a probe of the first child in flight
+        b.answers(sid, 101.0, {sid: 2})
+        b.pushed(sid, 2, self.asked[-1][1], dict(self.line("plan", 2), pid=222, launch="new"))
+        self.answering_probe(sid, 1, 100.5, 7, 111)
+        self.assertEqual(b.answering(sid)[0], [2, 222], "the first child's late answer does not come back")
+        self.assertEqual(b.launch(sid), "new")
+        self.assertFalse(b.held[sid][3])
+
+    def test_a_reloads_evidence_is_paced_by_its_own_probes_and_kept_across_lines(self):
+        b, sid = self.b, self.sid
+        b.answers(sid, 100.0, {sid: 1})
+        b.pushed(sid, 1, self.asked[0][1], self.line("plan", 1))
+        b.held[sid][3] = False   # the first sight's probe (the stub) over
+        now = time.monotonic()
+        out, _ = b.due(now, {sid})
+        self.assertIn(sid, out, "a session a reload waits on is probed though followed")
+        b.evidence_probe(sid, now)   # its thread is the stub: driven by hand
+        plane.Bridges.probe(b, sid, "/nonexistent/bridge.sock", 1, now, b.probes)   # it fails
+        out, nxt = b.due(now + 0.1, {sid})
+        self.assertNotIn(sid, out, "a failed one is not tried again at every react")
+        self.assertAlmostEqual(nxt, now + plane.BRIDGE_RECHECK, delta=0.01)
+        out, _ = b.due(now + plane.BRIDGE_RECHECK, {sid})
+        self.assertIn(sid, out, "but at its pace, whatever lines came")
+        b.evidence_probe(sid, now + plane.BRIDGE_RECHECK)
+        number = b.probes
+        self.answering_probe(sid, 1, now + plane.BRIDGE_RECHECK, number, 1)
+        b.pushed(sid, 1, self.asked[0][1], self.line("acceptEdits", 3))
+        self.assertEqual(b.answering(sid)[1], number, "a line after it does not take the probe's evidence back")
+
 
 class McpDisabled(unittest.TestCase):
     """`read mcp` (MW1): the bridge names the servers whose tools the model

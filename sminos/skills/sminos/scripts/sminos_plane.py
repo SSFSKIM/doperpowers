@@ -2553,6 +2553,7 @@ class Bridges:
         self.asked = {}        # session → (socket inode, number): a subscription asked for, not answered nor ended
         self.subscribed = {}   # session → (socket inode, when its last subscription there was asked, monotonic)
         self.pushed_at = {}    # session → when its stream last pushed a line (monotonic)
+        self.evidence_at = {}  # session → when its last probe for a reload's evidence began (monotonic): its pace
         self.silent = {}       # session → socket inode: a bridge that pushes no status line there (probed)
         self.figures = {"subscriptions": 0, "pushed": 0, "streamEnds": 0, "silent": 0}
 
@@ -2576,6 +2577,7 @@ class Bridges:
                 self.subscribed.pop(sid, None)
                 self.pushed_at.pop(sid, None)
                 self.silent.pop(sid, None)
+                self.evidence_at.pop(sid, None)
             return False
         with self.lock:
             h = self.held.setdefault(sid, [ino, False, None, False, None, None, 0, None, None])
@@ -2615,7 +2617,8 @@ class Bridges:
             if h is None or h[0] != ino:
                 h = self.held[sid] = [ino, False, None, False, None, None, 0, None, None]
             changed = h[1] is not True or h[5] != caps or h[7] != launch or h[8] != mode
-            h[:] = [ino, True, time.monotonic(), h[3], [ino, body.get("pid")], caps, number, launch, mode]
+            # The number stays a later probe's on this socket: a reload's evidence is never taken back by a line.
+            h[:] = [ino, True, time.monotonic(), h[3], [ino, body.get("pid")], caps, max(h[6], number), launch, mode]
             if changed:
                 self.changed.add(sid)
         if changed:
@@ -2657,6 +2660,9 @@ class Bridges:
             h = self.held.get(sid)
             if h is None:
                 return
+            if (self.streamed.get(sid) or (ino,))[0] != ino:
+                h[3] = False   # a probe of a socket since replaced, the session followed on the new one: not its answer
+                return
             if (self.streamed.get(sid) or (None,))[0] == ino == h[0] \
                     and (not answered or self.pushed_at.get(sid, now) > now):
                 # Followed, and either its line overtook this probe or the probe failed while the stream stands:
@@ -2685,9 +2691,16 @@ class Bridges:
             for sid, h in self.held.items():
                 if h[2] is None and not h[3]:
                     continue
-                if sid not in evidence and (self.streamed.get(sid) or (None,))[0] == h[0] and not h[3]:
+                followed = (self.streamed.get(sid) or (None,))[0] == h[0]
+                if sid not in evidence and followed and not h[3]:
                     continue
-                at = now + PROBE_TIMEOUT if h[3] else h[2] + BRIDGE_RECHECK
+                if h[3]:
+                    at = now + PROBE_TIMEOUT
+                elif followed:
+                    # A reload's evidence, paced by its own probes: a pushed line neither defers nor stands for one.
+                    at = self.evidence_at.get(sid, now - BRIDGE_RECHECK) + BRIDGE_RECHECK
+                else:
+                    at = h[2] + BRIDGE_RECHECK
                 if at <= now and not h[3]:
                     out.add(sid)
                 elif nxt is None or at < nxt:
@@ -2710,6 +2723,7 @@ class Bridges:
                 return
             h[3] = True
             self.probes += 1
+            self.evidence_at[sid] = now
             threading.Thread(target=self.probe, args=(sid, bridge.endpoint(sid), h[0], now, self.probes),
                              name="plane-probe", daemon=True).start()
 
