@@ -3812,7 +3812,9 @@ class Link:
                     if w.whole or w.checkouts:
                         self.next_checkouts = 0.0
                     self.scan_now()
-                    ran.update({("machine",), ("checkouts",)})   # a scan's machine presence, its checkouts read
+                    ran.add(("machine",))   # a scan's machine presence
+                    if w.whole or w.checkouts:
+                        ran.add(("checkouts",))   # read afresh (next_checkouts 0); a scan on cached ones owes them still
             elif (w.machine or w.checkouts) and not held:
                 self.sync_policy()   # a policy file moved: a change made here is asked of the endpoint
                 if w.checkouts:

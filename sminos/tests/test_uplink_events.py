@@ -826,6 +826,25 @@ class Units(unittest.TestCase):
         self.assertFalse(link.ask_sync(p, {sid}), "a write told since: no longer an answer that it is absent")
 
 
+    def test_a_scan_on_cached_checkouts_does_not_retire_a_checkouts_debt(self):
+        link, uplink = self.passes_link()
+        link.member_known, link.next_checkouts = {}, 1e18
+        link.scan_now = lambda: None
+        link.owed[("checkouts",)] = {"tries": 1, "at": time.monotonic() + 60}
+        w, ran = uplink.Wants(), set()
+        w.scan = True   # a registration moved: a scan, its checkouts as last read
+        with mock.patch.object(uplink.sminos, "known_logs", return_value=[]):
+            link.react_passes(w, ran)
+        self.assertNotIn(("checkouts",), ran - link.deferred_now)
+        self.assertEqual(link.next_checkouts, 1e18, "nothing read them again")
+        w, ran = uplink.Wants(), set()
+        w.scan = w.checkouts = True   # its rerun
+        with mock.patch.object(uplink.sminos, "known_logs", return_value=[]):
+            link.react_passes(w, ran)
+        self.assertIn(("checkouts",), ran - link.deferred_now)
+        self.assertEqual(link.next_checkouts, 0.0, "read afresh by the scan")
+
+
 class Window(Machine):
     """item 9's upload window across a restart of `daemon run`."""
 
