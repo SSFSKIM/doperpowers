@@ -1416,7 +1416,7 @@ def cmd_run(a, env):
             measures["uplink status"] = status
             took = sorted(live["took"])
             p50 = took[len(took) // 2] if took else None
-            p95 = took[min(len(took) - 1, int(0.95 * len(took)))] if took else None
+            p95 = percentile(took, 95) if took else None
             print("live: %d of %d synthetic own events at the stand-in; p50 %s, p95 %s, max %s" % (
                 len(took), LIVE_CHANGES, "-" if p50 is None else "%.1f ms" % (1000 * p50),
                 "-" if p95 is None else "%.1f ms" % (1000 * p95), "-" if not took else "%.1f ms" % (1000 * took[-1])))
