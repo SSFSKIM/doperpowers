@@ -248,6 +248,13 @@ class RecoveryTest(Home):
             self.assertGreaterEqual(self.p.coverage.stats["deadWatches"], 1)
             self.assertLessEqual(got[0]["pass"], n0 + 1, "the pass running at the swap, or the next")
         self.assertTrue(self.p.w.watching(self.log))
+        # Written just after a pass ends, so the hint has the whole interval to
+        # arrive before the next pass reads the file: on a loaded runner a write
+        # at a random moment lost that race to a pass now and then (issue #89).
+        n = self.p.coverage.stats["passes"]   # counted as a pass ends (pass_n is set as one begins)
+        until = time.time() + self.sweep * 3
+        while self.p.coverage.stats["passes"] == n and time.time() < until:
+            time.sleep(0.01)
         t = time.time()
         self.append(fresh, "after")
         poke.wrote(fresh, root=self.sh)
