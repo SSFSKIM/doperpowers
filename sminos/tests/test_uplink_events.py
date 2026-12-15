@@ -867,33 +867,6 @@ class Units(unittest.TestCase):
         self.assertEqual(link.owed[("scan",)]["tries"], tries + 1)
 
 
-    def test_bridges_probed_at_scattered_times_fall_due_together(self):
-        """The CI idle gate's 6.5 reacts a second: twelve bridges first probed at scattered times each woke the
-        uplink on its own every BRIDGE_RECHECK. A probe within half a period of its time goes with one due now,
-        so the bridges fall into one round and a quiet uplink wakes for them about once a period."""
-        import sminos_plane as plane
-        b = plane.Bridges()
-        every = plane.BRIDGE_RECHECK
-        for i in range(12):   # each answered, probed at its own moment over one period
-            b.held["s%d" % i] = [1, True, i * every / 12, False, None, None, 0, None, None]
-        rounds, now = 0, 0.0
-        for _ in range(40):
-            out, nxt = b.due(now)
-            if out:
-                rounds += 1
-                for sid in out:   # probed now; its answer comes back the same
-                    b.held[sid][2] = now
-                _, nxt = b.due(now)
-            now = nxt
-        self.assertLessEqual(now, 40 * every)
-        periods = now / every
-        self.assertLessEqual(rounds, periods + 3, "%d probe rounds in %.1f periods" % (rounds, periods))
-        out, _ = b.due(now)   # the next wake
-        self.assertEqual(len(out), 12, "every bridge in one round once they fell together")
-        for i in range(12):   # none is probed sooner than half a period after its last probe
-            b.held["s%d" % i][2] = 0.0
-        self.assertEqual(b.due(every / 2 - 0.01)[0], set())
-
     def test_a_status_wake_a_hair_early_writes(self):
         link, uplink = self.waiting_link()
         link.status_said, link.status_at = {"old": 1}, time.monotonic() - (uplink.STATUS_EVERY - 0.004)

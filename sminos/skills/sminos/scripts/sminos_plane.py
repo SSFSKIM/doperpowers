@@ -213,8 +213,6 @@ BUILD_KEEP_DAYS = 14      # a saved build not written or loaded this long is swe
 BUILD_DIR = "plane"       # under daemon/: the saved builds
 PRESENCE_EVERY = 0.2      # s: how often the engine's records are looked at
 BRIDGE_RECHECK = 2.0      # s: how often a bridge that answered is asked again
-BRIDGE_ALIGN = BRIDGE_RECHECK / 2   # s: on the projection, a probe this near its time goes with one due now
-#   (Bridges.due), so bridges first probed at scattered moments fall into one round a period
 METAS_EVERY = 0.5         # s: how often a main subscription's subagent tree is looked at
 LOCATE_EVERY = 1.0        # s: how often a transcript not found yet is looked for
 MEMBERS_EVERY = 10.0      # s: how often the members are looked at again when no session came or went
@@ -2575,17 +2573,14 @@ class Bridges:
         when the next one falls due, or None.) The uplink on the projection
         keeps P5 O9's probe cadence by these. A probe in flight is looked at
         again within PROBE_TIMEOUT: its end wakes no one unless its answer
-        moved, and it sets the time the next one is due from. While one is
-        due, every probe due within BRIDGE_ALIGN goes with it: the bridges
-        fall into one round a period, one wake, however scattered their
-        first probes were (twelve woke the quiet uplink six times a second)."""
+        moved, and it sets the time the next one is due from."""
         with self.lock:
-            ats = {sid: (now + PROBE_TIMEOUT if h[3] else h[2] + BRIDGE_RECHECK, h[3])
-                   for sid, h in self.held.items() if h[2] is not None or h[3]}
-            upto = now + BRIDGE_ALIGN if any(at <= now and not flying for at, flying in ats.values()) else now
             out, nxt = set(), None
-            for sid, (at, flying) in ats.items():
-                if at <= upto and not flying:
+            for sid, h in self.held.items():
+                if h[2] is None and not h[3]:
+                    continue
+                at = now + PROBE_TIMEOUT if h[3] else h[2] + BRIDGE_RECHECK
+                if at <= now and not h[3]:
                     out.add(sid)
                 elif nxt is None or at < nxt:
                     nxt = at
