@@ -498,7 +498,7 @@ class Units(unittest.TestCase):
         link = uplink.Link.__new__(uplink.Link)
         link.want = uplink.Wants()
         link.figures = __import__("collections").Counter()
-        link.sync_asked, link.synced_at, link.unlisted = {}, {}, set()
+        link.sync_asked, link.synced_at, link.unlisted = {}, {}, {}
         asked = []
         link.feed = types.SimpleNamespace(mode="provider", sync=lambda pid: asked.append(pid) or "s%d" % len(asked))
         return link, uplink, asked
@@ -783,6 +783,30 @@ class Units(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 1.0)
         self.assertEqual(len(takes), 1, "no spin on the RL10 thread")
         self.assertIn(("project", "p1"), link.owed)
+
+
+    def test_a_session_found_absent_is_looked_for_again_after_a_write_of_its_own(self):
+        link, uplink, asked = self.link()
+        link.members_sent, link.members_unsent, link.member_known = {}, set(), {}
+        link.specific_at, link.words_index, link.serves_channels, link.opened = -1e9, None, False, {"p1"}
+        link.plane = types.SimpleNamespace(member_rows={"p1": {}})
+        link.publish_members = lambda mono: None
+        p = types.SimpleNamespace(id="p1", home=tempfile.mkdtemp(prefix="p", dir=BASE))
+        os.makedirs(os.path.join(p.home, "log"))
+        sid = "6a000001-0000-4000-8000-000000000001"
+        self.assertFalse(link.members_before(p, {sid}), "a miss waits for a fresh read")
+        link.synced_at["p1"] = link.sync_asked.pop("p1")[2]   # answered: still not there
+        self.assertTrue(link.members_before(p, {sid}))
+        self.assertIn(("p1", sid), link.unlisted)
+        self.assertTrue(link.members_before(p, {sid}), "no write since: the answer stands")
+        link.touched({"cls": "log", "project": "p1", "path": "projects/p1/log/testhost.%s.jsonl" % sid})
+        self.assertFalse(link.members_before(p, {sid}), "its own write (a join): looked for again")
+        self.assertEqual(len(asked), 2)
+        link.synced_at["p1"] = link.sync_asked.pop("p1")[2]
+        self.assertTrue(link.members_before(p, {sid}))
+        with open(os.path.join(p.home, "log", "testhost.%s.jsonl" % sid), "a") as f:
+            f.write("{}\n")   # a join, no touch told of it yet
+        self.assertFalse(link.members_before(p, {sid}), "its writer moved since the answer: looked for again")
 
 
 class Window(Machine):

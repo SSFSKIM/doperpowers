@@ -822,6 +822,26 @@ def snapshot_page(hl, after=None):
     return page, None
 
 
+def writer_files(project, sid):
+    """The stat keys of the session's writer files in the project's log (its
+    plain writer and its audience streams): a negative answer about its
+    membership (members_before's `unlisted`) holds only while these stand,
+    so a join written since is looked for again, whatever told of it first."""
+    out = []
+    try:
+        with os.scandir(os.path.join(project.home, "log")) as it:
+            for entry in it:
+                if sid in entry.name and entry.name.endswith(".jsonl"):
+                    try:
+                        st = entry.stat()
+                        out.append((entry.name, st.st_ino, st.st_size, st.st_mtime_ns))
+                    except OSError:
+                        out.append((entry.name, None))
+    except OSError:
+        return None   # unreadable: no answer stands on it (members_before never takes None as standing)
+    return tuple(sorted(out))
+
+
 def joined_dirs(here):
     """The directories a project's sessions joined from here, in order, as
     the plane's read holds them ({session: cwd}, Plane.here): what of that
@@ -970,7 +990,8 @@ class Link:
         self.next_member_whole = 0.0  # RL10: when every one is read again, whatever its inputs (Plane.stale)
         self.member_known = {}    # RL10: project id → project, every project known here as last listed (members)
         self.transitions_failing = ""   # complete_transitions' failure as last said
-        self.unlisted = set()     # RL10: (project id, session) a writer named and its rows did not, since that listing
+        self.unlisted = {}        # RL10: (project id, session) a writer named and its rows did not → its writer files
+                                  # then (writer_files): the answer stands only while they have not moved
         self.asks = {}            # RL10: a `words?` or `reach?` id → what it asked (ask_words), until answered or due
         self.asked = {}           # RL10: (project id, session, writer) → the id of its one ask out, of either kind;
         #                           a channel's request's under its event_key (CH1's M7: ask_requests)
@@ -2609,7 +2630,9 @@ class Link:
         if not sessions:
             return True
         pid = project.id
-        missing = {sid for sid in sessions if sid not in self.members_sent and (pid, sid) not in self.unlisted}
+        missing = {sid for sid in sessions if sid not in self.members_sent
+                   and not (self.unlisted.get((pid, sid)) is not None
+                            and self.unlisted[(pid, sid)] == writer_files(project, sid))}
         if missing and self.feed is not None:
             # On the projection a session the rows lack may be one whose join the feed has not told yet (E5's
             # causality rule: not yet seen is not absent): the project's rows are asked for as its files give them
@@ -2620,12 +2643,14 @@ class Link:
                 if not self.ask_sync(project, absent):
                     return False
             self.member_known.setdefault(pid, project)
-            self.unlisted.update((pid, sid) for sid in missing if sid not in self.plane.member_rows.get(pid, {}))
+            self.unlisted.update(((pid, sid), writer_files(project, sid)) for sid in missing
+                                 if sid not in self.plane.member_rows.get(pid, {}))
         elif missing:
             sminos.forget_caches()   # the engine's records as they are now (Plane.tick)
             self.plane.refresh(project)
             self.member_known.setdefault(pid, project)
-            self.unlisted.update((pid, sid) for sid in missing if sid not in self.plane.member_rows.get(pid, {}))
+            self.unlisted.update(((pid, sid), writer_files(project, sid)) for sid in missing
+                                 if sid not in self.plane.member_rows.get(pid, {}))
         changed = bool(missing)
         for sid in sessions:
             at = self.members_sent[sid]["project"] if sid in self.members_sent else pid
@@ -3072,7 +3097,7 @@ class Link:
             else:
                 self.plane.read_now(p)   # the feed's rows of it after a sync (its own reconciliation is daemon run's)
             self.member_known.setdefault(p.id, p)
-        self.unlisted.discard((project.id, session))
+        self.unlisted.pop((project.id, session), None)
         self.publish_members(time.monotonic())
         return under()
 
@@ -3445,7 +3470,7 @@ class Link:
             self.resync_words()
         if ch.rows and not ch.rebased:
             # New evidence of these projects' members: a session found unlisted there is looked for again.
-            self.unlisted = {(pid, sid) for pid, sid in self.unlisted if pid not in ch.rows}
+            self.unlisted = {k: v for k, v in self.unlisted.items() if k[0] not in ch.rows}
             self.fed_rows(ch.rows)
             w.presence |= ch.rows
             w.words |= ch.rows
@@ -3511,6 +3536,11 @@ class Link:
             if pid:
                 w.projects.add(pid)
                 w.words.add(pid)
+                if self.unlisted:
+                    # A session found no member here was found so before this write: a write of its own (a
+                    # join) is newer evidence, so it is looked for again, its upload waiting for a fresh read.
+                    name = path.rsplit("/", 1)[-1]
+                    self.unlisted = {k: v for k, v in self.unlisted.items() if k[0] != pid or k[1] not in name}
                 if pid not in self.opened and sminos.is_channel_id(pid):
                     # A channel this machine left: a request or a message written in it brings it back
                     # (may_leave), which only a scan decides; nothing else names it (the high review, M4).
