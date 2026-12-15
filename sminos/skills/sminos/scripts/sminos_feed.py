@@ -82,6 +82,18 @@ AGES = ("state_age", "active_age", "charge_age", "summary_age")
 TUPLES = ("former", "owners", "thread_sessions", "channels")
 
 
+def registered_strictly(pid):
+    """(the project registered as `pid`, or None where none is; whether its
+    registration was read): a sync answers only once it was, so a
+    registration that could not be read is never told as no project."""
+    if not isinstance(pid, str):
+        return None, True
+    try:
+        return sminos.known_project_strictly(pid), True
+    except sminos.PositionsUnread:
+        return None, False
+
+
 def sock_path(home=None):
     return os.path.join(home or sminos.root(), "daemon", SOCK_NAME)
 
@@ -892,10 +904,9 @@ class Local:
             self.producer.flush()
 
     def sync(self, ident, project):
-        p = sminos.known_project(project) if isinstance(project, str) else None
-        whole = True
+        p, whole = registered_strictly(project)
         if p is not None:
-            whole = self.p.logs.sync(p)
+            whole = self.p.logs.sync(p) and whole
             self.producer.mark_pid(p.id)
         self.pending.append((ident, p.id if p is not None else None, whole))
         self.step()

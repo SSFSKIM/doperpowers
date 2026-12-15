@@ -303,6 +303,25 @@ class Syncs(unittest.TestCase):
         loop.feed_flush()
         self.assertEqual(answered, ["s3"])
 
+    def test_a_sync_whose_registration_could_not_be_read_is_left_unanswered(self):
+        import sminos
+        import sminos_loop
+        loop = sminos_loop.Loop.__new__(sminos_loop.Loop)
+        loop.logs = types.SimpleNamespace(sync=lambda p: True)
+        loop.known, loop.turns, loop.rows_owed = {}, {}, set()
+        answered = []
+        loop.feed = types.SimpleNamespace(mark_pid=lambda pid: None, flush=lambda: None, failed=set(),
+                                          synced=lambda sub, ident: answered.append(ident))
+        pid = "0e000000-0000-4000-8000-000000000001"
+        with mock.patch.object(sminos, "known_project_strictly", side_effect=sminos.PositionsUnread("torn")):
+            loop.syncs = [("sub", "s1", pid)]
+            loop.feed_flush()
+        self.assertEqual(answered, [], "an unreadable registration is no answer that it is none")
+        with mock.patch.object(sminos, "known_project_strictly", return_value=None):
+            loop.syncs = [("sub", "s2", pid)]
+            loop.feed_flush()
+        self.assertEqual(answered, ["s2"], "none registered: the answer is that")
+
     def test_the_member_layer_says_a_read_was_not_whole(self):
         import sminos_members
         home = tempfile.mkdtemp(prefix="p", dir=BASE)
