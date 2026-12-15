@@ -196,7 +196,10 @@ class Trust(Rig):
     def hello(self):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.connect(self.server.path)
-        s.sendall(b'{"t":"hello","v":1}\n')
+        try:
+            s.sendall(b'{"t":"hello","v":1}\n')
+        except BrokenPipeError:
+            pass   # a peer refused at its accept is answered and closed before its hello is read
         s.settimeout(10)
         line = s.makefile("rb").readline()
         s.close()
