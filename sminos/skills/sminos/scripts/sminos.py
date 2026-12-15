@@ -2910,7 +2910,7 @@ def project_tiers(q):
     return out
 
 
-def _name_tiers(q):
+def _name_tiers(q, known=None):
     """(tiers, clash): project_tiers' lookup over every log known here
     (known_logs), and the logs of the first tier it consults that holds
     several (the tiers before it in `tiers`), rather than an exit. An id
@@ -2921,8 +2921,9 @@ def _name_tiers(q):
     in no tier: a name a channel answers to along with any other log, a
     second channel included, is a clash of every log of that name; a name
     only one channel answers to names it. Among projects alone the tiers,
-    their order and their clash are today's."""
-    known = known_logs()
+    their order and their clash are today's. `known`: known_logs() as the
+    caller holds it (daemon run's index of them, sminos_executor.Queries)."""
+    known = known_logs() if known is None else known
     hits = [p for p in known if p.id == q]
     if hits:
         return hits[:1], []
@@ -2984,6 +2985,8 @@ def names_channel(q):
     channels (the verb's own lookup refuses that clash where it did)."""
     if is_channel_id(q):
         return known_project(q) or make_project(q, q, "", "")
+    if SERVED and SERVED[0].names_channel(q) is False:
+        return None   # daemon run's index of the registrations: no channel, and no clash one is in
     out, clash = _name_tiers(q)
     if clash:
         if any(is_channel_id(p.id) for p in clash):
@@ -11154,6 +11157,12 @@ def _resolve_tag(project, t):
     A qualifier that names a channel is sminos_channels.speak's, which
     cmd_say enters before any tag reaches here; project_tiers refuses one."""
     raw, name, short = t["raw"], t["name"], t["short"]
+    if SERVED:
+        # A child of daemon run's executor: the one member the projection's fresh rows give for these tiers, else
+        # (none, several, another form) the tiers below, today's code here (sminos_executor's Served.resolve).
+        got = SERVED[0].resolve(sys.modules[__name__], project, t, os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+        if got is not None:
+            return got
     if t["project"]:
         tiers = project_tiers(t["project"])
         if not tiers:
@@ -12094,7 +12103,13 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
     thread's delivery record. One whose record here does not hold the
     channel is told so, and nothing is delivered to it."""
     chans = channels_module() if is_channel_id(dest.id) else None
-    by_session = {m.session: m for m in members(dest)} if chans is None else {}
+    served = SERVED[0] if SERVED and chans is None else None
+    resolved = [served.row(dest, r["session"]) for r in recipients] if served is not None else [None]
+    if None not in resolved:
+        # Each recipient's row as daemon run resolved it for this call (sminos_executor): no view of the log here.
+        by_session = {m.session: m for m in resolved}
+    else:
+        by_session = {m.session: m for m in members(dest)} if chans is None else {}
     held_for = []
     for r in recipients:
         o = None
@@ -12118,7 +12133,13 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
                 continue
             member = o.member if o is not None else None
         try:
-            result = deliver_next(dest, member, due=True, owing=o) if member else {"outcomes": []}
+            result = None
+            if served is not None and member and o is None:
+                # daemon run's pass for this call, from its index of the log (sminos_executor's Served.deliver);
+                # None (no daemon, or no answer within today's bound for a push) is today's pass here.
+                result = served.deliver(dest, member, writer, e["seq"])
+            if result is None:
+                result = deliver_next(dest, member, due=True, owing=o) if member else {"outcomes": []}
         except DeliveryUnreadable:
             result = {"outcomes": []}   # the thread's delivery record cannot be read: the daemon's pass defers too
         session = o.session if o is not None else member.session if member else ""
@@ -12145,6 +12166,12 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
         if mine:
             woken = {"woken": "sent (woken)", "woken?": "sent? (woken)"}   # §5: a live push's words, woken
             print("%s: %s" % (name(r), woken.get(mine[0], mine[0])))
+            continue
+        if any(ev["writer"] == writer and ev["seq"] == e["seq"] for ev in result.get("gated", ())):
+            # This very event left to the endpoint by its pass, before the settlement's look: the endpoint's verdict
+            # may have settled it by then (at once when daemon run's pass made it, sminos_executor).
+            print("%s: %s" % (name(r), WORDS_RECORDED))
+            nudge_daemon()
             continue
         if member and (settled_already(dest, session, writer, e["seq"]) if o is None
                        else e["seq"] <= _delivery(record(), writer)["settled"]):
@@ -16227,7 +16254,13 @@ def reply_line(session, project=""):
     if not valid_name(project):
         project = ""
     return '[To reply, run in Bash: %s say "@%s%s <your reply>"]' % (
-        shlex.quote(os.path.join(SCRIPT_DIR, "sminos")), "%s/" % project if project else "", session[:8])
+        shlex.quote(os.path.join(getattr(REPLY_CLI, "dir", None) or SCRIPT_DIR, "sminos")),
+        "%s/" % project if project else "", session[:8])
+
+
+# A thread's own CLI for reply_line: daemon run's delivery pass for a sender's call (sminos_loop.Deliveries, a say
+# served by its executor, M6 of the events spec) names the CLI that sender ran, as that call's own push would have.
+REPLY_CLI = threading.local()
 
 
 def peer_envelope(text, sender="", reply_to="", project=""):
@@ -24193,6 +24226,16 @@ class _PublicChoices(dict):
         return (k for k in dict.__iter__(self) if k not in self.private)
 
 
+# The parser built once by daemon run's executor before it forks (sminos_executor): a child parses with it as main
+# would with its own. Empty, main builds one.
+_PARSER = []
+
+# In a child of daemon run's executor alone (sminos_executor, the events spec's M6): its Served, which answers what
+# say reads from the whole fleet or log from daemon run's projection (names_channel, _resolve_tag, deliver_say); each
+# answer None is today's code here. Empty everywhere else.
+SERVED = []
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="sminos", add_help=False)
     sub = p.add_subparsers(dest="cmd")
@@ -24678,7 +24721,7 @@ def main(argv=None):
     if not argv or argv[0] in ("-h", "--help", "help"):
         usage()
         sys.exit(0 if argv else EXIT_USAGE)
-    parser = build_parser()
+    parser = _PARSER[0] if _PARSER else build_parser()
     try:
         a = parser.parse_args(argv)
     except SystemExit:

@@ -3412,14 +3412,23 @@ def cmd_run(a):
                               "projection of its own" % (os.getpid(), e))
     uplink = UplinkSupervisor()
     uplink.start()
+    executor = None
+    if looping and sminos.sibling_module("sminos_executor").enabled():
+        # The thin CLI's executor (sminos_executor, M6 of the events spec): today's verbs, warm, in each caller's
+        # context; SMINOS_THIN=0 in this environment starts none, and every CLI takes today's path.
+        executor = sminos.sibling_module("sminos_executor").Supervisor(sminos.daemon_log)
+        executor.start()
     watch = profile.Watch("run")   # `daemon profile --of run`: looked for at a new nudge only
     try:
         if looping:
             # The tick replaced by facts, obligations and deadlines (sminos_loop, M3 of the events spec);
             # SMINOS_DAEMON_LOOP=tick keeps today's loop below.
-            got = run_loop(waiter, interval, stop, watch, code, uplink, feed)
+            got = run_loop(waiter, interval, stop, watch, code, uplink, feed, executor)
             if got is True:
                 return
+            if executor is not None:
+                executor.stop()   # the tick serves no thin call: no queries, so none is taken
+                executor = None
             if got != "tick":
                 stop.append(True)
             elif feed is not None:
@@ -3473,6 +3482,8 @@ def cmd_run(a):
                 time.sleep(0.05)
     finally:
         uplink.stop()
+        if executor is not None:
+            executor.stop()
         if feed is not None:
             feed.close()
         if waiter is not None:
@@ -3481,7 +3492,7 @@ def cmd_run(a):
     sminos.daemon_log("daemon run stopped (pid %d)" % os.getpid())
 
 
-def run_loop(waiter, interval, stop, watch, code, uplink, feed=None):
+def run_loop(waiter, interval, stop, watch, code, uplink, feed=None, executor=None):
     """`daemon run` on the projection (sminos_loop.Loop) until SIGTERM or a
     change of its code, which, once its scripts hold still, stops the
     uplink and restarts in place as the tick's loop does. Its code is
@@ -3489,7 +3500,7 @@ def run_loop(waiter, interval, stop, watch, code, uplink, feed=None):
     True when it returned because the restart in place failed or was
     refused (the caller exits); "tick" when the loop never started (its
     waiter failed or was not ready: the caller runs the tick's loop)."""
-    loop = sminos.sibling_module("sminos_loop").Loop(waiter, interval=interval, feed=feed)
+    loop = sminos.sibling_module("sminos_loop").Loop(waiter, interval=interval, feed=feed, queries=executor is not None)
     loop.watch = watch
     looked = [time.time()]
 
@@ -3524,6 +3535,8 @@ def run_loop(waiter, interval, stop, watch, code, uplink, feed=None):
     if stop:
         return False
     sheet_file(False)
+    if executor is not None:
+        executor.stop()
     if feed is not None:
         feed.close()
     waiter.stop()
@@ -3597,13 +3610,14 @@ def service_env():
     DEVCLOUD_PROFILE) when this environment sets them, since the census
     asks devcloud, whose exit 6 is only as good as the environment it was
     asked in (T1's M5). SMINOS_DAEMON_LOOP, SMINOS_UPLINK_LOOP,
-    SMINOS_TASKS_STATUS and SMINOS_BRIDGE_PUSH when set: the rollbacks to the
-    tick's loop, the polling uplink, the mods' own `task status` and the
-    bridges' probes (`SMINOS_DAEMON_LOOP=tick sminos daemon install`, then
-    the service reloaded) hold for the service it installs."""
+    SMINOS_TASKS_STATUS, SMINOS_BRIDGE_PUSH and SMINOS_THIN when set: the
+    rollbacks to the tick's loop, the polling uplink, the mods' own `task
+    status`, the bridges' probes and today's CLI path (no executor)
+    (`SMINOS_DAEMON_LOOP=tick sminos daemon install`, then the service
+    reloaded) hold for the service it installs."""
     env = {"SMINOS_HOME": sminos.root(), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
     for k in ("DAEMON_HOST", "DEVCLOUD_SEED_FILE", "DEVCLOUD_PROFILE", "SMINOS_DAEMON_LOOP", "SMINOS_UPLINK_LOOP",
-              "SMINOS_TASKS_STATUS", "SMINOS_BRIDGE_PUSH"):
+              "SMINOS_TASKS_STATUS", "SMINOS_BRIDGE_PUSH", "SMINOS_THIN"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     for k in sminos.gateway_env_keys():

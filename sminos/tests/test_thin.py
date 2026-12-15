@@ -1,0 +1,803 @@
+#!/usr/bin/env python3
+"""The thin CLI (M6 of docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md:
+E7, acceptance item 7 and item 4's `say` leg): the common verbs served by
+`daemon run`'s executor (sminos_executor) through sminos_thin, compared with
+today's path (SMINOS_THIN=0) in the same home, on a real `daemon run`.
+
+Hermetic: HOME and SMINOS_HOME are temporary, fresh for each test
+(test_threads.Machine); sessions are `sleep` processes with engine records
+and inbox stand-ins. Each CLI call is a real process through sminos_cli.py.
+Run: python3 -B sminos/tests/test_thin.py
+"""
+import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+# A home under /tmp: macOS's own temporary directory is deep enough that a poke's socket path (daemon/poke/run.sock)
+# passes AF_UNIX's 104 bytes, and these tests time what pokes make fast.
+if sys.platform == "darwin" and os.path.isdir("/tmp"):
+    os.environ["TMPDIR"] = "/tmp"
+    import tempfile
+    tempfile.tempdir = None
+
+from test_threads import SCRIPTS, sminos  # noqa: E402
+from test_threads_stopped import wait_for  # noqa: E402
+from test_loop import Daemon  # noqa: E402
+import sminos_executor as X  # noqa: E402
+import test_tasks  # noqa: E402
+import test_threads  # noqa: E402
+
+CLI_MAIN = os.path.join(SCRIPTS, "sminos_cli.py")
+IS_MAC = sys.platform == "darwin"
+
+
+def norm(text):
+    """Output with what differs between two runs of one verb made the same: event refs, ages and times, and
+    which deliverer took a say's event (today's own push, or daemon run's pass its poke woke, whose lines are
+    sminos.DELIVERED_ELSEWHERE and SETTLED_UNSEEN: a race today's path runs on every call)."""
+    text = re.sub(r": (sent|%s|%s)$" % (re.escape(sminos.DELIVERED_ELSEWHERE),
+                                       re.escape(sminos.SETTLED_UNSEEN).replace("%s", r"\S+")),
+                  ": DELIVERED", text, flags=re.M)
+    text = re.sub(r"\b[0-9a-f]{8}:\d+\b|\b[\w.-]+/human:\d+\b", "REF", text)
+    text = re.sub(r"\(\d+[smhd]\)|\b\d+\.\d+\b", "AGE", text)   # an age, list's (12s) or --json's seconds
+    return re.sub(r"\d\d:\d\d:\d\d", "TIME", text)
+
+
+class Thin(Daemon):
+    """A real `daemon run` and its executor over the test's home."""
+
+    def setUp(self):
+        super().setUp()
+        self.trace = os.path.join(self.home, "thin-trace.jsonl")
+
+    def daemon_log(self):
+        try:
+            with open(os.path.join(self.home, "daemon.out")) as f:
+                out = f.read()[-3000:]
+        except OSError:
+            out = ""
+        return super().daemon_log() + "\n--- daemon.out:\n" + out
+
+    def start_daemon(self, **env):
+        env.setdefault("SMINOS_WAITER_INJECT", "1")   # thin_figures forces a status write (a pass)
+        proc = super().start_daemon(**env)
+        if env.get("SMINOS_THIN") != "0":
+            sock = os.path.join(os.environ["SMINOS_HOME"], "daemon", "cli.sock")
+            self.assertTrue(wait_for(lambda: _connectable(sock), 30), "the executor serves: %s" % self.daemon_log())
+            qsock = os.path.join(os.environ["SMINOS_HOME"], "daemon", "query.sock")
+            self.assertTrue(wait_for(lambda: _connectable(qsock), 30), "the queries are served")
+        return proc
+
+    def run_cli(self, *argv, sid=None, thin=True, cwd=None, env=None, stdin=None, timeout=60, argv0=CLI_MAIN):
+        e = dict(os.environ)
+        e.pop("CLAUDE_CODE_SESSION_ID", None)
+        if sid:
+            e["CLAUDE_CODE_SESSION_ID"] = sid
+        e["SMINOS_THIN_TRACE"] = self.trace
+        if not thin:
+            e["SMINOS_THIN"] = "0"
+        e.update(env or {})
+        r = subprocess.run([sys.executable, "-B", argv0] + list(argv), cwd=cwd or self.root, env=e,
+                           capture_output=True, text=True, input=stdin, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+
+    def traced(self):
+        try:
+            with open(self.trace) as f:
+                return [json.loads(line) for line in f if line.strip()]
+        except OSError:
+            return []
+
+    def last_trace(self):
+        rows = self.traced()
+        return rows[-1] if rows else {}
+
+    def events(self, p=None, kinds=("say", "human")):
+        sminos.forget_caches()
+        return [e for e in sminos.log_read(p or self.p) if e["kind"] in kinds]
+
+
+def _connectable(path):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(1)
+    try:
+        s.connect(path)
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+class SayTest(Thin):
+
+    def test_a_session_say_is_today_s(self):
+        """A session's tagged say, served and today's, in one home: the same lines, the same event, delivered."""
+        a, _ = self.opened("alpha", inbox=True)
+        b, _ = self.opened("beta", inbox=True)
+        self.start_daemon()
+        code, out, err = self.run_cli("say", "@beta hello there", sid=a, env={"SMINOS_THIN_DEBUG": "1"})
+        self.assertTrue(self.last_trace().get("served"), self.traced())
+        code0, out0, err0 = self.run_cli("say", "@beta hello there", sid=a, thin=False)
+        self.assertEqual((code, norm(out), norm(err)), (code0, norm(out0), norm(err0)))
+        said = [e for e in self.events() if e.get("text") == "@beta hello there"]
+        self.assertEqual(len(said), 2)
+        for e in said:
+            e.pop("seq"), e.pop("ts")
+        self.assertEqual(said[0], said[1])
+        self.assertTrue(wait_for(lambda: len([c for c in self.inbox(b) if "hello there" in c]) == 2, 10))
+        thin = self.thin_figures()
+        self.assertEqual((thin.get("one"), thin.get("deliver")), (1, 1), thin)
+
+    def thin_figures(self):
+        """The loop's thin figures (sminos_executor.Queries.stats) as of now: a pass asked, which writes them."""
+        before = os.stat(self.status_path()).st_mtime_ns if os.path.exists(self.status_path()) else 0
+        sminos.sibling_module("sminos_projection").send_inject("sweep")
+        wait_for(lambda: os.path.exists(self.status_path()) and os.stat(self.status_path()).st_mtime_ns != before, 5)
+        return self.loop_figures().get("thin", {})
+
+    def status_path(self):
+        return os.path.join(os.environ["SMINOS_HOME"], "daemon", "waiter.json")
+
+    def test_a_persons_say_is_today_s(self):
+        """No session in the caller's environment: a person's words, served as today's."""
+        self.opened("alpha", inbox=True)
+        b, _ = self.opened("beta", inbox=True)
+        self.start_daemon()
+        code, out, err = self.run_cli("say", "@beta from a person")
+        self.assertTrue(self.last_trace().get("served"), self.traced())
+        code0, out0, err0 = self.run_cli("say", "@beta from a person", thin=False)
+        self.assertEqual((code, norm(out), norm(err)), (code0, norm(out0), norm(err0)))
+        said = [e for e in self.events() if e.get("text") == "@beta from a person"]
+        self.assertEqual(len(said), 2, said)
+        for e in said:
+            e.pop("seq"), e.pop("ts")
+        self.assertEqual(said[0], said[1])
+        self.assertTrue(wait_for(lambda: len([c for c in self.inbox(b) if "from a person" in c]) == 2, 10))
+
+    def test_concurrent_callers_each_append_once_and_are_delivered_once(self):
+        a, _ = self.opened("alpha", inbox=True)
+        b, _ = self.opened("beta", inbox=True)
+        self.start_daemon()
+        results = {}
+
+        def one(i):
+            results[i] = self.run_cli("say", "@beta burst %d" % i, sid=a)
+        ts = [threading.Thread(target=one, args=(i,)) for i in range(8)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertTrue(all(r[0] == 0 for r in results.values()), results)
+        self.assertTrue(all(r["served"] for r in self.traced()), self.traced())
+        texts = [e["text"] for e in self.events()]
+        for i in range(8):
+            self.assertEqual(texts.count("@beta burst %d" % i), 1, texts)
+        self.assertTrue(wait_for(lambda: len([c for c in self.inbox(b) if "burst" in c]) >= 8, 15), self.inbox(b))
+        got = self.inbox(b)
+        for i in range(8):
+            self.assertEqual(len([c for c in got if ("burst %d" % i) in c]), 1, got)
+
+    def test_a_stalled_inbox_answers_within_today_s_bound(self):
+        """The recipient's inbox accepts and never reads: the say returns as today's inline push does, with
+        its pending line, within DELIVER_WAIT, and the event is appended once."""
+        a, _ = self.opened("alpha", inbox=True)
+        b, bproc = self.opened("beta")
+        path = os.path.join(self.home, "st.sock")
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(path)
+        srv.listen(8)
+        held = []
+        stop = threading.Event()
+
+        def accept():
+            srv.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    held.append(srv.accept()[0])
+                except OSError:
+                    pass
+        th = threading.Thread(target=accept, daemon=True)
+        th.start()
+        self.addCleanup(lambda: (stop.set(), th.join(), srv.close(), [c.close() for c in held]))
+        self.peer_set(bproc, messagingSocketPath=path)
+        self.start_daemon()
+        text = "x" * 400000
+        began = time.monotonic()
+        code, out, err = self.run_cli("say", "-", sid=a, stdin="@beta " + text)
+        took = time.monotonic() - began
+        self.assertTrue(self.last_trace().get("served"), self.traced())
+        self.assertEqual(code, 0, err)
+        self.assertLess(took, X.DELIVER_WAIT + 3, (out, err))
+        self.assertEqual(len([e for e in self.events() if e.get("text", "").endswith(text)]), 1)
+        self.assertIn("beta", out + err)
+
+
+class FallbackTest(Thin):
+
+    def test_no_daemon_is_today_s_path_whole(self):
+        a, _ = self.opened("alpha", inbox=True)
+        b, _ = self.opened("beta", inbox=True)
+        code, out, err = self.run_cli("say", "@beta no daemon", sid=a)
+        self.assertEqual(self.last_trace().get("served"), False, self.traced())
+        self.assertIn("no executor", self.last_trace()["why"])
+        code0, out0, err0 = self.run_cli("say", "@beta no daemon", sid=a, thin=False)
+        self.assertEqual((code, norm(out), norm(err)), (code0, norm(out0), norm(err0)))
+        self.assertTrue(wait_for(lambda: len([c for c in self.inbox(b) if "no daemon" in c]) == 2, 10))
+
+    def test_the_lever_in_the_daemons_environment_serves_none(self):
+        a, _ = self.opened("alpha", inbox=True)
+        self.opened("beta", inbox=True)
+        self.start_daemon(SMINOS_THIN="0")
+        time.sleep(1)
+        self.assertFalse(os.path.exists(os.path.join(os.environ["SMINOS_HOME"], "daemon", "cli.sock")))
+        code, out, err = self.run_cli("say", "@beta lever", sid=a)
+        self.assertEqual((code, self.last_trace().get("served")), (0, False), (out, err))
+
+    def test_an_interpreter_setting_the_executor_lacks_is_refused(self):
+        a, _ = self.opened("alpha", inbox=True)
+        self.opened("beta", inbox=True)
+        self.start_daemon()
+        code, out, err = self.run_cli("say", "@beta pythonpath", sid=a, env={"PYTHONPATH": self.home})
+        self.assertEqual((code, self.last_trace().get("served")), (0, False), (out, err))
+        self.assertIn("PYTHONPATH", self.last_trace()["why"])
+
+    def test_a_copy_of_the_same_code_is_served_and_its_reply_line_names_the_copy(self):
+        """A byte-identical copy of the scripts elsewhere is the same code: served, and what the verb names of
+        its own CLI (a reply line in the recipient's frame) names the copy, as today's process would."""
+        a, _ = self.opened("alpha", inbox=True)
+        b, _ = self.opened("beta", inbox=True)
+        copy = os.path.join(self.home, "copy")
+        shutil.copytree(SCRIPTS, copy, ignore=shutil.ignore_patterns("__pycache__"))
+        self.start_daemon()
+        code, out, err = self.run_cli("say", "@beta via the copy", sid=a,
+                                      env={}, cwd=None, argv0=os.path.join(copy, "sminos_cli.py"))
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.last_trace().get("served"), self.traced())
+        self.assertTrue(wait_for(lambda: any("via the copy" in c for c in self.inbox(b)), 10))
+        frame = next(c for c in self.inbox(b) if "via the copy" in c)
+        # Today's frame names whichever install delivered it first: the caller's own push, or daemon run's pass
+        # that its append's poke woke. Served, the same two: the pass the call's ask began names the caller's.
+        self.assertTrue(copy in frame or SCRIPTS in frame, frame)
+        code0, out0, err0 = self.run_cli("say", "@beta via the copy", sid=a, thin=False,
+                                         argv0=os.path.join(copy, "sminos_cli.py"))
+        self.assertEqual((code, norm(out), norm(err)), (code0, norm(out0), norm(err0)))
+        self.assertTrue(wait_for(lambda: len([c for c in self.inbox(b) if "via the copy" in c]) == 2, 10))
+
+    def test_other_code_is_refused_and_runs_today_s_path(self):
+        a, _ = self.opened("alpha", inbox=True)
+        b, _ = self.opened("beta", inbox=True)
+        copy = os.path.join(self.home, "other")
+        shutil.copytree(SCRIPTS, copy, ignore=shutil.ignore_patterns("__pycache__"))
+        with open(os.path.join(copy, "sminos.py"), "a") as f:
+            f.write("\n# another version\n")
+        self.start_daemon()
+        code, out, err = self.run_cli("say", "@beta other code", sid=a, argv0=os.path.join(copy, "sminos_cli.py"))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.last_trace().get("served"), False, self.traced())
+        self.assertIn("not the executor's code", self.last_trace()["why"])
+        self.assertTrue(wait_for(lambda: any("other code" in c for c in self.inbox(b)), 10))
+
+
+class FreshnessTest(Thin):
+
+    def test_an_older_copys_rename_on_a_cold_writer_is_seen_by_the_next_say(self):
+        """E7's freshness against writes (acceptance item 7): gamma's own writer is cold (untouched past
+        HOT_FOR, so on macOS no descriptor watches it), and an older copy, which pokes nothing, appends gamma's
+        rename to `beta` there, making @beta ambiguous. The next served say to @beta refuses as today's does
+        (exit 4, nothing appended), never a unique send on the projection as it stood before the write."""
+        a, _ = self.opened("alpha", inbox=True)
+        b, _ = self.opened("beta", inbox=True)
+        g, gproc = self.live(name="gamma", inbox=True)
+        self.peer_set(gproc, nameSource="derived")   # a name its human never gave: a rename in the log holds
+        self.transcript(g)
+        self.reconcile()
+        self.age_writers(1200)
+        self.start_daemon()
+        code, out, err = self.run_cli("say", "@beta before", sid=a)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.last_trace().get("served"), self.traced())
+        self.assertTrue(wait_for(lambda: any("before" in c for c in self.inbox(b)), 10))
+        self.age_writers(1200)
+        time.sleep(0.3)
+        self.write_own(g, [{"kind": "renamed", "alias": "beta", "name_source": "user"}])
+        n = len(self.events())
+        code, out, err = self.run_cli("say", "@beta after", sid=a)
+        self.assertTrue(self.last_trace().get("served"), self.traced())
+        self.assertEqual(self.events()[n:], [], "nothing appended")
+        self.assertEqual(code, 4, (out, err))
+        self.assertIn("ambiguous", err)
+        code0, out0, err0 = self.run_cli("say", "@beta after", sid=a, thin=False)
+        self.assertEqual((code, out, err), (code0, out0, err0))
+
+    def age_writers(self, seconds):
+        d = os.path.dirname(sminos.writer_path(self.p, sminos.writer_id("x")))
+        t = time.time() - seconds
+        for name in os.listdir(d):
+            os.utime(os.path.join(d, name), (t, t))
+
+
+class AcceptanceTest(Thin):
+
+    def test_a_child_ended_after_go_is_an_unknown_outcome_never_run_again(self):
+        a, _ = self.opened("alpha", inbox=True)
+        self.opened("beta", inbox=True)
+        self.start_daemon()
+        e = dict(os.environ, CLAUDE_CODE_SESSION_ID=a, SMINOS_THIN_TRACE=self.trace)
+        p = subprocess.Popen([sys.executable, "-B", CLI_MAIN, "say", "-"], cwd=self.root, env=e,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
+        child = self.served_child()
+        os.kill(child, signal.SIGKILL)
+        out, err = p.communicate("@beta never\n", timeout=20)
+        self.assertEqual(p.returncode, 4, err)
+        self.assertIn("not known", err)
+        time.sleep(1)
+        self.assertFalse(any("never" in (e.get("text") or "") for e in self.events()))
+        self.assertEqual(len([r for r in self.traced() if r["verb"] == "say"]), 1, "never resubmitted")
+
+    def test_a_caller_gone_after_go_ends_its_child_before_it_acts_further(self):
+        a, _ = self.opened("alpha", inbox=True)
+        self.opened("beta", inbox=True)
+        self.start_daemon()
+        e = dict(os.environ, CLAUDE_CODE_SESSION_ID=a, SMINOS_THIN_TRACE=self.trace)
+        r, w = os.pipe()
+        p = subprocess.Popen([sys.executable, "-B", CLI_MAIN, "say", "-"], cwd=self.root, env=e,
+                             stdin=r, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.close(r)
+        child = self.served_child()
+        p.kill()
+        p.wait()
+        self.assertTrue(wait_for(lambda: not _alive(child), 10), "the child ended with its caller")
+        try:
+            os.write(w, b"@beta orphaned\n")
+        except BrokenPipeError:
+            pass   # no reader left: the child is gone
+        os.close(w)
+        time.sleep(1)
+        self.assertFalse(any("orphaned" in (e.get("text") or "") for e in self.events()))
+
+    def served_child(self):
+        """The executor's child serving the one call in flight (a `say -` reading its stdin)."""
+        status = os.path.join(os.environ["SMINOS_HOME"], "daemon", "executor.json")
+        with open(status) as f:
+            ex = json.load(f)["pid"]
+        found = []
+
+        def one():
+            out = subprocess.run(["pgrep", "-P", str(ex)], capture_output=True, text=True).stdout.split()
+            found[:] = [int(x) for x in out]
+            return len(found) == 1
+        self.assertTrue(wait_for(one, 10), found)
+        time.sleep(0.3)   # past `go`: the child is reading the caller's stdin
+        return found[0]
+
+
+class ContextTest(Thin):
+
+    def test_who_and_list_are_byte_for_byte_today_s(self):
+        a, _ = self.opened("alpha", inbox=True)
+        self.opened("beta", inbox=True)
+        self.start_daemon()
+        for argv in (("who",), ("who", "--session"), ("who", "beta"), ("list",), ("list", "--json"),
+                     ("list", "--here"), ("who", "no-such-one")):
+            for sid in (a, None):
+                with self.subTest(argv=argv, session=bool(sid)):
+                    got = self.run_cli(*argv, sid=sid)
+                    self.assertTrue(self.last_trace().get("served"), self.traced())
+                    today = self.run_cli(*argv, sid=sid, thin=False)
+                    self.assertEqual((got[0], norm(got[1]), norm(got[2])), (today[0], norm(today[1]), norm(today[2])))
+                    self.assertEqual(got[1].count("\n"), today[1].count("\n"))
+
+    def test_a_closed_stdin_is_the_childs_closed_stdin(self):
+        """The caller's descriptors as they were before its socket took the lowest free number."""
+        a, _ = self.opened("alpha", inbox=True)
+        self.opened("beta", inbox=True)
+        self.start_daemon()
+        got = []
+        for thin in (True, False):
+            e = dict(os.environ, CLAUDE_CODE_SESSION_ID=a, SMINOS_THIN_TRACE=self.trace)
+            if not thin:
+                e["SMINOS_THIN"] = "0"
+            done = subprocess.run([sys.executable, "-B", CLI_MAIN, "say", "-"], cwd=self.root, env=e, timeout=30,
+                                  capture_output=True, text=True, stdin=None, preexec_fn=lambda: os.close(0))
+            got.append((done.returncode, done.stdout, done.stderr))
+            if thin:
+                self.assertTrue(self.last_trace().get("served"), self.traced())
+        self.assertEqual(got[0], got[1])
+        self.assertEqual(self.events(), [])
+
+    def test_a_childs_pid_and_parent_are_its_callers(self):
+        """_context makes the caller's pid (from the socket's peer) and its parent (its word) this process's."""
+        code = (
+            "import os, sys, socket; sys.path.insert(0, %r); fd = int(sys.argv[1])\n"
+            "import sminos_executor as X\n"
+            "import sminos\n"
+            "a, b = socket.socketpair()\n"
+            "req = {'fds': [0, 1, 2], 'env': dict(os.environ), 'argv': ['who'], 'scripts': %r, 'ppid': 777}\n"
+            "X._context(sminos, req, [os.dup(0), os.dup(1), os.dup(2)], 4242)\n"
+            "os.write(fd, ('%%d %%d' %% (os.getpid(), os.getppid())).encode())\n" % (SCRIPTS, SCRIPTS))
+        r, w = os.pipe()
+        done = subprocess.run([sys.executable, "-B", "-c", code, str(w)], pass_fds=(w,), timeout=60,
+                              capture_output=True, text=True)
+        os.close(w)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(os.read(r, 100), b"4242 777")
+        os.close(r)
+
+    def test_no_served_verb_reads_its_own_ancestry(self):
+        """Static: os.getppid is read only by the processes that are never a served call (the bridge's child,
+        its holder, the uplink) and by the thin path itself. A new reader is a context the executor does not
+        carry: carry it in _context, or keep its verb off the served list."""
+        readers = set()
+        for name in os.listdir(SCRIPTS):
+            if name.endswith(".py"):
+                with open(os.path.join(SCRIPTS, name)) as f:
+                    if re.search(r"\bgetppid\(", f.read()):
+                        readers.add(name)
+        self.assertLessEqual(readers, {"sminos_bridge.py", "sminos_holder.py", "sminos_holder_deliveries.py",
+                                       "sminos_uplink.py",
+                                       "sminos_thin.py", "sminos_executor.py"}, readers)
+
+    # Where code uses its own pid as the process running rather than as a name for the CLI's process: a signal to
+    # itself, a wait on itself, its own state read by pid or through /proc/self's view of the process (os.getpid
+    # names the caller in a served child, _context). Each place that does, and why no served verb reaches it.
+    SELF = re.compile(r"kill\(os\.getpid\(\)|waitpid\(os\.getpid\(\)|proc_start\(os\.getpid\(\)|"
+                      r"\"-p\", str\(os\.getpid\(\)|/proc/%d\S*\" % os\.getpid\(\)|/proc/self/(environ|cmdline|cwd|exe|stat)|"
+                      r"children_of\(os\.getpid\(\)")
+    SELF_KNOWN = {
+        ("sminos_daemon.py", "proc_start(os.getpid()"),     # census_published: the census child, never a served verb
+        ("sminos_daemon.py", "children_of(os.getpid()"),    # daemon run's own reaping
+    }
+
+    def test_no_served_verb_uses_its_pid_as_the_running_process(self):
+        found = set()
+        for name in os.listdir(SCRIPTS):
+            if name.endswith(".py") and name not in ("sminos_bridge.py", "sminos_holder.py", "sminos_uplink.py"):
+                with open(os.path.join(SCRIPTS, name)) as f:
+                    for m in self.SELF.finditer(f.read()):
+                        found.add((name, m.group(0)))
+        self.assertLessEqual(found, self.SELF_KNOWN, found - self.SELF_KNOWN)
+
+
+class ForkSafetyTest(Thin):
+
+    def test_the_executor_loads_nothing_fork_unsafe_and_a_child_reaches_urllib(self):
+        self.opened("alpha", inbox=True)
+        self.start_daemon()
+        with open(os.path.join(os.environ["SMINOS_HOME"], "daemon", "executor.json")) as f:
+            self.assertEqual(json.load(f)["unsafe"], [])
+        code = (
+            "import os, sys; sys.path.insert(0, %r)\n"
+            "import sminos_executor as X\n"
+            "s = X._import_spied(); s._PARSER[:] = [s.build_parser()]; X._warm(s)\n"
+            "assert not X.unsafe_loaded(), X.unsafe_loaded()\n"
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    import urllib.request; urllib.request.getproxies(); os._exit(0)\n"
+            "print(os.waitpid(pid, 0)[1])\n" % SCRIPTS)
+        out = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=120)
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, "0"), out.stderr)
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+class AnswerRules(unittest.TestCase):
+    """The loop's rules for which pass answers a served say's ask (sminos_executor.Queries)."""
+
+    def test_a_hold_answers_only_from_a_senders_own_pass(self):
+        ev = {"writer": "w", "seq": 3}
+        held = {"outcomes": [[ev, "held:failed"]]}
+        self.assertFalse(X._decides(held, "w", 3, False), "a hint's pass, held by a failed wake's schedule")
+        self.assertTrue(X._decides(held, "w", 3, True), "the sender's own (due) pass")
+        self.assertTrue(X._decides({"outcomes": [[ev, "sent"]]}, "w", 3, False))
+        self.assertFalse(X._decides({"outcomes": [[ev, "sent"]]}, "w", 4, False))
+
+    def test_a_failed_push_from_a_hints_pass_does_not_answer(self):
+        ev = {"writer": "w", "seq": 3}
+        self.assertFalse(X._decides({"outcomes": [[ev, "failed: refused"]]}, "w", 3, False))
+        self.assertTrue(X._decides({"outcomes": [[ev, "failed: refused"]]}, "w", 3, True))
+
+    def test_an_ask_an_earlier_pass_answers_leaves_no_senders_pass_behind(self):
+        import types
+        loop_mod = sminos.sibling_module("sminos_loop")
+        loop = types.SimpleNamespace(deliveries=loop_mod.Deliveries(loop=None, workers=0),
+                                     logs=types.SimpleNamespace(sync=lambda p: None), dirty=lambda *a: None)
+        q = X.Queries(loop)
+        sent = []
+        link = types.SimpleNamespace(put=sent.append)
+        p = sminos.make_project("p1", "p1", "", "")
+        q.deliver(link, {"id": 1, "project": X.pack(p), "session": "s", "writer": "w", "seq": 3, "scripts": "/x"})
+        self.assertIn(("p1", "s"), loop.deliveries.due_keys)
+        job = loop_mod.Job(("p1", "s"), p, None, None, False, None, None)
+        q.done(job, {"outcomes": [({"writer": "w", "seq": 3}, "sent")]}, None, 0, False)   # the poke's own pass
+        self.assertEqual([m["t"] for m in sent], ["result"])
+        self.assertEqual((loop.deliveries.due_keys, loop.deliveries.scripts), (set(), {}))
+
+    def test_words_a_hints_pass_left_to_the_endpoint_answer_the_senders_ask(self):
+        """The verdict may settle them before the sender looks: the pass that gated them says what they are."""
+        gated = {"outcomes": [], "gated": [{"writer": "w", "seq": 3}]}
+        self.assertTrue(X._mentions(gated, "w", 3) and X._decides(gated, "w", 3, False))
+        self.assertFalse(X._mentions(gated, "w", 4))
+
+    def test_a_result_crosses_without_bodies(self):
+        got = X._slim({"delivered": 1, "pending": 0, "outcomes": [({"writer": "w", "seq": 3, "text": "x" * 9999},
+                                                                    "sent")],
+                       "gated": [{"writer": "v", "seq": 1, "text": "y"}]})
+        self.assertEqual(got, {"delivered": 1, "pending": 0, "outcomes": [[{"writer": "w", "seq": 3}, "sent"]],
+                               "gated": [{"writer": "v", "seq": 1}]})
+
+    def test_a_pass_is_numbered_and_made_due_when_it_takes_its_snapshot(self):
+        """A job queued before an ask (its log read before the ask's sync) neither answers the ask nor takes its
+        `due`: the next job made does."""
+        loop_mod = sminos.sibling_module("sminos_loop")
+        d = loop_mod.Deliveries(loop=None, workers=0)   # nothing starts: each job stays queued
+        job = loop_mod.Job(("p", "s"), None, None, None, False, None, None)
+        d.submit(job)
+        after = d.made                     # the ask, made while that job waits
+        d.due_keys.add(("p", "s"))
+        queued = d.queue[0]
+        self.assertEqual((queued[1] > after, queued[2]), (False, False))
+        d.queue.clear()
+        d.submit(job)
+        self.assertEqual((d.queue[0][1] > after, d.queue[0][2]), (True, True))
+        self.assertNotIn(("p", "s"), d.due_keys)
+
+
+class SeatNames(test_threads.Machine):
+    """The loop's name index for a qualified say: what a fresh process's known_logs gives now, a seat checkout's
+    .smns edit included (a T1 input no hint announces), and a move it finds is the loop's to take again."""
+
+    def setUp(self):
+        super().setUp()
+        sminos.RESOLUTION_SIG[:] = [sminos.sibling_module("sminos_loop").resolution_sig]   # as daemon run's loop
+        self.addCleanup(sminos.RESOLUTION_SIG.clear)
+
+    def queries(self, seats):
+        import types
+        loop_mod = sminos.sibling_module("sminos_loop")
+        loop = types.SimpleNamespace(inputs=types.SimpleNamespace(seats=seats), evidence_stale=False)
+        loop.drop_resolutions = lambda cwds: loop_mod.Loop.drop_resolutions(loop, cwds)
+        return loop, X.Queries(loop)
+
+    def fresh_ids(self, seats):
+        sminos.forget_caches()
+        return sorted(p.id for p in sminos.known_logs(seats))
+
+    def test_a_seat_checkouts_edit_is_seen_by_the_next_ask_and_owed_to_the_loop(self):
+        root = self.repo("design-co")
+        subprocess.run([sys.executable, "-B", os.path.join(SCRIPTS, "sminos.py"), "project", "init", "--name",
+                        "design"], cwd=root, check=True, capture_output=True)
+        seat = {"cwd": root, "current": "", "group": "g", "alias": "a"}
+        sminos.forget_caches()
+        sminos.seat_project(seat)   # the loop's kept resolution, made before the edit
+        loop, q = self.queries([seat])
+        self.assertIn("design", [p.name for p in q._names()])
+        smns = os.path.join(root, ".smns")
+        with open(smns) as f:
+            d = json.load(f)
+        d.update(project="0c8cbeea-b4a5-4fab-aad6-ea0a6ef8e6d0", name="renamed")   # another project, unregistered
+        time.sleep(0.01)
+        with open(smns, "w") as f:
+            json.dump(d, f)
+        names = q._names()
+        self.assertIn("renamed", [p.name for p in names])
+        self.assertTrue(loop.evidence_stale, "the move is the loop's to take again")
+        self.assertEqual(sorted(p.id for p in names), self.fresh_ids([seat]))
+
+    def test_a_seat_relocated_before_the_first_ask_is_resolved_where_it_is(self):
+        """The loop resolved the seat from its transcript's launch directory; then the engine appends a
+        `relocated` row naming another (another project's checkout), which moves no .smns or git anywhere: the
+        first ask already resolves the seat there, and owes the loop the move."""
+        there = self.repo("elsewhere")
+        subprocess.run([sys.executable, "-B", os.path.join(SCRIPTS, "sminos.py"), "project", "init", "--name",
+                        "elsewhere"], cwd=there, check=True, capture_output=True)
+        sid = "51111111-2222-4333-8444-555555555555"
+        d = os.path.join(os.environ["HOME"], ".claude", "projects", "p-work")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, sid + ".jsonl")
+        with open(path, "w") as f:
+            f.write(json.dumps({"type": "user", "sessionId": sid, "cwd": self.root,
+                                "message": {"role": "user", "content": "x"}}) + "\n")
+        seat = {"cwd": self.root, "current": sid, "group": "g", "alias": "a"}
+        sminos._TINDEX.at = None
+        sminos._TINDEXES.clear()
+        sminos.forget_caches()
+        before = sminos.seat_project(seat)   # the loop's kept resolution, from the launch directory then
+        with open(path, "a") as f:
+            f.write(json.dumps({"type": "relocated", "sessionId": sid, "relocatedCwd": there}) + "\n")
+        loop, q = self.queries([seat])
+        got = sorted(p.id for p in q._names())
+        self.assertTrue(loop.evidence_stale, "the move is the loop's to take again")
+        self.assertNotEqual(sminos.seat_project(seat), before)
+        self.assertEqual(got, self.fresh_ids([seat]))
+
+    def test_seats_with_no_cwd_are_each_their_groups(self):
+        seats = [{"cwd": "", "current": "", "group": "design", "alias": "a"},
+                 {"cwd": "", "current": "", "group": "other", "alias": "b"}]
+        _loop, q = self.queries(seats)
+        self.assertEqual(sorted(p.id for p in q._names()), self.fresh_ids(seats))
+        self.assertLessEqual({"design", "other"}, {p.name for p in q._names()})
+
+
+class ExecutorOnly:
+    """The executor alone over the test's home (a mixin: any machine rig), as daemon run keeps it, with no loop:
+    a served call's asks of the loop find no query socket and run today's code in the child. For the verbs whose
+    effects the rig's own tests already judge (record's launch claim and /clear pair), now through the CLI."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["SMINOS_THIN_TRACE"] = os.path.join(self.home, "thin-trace.jsonl")
+        self.addCleanup(os.environ.pop, "SMINOS_THIN_TRACE", None)
+        r, w = os.pipe()
+        proc = subprocess.Popen([sys.executable, "-B", os.path.join(SCRIPTS, "sminos_executor.py"), "serve", str(r)],
+                                pass_fds=(r,), env=dict(os.environ), stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        os.close(r)
+
+        def stop():
+            os.close(w)
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        self.addCleanup(stop)
+        sock = os.path.join(os.environ["SMINOS_HOME"], "daemon", "cli.sock")
+        os.makedirs(os.path.dirname(sock), exist_ok=True)
+        assert wait_for(lambda: _connectable(sock), 30), "the executor serves"
+
+    def served_record(self):
+        """The last `record` the CLI made was the executor's."""
+        with open(os.environ["SMINOS_THIN_TRACE"]) as f:
+            rows = [json.loads(line) for line in f if line.strip()]
+        rows = [r for r in rows if r["verb"] == "record"]
+        self.assertTrue(rows and rows[-1]["served"], rows)
+
+
+class ThinClear(ExecutorOnly, test_tasks.ClearedPair):
+    """test_tasks' /clear pair, its record hook run as the engine runs it (smns-record.sh, the launcher, the thin
+    path), the hook under a non-default config directory: the pair written before the alias is released, bound
+    to the new session's thread, and the new session's config directory recorded, served. (The rig's engine
+    records stay in the default directory, where its in-process half reads them; the hook's own directory is
+    what a served call has to carry.)"""
+
+    def record(self):
+        self.run_hook("smns-record.sh")
+
+    def run_hook(self, name, env=None):
+        conf = os.path.join(self.home, "conf")
+        os.makedirs(conf, exist_ok=True)
+        done = super().run_hook(name, env=dict(env or {}, CLAUDE_CONFIG_DIR=conf))
+        if name == "smns-record.sh":
+            self.served_record()
+            sminos.forget_caches()
+            self.assertEqual(sminos.json_at(sminos.config_dir_path(self.NEW)).get("configDir"), conf)
+        return done
+
+
+class ThinLaunch(ExecutorOnly, test_threads.SpawnsChild):
+    """test_threads' spawned child, its SessionStart record made through the served CLI under a non-default
+    config directory: the provenance its launch left claimed before anything else, one seat, one stamped join."""
+
+    def child_hook(self, child, launch, claim=True):
+        assert claim, "the CLI's record always claims"
+        conf = os.path.join(self.home, "conf")
+        os.makedirs(conf, exist_ok=True)
+        env = dict(os.environ, SMINOS_LAUNCH=launch, CLAUDE_PID=str(child["proc"].pid), CLAUDE_CONFIG_DIR=conf)
+        env.pop("CLAUDE_CODE_SESSION_ID", None)
+        payload = {"session_id": child["sid"], "cwd": self.root, "hook_event_name": "SessionStart",
+                   "source": "startup", "transcript_path": os.path.join(self.home, "t-%s.jsonl" % child["sid"])}
+        done = subprocess.run([sys.executable, "-B", CLI_MAIN, "record"], input=json.dumps(payload), text=True,
+                              capture_output=True, env=env, cwd=self.root, timeout=60)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+        self.served_record()
+        sminos.forget_caches()
+        self.assertEqual(sminos.json_at(sminos.config_dir_path(child["sid"])).get("configDir"), conf)
+
+
+class MarkTest(ExecutorOnly, Thin):
+
+    def test_a_member_by_its_engines_parent_records_and_says_as_today(self):
+        """A headless session is a member only by its host's mark (SMNS_MEMBER, the pid that spawned its
+        engine): its record hook's join under a non-default CLAUDE_CONFIG_DIR, then a say, on each path for
+        a session of its own; the same effects, in the same order. On the executor alone: daemon run's
+        reconciliation would restate a join meanwhile, a race either path meets."""
+        self.opened("beta", inbox=True)
+        conf = os.path.join(self.home, "conf")
+        os.makedirs(conf)
+        effects = []
+        for thin in (True, False):
+            sid, proc = self.session()
+            self.peer_set(proc, entrypoint="sdk-cli")
+            self.transcript(sid)
+            env = {"SMNS_MEMBER": str(os.getpid()), "CLAUDE_CONFIG_DIR": conf, "CLAUDE_PID": str(proc.pid)}
+            payload = {"session_id": sid, "cwd": self.root, "hook_event_name": "SessionStart", "source": "startup",
+                       "transcript_path": sminos.transcript_path(sid)}
+            n = len(self.traced())
+            got = self.run_cli("record", thin=thin, env=env, stdin=json.dumps(payload))
+            self.assertEqual(got, (0, "", ""))
+            said = self.run_cli("say", "@beta marked %s" % thin, sid=sid, thin=thin, env=env)
+            self.assertEqual([r["served"] for r in self.traced()[n:]], [True, True] if thin else [], self.traced())
+            sminos.forget_caches()
+            own = [{k: v for k, v in e.items() if k not in ("ts", "seq", "writer", "session", "alias", "text",
+                                                            "from", "launch", "thread")}
+                   for e in self.own(sid)]
+            held = sminos.json_at(sminos.config_dir_path(sid)).get("configDir")
+            effects.append((own, held, said[0], norm(said[1]).replace(sid[:8], "SID"), self.is_member(sid)))
+        self.maxDiff = None
+        self.assertEqual(effects[0], effects[1])
+        self.assertTrue(effects[0][4], effects)
+        self.assertEqual(effects[0][1], conf)
+
+
+def _only(cls, keep):
+    """Of the rig's tests, those `keep` names run here (the others judge an in-process seam a served call has no
+    way to reach, or a hook the CLI always runs whole)."""
+    for name in dir(cls):
+        if name.startswith("test_") and name not in keep:
+            setattr(cls, name, None)
+
+
+_only(ThinClear, ("test_the_pair_is_written_once_whichever_hook_runs_first",
+                  "test_the_task_hook_before_the_join_and_the_record_hook_binds_the_pair_after_it"))
+_only(ThinLaunch, ("test_its_own_hook_and_another_processes_reconciliation_make_no_record_while_the_launcher_waits",
+                   "test_a_launcher_paused_past_the_bound_absorbs_the_record_made_meanwhile"))
+
+class LatencyTest(Thin):
+
+    def test_say_invocation_to_inbox(self):
+        """Item 4's `say` leg on the served path: invocation (the CLI's process started) to the recipient's inbox,
+        through bin/sminos as a session runs it; today's path beside it for the record."""
+        a, _ = self.opened("alpha", inbox=True)
+        b, _ = self.opened("beta", inbox=True)
+        self.start_daemon()
+        launcher = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(SCRIPTS))), "bin", "sminos")
+        figures = {}
+        for thin in (True, False):
+            times = []
+            for i in range(20 if thin else 5):
+                text = "probe %s %d" % (thin, i)
+                e = dict(os.environ, CLAUDE_CODE_SESSION_ID=a, SMINOS_THIN_TRACE=self.trace)
+                if not thin:
+                    e["SMINOS_THIN"] = "0"
+                began = time.monotonic()
+                p = subprocess.Popen([launcher, "say", "@beta " + text], cwd=self.root, env=e,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                ok = wait_for(lambda: any(text in c for c in self.inbox(b)), 20, step=0.002)
+                times.append((time.monotonic() - began) * 1000)
+                p.wait()
+                self.assertTrue(ok, text)
+            times.sort()
+            figures[thin] = (times[len(times) // 2], times[min(len(times) - 1, int(len(times) * 0.95))], times[-1])
+        print("\nsay invocation -> inbox, ms (p50, p95, max): served %s; today's %s; load %s"
+              % (tuple(round(x, 1) for x in figures[True]), tuple(round(x, 1) for x in figures[False]),
+                 os.getloadavg()[0]), file=sys.stderr)
+        says = [r for r in self.traced() if r["verb"] == "say"]
+        self.assertEqual((len(says), all(r["served"] for r in says)), (20, True), says)
+        # The suite's guard, robust to a loaded runner: served is faster than today's. Item 4's 100 ms is the bench's.
+        self.assertLess(figures[True][0], figures[False][0], figures)
+
+
+if __name__ == "__main__":
+    unittest.main()
