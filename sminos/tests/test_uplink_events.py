@@ -772,6 +772,19 @@ class Units(unittest.TestCase):
         self.assertEqual((delivered, link.backlog_due), ([1], False))
 
 
+    def test_an_unanswered_standalone_sync_returns_at_once_and_is_owed(self):
+        link, uplink, _ = self.link()
+        link.feed.mode = "standalone"
+        link.owed, link.deferred_now = {}, set()
+        takes = []
+        link.take_feed = lambda: takes.append(1) or types.SimpleNamespace(synced=[])
+        began = time.monotonic()
+        self.assertFalse(link.sync_now(types.SimpleNamespace(id="p1", name="p1")))
+        self.assertLess(time.monotonic() - began, 1.0)
+        self.assertEqual(len(takes), 1, "no spin on the RL10 thread")
+        self.assertIn(("project", "p1"), link.owed)
+
+
 class Window(Machine):
     """item 9's upload window across a restart of `daemon run`."""
 

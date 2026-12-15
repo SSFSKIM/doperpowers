@@ -3567,7 +3567,11 @@ class Link:
             if ident in ch.synced:
                 return True
             if self.feed.mode == "standalone":
-                continue
+                # The uplink's own projection reads at once (Local.sync): no answer is a read that was not whole,
+                # which waiting does not change. The rows as last told stand; the project's passes run again at
+                # their pace, which read it again.
+                self.defer(("project", project.id))
+                return False
             self.feed.inbox.wait(max(0.0, min(0.1, deadline - time.monotonic())))
         log("the feed did not answer a read of %s within %g s: its rows as last told" % (project.name, SYNC_WAIT))
         return False
