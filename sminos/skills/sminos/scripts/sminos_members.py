@@ -86,13 +86,17 @@ def file_session(name):
     if not name.endswith(".jsonl"):
         return None
     stem = name[:-len(".jsonl")]
+
+    def ending(s):
+        sid = s[-36:]
+        return sid if len(s) > 37 and s[-37] == "." and sminos.UUID_RE.fullmatch(sid) else None
+
+    # The plain file first: a host name may hold a `~` too (DAEMON_HOST as given, before an enrolment).
+    sid = ending(stem)
+    if sid is not None:
+        return sid
     base, tilde, digest = stem.rpartition("~")
-    if tilde:
-        if not _DIGEST_RE.fullmatch(digest):
-            return None
-        stem = base
-    sid = stem[-36:]
-    return sid if len(stem) > 37 and stem[-37] == "." and sminos.UUID_RE.fullmatch(sid) else None
+    return ending(base) if tilde and _DIGEST_RE.fullmatch(digest) else None
 
 
 _DIGEST_RE = re.compile(r"[0-9a-f]{16}")

@@ -17886,17 +17886,19 @@ _MIGRATE_READS = {}   # a seat record's path → (the key of the very file read,
 
 
 def migrate_record_json(path):
-    """A seat record's JSON as migrate reads it, raising as its read did
-    (OSError, ValueError): a file whose stat key (inode, size, mtime,
-    ctime) has not moved since a read of it is not parsed again; one that
-    moved is read now. Only a read made once the file had held still
-    REGISTRY_RACY_NS is kept (a same-size rewrite within the clock's tick
-    keeps the key). Migration's rules run as before over the same current
-    contents: what is kept is its input alone (M7 of the events spec: every
-    CLI call, a served one too, parsed every seat record; the executor
-    warms this, and its forked children stat). Each caller gets a copy of
-    the record's top level; migrate changes nothing in what it holds. SMINOS_MIGRATE_REREAD=1 parses every record each call, as
-    before."""
+    """A seat record's JSON as migrate reads it, read and decoded exactly as
+    its read was (text mode, json.load; raising as it did: OSError,
+    ValueError): a file whose stat key (inode, size, mtime, ctime) has not
+    moved since a read of it is not parsed again; one that moved is read
+    now. A read is kept only when the file, by its own descriptor's stat,
+    had held still REGISTRY_RACY_NS before the read began (a same-size
+    rewrite within the clock's tick keeps the key). Migration's rules run as
+    before over the same current contents: what is kept is its input alone
+    (M7 of the events spec: every CLI call, a served one too, parsed every
+    seat record; the executor warms this, and its forked children stat).
+    Each caller gets a copy of the record's top level; migrate changes
+    nothing in what it holds. SMINOS_MIGRATE_REREAD=1 parses every record
+    each call, as before."""
     if os.environ.get("SMINOS_MIGRATE_REREAD") == "1":
         with open(path) as f:
             return json.load(f)
@@ -17907,15 +17909,14 @@ def migrate_record_json(path):
         raise
     held = _MIGRATE_READS.get(path)
     if held is None or held[0] != key:
-        key, d = _json_keyed(path)
-        if d is None:
-            _MIGRATE_READS.pop(path, None)
-            raise ValueError("%s holds no JSON" % path)
+        _MIGRATE_READS.pop(path, None)
+        began = time.time_ns()
+        with open(path) as f:
+            key = _file_key(os.fstat(f.fileno()))
+            d = json.load(f)
         held = (key, d)
-        if time.time_ns() - key[2] >= REGISTRY_RACY_NS:
+        if began - max(key[2], key[3]) >= REGISTRY_RACY_NS:
             _MIGRATE_READS[path] = held
-        else:
-            _MIGRATE_READS.pop(path, None)
     return dict(held[1]) if isinstance(held[1], dict) else held[1]
 
 

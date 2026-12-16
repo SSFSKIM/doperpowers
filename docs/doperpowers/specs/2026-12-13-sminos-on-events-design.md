@@ -721,7 +721,7 @@ What landed (sminos 1.102.0). Each fix keeps today's answer: it is checked by an
 | the start, begin → the first delivery pass, recipient a member (100 → 1,000 projects) | 0.104 → 0.989 s | 0.003 → 0.003 s | yes |
 | the same, a cold home (recipient joined by the start's turn) | 0.21 → 1.52 s | 0.019 → 0.100 s | no: the join's look before the baseline (below) |
 | a join's look where it came from (`moved_here`, warm, 100 → 1,000 projects) | 1.39 → 14.2 ms | 0.064 → 0.052 ms | yes |
-| the executor's re-warm (100 → 1,000 projects; 10 / 300 seats) | 5.9 → 59.0 ms / 20.7 → 112 ms | 2.2 → 19.9 ms / 15.8 → 31.8 ms | per project only: about 20 µs a registration revalidated |
+| the executor's re-warm (100 → 1,000 projects; 10 / 300 seats; measured before it also warmed migrate's reads, which add one listing and one stat a seat record) | 5.9 → 59.0 ms / 20.7 → 112 ms | 2.2 → 19.9 ms / 15.8 → 31.8 ms | per project only: about 20 µs a registration revalidated |
 | a qualified ask's names and tiers (10 seats; 100 → 1,000 projects) | 0.96 → 1.43 ms | 0.89 → 0.97 ms | yes |
 | `migrate()` before a verb, a served one too (30 → 300 seats) | 2.05 → 12.8 ms; every seat record parsed | 0.94 → 3.52 ms; one stat each | per seat only: a stat a record |
 
@@ -729,7 +729,7 @@ What landed (sminos 1.102.0). Each fix keeps today's answer: it is checked by an
   - The member layer now keeps each project's lineage index per generation (`Logs.lineage`, `ProjectedLog.lineage`). `conts` comes from each session's accepted `continued` retirements, kept with their (rank, writer, seq), so the latest in the whole log's merge order wins, as `_lineage_scan` decides. `published` is each row's `owned`.
   - The member fuzz checks `lineage == _lineage_scan` of the merged log after every change.
   - A hub project's look for writers under a former name reads the log only when such a writer has a late event not yet said (`Logs.writer_latest`, from the cursors).
-  - Whole reads remain only where an action is taken (an unstamped adoption, an end, a join on sight, a former-name rejoin, an owed restatement, a publication not current).
+  - Whole reads remain only where an action is taken (an unstamped adoption, an end, a join on sight, a former-name rejoin, an owed restatement, a publication not current), and in one case that takes none: a hub project with a writer under a former name whose late events all came from the hub (they carry `mac`), which no warning ever says, is read whole at each of its full turns.
 - **Item 2: a push's own-membership read.** `sminos.own_membership` serves seven delivery-path sites (`holder_push`, `push_event`, `held_owed`, `wake_member`).
   - It is still a read of the files at the effect boundary (N1), made incremental: a cache per writer file keyed by its stat key, birth time, first bytes and the last line read, which reads only appended bytes. Any other change reads the file whole.
   - It keeps each file's membership events from its last `joined` on, with their rank. The rank merge equals `heapq.merge` by ts, a clock gone back included; a 2,000-case check proves it.
@@ -751,8 +751,8 @@ What landed (sminos 1.102.0). Each fix keeps today's answer: it is checked by an
   - A cold home still grows, from a join's look before the baseline (below).
   - Lever: `SMINOS_START_AHEAD=0`. The loop's figures gain `aheadMs` and `ahead`; `drainMs` is the drain alone.
 - **A join's look (found while measuring item 6, fixed at the design session's ask).** `moved_here`, run on every join on sight, read the session's own files in every project known here.
-  - Under `daemon run` it now reads only the logs the member layer says may hold an event of the session's own (`Loop.session_homes`: drained first, on the loop's thread alone; a superset that includes every project whose read failed; no answer before the baseline).
-  - So only an older copy's unannounced write can make the join's `by` label `""` instead of `move`, and E6's pass finds that write anyway.
+  - Under `daemon run` it now reads only the logs the member layer says may hold an event of the session's own (`Loop.session_homes`: drained first, on the loop's thread alone): every log with a writer file of the session's own (read from its name) or a row of it, and every project whose read failed; no answer before the baseline. Each is read afresh, so an unannounced append to a known file is seen.
+  - The one window left is a writer file of the session's not yet observed at all (a new file whose directory fact has not arrived and whose poke was lost, by any copy): a join in it labels its `by` `""` instead of `move`. E6's pass finds the file, not the label already written.
 - **Item 7: the executor and the name index.**
   - A guessed seat's project lookup (`_holding_projects`) listed every project's log directory each cache generation, and `_registered_at` globbed and parsed every registration. Both are now kept under the stat key of the very file or directory read (taken through its descriptor; a racy listing is not kept; a failed read is kept for no generation).
   - `org_directory` is kept by org.json's key.

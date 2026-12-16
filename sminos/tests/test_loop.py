@@ -1965,7 +1965,9 @@ class JoinFlat(Rig):
         sid = self.SID
         for name, want in (("mac.local.%s.jsonl" % sid, sid), ("h.%s~0123456789abcdef.jsonl" % sid, sid),
                            ("a.b.c.%s.jsonl" % sid, sid), ("host.human.jsonl", None), ("%s.jsonl" % sid, None),
-                           ("hx%s.jsonl" % sid, None), ("h.%s~short.jsonl" % sid, None), ("h.%s.json" % sid, None)):
+                           ("hx%s.jsonl" % sid, None), ("h.%s~short.jsonl" % sid, None), ("h.%s.json" % sid, None),
+                           # a host given with a `~` (DAEMON_HOST as set, before an enrolment): its plain file, its stream
+                           ("lab~mac.%s.jsonl" % sid, sid), ("lab~mac.%s~0123456789abcdef.jsonl" % sid, sid)):
             self.assertEqual(sminos_members.file_session(name), want, name)
 
     def test_the_loop_drains_first_so_an_announced_write_is_in_the_answer_and_answers_on_its_own_thread_alone(self):
