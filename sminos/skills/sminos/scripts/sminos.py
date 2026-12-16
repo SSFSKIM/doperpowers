@@ -4911,7 +4911,7 @@ def held_owed(project, session, record, e, outcome, owing=None):
             return outcome
         if outcome != "recorded" and not outcome.startswith("failed"):
             return outcome
-        if not thread_owed(session) or latest_membership(_own_events(owing.project, session)) != "joined":
+        if not thread_owed(session) or latest_membership(own_membership(owing.project, session)) != "joined":
             return outcome
         return "held:not pushed to its process yet (%s)" % outcome
     if e["seq"] not in _delivery(record, e["writer"]).get("held", {}) or stale_hold(record, session, e):
@@ -4920,7 +4920,7 @@ def held_owed(project, session, record, e, outcome, owing=None):
         return outcome
     if (unknown := held_unreadable(record, e)):
         return hold_outcome("unknown", unknown)   # its thread's record unreadable: owed, nothing counted
-    if not thread_owed(session) or latest_membership(_own_events(project, session)) != "joined":
+    if not thread_owed(session) or latest_membership(own_membership(project, session)) != "joined":
         return outcome
     return "held:not pushed to its process yet (%s)" % outcome
 
@@ -9401,7 +9401,7 @@ def holder_push(project, member, session, e, events, cursor, words=None, retry=F
             # thread stopped now (stopped_for_the_live, below).
             outcome = "recorded"
         elif not retry and (peer is None or peer.get("pid") is None
-                            or (member.seat is None and latest_membership(_own_events(home, session)) == "retired")):
+                            or (member.seat is None and latest_membership(own_membership(home, session)) == "retired")):
             outcome = push_event(project, member, session, e, events, cursor, words=words, **_kw(owing))
         else:
             # A retry's process may have ended since holder_owed saw it: no pid,
@@ -10691,9 +10691,9 @@ def push_event(project, member, session, e, events, cursor, words=None, owing=No
     key names the thread (push_member's `thread`). `looked` as
     push_member's."""
     if owing is not None:
-        if member.seat is None and latest_membership(_own_events(owing.project, session)) == "retired":
+        if member.seat is None and latest_membership(own_membership(owing.project, session)) == "retired":
             raise PassLost()
-    elif member.seat is None and latest_membership(_own_events(project, session)) == "retired":
+    elif member.seat is None and latest_membership(own_membership(project, session)) == "retired":
         return "recorded"
     verdict = {} if words is None else {"words": words}   # a machine not cut over calls as it always has
     return push_member(member, frame_of(project, e, events, session, cursor, **_th(owing), words=words),
@@ -11883,7 +11883,7 @@ def wake_member(project, member, session, e, words=None, due=False, owing=None):
     launch, which would take the lock afresh past the last check."""
     threads = threads_module()
     home = project if owing is None else owing.project
-    if member.seat is None and latest_membership(_own_events(home, session)) == "retired":
+    if member.seat is None and latest_membership(own_membership(home, session)) == "retired":
         if owing is not None:
             raise PassLost()   # in a channel a recipient retired in its project is no thread to push to
         return "", None
@@ -11893,7 +11893,7 @@ def wake_member(project, member, session, e, words=None, due=False, owing=None):
     if t is None:
         # No record to wake: a session that is no thread, unless the thread its membership is stamped with has a
         # record there that cannot be read (W2's `unknown`): owed, marked for that thread, nothing started.
-        tid = str((threads.in_effect(_own_events(home, session)) or {}).get("thread") or "")
+        tid = str((threads.in_effect(own_membership(home, session)) or {}).get("thread") or "")
         if tid and threads.unreadable(tid):
             return hold_outcome("unknown", tid), None
         return "", None
@@ -13349,6 +13349,23 @@ def _writer_events(project, host, session, store="log", listed=None, unread=None
     order. `listed`: the log directory's listing (_log_listed), which a
     file must be in to be opened, and a stream of the writer to be looked
     for."""
+    files = []
+    for path in _writer_paths(project, host, session, store, listed, unread):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                files.append([e for e in map(parse_event, f) if e])
+        except OSError as e:
+            if unread is not None and (not isinstance(e, FileNotFoundError) or os.path.lexists(path)):
+                unread.append(path)
+            continue
+    if len(files) <= 1:
+        return files[0] if files else []
+    return list(heapq.merge(*files, key=lambda e: e["ts"]))
+
+
+def _writer_paths(project, host, session, store="log", listed=None, unread=None):
+    """The files _writer_events reads, in its order (the plain writer's, then
+    its streams' by name), as its `listed` and `unread` narrow them."""
     where = os.path.join(project.home, store)
     paths = [os.path.join(where, "%s.%s.jsonl" % (host, session))]
     if store == "log" and (listed is None or ("%s/%s" % (host, session)).replace("/", ".") in listed[1]):
@@ -13361,18 +13378,7 @@ def _writer_events(project, host, session, store="log", listed=None, unread=None
                   for w in sorted(audience_module().streams_of(project, unread)) if writer_base(w) == base]
     if listed is not None:
         paths = [path for path in paths if os.path.dirname(path) != where or os.path.basename(path) in listed[0]]
-    files = []
-    for path in paths:
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                files.append([e for e in map(parse_event, f) if e])
-        except OSError as e:
-            if unread is not None and (not isinstance(e, FileNotFoundError) or os.path.lexists(path)):
-                unread.append(path)
-            continue
-    if len(files) <= 1:
-        return files[0] if files else []
-    return list(heapq.merge(*files, key=lambda e: e["ts"]))
+    return paths
 
 
 def _former_events(project, session, store="log", listed=None, identity=None, unread=None):
@@ -13395,6 +13401,177 @@ def _own_events(project, session, store="log", listed=None, identity=None, unrea
     identity = identity or machine_identity()
     return _former_events(project, session, store, listed, identity, unread) \
         + _writer_events(project, identity[0], session, store, listed, unread)
+
+
+# own_membership's reads: writer file path → _OwnFile as last read, most recently read last (at most OWN_FILES_MAX).
+# Delivery workers read on several threads: the lock guards the map only, each entry is replaced, never changed
+# (two reads of one file store what each read, either a valid start for the next).
+_OWN_FILES = {}
+_OWN_FILES_LOCK = threading.Lock()
+OWN_FILES_MAX = 1024   # a file each seat-less recipient pushed to lately: hundreds on a fleet
+_OWN_STATS = {"bytes": 0, "whole": 0, "appends": 0}   # what own_membership read: its flatness test counts it
+OWN_GUARD = 1024   # the last line before the offset (at most this much of it), checked when a file grew: it names
+#                    its writer and seq, so a file rewritten or shrunk and grown back is a whole read
+OWN_HEAD = 512     # and the file's first bytes
+
+
+class _OwnFile(NamedTuple):
+    """One writer file as own_membership last read it: its stat key and
+    birth time, the offset through its last newline, the line before it
+    (`guard`) and its first bytes (`head`), the highest ts of its events
+    before the offset (`top`), and its membership events before the offset
+    from its last `joined` on, as (rank, event) (_own_ranked)."""
+    key: tuple
+    born: object
+    offset: int
+    guard: bytes
+    head: bytes
+    top: object
+    kept: tuple
+
+
+def parse_lines_at(data, base=0):
+    """[(offset, event)] of the lines of `data` (bytes) that begin at byte
+    `base` of their file, as today's reader parses a file opened as text:
+    universal newlines, undecodable bytes replaced, a malformed line
+    skipped, a last line with no newline taken when it parses. Each event
+    has the offset of the byte line (split at b"\n") it is in; a byte line
+    holding a lone `\r` is two lines, both with its offset. A newline byte
+    never sits inside a UTF-8 sequence, so lines split as bytes decode as
+    the whole file's would, and a read may begin after any newline."""
+    out = []
+    at = base
+    for raw in data.split(b"\n"):
+        if raw.strip():
+            text = raw.decode("utf-8", "replace")
+            for line in (text.replace("\r\n", "\n").replace("\r", "\n").split("\n") if "\r" in text else (text,)):
+                if line.strip():
+                    e = parse_event(line)
+                    if e is not None:
+                        out.append((at, e))
+        at += len(raw) + 1
+    return out
+
+
+def _own_lines(data):
+    """The events of `data` (bytes), as parse_lines_at reads them."""
+    return [e for _, e in parse_lines_at(data)]
+
+
+def _own_ranked(events, top):
+    """([(rank, event)] of `events`' membership events, the highest ts once
+    they are read), `top` the highest before them. An event's rank is the
+    highest ts of its file up to it, over every event of the file: merging
+    files by rank (the file's index breaking a tie, as heapq.merge's does)
+    gives the order heapq.merge by ts gives them, a clock gone back
+    included, since an event past a higher ts of its own file comes out of
+    that merge right behind it."""
+    out = []
+    for e in events:
+        ts = e["ts"]
+        if top is None or ts > top:
+            top = ts
+        if e["kind"] in MEMBERSHIP:
+            out.append((top, e))
+    return out, top
+
+
+def _own_file(path):
+    """[(rank, event)] of one writer file's membership events (_own_ranked)
+    from its last `joined` before its last newline on (own_membership says
+    why those before it decide nothing), read from where the last read
+    stopped when the file only grew; None when it cannot be opened or read
+    (today's read leaves it out). A file
+    is read whole when it is new to this cache or its inode, birth time
+    (where the system keeps one), first bytes or the line before the
+    offset moved, when it is shorter than when read, or when its size is
+    the same under another stat key (a rewrite in place). Writers only
+    append (_append): a rewrite in place that also grew between two reads
+    and kept both guards (the same event at the same offset), or kept the
+    stat key itself, is not seen, as the member layer's cursors do not see
+    it (sminos_members). The last line with no newline
+    is parsed at every read as today's reader takes it, never kept."""
+    with _OWN_FILES_LOCK:
+        held = _OWN_FILES.get(path)
+    read = 0
+    try:
+        with open(path, "rb") as f:
+            st = os.fstat(f.fileno())
+            key = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            born = getattr(st, "st_birthtime", None)
+            if held is not None and key != held.key and not (
+                    st.st_ino == held.key[0] and born == held.born and st.st_size > held.key[1]):
+                held = None
+            if held is not None and key != held.key:
+                for at, want in ((0, held.head), (held.offset - len(held.guard), held.guard)):
+                    if want:
+                        f.seek(at)
+                        got = f.read(len(want))
+                        read += len(got)
+                        if got != want:
+                            held = None
+                            break
+            whole = held is None
+            if whole:
+                held = _OwnFile(key, born, 0, b"", b"", None, ())
+            f.seek(held.offset)
+            data = f.read()
+            read += len(data)
+    except OSError:
+        with _OWN_FILES_LOCK:
+            _OWN_FILES.pop(path, None)
+        return None
+    body, ended, rest = data.rpartition(b"\n")
+    if not ended:
+        body, rest = b"", data
+    kept, top = held.kept, held.top
+    if body or ended:
+        more, top = _own_ranked(_own_lines(body), top)
+        last = next((i for i in range(len(more) - 1, -1, -1) if more[i][1]["kind"] == "joined"), None)
+        kept = tuple(more[last:]) if last is not None else kept + tuple(more)
+    done = held.offset + len(body) + (1 if ended else 0)
+    new = data[:len(data) - len(rest)]
+    guard = new[new.rfind(b"\n", 0, len(new) - 1) + 1:][-OWN_GUARD:] if new else held.guard
+    now = _OwnFile(key, born, done, guard, held.head if len(held.head) >= OWN_HEAD else (held.head + new)[:OWN_HEAD],
+                   top, kept)
+    tail = _own_ranked(_own_lines(rest), top)[0] if rest.strip() else []
+    with _OWN_FILES_LOCK:
+        _OWN_FILES.pop(path, None)   # the most recently read last
+        _OWN_FILES[path] = now
+        while len(_OWN_FILES) > OWN_FILES_MAX:
+            del _OWN_FILES[next(iter(_OWN_FILES))]
+        _OWN_STATS["bytes"] += read
+        _OWN_STATS["whole" if whole else "appends"] += 1
+    return list(kept) + tail if tail else list(kept)
+
+
+def own_membership(project, session):
+    """The membership events (`joined`, `retired`) of the session's own
+    writer files that latest_membership and sminos_threads.in_effect
+    decide from, in the order _own_events gives them, read on the delivery
+    path at every push to a seat-less member: every one from the last
+    `joined` on, and of each file those from its own last `joined` on (one
+    before that comes before the last `joined`, from which in_effect
+    folds), so what is kept does not grow with the session's rejoins. A
+    fresh read of the files at each call (an effect's boundary), but of
+    each file only what was appended since the last (_own_file): a push
+    no longer grows with its recipient's history. Each host's files
+    (former names first, as _own_events) are merged by rank (_own_ranked).
+    A file that cannot be read is left out, as _own_events leaves it with
+    no `unread`. SMINOS_OWN_READ=whole reads _own_events whole, as before
+    (the rollback, until M8's soak)."""
+    if os.environ.get("SMINOS_OWN_READ") == "whole":
+        return _own_events(project, session)
+    identity = machine_identity()
+    hosts = [host for host, held in identity[1].items() if session in held] + [identity[0]]
+    out = []
+    for host in hosts:
+        files = [got for got in map(_own_file, _writer_paths(project, host, session)) if got is not None]
+        if len(files) == 1:
+            out += [e for _, e in files[0]]
+        elif files:
+            out += [e for _, e in heapq.merge(*files, key=lambda x: x[0])]
+    return out
 
 
 def _own_events_but(project, session, writer):
