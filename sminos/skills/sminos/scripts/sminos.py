@@ -1428,17 +1428,20 @@ def org_directory():
         if os.environ.get("SMINOS_ORG_REREAD") != "1":
             kept = _ORG_KEPT[0]
             try:
-                if kept is not None and kept[0] == (path,) + _file_key(os.stat(path)):
-                    _ORG_DIR.append(kept[1])
-                    return _ORG_DIR[0]
+                there = (path,) + _file_key(os.stat(path))
             except OSError:
-                pass
+                there = None   # not there (or not to be looked at): nothing opened, as file_bytes opens nothing
+            if there is not None and kept is not None and kept[0] == there:
+                _ORG_DIR.append(kept[1])
+                return _ORG_DIR[0]
             _ORG_KEPT[0] = None
-            try:
-                key, d = _json_keyed(path)   # the uplink writes it whole, by rename
-                key = (path,) + key
-            except (OSError, ValueError):
-                d = None
+            d = None
+            if there is not None:
+                try:
+                    key, d = _json_keyed(path)   # the uplink writes it whole, by rename
+                    key = (path,) + key
+                except OSError:
+                    d = None
         else:
             try:
                 d = json_at(path)
@@ -1457,8 +1460,8 @@ def org_directory():
             d = {"projects": projects, "machines": machines, "at": str(d.get("at") or ""),
                  "retired": frozenset(n.lower() for n in retired if n), "locations": _stated(d.get("locations")),
                  "declared": _declared(d.get("locations")), "by_id": by_id}
-            if key is not None:
-                _ORG_KEPT[0] = (key, d)
+        if key is not None:
+            _ORG_KEPT[0] = (key, d if ok else None)
         _ORG_DIR.append(d if ok else None)
     return _ORG_DIR[0]
 
@@ -2363,13 +2366,17 @@ def _file_key(st):
 
 def _json_keyed(path):
     """(the key of the very file read, from its descriptor: never another's
-    the path named a moment before, its JSON); OSError or ValueError as
-    open and json.loads raise them. For a cache of what a file's JSON makes,
-    kept under that key."""
+    the path named a moment before, its JSON, None for bytes that are no
+    JSON); OSError as open raises it. For a cache of what a file's JSON
+    makes, kept under that key: a file that held still is never opened
+    again, one that does not parse included (file_bytes' rule)."""
     with open(path, "rb") as f:
         key = _file_key(os.fstat(f.fileno()))
         data = f.read()
-    return key, json.loads(data)
+    try:
+        return key, json.loads(data)
+    except ValueError:
+        return key, None
 
 
 def _registered_at(root):
@@ -2398,10 +2405,12 @@ def _registered_at(root):
                     if not os.path.lexists(path):
                         continue   # a directory with no registration, which the glob passed by
                     key = None
-                if key is None or held is None or held[0] != key:
+                if key is None:
+                    held = (None, "")   # there and not to be stat'd: registration()'s {}, nothing opened
+                elif held is None or held[0] != key:
                     try:
                         key, d = _json_keyed(path)
-                    except (OSError, ValueError):
+                    except OSError:
                         # registration()'s {} for this generation, kept for none: a failure (EMFILE, a write
                         # under way) is read again at the next.
                         _ROOT_OF.pop(path, None)
