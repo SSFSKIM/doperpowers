@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 import unittest
 from pathlib import Path
 
@@ -724,6 +725,199 @@ class ReviewedTest(Engine):
         with open(os.path.join(reg, SID + ".json"), "w") as f:
             json.dump({"configDir": b_dir, "at": sminos.now()}, f)
         self.assertEqual(self.agree(), {}, "its record at a speaks for it no more")
+
+
+# ------------------------------------------------------------------ M7 item 5: the pass's listings
+
+
+class QuietPassTest(unittest.TestCase):
+    """The coverage pass lists a directory again only when its key moved,
+    its last listing was racy or incomplete, or its rolling slice is due;
+    every known file's stat stays (an older copy's append to a cold writer
+    moves no directory). Driven on this thread: a Coverage over a waiter
+    whose hints are never read, so a pass alone finds each change."""
+
+    def setUp(self):
+        d = tempfile.mkdtemp(dir=BASE)
+        self.sh = os.path.join(d, "s")
+        self.old = time.time() - 7200
+        for i in range(12):
+            log = os.path.join(self.sh, "projects", "p%02d" % i, "log")
+            os.makedirs(log)
+            self.write(os.path.join(self.sh, "projects", "p%02d" % i, "project.json"))
+            for k in range(2):
+                self.write(os.path.join(log, "m.s%d.jsonl" % k))
+        os.makedirs(os.path.join(self.sh, "daemon"))
+        for root, _dirs, _files in os.walk(self.sh):
+            os.utime(root, (self.old, self.old))
+        self.w = W.Waiter()
+        self.addCleanup(self.w.close)
+        self.facts = []
+        self.cov = P.Coverage(self.w, self.sh, self.facts.append)
+        self.cov.arm(self.sh, "home")
+        self.listed, self.stats = [], 0
+        real = self.cov._entries
+
+        def counted(path):
+            self.listed.append(path)
+            return real(path)
+        self.cov._entries = counted
+        real_observe = self.cov.observe
+
+        def observed(*a):
+            self.stats += 1
+            return real_observe(*a)
+        self.cov.observe = observed
+
+    def write(self, path, old=True):
+        with open(path, "a") as f:
+            f.write('{"seq": 1}\n')
+        if old:
+            os.utime(path, (self.old, self.old))
+
+    def sweep(self):
+        self.listed, self.stats = [], 0
+        self.facts.clear()
+        self.cov.rescan("sweep")
+        return set(self.listed)
+
+    def log(self, i):
+        return os.path.join(self.sh, "projects", "p%02d" % i, "log")
+
+    def test_a_a_quiet_pass_lists_its_rolling_slice_alone_and_stats_every_file(self):
+        seen = set()
+        for _ in range(P.LIST_WHOLE):
+            listed = self.sweep()
+            due = {p for p in self.cov.dirs if self.cov.slice_due(p)}
+            self.assertEqual(listed, due, "a quiet pass lists the slice due and nothing else")
+            self.assertLess(len(listed), len(self.cov.dirs) / 2)
+            self.assertEqual(self.stats, len(self.cov.files), "every known file's stat, every pass")
+            self.assertEqual(self.facts, [])
+            seen |= listed
+        self.assertEqual(seen, set(self.cov.dirs), "every directory listed whole within LIST_WHOLE passes")
+
+    def test_b_an_older_copys_append_to_a_cold_writer_is_found_by_its_stat(self):
+        self.sweep()
+        cold = os.path.join(self.log(3), "m.s1.jsonl")
+        self.write(cold, old=False)
+        listed = self.sweep()
+        self.assertEqual([(f.kind, f.path, f.source) for f in self.facts], [("changed", cold, "sweep")])
+        self.assertEqual(self.log(3) in listed, self.cov.slice_due(self.log(3)), "no listing for an append")
+
+    def test_c_a_directory_whose_listing_changed_is_listed_again(self):
+        self.cov.list_whole = None
+        self.sweep()
+        new, gone = os.path.join(self.log(5), "m.new.jsonl"), os.path.join(self.log(6), "m.s0.jsonl")
+        self.write(new)
+        os.unlink(gone)
+        listed = self.sweep()
+        self.assertEqual(listed, {self.log(5), self.log(6)})
+        self.assertEqual({(f.kind, f.path) for f in self.facts}, {("changed", new), ("gone", gone)})
+        project = os.path.join(self.sh, "projects", "p99")
+        os.makedirs(os.path.join(project, "log"))
+        fresh = os.path.join(project, "log", "m.s.jsonl")
+        self.write(fresh)
+        self.sweep()
+        self.assertIn(("changed", fresh), {(f.kind, f.path) for f in self.facts}, "a new project's writer")
+
+    def test_d_a_racy_directory_is_listed_again(self):
+        self.cov.list_whole = None
+        self.addCleanup(setattr, P, "RACY_S", P.RACY_S)
+        P.RACY_S = 0.3
+        self.sweep()
+        self.write(os.path.join(self.log(2), "m.new.jsonl"))   # its directory's mtime is now
+        self.assertIn(self.log(2), self.sweep(), "its key moved")
+        self.assertIn(self.log(2), self.sweep(), "listed within RACY_S of its mtime: listed again, key or not")
+        time.sleep(P.RACY_S + 0.1)
+        self.assertIn(self.log(2), self.sweep(), "the last listing was racy")
+        self.assertNotIn(self.log(2), self.sweep(), "a listing past RACY_S is trusted until the key moves")
+
+    def test_e_a_replaced_directory_is_listed_and_its_watch_armed_again(self):
+        self.cov.list_whole = None
+        self.sweep()
+        log = self.log(7)
+        os.rename(log, log + ".old")
+        os.mkdir(log)
+        fresh = os.path.join(log, "m.s9.jsonl")
+        self.write(fresh)
+        os.utime(log, (self.old, self.old))   # its key can be any: the inode is another
+        self.sweep()
+        self.assertEqual(self.cov.stats["deadWatches"], 1)
+        got = {(f.kind, f.path) for f in self.facts}
+        self.assertIn(("changed", fresh), got)
+        self.assertIn(("gone", os.path.join(log, "m.s0.jsonl")), got)
+        self.assertTrue(self.w.watching(log))
+        self.assertEqual(self.cov.dirs[log].ident[1], os.stat(log).st_ino)
+
+    def test_f_a_file_whose_first_look_failed_keeps_its_directory_listed(self):
+        import errno
+        self.cov.list_whole = None
+        target = os.path.join(self.log(4), "m.late.jsonl")
+        self.write(target)
+        os.utime(self.log(4), (self.old, self.old))
+        real = os.stat
+
+        def failing(path, *a, **k):
+            if path == target:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(path, *a, **k)
+        P.os.stat = failing
+        try:
+            self.assertIn(self.log(4), self.sweep())
+        finally:
+            P.os.stat = real
+        self.assertNotIn(target, self.cov.files)
+        self.assertIn(self.log(4), self.sweep(), "an entry not tracked yet: listed again")
+        self.assertIn(("changed", target), {(f.kind, f.path) for f in self.facts})
+        self.assertNotIn(self.log(4), self.sweep())
+
+    def test_g_a_directory_made_unreadable_is_a_gap_at_the_next_pass(self):
+        self.cov.list_whole = None
+        self.sweep()
+        os.chmod(self.log(8), 0)
+        self.addCleanup(os.chmod, self.log(8), 0o700)
+        self.sweep()
+        self.assertIn(self.log(8), self.cov.unreadable, "its mode moved its key (ctime)")
+        self.assertTrue(self.cov.gaps("log"))
+        os.chmod(self.log(8), 0o700)
+        self.sweep()
+        self.assertNotIn(self.log(8), self.cov.unreadable)
+
+    def test_i_a_name_that_is_not_utf8_has_its_slot(self):
+        """A name the filesystem holds as bytes that are not UTF-8 is a str with surrogate escapes here (what
+        scandir gives on Linux): its slot is taken from its bytes, never refused."""
+        path = os.path.join(self.sh, "projects", "p\udcff", "log")
+        self.assertIn(self.cov.slice_due(path), (True, False))
+        self.cov.pass_n = zlib.crc32(os.fsencode(path)) % self.cov.list_whole
+        self.assertTrue(self.cov.slice_due(path))
+
+    def test_j_a_project_named_in_bytes_that_are_not_utf8_leaves_every_pass_whole(self):
+        try:
+            os.makedirs(os.path.join(os.fsencode(self.sh), b"projects", b"p\xff", b"log"))
+        except OSError as e:
+            self.skipTest("this filesystem refuses a name that is not UTF-8 (%s)" % e)
+        odd = os.path.join(self.sh, "projects", os.fsdecode(b"p\xff"), "log")
+        self.write(os.path.join(odd, "m.s0.jsonl"))
+        for _ in range(P.LIST_WHOLE + 1):
+            self.sweep()   # every directory's slot comes due once in these
+        self.assertIn(odd, self.cov.dirs)
+        self.assertIn(os.path.join(odd, "m.s0.jsonl"), self.cov.files)
+        cold = os.path.join(self.log(3), "m.s1.jsonl")
+        self.write(cold, old=False)
+        self.sweep()
+        self.assertIn(("changed", cold), {(f.kind, f.path) for f in self.facts}, "the pass reached its known files")
+
+    def test_h_the_lever_lists_every_directory_every_pass(self):
+        os.environ["SMINOS_SWEEP_RELIST"] = "1"
+        try:
+            cov = P.Coverage(self.w, self.sh, self.facts.append)
+        finally:
+            del os.environ["SMINOS_SWEEP_RELIST"]
+        cov.arm(self.sh, "home")
+        listed, real = [], cov._entries
+        cov._entries = lambda path: (listed.append(path), real(path))[1]
+        cov.rescan("sweep")
+        self.assertEqual(set(listed), set(cov.dirs))
 
 
 # ------------------------------------------------------------------ item 11

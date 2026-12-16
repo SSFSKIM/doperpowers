@@ -299,6 +299,11 @@ def _warm(sminos):
         sminos.forget_caches()
         sminos.known_logs()
         sminos.seats()
+        for path in sminos.record_files():   # migrate's input, kept by stat key (migrate_record_json)
+            try:
+                sminos.migrate_record_json(path)
+            except (OSError, ValueError):
+                pass
         time.strptime("2026-01-01T00:00:00", "%Y-%m-%dT%H:%M:%S")   # _strptime's import and its locale tables
         sminos.forget_caches()
     except BaseException:  # noqa: BLE001 — warmth is an optimisation; a child reads what it needs
@@ -394,7 +399,7 @@ def _digest(scripts):
     h = hashlib.sha256()
     for name in sorted(n for n in os.listdir(scripts) if n.endswith(".py")):
         with open(os.path.join(scripts, name), "rb") as f:
-            h.update(name.encode() + b"\0" + f.read() + b"\0")
+            h.update(os.fsencode(name) + b"\0" + f.read() + b"\0")
     return h.hexdigest()
 
 
@@ -895,6 +900,9 @@ def answer(link, ask, msg):
     link.put(dict(msg, id=ask.get("id")))
 
 
+CALL_KEEP = 10.0     # seconds a call's seat check serves its later asks (Queries.checked): past RESOLVE_WAIT's reach
+
+
 class Queries:
     """The loop's side (sminos_loop.Loop.query, on its thread): each
     resolution after a barrier on the waiter, each delivery as its
@@ -903,12 +911,14 @@ class Queries:
     def __init__(self, loop):
         self.loop = loop
         self.waiting = {}        # barrier token → [(link, ask)]
-        self.names = None        # _known([]): the registrations' half of the name index, until one moves
+        self.names = None        # the registrations, indexed by id and name (_names), until one moves
         self.seat_names = {}     # (session, cwd) → the seat's launch directory at the last ask
         self.delivering = collections.defaultdict(list)   # (project id, session) → [(link, ask, after, writer, seq)]
         self.recent = {}         # (project id, session) → [(monotonic, a pass's result that decided anything)]
         self.stats = collections.Counter()
         self.n = 0
+        self.seats_seen = None   # the loop's seat list the checks on the links were made over (checked)
+        self.seats_gen = 0       # moves each time the loop reads its seats again
 
     def ask(self, link, ask):
         t = ask.get("t")
@@ -934,7 +944,7 @@ class Queries:
             answer(link, ask, {"t": "today", "why": "coverage %s" % coverage})
             return
         try:
-            got = self.channel(ask) if ask.get("t") == "channel" else self.resolve(ask)
+            got = self.channel(ask, link) if ask.get("t") == "channel" else self.resolve(ask, link)
         except SystemExit:
             got = {"t": "today", "why": "refused"}
         except Exception as e:  # noqa: BLE001 — the child resolves today's way
@@ -948,7 +958,27 @@ class Queries:
         """A registration moved, or a pass looked: the registrations' half of the name index drawn again."""
         self.names = None
 
-    def _names(self):
+    def generation(self):
+        """The seats' generation: moves when the loop reads its seats again
+        (a new list), so no check made over the old list stands."""
+        if self.loop.inputs.seats is not self.seats_seen:
+            self.seats_seen = self.loop.inputs.seats
+            self.seats_gen += 1
+        return self.seats_gen
+
+    def checked(self, link):
+        """Whether the call on `link` (one child's connection: one call,
+        Served) had the seats' directories checked whole at an earlier ask,
+        over the seats the loop holds now and within CALL_KEEP: E7's
+        freshness is against every write completed before the call, and
+        that check, made after the call began, saw them; a write after it
+        is the call's own race, as it is for today's CLI. Kept on the link
+        alone, so it is never another call's and goes with the
+        connection."""
+        held = getattr(link, "seats_checked", None) if link is not None else None
+        return held is not None and held[0] == self.generation() and time.monotonic() - held[1] < CALL_KEEP
+
+    def _names(self, q=None, link=None):
         """known_logs' answer as a fresh process would give it now: the
         registrations (watched: a registration's fact calls moved) as the
         loop holds them, and each seat's project as the loop resolves it,
@@ -957,15 +987,30 @@ class Queries:
         the .smns and git a T1 change moves with no hint). A move found is
         the loop's (drop_resolutions: its seats' and sessions' evidence
         owed again at its next batch), never a resolution of this side's
-        that the loop would not know of."""
+        that the loop would not know of. `q`: only the logs whose id or name
+        is `q`, or the name of a `<name>#<short>` it spells, in the same
+        order — all sminos._name_tiers reads of them for `q` — taken from
+        an index of the registrations, so an ask costs the seats' check and
+        nothing a project (M7 of the events spec). `link`: the asking call's
+        connection; its seats are checked once a call (checked), the check
+        kept only once it finished whole."""
         import sminos
         loop_mod = sys.modules.get("sminos_loop") or sminos.sibling_module("sminos_loop")
         if self.names is None:
-            self.names = sminos._known([])
-        projects, channels = dict(self.names[0]), dict(self.names[1])
+            projects, channels = sminos._known([])
+            index = ({}, {})
+            for half, logs in zip(index, (projects.values(), channels.values())):
+                for i, p in enumerate(logs):
+                    for k in {p.id, p.name}:
+                        half.setdefault(k, []).append(i)
+            self.names = (projects, list(projects.values()), list(channels.values()), index)
+        projects, plist, clist, index = self.names
         seats = [s for s in self.loop.inputs.seats or () if isinstance(s, dict)]
-        memo, stale, wheres, unseen = {}, set(), {}, []
-        for s in seats:
+        memo, stale, wheres, unseen, signed = {}, set(), {}, [], set()
+        again = self.checked(link)
+        gen = self.generation()
+        self.stats["names: checked by the call"] += again
+        for s in seats if not again else ():
             cwd = str(s.get("cwd") or "")
             if not cwd:
                 continue   # a seat with no cwd is its group's local project: nothing on disk to look at
@@ -976,7 +1021,10 @@ class Queries:
             elif self.seat_names[key] != where:
                 stale.add(where)   # its launch directory moved: what the seat resolved to was another's
             for d in (where, cwd):
-                if d in sminos._PROJECTS and sminos._PROJECT_SIGS.get(d) != loop_mod.resolution_sig(d, memo):
+                if d in signed or d not in sminos._PROJECTS:
+                    continue   # signed once an ask: most seats were launched where they are, many in one checkout
+                signed.add(d)
+                if sminos._PROJECT_SIGS.get(d) != loop_mod.resolution_sig(d, memo):
                     stale.add(d)
         if stale:
             self.loop.drop_resolutions(sorted(stale))
@@ -984,21 +1032,38 @@ class Queries:
             # Resolved again from its launch directory as it is now; one that differs from the loop's kept one
             # is a move the loop takes again too.
             kept = sminos._SEAT_PROJECTS.pop(key, None)
-            if kept is not None and sminos.seat_project(s) != kept:
+            try:
+                moved = kept is not None and sminos.seat_project(s) != kept
+            except BaseException:
+                # Its kept project is gone and nothing took its place: the loop takes the seat again, whatever it
+                # resolves to (a later ask finds no kept project to compare with).
                 self.loop.drop_resolutions([wheres[key]])
-        self.seat_names = wheres
+                raise
+            if moved:
+                self.loop.drop_resolutions([wheres[key]])
+        if not again:
+            self.seat_names = wheres
+        extra = {}   # the seats' projects no registration is, after the registrations' (known_logs' order)
         for s in seats:
             p = sminos.seat_project(s)
-            if p:
-                projects.setdefault(p.id, p)
-        return list(projects.values()) + list(channels.values())
+            if p and p.id not in projects:
+                extra.setdefault(p.id, p)
+        if not again and link is not None:
+            link.seats_checked = (gen, time.monotonic())   # whole: every seat checked and its project drawn
+        if q is None:
+            return plist + list(extra.values()) + clist
+        keys = {q, q.rpartition("#")[0]} if "#" in q else {q}
 
-    def channel(self, ask):
+        def named(half, logs):
+            return [logs[i] for i in sorted({i for k in keys for i in index[half].get(k, ())})]
+        return named(0, plist) + [p for p in extra.values() if p.id in keys or p.name in keys] + named(1, clist)
+
+    def channel(self, ask, link=None):
         import sminos
         q = ask.get("q")
         if not isinstance(q, str) or not q or sminos.is_channel_id(q):
             return {"t": "today", "why": "channel id"}
-        out, clash = sminos._name_tiers(q, self._names())
+        out, clash = sminos._name_tiers(q, self._names(q, link))
         if clash or (out and sminos.is_channel_id(out[0].id)):
             return {"t": "today", "why": "channel or clash"}
         return {"t": "none"}
@@ -1007,7 +1072,7 @@ class Queries:
         v = self.loop.members.view(p, self.loop.inputs.seats, fresh=True)
         return None if v.unread else v
 
-    def resolve(self, ask):
+    def resolve(self, ask, link=None):
         """_resolve_tag's tiers for the two common forms, over fresh rows."""
         import sminos
         name, q, sid = ask.get("name"), ask.get("q"), ask.get("sid") or ""
@@ -1016,7 +1081,7 @@ class Queries:
         if q:
             if sminos.is_channel_id(q):
                 return {"t": "today", "why": "channel id"}
-            tiers, clash = sminos._name_tiers(q, self._names())
+            tiers, clash = sminos._name_tiers(q, self._names(q, link))
             if clash or not tiers or sminos.is_channel_id(tiers[0].id):
                 return {"t": "today", "why": "name"}
             tiers = [p for p in tiers if not sminos.org_retired(p.id)]

@@ -1674,5 +1674,473 @@ class Units(Rig):
             self.assertNotIn("SMINOS_DAEMON_LOOP", self.daemon.service_env())
 
 
+class HistoryFlat(Rig):
+    """M7 of the events spec: the rolling full turn of a project whose local member has a final record and a
+    current publication reads nothing of the log whole (sminos_members.ProjectedLog: Logs.stats["whole"]), so its
+    cost does not grow with the log's history; nor does a hub project's look for writers under a former name."""
+
+    def fill(self, n, seed=0, writers=40, prefix="otherhost"):
+        """n events by `writers` other writers: joins, states, says, `continued` retirements, rejoins."""
+        import random
+        import uuid
+        rng = random.Random(seed)
+        sids = [str(uuid.UUID(int=rng.getrandbits(128), version=4)) for _ in range(writers)]
+        seqs, files, joined = {s: 0 for s in sids}, {s: [] for s in sids}, set()
+        t0 = time.time() - n - 60
+        for i in range(n):
+            sid = rng.choice(sids)
+            seqs[sid] += 1
+            e = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t0 + i)) + ".000Z",
+                 "writer": "%s/%s" % (prefix, sid), "seq": seqs[sid], "session": sid}
+            r = rng.random()
+            if sid not in joined or r < 0.03:
+                e.update(kind="joined", alias="a" + sid[:4], machine=prefix, cwd="/x", by="",
+                         origin={"kind": "terminal"})
+                joined.add(sid)
+            elif r < 0.05:
+                e.update(kind="retired", by="", reason="continued", to=rng.choice(sids))
+                joined.discard(sid)
+            elif r < 0.3:
+                e.update(kind="state", state=rng.choice(["busy", "idle"]))
+            else:
+                e.update(kind="say", text="hello %d" % i)
+            files[sid].append(e)
+        for sid, evs in files.items():
+            with open(sminos.writer_path(self.p, "%s/%s" % (prefix, sid)), "a") as f:
+                f.write("".join(json.dumps(e) + "\n" for e in evs))
+        sminos.forget_caches()
+        return sids
+
+    def quiet_turns(self, n, turns=5):
+        """(CPU seconds a quiet full turn, whole reads over them, the old whole-log index's scans), at a log of n
+        events besides the member's own."""
+        from unittest import mock
+        self.fresh()
+        sys.path.insert(0, SCRIPTS)
+        import sminos_loop as mod
+        records = sminos.records_module()
+        sid, _ = self.opened(name="alpha")
+        records.establish(sid, records.default_provenance("hook"))   # final: publish_owners is reached
+        self.fill(n, seed=n)
+        loop = mod.Loop(Stub(os.environ["SMINOS_HOME"]), interval=1.0)
+        loop.known = {self.p.id: self.p}
+        loop.started = True
+        sminos.RESOLUTION_SIG[:] = [mod.resolution_sig]
+        self.addCleanup(sminos.RESOLUTION_SIG.clear)
+
+        def turn():
+            sminos.forget_caches(keep_resolution=True)
+            loop.logs.sync(self.p)   # what the waiter's facts would have drained
+            loop.turn(self.p, mod.FULL)
+        for _ in range(3):
+            turn()   # its publication made, and read back: quiet from here
+        self.assertTrue(sminos.publication_current(
+            sminos.publication(loop.logs.lineage(self.p.home)[1][sid]), sminos.published_provenance(sid)))
+        whole = loop.logs.stats["whole"]
+        scans = []
+        real = sminos._lineage_scan
+        with mock.patch.object(sminos, "_lineage_scan", lambda events: scans.append(1) or real(events)):
+            best = None
+            for _ in range(turns):
+                t0 = time.process_time()
+                turn()
+                took = time.process_time() - t0
+                best = took if best is None else min(best, took)
+        return best, loop.logs.stats["whole"] - whole, len(scans)
+
+    def test_a_quiet_full_turn_reads_no_whole_log_and_does_not_grow_with_history(self):
+        small = self.quiet_turns(1000)
+        big = self.quiet_turns(10000)
+        for n, (cpu, whole, scans) in ((1000, small), (10000, big)):
+            self.assertEqual(whole, 0, "%d events: the log read whole on a quiet full turn" % n)
+            self.assertEqual(scans, 0, "%d events: the lineage index scanned from the log" % n)
+        # The structural assertions above are the proof; the CPU ratio has generous slack for loaded runners
+        # (the measured figures, about 1.0, are in the spec's Outcomes).
+        self.assertLess(big[0], max(small[0], 0.002) * 3.0,
+                        "CPU %.4f s at 10k against %.4f s at 1k" % (big[0], small[0]))
+
+    def test_the_former_writers_look_reads_no_log_unless_a_late_writer_is_unsaid(self):
+        """notice_former_writers on a hub project of a renamed machine: a writer under a former name that wrote
+        only before the enrollment costs no read of the log; one that wrote a second past it is said once."""
+        from unittest import mock
+        sys.path.insert(0, SCRIPTS)
+        import sminos_members
+        olds = self.fill(2000, prefix="oldname")
+        since = int(time.time()) - 30   # every filled event is before it
+        logs = sminos_members.Logs(os.environ["SMINOS_HOME"])
+        logs.sync(self.p)
+        said = []
+        with mock.patch.object(sminos, "machine_identity", return_value=("testhost", {"oldname": frozenset()})), \
+                mock.patch.object(self.daemon, "enrolled_at", return_value=since), \
+                mock.patch.object(sminos, "daemon_log", lambda text: said.append(text)):
+            record = {}
+
+            def look():
+                view = sminos.View([], [], [], sminos_members.ProjectedLog(logs, self.p), logs.info(self.p.home), 0,
+                                   ())
+                self.daemon.notice_former_writers(self.p, view, record)
+            look()
+            self.assertEqual((logs.stats["whole"], said), (0, []), "only before the enrollment: nothing read")
+            w = "oldname/" + olds[0]
+            with open(sminos.writer_path(self.p, w), "a") as f:
+                f.write(json.dumps({"ts": sminos.now(ms=True), "writer": w, "seq": 10 ** 6, "session": olds[0],
+                                    "kind": "say", "text": "late"}) + "\n")
+            logs.sync(self.p)
+            look()
+            self.assertEqual(logs.stats["whole"], 1, "a late writer not said yet: the log read to say it")
+            self.assertEqual(len(said), 1, said)
+            self.assertIn("still writes as oldname", said[0])
+            self.assertEqual(record.get("former_writers"), [w])
+            look()
+            self.assertEqual((logs.stats["whole"], len(said)), (1, 1), "said: never read again for it")
+
+
+class FleetFlat(Rig):
+    """M7 of the events spec: the coverage pass (Loop.pass_) over a fleet of registered checkouts where nothing
+    moved resolves no root again (refresh_known's resolutions are kept by resolution_sig), and costs about the
+    same per project at 10x the projects; a .smns written under one root is resolved again at the next pass,
+    that root alone, and every root at the RESOLVE_WHOLE pass."""
+
+    def fleet(self, n):
+        import shutil
+        template = os.path.join(self.home, "template")
+        if not os.path.isdir(template):
+            subprocess.run(["git", "init", "-q", template], check=True)
+        base = os.path.join(self.home, "fleet%d" % n)
+        roots = []
+        for i in range(n):
+            root = os.path.join(base, "r%05d" % i)
+            os.makedirs(root)
+            shutil.copytree(os.path.join(template, ".git"), os.path.join(root, ".git"))
+            sminos.project_path(sminos.resolve_project(root), "log")
+            roots.append(root)
+        sminos.forget_caches()
+        return roots
+
+    def passes(self, n, quiet=4):
+        """(CPU seconds of the cheapest quiet pass, roots resolved over the quiet passes, the loop, its roots)."""
+        from unittest import mock
+        self.fresh()
+        sys.path.insert(0, SCRIPTS)
+        import sminos_loop as mod
+        roots = self.fleet(n)
+        loop = mod.Loop(Stub(os.environ["SMINOS_HOME"]), interval=1.0)
+        sminos.RESOLUTION_SIG[:] = [mod.resolution_sig]
+        self.addCleanup(sminos.RESOLUTION_SIG.clear)
+        loop.started = True
+        for i in range(2):
+            loop.passes = i   # the first is the RESOLVE_WHOLE pass
+            sminos.forget_caches(keep_resolution=True)
+            loop.pass_()
+        resolved = []
+        real = sminos._read_project
+        best = None
+        with mock.patch.object(sminos, "_read_project", lambda cwd, fresh: resolved.append(cwd) or real(cwd, fresh)):
+            for i in range(quiet):
+                loop.passes = 10 * i   # pass_ adds one: never the RESOLVE_WHOLE pass
+                sminos.forget_caches(keep_resolution=True)
+                t0 = time.process_time()
+                loop.pass_()
+                took = time.process_time() - t0
+                best = took if best is None else min(best, took)
+        return best, resolved, loop, roots
+
+    def test_a_quiet_pass_resolves_nothing_again_and_costs_the_same_per_project(self):
+        small, resolved, _, _ = self.passes(30)
+        self.assertEqual(resolved, [], "30 projects: a quiet pass resolved a root again")
+        big, resolved, loop, roots = self.passes(300)
+        self.assertEqual(resolved, [], "300 projects: a quiet pass resolved a root again")
+        self.assertGreaterEqual(len(loop.known), 300)
+        # Per project, with generous slack for loaded runners (the measured ratio, about 1.0, is in the spec's
+        # Outcomes): no part of the pass grows faster than the fleet.
+        self.assertLess(big / 300, max(small / 30, 0.00005) * 3.0,
+                        "CPU %.4f s at 300 projects against %.4f s at 30" % (big, small))
+
+    def test_a_smns_written_is_seen_at_the_next_pass_and_only_its_root_resolved(self):
+        from unittest import mock
+        _, _, loop, roots = self.passes(20, quiet=1)
+        target = roots[7]
+        before = loop.known.copy()
+        with open(os.path.join(target, ".smns"), "w") as f:
+            json.dump({"project": "moved-here"}, f)
+        resolved = []
+        real = sminos._read_project
+        with mock.patch.object(sminos, "_read_project", lambda cwd, fresh: resolved.append(cwd) or real(cwd, fresh)):
+            loop.passes = 20
+            sminos.forget_caches(keep_resolution=True)
+            loop.pass_()
+            self.assertEqual(sorted(set(resolved)), [os.path.abspath(target)], "that root alone")
+            self.assertEqual(sminos.resolve_project(target).id, "moved-here")
+            del resolved[:]
+            loop.passes = 29   # pass_ makes it 30: the RESOLVE_WHOLE pass
+            sminos.forget_caches(keep_resolution=True)
+            loop.pass_()
+        self.assertTrue(set(map(os.path.abspath, roots)) <= set(resolved), "every root at the RESOLVE_WHOLE pass")
+        self.assertEqual(set(before) - set(loop.known), set(), "no registration lost")
+
+
+
+class JoinFlat(Rig):
+    """M7 of the events spec: a join's look for where the session comes from (sminos.moved_here, every join on
+    sight) reads the session's own files only in the logs the member layer says may hold an event of its own
+    (Logs.own_homes, sminos.SESSION_HOMES), not in every project known here, so it does not grow with the
+    fleet; its answer is the one a read of every project gives."""
+
+    SID = "11111111-2222-4333-8444-555555555555"
+
+    def setup_fleet(self, n):
+        self.fresh()
+        sys.path.insert(0, SCRIPTS)
+        import sminos_members
+        roots = FleetFlat.fleet(self, n)
+        projects = [sminos.resolve_project(r) for r in roots]
+        logs = sminos_members.Logs(os.environ["SMINOS_HOME"])
+        self.addCleanup(sminos.SESSION_HOMES.clear)
+        return projects, logs
+
+    def own(self, p, kind, **fields):
+        e = {"kind": kind, "session": self.SID, "alias": "x", "by": "", **fields}
+        sminos._append(p, sminos.writer_id(self.SID), [e])
+
+    def answers(self, projects, logs, target):
+        """moved_here's answer with the hook and without it, and the projects whose files it read with it."""
+        from unittest import mock
+        logs.sync_all()   # what the waiter would have noted
+        sminos.SESSION_HOMES[:] = []
+        sminos.forget_caches()
+        whole = sminos.moved_here(target, self.SID)
+        sminos.SESSION_HOMES[:] = [logs.own_homes]
+        read = []
+        real = sminos._own_events
+        with mock.patch.object(sminos, "_own_events", lambda p, sid, *a, **k: read.append(p.id) or real(p, sid, *a, **k)):
+            sminos.forget_caches()
+            hooked = sminos.moved_here(target, self.SID)
+        return whole, hooked, read
+
+    def test_the_answer_is_every_project_reads_and_only_the_sessions_logs_are_read(self):
+        projects, logs = self.setup_fleet(12)
+        target, elsewhere, third = projects[0], projects[5], projects[9]
+        self.assertEqual(self.answers(projects, logs, target)[:2], (False, False), "no event of its own anywhere")
+        self.own(elsewhere, "joined")
+        whole, hooked, read = self.answers(projects, logs, target)
+        self.assertEqual((whole, hooked), (True, True), "a member elsewhere: a move %r %r" % (
+            logs.own_homes(self.SID), elsewhere.home))
+        self.assertEqual(read, [elsewhere.id], "its one log read")
+        self.own(elsewhere, "retired", reason="moved", project=third.id)
+        self.assertEqual(self.answers(projects, logs, target)[:2], (False, False), "moved to another project")
+        self.own(elsewhere, "joined")
+        self.own(elsewhere, "retired", reason="moved", project=target.id)
+        self.assertEqual(self.answers(projects, logs, target)[:2], (True, True), "moved here")
+        logs.synced = False   # before the baseline (the start's first slice): no answer, every project read
+        sminos.SESSION_HOMES[:] = [logs.own_homes]
+        self.assertIsNone(logs.own_homes(self.SID))
+        logs.synced = True
+        bad = os.path.join(third.home, "log")
+        logs.unread.add(third.home)   # a project whose read failed is read again here: unread is never absence
+        self.assertIn(os.path.abspath(third.home), logs.own_homes(self.SID))
+        logs.unread.discard(third.home)
+        self.assertTrue(os.path.isdir(bad))
+
+    def test_an_unannounced_join_in_a_file_known_only_for_its_words_is_found(self):
+        """A writer file of the session that held only `say`s gives it no row there, but it is a file of its own:
+        a `joined` appended to it that nobody announced (an older copy on macOS writes no fact) is in the
+        answer, as a read of every project finds it."""
+        projects, logs = self.setup_fleet(6)
+        target, elsewhere = projects[0], projects[3]
+        self.own(elsewhere, "say", text="hi")
+        logs.sync_all()
+        self.assertNotIn(self.SID, logs.where, "a `say` alone is no row")
+        self.own(elsewhere, "joined")   # unannounced: no sync, no note
+        sminos.SESSION_HOMES[:] = []
+        sminos.forget_caches()
+        whole = sminos.moved_here(target, self.SID)
+        sminos.SESSION_HOMES[:] = [logs.own_homes]
+        sminos.forget_caches()
+        hooked = sminos.moved_here(target, self.SID)
+        self.assertEqual((whole, hooked), (True, True), logs.own_homes(self.SID))
+        self.assertEqual(logs.own_homes(self.SID), {os.path.abspath(elsewhere.home)})
+
+    def test_a_writer_files_session_is_read_from_its_name(self):
+        import sminos_members
+        sid = self.SID
+        for name, want in (("mac.local.%s.jsonl" % sid, sid), ("h.%s~0123456789abcdef.jsonl" % sid, sid),
+                           ("a.b.c.%s.jsonl" % sid, sid), ("host.human.jsonl", None), ("%s.jsonl" % sid, None),
+                           ("hx%s.jsonl" % sid, None), ("h.%s~short.jsonl" % sid, None), ("h.%s.json" % sid, None),
+                           # a host given with a `~` (DAEMON_HOST as set, before an enrolment): its plain file, its stream
+                           ("lab~mac.%s.jsonl" % sid, sid), ("lab~mac.%s~0123456789abcdef.jsonl" % sid, sid)):
+            self.assertEqual(sminos_members.file_session(name), want, name)
+
+    def test_the_loop_drains_first_so_an_announced_write_is_in_the_answer_and_answers_on_its_own_thread_alone(self):
+        import threading
+        projects, logs = self.setup_fleet(6)
+        import sminos_loop
+        loop = sminos_loop.Loop(Stub(os.environ["SMINOS_HOME"]), interval=1.0)
+        loop.logs.sync_all()   # the baseline
+        loop.owner_thread = threading.get_ident()
+        self.own(projects[2], "joined")
+        loop.logs.note(os.path.join(projects[2].home, "log", sminos.writer_id(self.SID).replace("/", ".") + ".jsonl"))
+        self.assertEqual(loop.session_homes(self.SID), {os.path.abspath(projects[2].home)},
+                         "noted and not yet drained: drained first")
+        other = []
+        t = threading.Thread(target=lambda: other.append(loop.session_homes(self.SID)))
+        t.start()
+        t.join()
+        self.assertEqual(other, [None], "another thread: no answer, every project read")
+
+    def test_a_joins_look_does_not_grow_with_the_fleet(self):
+        figures = {}
+        for n in (30, 300):
+            projects, logs = self.setup_fleet(n)
+            self.own(projects[3], "joined")
+            logs.sync_all()   # what the waiter would have noted
+            sminos.SESSION_HOMES[:] = [logs.own_homes]
+            best = None
+            for _ in range(5):
+                sminos.forget_caches(keep_resolution=True)
+                sminos.known_logs()   # warm, as a turn's caches are
+                t0 = time.process_time()
+                self.assertTrue(sminos.moved_here(projects[0], self.SID))
+                took = time.process_time() - t0
+                best = took if best is None else min(best, took)
+            figures[n] = best
+        # Generous slack for loaded runners (the measured figures are in the spec's Outcomes).
+        self.assertLess(figures[300], max(figures[30], 0.0005) * 3.0, figures)
+
+
+class LiveStub(Stub):
+    """Stub, with these live sessions (their engine records) as the session layer would hold them."""
+
+    def __init__(self, home, live):
+        super().__init__(home)
+        self.sessions.live = lambda: dict(live)
+        self.sessions.live_of = lambda sids: {s: live[s] for s in sids if s in live}
+        self.sessions.presence = lambda sid: "running" if sid in live else "absent"
+
+
+class StartFlat(Rig):
+    """M7 of the events spec: the start's first delivery. Before the member layer's baseline (every project's log
+    read) the start reads the projects with local evidence here alone and gives them their start turns, so a say
+    pending for a local recipient is handed to its delivery pass at a cost that does not grow with the projects
+    this machine knows; nothing in that window reads a project not read yet as empty."""
+
+    def fleet(self, n, events=10):
+        import shutil
+        import uuid
+        template = os.path.join(self.home, "template")
+        if not os.path.isdir(template):
+            subprocess.run(["git", "init", "-q", template], check=True)
+        for i in range(n):
+            root = os.path.join(self.home, "fleet", "r%05d" % i)
+            os.makedirs(root)
+            shutil.copytree(os.path.join(template, ".git"), os.path.join(root, ".git"))
+            q = sminos.resolve_project(root)
+            sminos.project_path(q, "log")
+            sids = [str(uuid.uuid4()) for _ in range(3)]
+            for k, sid in enumerate(sids):
+                evs = [{"kind": "joined", "session": sid, "alias": "r%d" % k, "machine": "remote%d" % k}]
+                evs += [{"kind": "say", "session": sid, "from": "r%d" % k, "to": [{"session": sids[(k + 1) % 3]}],
+                         "text": "hello %d" % j} for j in range(events)]
+                sminos._append(q, "remote%d/%s" % (k, sid), evs)
+        sminos.forget_caches()
+
+    def live_records(self):
+        out = {}
+        d = os.path.join(os.environ["HOME"], ".claude", "sessions")
+        for name in os.listdir(d):
+            with open(os.path.join(d, name)) as f:
+                r = json.load(f)
+            out[r["sessionId"]] = r
+        return out
+
+    def start(self, n, cold=False, **env):
+        """(CPU seconds from begin to the first delivery pass of the pending say, the projects the member layer
+        had read then, the reads of the member layer in that window of a project not read yet, the loop)."""
+        from unittest import mock
+        self.fresh()
+        sys.path.insert(0, SCRIPTS)
+        import sminos_loop as mod
+        a, _ = self.opened(name="alpha")
+        if cold:
+            b, _ = self.live(name="beta")   # a recipient no join names yet: a member once reconciled
+        else:
+            b, _ = self.opened(name="beta")
+        self.fleet(n)
+        sminos._append(self.p, sminos.writer_id(a),
+                       [{"kind": "say", "session": a, "from": "s-alpha", "to": [{"session": b}], "text": "pending"}])
+        sminos.forget_caches()
+        loop = mod.Loop(LiveStub(os.environ["SMINOS_HOME"], self.live_records()), interval=1.0)
+        logs = loop.logs
+        first, unread = [], []
+        t0 = []
+
+        def submit(job):
+            if not first and job.key == (self.p.id, b):
+                first.append((time.process_time() - t0[0], len(logs.projects)))
+
+        def watched(name):
+            real = getattr(logs, name)
+
+            def call(home, *a, **k):
+                home = os.path.abspath(home)
+                if not logs.synced and home not in logs.ahead:
+                    unread.append((name, os.path.basename(home)))
+                return real(home, *a, **k)
+            return call
+        loop.deliveries.submit = submit
+        self.turns_taken = []
+        real_turn = loop.turn
+
+        def turn(q, kind, *a, **k):
+            self.turns_taken.append((q.id, kind))
+            return real_turn(q, kind, *a, **k)
+        loop.turn = turn
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.multiple(logs, **{x: watched(x) for x in ("info", "memberships", "lineage", "delivery",
+                                                                     "writer_latest", "log_generation")}):
+            loop.install()
+            try:
+                t0.append(time.process_time())
+                loop.begin()
+                for _ in range(200):
+                    if not loop.backlog and not loop.turns:
+                        break
+                    loop.batch([])
+            finally:
+                loop.uninstall()
+        self.assertTrue(first, "the pending say was handed to its delivery pass")
+        self.assertFalse(loop.backlog, "every project's first full turn taken")
+        self.assertTrue(logs.synced and len(logs.projects) >= n + 1, "every project read after the slice")
+        return first[0][0], first[0][1], unread, loop
+
+    def test_the_first_delivery_reads_the_projects_here_alone_and_does_not_grow_with_the_fleet(self):
+        small, read, unread, _ = self.start(30)
+        self.assertEqual(unread, [], "a project not read yet was read as empty")
+        self.assertEqual(read, 1, "the projects here alone read before the first delivery")
+        big, read, unread, _ = self.start(300)
+        self.assertEqual(unread, [])
+        self.assertEqual(read, 1, "the projects here alone, whatever the fleet")
+        # The structural assertion above is the proof; the CPU ratio has generous slack for loaded runners (the
+        # measured figures are in the spec's Outcomes).
+        self.assertLess(big, max(small, 0.01) * 3.0, "CPU %.3f s at 300 projects against %.3f s at 30" % (big, small))
+
+    def test_a_cold_homes_recipient_is_joined_and_delivered_before_the_baseline(self):
+        _, read, unread, loop = self.start(30, cold=True)
+        self.assertEqual(unread, [])
+        self.assertEqual(read, 1, "its full turn joined it, its delivery handed over, before the rest was read")
+        self.assertNotIn(self.p.id, loop.backlog)
+
+    def test_a_quiet_project_here_takes_one_full_turn_at_the_start(self):
+        """Its full turn ahead of the baseline settles what its read ahead asked for: the drain after it brings no
+        second one (outside the slice's budget), since nothing of it moved since."""
+        import sminos_loop as mod
+        _, _, _, loop = self.start(5)
+        self.assertEqual([k for q, k in self.turns_taken if q == self.p.id], [mod.LOG, mod.FULL],
+                         "its start's log turn and one full turn")
+
+    def test_the_lever_reads_every_project_first(self):
+        _, read, unread, _ = self.start(30, SMINOS_START_AHEAD="0")
+        self.assertEqual(read, 31, "the baseline first, as before")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

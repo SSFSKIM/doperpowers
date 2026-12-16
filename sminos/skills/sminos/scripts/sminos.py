@@ -981,6 +981,9 @@ def _under(path, folder):
     return p == f or p.startswith(f + "/")
 
 
+_PROTECTED = [None, ()]   # [(HOME, protected_folders) they were made from, ((folder, its casefolded form + "/"))]
+
+
 def protected_folders():
     home = os.path.expanduser("~")
     return [os.path.join(home, f) for f in PROTECTED_IN_HOME]
@@ -988,9 +991,16 @@ def protected_folders():
 
 def protected_folder(path):
     """The protected folder an absolute path is in, or is ("/Volumes/<name>"
-    for a volume's), or ""."""
-    for f in protected_folders():
-        if _under(path, f):
+    for a volume's), or "". The folders are made again only when HOME (what
+    expanduser reads) moved: a pass's resolution signatures ask this of every
+    folder they look at (and when protected_folders is another function: a
+    test's)."""
+    made = (os.environ.get("HOME"), protected_folders)
+    if _PROTECTED[0] != made or made[0] is None:
+        _PROTECTED[:] = [made, tuple((f, f.casefold().rstrip("/") + "/") for f in protected_folders())]
+    p = path.casefold() + "/"
+    for f, folded in _PROTECTED[1]:
+        if p.startswith(folded):   # _under's rule: the folder itself, or inside it
             return f
     parts = path.split("/")
     return "/".join(parts[:3]) if len(parts) > 2 and parts[1].casefold() == "volumes" and parts[2] else ""
@@ -1336,6 +1346,7 @@ HINTS = {"on": False}
 READING_VERBS = ("list", "find", "who", "chat", "projects", "machines", "project", "chart")
 _ENROLLED = []   # [the enrollment or None], per invocation
 _ORG_DIR = []    # [daemon/org.json as read or None], per invocation
+_ORG_KEPT = [None]   # [(org.json's path and stat key, what org_directory made of it)], beyond the generation
 _SAID = set()    # (marker, project id) said or checked in this invocation
 
 
@@ -1401,14 +1412,41 @@ def org_directory():
     """daemon/org.json — {projects, machines, at} as the uplink kept the hub's
     latest `org` frame, with `retired` the names (lower-cased) of the machines
     it retires (machine_retired), `locations` the stored statements its
-    `locations` carries (_stated) and `declared` every declared location
-    that counts (_declared) — or None before the first (or when it is
-    unreadable)."""
+    `locations` carries (_stated), `declared` every declared location
+    that counts (_declared) and `by_id` each project's entry by its id (the
+    first, as a walk of `projects` finds it: org_entry) — or None before the
+    first (or when it is unreadable). Once a cache generation, and made
+    again only once the file's stat key (file_bytes') moved: at 1,000
+    projects a parse and walk of every entry each generation was most of
+    what a qualified say's resolution grew by with the projects (M7 of the
+    events spec). Shared: read it, never change it. SMINOS_ORG_REREAD=1
+    makes it again every generation, as before (a rollout lever until M8's
+    soak)."""
     if not _ORG_DIR:
-        try:
-            d = json_at(org_path())   # the uplink writes it whole, by rename
-        except (OSError, ValueError):
+        path = org_path()
+        key = None
+        if os.environ.get("SMINOS_ORG_REREAD") != "1":
+            kept = _ORG_KEPT[0]
+            try:
+                there = (path,) + _file_key(os.stat(path))
+            except OSError:
+                there = None   # not there (or not to be looked at): nothing opened, as file_bytes opens nothing
+            if there is not None and kept is not None and kept[0] == there:
+                _ORG_DIR.append(kept[1])
+                return _ORG_DIR[0]
+            _ORG_KEPT[0] = None
             d = None
+            if there is not None:
+                try:
+                    key, d = _json_keyed(path)   # the uplink writes it whole, by rename
+                    key = (path,) + key
+                except OSError:
+                    d = None
+        else:
+            try:
+                d = json_at(path)
+            except (OSError, ValueError):
+                d = None
         ok = isinstance(d, dict) and isinstance(d.get("projects"), list) and isinstance(d.get("machines"), list)
         if ok:
             projects = [p for p in d["projects"] if isinstance(p, dict) and isinstance(p.get("id"), str)]
@@ -1416,9 +1454,14 @@ def org_directory():
             retired = {m["name"] for m in machines if m.get("retired") is True}
             retired |= {str(p.get("machine") or p.get("name") or "") for p in projects   # a channel by its id first
                         if p.get("kind") == "machine" and p.get("retired") is True and not is_channel_id(p["id"])}
+            by_id = {}
+            for p in projects:
+                by_id.setdefault(p["id"], p)
             d = {"projects": projects, "machines": machines, "at": str(d.get("at") or ""),
                  "retired": frozenset(n.lower() for n in retired if n), "locations": _stated(d.get("locations")),
-                 "declared": _declared(d.get("locations"))}
+                 "declared": _declared(d.get("locations")), "by_id": by_id}
+        if key is not None:
+            _ORG_KEPT[0] = (key, d if ok else None)
         _ORG_DIR.append(d if ok else None)
     return _ORG_DIR[0]
 
@@ -1426,7 +1469,7 @@ def org_directory():
 def org_entry(pid):
     """The org directory's entry for a project, or None."""
     d = org_directory()
-    return next((p for p in d["projects"] if p["id"] == pid), None) if d else None
+    return d["by_id"].get(pid) if d else None
 
 
 def org_retired(pid):
@@ -2313,18 +2356,68 @@ def registration_paths():
 
 
 _ROOTS = []   # [{registered root: [project ids]}], per cache generation (_registered_at)
+_ROOT_OF = {}  # project.json → (the key of the file read, the root it holds): kept beyond the generation
+
+
+def _file_key(st):
+    """file_bytes' key of a file: inode, size, mtime, ctime."""
+    return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _json_keyed(path):
+    """(the key of the very file read, from its descriptor: never another's
+    the path named a moment before, its JSON, None for bytes that are no
+    JSON); OSError as open raises it. For a cache of what a file's JSON
+    makes, kept under that key: a file that held still is never opened
+    again, one that does not parse included (file_bytes' rule)."""
+    with open(path, "rb") as f:
+        key = _file_key(os.fstat(f.fileno()))
+        data = f.read()
+    try:
+        return key, json.loads(data)
+    except ValueError:
+        return key, None
 
 
 def _registered_at(root):
     """The projects registered here at `root`, in id order: every
     registration read once per cache generation, however many projects
     remote_moved looks for (one each pass for each remote-derived project
-    with no checkout registered)."""
+    with no checkout registered): each registration's root read again only
+    once its stat key (inode, size, mtime, ctime: file_bytes') moved, from
+    the listing alone (M7 of the events spec: a parse of every registration
+    each generation at 1,000 projects); one that is there and cannot be
+    read is at "", as registration() reads it, and read again at the next
+    generation. (_guess_scan: each globbed and parsed, as before.)"""
     if not _ROOTS:
         roots = {}
-        for path in sorted(glob.glob(os.path.join(glob.escape(projects_root()), "*", "project.json"))):
-            pid = os.path.basename(os.path.dirname(path))
-            roots.setdefault(str(registration(pid).get("root") or ""), []).append(pid)
+        if _guess_scan():
+            for path in sorted(glob.glob(os.path.join(glob.escape(projects_root()), "*", "project.json"))):
+                pid = os.path.basename(os.path.dirname(path))
+                roots.setdefault(str(registration(pid).get("root") or ""), []).append(pid)
+        else:
+            for path in registration_paths():
+                pid = os.path.basename(os.path.dirname(path))
+                held = _ROOT_OF.get(path)
+                try:
+                    key = _file_key(os.stat(path))
+                except OSError:
+                    if not os.path.lexists(path):
+                        continue   # a directory with no registration, which the glob passed by
+                    key = None
+                if key is None:
+                    held = (None, "")   # there and not to be stat'd: registration()'s {}, nothing opened
+                elif held is None or held[0] != key:
+                    try:
+                        key, d = _json_keyed(path)
+                    except OSError:
+                        # registration()'s {} for this generation, kept for none: a failure (EMFILE, a write
+                        # under way) is read again at the next.
+                        _ROOT_OF.pop(path, None)
+                        held = (None, "")
+                    else:
+                        held = _ROOT_OF[path] = (key, str((d if isinstance(d, dict) else {}).get("root") or ""))
+                roots.setdefault(held[1], []).append(pid)
         _ROOTS.append(roots)
     return _ROOTS[0].get(root, [])
 
@@ -2387,27 +2480,154 @@ def recorded_project(session):
 
 
 _LOG_LISTED = {}   # project dir name → its log/'s (names, stream bases), per cache generation (_log_listed)
-_PROJECT_DIRS = []  # [the names under projects/, as listed], per cache generation (_holding_projects)
+_LOG_KEPT = {}     # a log directory's path → (its stat key, (names, stream bases)): kept beyond its generation
+# [(the names under projects/, as listed, {name: its place there}, [names whose log cannot be listed])], per cache
+# generation (_holding_projects)
+_PROJECT_DIRS = []
+# The holders' index (_holding_projects), beyond the generation: "key", (the projects root, this machine's names) it
+# is of; "of", {project dir name: the listing indexed}; "stems", {one of this machine's writer files' stem or a
+# stream's base: (the project dir names whose log holds it)}.
+_HOLDERS = {"key": None, "of": {}, "stems": {}}
 
 
-def _log_listed(name):
+def _guess_scan():
+    """SMINOS_GUESS_SCAN=1: where a session or a directory this process may
+    not read is told to be (recorded_project, registered_guess) read as
+    before M7 of the events spec (docs/doperpowers/specs/2026-12-13-sminos-
+    on-events-design.md): every log directory listed again each cache
+    generation and every project's listing looked through for each session
+    asked about (_holding_projects), every registration globbed and parsed
+    again (_registered_at). A rollout lever until M8's soak."""
+    return os.environ.get("SMINOS_GUESS_SCAN") == "1"
+
+
+def _log_listed(name, top=None):
     """(the names in projects/<name>/log, the plain writer file names its
     audience stream files are of: `<host>.<session>` for each
-    `<host>.<session>~<digest>.jsonl`), listed once per cache generation;
-    empty for a directory that is not there; None when it cannot be listed
-    (EMFILE is no empty directory), not kept: read as if unlisted."""
+    `<host>.<session>~<digest>.jsonl`), as the directory lists now, once per
+    cache generation; empty for a directory that is not there; None when it
+    cannot be listed (EMFILE is no empty directory), not kept: read as if
+    unlisted. A listing is kept beyond its generation under the stat key
+    (device, inode, mtime and ctime) of the very directory it listed (its
+    descriptor's: never another's the path named a moment before), and only
+    when the directory held still REGISTRY_RACY_NS before it was listed, so
+    a later generation stats the path and lists it again only once an entry
+    was made, removed or renamed there (each moves its mtime), or another
+    directory stands there: a coarse clock cannot hide a change made just
+    after the listing. (_guess_scan: listed by its path every generation,
+    as before.) `top`: projects_root(), as the caller read it."""
     if name not in _LOG_LISTED:
+        d = os.path.join(top or projects_root(), name, "log")
+        if _guess_scan():
+            try:
+                names = frozenset(os.listdir(d))
+            except (FileNotFoundError, NotADirectoryError):
+                names = frozenset()
+            except OSError:
+                return None
+            _LOG_LISTED[name] = (names, _stream_bases(names))
+            return _LOG_LISTED[name]
+        kept = _LOG_KEPT.get(d)
+        if kept is not None:
+            try:
+                held = _dir_key(os.stat(d)) == kept[0]
+            except OSError:
+                held = False
+            if held:
+                _LOG_LISTED[name] = kept[1]
+                return kept[1]
+        began = time.time_ns()
         try:
-            names = frozenset(os.listdir(os.path.join(projects_root(), name, "log")))
+            fd = os.open(d, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
         except (FileNotFoundError, NotADirectoryError):
-            names = frozenset()
+            _LOG_KEPT.pop(d, None)
+            _LOG_LISTED[name] = (frozenset(), frozenset())
+            return _LOG_LISTED[name]
         except OSError:
             return None
-        _LOG_LISTED[name] = (names, frozenset(m.group(1) for m in map(STREAM_FILE_RE.fullmatch, names) if m))
+        try:
+            key = _dir_key(os.fstat(fd))
+            names = frozenset(os.listdir(fd))
+        except OSError:
+            return None
+        finally:
+            os.close(fd)
+        listed = _LOG_LISTED[name] = (names, _stream_bases(names))
+        if began - max(key[2], key[3]) >= REGISTRY_RACY_NS:
+            _LOG_KEPT[d] = (key, listed)
+        else:
+            _LOG_KEPT.pop(d, None)
     return _LOG_LISTED[name]
 
 
+def _dir_key(st):
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _stream_bases(names):
+    return frozenset(m.group(1) for m in map(STREAM_FILE_RE.fullmatch, names) if m)
+
+
 STREAM_FILE_RE = re.compile(r"(.+)~[0-9a-f]{16}\.jsonl")
+
+
+def _log_dirs():
+    """This generation's (names under projects/ as listed, {name: its place
+    there}, [names whose log cannot be listed]), every log's listing taken
+    (_log_listed) and the holders' index (_HOLDERS) brought to them; with
+    _guess_scan, the names alone, each log listed where it is looked
+    through. None when projects/ cannot be listed."""
+    if not _PROJECT_DIRS:
+        top = projects_root()
+        try:
+            names = [n for n in os.listdir(top) if not n.startswith(".")]   # what glob's `*` passes by
+        except OSError:
+            return None
+        if _guess_scan():
+            _PROJECT_DIRS.append((names, None, None))
+            return _PROJECT_DIRS[0]
+        key = (top, tuple(sorted(set(machine_identity()[1]) | {host_name()})))
+        if _HOLDERS["key"] != key:
+            _HOLDERS.update(key=key, of={}, stems={})
+        of, unlisted = _HOLDERS["of"], []
+        for name in names:
+            listed = _log_listed(name, top)
+            if listed is None:
+                unlisted.append(name)
+            if of.get(name) is listed:
+                continue   # indexed from this very listing (kept: its directory's stat key held)
+            _unindex(name)
+            if listed is not None:
+                of[name] = listed
+                for stem in _stems(listed):
+                    _HOLDERS["stems"][stem] = _HOLDERS["stems"].get(stem, ()) + (name,)
+        for name in set(of) - set(names):
+            _unindex(name)
+        _PROJECT_DIRS.append((names, {n: i for i, n in enumerate(names)}, unlisted))
+    return _PROJECT_DIRS[0]
+
+
+def _stems(listed):
+    """What the holders' index keys a log's listing under: the names of
+    this machine's writers alone (its name now and every former one: the
+    only ones _holding_projects asks for), each `*.jsonl`'s without it (a
+    plain writer file's `<host>.<session>`) and each stream's base."""
+    hosts = tuple(h + "." for h in _HOLDERS["key"][1])
+    return [stem for stem in [f[:-len(".jsonl")] for f in listed[0] if f.endswith(".jsonl")] + list(listed[1])
+            if stem.startswith(hosts)]
+
+
+def _unindex(name):
+    listed = _HOLDERS["of"].pop(name, None)
+    if listed is None:
+        return
+    stems = _HOLDERS["stems"]
+    for stem in _stems(listed):
+        held = tuple(n for n in stems.get(stem, ()) if n != name)
+        if held:
+            stems[stem] = held
+        else:
+            stems.pop(stem, None)
 
 
 def _holding_projects(session):
@@ -2416,28 +2636,36 @@ def _holding_projects(session):
     name now or a former one that held it — its plain writer's or an
     audience stream's — in the order the projects directory lists them:
     where recorded_project reads its own events. Each log directory is
-    listed once a cache generation, as its answers are kept, rather than
-    every one of its files opened under every name for every session a pass
-    asks about (the MacBook's uplink, 2026-11-11: 26 sessions × 101
-    projects × 1.65 names a generation, nearly every open failing). A file
-    made since the listing is seen in the next generation, which is only as
+    listed once a cache generation at most (_log_listed: a stat while its
+    kept listing holds), as its answers are kept, rather than every one of
+    its files opened under every name for every session a pass asks about
+    (the MacBook's uplink, 2026-11-11: 26 sessions × 101 projects × 1.65
+    names a generation, nearly every open failing); and a session's file
+    names are looked up in the holders' index (_HOLDERS), never every
+    project's listing looked through for each session (M7 of the events
+    spec: the executor's warm-up spent projects × sessions so). A file made
+    since the listing is seen in the next generation, which is only as
     stale as a Guessed may be: nothing joins, moves or retires a session on
     one. last_project, whose answer a reconciliation acts on, never reads
-    through here."""
-    if not _PROJECT_DIRS:
-        try:
-            _PROJECT_DIRS.append(os.listdir(projects_root()))
-        except OSError:
-            return
+    through here. (_guess_scan: each listing looked through, as before.)"""
+    dirs = _log_dirs()
+    if dirs is None:
+        return
+    names, place, unlisted = dirs
     hosts = [host for host, held in machine_identity()[1].items() if session in held] + [host_name()]
-    for name in _PROJECT_DIRS[0]:
-        if name.startswith("."):
-            continue   # what glob's `*` passes by
+    if place is None:
+        candidates = names
+    else:
+        found = set(unlisted)
+        for host in hosts:
+            found.update(_HOLDERS["stems"].get("%s.%s" % (host, session), ()))
+        candidates = sorted((n for n in found if n in place), key=place.get)
+    for name in candidates:
         listed = _log_listed(name)
         if listed is not None:
-            names, bases = listed
+            names_, bases = listed
             plain = ["%s.%s" % (host, session) for host in hosts]
-            if not any(f + ".jsonl" in names for f in plain) \
+            if not any(f + ".jsonl" in names_ for f in plain) \
                     and not any(("%s/%s" % (host, session)).replace("/", ".") in bases for host in hosts):
                 continue
         if is_channel_id(name):
@@ -4901,7 +5129,7 @@ def held_owed(project, session, record, e, outcome, owing=None):
             return outcome
         if outcome != "recorded" and not outcome.startswith("failed"):
             return outcome
-        if not thread_owed(session) or latest_membership(_own_events(owing.project, session)) != "joined":
+        if not thread_owed(session) or latest_membership(own_membership(owing.project, session)) != "joined":
             return outcome
         return "held:not pushed to its process yet (%s)" % outcome
     if e["seq"] not in _delivery(record, e["writer"]).get("held", {}) or stale_hold(record, session, e):
@@ -4910,7 +5138,7 @@ def held_owed(project, session, record, e, outcome, owing=None):
         return outcome
     if (unknown := held_unreadable(record, e)):
         return hold_outcome("unknown", unknown)   # its thread's record unreadable: owed, nothing counted
-    if not thread_owed(session) or latest_membership(_own_events(project, session)) != "joined":
+    if not thread_owed(session) or latest_membership(own_membership(project, session)) != "joined":
         return outcome
     return "held:not pushed to its process yet (%s)" % outcome
 
@@ -5627,7 +5855,13 @@ def _lineage_index(events):
     a log as read, in one pass: each `continued` retirement in its writer's
     own file, the latest naming a session winning. Kept for the events last
     asked about (their identity and length), so a reconciliation indexes
-    its log once, and a member whose publication is current costs no scan."""
+    its log once, and a member whose publication is current costs no scan.
+    A log the daemon's projection drew (sminos_members.ProjectedLog) answers
+    from its member layer (`lineage`), the same index kept per generation of
+    its rows, never read whole for it (not even for its length)."""
+    projected = getattr(events, "lineage", None)
+    if projected is not None:
+        return projected()
     if _LINEAGE_INDEX[0] is events and _LINEAGE_INDEX[1] == len(events):
         return _LINEAGE_INDEX[2]
     index = log_memo(events, "lineage", _lineage_scan)
@@ -6255,6 +6489,11 @@ PEER_RECORDS = []
 # [fn(session) -> "running" | "absent" | "uncertain"]: `daemon run`'s session layer's presence
 # (sminos_projection.Sessions.presence), which an exit tells; empty, nothing but the records is asked.
 PRESENCE = []
+# [fn(session) -> a set of project homes, or None]: the logs that may hold an event of the session's own, from
+# `daemon run`'s member layer (sminos_loop.Loop.session_homes: a superset, drained first), so a join's
+# moved_here reads the session's files in those alone, not in every project known here (the events spec's M7: a
+# join's cost does not grow with the fleet); None, or empty, every project is read.
+SESSION_HOMES = []
 
 
 def awaits_seat_owed(sid, peer, own):
@@ -7036,7 +7275,15 @@ def moved_here(project, sid):
     reconciliation that sees it gone) or in a `moved` retirement naming this
     project. The `by` of its joined says so (`move`): from a channel too, where
     an older copy's `join` put it."""
-    for p in known_logs():
+    homes = SESSION_HOMES[0](sid) if SESSION_HOMES else None
+    logs = None
+    if homes is not None:
+        # The member layer's answer: those logs alone, each by its registration (one stat), never a read of every
+        # registration; one not registered (a seat's project) is looked for among every log known here, as before.
+        logs = [known_project(os.path.basename(h)) for h in sorted(homes)]
+        if any(p is None for p in logs):
+            logs = [p for p in known_logs() if os.path.abspath(p.home) in homes]
+    for p in known_logs() if logs is None else logs:
         if p.id == project.id:
             continue
         last = threads_module().in_effect(_own_events(p, sid))
@@ -9385,7 +9632,7 @@ def holder_push(project, member, session, e, events, cursor, words=None, retry=F
             # thread stopped now (stopped_for_the_live, below).
             outcome = "recorded"
         elif not retry and (peer is None or peer.get("pid") is None
-                            or (member.seat is None and latest_membership(_own_events(home, session)) == "retired")):
+                            or (member.seat is None and latest_membership(own_membership(home, session)) == "retired")):
             outcome = push_event(project, member, session, e, events, cursor, words=words, **_kw(owing))
         else:
             # A retry's process may have ended since holder_owed saw it: no pid,
@@ -10675,9 +10922,9 @@ def push_event(project, member, session, e, events, cursor, words=None, owing=No
     key names the thread (push_member's `thread`). `looked` as
     push_member's."""
     if owing is not None:
-        if member.seat is None and latest_membership(_own_events(owing.project, session)) == "retired":
+        if member.seat is None and latest_membership(own_membership(owing.project, session)) == "retired":
             raise PassLost()
-    elif member.seat is None and latest_membership(_own_events(project, session)) == "retired":
+    elif member.seat is None and latest_membership(own_membership(project, session)) == "retired":
         return "recorded"
     verdict = {} if words is None else {"words": words}   # a machine not cut over calls as it always has
     return push_member(member, frame_of(project, e, events, session, cursor, **_th(owing), words=words),
@@ -11867,7 +12114,7 @@ def wake_member(project, member, session, e, words=None, due=False, owing=None):
     launch, which would take the lock afresh past the last check."""
     threads = threads_module()
     home = project if owing is None else owing.project
-    if member.seat is None and latest_membership(_own_events(home, session)) == "retired":
+    if member.seat is None and latest_membership(own_membership(home, session)) == "retired":
         if owing is not None:
             raise PassLost()   # in a channel a recipient retired in its project is no thread to push to
         return "", None
@@ -11877,7 +12124,7 @@ def wake_member(project, member, session, e, words=None, due=False, owing=None):
     if t is None:
         # No record to wake: a session that is no thread, unless the thread its membership is stamped with has a
         # record there that cannot be read (W2's `unknown`): owed, marked for that thread, nothing started.
-        tid = str((threads.in_effect(_own_events(home, session)) or {}).get("thread") or "")
+        tid = str((threads.in_effect(own_membership(home, session)) or {}).get("thread") or "")
         if tid and threads.unreadable(tid):
             return hold_outcome("unknown", tid), None
         return "", None
@@ -13333,6 +13580,23 @@ def _writer_events(project, host, session, store="log", listed=None, unread=None
     order. `listed`: the log directory's listing (_log_listed), which a
     file must be in to be opened, and a stream of the writer to be looked
     for."""
+    files = []
+    for path in _writer_paths(project, host, session, store, listed, unread):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                files.append([e for e in map(parse_event, f) if e])
+        except OSError as e:
+            if unread is not None and (not isinstance(e, FileNotFoundError) or os.path.lexists(path)):
+                unread.append(path)
+            continue
+    if len(files) <= 1:
+        return files[0] if files else []
+    return list(heapq.merge(*files, key=lambda e: e["ts"]))
+
+
+def _writer_paths(project, host, session, store="log", listed=None, unread=None):
+    """The files _writer_events reads, in its order (the plain writer's, then
+    its streams' by name), as its `listed` and `unread` narrow them."""
     where = os.path.join(project.home, store)
     paths = [os.path.join(where, "%s.%s.jsonl" % (host, session))]
     if store == "log" and (listed is None or ("%s/%s" % (host, session)).replace("/", ".") in listed[1]):
@@ -13345,18 +13609,7 @@ def _writer_events(project, host, session, store="log", listed=None, unread=None
                   for w in sorted(audience_module().streams_of(project, unread)) if writer_base(w) == base]
     if listed is not None:
         paths = [path for path in paths if os.path.dirname(path) != where or os.path.basename(path) in listed[0]]
-    files = []
-    for path in paths:
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                files.append([e for e in map(parse_event, f) if e])
-        except OSError as e:
-            if unread is not None and (not isinstance(e, FileNotFoundError) or os.path.lexists(path)):
-                unread.append(path)
-            continue
-    if len(files) <= 1:
-        return files[0] if files else []
-    return list(heapq.merge(*files, key=lambda e: e["ts"]))
+    return paths
 
 
 def _former_events(project, session, store="log", listed=None, identity=None, unread=None):
@@ -13379,6 +13632,177 @@ def _own_events(project, session, store="log", listed=None, identity=None, unrea
     identity = identity or machine_identity()
     return _former_events(project, session, store, listed, identity, unread) \
         + _writer_events(project, identity[0], session, store, listed, unread)
+
+
+# own_membership's reads: writer file path → _OwnFile as last read, most recently read last (at most OWN_FILES_MAX).
+# Delivery workers read on several threads: the lock guards the map only, each entry is replaced, never changed
+# (two reads of one file store what each read, either a valid start for the next).
+_OWN_FILES = {}
+_OWN_FILES_LOCK = threading.Lock()
+OWN_FILES_MAX = 1024   # a file each seat-less recipient pushed to lately: hundreds on a fleet
+_OWN_STATS = {"bytes": 0, "whole": 0, "appends": 0}   # what own_membership read: its flatness test counts it
+OWN_GUARD = 1024   # the last line before the offset (at most this much of it), checked when a file grew: it names
+#                    its writer and seq, so a file rewritten or shrunk and grown back is a whole read
+OWN_HEAD = 512     # and the file's first bytes
+
+
+class _OwnFile(NamedTuple):
+    """One writer file as own_membership last read it: its stat key and
+    birth time, the offset through its last newline, the line before it
+    (`guard`) and its first bytes (`head`), the highest ts of its events
+    before the offset (`top`), and its membership events before the offset
+    from its last `joined` on, as (rank, event) (_own_ranked)."""
+    key: tuple
+    born: object
+    offset: int
+    guard: bytes
+    head: bytes
+    top: object
+    kept: tuple
+
+
+def parse_lines_at(data, base=0):
+    """[(offset, event)] of the lines of `data` (bytes) that begin at byte
+    `base` of their file, as today's reader parses a file opened as text:
+    universal newlines, undecodable bytes replaced, a malformed line
+    skipped, a last line with no newline taken when it parses. Each event
+    has the offset of the byte line (split at b"\n") it is in; a byte line
+    holding a lone `\r` is two lines, both with its offset. A newline byte
+    never sits inside a UTF-8 sequence, so lines split as bytes decode as
+    the whole file's would, and a read may begin after any newline."""
+    out = []
+    at = base
+    for raw in data.split(b"\n"):
+        if raw.strip():
+            text = raw.decode("utf-8", "replace")
+            for line in (text.replace("\r\n", "\n").replace("\r", "\n").split("\n") if "\r" in text else (text,)):
+                if line.strip():
+                    e = parse_event(line)
+                    if e is not None:
+                        out.append((at, e))
+        at += len(raw) + 1
+    return out
+
+
+def _own_lines(data):
+    """The events of `data` (bytes), as parse_lines_at reads them."""
+    return [e for _, e in parse_lines_at(data)]
+
+
+def _own_ranked(events, top):
+    """([(rank, event)] of `events`' membership events, the highest ts once
+    they are read), `top` the highest before them. An event's rank is the
+    highest ts of its file up to it, over every event of the file: merging
+    files by rank (the file's index breaking a tie, as heapq.merge's does)
+    gives the order heapq.merge by ts gives them, a clock gone back
+    included, since an event past a higher ts of its own file comes out of
+    that merge right behind it."""
+    out = []
+    for e in events:
+        ts = e["ts"]
+        if top is None or ts > top:
+            top = ts
+        if e["kind"] in MEMBERSHIP:
+            out.append((top, e))
+    return out, top
+
+
+def _own_file(path):
+    """[(rank, event)] of one writer file's membership events (_own_ranked)
+    from its last `joined` before its last newline on (own_membership says
+    why those before it decide nothing), read from where the last read
+    stopped when the file only grew; None when it cannot be opened or read
+    (today's read leaves it out). A file
+    is read whole when it is new to this cache or its inode, birth time
+    (where the system keeps one), first bytes or the line before the
+    offset moved, when it is shorter than when read, or when its size is
+    the same under another stat key (a rewrite in place). Writers only
+    append (_append): a rewrite in place that also grew between two reads
+    and kept both guards (the same event at the same offset), or kept the
+    stat key itself, is not seen, as the member layer's cursors do not see
+    it (sminos_members). The last line with no newline
+    is parsed at every read as today's reader takes it, never kept."""
+    with _OWN_FILES_LOCK:
+        held = _OWN_FILES.get(path)
+    read = 0
+    try:
+        with open(path, "rb") as f:
+            st = os.fstat(f.fileno())
+            key = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            born = getattr(st, "st_birthtime", None)
+            if held is not None and key != held.key and not (
+                    st.st_ino == held.key[0] and born == held.born and st.st_size > held.key[1]):
+                held = None
+            if held is not None and key != held.key:
+                for at, want in ((0, held.head), (held.offset - len(held.guard), held.guard)):
+                    if want:
+                        f.seek(at)
+                        got = f.read(len(want))
+                        read += len(got)
+                        if got != want:
+                            held = None
+                            break
+            whole = held is None
+            if whole:
+                held = _OwnFile(key, born, 0, b"", b"", None, ())
+            f.seek(held.offset)
+            data = f.read()
+            read += len(data)
+    except OSError:
+        with _OWN_FILES_LOCK:
+            _OWN_FILES.pop(path, None)
+        return None
+    body, ended, rest = data.rpartition(b"\n")
+    if not ended:
+        body, rest = b"", data
+    kept, top = held.kept, held.top
+    if body or ended:
+        more, top = _own_ranked(_own_lines(body), top)
+        last = next((i for i in range(len(more) - 1, -1, -1) if more[i][1]["kind"] == "joined"), None)
+        kept = tuple(more[last:]) if last is not None else kept + tuple(more)
+    done = held.offset + len(body) + (1 if ended else 0)
+    new = data[:len(data) - len(rest)]
+    guard = new[new.rfind(b"\n", 0, len(new) - 1) + 1:][-OWN_GUARD:] if new else held.guard
+    now = _OwnFile(key, born, done, guard, held.head if len(held.head) >= OWN_HEAD else (held.head + new)[:OWN_HEAD],
+                   top, kept)
+    tail = _own_ranked(_own_lines(rest), top)[0] if rest.strip() else []
+    with _OWN_FILES_LOCK:
+        _OWN_FILES.pop(path, None)   # the most recently read last
+        _OWN_FILES[path] = now
+        while len(_OWN_FILES) > OWN_FILES_MAX:
+            del _OWN_FILES[next(iter(_OWN_FILES))]
+        _OWN_STATS["bytes"] += read
+        _OWN_STATS["whole" if whole else "appends"] += 1
+    return list(kept) + tail if tail else list(kept)
+
+
+def own_membership(project, session):
+    """The membership events (`joined`, `retired`) of the session's own
+    writer files that latest_membership and sminos_threads.in_effect
+    decide from, in the order _own_events gives them, read on the delivery
+    path at every push to a seat-less member: every one from the last
+    `joined` on, and of each file those from its own last `joined` on (one
+    before that comes before the last `joined`, from which in_effect
+    folds), so what is kept does not grow with the session's rejoins. A
+    fresh read of the files at each call (an effect's boundary), but of
+    each file only what was appended since the last (_own_file): a push
+    no longer grows with its recipient's history. Each host's files
+    (former names first, as _own_events) are merged by rank (_own_ranked).
+    A file that cannot be read is left out, as _own_events leaves it with
+    no `unread`. SMINOS_OWN_READ=whole reads _own_events whole, as before
+    (the rollback, until M8's soak)."""
+    if os.environ.get("SMINOS_OWN_READ") == "whole":
+        return _own_events(project, session)
+    identity = machine_identity()
+    hosts = [host for host, held in identity[1].items() if session in held] + [identity[0]]
+    out = []
+    for host in hosts:
+        files = [got for got in map(_own_file, _writer_paths(project, host, session)) if got is not None]
+        if len(files) == 1:
+            out += [e for _, e in files[0]]
+        elif files:
+            out += [e for _, e in heapq.merge(*files, key=lambda x: x[0])]
+    return out
 
 
 def _own_events_but(project, session, writer):
@@ -17401,8 +17825,7 @@ def migrate(quiet=False, lock_until=None):
             by_key = {}
             for p in record_files():
                 try:
-                    with open(p) as f:
-                        m = json.load(f)
+                    m = migrate_record_json(p)
                 except Exception:
                     continue
                 sid = os.path.basename(p)[:-5]
@@ -17457,6 +17880,44 @@ def migrate(quiet=False, lock_until=None):
     if did and not quiet:
         sys.stderr.write("sminos: migrated: %s\n" % "; ".join(did))
     return did
+
+
+_MIGRATE_READS = {}   # a seat record's path → (the key of the very file read, its JSON): migrate's reads, kept
+
+
+def migrate_record_json(path):
+    """A seat record's JSON as migrate reads it, read and decoded exactly as
+    its read was (text mode, json.load; raising as it did: OSError,
+    ValueError): a file whose stat key (inode, size, mtime, ctime) has not
+    moved since a read of it is not parsed again; one that moved is read
+    now. A read is kept only when the file, by its own descriptor's stat,
+    had held still REGISTRY_RACY_NS before the read began (a same-size
+    rewrite within the clock's tick keeps the key). Migration's rules run as
+    before over the same current contents: what is kept is its input alone
+    (M7 of the events spec: every CLI call, a served one too, parsed every
+    seat record; the executor warms this, and its forked children stat).
+    Each caller gets a copy of the record's top level; migrate changes
+    nothing in what it holds. SMINOS_MIGRATE_REREAD=1 parses every record
+    each call, as before."""
+    if os.environ.get("SMINOS_MIGRATE_REREAD") == "1":
+        with open(path) as f:
+            return json.load(f)
+    try:
+        key = _file_key(os.stat(path))
+    except OSError:
+        _MIGRATE_READS.pop(path, None)
+        raise
+    held = _MIGRATE_READS.get(path)
+    if held is None or held[0] != key:
+        _MIGRATE_READS.pop(path, None)
+        began = time.time_ns()
+        with open(path) as f:
+            key = _file_key(os.fstat(f.fileno()))
+            d = json.load(f)
+        held = (key, d)
+        if began - max(key[2], key[3]) >= REGISTRY_RACY_NS:
+            _MIGRATE_READS[path] = held
+    return dict(held[1]) if isinstance(held[1], dict) else held[1]
 
 
 def legacy_ts(ts):

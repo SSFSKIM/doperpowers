@@ -857,9 +857,15 @@ def notice_former_writers(project, view, record):
     said = record.get("former_writers")
     said = [w for w in said if isinstance(w, str)] if isinstance(said, list) else []
     names = tuple(sorted(former))
-    writers = view.events.writers() if hasattr(view.events, "writers") else None
-    if writers is not None and not any(w.partition("/")[0] in former for w in writers):
-        return   # the projection's cursors: no writer under a former name, nothing of the log read
+    latest = view.events.writer_latest() if hasattr(view.events, "writer_latest") else None
+    if latest is not None:
+        # The projection's cursors: a writer under a former name not said yet whose latest ts is a second past
+        # the enrollment, or nothing of the log is read. Every rolling full turn of a hub project reached here
+        # (M7). A ts is a fixed-width UTC string (sminos.now), so one past `after` sorts at or above it, and the
+        # writer's highest sorts above that.
+        after = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since + 1))
+        if not any(w.partition("/")[0] in former and w not in said and str(ts) >= after for w, ts in latest.items()):
+            return
     late = sminos.log_memo(view.events, ("former writers", names, since),
                            lambda events: late_former_writers(events, names, since))
     late = {w: e for w, e in late.items() if w not in said}
@@ -3610,14 +3616,23 @@ def service_env():
     DEVCLOUD_PROFILE) when this environment sets them, since the census
     asks devcloud, whose exit 6 is only as good as the environment it was
     asked in (T1's M5). SMINOS_DAEMON_LOOP, SMINOS_UPLINK_LOOP,
-    SMINOS_TASKS_STATUS, SMINOS_BRIDGE_PUSH and SMINOS_THIN when set: the
-    rollbacks to the tick's loop, the polling uplink, the mods' own `task
-    status`, the bridges' probes and today's CLI path (no executor)
+    SMINOS_TASKS_STATUS, SMINOS_BRIDGE_PUSH, SMINOS_THIN, SMINOS_OWN_READ,
+    SMINOS_UPLOAD_READ and M7's other read levers (SMINOS_SWEEP_RELIST,
+    SMINOS_START_AHEAD, SMINOS_GUESS_SCAN, SMINOS_ORG_REREAD,
+    SMINOS_MIGRATE_REREAD) when set: the rollbacks to the tick's loop, the
+    polling uplink, the mods' own `task status`, the bridges' probes,
+    today's CLI path (no executor), the delivery path's whole read of a
+    recipient's own files (sminos.own_membership), the upload pass's
+    whole read of a writer (sminos_hublog.HubLog.events_past), and each
+    read M7 keyed by stat or cursor read as before (each named in its
+    function's docstring)
     (`SMINOS_DAEMON_LOOP=tick sminos daemon install`, then the service
     reloaded) hold for the service it installs."""
     env = {"SMINOS_HOME": sminos.root(), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
     for k in ("DAEMON_HOST", "DEVCLOUD_SEED_FILE", "DEVCLOUD_PROFILE", "SMINOS_DAEMON_LOOP", "SMINOS_UPLINK_LOOP",
-              "SMINOS_TASKS_STATUS", "SMINOS_BRIDGE_PUSH", "SMINOS_THIN"):
+              "SMINOS_TASKS_STATUS", "SMINOS_BRIDGE_PUSH", "SMINOS_THIN", "SMINOS_OWN_READ",
+              "SMINOS_UPLOAD_READ", "SMINOS_SWEEP_RELIST", "SMINOS_START_AHEAD", "SMINOS_GUESS_SCAN",
+              "SMINOS_ORG_REREAD", "SMINOS_MIGRATE_REREAD"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     for k in sminos.gateway_env_keys():

@@ -35,7 +35,8 @@ Terms:
 - [x] (2026-12-14) M4 — the uplink on baseline and deltas (switched; item 3's uplink bench run moved to M7 by the MacBook's load; Outcomes, M4).
 - [x] (2026-12-14) M5 — bridges and the Task Board (switched; item 2's per-session residual measured at live 3 in a quiet window; Outcomes, M5).
 - [x] (2026-12-15) M6 — the thin CLI (served by `daemon run`'s executor; item 7 proved; item 4's `say` leg measured only in the test home, sequential, on macOS: its active-scenario proof on both platforms moved to M7 by the MacBook's load, as the design session ruled; Outcomes, M6).
-- [ ] M7 — scale acceptance on both platforms.
+- [x] (2026-12-16) M7 — the residue: reads that grow with history or fleet (component proofs; each fix flat, or its remaining scaling stated as inherent — a registration's and a known file's stat — or taken by M8 — a qualified say's per-seat-directory check, the start's joins before the baseline, the executor's RSS — as the design session ruled; Outcomes, M7).
+- [ ] M8 — scale acceptance on both platforms.
 
 ## Architecture & Binding Commitments
 
@@ -208,14 +209,14 @@ When a compatible daemon answers, the CLI resolves the address through the proje
 ### Empirical Unknowns
 
 - **Projection equivalence** with `view_of` on the E1 cases: settled by M2's golden comparison before any consumer switches. **Verdict (M2, 2026-12-13): equal on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7** (Outcomes, M2). The one shape that could still differ is a writer whose events span two files with its clock gone back.
-- **Real devcloud limits** (inotify watches and instances, fds) and behavior at 1,000 projects: measured in M0 and on a devcloud VM in M7.
+- **Real devcloud limits** (inotify watches and instances, fds) and behavior at 1,000 projects: measured in M0 and on a devcloud VM in M8.
 - **Whether every headless `claude -p` run writes a session record:** discovery does not depend on it, but presence for such runs would. **Verdict (M1, 2026-12-13, engine 2.1.346 on the MacBook): it does.** A plain `claude -p` wrote `sessions/<pid>.json` at its start (`entrypoint` `sdk-cli`, `kind` `interactive`, a `sessionId`, `status` `idle`, its pid the process's own) and removed it at a clean exit. It ran under a scratch `SMINOS_HOME`. Live records also carry `entrypoint` `cli` and `sdk-ts`. So presence for headless runs comes from the same records as any session's, and so does T3's churn, which E3 makes cost O(that session).
 
 ## Acceptance & Verification
 
 The commands below are created by M0 and written back here as it lands. Each item states the behavior they prove. "On both platforms" means the owner's MacBook and a devcloud Linux VM.
 
-**Full-scale runs (300 sessions) happen on a devcloud VM.** The macOS full-scale run uses the MacBook only in a quiet window the owner agrees to. *Why:* the MacBook is the owner's working machine. On 2026-12-13, M0's one 300-session run took it from load 20 to 245: the fleet's own start-up of 300 bridge children and their first `task status` reads, with another session's filesystem crawl running at the same time. Runs of 30 and 100 sessions are bounded and check their cleanup, but a start under the bar is not enough: on 2026-12-14 a 30-session run started at load 27 took the machine to 86 within its 30 s ramp, with swap at 8.75 of 10 GB and the owner's builds beside it. So from M3 on the MacBook runs only live-3 fleets, one at a time, started while the 1-minute load is under 15, and every run is watched for its whole length: `bench_fleet.py` samples the load and free swap throughout and aborts through its normal cleanup past `--max-load` or under `--min-swap-free` (15%), recording why. Every other run of 30 sessions or more goes to the devcloud VM; the macOS full-scale comparison (item 2's 30 and 300) still needs the quiet window above, which the owner agrees to, and stays M7's open item until then.
+**Full-scale runs (300 sessions) happen on a devcloud VM.** The macOS full-scale run uses the MacBook only in a quiet window the owner agrees to. *Why:* the MacBook is the owner's working machine. On 2026-12-13, M0's one 300-session run took it from load 20 to 245: the fleet's own start-up of 300 bridge children and their first `task status` reads, with another session's filesystem crawl running at the same time. Runs of 30 and 100 sessions are bounded and check their cleanup, but a start under the bar is not enough: on 2026-12-14 a 30-session run started at load 27 took the machine to 86 within its 30 s ramp, with swap at 8.75 of 10 GB and the owner's builds beside it. So from M3 on the MacBook runs only live-3 fleets, one at a time, started while the 1-minute load is under 15, and every run is watched for its whole length: `bench_fleet.py` samples the load and free swap throughout and aborts through its normal cleanup past `--max-load` or under `--min-swap-free` (15%), recording why. Every other run of 30 sessions or more goes to the devcloud VM; the macOS full-scale comparison (item 2's 30 and 300) still needs the quiet window above, which the owner agrees to, and stays M8's open item until then.
 
 1. **The fleet benchmark exists and has baselined today** (M0). It is one command that builds a synthetic machine:
    - 300 live sessions, with representative bridge children and Task Board mods;
@@ -232,7 +233,7 @@ The commands below are created by M0 and written back here as it lands. Each ite
    - uplink lane saturation and reconnect;
    - injected overflow and dropped pokes.
 
-   Today's numbers are recorded in this spec's Outcomes. On macOS M0 recorded them at 30 and 100 sessions. The 300-session and Linux baselines are taken in M7, with today's code (`origin/main` at M0's merge) as the comparison point.
+   Today's numbers are recorded in this spec's Outcomes. On macOS M0 recorded them at 30 and 100 sessions. The 300-session and Linux baselines are taken in M8, with today's code (`origin/main` at M0's merge) as the comparison point.
 
    **Commands** (`sminos/tests/bench_fleet.py`; its docstring defines every figure and scenario). `--live` is the fleet size: 30, 100 or 300. Each run is bounded to a few minutes. It refuses to start above `--max-load`, and it ends by checking that every process it started is gone:
 
@@ -290,7 +291,7 @@ The commands below are created by M0 and written back here as it lands. Each ite
 11. **Visibility.** `daemon status` shows the waiter's coverage (full or degraded, and why), the oldest unprocessed fact, and any repair in progress. An injected overflow shows as degraded and then returns to full.
 12. **The gate.** `sminos-idle` in `.github/ci-kit.yml` judges items 2 and 4 on a reduced fleet instead of calls in a band. Its proof of liveness is a synthetic change reaching the stand-in endpoint within the latency bound.
 
-**Verification call.** One architectural spec review (`doperpowers:adversarial-reviewer`, since this spec is invariant-heavy). Each milestone's PR gets `doperpowers:review-code` at medium. M1, M2, M3, M4, M5 and M6 get high: they carry the waiter, the projection's equivalence, the first switch (local delivery and every irreversible effect onto the projection; M3's raised as ruled by the design session (sminos-dianosis)), the uplink's switch, the dialog-bound terminal observation (M5's raised as ruled by the design session (sminos-dianosis): an observation applied to the wrong dialog answers a permission prompt) and the thin CLI's freshness rule, where a defect silently loses or misroutes delivery or a decision. The finished initiative is accepted by items 1–12 on both platforms.
+**Verification call.** One architectural spec review (`doperpowers:adversarial-reviewer`, since this spec is invariant-heavy). Each milestone's PR gets `doperpowers:review-code` at medium. M1, M2, M3, M4, M5, M6 and M7 get high (M7's as ruled by the design session (sminos-dianosis): its reads sit on the delivery and upload paths, where a read that misses a change loses or duplicates delivery or upload): they carry the waiter, the projection's equivalence, the first switch (local delivery and every irreversible effect onto the projection; M3's raised as ruled by the design session (sminos-dianosis)), the uplink's switch, the dialog-bound terminal observation (M5's raised as ruled by the design session (sminos-dianosis): an observation applied to the wrong dialog answers a permission prompt) and the thin CLI's freshness rule, where a defect silently loses or misroutes delivery or a decision. The finished initiative is accepted by items 1–12 on both platforms.
 
 ## Plan of Work
 
@@ -332,32 +333,46 @@ Each milestone lands on `main` as its own PR. New paths sit behind today's behav
 **Goal:** E7, proved by item 7 and item 4's `say` leg.
 **Scope boundary:** the common verbs only (`say`, address resolution, `who`, `list`, the hooks' `record`). The others keep today's path.
 
-### M7 — scale acceptance on both platforms
-**Goal:** items 1–6 and 9–11 run at full scale on the MacBook and on a devcloud VM, the remote trace is taken, and any old polling path whose replacement has proven itself is removed.
-**Where:** the full-scale runs, and the 300-session and Linux baselines of today's code (`origin/main` at M0's merge), run on a devcloud VM. The macOS full-scale run uses the MacBook only in a quiet window the owner agrees to (the Acceptance preamble says why).
+### M7 — the residue: reads that grow with history or fleet
+**Goal:** the known places where a change's cost, or a pass's cost, still grows with log history or with the fleet are fixed, each proved flat at component level (a component test shows the path's cost within 1.5× as the history or fleet it used to grow with goes up 10×), with no behaviour change (an equivalence test against the old read, or the existing suite's cases for that path) and no path that can leave work undone with no deadline (dirty until clean, `sminos.deferred()`'s docstring, and the rolling backstop hold). An item found already flat, or not where the cost is, is recorded with its measurement. A fix that replaces a read on the delivery or upload path keeps the old read reachable behind an environment lever until M8's soak.
+**Why split from M8 (the design session's ruling, 2026-12-15):** so that the VM run validates these fixes rather than discovers them, and VM time is spent once.
+**No VM.** Component tests over synthetic histories and project counts; Linux is CI's Ubuntu runners (every `SMINOS_PART`).
+- (from M3) The rolling reconciliation's full turn reads the whole log through `ensure_record` → `publish_owners` → `_lineage_scan` (about 94 ms a turn at a 10,000-event log): a cost that grows with history, in the catch-all rather than on any change's path. Key that read by the member layer.
+- (from M3) `holder_push` reads the recipient's own writer whole on each push (`_own_events`, older than M3), growing with that writer's history. Serve it from the member layer's per-writer cursors, the addressed index, or a read keyed the same way.
+- (from M4) `HubLog.uploads` reads a hot writer whole on each upload pass (older than M4): key the read by offset.
+- (from M3) The coverage pass itself, about 56 ms at 300 projects, is mostly `refresh_known` re-resolving every root each pass: key it by stat.
+- (from M3) The waiter's sweep and rescan (about 0.175 CPU-s a pass at 1,000 projects): skip unchanged directories by their own key wherever the platform allows it soundly. E6's coverage guarantees bind: an older copy's append to a cold writer on macOS is still found within one pass.
+- (from M3) A start's member-layer drain: after a cold start the first delivery comes 5–8.5 s later, against the tick loop's 1.65 s, and a restart in place (every plugin update) 4.8–5.3 s against 3.3 s. E1 allows a saved cache, used as a cache and never as truth, or a narrower first slice.
+- (from M6) The executor's re-warm after a burst (`known_logs` and `seats`) and its RSS at 1,000 projects, and a qualified say's name index (`Queries._names`: every seat's launch directory and `resolution_sig` per ask) with the fleet's seats: measured on synthetic projects (projects are files), fixed where not flat.
+- (from M4, M5, M6) The waiter, projection, feed, uplink, bridge child, Task Board producer and thin-CLI tests on Python 3.10 (a local 3.10 interpreter or colima).
+
+### M8 — scale acceptance on both platforms
+**Goal:** items 1–6 and 9–11 run at full scale on the MacBook and on a devcloud VM, the remote trace is taken, the levers the measurements decide are tuned, and any old polling path whose replacement has proven itself is removed after a soak, the rollback levers included.
+**Where:** the full-scale runs, and the 300-session and Linux baselines of today's code (`origin/main` at M0's merge), run on a devcloud VM. The macOS full-scale run uses the MacBook only in a quiet window the owner names; they chose to be asked, through a task on their board, when M8 is ready (the Acceptance preamble says why).
 **Also in this milestone (from M3):**
 - Every 30-session figure from M3 on is the VM's (the Acceptance preamble): M3's live-30 delivery and flip figures, taken on the MacBook under load, are confirmed there, and a flip's cost is measured from 30 to 300 live.
-- The rolling reconciliation's full turn reads the whole log through `ensure_record` → `publish_owners` → `_lineage_scan` (about 94 ms a turn at a 10,000-event log): a cost that grows with history, in the catch-all rather than on any change's path. M7 measures it at its fleet's histories and keys that read by the member layer where it is not flat.
-- The bench grows a recipient's own writer too, so that item 3 measures `holder_push`'s whole-file read of the recipient's events (`_own_events`), which predates M3 and grows with that writer's history.
-- The rolling full reconciliation (E5) scales with the projects that have local evidence here, so it grows with the fleet. If it pushes the 300-session quiet machine past item 2's 1%, M7 trades the fraction against the bound (for instance 1/20 of them a pass, for 20 minutes).
-- The coverage pass itself, about 56 ms at 300 projects, is mostly `refresh_known` re-resolving every root each pass; M7 measures it at 300 sessions and keys it by stat where it is not flat.
-- The waiter's sweep and rescan (about 0.175 CPU-s a pass at 1,000 projects), a mirror's quiet fetch every 20 s with mirrored projects in the fleet, and a start's member-layer drain (E1's saved cache, never as truth, is the option).
+- The bench grows a recipient's own writer too, so that item 3 measures `holder_push`'s read of the recipient's events at fleet scale (M7 fixes and proves it at component level).
+- The rolling full reconciliation (E5) scales with the projects that have local evidence here, so it grows with the fleet. If it pushes the 300-session quiet machine past item 2's 1%, M8 trades the fraction against the bound (for instance 1/20 of them a pass, for 20 minutes).
+- The coverage pass and the waiter's sweep at 300 sessions, after M7's fixes; a mirror's quiet fetch every 20 s with mirrored projects in the fleet.
 **Also in this milestone (from M4):**
 - Item 3's uplink share: `bench_fleet.py --scenarios upload` (remote `say`s through `nudge_daemon`) at 100 and 1,000 projects, cost per change within 1.5× and the fan-outs it took; and item 1's saturation scenario with the upload window's figures. The MacBook's load never fell under 15 during M4.
-- `HubLog.uploads` reads a hot writer whole on each upload pass (older than M4): measure the outbound share's growth with that writer's history and key the read by offset where it is not flat.
 - The quiet uplink's react rate on the full fleet (about 7 a second at the gate's 15 live, cheap; Outcomes, M4), once M5 removes the bridge probes.
 - A subscription or RPC for a row the feed lacks waits for its sync on the RL10 dispatch thread, up to 5 s while the provider is away (M4's review, recorded); defer it by sync id if the VM's traces show it.
-- The waiter, projection, feed and uplink tests on Python 3.10 (colima or the VM); M4's Linux run was CI's Ubuntu runners.
+- The waiter, projection, feed and uplink tests on the VM's Linux (M4's Linux run was CI's Ubuntu runners).
 **Also in this milestone (from M5):**
-- Item 2's per-session residual at 30 and 300 on the VM, and on Linux (M5 measured it at live 3 on the MacBook only; Outcomes, M5). At live 3 a bridge is 0.010% of a core, so 300 bridges would be about 3% of a core: against item 2's 1% for the whole machine, the bridges' share is M7's to settle.
+- Item 2's per-session residual at 30 and 300 on the VM, and on Linux (M5 measured it at live 3 on the MacBook only; Outcomes, M5). At live 3 a bridge is 0.010% of a core, so 300 bridges would be about 3% of a core: against item 2's 1% for the whole machine, the bridges' share is M8's to settle.
 - The bridge mod's heartbeat is now most of a quiet bridge's cost (Outcomes, M5: about 0.6 ms of the child's CPU and 9 context switches each, every 5 s). If the fleet puts it past item 2's share, slowing the heartbeat that is posted is the lever, not the mod's `beat()` callback around it: that callback also catches a missed session switch, rechecks an unknown turn state and refreshes agents and the catalog, which must keep their pace. On the receiving side, the status line's lease and the uplink's expiry depend on the posted heartbeat's timing.
 - The uplink's requests reader still takes every line of each bridge's unfiltered stream, the heartbeat-driven ones included. `only=` would narrow it, but the scripted endpoint of `fake_session` refuses a query path; measure the reader's share at 300 before narrowing it.
 - A store change rewrites every session's file (E8: the store's `seq` is in each answer), about 100 ms at 300 sessions (Outcomes, M5). Measure how often the fleet changes the store; this only matters if changes are frequent.
-- The bridge child, the producer and the mod's stand-in on Python 3.10 and on the VM's Linux (M5's Linux run was CI's Ubuntu runners).
+- The bridge child, the producer and the mod's stand-in on the VM's Linux (M5's Linux run was CI's Ubuntu runners).
 **Also in this milestone (from M6):**
 - Item 4's `say` leg on the fleet: `bench_fleet.py --scenarios active` at live 3 and at 30 and 300 on the VM, with `--daemon-env SMINOS_THIN=0` beside it for today's path. M6 measured it only in `test_thin.py`'s home, 20 sequential calls between two sessions (Outcomes, M6): item 4's p95 under 100 ms under active contention, on both platforms, is proved here. No window with the MacBook's 1-minute load under 15 long enough for a bench run came while M6 was open.
-- The executor's cost on the fleet: its re-warm after each burst (`known_logs` and `seats`, 0.6 ms in the test home) at 1,000 projects, its RSS (about 100 MB on macOS beside `daemon run`'s 115 MB), and a qualified say's name index (`Queries._names`: every seat's launch directory and `resolution_sig` per ask) with the fleet's seats.
-- The thin path on Python 3.10 and on the VM's Linux (M6's Linux run was CI's Ubuntu runners).
+- The executor's RSS and `sync_now`'s hold on the fleet, after M7's component figures (M7 could not read RSS on the loaded MacBook; its new kept caches hold 2 MB at 1,000 projects by tracemalloc).
+- A qualified say's name index (from M7, as the design session ruled): about 77 µs per distinct seat directory a name-index ask (`resolution_sig`, E7's freshness over inputs nothing watches; `_names` 0.97 → 7.3 ms from 10 to 100 seats at 1,000 projects), about 10 ms of CPU at 300 seats with about 100 distinct directories. A `say @project/alias` asks twice (`names_channel`'s `channel`, then `_resolve_tag`'s `resolve`); M7 checks the seats once a call (on the call's own connection, `Queries.checked`: E7's freshness is against every write completed before the call, which the first ask's check saw), so a qualified send pays it once, against item 4's 100 ms. M8 measures the whole qualified send at the fleet's real distinct directories (`bench_fleet.py`'s `@alias#short` probe takes neither ask), and weighs keeping seat signatures fresh by watch (T13's privacy prompts) only if it is larger.
+- The start's joins before the baseline (from M7): until the baseline is read, each join on sight (`moved_here`) reads every project: one recipient's cold-home start took 0.019 → 0.100 s to its first delivery from 100 to 1,000 projects. A start with several unjoined local sessions (a fresh home, or a restart with new sessions) pays it per join.
+- The thin path on the VM's Linux (M6's Linux run was CI's Ubuntu runners).
+**Levers the measurements decide:** the bridge heartbeat's pace, the rolling reconcile's fraction, narrowing the requests reader, the store-rewrite frequency, `sync_now`'s hold, a mirror's fetch cost.
+**Retiring the old paths:** once each replacement has proven itself at scale and through a soak, the polling paths and their rollback levers (`SMINOS_DAEMON_LOOP=tick`, `SMINOS_UPLINK_LOOP=poll`, `SMINOS_BRIDGE_PUSH=0`, `SMINOS_TASKS_STATUS=0`, M7's read levers) go.
 
 ## Outcomes & Retrospective
 
@@ -414,7 +429,7 @@ Latency, p50 / p95 in ms, from the v1 windows at load 12–18, under v1's lighte
 - **Saturation** (30 sessions; the window's load rose from 32 to 79, so its times are contended). This is a backlog test: nothing observed the uplink refusing at its window, because today's uplink exposes no such signal. With the endpoint not reading for 10 s, 77 events (4.6 MB, more than the uplink's 4 MiB upload window) were written to cold writers. One frame was already in flight when the reading stopped. All 77 were up 9.1 s after reading resumed. After a dropped connection, the uplink's next hello came 20.4 s later, and an event written after the drop reached the endpoint 23.1 s after its write. At 100 sessions (v1, ten small messages, load 21–24): the backlog drained at once, the hello came 4.3 s after the drop, and the event took 9.3 s from write to endpoint.
 - **Unannounced writes.** One append to a cold writer reached the endpoint in 0.20 s at 30 sessions (v1, load under 25) and 2.9 s at 100. A burst of 50 across 50 writers took p50 3.0 s and 8.4 s, p95 5.1 s and 17.0 s.
 
-**What the Linux run (M7) needs:**
+**What the Linux run (M8) needs:**
 - a devcloud VM with Python 3.11 or newer (the bench uses `Popen`'s `process_group`) and `ps` from procps;
 - no root;
 - about 3 GB of free memory at 100 sessions and about 6 GB at 300;
@@ -692,5 +707,83 @@ What it proved (macOS, `test_thin.py`, 31 cases; Linux on CI's Ubuntu runners):
 Not proven here:
 - Item 4's `say` leg under active contention, on the fleet bench and on Linux (M7). The test-home figures are 20 sequential calls between two sessions; the suite asserts only that the served median beats today's. The 1-minute load dipped to 11 while those ran and otherwise stayed between 20 and 130 through M6's last hours; when it next fell under 13 (05:00 PST), swap was 14% free and `bench_fleet.py --live 3` refused to start under its 15% floor (the Acceptance preamble's rule).
 - The executor's cost at 1,000 projects and the name index's with the fleet's seats (M7).
+
+### M7 — the reads that grow with history or fleet (component proofs)
+
+What landed (sminos 1.102.0). Each fix keeps today's answer: it is checked by an equivalence test against the old read, or by the existing suite's cases for its path. Each fix on the delivery or upload path has a lever back to the old read, carried by `service_env`, until M8's soak. Figures are CPU time from component harnesses over synthetic homes, at a 1-minute load of 40–260; wall time is not quoted. The scripts and their raw output are in `~/.local/share/sminos-uplink-events/m7/` on the MacBook.
+
+| item | before, 1× → 10× (→ 100×) | after | flat? |
+|---|---|---|---|
+| rolling full turn, local member current (1k → 10k → 100k-event log; quiet / after another writer's append) | 7.6 → 10.3 → 24.6 ms / 7.7 → 16.3 → 94.9 ms; 1 whole read a turn | 7.2 → 7.8 → 5.6 ms / 7.3 → 7.2 → 5.7 ms; 0 whole reads | yes (1.0×) |
+| a push's own-membership read (1k → 10k → 100k events in the recipient's writer) | 2.45 → 20.9 → 220 ms; the file whole | 0.11 → 0.14 → 0.18 ms; about 1 KB | yes (bytes 1.00×) |
+| an upload draw (1k → 10k → 100k events of the hot writer's history) | 2.35 → 19.0 → 207 ms; the file whole | 0.27 → 0.28 → 0.27 ms; about 1 KB | yes |
+| an echo's `present` look (same) | 2.2 → 20.5 → 195 ms | 0.23 → 0.24 → 0.23 ms | yes |
+| a quiet coverage pass's `refresh_known` and resolutions (100 → 1,000 projects) | 7.8–8.6 → 78–84 ms; no root re-resolved | 4.7–6.0 → 50–55 ms | per project yes (it was already) |
+| the waiter's quiet coverage pass (100 → 1,000 projects) | 8.6–9.2 → 85–91 ms | 2.7–3.4 → 37–40 ms | no: one stat per known directory and file, inherent |
+| the start, begin → the first delivery pass, recipient a member (100 → 1,000 projects) | 0.104 → 0.989 s | 0.003 → 0.003 s | yes |
+| the same, a cold home (recipient joined by the start's turn) | 0.21 → 1.52 s | 0.019 → 0.100 s | no: the join's look before the baseline (below) |
+| a join's look where it came from (`moved_here`, warm, 100 → 1,000 projects) | 1.39 → 14.2 ms | 0.064 → 0.052 ms | yes |
+| the executor's re-warm (100 → 1,000 projects; 10 / 300 seats; measured before it also warmed migrate's reads, which add one listing and one stat a seat record) | 5.9 → 59.0 ms / 20.7 → 112 ms | 2.2 → 19.9 ms / 15.8 → 31.8 ms | per project only: about 20 µs a registration revalidated |
+| a qualified ask's names and tiers (10 seats; 100 → 1,000 projects) | 0.96 → 1.43 ms | 0.89 → 0.97 ms | yes |
+| `migrate()` before a verb, a served one too (30 → 300 seats) | 2.05 → 12.8 ms; every seat record parsed | 0.94 → 3.52 ms; one stat each | per seat only: a stat a record |
+
+- **Item 1: the rolling full turn.** The whole read came from `_lineage_index(view.events)`: on a projected log, even its `len()` read the log whole.
+  - The member layer now keeps each project's lineage index per generation (`Logs.lineage`, `ProjectedLog.lineage`). `conts` comes from each session's accepted `continued` retirements, kept with their (rank, writer, seq), so the latest in the whole log's merge order wins, as `_lineage_scan` decides. `published` is each row's `owned`.
+  - The member fuzz checks `lineage == _lineage_scan` of the merged log after every change.
+  - A hub project's look for writers under a former name reads the log only when such a writer has a late event not yet said (`Logs.writer_latest`, from the cursors).
+  - Whole reads remain only where an action is taken (an unstamped adoption, an end, a join on sight, a former-name rejoin, an owed restatement, a publication not current), and in one case that takes none: a hub project with a writer under a former name whose late events all came from the hub (they carry `mac`), which no warning ever says, is read whole at each of its full turns.
+- **Item 2: a push's own-membership read.** `sminos.own_membership` serves seven delivery-path sites (`holder_push`, `push_event`, `held_owed`, `wake_member`).
+  - It is still a read of the files at the effect boundary (N1), made incremental: a cache per writer file keyed by its stat key, birth time, first bytes and the last line read, which reads only appended bytes. Any other change reads the file whole.
+  - It keeps each file's membership events from its last `joined` on, with their rank. The rank merge equals `heapq.merge` by ts, a clock gone back included; a 2,000-case check proves it.
+  - Lever: `SMINOS_OWN_READ=whole`.
+- **Item 3: the upload read and the echo look.** A writer is read from the latest checkpoint before which every seq is at or below what was sent (`indexed_read`, `UploadIndex`). That is exact by construction, for any `sent`, a resend's included.
+  - The echo's `present` look takes the same index. The hub sends a machine nothing of its own in steady state (MAWS's `fanOut` excludes the sender), so `present` is an edge case anyway.
+  - Lever: `SMINOS_UPLOAD_READ=whole`. The uploads-level test draws identical frames with and without it.
+- **Item 4: `refresh_known` (a correction of M3's figure).** A quiet pass already re-resolved no root: kept resolutions drop only when their `resolution_sig` moves, and registrations are read by stat key. M3's "about 56 ms at 300 projects, mostly re-resolution" was the signatures.
+  - M7 cut the per-project cost: the protected folders are kept per HOME, and the org and identity files are stat'd once a pass. The RESOLVE_WHOLE pass resolves every root by design: 218 ms at 1,000 projects, once every 10 passes.
+- **Item 5: the waiter's coverage pass.**
+  - A directory is listed again only when its own key (device, inode, mtime, ctime, link count, size) moved since a listing it can trust: one begun at least `RACY_S` after the directory's mtime, that tracked every entry its rule covers.
+  - Every directory is still listed at least every 10 passes, in a fixed slot.
+  - Every known file is still stat'd every pass, on both platforms: on macOS that stat is what finds an older copy's append to a cold writer (E6).
+  - What is left is one stat per known directory and file, about 6 µs each (6,503 at 1,000 projects). That cost is inherent, and acceptance item 2 reports it on its own.
+  - Lever: `SMINOS_SWEEP_RELIST=1`.
+- **Item 6: the start.** A narrower first slice, not a saved cache (agreed with the design session).
+  - `Loop.start_ahead` reads the local evidence first (seats, live records), reads only the projects it names (`Logs.read_ahead`), and gives them their log turns and, within `START_SLICE`, the full turns the `start_owed` rule asks for. Then the baseline drain and the rest of the start run as before.
+  - Nothing in that window asks the member layer about a project not yet read; `StartFlat` instruments it.
+  - A cold home still grows, from a join's look before the baseline (below).
+  - Lever: `SMINOS_START_AHEAD=0`. The loop's figures gain `aheadMs` and `ahead`; `drainMs` is the drain alone.
+- **A join's look (found while measuring item 6, fixed at the design session's ask).** `moved_here`, run on every join on sight, read the session's own files in every project known here.
+  - Under `daemon run` it now reads only the logs the member layer says may hold an event of the session's own (`Loop.session_homes`: drained first, on the loop's thread alone): every log with a writer file of the session's own (read from its name) or a row of it, and every project whose read failed; no answer before the baseline. Each is read afresh, so an unannounced append to a known file is seen.
+  - The one window left is a writer file of the session's not yet observed at all (a new file whose directory fact has not arrived and whose poke was lost, by any copy): a join in it labels its `by` `""` instead of `move`. E6's pass finds the file, not the label already written.
+- **Item 7: the executor and the name index.**
+  - A guessed seat's project lookup (`_holding_projects`) listed every project's log directory each cache generation, and `_registered_at` globbed and parsed every registration. Both are now kept under the stat key of the very file or directory read (taken through its descriptor; a racy listing is not kept; a failed read is kept for no generation).
+  - `org_directory` is kept by org.json's key.
+  - `Queries._names` signs each distinct directory once an ask, and draws a qualified name's logs from an index of the registrations.
+  - A qualified say asks the name index twice; the seats' directories are checked once a call (`Queries.checked`: kept on the call's own connection, only once a check finished whole, never across calls, void when the loop reads its seats again or past `CALL_KEEP`), at the design session's ask: E7's freshness is against every write completed before the call.
+  - Levers: `SMINOS_GUESS_SCAN=1`, `SMINOS_ORG_REREAD=1`.
+  - What still scales: a re-warm and a served `list` revalidate every registration (about 20 µs a project), and the name index scales with seats (about 15 µs a seat plus about 77 µs per distinct seat directory: the freshness rule).
+  - The new kept caches hold 2 MB at 1,000 projects (tracemalloc); the executor's RSS could not be read reliably on the loaded machine.
+- **`migrate()`'s input (found by item 7, fixed at the design session's ask).** `main` runs migrate before most verbs, the served path included, and it parsed every seat record each call: about 13 ms of a 20 ms served say child at 300 seats. Its rules are untouched; its reads go through `migrate_record_json`, kept by each file's stat key (a read kept only once the file held still `REGISTRY_RACY_NS`), warmed in the executor, so a forked child stats each record and parses only what moved. `test_migrate_reads.py` checks migrate leaves the same files either way, through rewrites, replacements, removals and a torn record completed. Lever: `SMINOS_MIGRATE_REREAD=1`.
+- **Item 8: Python 3.10.** On 3.10.20 (uv), waiter, projection, members and their golden, feed, own-membership, upload read, uplink events, loop, loop refused, bridge events, Task Board status and thin all pass. Three thin cases timed out waiting for their daemon's start during the full run at load 110 and passed alone: noise from the machine's load, not 3.10. Every sminos module and test parses at 3.10's grammar.
+
+What stays scaling, as the design session ruled (2026-12-16): inherent — a registration's stat at an executor's re-warm or a served `list` (about 20 µs a project) and a known file's stat at the waiter's pass (item 5): the price of freshness without trusting notifications (N2, E6), each reported on its own; inherent to E7 for now, M8 to measure — a qualified say's check of each distinct seat directory; M8's — the start's joins before the baseline and the executor's RSS (M8's list has the figures).
+
+What M7 did not prove, and why:
+- **Whole-machine figures on a fleet.** These are component proofs; the fleet bench at 30 and 300 and on Linux is M8's.
+- **The cold home's first delivery.** It still grows with the fleet (0.1 s at 1,000 projects, one recipient): before the baseline, each join's look reads every project, so a start with several unjoined local sessions pays it per join.
+- **The executor's RSS.**
+- **Linux.** The Linux run is CI's Ubuntu gates (every `SMINOS_PART`).
+
+**Review** (`doperpowers:review-code` at high, with the lens: a read keyed by cursor, offset or stat that misses a change, and lost or duplicated delivery or upload). Round 1: 7 findings. Four fixed: a join's candidate logs widened to every log with a writer file of the session's own; a name that is not UTF-8 hashed by its bytes; the start's full turn ahead taken once; the former-name test fixture put in force. Three recorded as older than M7 (issue #89): an unreadable own file read as missing on the delivery path, as today's read does; the executor's name index drawn from a partial registration read; a failed writer-head read kept as empty by the upload pass. Round 2: migrate's kept reads decoded bytes (a BOM record) and judged the racy window after the read, and a host's `~` was taken as a stream's: fixed; three spec statements made exact. Reviews of the once-a-call check: a check kept before it finished, checks kept past their seats' generation (memory), and a seat whose comparison failed after its kept project was taken (the loop now takes it again): fixed. Round 3: the migration tests made to exercise kept reads and a read crossing the racy window (each fails on a mutant now), a qualified send's two asks and the start's per-join cost stated.
+
+Facts later milestones build on:
+- **Item 4's correction.** The pass's remaining cost per project is the resolution signatures' stats.
+- **`migrate()` still stats every seat record each call** (about 12 µs a seat); its parse is kept (above).
+- **`_membership_in_effect` grows with projects.** It reads a session's own files in every project, as `moved_here` did. The uplink reaches it through `member_project_now` (`senders_before`, `ask_messages`).
+- **The barrier's `coverage()`** is O(watched directories): about 15 ns each, 31 µs at 1,000 projects.
+- **Caches that outlive `forget_caches`.** `_LOG_KEPT`, `_HOLDERS`, `_ROOT_OF`, `_ORG_KEPT` and the own-file and upload indexes do; each is validated by stat at every use, and a forked child inherits them.
+- **Not seen by these reads, as by the member layer's cursors.** A rewrite in place that kept its stat key, or that grew while keeping both its first bytes and its last line read. sminos writers only append.
+
+Earlier milestones' Outcomes name M7 for work that today's Plan of Work splits between M7 (the reads that grow with history or fleet) and M8 (scale acceptance); each item there keeps its origin.
 
 Retrospective: pending, at the initiative's end.

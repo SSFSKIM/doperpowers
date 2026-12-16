@@ -505,6 +505,17 @@ def _alive(pid):
 class AnswerRules(unittest.TestCase):
     """The loop's rules for which pass answers a served say's ask (sminos_executor.Queries)."""
 
+    def test_z_the_scripts_digest_takes_a_name_that_is_not_utf8_by_its_bytes(self):
+        """A file name the filesystem holds as bytes that are not UTF-8 (a str with surrogate escapes here, as
+        listdir gives it on Linux) digests by those bytes rather than failing the executor's start."""
+        import io
+        from unittest import mock
+        names = ["a.py", "p\udcff.py"]
+        with mock.patch.object(X.os, "listdir", lambda d: list(names)), \
+                mock.patch("builtins.open", lambda path, mode="r": io.BytesIO(b"x")):
+            got = X._digest("/nowhere")
+        self.assertEqual(len(got), 64)
+
     def test_a_hold_answers_only_from_a_senders_own_pass(self):
         ev = {"writer": "w", "seq": 3}
         held = {"outcomes": [[ev, "held:failed"]]}
@@ -605,6 +616,80 @@ class SeatNames(test_threads.Machine):
         self.assertTrue(loop.evidence_stale, "the move is the loop's to take again")
         self.assertEqual(sorted(p.id for p in names), self.fresh_ids([seat]))
 
+    def test_a_call_checks_its_seats_once_and_sees_every_write_completed_before_it(self):
+        """E7's freshness is against every write completed before the call: a call's first ask checks the seats'
+        directories, its later asks take that check (a qualified say asks twice: names_channel, then resolve);
+        an edit made before the call is in both answers, and another call checks again and sees an edit made
+        after the first call's check."""
+        from unittest import mock
+        root = self.repo("design-co")
+        subprocess.run([sys.executable, "-B", os.path.join(SCRIPTS, "sminos.py"), "project", "init", "--name",
+                        "design"], cwd=root, check=True, capture_output=True)
+        seat = {"cwd": root, "current": "", "group": "g", "alias": "a"}
+        sminos.forget_caches()
+        sminos.seat_project(seat)   # the loop's kept resolution, made before the edit
+        loop, q = self.queries([seat])
+        q._names()
+        smns = os.path.join(root, ".smns")
+
+        def edit(name):
+            with open(smns) as f:
+                d = json.load(f)
+            d.update(project="0c8cbeea-b4a5-4fab-aad6-ea0a6ef8e6d%d" % len(name), name=name)
+            time.sleep(0.01)
+            with open(smns, "w") as f:
+                json.dump(d, f)
+
+        edit("renamed")   # completed before the call
+        loop_mod = sminos.sibling_module("sminos_loop")
+        signed = []
+        real = loop_mod.resolution_sig
+        import types
+        call, other = types.SimpleNamespace(), types.SimpleNamespace()   # two calls' connections (Link)
+        with mock.patch.object(loop_mod, "resolution_sig", lambda d, memo=None: signed.append(d) or real(d, memo)):
+            first = [p.name for p in q._names(link=call)]
+            n = len(signed)
+            self.assertGreater(n, 0, "the call's first ask checks the seats")
+            second = [p.name for p in q._names(link=call)]
+            self.assertEqual(len(signed), n, "its second ask takes that check")
+            self.assertIn("renamed", first)
+            self.assertIn("renamed", second, "a write completed before the call, in both answers")
+            edit("again")   # after the first call's check
+            self.assertIn("again", [p.name for p in q._names(link=other)], "another call checks again")
+            self.assertGreater(len(signed), n)
+            self.assertTrue(q.checked(call))
+            self.assertFalse(q.checked(None))
+            import gc
+            import weakref
+
+            class Seats(list):
+                pass
+            loop.inputs.seats = Seats(loop.inputs.seats)
+            q._names(link=call)
+            old = weakref.ref(loop.inputs.seats)
+            loop.inputs.seats = list(loop.inputs.seats)   # the loop read its seats again: no call's check stands
+            self.assertFalse(q.checked(call))
+            self.assertFalse(q.checked(other))
+            gc.collect()
+            self.assertIsNone(old(), "no check pins a seat list the loop let go")
+            # A first ask whose check fails part-way keeps nothing: the call's next ask checks whole again.
+            failing = types.SimpleNamespace()
+            q.seat_names = {}   # every seat unseen: compared with its kept project after the signatures
+            sminos._SEAT_PROJECTS[("", root)] = sminos.Project("kept-before", "kept", "", root, "")
+            loop.evidence_stale = False
+            with mock.patch.object(sminos, "seat_project", side_effect=OSError("a .git file read mid-write")):
+                with self.assertRaises(OSError):
+                    q._names(link=failing)
+            self.assertFalse(q.checked(failing), "a check that failed is not kept")
+            self.assertTrue(loop.evidence_stale, "a comparison that failed after its kept project was taken: the "
+                                                 "loop takes the seat again")
+            looked = []
+            real_cwd = sminos.seat_cwd
+            with mock.patch.object(sminos, "seat_cwd", lambda s, *a, **k: looked.append(1) or real_cwd(s, *a, **k)):
+                q._names(link=failing)
+            self.assertTrue(looked, "checked whole again")
+            self.assertTrue(q.checked(failing))
+
     def test_a_seat_relocated_before_the_first_ask_is_resolved_where_it_is(self):
         """The loop resolved the seat from its transcript's launch directory; then the engine appends a
         `relocated` row naming another (another project's checkout), which moves no .smns or git anywhere: the
@@ -631,6 +716,79 @@ class SeatNames(test_threads.Machine):
         self.assertTrue(loop.evidence_stale, "the move is the loop's to take again")
         self.assertNotEqual(sminos.seat_project(seat), before)
         self.assertEqual(got, self.fresh_ids([seat]))
+
+    def test_each_directory_is_signed_once_an_ask_and_an_edit_there_still_seen(self):
+        """M7: the per-ask cost is the seats' and their directories', each directory's resolution_sig taken once
+        an ask however many seats were launched there; an edit there is seen as before."""
+        from unittest import mock
+        loop_mod = sminos.sibling_module("sminos_loop")
+        roots = [self.repo("shared-%d" % i) for i in range(2)]
+        for i, root in enumerate(roots):
+            subprocess.run([sys.executable, "-B", os.path.join(SCRIPTS, "sminos.py"), "project", "init", "--name",
+                            "shared%d" % i], cwd=root, check=True, capture_output=True)
+        seats = [{"cwd": roots[i % 2], "current": "", "group": "g", "alias": "a%d" % i} for i in range(6)]
+        sminos.forget_caches()
+        for seat in seats:
+            sminos.seat_project(seat)   # the loop's kept resolutions
+        loop, q = self.queries(seats)
+        q._names()
+        signed = []
+        real = loop_mod.resolution_sig
+        with mock.patch.object(loop_mod, "resolution_sig", lambda d, memo=None: signed.append(d) or real(d, memo)):
+            names = q._names()
+            self.assertEqual(sorted(signed), sorted(map(os.path.abspath, roots)), "each directory once")
+            smns = os.path.join(roots[1], ".smns")
+            with open(smns) as f:
+                d = json.load(f)
+            d.update(project="0c8cbeea-b4a5-4fab-aad6-ea0a6ef8e6d1", name="moved")
+            time.sleep(0.01)
+            with open(smns, "w") as f:
+                json.dump(d, f)
+            names = q._names()
+        self.assertIn("moved", [p.name for p in names])
+        self.assertTrue(loop.evidence_stale, "the move is the loop's to take again")
+        self.assertEqual(sorted(p.id for p in names), self.fresh_ids(seats))
+
+    def test_an_asks_names_give_the_whole_index_s_tiers(self):
+        """M7: _names(q) is what _name_tiers reads of the whole index for q (its tiers and clash the same for
+        every q), over random registrations, channels and seats' projects that share names, ids and prefixes."""
+        import random
+        from unittest import mock
+        rnd = random.Random(3)
+
+        def uid(channel=False):
+            h = "%032x" % rnd.getrandbits(128)
+            return "%s-%s-%s%s-%s%s-%s" % (h[:8], h[8:12], "8" if channel else "4", h[13:16],
+                                           rnd.choice("89ab"), h[17:20], h[20:])
+        for _trial in range(150):
+            pool = ["a", "b", "a#x", ""]
+            projects, channels, seats = {}, {}, []
+            for _ in range(rnd.randrange(1, 10)):
+                pid = rnd.choice((uid(), uid(), "local-" + rnd.choice("ab"), rnd.choice(pool) or "a"))
+                p = sminos.make_project(pid, rnd.choice(pool) or pid, "", "", {"org": "o"} if rnd.random() < .5
+                                        else None)
+                projects.setdefault(p.id, p)
+            for _ in range(rnd.randrange(3)):
+                c = sminos.make_project(uid(True), rnd.choice(pool) or "a", "", "")
+                channels[c.id] = c
+            for _ in range(rnd.randrange(4)):
+                pid = rnd.choice([uid()] + list(projects))
+                seats.append({"cwd": "", "current": "", "group": "g", "alias": "s",
+                              "p": sminos.make_project(pid, rnd.choice(pool) or "b", "", "", None)})
+            logs = list(projects.values()) + list(channels.values()) + [x["p"] for x in seats]
+            asked = {"zz"} | {x.id for x in logs} | {x.name for x in logs} \
+                | {"%s#%s" % (x.name, x.id[:rnd.choice((8, 9, 36))]) for x in logs}
+            with mock.patch.object(sminos, "_known", lambda _s: (projects, channels)), \
+                    mock.patch.object(sminos, "seat_project", lambda seat, fresh=False: seat["p"]):
+                _loop, q = self.queries(seats)
+                whole = q._names()
+                before = dict(projects)   # the index as it was drawn before M7
+                for seat in seats:
+                    before.setdefault(seat["p"].id, seat["p"])
+                self.assertEqual(whole, list(before.values()) + list(channels.values()))
+                for name in sorted(asked):
+                    self.assertEqual(sminos._name_tiers(name, q._names(name)), sminos._name_tiers(name, whole),
+                                     name)
 
     def test_seats_with_no_cwd_are_each_their_groups(self):
         seats = [{"cwd": "", "current": "", "group": "design", "alias": "a"},

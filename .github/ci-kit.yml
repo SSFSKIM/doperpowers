@@ -43,10 +43,11 @@ gates:
     timeout: 5
 
   # The sminos plugin's suite in its parts, run side by side: core (about 9 min on
-  # 2026-11-21) and the suite files in three lists of about 8 min each. The one
-  # `sminos-suites` gate they replace took 24 to 27 min that day against a
-  # 30-minute timeout. A list past about 15 min is cut again, or its cut line
-  # in run-sminos-tests.sh moved.
+  # 2026-11-21) and the suite files in lists of about 8 to 11 min each (three
+  # then; c reached its 20-minute timeout on 2026-12-16 and was cut into c and
+  # d). The one `sminos-suites` gate they replace took 24 to 27 min that day
+  # against a 30-minute timeout. A list past about 15 min is cut again, or its
+  # cut line in run-sminos-tests.sh moved.
   - name: sminos
     run: SMINOS_PART=core bash sminos/tests/run-sminos-tests.sh
     timeout: 20
@@ -64,6 +65,11 @@ gates:
 
   - name: sminos-suites-c
     run: SMINOS_PART=suites-c bash sminos/tests/run-sminos-tests.sh
+    timeout: 20
+    paths: ["sminos/**", ".github/ci-kit.yml", ".github/workflows/**"]
+
+  - name: sminos-suites-d
+    run: SMINOS_PART=suites-d bash sminos/tests/run-sminos-tests.sh
     timeout: 20
     paths: ["sminos/**", ".github/ci-kit.yml", ".github/workflows/**"]
 

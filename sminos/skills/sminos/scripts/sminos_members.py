@@ -63,6 +63,7 @@ import bisect
 import collections
 import heapq
 import os
+import re
 from array import array
 import threading
 import time
@@ -75,6 +76,30 @@ SHADOW_EVERY = 10.0      # the member shadow's comparison, at most this often
 SHADOW_FULL = 300.0      # and every project's, info included, this often
 WORDS = ("state", "titled")   # a session's own word: its row moves, nothing a reconciliation reads does
 AGE_FIELDS = ("state_age", "active_age", "charge_age", "summary_age")
+
+
+def file_session(name):
+    """The session a writer file of a log is the own file of, read from its
+    name (`<host>.<session>.jsonl`, or an audience stream's
+    `<host>.<session>~<digest>.jsonl`), or None: a host name may hold dots,
+    so the session is the UUID that ends the name, after a dot."""
+    if not name.endswith(".jsonl"):
+        return None
+    stem = name[:-len(".jsonl")]
+
+    def ending(s):
+        sid = s[-36:]
+        return sid if len(s) > 37 and s[-37] == "." and sminos.UUID_RE.fullmatch(sid) else None
+
+    # The plain file first: a host name may hold a `~` too (DAEMON_HOST as given, before an enrolment).
+    sid = ending(stem)
+    if sid is not None:
+        return sid
+    base, tilde, digest = stem.rpartition("~")
+    return ending(base) if tilde and _DIGEST_RE.fullmatch(digest) else None
+
+
+_DIGEST_RE = re.compile(r"[0-9a-f]{16}")
 
 
 def _row_creating(e, sid):
@@ -264,8 +289,13 @@ def installation():
 
 class Session:
     """One session's fold in one project: its _projection row (`raw`, its
-    status a list), its Fold, and what the fast path and the finish need."""
-    __slots__ = ("raw", "fold", "status_last", "last_seq", "max_key", "first_key", "files")
+    status a list), its Fold, and what the fast path and the finish need.
+    `conts`: [((rank, writer, seq), to)] of its own `continued` retirements
+    that took effect, `to` a session id, in fold order: the row's `to` is
+    reset by a later `joined`, while the lineage index (Logs.lineage, as
+    sminos._lineage_scan) keeps every one, the latest in the log's merge
+    naming a session winning."""
+    __slots__ = ("raw", "fold", "status_last", "last_seq", "max_key", "first_key", "files", "conts")
 
     def __init__(self):
         self.files = set()
@@ -277,6 +307,7 @@ class Session:
         self.last_seq = {}        # writer → the highest seq folded
         self.max_key = None       # the highest (rank, writer) folded
         self.first_key = None     # (rank, writer, seq) of the first event that made its row: its place in the log
+        self.conts = []
 
     def follows(self, r, e):
         """Whether `e` (of rank `r`) sorts after every event folded (the fast path)."""
@@ -297,6 +328,9 @@ class Session:
             k = (r, w, e["seq"])
             if self.first_key is None or k < self.first_key:
                 self.first_key = k
+        if e["kind"] == "retired" and e.get("reason") == "continued" and self.fold.effect.get(sid) is e \
+                and sminos.UUID_RE.fullmatch(str(e.get("to") or "")):
+            self.conts.append(((r, w, e["seq"]), e["to"]))   # taken effect: its own (projection_step's fold.add)
 
 
 class Info(dict):
@@ -311,7 +345,8 @@ class Info(dict):
 
 class ProjectLog:
     __slots__ = ("home", "cursors", "sessions", "info", "preds", "to_of", "marks", "last_real", "gen", "real",
-                 "placed", "redo", "to_files", "lgen", "memberships", "told", "moved", "beyond", "words_only")
+                 "placed", "redo", "to_files", "lgen", "memberships", "lineage", "told", "moved", "beyond",
+                 "words_only")
 
     def __init__(self, home):
         self.home = home
@@ -329,6 +364,7 @@ class ProjectLog:
         self.to_files = {}        # session → the files holding an event addressed to it (Cursor.to)
         self.lgen = 0             # moves with every file of the log that moved (a `say` too): the log's generation
         self.memberships = None   # (gen, _memberships of the rows) once asked, while no row moved
+        self.lineage = None       # (gen, the lineage index of the rows) likewise (Logs.lineage)
         self.told = 0             # the lgen the log-moved listeners were last told of
         self.moved = set()        # sessions folded an event other than a word since the last rows' listeners
         self.beyond = False       # the log moved by more than its sessions' own words since the listeners were told
@@ -346,6 +382,7 @@ class Logs:
         self.projects_root = os.path.join(self.home, "projects")
         self.projects = {}        # project home → ProjectLog
         self.where = collections.defaultdict(set)   # session → project homes whose rows hold its own
+        self.own_files = {}       # session → the paths of the files with a cursor that are its own (file_session)
         self.lock = threading.Lock()
         self.noted = set()
         self.gone = set()         # paths a fact said were removed: read again whole, whatever their key says
@@ -353,6 +390,7 @@ class Logs:
         self.listeners = []
         self.log_listeners = []
         self.synced = False
+        self.ahead = set()        # project homes read ahead of the baseline (read_ahead), until it is read
         self.stats = {"appends": 0, "resets": 0, "refolds": 0, "steps": 0, "bytes": 0, "gone": 0, "whole": 0}
 
     # ------------------------------------------------ the waiter's side
@@ -437,6 +475,7 @@ class Logs:
             return
         self.unread.discard(self.projects_root)
         self.synced = True
+        self.ahead = set()
         homes = {os.path.join(self.projects_root, n) for n in names}
         for home in sorted(homes | set(self.projects)):
             self.sync_home(home)
@@ -447,11 +486,26 @@ class Logs:
         whole: False while a listing or a file of it failed (what it held
         stands, unread), which is no answer a sync may give."""
         home = os.path.abspath(project.home)
-        if not self.synced and not self.partial:
+        if not self.synced and not self.partial and home not in self.ahead:
             self.sync_all()
             if self.synced:
                 return not self.incomplete(home)
-        self.sync_home(home)   # the root could not be listed: the project named still is
+        self.sync_home(home)   # read ahead of the baseline, or the root could not be listed: the project named still is
+        return not self.incomplete(home)
+
+    def read_ahead(self, project):
+        """The project's files read by stat key before the baseline (the
+        start's first slice, sminos_loop.Loop.begin): this project alone is
+        then as fresh as a sync makes it, and a sync of it before the
+        baseline reads it alone again. Every other project stays unread —
+        nothing may be asked of one then, since unread reads as empty —
+        until the first drain, which reads them all (this one by stat key:
+        nothing again). Whether the read was whole."""
+        if self.synced or self.partial:
+            return self.sync(project)
+        home = os.path.abspath(project.home)
+        self.ahead.add(home)
+        self.sync_home(home)
         return not self.incomplete(home)
 
     def incomplete(self, home):
@@ -584,6 +638,8 @@ class Logs:
         old = p.cursors.get(path)
         before = set(old.by_sid) if old is not None else set()
         p.cursors[path] = c
+        if old is None:
+            self._own_file(path, True)
         p.lgen += 1
         p.beyond = True   # read whole: what it holds is told as any move
         self._unindex_to(p, path, old)
@@ -607,6 +663,7 @@ class Logs:
         c = p.cursors.pop(path, None)
         if c is None:
             return set()
+        self._own_file(path, False)
         self.stats["gone"] += 1
         p.lgen += 1
         p.beyond = True
@@ -617,6 +674,20 @@ class Logs:
                 s.files.discard(path)
         p.redo |= set(c.by_sid)
         return set(c.by_sid)
+
+    def _own_file(self, path, held):
+        """own_files kept as a cursor of `path` is made (held) or dropped."""
+        sid = file_session(os.path.basename(path))
+        if sid is None:
+            return
+        if held:
+            self.own_files.setdefault(sid, set()).add(path)
+        else:
+            paths = self.own_files.get(sid)
+            if paths is not None:
+                paths.discard(path)
+                if not paths:
+                    del self.own_files[sid]
 
     def _unindex_to(self, p, path, c):
         """A file's addressed events out of the project's index (it is read
@@ -823,13 +894,45 @@ class Logs:
     def homes_of(self, sid):
         return sorted(self.where.get(sid, ()))
 
-    def writers(self, home):
-        """Every writer the project's log holds an event of (each cursor's
-        writers), or None for a log not folded here: no event read."""
+    def own_homes(self, sid):
+        """The project homes whose logs may hold an event of the session's
+        own (sminos.SESSION_HOMES): those whose rows hold a row of its own,
+        those whose logs hold a writer file of its own (own_files: a file
+        that held only its `say`s gives it no row, and an event appended to
+        it that nobody announced, an older copy's on macOS, is in no row
+        yet), and every project a read of which failed (unread is never
+        absence); None while the baseline is not read (the start's first
+        slice, an unlistable root): no answer, every project is read. So
+        every log whose files _own_events could read for the session is
+        here once its file has a cursor, and the caller reads those files
+        afresh. The one window left: a writer file of its own that is new
+        since the last drain and that no fact announced, until its
+        directory's fact (macOS's kqueue on the log directory) or the
+        coverage pass lists it."""
+        if not self.synced or self.partial or self.projects_root in self.unread:
+            return None
+        homes = set(self.where.get(sid, ()))
+        homes |= {os.path.dirname(os.path.dirname(path)) for path in self.own_files.get(sid, ())}
+        for x in self.unread:
+            home = x if x in self.projects or os.path.dirname(x) == self.projects_root else self.project_of(x)
+            if home is not None:
+                homes.add(home)
+        return homes
+
+    def writer_latest(self, home):
+        """{writer: the highest `ts` of its events in any file of the
+        project's log} (each cursor's ranks: every event counts, a `say`
+        too), compared as the merge compares them, as strings; None for a
+        log not folded here."""
         p = self.projects.get(os.path.abspath(home))
         if p is None:
             return None
-        return {w for c in p.cursors.values() for w in c.smax}
+        out = {}
+        for c in p.cursors.values():
+            for w, ts in c.rmax.items():
+                if w not in out or ts > out[w]:
+                    out[w] = ts
+        return out
 
     def addressed_past(self, home, sid, record):
         """Whether the project's delivery index holds an event addressed to
@@ -876,6 +979,35 @@ class Logs:
                 stated[sid] = f.stated[sid]
         out = (latest, joined, effect, stated)
         p.memberships = (p.gen, out)
+        return out
+
+    def lineage(self, home):
+        """sminos._lineage_scan of the project's log, from each session's own
+        fold: ({session: the session that continues it}, {session: its latest
+        own `joined` that publishes}, {session: the kind of its own membership
+        event in effect}). The second is each row's `owned` (projection_step
+        sets it under _lineage_scan's filter: an own `joined`, taken effect,
+        that publishes), the third memberships()'s first; the first is, for
+        each session named, the session whose own `continued` retirement
+        naming it (Session.conts) comes latest in the log's merge, by its
+        place there (rank, writer, seq). Kept while no row moved, as
+        memberships() is; read it, never change it."""
+        p = self.projects.get(os.path.abspath(home))
+        if p is None:
+            return {}, {}, {}
+        if p.lineage is not None and p.lineage[0] == p.gen:
+            return p.lineage[1]
+        latest, published = {}, {}
+        for sid, sess in p.sessions.items():
+            for key, to in sess.conts:
+                held = latest.get(to)
+                if held is None or key > held[0]:
+                    latest[to] = (key, sid)
+            raw = sess.raw.get(sid)
+            if raw is not None and raw["owned"] is not None:
+                published[sid] = raw["owned"]
+        out = ({to: sid for to, (_, sid) in latest.items()}, published, self.memberships(home)[0])
+        p.lineage = (p.gen, out)
         return out
 
     def delivery(self, home, sid=None):
@@ -977,12 +1109,14 @@ class Delivery:
 class ProjectedLog:
     """`view.events` of a View the projection drew for `daemon run`'s duties
     (Members.reconciled_view): the project's merged log, read whole only
-    when a caller iterates it (an action path: an adoption, an end's
-    ensure, a lineage), counted in Logs.stats["whole"]. What the duties
+    when a caller iterates it (an action path: an adoption, an end, a
+    join, a publication not current), counted in Logs.stats["whole"]. What the duties
     read on every pass it answers from the member layer's indexes, never
-    reading the log: addressees (AddressedMap), its memos (log_memo keeps
-    them here, `memo`), and its identity across passes (`key`: moves with
-    any file of the log, held_reads' comparison). Owner thread only."""
+    reading the log: addressees (AddressedMap), the lineage index
+    (`lineage`: sminos._lineage_index's, which publish_owners reads for
+    every local member), its memos (log_memo keeps them here, `memo`), and
+    its identity across passes (`key`: moves with any file of the log,
+    held_reads' comparison). Owner thread only."""
 
     def __init__(self, logs, project):
         self.logs, self.project = logs, project
@@ -1010,9 +1144,13 @@ class ProjectedLog:
     def __add__(self, other):
         return list(self._events()) + list(other)
 
-    def writers(self):
-        """The log's writers from the cursors (Logs.writers), None when unknown."""
-        return self.logs.writers(self.home)
+    def writer_latest(self):
+        """Each writer's highest ts from the cursors (Logs.writer_latest), None when unknown."""
+        return self.logs.writer_latest(self.home)
+
+    def lineage(self):
+        """sminos._lineage_index of this log, from the member layer (Logs.lineage)."""
+        return self.logs.lineage(self.home)
 
     def addressees(self):
         if self._to is None:
