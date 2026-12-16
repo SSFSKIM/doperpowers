@@ -903,7 +903,7 @@ class Queries:
     def __init__(self, loop):
         self.loop = loop
         self.waiting = {}        # barrier token → [(link, ask)]
-        self.names = None        # _known([]): the registrations' half of the name index, until one moves
+        self.names = None        # the registrations, indexed by id and name (_names), until one moves
         self.seat_names = {}     # (session, cwd) → the seat's launch directory at the last ask
         self.delivering = collections.defaultdict(list)   # (project id, session) → [(link, ask, after, writer, seq)]
         self.recent = {}         # (project id, session) → [(monotonic, a pass's result that decided anything)]
@@ -948,7 +948,7 @@ class Queries:
         """A registration moved, or a pass looked: the registrations' half of the name index drawn again."""
         self.names = None
 
-    def _names(self):
+    def _names(self, q=None):
         """known_logs' answer as a fresh process would give it now: the
         registrations (watched: a registration's fact calls moved) as the
         loop holds them, and each seat's project as the loop resolves it,
@@ -957,12 +957,22 @@ class Queries:
         the .smns and git a T1 change moves with no hint). A move found is
         the loop's (drop_resolutions: its seats' and sessions' evidence
         owed again at its next batch), never a resolution of this side's
-        that the loop would not know of."""
+        that the loop would not know of. `q`: only the logs whose id or name
+        is `q`, or the name of a `<name>#<short>` it spells, in the same
+        order — all sminos._name_tiers reads of them for `q` — taken from
+        an index of the registrations, so an ask costs the seats' check and
+        nothing a project (M7 of the events spec)."""
         import sminos
         loop_mod = sys.modules.get("sminos_loop") or sminos.sibling_module("sminos_loop")
         if self.names is None:
-            self.names = sminos._known([])
-        projects, channels = dict(self.names[0]), dict(self.names[1])
+            projects, channels = sminos._known([])
+            index = ({}, {})
+            for half, logs in zip(index, (projects.values(), channels.values())):
+                for i, p in enumerate(logs):
+                    for k in {p.id, p.name}:
+                        half.setdefault(k, []).append(i)
+            self.names = (projects, list(projects.values()), list(channels.values()), index)
+        projects, plist, clist, index = self.names
         seats = [s for s in self.loop.inputs.seats or () if isinstance(s, dict)]
         memo, stale, wheres, unseen, signed = {}, set(), {}, [], set()
         for s in seats:
@@ -990,18 +1000,25 @@ class Queries:
             if kept is not None and sminos.seat_project(s) != kept:
                 self.loop.drop_resolutions([wheres[key]])
         self.seat_names = wheres
+        extra = {}   # the seats' projects no registration is, after the registrations' (known_logs' order)
         for s in seats:
             p = sminos.seat_project(s)
-            if p:
-                projects.setdefault(p.id, p)
-        return list(projects.values()) + list(channels.values())
+            if p and p.id not in projects:
+                extra.setdefault(p.id, p)
+        if q is None:
+            return plist + list(extra.values()) + clist
+        keys = {q, q.rpartition("#")[0]} if "#" in q else {q}
+
+        def named(half, logs):
+            return [logs[i] for i in sorted({i for k in keys for i in index[half].get(k, ())})]
+        return named(0, plist) + [p for p in extra.values() if p.id in keys or p.name in keys] + named(1, clist)
 
     def channel(self, ask):
         import sminos
         q = ask.get("q")
         if not isinstance(q, str) or not q or sminos.is_channel_id(q):
             return {"t": "today", "why": "channel id"}
-        out, clash = sminos._name_tiers(q, self._names())
+        out, clash = sminos._name_tiers(q, self._names(q))
         if clash or (out and sminos.is_channel_id(out[0].id)):
             return {"t": "today", "why": "channel or clash"}
         return {"t": "none"}
@@ -1019,7 +1036,7 @@ class Queries:
         if q:
             if sminos.is_channel_id(q):
                 return {"t": "today", "why": "channel id"}
-            tiers, clash = sminos._name_tiers(q, self._names())
+            tiers, clash = sminos._name_tiers(q, self._names(q))
             if clash or not tiers or sminos.is_channel_id(tiers[0].id):
                 return {"t": "today", "why": "name"}
             tiers = [p for p in tiers if not sminos.org_retired(p.id)]

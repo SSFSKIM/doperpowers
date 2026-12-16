@@ -664,6 +664,47 @@ class SeatNames(test_threads.Machine):
         self.assertTrue(loop.evidence_stale, "the move is the loop's to take again")
         self.assertEqual(sorted(p.id for p in names), self.fresh_ids(seats))
 
+    def test_an_asks_names_give_the_whole_index_s_tiers(self):
+        """M7: _names(q) is what _name_tiers reads of the whole index for q (its tiers and clash the same for
+        every q), over random registrations, channels and seats' projects that share names, ids and prefixes."""
+        import random
+        from unittest import mock
+        rnd = random.Random(3)
+
+        def uid(channel=False):
+            h = "%032x" % rnd.getrandbits(128)
+            return "%s-%s-%s%s-%s%s-%s" % (h[:8], h[8:12], "8" if channel else "4", h[13:16],
+                                           rnd.choice("89ab"), h[17:20], h[20:])
+        for _trial in range(150):
+            pool = ["a", "b", "a#x", ""]
+            projects, channels, seats = {}, {}, []
+            for _ in range(rnd.randrange(1, 10)):
+                pid = rnd.choice((uid(), uid(), "local-" + rnd.choice("ab"), rnd.choice(pool) or "a"))
+                p = sminos.make_project(pid, rnd.choice(pool) or pid, "", "", {"org": "o"} if rnd.random() < .5
+                                        else None)
+                projects.setdefault(p.id, p)
+            for _ in range(rnd.randrange(3)):
+                c = sminos.make_project(uid(True), rnd.choice(pool) or "a", "", "")
+                channels[c.id] = c
+            for _ in range(rnd.randrange(4)):
+                pid = rnd.choice([uid()] + list(projects))
+                seats.append({"cwd": "", "current": "", "group": "g", "alias": "s",
+                              "p": sminos.make_project(pid, rnd.choice(pool) or "b", "", "", None)})
+            logs = list(projects.values()) + list(channels.values()) + [x["p"] for x in seats]
+            asked = {"zz"} | {x.id for x in logs} | {x.name for x in logs} \
+                | {"%s#%s" % (x.name, x.id[:rnd.choice((8, 9, 36))]) for x in logs}
+            with mock.patch.object(sminos, "_known", lambda _s: (projects, channels)), \
+                    mock.patch.object(sminos, "seat_project", lambda seat, fresh=False: seat["p"]):
+                _loop, q = self.queries(seats)
+                whole = q._names()
+                before = dict(projects)   # the index as it was drawn before M7
+                for seat in seats:
+                    before.setdefault(seat["p"].id, seat["p"])
+                self.assertEqual(whole, list(before.values()) + list(channels.values()))
+                for name in sorted(asked):
+                    self.assertEqual(sminos._name_tiers(name, q._names(name)), sminos._name_tiers(name, whole),
+                                     name)
+
     def test_seats_with_no_cwd_are_each_their_groups(self):
         seats = [{"cwd": "", "current": "", "group": "design", "alias": "a"},
                  {"cwd": "", "current": "", "group": "other", "alias": "b"}]
