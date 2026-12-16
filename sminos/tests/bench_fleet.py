@@ -223,7 +223,7 @@ class Fleet(B.Env):
         self.followed_seen = 0
         self.long_ids = []
         self.ctls = {}
-        self.hot_project, self.hot_events = None, 0
+        self.hot_project, self.hot_events, self.own_events = None, 0, 0
         super().__init__(root, a)
         if "deliver" in (a.scenarios or "").split(","):
             self.hot_log()
@@ -248,11 +248,33 @@ class Fleet(B.Env):
                 f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(t0 + k)),
                                     "writer": writer, "seq": k + 1, "kind": "titled", "session": HOT_WRITER,
                                     "title": "loop %d" % k}) + "\n")
+        # The recipients' own writers grown too (--own-log, default the hot log's length: M8 of the events spec),
+        # so a push's read of its recipient's own events (holder_push, own_membership) is measured at that history:
+        # their own title loop, before anything the daemon writes for them (its join's seq follows the last line).
+        own = n if self.a.own_log is None else self.a.own_log
+        paths = [path]
+        for s in (s for s in self.live_sessions if s["project"] == pid and own):
+            w = "%s/%s" % (B.MACHINE, s["sid"])
+            p = os.path.join(self.sh, "projects", pid, "log", w.replace("/", ".") + ".jsonl")
+            last = 0
+            try:
+                with open(p) as f:
+                    for line in f:
+                        last = max(last, int((json.loads(line) if line.strip() else {}).get("seq") or 0))
+            except (OSError, ValueError):
+                pass
+            with open(p, "a") as f:
+                for k in range(own):
+                    f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(t0 + k)),
+                                        "writer": w, "seq": last + k + 1, "kind": "titled", "session": s["sid"],
+                                        "title": "own loop %d" % k}) + "\n")
+            paths.append(p)
         if self.a.age:
             then = time.time() - self.a.age * 86400
-            os.utime(path, (then, then))
+            for p in paths:
+                os.utime(p, (then, then))
             os.utime(os.path.dirname(path), (then, then))
-        self.hot_project, self.hot_events = pid, n
+        self.hot_project, self.hot_events, self.own_events = pid, n, own
 
     def live_process(self, i, sid, cwd):
         inbox, ctl = os.path.join(self.kdir, "%d.sock" % i), os.path.join(self.kdir, "%d.ctl" % i)
@@ -902,16 +924,34 @@ class Run:
 
     # ----------------------------------------------------------- the legs
 
-    def say_probe(self, sender, recipient, timeout):
-        """`say` and `local`, and `own-event` for a hub project: (legs, ok)."""
+    def qualified(self, s):
+        """`@<project>/<alias>`: a qualified address, which a served say resolves through the daemon's name
+        index (its seats' directories checked, E7), where `alias` (`@alias#short`) takes neither ask."""
+        try:
+            with open(os.path.join(self.env.sh, "projects", s["project"], "project.json")) as f:
+                name = json.load(f).get("name") or s["project"]
+        except (OSError, ValueError):
+            name = s["project"]
+        return "@%s/%s" % (name, s.get("alias") or s["rec"]["name"])
+
+    def say_probe(self, sender, recipient, timeout, qualified=False):
+        """`say` and `local`, and `own-event` for a hub project: (legs, ok).
+        `qualified`: addressed `@project/alias`, its legs `say-q` and
+        `local-q` (the events spec's M8)."""
         m = marker()
-        rc, out, t0, _, _ = self.sminos(["say", "%s %s probe" % (self.alias(recipient), m)], session=sender)
+        to = self.qualified(recipient) if qualified else self.alias(recipient)
+        rc, out, t0, _, _ = self.sminos(["say", "%s %s probe" % (to, m)], session=sender)
         legs = {}
         inbox = self.wait(lambda: self.slog.first(lambda r: r.get("ev") == "inbox" and r.get("marker") == m
                                                   and r.get("sid") == recipient["sid"], t0), t0 + timeout)
         written = self.event_ts(recipient["project"], sender["sid"], m)
         legs["say"] = inbox["at"] - t0 if inbox else None
         legs["local"] = inbox["at"] - written if inbox and written else None   # no write found: a miss
+        if qualified:
+            legs = {"say-q": legs["say"], "local-q": legs["local"]}
+            if not inbox:
+                legs["_said"] = out.strip()[-300:]
+            return legs
         if recipient["project"] in self.env.hub_ids:
             up = self.wait(lambda: self.frames.first(lambda r: r.get("t") == "events" and m in r.get("markers", ())
                                                      and r.get("project") == recipient["project"], t0), t0 + timeout)
@@ -1025,7 +1065,8 @@ class Run:
             sender, recipient = pairs[k % len(pairs)]
             k += 1
             got = {}
-            legs = [lambda: self.say_probe(sender, recipient, t), lambda: self.presence_probe(recipient, t),
+            legs = [lambda: self.say_probe(sender, recipient, t), lambda: self.say_probe(sender, recipient, t, True),
+                    lambda: self.presence_probe(recipient, t),
                     lambda: self.prompt_probe(recipient, t), lambda: self.inbound_probe(recipient, t)]
             if subs:
                 legs.insert(2, lambda: self.transcript_probe(subs[k % len(subs)], t))
@@ -1942,6 +1983,9 @@ def main():
     p.add_argument("--projects", type=int, metavar="N",
                    help="N projects, FLEET's project counts scaled (100 or more; a count flag given beside it wins)")
     p.add_argument("--hot-log", type=int, metavar="N", help="deliver's long log: N events (default: --big-log's)")
+    p.add_argument("--own-log", type=int, metavar="N",
+                   help="deliver's long placement: each of its live sessions' own writer N events long before the "
+                        "run (default: the hot log's)")
     p.add_argument("--daemon-loop", choices=("tick", "projection"),
                    help="SMINOS_DAEMON_LOOP for `daemon run` (default: none set, the scripts' own default)")
     p.add_argument("--daemon-env", action="append", default=[], metavar="NAME=VALUE",
@@ -1990,7 +2034,7 @@ def main():
                   root, time.perf_counter() - t, a.live, a.rooted + a.followed + a.retired + a.local + 2, a.rooted,
                   a.followed, a.retired, a.local, len(env.long_ids), a.big_log), flush=True)
         if env.hot_project:
-            measures["hot_log"] = {"project": env.hot_project, "events": env.hot_events}
+            measures["hot_log"] = {"project": env.hot_project, "events": env.hot_events, "own": env.own_events}
             print("deliver's long log: %d events more in %s" % (env.hot_events, env.hot_project), flush=True)
         ep = Endpoint(env)
         run = Run(a, env, ep)
