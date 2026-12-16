@@ -8,8 +8,11 @@ docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md):
   and for any `sent` (raised, lowered by a resend, past the end), its events
   past `sent` are today's whole read's, in its order; and `uploads` draws the
   same frames with the index as with SMINOS_UPLOAD_READ=whole.
-- Flatness: a draw after an append reads what was appended and a bounded
-  check, not the writer's history.
+- The same for `append_verbatim`'s look for the event held at a position the
+  file has (an echo of an own event): the event it finds and its outcome are
+  the whole read's.
+- Flatness: a draw after an append, and an echo of a recent event, read what
+  was appended and a bounded check, not the writer's history.
 Hermetic: every test has its own SMINOS_HOME under /tmp.
 Run: python3 -B sminos/tests/test_upload_read.py
 """
@@ -78,6 +81,8 @@ class Store:
             return b"not json\n" + raw + b"\n"
         if r < 0.11:
             return raw[:-1] + b',"y":"\xe2\x82"}\n'
+        if r < 0.13:
+            return raw.replace(b', "seq"', b',\r"seq"', 1) + b"\n"   # a `\r` a reader splitting at newlines alone keeps
         return raw + b"\n"
 
     def append(self, writer, data):
@@ -224,6 +229,83 @@ class Equivalence(unittest.TestCase):
                             hl.sent.update(reach)
                         drawn.append(got)
                     self.assertEqual(drawn[0], drawn[1])
+
+
+class Echoes(unittest.TestCase):
+    """append_verbatim's `present` look, with a HubLog's indexes and with SMINOS_UPLOAD_READ=whole."""
+
+    def look(self, project, e, indexes, stats, whole):
+        found = []
+
+        def same(held, arriving):
+            found.append(held)
+            return held == arriving
+        with mock.patch.dict(os.environ, {"SMINOS_UPLOAD_READ": "whole"} if whole else {}):
+            outcome = hublog.append_verbatim(project, dict(e), (), same, indexes, stats)
+        return outcome, found
+
+    def test_fuzz(self):
+        for seed in range(40):
+            rng = random.Random(seed)
+            store = Store(self, rng)
+            hl = hublog.HubLog(store.project, {"key": None, "machine": "testhost"})
+
+            def check():
+                for w in WRITERS:
+                    path = store.path(w)
+                    try:
+                        with open(path, "rb") as f:
+                            last = sminos._last_seq(f)
+                    except FileNotFoundError:
+                        continue
+                    held = hublog.read_events(path)
+                    for _ in range(4):
+                        seq = rng.randint(1, last) if last else 0
+                        if seq < 1:
+                            break
+                        e = next((x for x in held if x["seq"] == seq), None) if rng.random() < 0.7 else None
+                        e = dict(e, writer=w) if e is not None else {"ts": "2026-12-15T10:00:00.000Z", "writer": w,
+                                                                     "seq": seq, "kind": "say", "session": "x"}
+                        size = os.path.getsize(path)
+                        want = self.look(store.project, e, None, None, True)
+                        got = self.look(store.project, e, hl.indexes, hl.read_stats, False)
+                        self.assertEqual(got, want, (seed, w, seq))
+                        self.assertEqual(os.path.getsize(path), size, "a look appends nothing")
+            with self.subTest(seed=seed), mock.patch.object(hublog, "UPLOAD_MARK", 256):
+                check()
+                for _ in range(rng.randint(20, 60)):
+                    store.mutate(rng.choice(WRITERS), check)
+                    check()
+
+    def per_echo(self, n, echoes=200):
+        store = Store(self, random.Random(n))
+        w = WRITERS[0]
+        events = [{"ts": "2026-12-15T10:00:00.000Z", "writer": w, "seq": i, "kind": "say", "session": SIDS[0],
+                   "text": "a message, " * 6} for i in range(1, n + 1)]
+        store.append(w, b"".join(json.dumps(e).encode() + b"\n" for e in events))
+        hl = hublog.HubLog(store.project, {"key": None, "machine": "testhost"})
+        hublog.append_verbatim(store.project, dict(events[-1]), (), hl.same, hl.indexes, hl.read_stats)
+        before = dict(hl.read_stats)
+        cpu = time.process_time()
+        for i in range(echoes):
+            # Each echo after its upload: the writer appended, the upload went up, its echo came down.
+            e = {"ts": "2026-12-15T10:00:00.000Z", "writer": w, "seq": n + i + 1, "kind": "say", "session": SIDS[0],
+                 "text": "a message, " * 6}
+            store.append(w, json.dumps(e).encode() + b"\n")
+            self.assertEqual(hublog.append_verbatim(store.project, dict(e), (), hl.same, hl.indexes, hl.read_stats),
+                             "present")
+        cpu = time.process_time() - cpu
+        moved = {k: hl.read_stats[k] - before[k] for k in before}
+        return moved["bytes"] / echoes, moved["whole"], cpu / echoes
+
+    def test_flat(self):
+        small = self.per_echo(1000)
+        large = self.per_echo(10000)
+        self.assertEqual((small[1], large[1]), (0, 0))
+        self.assertLess(large[0], 1.5 * small[0], (small, large))
+        self.assertLess(large[2], 3 * small[2] + 0.0005, (small, large))   # CPU: generous, for loaded runners
+        print("append_verbatim per echo: bytes %.0f / %.0f, cpu %.1f / %.1f us (1k / 10k)"
+              % (small[0], large[0], small[2] * 1e6, large[2] * 1e6), file=sys.stderr)
 
 
 class Flat(unittest.TestCase):
