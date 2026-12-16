@@ -63,14 +63,16 @@ class Store:
         os.makedirs(self.log)
         with open(os.path.join(self.project.home, "streams.json"), "w") as f:
             json.dump({w: ["m-%d" % i] for i, w in enumerate(STREAMS)}, f)
+        # The caches forgotten first: forget_caches resets the identity (_SELF), which would undo the patch.
+        sminos.forget_caches()
+        sminos._OWN_FILES.clear()
         identity = ("testhost", {n: frozenset({SID}) for n in FORMER} if former else {})
         patch = mock.patch.object(sminos, "_SELF", identity)
         patch.start()
         test.addCleanup(patch.stop)
+        test.assertEqual(sminos.machine_identity(), identity)
         self.writers = ["testhost/" + SID, *STREAMS] + (["%s/%s" % (n, SID) for n in FORMER] if former else [])
         self.seq, self.clock = {}, {}
-        sminos.forget_caches()
-        sminos._OWN_FILES.clear()
 
     def path(self, writer):
         return os.path.join(self.log, writer.replace("/", ".") + ".jsonl")
@@ -199,6 +201,7 @@ class Equivalence(unittest.TestCase):
 
     def test_fuzz(self):
         before = dict(sminos._OWN_STATS)
+        formers = 0
         for seed in range(60):
             rng = random.Random(seed)
             store = Store(self, rng, former=seed % 3 != 0)
@@ -206,6 +209,11 @@ class Equivalence(unittest.TestCase):
                 self.check(store)
                 for _ in range(rng.randint(20, 80)):
                     self.mutate(store)
+                    if seed % 3:
+                        # The former names are this machine's, through every check: their files are read.
+                        self.assertEqual(set(sminos.machine_identity()[1]), set(FORMER))
+                formers += bool(seed % 3) and any(os.path.exists(store.path("%s/%s" % (n, SID))) for n in FORMER)
+        self.assertGreater(formers, 20, "files under former names written and read")
         # Both paths taken, the incremental one most often.
         moved = {k: sminos._OWN_STATS[k] - before[k] for k in before}
         self.assertGreater(moved["appends"], 2 * moved["whole"], moved)
@@ -246,6 +254,24 @@ class Equivalence(unittest.TestCase):
         finally:
             os.chmod(path, 0o644)
         self.check(store)
+
+    def test_a_membership_held_under_a_former_name_alone_decides(self):
+        """The session's last `joined` is in a file of a name this machine wrote under before it enrolled, its
+        files under its name now holding no membership: both reads take it from there."""
+        store = Store(self, random.Random(5))
+        former = "%s/%s" % (FORMER[0], SID)
+        store.seq[former] = 1
+        store.append(former, json.dumps({"ts": "2026-12-15T10:00:00.0Z", "writer": former, "seq": 1,
+                                         "kind": "joined", "session": SID, "alias": "ann"}).encode() + b"\n")
+        now = store.writers[0]
+        store.seq[now] = 1
+        store.append(now, json.dumps({"ts": "2026-12-15T10:00:01.0Z", "writer": now, "seq": 1, "kind": "say",
+                                      "session": SID}).encode() + b"\n")
+        self.check(store)
+        got = sminos.own_membership(store.project, SID)
+        self.assertEqual(sminos.latest_membership(got), "joined")
+        self.assertEqual([e["writer"] for e in got], [former])
+        self.assertEqual(sminos.latest_membership(truth(store.project, SID)), "joined")
 
     def test_streams_record_moves(self):
         """A stream left out of streams.json is left out, as today's read leaves it."""
