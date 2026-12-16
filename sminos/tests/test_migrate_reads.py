@@ -128,14 +128,33 @@ class MigrateReads(unittest.TestCase):
             with open(os.path.join(d, sid(90) + ".json"), "w") as f:
                 json.dump({"alias": "torn", "status": "idle"}, f)
 
+    def later(self):
+        """The clock past the racy window from now on (its ctime included, which no utime sets back): what was
+        written before a read has held still, so the read is kept."""
+        real_ns = time.time_ns
+        p = mock.patch.object(sminos.time, "time_ns", lambda: real_ns() + 2 * sminos.REGISTRY_RACY_NS)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def parses(self, fn):
+        """fn() run with migrate's parses counted: [the path of each record json.load parsed]."""
+        parsed = []
+        real = json.load
+        with mock.patch.object(sminos.json, "load", lambda f, *a, **k: parsed.append(f.name) or real(f, *a, **k)):
+            fn()
+        return parsed
+
     def test_migration_leaves_the_same_files_with_its_reads_kept_or_not(self):
         recs = records()
         kept, whole = self.root(recs), self.root(recs)
+        self.later()
+        n = len(recs) + 2
         for step in range(5):
             self.run_migrate(kept, reread=False)
             self.run_migrate(whole, reread=True)
             self.assertEqual(self.state(kept), self.state(whole), "after call %d" % step)
-            self.run_migrate(kept, reread=False)   # again over what it kept
+            parsed = self.parses(lambda: self.run_migrate(kept, reread=False))   # again over what it kept
+            self.assertLess(len(parsed), n - 2, "call %d again: kept reads were taken (%d parsed)" % (step, len(parsed)))
             self.run_migrate(whole, reread=True)
             self.assertEqual(self.state(kept), self.state(whole), "after call %d, again" % step)
             if step < 4:
@@ -145,23 +164,20 @@ class MigrateReads(unittest.TestCase):
     def test_records_that_held_still_are_not_parsed_again(self):
         home = self.root(records(30), bad=False)
         self.run_migrate(home, reread=False)
-        real_ns = time.time_ns
-        later = mock.patch.object(sminos.time, "time_ns", lambda: real_ns() + 2 * sminos.REGISTRY_RACY_NS)
-        later.start()   # what the first call wrote has held still past the racy window (its ctime included)
-        self.addCleanup(later.stop)
+        self.later()   # what the first call wrote has held still past the racy window
         self.run_migrate(home, reread=False)   # every record read once more, now kept
-        parsed = []
-        real = json.load
-        with mock.patch.object(sminos.json, "load", lambda f, *a, **k: parsed.append(f.name) or real(f, *a, **k)):
-            self.run_migrate(home, reread=False)
-            self.assertEqual(parsed, [], "nothing moved: nothing parsed")
-            target = os.path.join(home, "s", sid(3) + ".json")
-            with open(target) as f:
-                r = json.load(f)
-            with open(target, "w") as f:
-                json.dump({**r, "note": "moved"}, f)
-            self.run_migrate(home, reread=False)
-            self.assertEqual(set(parsed), {target}, "the moved one alone (a seat read beside migrate's reads it too)")
+        self.assertEqual(self.parses(lambda: self.run_migrate(home, reread=False)), [], "nothing moved: nothing parsed")
+        target = os.path.join(home, "s", sid(3) + ".json")
+        with open(target) as f:
+            r = json.load(f)
+        with open(target, "w") as f:
+            json.dump({**r, "note": "moved"}, f)
+        with mock.patch.dict(os.environ, {"HOME": os.path.join(home, "home"), "SMINOS_HOME": os.path.join(home, "s")}):
+            got = []
+            self.assertEqual(self.parses(lambda: got.append(sminos.migrate_record_json(target))), [target],
+                             "the moved one parsed again")
+            self.assertEqual(got[0].get("note"), "moved")
+        self.assertEqual(self.parses(lambda: self.run_migrate(home, reread=False)), [], "and kept again")
 
     def test_a_read_begun_within_the_racy_window_is_not_kept(self):
         """A record rewritten in place at the same size within the clock's tick keeps its stat key: a read begun
@@ -171,7 +187,13 @@ class MigrateReads(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HOME": os.path.join(home, "home"), "SMINOS_HOME": os.path.join(home, "s")}):
             st = os.stat(target)
             within = max(st.st_mtime_ns, st.st_ctime_ns) + sminos.REGISTRY_RACY_NS // 2
-            with mock.patch.object(sminos.time, "time_ns", lambda: within):
+            # The read begins within the window and the clock crosses it while the read runs: only the time taken
+            # before the open may decide.
+            crossed = []
+            real = json.load
+            with mock.patch.object(sminos.time, "time_ns",
+                                   lambda: within + (2 * sminos.REGISTRY_RACY_NS if crossed else 0)), \
+                    mock.patch.object(sminos.json, "load", lambda f, *a, **k: crossed.append(1) or real(f, *a, **k)):
                 first = sminos.migrate_record_json(target)
             self.assertNotIn(target, sminos._MIGRATE_READS, "begun within the window: not kept")
             with open(target) as f:
