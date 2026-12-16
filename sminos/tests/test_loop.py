@@ -1673,6 +1673,15 @@ class Units(Rig):
             os.environ.pop("SMINOS_DAEMON_LOOP", None)
             self.assertNotIn("SMINOS_DAEMON_LOOP", self.daemon.service_env())
 
+    def test_the_service_carries_m8s_levers_to_the_sessions_it_launches(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"SMINOS_BRIDGE_BEAT": "every", "SMINOS_REQUESTS_ONLY": "0"}):
+            env = self.daemon.service_env()
+        self.assertEqual((env.get("SMINOS_BRIDGE_BEAT"), env.get("SMINOS_REQUESTS_ONLY")), ("every", "0"))
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(sminos.launch_env({"model": "x"}).get("SMINOS_BRIDGE_BEAT"), "every",
+                             "a session the service launches posts every beat")
+
 
 class HistoryFlat(Rig):
     """M7 of the events spec: the rolling full turn of a project whose local member has a final record and a
@@ -1793,6 +1802,96 @@ class HistoryFlat(Rig):
             self.assertEqual(record.get("former_writers"), [w])
             look()
             self.assertEqual((logs.stats["whole"], len(said)), (1, 1), "said: never read again for it")
+            # A writer under a former name whose late events all came from the hub (they carry `mac`): read once,
+            # never said, and not read again until its file moves (the events spec's M8).
+            w2 = "oldname/" + olds[1]
+
+            def hub_event(text, mac=True, ts=None):
+                with open(sminos.writer_path(self.p, w2), "a") as f:
+                    f.write(json.dumps({"ts": ts or sminos.now(ms=True), "writer": w2, "seq": 10 ** 6 + len(text),
+                                        "session": olds[1], "kind": "say", "text": text,
+                                        **({"mac": "x" * 8} if mac else {})}) + "\n")
+                logs.sync(self.p)
+            hub_event("from the hub")
+            look()
+            self.assertEqual((logs.stats["whole"], len(said)), (2, 1), "the hub's late event: read once, not said")
+            for _ in range(3):
+                look()
+            self.assertEqual(logs.stats["whole"], 2, "nothing of it moved: never read again")
+            time.sleep(0.002)
+            hub_event("from the hub again")
+            look()
+            self.assertEqual((logs.stats["whole"], len(said)), (3, 1), "its file moved: read again")
+            time.sleep(0.002)
+            # One of this machine's whose ts is a second earlier than the hub's last (a skewed clock), still past
+            # the enrollment: the writer's latest ts does not move, its file does, and it is said.
+            earlier = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 1)) + ".000Z"
+            hub_event("this machine's", mac=False, ts=earlier)
+            look()
+            self.assertEqual((logs.stats["whole"], len(said)), (4, 2), "one of this machine's: said")
+            self.assertEqual(record.get("former_writers"), [w, w2])
+
+
+class PeerReadKept(Rig):
+    """M8 of the events spec: a fresh read of the engine's records (sminos.running_now, every delivery's
+    hold_now) parses a record again only once its file's stat key moved (sminos._peer_file), and keeps no parse
+    of a file written within REGISTRY_RACY_NS; SMINOS_PEER_REREAD=1 parses every file each time."""
+
+    def write(self, path, rec):
+        with open(path, "w") as f:
+            json.dump(rec, f)
+
+    def test_a_record_is_parsed_again_only_once_its_file_moved(self):
+        from unittest import mock
+        d = os.path.join(os.environ["HOME"], ".claude", "sessions")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, "4242.json")
+        rec = {"pid": 4242, "sessionId": "11111111-2222-4333-8444-555555555555", "cwd": "/x", "kind": "interactive"}
+        other = dict(rec, sessionId="11111111-2222-4333-8444-666666666666")   # the same size
+        real_ns = time.time_ns
+        self.write(path, rec)
+        sminos.forget_caches()
+
+        def ids(later=0.0):
+            """The record's session as a fresh read gives it, `later` seconds from now on the reader's clock."""
+            with mock.patch.object(sminos.time, "time_ns", lambda: real_ns() + int(later * 1e9)):
+                return [r["sessionId"] for r in sminos._peer_files()[0] if r.get("pid") == 4242]
+        # Written just now: read, and its parse not kept, so a rewrite in the same clock tick is read too.
+        self.assertEqual(ids(), [rec["sessionId"]])
+        self.assertNotIn(path, sminos._PEER_KEPT)
+        self.write(path, other)
+        self.assertEqual(ids(), [other["sessionId"]])
+        # Its mtime put back far in the past: the ctime of the write is recent, so nothing is kept yet.
+        t = time.time() - 60
+        os.utime(path, (t, t))
+        self.assertEqual(ids(), [other["sessionId"]])
+        self.assertNotIn(path, sminos._PEER_KEPT, "a recent ctime is no file that held still")
+        # Held still past REGISTRY_RACY_NS: kept, and not parsed again while nothing of it moves.
+        self.assertEqual(ids(later=2), [other["sessionId"]])
+        self.assertIn(path, sminos._PEER_KEPT)
+        with mock.patch.object(sminos.json, "load", side_effect=AssertionError("parsed again")):
+            self.assertEqual(ids(later=3), [other["sessionId"]], "held still and unmoved: not parsed again")
+        # Written in place, the same size, its mtime put back as it was: the ctime moved, so it is read again.
+        # On a filesystem whose clock is coarse the first rewrite can land in the ctime it already had: write
+        # again until the ctime moves (bounded), so the case is the one named whatever the clock's resolution.
+        st = os.stat(path)
+        deadline = time.time() + 3
+        while True:
+            self.write(path, rec)
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+            if os.stat(path).st_ctime_ns != st.st_ctime_ns or time.time() > deadline:
+                break
+            time.sleep(0.05)
+        self.assertNotEqual(os.stat(path).st_ctime_ns, st.st_ctime_ns, "the ctime never moved")
+        self.assertEqual(ids(later=3), [rec["sessionId"]])
+        with mock.patch.dict(os.environ, {"SMINOS_PEER_REREAD": "1"}):
+            calls = []
+            real = sminos.json.load
+            with mock.patch.object(sminos.json, "load", lambda f: calls.append(1) or real(f)):
+                ids(later=5)
+            self.assertGreaterEqual(len(calls), 1, "the rollback parses every file")
+        os.unlink(path)
+        self.assertEqual(ids(), [])
 
 
 class FleetFlat(Rig):
@@ -1880,11 +1979,8 @@ class FleetFlat(Rig):
 
 
 
-class JoinFlat(Rig):
-    """M7 of the events spec: a join's look for where the session comes from (sminos.moved_here, every join on
-    sight) reads the session's own files only in the logs the member layer says may hold an event of its own
-    (Logs.own_homes, sminos.SESSION_HOMES), not in every project known here, so it does not grow with the
-    fleet; its answer is the one a read of every project gives."""
+class OwnFleet(Rig):
+    """A fleet of registered checkouts and one session's own events in them (JoinFlat)."""
 
     SID = "11111111-2222-4333-8444-555555555555"
 
@@ -1901,6 +1997,13 @@ class JoinFlat(Rig):
     def own(self, p, kind, **fields):
         e = {"kind": kind, "session": self.SID, "alias": "x", "by": "", **fields}
         sminos._append(p, sminos.writer_id(self.SID), [e])
+
+
+class JoinFlat(OwnFleet):
+    """M7 of the events spec: a join's look for where the session comes from (sminos.moved_here, every join on
+    sight) reads the session's own files only in the logs the member layer says may hold an event of its own
+    (Logs.own_homes, sminos.SESSION_HOMES), not in every project known here, so it does not grow with the
+    fleet; its answer is the one a read of every project gives."""
 
     def answers(self, projects, logs, target):
         """moved_here's answer with the hook and without it, and the projects whose files it read with it."""
@@ -2096,7 +2199,7 @@ class StartFlat(Rig):
         loop.turn = turn
         with mock.patch.dict(os.environ, env), \
                 mock.patch.multiple(logs, **{x: watched(x) for x in ("info", "memberships", "lineage", "delivery",
-                                                                     "writer_latest", "log_generation")}):
+                                                                     "writer_marks", "log_generation")}):
             loop.install()
             try:
                 t0.append(time.process_time())
@@ -2140,6 +2243,36 @@ class StartFlat(Rig):
     def test_the_lever_reads_every_project_first(self):
         _, read, unread, _ = self.start(30, SMINOS_START_AHEAD="0")
         self.assertEqual(read, 31, "the baseline first, as before")
+
+    def test_the_projects_that_may_owe_a_local_recipient_are_read_first_and_the_small_before_the_large(self):
+        """M8 (the start at 300 live): each project here is read and given its log turn in ahead_order, so the
+        first delivery waits for its own project's read, not for every log with local evidence."""
+        import types
+        sys.path.insert(0, SCRIPTS)
+        import sminos_loop as mod
+        self.fresh()
+        loop = mod.Loop(Stub(os.environ["SMINOS_HOME"]), interval=1.0)
+        sid = "11111111-2222-4333-8444-555555555555"
+        projects = {}
+        for name, size, delivered in (("quiet-big", 50000, "after"), ("quiet-small", 10, "after"),
+                                      ("owed-big", 40000, "before"), ("never", 20, None)):
+            home = os.path.join(self.home, "order", name)
+            os.makedirs(os.path.join(home, "log"))
+            os.makedirs(os.path.join(home, "delivered"))
+            log = os.path.join(home, "log", "w.%s.jsonl" % sid)
+            with open(log, "w") as f:
+                f.write("x" * size)
+            os.utime(log, (time.time() - 100, time.time() - 100))
+            if delivered:
+                rec = os.path.join(home, "delivered", sminos.reader_key(sid) + ".json")
+                with open(rec, "w") as f:
+                    f.write("{}")
+                t = time.time() - (50 if delivered == "after" else 200)
+                os.utime(rec, (t, t))
+            projects[name] = types.SimpleNamespace(id=name, home=home)
+        loop.inputs.local = lambda p, _all=None: {sid: {}}
+        order = [p.id for p in sorted(projects.values(), key=loop.ahead_order)]
+        self.assertEqual(order, ["never", "owed-big", "quiet-small", "quiet-big"])
 
 
 if __name__ == "__main__":

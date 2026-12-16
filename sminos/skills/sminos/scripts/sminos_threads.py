@@ -411,7 +411,21 @@ def _seat_threads():
 
 
 def _human_threads(aside=False):
-    """The records of a store, each a copy of its own. Read file by file
+    """The records of a store, each a copy of its own (_human_held's)."""
+    return [_json_copy(r) for r in _human_held(aside)]
+
+
+def human_threads_read():
+    """The live store's records as the cache holds them, uncopied: for a
+    reader that changes none of them (a reconciliation's look, every full
+    turn: copying 166 records each time was most of a full turn's CPU at
+    fleet scale, the events spec's M8). Never change one: the next reader
+    would read the change as the store's."""
+    return _human_held(False)
+
+
+def _human_held(aside=False):
+    """The records of a store, as the cache holds them. Read file by file
     again only once the store's directory moved (a record goes in or out,
     or is written, by a rename there), and not kept while it may still move
     (RACY_NS, as _aside_index): every project's reconciliation asks for the
@@ -441,7 +455,7 @@ def _human_threads(aside=False):
             _HUMAN[d] = held
         else:
             _HUMAN.pop(d, None)
-    return [_json_copy(r) for r in held[1]]
+    return held[1]
 
 
 def human_threads():
@@ -485,7 +499,7 @@ def _live_threads(fresh=False):
     session's record each time was most of a busy/idle flip's cost.
     `fresh`: read from the stores now, nothing kept."""
     if fresh:
-        return _seat_threads() + _human_threads()
+        return _seat_threads() + _human_held()   # read, never changed, as the kept list (its callers copy)
     before = time.time_ns()
     dirs = (store_dir(), sminos.root(), sminos.records_module().records_dir())
     stats = []
@@ -497,7 +511,7 @@ def _live_threads(fresh=False):
     key = tuple((x.st_ino, x.st_mtime_ns) if x else None for x in stats)
     if _LIVE_THREADS and _LIVE_THREADS[0] == key:
         return _LIVE_THREADS[1]
-    live = _seat_threads() + _human_threads()
+    live = _seat_threads() + _human_held()
     human = _HUMAN.get(dirs[0])
     newest = max((x.st_mtime_ns for x in stats if x), default=0)
     kept = (stats[0] is None or (human is not None and human[0] == key[0])) and before - newest >= RACY_NS

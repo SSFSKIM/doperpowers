@@ -421,6 +421,9 @@ export type BridgeState = {
   generation: number
   respawnMs: number
   heartbeat?: Timer
+  /** The state the last heartbeat posted carried (its JSON), and when it went (bridge.tsx's beat). */
+  beatSaid?: string
+  beatAt: number
   queue: BridgeEvent[]
   isPosting: boolean
   /** The poster loop (started in session.start) and, while it sleeps, what wakes it. */
@@ -738,6 +741,7 @@ const fresh = (): BridgeState => ({
   isUnreadSaid: false,
   generation: 0,
   respawnMs: RESPAWN_FIRST_MS,
+  beatAt: 0,
   queue: [],
   isPosting: false,
   isPosterRunning: false,

@@ -99,6 +99,20 @@ SUGGESTION_BYTES_MAX = 2048  # each at most this many bytes of canonical UTF-8 J
 RAISED_INPUT_MAX = 256 * 1024
 INPUT_CAP = 1024           # UTF-16 code units a cut input keeps of each string: the mod's RESYNC_INPUT_CAP
 WANTED = (b'"raised"', b'"settled"', b'"resync"', b'"compact"', b'"run"', b'"btw"', b'"media"')   # a line carrying none of these is no line of ours
+TAKEN = ("raised", "settled", "resync", "compact", "run", "btw", "media")   # the types a line of ours has
+
+
+def events_path():
+    """The reader's subscription: `GET /events?only=` the types it takes (the
+    events spec's M8: a bridge of M5 or later then writes it nothing else,
+    the mod's heartbeats and the chunks included, which at hundreds of
+    sessions were most of what its stream carried); a bridge older than M5
+    ignores the query and sends every line, which the reader passes over as
+    before. SMINOS_REQUESTS_ONLY=0 subscribes to every line (the rollback,
+    until M9)."""
+    if os.environ.get("SMINOS_REQUESTS_ONLY") == "0":
+        return "/events"
+    return "/events?only=" + ",".join(TAKEN)
 
 
 def log(line):
@@ -223,7 +237,7 @@ class Reader(threading.Thread):
             self.sock = conn.sock
             if self.closing.is_set():
                 self.sock.shutdown(socket.SHUT_RDWR)
-            conn.request("GET", "/events")
+            conn.request("GET", events_path())
             resp = conn.getresponse()
             if resp.status != 200:
                 self.put("closed", "the bridge answered %d" % resp.status)

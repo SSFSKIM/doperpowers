@@ -61,6 +61,7 @@ these rows), `addresses(project)`, `bindings(sid)`, `here(project)` and
 
 import bisect
 import collections
+import hashlib
 import heapq
 import os
 import re
@@ -919,20 +920,46 @@ class Logs:
                 homes.add(home)
         return homes
 
-    def writer_latest(self, home):
-        """{writer: the highest `ts` of its events in any file of the
-        project's log} (each cursor's ranks: every event counts, a `say`
-        too), compared as the merge compares them, as strings; None for a
-        log not folded here."""
+    def short_homes(self, short):
+        """The project homes that may hold a member whose own session id
+        starts with `short` (an `@alias#short` or a bare `@short`: the events
+        spec's M8), with those sessions: every home whose rows hold such a
+        session, and every home of a writer file of such a session's own
+        (own_files: a file that held only its `say`s gives it no row, and a
+        `joined` appended to it is a row once read). None while the
+        baseline is not read, or while a read failed anywhere (unread is
+        never absence): every project is the caller's to read. The caller
+        reads the homes afresh by stat key, so an unannounced append to one
+        of these files is seen; a writer file new since the last drain that
+        no fact has announced yet is the one window, as own_homes's."""
+        if not self.synced or self.partial or self.unread or not short:
+            return None
+        homes, sessions = set(), set()
+        for sid in set(self.where) | set(self.own_files):
+            if sid.startswith(short):
+                sessions.add(sid)
+                homes |= self.where.get(sid, set())
+                homes |= {os.path.dirname(os.path.dirname(path)) for path in self.own_files.get(sid, ())}
+        return homes, sessions
+
+    def writer_marks(self, home):
+        """{writer: (its highest ts, a mark of its files)}: the mark moves
+        whenever a file holding its events is appended to, rewritten or
+        replaced (each such file's path, stat key, birth, offset read to and
+        the writer's highest seq there), so a check of the writer's events made
+        at one mark stands only while the mark does, whatever their ts
+        (notice_former_writers' `former_checked`); None for a log not
+        folded here."""
         p = self.projects.get(os.path.abspath(home))
         if p is None:
             return None
-        out = {}
-        for c in p.cursors.values():
+        files, latest = {}, {}
+        for path, c in p.cursors.items():
             for w, ts in c.rmax.items():
-                if w not in out or ts > out[w]:
-                    out[w] = ts
-        return out
+                if w not in latest or ts > latest[w]:
+                    latest[w] = ts
+                files.setdefault(w, []).append((path, repr(c.key), repr(c.born), c.offset, c.smax.get(w, 0)))
+        return {w: (latest[w], hashlib.sha256(repr(sorted(files[w])).encode()).hexdigest()[:24]) for w in latest}
 
     def addressed_past(self, home, sid, record):
         """Whether the project's delivery index holds an event addressed to
@@ -1144,9 +1171,9 @@ class ProjectedLog:
     def __add__(self, other):
         return list(self._events()) + list(other)
 
-    def writer_latest(self):
-        """Each writer's highest ts from the cursors (Logs.writer_latest), None when unknown."""
-        return self.logs.writer_latest(self.home)
+    def writer_marks(self):
+        """Each writer's highest ts and its files' mark (Logs.writer_marks), None when unknown."""
+        return self.logs.writer_marks(self.home)
 
     def lineage(self):
         """sminos._lineage_index of this log, from the member layer (Logs.lineage)."""

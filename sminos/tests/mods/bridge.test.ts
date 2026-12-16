@@ -18,6 +18,7 @@ import {
   UNKNOWN_REASON,
   UNMEASURED_REASON,
   HEARTBEAT_MS,
+  HEARTBEAT_POST_MS,
   HOLD_CHECK_MS,
   STALL_CHECKS,
   INTERRUPT_HOLD_MS,
@@ -217,6 +218,48 @@ describe('the child', () => {
     expect(h.timers.filter((t) => t.kind === 'after').length).toBe(0)
     expect(h.logs).toContain('bridge: the child was stopped')
     expect(h.logs.filter((l) => l.startsWith('bridge: the child failed'))).toEqual([])
+  })
+
+  test('a heartbeat whose state did not move is posted at most every HEARTBEAT_POST_MS; one that moved, at once (M8)', async () => {
+    const h = harness()
+    await h.ready()
+    const beat = async () => {
+      h.timers.find((t) => t.kind === 'every' && t.ms === HEARTBEAT_MS && !t.cancelled)!.fn()
+      await h.settle()
+    }
+    await beat()
+    const first = h.ofType('heartbeat').length
+    expect(first).toBeGreaterThan(0)
+    for (let i = 0; i < 4; i++) {
+      h.advance(HEARTBEAT_MS)
+      await beat()
+    }
+    expect(h.ofType('heartbeat'), 'the same state within the post interval: nothing posted').toHaveLength(first)
+    h.advance(HEARTBEAT_POST_MS - 4 * HEARTBEAT_MS)
+    await beat()
+    expect(h.ofType('heartbeat'), 'past the interval: posted again').toHaveLength(first + 1)
+    await h.turn('t9')
+    const atTurn = h.ofType('heartbeat').length
+    h.advance(HEARTBEAT_MS)
+    await beat()
+    expect(h.ofType('heartbeat').length, 'a state that moved: posted at the beat that sees it').toBe(atTurn + 1)
+    // The child says its status line again at a heartbeat once its lease (30 s) is past; the uplink expires a
+    // stream silent for 75 s: a quiet session's line is said within lease + post interval + one beat.
+    expect(30_000 + HEARTBEAT_POST_MS + HEARTBEAT_MS).toBeLessThan(75_000)
+  })
+
+  test('SMINOS_BRIDGE_BEAT=every posts every beat, as before M8', async () => {
+    const h = harness({ env: { SMINOS_BRIDGE_BEAT: 'every' } })
+    await h.ready()
+    const beat = async () => {
+      h.timers.find((t) => t.kind === 'every' && t.ms === HEARTBEAT_MS && !t.cancelled)!.fn()
+      await h.settle()
+    }
+    await beat()
+    const first = h.ofType('heartbeat').length
+    await beat()
+    await beat()
+    expect(h.ofType('heartbeat')).toHaveLength(first + 2)
   })
 
   test("every post carries the nonce of the child's hello; a restarted child's posts carry its own", async () => {

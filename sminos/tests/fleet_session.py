@@ -27,8 +27,11 @@ the engine's share, reported apart from sminos's.
   last read that answered (forced once as the files stop being trusted),
   every FORCED-th tick regardless, and once at the start; one read at a
   time, a failure holding the looks for a doubling number of ticks.
-- **The bridge mod's heartbeat** (bridge.tsx's HEARTBEAT_MS): a `heartbeat`
-  posted to the child every BEAT s.
+- **The bridge mod's heartbeat** (bridge.tsx's HEARTBEAT_MS): a beat every
+  BEAT s, which posts a `heartbeat` to the child when the state it carries
+  moved (it never does here) or `beat_post` s (the config's; bridge.tsx's
+  HEARTBEAT_POST_MS, 25 s, by default; 5, every beat, as before the events
+  spec's M8) after the last one posted.
 - **The name mod** (hooks/mods/name.tsx): the pending name file read every
   NAME_EVERY s (no process unless one is pending, which the bench never
   writes).
@@ -106,6 +109,7 @@ class Session:
         self.sel.register(self.ctl, selectors.EVENT_READ, ("ctl", None))
         self.blocked = False
         self.child = self.nonce = self.sock = None
+        self.beat_at = -1e9   # monotonic: the last heartbeat posted
         self.store = os.path.join(c["home"], "tasks", "state.json")
         self.names = os.path.join(c["home"], "names", self.sid + ".json")
         self.ticks = self.failures = self.held_until = 0
@@ -310,6 +314,11 @@ class Session:
             elif op == "settle" and self.nonce:
                 ok = self.post({"type": "settled", "request": req["request"], "winner": "terminal",
                                 "outcome": "allow", "by": "terminal", "t": int(time.time() * 1000)})
+            elif op == "seen" and self.nonce:
+                # The mod's row-seen notice for a row the engine took (bridge.tsx): a desk subscription draws a
+                # noticed row at once, and an unnoticed one only after the plane's UNNAMED_WAIT.
+                ok = self.post({"type": "row-seen", "uuid": req["uuid"], "agentId": None, "door": "append",
+                                "t": int(time.time() * 1000)})
             elif op in ("block", "unblock"):
                 self.blocked = op == "block"
                 if self.blocked:
@@ -353,7 +362,8 @@ class Session:
                     self.name_look()
                 elif what == "beat":
                     due["beat"] += BEAT
-                    if self.nonce:
+                    if self.nonce and now - self.beat_at >= float(self.c.get("beat_post", 25.0)) - 0.01:
+                        self.beat_at = now
                         self.post({"type": "heartbeat", "state": {"mainTurn": None, "isStreaming": False, "tools": []},
                                    "t": int(time.time() * 1000)})
             if self.reading is not None and now - self.reading[2] > RUN_TIMEOUT:

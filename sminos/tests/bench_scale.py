@@ -461,6 +461,19 @@ if os.environ.get("BENCH_PROFILE") and sys.argv[1:3] == ["daemon", "uplink"]:
         os.replace(out + ".tmp", out)
     signal.signal(signal.SIGUSR1, begin)
     signal.signal(signal.SIGUSR2, end)
+
+
+if os.environ.get("BENCH_BRIDGE_PROFILE") and "bridge" in sys.argv and "--session" in sys.argv:
+    # A bridge child profiled whole, its pstats written at its end (bench_fleet's --bridge-profile).
+    import atexit
+    import cProfile
+    _bridge_prof = cProfile.Profile()
+    _bridge_prof.enable()
+
+    def _bridge_dump():
+        _bridge_prof.disable()
+        _bridge_prof.dump_stats(os.path.join(os.environ["BENCH_BRIDGE_PROFILE"], "bridge-%d.prof" % os.getpid()))
+    atexit.register(_bridge_dump)
 '''
 
 

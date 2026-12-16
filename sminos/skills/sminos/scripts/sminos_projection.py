@@ -111,7 +111,8 @@ NUDGE_PASS_MIN = 0.5    # its writer pass (known contents of the writer files) a
 
 
 def _rule(kind, name, is_dir):
-    if name.startswith(".") or name.endswith(".tmp"):
+    # A .tmp file is a write in flight; a directory may be a project named so (a checkout `x.tmp`).
+    if name.startswith(".") or name.endswith(".tmp") and not is_dir:
         return None
     if kind == "home":
         if is_dir:

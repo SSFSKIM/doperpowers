@@ -3556,10 +3556,15 @@ class Link:
         subscribe of a session the rows lack, an RPC's check): at most
         SYNC_WAIT, the rows held meanwhile standing after it."""
         ident = self.feed.sync(project.id)
-        deadline = time.monotonic() + SYNC_WAIT
+        began = time.monotonic()
+        deadline = began + SYNC_WAIT
+        self.figures["syncsWaited"] += 1   # the hold this costs its thread (M8 measures it on the fleet)
         while time.monotonic() < deadline:
             ch = self.take_feed()
             if ident in ch.synced:
+                held = int((time.monotonic() - began) * 1000)
+                self.figures["syncWaitMs"] += held
+                self.figures["syncWaitMaxMs"] = max(self.figures["syncWaitMaxMs"], held)
                 return True
             if self.feed.mode == "standalone":
                 # The uplink's own projection reads at once (Local.sync): no answer is a read that was not whole,
@@ -3568,6 +3573,8 @@ class Link:
                 self.defer(("project", project.id))
                 return False
             self.feed.inbox.wait(max(0.0, min(0.1, deadline - time.monotonic())))
+        self.figures["syncWaitMs"] += int(SYNC_WAIT * 1000)
+        self.figures["syncWaitMaxMs"] = max(self.figures["syncWaitMaxMs"], int(SYNC_WAIT * 1000))
         log("the feed did not answer a read of %s within %g s: its rows as last told" % (project.name, SYNC_WAIT))
         return False
 

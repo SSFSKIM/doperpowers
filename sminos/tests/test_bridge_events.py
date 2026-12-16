@@ -304,6 +304,50 @@ class StatusTest(Base):
         self.assertEqual([e["type"] for e in st.lines], ["snapshot", "raised", "settled"])
         self.assertNotIn("status", st.lines[0])
 
+    def test_the_requests_reader_takes_its_types_alone_and_the_lever_takes_every_line(self):
+        """M8: the uplink's requests reader subscribes with `?only=` its types (sminos_requests.events_path), so
+        the child writes it no heartbeat; it still reads its snapshot, a raise and a settlement. With
+        SMINOS_REQUESTS_ONLY=0 it subscribes to every line, as before."""
+        import queue
+        from unittest import mock
+        import sminos_requests as R
+        c = self.child()
+        for lever in (None, "0"):
+            env = {k: v for k, v in os.environ.items() if k != "SMINOS_REQUESTS_ONLY"}
+            if lever is not None:
+                env["SMINOS_REQUESTS_ONLY"] = lever
+            with mock.patch.dict(os.environ, env, clear=True):
+                path = R.events_path()
+                self.assertEqual(path == "/events", lever == "0", path)
+                items = queue.Queue()
+                with mock.patch.object(R.bridge, "endpoint", lambda sid: c.sock):
+                    reader = R.Reader("s", items, lambda: None)
+                    reader.start()
+                    self.addCleanup(reader.close)
+                    kind = items.get(timeout=10)[1]
+                    self.assertEqual(kind, "snapshot")
+                    subs = call(c.sock, "GET", "/status")[1].get("subscribers")
+                    plain = Stream(c.sock)
+                    self.addCleanup(plain.close)
+                    same = Stream(c.sock, path[len("/events"):])   # what the reader's subscription is written
+                    self.addCleanup(same.close)
+                    until(lambda: plain.lines and same.lines)
+                    c.post({"type": "heartbeat", "state": MODE, "t": 0})
+                    request = "toolu_r%s" % (lever or "x")
+                    c.raise_(request)
+                    c.post({"type": "settled", "request": request, "winner": "terminal", "outcome": "allow",
+                            "by": "terminal"})
+                    got = [items.get(timeout=10)[1] for _ in range(2)]
+                    self.assertEqual(got, ["raised", "settled"])
+                    self.assertTrue(until(lambda: plain.of("heartbeat")), "a plain subscription sees the heartbeat")
+                    self.assertTrue(until(lambda: same.of("settled")))
+                    self.assertEqual(bool(same.of("heartbeat")), lever == "0",
+                                     "the reader's subscription is written no heartbeat, unless the lever is pulled")
+                    self.assertGreaterEqual(subs, 1)
+                    reader.close()
+                    plain.close()
+                    same.close()
+
     def test_a_subscriber_gone_while_nothing_was_said_is_let_go_at_its_lease(self):
         """The daemon expires a stream that says nothing (a session whose mod stopped beating); its handler,
         with nothing to write, finds the closed peer at the subscriber lease and ends."""

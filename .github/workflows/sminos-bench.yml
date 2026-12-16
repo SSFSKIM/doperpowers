@@ -1,0 +1,92 @@
+# The sminos fleet bench at scale (the events spec's M8: acceptance items 1–6 and 9–11 at 300 sessions and 1,000
+# projects), on GitHub-hosted runners: each run its own job, so its own VM (ubuntu-latest: 4 vCPU, 16 GB; macos-latest
+# beside it to find problems before the owner's Mac run). The design session ruled these runners in for devcloud
+# while devcloud cannot make a VM (the spec's Acceptance preamble).
+#
+# Never on a pull request: a push to a `bench/sminos/**` branch runs the matrix that branch's
+# sminos/tests/bench-matrix.json names (each entry: name, os linux|mac, scripts "head" or a commit whose
+# sminos/skills/sminos/scripts the bench measures, and run, a command with $SCRIPTS and $OUT). The artifacts hold
+# only what a run writes to $OUT: the bench's figures of its synthetic machine under a temporary HOME. This
+# repository is public, and so are they.
+name: sminos-bench
+on:
+  push:
+    branches: ['bench/sminos/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      linux: ${{ steps.m.outputs.linux }}
+      mac: ${{ steps.m.outputs.mac }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: m
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json
+          m = json.load(open("sminos/tests/bench-matrix.json"))
+          for os_ in ("linux", "mac"):
+              runs = [r for r in m["runs"] if r.get("os", "linux") == os_]
+              print("%s=%s" % (os_, json.dumps({"include": runs or [{"name": "none", "skip": True}]})))
+          EOF
+  linux:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 8   # the account's 20 concurrent jobs are shared with every session's CI
+      matrix: ${{ fromJSON(needs.plan.outputs.linux) }}
+    steps:
+      - if: ${{ !matrix.skip }}
+        uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - if: ${{ !matrix.skip }}
+        uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - if: ${{ !matrix.skip }}
+        name: run
+        env:
+          NAME: ${{ matrix.name }}
+          AT: ${{ matrix.scripts }}
+          RUN: ${{ matrix.run }}
+        run: bash sminos/tests/bench-ci.sh
+      - if: ${{ !matrix.skip && always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: m8-${{ matrix.name }}
+          path: bench-out/
+          retention-days: 7
+          if-no-files-found: warn
+  mac:
+    needs: plan
+    runs-on: macos-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 2   # of the account's 5 concurrent macOS jobs
+      matrix: ${{ fromJSON(needs.plan.outputs.mac) }}
+    steps:
+      - if: ${{ !matrix.skip }}
+        uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - if: ${{ !matrix.skip }}
+        uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - if: ${{ !matrix.skip }}
+        name: run
+        env:
+          NAME: ${{ matrix.name }}
+          AT: ${{ matrix.scripts }}
+          RUN: ${{ matrix.run }}
+        run: bash sminos/tests/bench-ci.sh
+      - if: ${{ !matrix.skip && always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: m8-${{ matrix.name }}
+          path: bench-out/
+          retention-days: 7
+          if-no-files-found: warn
