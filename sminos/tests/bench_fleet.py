@@ -123,7 +123,10 @@ p95 and max, with misses (none within --probe-timeout):
   `session` frame at the endpoint;
 - `prompt`: a permission prompt posted to the bridge child → its frame at
   the endpoint;
-- `inbound`: an event sent by the endpoint → the recipient's inbox frame.
+- `inbound`: an event sent by the endpoint → the recipient's inbox frame;
+- `channel` (--channel-legs): a member's `say --in` a channel written → its
+  upload at the endpoint, whose sender the uplink asks of its project
+  first (member_project_now); `channel-say` from the invocation.
 
 **Safety, on a working machine.** It refuses to start while the one-minute
 load average is above --max-load (20) or free swap is under --min-swap-free
@@ -738,7 +741,9 @@ class Endpoint(B.EndpointStandin):
         self.frames = os.path.join(env.root, "frames.jsonl")
         identity = {**self.IDENTITY, "former": [env.a.former] if env.a.former else []}
         self.proc = B.spawn([sys.executable, os.path.abspath(__file__), "_endpoint", self.dir,
-                             json.dumps({"identity": identity, "capabilities": ["reach"]}), self.frames],
+                             json.dumps({"identity": identity,
+                                         "capabilities": ["reach"] + (["channels"] if env.a.channel_legs else [])}),
+                             self.frames],
                             stdout=subprocess.DEVNULL, stderr=open(os.path.join(env.root, "endpoint.err"), "w"))
         deadline = time.time() + 10
         while not os.path.exists(os.path.join(self.dir, "ctl.sock")):
@@ -811,6 +816,7 @@ class Run:
         self.cli_calls = 0
         self.stop_traffic = threading.Event()
         self.offset = 0
+        self.channel = None   # --channel-legs: (channel id, name, its members)
 
     # The sends the bench makes: each its own wall and CPU (wait4), summed into `cli` while a window counts.
     def sminos(self, argv, session=None, timeout=120):
@@ -976,6 +982,24 @@ class Run:
             legs["_said"] = out.strip()[-300:]
         return legs
 
+    def channel_probe(self, k, timeout):
+        """`channel` (--channel-legs): one member's untagged `say --in` the channel, from its write in the
+        channel's log to its upload at the endpoint, whose sender's frame the uplink makes sure of first
+        (senders_before, member_project_now: every project's files read); `channel-say` from the invocation."""
+        cid, name, sids = self.channel
+        sid = sids[k % len(sids)]
+        sender = next(s for s in self.env.live_sessions if s["sid"] == sid)
+        m = marker()
+        rc, out, t0, _, _ = self.sminos(["say", "--in", name, "%s channel probe" % m], session=sender)
+        up = self.wait(lambda: self.frames.first(lambda r: r.get("t") == "events" and m in r.get("markers", ())
+                                                 and r.get("project") == cid, t0), t0 + timeout)
+        written = self.event_ts(cid, sid, m)
+        legs = {"channel": up["at"] - written if up and written else None,
+                "channel-say": up["at"] - t0 if up else None}
+        if not up:
+            legs["_said"] = out.strip()[-300:]
+        return legs
+
     def event_ts(self, project, sid, m):
         """The `ts` (s) of the event carrying `m` in `sid`'s writer file of `project`."""
         path = os.path.join(self.env.sh, "projects", project, "log", "%s.%s.jsonl" % (B.MACHINE, sid))
@@ -1089,6 +1113,8 @@ class Run:
                     lambda: self.prompt_probe(recipient, t), lambda: self.inbound_probe(recipient, t)]
             if subs:
                 legs.insert(2, lambda: self.transcript_probe(subs[k % len(subs)], t))
+            if self.channel:
+                legs.insert(1, lambda: self.channel_probe(k, t))
             for leg in legs:
                 if time.time() < end:   # no leg begun past the window's end
                     got.update(leg())
@@ -1156,14 +1182,15 @@ def latency_summary(legs):
 
 # ------------------------------------------------------------- the scenarios
 
-def sc_quiet(run):
-    if not run.a.profile:
-        return run.measure(run.a.window)
-    # --profile: `daemon run` and the uplink each profile themselves through most of the window (`sminos daemon
-    # profile`, sminos_profile), what has the most time of its own kept as the verb prints it. The profiler's own
-    # cost is in the window's figures: a profiled window is for where the time goes, not for how much there is.
-    # Profiled once the loop's start has ended (startMs) and both have settled: a profile that catches the start's
-    # backlog of full turns says where the start's time goes, not the quiet machine's.
+def profiled(run, measure):
+    """--profile: `daemon run` and the uplink each profile themselves through
+    most of `measure`'s window (`sminos daemon profile`, sminos_profile), what
+    has the most time of its own kept as the verb prints it. The profiler's
+    own cost is in the window's figures: a profiled window is for where the
+    time goes, not for how much there is (nor how long a leg takes). Profiled
+    once the loop's start has ended (startMs) and both have settled: a
+    profile that catches the start's backlog of full turns says where the
+    start's time goes, not the window's."""
     until = time.time() + 300
     while time.time() < until and (run.loop_figures() or {}).get("startMs") is None:
         time.sleep(2)
@@ -1177,7 +1204,7 @@ def sc_quiet(run):
     threads = [threading.Thread(target=prof, args=(of,)) for of in ("run", "uplink")]
     for t in threads:
         t.start()
-    m = run.measure(run.a.window)
+    m = measure()
     for t in threads:
         t.join()
     m["profile"] = out
@@ -1185,6 +1212,12 @@ def sc_quiet(run):
         if of != "settle":
             print("profile of %s:\n%s" % (of, text), flush=True)
     return m
+
+
+def sc_quiet(run):
+    if run.a.profile:
+        return profiled(run, lambda: run.measure(run.a.window))
+    return run.measure(run.a.window)
 
 
 def sc_active(run):
@@ -1195,7 +1228,10 @@ def sc_active(run):
     run.subscribe(subs)
     th = run.traffic(pairs, run.a.rate)
     try:
-        m = run.measure(run.a.window, lambda end: run.probes(end, pairs, subs))
+        if run.a.profile:
+            m = profiled(run, lambda: run.measure(run.a.window, lambda end: run.probes(end, pairs, subs)))
+        else:
+            m = run.measure(run.a.window, lambda end: run.probes(end, pairs, subs))
     finally:
         run.stop_traffic.set()
         th.join()
@@ -1737,7 +1773,10 @@ def sc_upload(run):
                 t += run.a.rate
                 time.sleep(max(0.0, t - time.time()))
             return writes
-        m = run.measure(run.a.window, during)
+        if run.a.profile:
+            m = profiled(run, lambda: run.measure(run.a.window, during))
+        else:
+            m = run.measure(run.a.window, during)
         writes = m.pop("extra") or []
         ok = [(mk, r["ts"]) for mk, r in writes if "ts" in r]
         last = max((ts for _, ts in ok), default=time.time())
@@ -2035,7 +2074,12 @@ def main():
                    help="the stand-ins' mod posts a heartbeat whose state did not move every S s (bridge.tsx's "
                         "HEARTBEAT_POST_MS; 5: every beat, as before the events spec's M8)")
     p.add_argument("--profile", action="store_true",
-                   help="quiet: daemon run and the uplink profile themselves through the window (sminos daemon profile)")
+                   help="quiet, active, upload: daemon run and the uplink profile themselves through the window (sminos daemon "
+                        "profile)")
+    p.add_argument("--channel-legs", action="store_true",
+                   help="active: one channel of the hub checkouts' senders (bench_scale's channel_plan), and a "
+                        "`channel` leg each round: a member's `say --in` it, timed from the write to its upload, "
+                        "each upload's sender asked of its project (member_project_now) on the uplink's thread")
     p.add_argument("--own-log", type=int, metavar="N",
                    help="deliver's long placement: each of its live sessions' own writer N events long before the "
                         "run (default: the hot log's)")
@@ -2096,6 +2140,9 @@ def main():
         if not B.cut_over(env):
             print("the endpoint stand-in's welcome did not cut the machine over")
             return 1
+        if a.channel_legs:
+            a.channels, a.held = 1, 1
+            run.channel = B.channels_staged(a, env)[0]   # (id, name, its members): joined by a tick first
         log = open(os.path.join(root, "run.out"), "w")
         # The waiter's hook and its trace (M1): read by the overflow scenario; a daemon of earlier code ignores both.
         run.trace = os.path.join(root, "waiter-trace.jsonl")
