@@ -334,38 +334,26 @@ class Syncs(unittest.TestCase):
             loop.feed_flush()
         self.assertEqual(answered, ["s2"], "a project the loop knows is read strictly too: torn, unanswered")
 
-    def test_a_flush_that_answers_a_sync_draws_its_rows_over_the_seats_read_now(self):
-        """M8's review: the producer draws rows over the loop's seats (kept from facts), but a sync answers the
-        files as they are now, so the flush that answers one reads the seats again (a seat's write may be done
-        while its fact waits)."""
+    def test_a_flush_draws_every_row_over_one_read_of_the_seats_made_at_the_flush(self):
+        """M8: a flush reads the seats once, at the flush, for every project it computes (it read them once a
+        project), so a sync's rows are the seats' as they are then, and no later flush draws an older list."""
         import sminos
-        import sminos_loop
-        loop = sminos_loop.Loop.__new__(sminos_loop.Loop)
         project = types.SimpleNamespace(id="p1", home="/nowhere")
-        loop.logs = types.SimpleNamespace(sync=lambda p: True)
-        loop.known, loop.turns, loop.rows_owed = {"p1": project}, {}, set()
-        flushed = []
-        loop.feed = types.SimpleNamespace(mark_pid=lambda pid: None, failed=set(), synced=lambda sub, ident: None,
-                                          flush=lambda seats=None: flushed.append(seats))
-        now = [{"seat": "as written now"}]
-        with mock.patch.object(sminos, "known_project_strictly", return_value=project), \
-                mock.patch.object(sminos, "seats", return_value=now):
-            loop.syncs = [("sub", "s1", "p1")]
-            loop.feed_flush()
-            loop.syncs = []
-            loop.feed_flush()
-        self.assertEqual(flushed, [now, None], "a sync's flush: the seats read now; another: the producer's own")
         drawn = []
         producer = feed_mod.Producer(Sessions(), types.SimpleNamespace(
             info=lambda home: {"s": {}}, projects={}, drain=lambda: None), types.SimpleNamespace(
             view=lambda p, all_seats=None, drain=True: drawn.append(all_seats) or types.SimpleNamespace(
-                members=[], info={})), home=BASE, project_of=lambda pid: project, seats=lambda: ["the loop's"])
-        with mock.patch.object(feed_mod, "here_of", return_value={"s": 1}):
-            producer.mark_pid("p1")
-            producer.flush(seats=now)
+                members=[], info={})), home=BASE, project_of=lambda pid: project)
+        reads = []
+        with mock.patch.object(feed_mod, "here_of", return_value={"s": 1}), \
+                mock.patch.object(sminos, "seats", lambda: reads.append(1) or ["read %d" % len(reads)]):
+            for pid in ("p1", "p2", "p3"):
+                producer.mark_pid(pid)
+            producer.flush()
             producer.mark_pid("p1")
             producer.flush()
-        self.assertEqual(drawn, [now, ["the loop's"]])
+        self.assertEqual(len(reads), 2, "once a flush")
+        self.assertEqual(drawn, [["read 1"]] * 3 + [["read 2"]])
 
     def test_the_member_layer_says_a_read_was_not_whole(self):
         import sminos_members

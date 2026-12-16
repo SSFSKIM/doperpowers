@@ -1837,12 +1837,9 @@ class PeerReadKept(Rig):
     hold_now) parses a record again only once its file's stat key moved (sminos._peer_file), and keeps no parse
     of a file written within REGISTRY_RACY_NS; SMINOS_PEER_REREAD=1 parses every file each time."""
 
-    def write(self, path, rec, age=0.0):
+    def write(self, path, rec):
         with open(path, "w") as f:
             json.dump(rec, f)
-        if age:
-            t = time.time() - age
-            os.utime(path, (t, t))
 
     def test_a_record_is_parsed_again_only_once_its_file_moved(self):
         from unittest import mock
@@ -1850,29 +1847,40 @@ class PeerReadKept(Rig):
         os.makedirs(d, exist_ok=True)
         path = os.path.join(d, "4242.json")
         rec = {"pid": 4242, "sessionId": "11111111-2222-4333-8444-555555555555", "cwd": "/x", "kind": "interactive"}
-        self.write(path, rec, age=5)
+        other = dict(rec, sessionId="11111111-2222-4333-8444-666666666666")   # the same size
+        real_ns = time.time_ns
+        self.write(path, rec)
         sminos.forget_caches()
 
-        def ids():
-            return [r["sessionId"] for r in sminos._peer_files()[0] if r.get("pid") == 4242]
-        self.assertEqual(ids(), [rec["sessionId"]])
-        with mock.patch.object(sminos.json, "load", side_effect=AssertionError("parsed again")):
-            self.assertEqual(ids(), [rec["sessionId"]], "held still and unmoved: not parsed again")
-        # The same size, written in place and its mtime put back: the ctime moved, so it is read again.
-        other = dict(rec, sessionId="11111111-2222-4333-8444-666666666666")
-        self.write(path, other, age=5)
-        self.assertEqual(ids(), [other["sessionId"]])
+        def ids(later=0.0):
+            """The record's session as a fresh read gives it, `later` seconds from now on the reader's clock."""
+            with mock.patch.object(sminos.time, "time_ns", lambda: real_ns() + int(later * 1e9)):
+                return [r["sessionId"] for r in sminos._peer_files()[0] if r.get("pid") == 4242]
         # Written just now: read, and its parse not kept, so a rewrite in the same clock tick is read too.
-        self.write(path, rec)
         self.assertEqual(ids(), [rec["sessionId"]])
         self.assertNotIn(path, sminos._PEER_KEPT)
-        self.write(path, other, age=5)
+        self.write(path, other)
         self.assertEqual(ids(), [other["sessionId"]])
+        # Its mtime put back far in the past: the ctime of the write is recent, so nothing is kept yet.
+        t = time.time() - 60
+        os.utime(path, (t, t))
+        self.assertEqual(ids(), [other["sessionId"]])
+        self.assertNotIn(path, sminos._PEER_KEPT, "a recent ctime is no file that held still")
+        # Held still past REGISTRY_RACY_NS: kept, and not parsed again while nothing of it moves.
+        self.assertEqual(ids(later=2), [other["sessionId"]])
+        self.assertIn(path, sminos._PEER_KEPT)
+        with mock.patch.object(sminos.json, "load", side_effect=AssertionError("parsed again")):
+            self.assertEqual(ids(later=3), [other["sessionId"]], "held still and unmoved: not parsed again")
+        # Written in place, the same size, its mtime put back as it was: the ctime moved, so it is read again.
+        st = os.stat(path)
+        self.write(path, rec)
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertEqual(ids(later=3), [rec["sessionId"]])
         with mock.patch.dict(os.environ, {"SMINOS_PEER_REREAD": "1"}):
             calls = []
             real = sminos.json.load
             with mock.patch.object(sminos.json, "load", lambda f: calls.append(1) or real(f)):
-                ids()
+                ids(later=5)
             self.assertGreaterEqual(len(calls), 1, "the rollback parses every file")
         os.unlink(path)
         self.assertEqual(ids(), [])

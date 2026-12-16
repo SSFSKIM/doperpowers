@@ -16166,24 +16166,31 @@ def _peer_file(p):
     every delivery's hold_now) parsed every live session's record, which at
     300 sessions was most of a delivery's cost (the events spec's M8). The
     key is the file's device, inode, size, mtime and ctime, so a replace
-    and any write move it; a parse is kept only once the file held still
-    REGISTRY_RACY_NS before the read began (timed before the stat), so a
-    rewrite within one clock tick that kept its size is read again. SMINOS_PEER_REREAD=1 parses every
-    file each time (the rollback). Raises as open and json.load do."""
-    before = time.time_ns()   # the read's start: a file that held still this long before it is kept
+    and any write move it. A parse is kept under the key of the descriptor
+    it was read from, and only when neither that file's mtime nor its ctime
+    is within REGISTRY_RACY_NS of the read's start (timed before any stat),
+    so a rewrite that kept every field of the key (within one clock tick of
+    an earlier write, its mtime put back or not) is never taken for the
+    kept parse. SMINOS_PEER_REREAD=1 parses every file each time (the
+    rollback). Raises as open and json.load do."""
+    before = time.time_ns()
     st = os.stat(p)
-    key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
     held = _PEER_KEPT.get(p)
-    if held is not None and held[0] == key and os.environ.get("SMINOS_PEER_REREAD") != "1":
+    if held is not None and held[0] == _peer_key(st) and os.environ.get("SMINOS_PEER_REREAD") != "1":
         return dict(held[1]) if isinstance(held[1], dict) else held[1]
     with open(p) as f:
+        st = os.fstat(f.fileno())   # what is parsed is this descriptor's file, whatever the path names meanwhile
         d = json.load(f)
     with _PEER_KEPT_LOCK:
-        if before - st.st_mtime_ns >= REGISTRY_RACY_NS and isinstance(d, dict):
-            _PEER_KEPT[p] = (key, dict(d))
+        if before - max(st.st_mtime_ns, st.st_ctime_ns) >= REGISTRY_RACY_NS and isinstance(d, dict):
+            _PEER_KEPT[p] = (_peer_key(st), dict(d))
         else:
             _PEER_KEPT.pop(p, None)
     return d
+
+
+def _peer_key(st):
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def _peer_files():

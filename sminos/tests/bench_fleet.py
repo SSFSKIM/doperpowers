@@ -1800,6 +1800,7 @@ def sc_upload(run):
         m["latency"] = latency_summary({"own-event": lat})
         m["quiet"] = quiets
         m["uplink_figures"] = {k: f1.get(k, 0) - f0.get(k, 0) for k in set(f0) | set(f1) if not k.endswith("MaxMs")}
+        m["uplink_figures"].update({k + " (since start)": v for k, v in f1.items() if k.endswith("MaxMs")})
         m.update(written=len(ok), uploaded=sum(1 for v in got.values() if v), uploaded_in_window=uploaded,
                  project=pid, cpu={r: cpu_per_change(m, quiets, r, uploaded) for r in ("daemon run", "uplink")})
         m["uplink_ms_per_change"] = m["cpu"]["uplink"]["ms_per_change"]

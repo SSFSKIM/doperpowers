@@ -829,8 +829,7 @@ class Loop:
         if self.server is not None:
             feed_mod = sminos.sibling_module("sminos_feed")
             self.feed = feed_mod.Producer(self.p.sessions, self.logs, self.members, home=self.p.home,
-                                          project_of=lambda pid: self.known.get(pid) or sminos.known_project(pid),
-                                          seats=lambda: self.inputs.seats if self.started else None)
+                                          project_of=lambda pid: self.known.get(pid) or sminos.known_project(pid))
             self.p.taps.append(self.feed.on_fact)
             self.p.inject_hooks["feed-gap"] = self.feed.lose
             self.p.nudge_taps.append(self.feed.on_nudge)
@@ -1321,9 +1320,7 @@ class Loop:
                 if not self.logs.sync(p):
                     partial.add(pid)
                 self.feed.mark_pid(p.id)
-        # A sync answers the files as they are now: its flush draws every row over the seats read now (a seat's
-        # write may be done while its fact waits), the others over the loop's seats.
-        self.feed.flush(seats=sminos.seats() if syncs else None)
+        self.feed.flush()
         for sub, ident, pid in syncs:
             # Only a whole read and its rows answer: an unread file is no evidence a member is absent (E5), so the
             # sync stays unanswered and the uplink asks again after its SYNC_WAIT, waiting meanwhile.
