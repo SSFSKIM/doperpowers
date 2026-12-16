@@ -376,6 +376,8 @@ def role(pid, command, roles):
         return "uplink"
     if " bridge --session " in command:
         return "bridges"
+    if "sminos_executor.py serve" in command:
+        return "executor"   # daemon run's thin-CLI executor and the children it forks per call (M6)
     if "fleet_session.py" in command:
         return "stand-ins"
     if "sleep 86398" in command:
@@ -385,7 +387,7 @@ def role(pid, command, roles):
     return "other"
 
 
-SMINOS_ROLES = ("daemon run", "uplink", "bridges", "mods", "other")
+SMINOS_ROLES = ("daemon run", "uplink", "executor", "bridges", "mods", "other")
 
 
 class _Darwin:

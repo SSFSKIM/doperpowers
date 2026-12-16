@@ -1,0 +1,131 @@
+{
+ "about": "the events spec's M8 acceptance runs (.github/workflows/sminos-bench.yml)",
+ "runs": [
+  {
+   "name": "head-30-a",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --scenarios quiet,active --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-30-b",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --scenarios longlog,churn,blocked,saturation,overflow --window 30 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-300-a",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 300 --scenarios quiet,active --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-300-b",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 300 --scenarios longlog,churn,blocked,saturation,overflow --window 30 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "base-30-a",
+   "os": "linux",
+   "scripts": "7e2e9d67a",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --scenarios quiet,active --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "base-30-b",
+   "os": "linux",
+   "scripts": "7e2e9d67a",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --scenarios longlog,churn,blocked,saturation,overflow --window 30 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "base-300-a",
+   "os": "linux",
+   "scripts": "7e2e9d67a",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 300 --scenarios quiet,active --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "base-300-b",
+   "os": "linux",
+   "scripts": "7e2e9d67a",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 300 --scenarios longlog,churn,blocked,saturation,overflow --window 30 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-deliver-30-100",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --projects 100 --scenarios deliver --window 60 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-deliver-30-1000",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --projects 1000 --scenarios deliver --window 60 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-deliver-300-1000",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 300 --projects 1000 --scenarios deliver --window 60 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-upload-30-100",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --projects 100 --scenarios upload --window 60 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-upload-30-1000",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --projects 1000 --scenarios upload --window 60 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-3-active-thin0",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 3 --scenarios active --daemon-env SMINOS_THIN=0 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-30-active-thin0",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --scenarios active --daemon-env SMINOS_THIN=0 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-3-active",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 3 --scenarios active --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "mac-head-30-a",
+   "os": "mac",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --scenarios quiet,active --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "mac-head-30-b",
+   "os": "mac",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --scenarios longlog,churn,blocked,saturation,overflow --window 30 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "mac-head-100-a",
+   "os": "mac",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 100 --scenarios quiet,active --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "mac-suites-1",
+   "os": "mac",
+   "scripts": "head",
+   "run": "for p in core suites-a suites-b; do SMINOS_PART=$p bash sminos/tests/run-sminos-tests.sh > \"$OUT/suite-$p.txt\" 2>&1; echo \"$p exit $?\"; tail -3 \"$OUT/suite-$p.txt\"; done"
+  },
+  {
+   "name": "mac-suites-2",
+   "os": "mac",
+   "scripts": "head",
+   "run": "for p in suites-c suites-d channels; do SMINOS_PART=$p bash sminos/tests/run-sminos-tests.sh > \"$OUT/suite-$p.txt\" 2>&1; echo \"$p exit $?\"; tail -3 \"$OUT/suite-$p.txt\"; done; bash sminos/tests/test-older-cli.sh > \"$OUT/older-cli.txt\" 2>&1; echo \"older-cli exit $?\"; tail -3 \"$OUT/older-cli.txt\""
+  }
+ ]
+}
