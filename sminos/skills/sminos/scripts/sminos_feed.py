@@ -173,6 +173,7 @@ class Producer:
         # projection's way. A pass computes every project's rows: at 1,000 projects, reading the seat records
         # each time was most of a quiet daemon run's CPU (the events spec's M8).
         self.seats = seats or (lambda: None)
+        self.flush_seats = None   # this flush's seats (flush's `seats`), over self.seats()
         self.home = os.path.abspath(home or sminos.root())
         self.projects_root = os.path.join(self.home, "projects")
         self.project_of = project_of or sminos.known_project   # pid → its Project, or None
@@ -300,11 +301,15 @@ class Producer:
         with self.lock:
             self.marked.update(self.rows)
 
-    def flush(self, drain=False):
+    def flush(self, drain=False, seats=None):
         """The marked projects' rows computed, and each that moved emitted;
         the first flush makes the producer ready. `drain`: the member layer
-        drained first (an owner with no loop that drains)."""
+        drained first (an owner with no loop that drains). `seats`: the seat
+        list every row of this flush is drawn over (a flush that answers a
+        sync: the seats read now, not the loop's as its facts last moved
+        them); None, the producer's own (self.seats)."""
         began = time.monotonic()
+        self.flush_seats = seats
         if drain:
             self.logs.drain()
         if self.all:
@@ -336,7 +341,9 @@ class Producer:
                 project = self.project_of(pid)
                 if project is not None:
                     self.stats["computed"] += 1
-                    view = self.members.view(project, all_seats=self.seats(), drain=False)
+                    seats = self.flush_seats
+                    view = self.members.view(project, all_seats=seats if seats is not None else self.seats(),
+                                             drain=False)
                     members = {}
                     for m in view.members:
                         if m.local and m.session:

@@ -1050,8 +1050,8 @@ class Loop:
             try:
                 if os.stat(os.path.join(p.home, "delivered", sminos.reader_key(sid) + ".json")).st_mtime_ns < newest:
                     return (0, size)
-            except OSError:
-                return (0, size)
+            except (OSError, SystemExit):
+                return (0, size)   # none, or a session id no record can be named by (a malformed seat): read first
         return (1, size)
 
     def registered(self, pid):
@@ -1321,7 +1321,9 @@ class Loop:
                 if not self.logs.sync(p):
                     partial.add(pid)
                 self.feed.mark_pid(p.id)
-        self.feed.flush()
+        # A sync answers the files as they are now: its flush draws every row over the seats read now (a seat's
+        # write may be done while its fact waits), the others over the loop's seats.
+        self.feed.flush(seats=sminos.seats() if syncs else None)
         for sub, ident, pid in syncs:
             # Only a whole read and its rows answer: an unread file is no evidence a member is absent (E5), so the
             # sync stays unanswered and the uplink asks again after its SYNC_WAIT, waiting meanwhile.

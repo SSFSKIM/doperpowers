@@ -923,7 +923,9 @@ class Run:
              sum(1 for r, _ in after.values() if r == "bridges") < self.a.live)) if bad]
         up1 = uplink_figures(self)
         upd = {k: up1.get(k, 0) - up0.get(k, 0) for k in set(up0) | set(up1)
-               if isinstance(up1.get(k, 0), (int, float)) and isinstance(up0.get(k, 0), (int, float))}
+               if isinstance(up1.get(k, 0), (int, float)) and isinstance(up0.get(k, 0), (int, float))
+               and not k.endswith("MaxMs")}   # a running maximum is no counter: its value at the end, beside
+        upd.update({k + " (since start)": v for k, v in up1.items() if k.endswith("MaxMs")})
         loop1 = self.loop_figures()
         # What the loop did in the window (its counters' moves; waiter.json is rewritten at a pass, so they lag).
         loopd = {k: loop1[k] - loop0[k] for k in ("turns", "full", "facts", "nudges", "writerPasses", "batches")
@@ -1797,7 +1799,7 @@ def sc_upload(run):
         uploaded = sum(1 for mk, _ in ok if got[mk] and got[mk]["at"] <= m["end"])
         m["latency"] = latency_summary({"own-event": lat})
         m["quiet"] = quiets
-        m["uplink_figures"] = {k: f1.get(k, 0) - f0.get(k, 0) for k in set(f0) | set(f1)}
+        m["uplink_figures"] = {k: f1.get(k, 0) - f0.get(k, 0) for k in set(f0) | set(f1) if not k.endswith("MaxMs")}
         m.update(written=len(ok), uploaded=sum(1 for v in got.values() if v), uploaded_in_window=uploaded,
                  project=pid, cpu={r: cpu_per_change(m, quiets, r, uploaded) for r in ("daemon run", "uplink")})
         m["uplink_ms_per_change"] = m["cpu"]["uplink"]["ms_per_change"]
@@ -2160,7 +2162,9 @@ def main():
             live = [s["sid"] for s in B.senders(env)][:CHANNEL_MEMBERS]
             run.channel = B.named(B.channel_plan(B.channel_ids(1), 1, live))[0]   # (id, name, its members)
             B.stage_channels(env, a.scripts, [run.channel])
-            print("channels: 1, of %d members across as many hub projects" % len(run.channel[2]), flush=True)
+            where = {s["project"] for s in env.live_sessions if s["sid"] in run.channel[2]}
+            print("channels: 1, of %d members across %d hub projects" % (len(run.channel[2]), len(where)),
+                  flush=True)
         log = open(os.path.join(root, "run.out"), "w")
         # The waiter's hook and its trace (M1): read by the overflow scenario; a daemon of earlier code ignores both.
         run.trace = os.path.join(root, "waiter-trace.jsonl")

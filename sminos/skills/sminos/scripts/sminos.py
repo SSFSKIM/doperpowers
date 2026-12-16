@@ -16167,9 +16167,10 @@ def _peer_file(p):
     300 sessions was most of a delivery's cost (the events spec's M8). The
     key is the file's device, inode, size, mtime and ctime, so a replace
     and any write move it; a parse is kept only once the file held still
-    REGISTRY_RACY_NS before the stat, so a rewrite within one clock tick
-    that kept its size is read again. SMINOS_PEER_REREAD=1 parses every
+    REGISTRY_RACY_NS before the read began (timed before the stat), so a
+    rewrite within one clock tick that kept its size is read again. SMINOS_PEER_REREAD=1 parses every
     file each time (the rollback). Raises as open and json.load do."""
+    before = time.time_ns()   # the read's start: a file that held still this long before it is kept
     st = os.stat(p)
     key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
     held = _PEER_KEPT.get(p)
@@ -16178,7 +16179,7 @@ def _peer_file(p):
     with open(p) as f:
         d = json.load(f)
     with _PEER_KEPT_LOCK:
-        if time.time_ns() - st.st_mtime_ns >= REGISTRY_RACY_NS and isinstance(d, dict):
+        if before - st.st_mtime_ns >= REGISTRY_RACY_NS and isinstance(d, dict):
             _PEER_KEPT[p] = (key, dict(d))
         else:
             _PEER_KEPT.pop(p, None)
