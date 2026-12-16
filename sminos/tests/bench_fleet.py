@@ -280,7 +280,7 @@ class Fleet(B.Env):
         inbox, ctl = os.path.join(self.kdir, "%d.sock" % i), os.path.join(self.kdir, "%d.ctl" % i)
         c = {"cli": os.path.join(os.path.abspath(self.a.scripts), "sminos"), "session": sid, "cwd": cwd,
              "inbox": inbox, "ctl": ctl, "go": self.go, "delay": self.a.ramp * i / max(1, self.a.live),
-             "env": self.envfile, "home": self.sh, "log": self.slog}
+             "env": self.envfile, "home": self.sh, "log": self.slog, "beat_post": self.a.beat_post}
         self.ctls[sid] = ctl
         started = time.time()
         p = B.spawn([sys.executable, "-I", os.path.join(HERE, "fleet_session.py"), json.dumps(c)], cwd=cwd,
@@ -998,6 +998,9 @@ class Run:
         t0 = time.time()
         with open(path, "a") as f:
             f.write(json.dumps(row) + "\n")
+        # The mod's notice of the row, as the engine's append gives it (a desk subscription draws a row no notice
+        # named only after UNNAMED_WAIT, 2 s: the bench's first runs at M8 timed that wait, not the path).
+        self.ctl(s, {"op": "seen", "uuid": row["uuid"]})
         got = self.wait(lambda: self.frames.first(lambda r: r.get("t") == "session" and r.get("session") == s["sid"]
                                                   and m in r.get("markers", ()), t0), t0 + timeout)
         return {"transcript": got["at"] - t0 if got else None}
@@ -1138,7 +1141,28 @@ def latency_summary(legs):
 # ------------------------------------------------------------- the scenarios
 
 def sc_quiet(run):
-    return run.measure(run.a.window)
+    if not run.a.profile:
+        return run.measure(run.a.window)
+    # --profile: `daemon run` and the uplink each profile themselves through most of the window (`sminos daemon
+    # profile`, sminos_profile), what has the most time of its own kept as the verb prints it. The profiler's own
+    # cost is in the window's figures: a profiled window is for where the time goes, not for how much there is.
+    out = {}
+
+    def prof(of):
+        r = subprocess.run(run.cli + ["daemon", "profile", "--of", of, "--seconds", "%d" % max(10, run.a.window - 15)],
+                           env=run.env.env, capture_output=True, text=True, timeout=run.a.window + 120)
+        out[of] = (r.stdout + r.stderr)[-12000:]
+
+    threads = [threading.Thread(target=prof, args=(of,)) for of in ("run", "uplink")]
+    for t in threads:
+        t.start()
+    m = run.measure(run.a.window)
+    for t in threads:
+        t.join()
+    m["profile"] = out
+    for of, text in out.items():
+        print("profile of %s:\n%s" % (of, text), flush=True)
+    return m
 
 
 def sc_active(run):
@@ -1983,6 +2007,11 @@ def main():
     p.add_argument("--projects", type=int, metavar="N",
                    help="N projects, FLEET's project counts scaled (100 or more; a count flag given beside it wins)")
     p.add_argument("--hot-log", type=int, metavar="N", help="deliver's long log: N events (default: --big-log's)")
+    p.add_argument("--beat-post", type=float, default=25.0, metavar="S",
+                   help="the stand-ins' mod posts a heartbeat whose state did not move every S s (bridge.tsx's "
+                        "HEARTBEAT_POST_MS; 5: every beat, as before the events spec's M8)")
+    p.add_argument("--profile", action="store_true",
+                   help="quiet: daemon run and the uplink profile themselves through the window (sminos daemon profile)")
     p.add_argument("--own-log", type=int, metavar="N",
                    help="deliver's long placement: each of its live sessions' own writer N events long before the "
                         "run (default: the hot log's)")
@@ -2084,6 +2113,11 @@ def main():
             if name in ("longlog", "deliver"):
                 for k in ("long", "short") if name == "longlog" else ("short", "long"):
                     print(report("%s (%s log)" % (name, k), m[k], a.live), flush=True)
+            elif name == "upload":
+                print(report(name, m["upload"], a.live), flush=True)   # its window, beside the settling
+                print("upload: %s" % json.dumps({k: v for k, v in m["upload"].items()
+                                                  if k in ("uplink_ms_per_change", "written", "uploaded", "uploaded_in_window", "uplink_figures")},
+                                                 default=str), flush=True)
             else:
                 print(report(name, m, a.live), flush=True)
     except B.Stopped:

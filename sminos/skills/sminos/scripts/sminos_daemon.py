@@ -3640,14 +3640,15 @@ def service_env():
     recipient's own files (sminos.own_membership), the upload pass's
     whole read of a writer (sminos_hublog.HubLog.events_past), and each
     read M7 keyed by stat or cursor read as before (each named in its
-    function's docstring)
+    function's docstring), and M8's levers (SMINOS_REQUESTS_ONLY: the
+    requests readers' whole bridge streams)
     (`SMINOS_DAEMON_LOOP=tick sminos daemon install`, then the service
     reloaded) hold for the service it installs."""
     env = {"SMINOS_HOME": sminos.root(), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
     for k in ("DAEMON_HOST", "DEVCLOUD_SEED_FILE", "DEVCLOUD_PROFILE", "SMINOS_DAEMON_LOOP", "SMINOS_UPLINK_LOOP",
               "SMINOS_TASKS_STATUS", "SMINOS_BRIDGE_PUSH", "SMINOS_THIN", "SMINOS_OWN_READ",
               "SMINOS_UPLOAD_READ", "SMINOS_SWEEP_RELIST", "SMINOS_START_AHEAD", "SMINOS_GUESS_SCAN",
-              "SMINOS_ORG_REREAD", "SMINOS_MIGRATE_REREAD"):
+              "SMINOS_ORG_REREAD", "SMINOS_MIGRATE_REREAD", "SMINOS_REQUESTS_ONLY"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     for k in sminos.gateway_env_keys():
