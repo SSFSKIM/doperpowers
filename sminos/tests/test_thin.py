@@ -659,19 +659,35 @@ class SeatNames(test_threads.Machine):
             self.assertGreater(len(signed), n)
             self.assertTrue(q.checked(call))
             self.assertFalse(q.checked(None))
+            import gc
+            import weakref
+
+            class Seats(list):
+                pass
+            loop.inputs.seats = Seats(loop.inputs.seats)
+            q._names(link=call)
+            old = weakref.ref(loop.inputs.seats)
             loop.inputs.seats = list(loop.inputs.seats)   # the loop read its seats again: no call's check stands
             self.assertFalse(q.checked(call))
             self.assertFalse(q.checked(other))
+            gc.collect()
+            self.assertIsNone(old(), "no check pins a seat list the loop let go")
             # A first ask whose check fails part-way keeps nothing: the call's next ask checks whole again.
             failing = types.SimpleNamespace()
             q.seat_names = {}   # every seat unseen: compared with its kept project after the signatures
+            sminos._SEAT_PROJECTS[("", root)] = sminos.Project("kept-before", "kept", "", root, "")
+            loop.evidence_stale = False
             with mock.patch.object(sminos, "seat_project", side_effect=OSError("a .git file read mid-write")):
                 with self.assertRaises(OSError):
                     q._names(link=failing)
             self.assertFalse(q.checked(failing), "a check that failed is not kept")
-            n = len(signed)
-            q._names(link=failing)
-            self.assertGreater(len(signed), n, "checked whole again")
+            self.assertTrue(loop.evidence_stale, "a comparison that failed after its kept project was taken: the "
+                                                 "loop takes the seat again")
+            looked = []
+            real_cwd = sminos.seat_cwd
+            with mock.patch.object(sminos, "seat_cwd", lambda s, *a, **k: looked.append(1) or real_cwd(s, *a, **k)):
+                q._names(link=failing)
+            self.assertTrue(looked, "checked whole again")
             self.assertTrue(q.checked(failing))
 
     def test_a_seat_relocated_before_the_first_ask_is_resolved_where_it_is(self):

@@ -1032,7 +1032,14 @@ class Queries:
             # Resolved again from its launch directory as it is now; one that differs from the loop's kept one
             # is a move the loop takes again too.
             kept = sminos._SEAT_PROJECTS.pop(key, None)
-            if kept is not None and sminos.seat_project(s) != kept:
+            try:
+                moved = kept is not None and sminos.seat_project(s) != kept
+            except BaseException:
+                # Its kept project is gone and nothing took its place: the loop takes the seat again, whatever it
+                # resolves to (a later ask finds no kept project to compare with).
+                self.loop.drop_resolutions([wheres[key]])
+                raise
+            if moved:
                 self.loop.drop_resolutions([wheres[key]])
         if not again:
             self.seat_names = wheres
