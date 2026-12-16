@@ -632,6 +632,38 @@ class SeatNames(test_threads.Machine):
         self.assertNotEqual(sminos.seat_project(seat), before)
         self.assertEqual(got, self.fresh_ids([seat]))
 
+    def test_each_directory_is_signed_once_an_ask_and_an_edit_there_still_seen(self):
+        """M7: the per-ask cost is the seats' and their directories', each directory's resolution_sig taken once
+        an ask however many seats were launched there; an edit there is seen as before."""
+        from unittest import mock
+        loop_mod = sminos.sibling_module("sminos_loop")
+        roots = [self.repo("shared-%d" % i) for i in range(2)]
+        for i, root in enumerate(roots):
+            subprocess.run([sys.executable, "-B", os.path.join(SCRIPTS, "sminos.py"), "project", "init", "--name",
+                            "shared%d" % i], cwd=root, check=True, capture_output=True)
+        seats = [{"cwd": roots[i % 2], "current": "", "group": "g", "alias": "a%d" % i} for i in range(6)]
+        sminos.forget_caches()
+        for seat in seats:
+            sminos.seat_project(seat)   # the loop's kept resolutions
+        loop, q = self.queries(seats)
+        q._names()
+        signed = []
+        real = loop_mod.resolution_sig
+        with mock.patch.object(loop_mod, "resolution_sig", lambda d, memo=None: signed.append(d) or real(d, memo)):
+            names = q._names()
+            self.assertEqual(sorted(signed), sorted(map(os.path.abspath, roots)), "each directory once")
+            smns = os.path.join(roots[1], ".smns")
+            with open(smns) as f:
+                d = json.load(f)
+            d.update(project="0c8cbeea-b4a5-4fab-aad6-ea0a6ef8e6d1", name="moved")
+            time.sleep(0.01)
+            with open(smns, "w") as f:
+                json.dump(d, f)
+            names = q._names()
+        self.assertIn("moved", [p.name for p in names])
+        self.assertTrue(loop.evidence_stale, "the move is the loop's to take again")
+        self.assertEqual(sorted(p.id for p in names), self.fresh_ids(seats))
+
     def test_seats_with_no_cwd_are_each_their_groups(self):
         seats = [{"cwd": "", "current": "", "group": "design", "alias": "a"},
                  {"cwd": "", "current": "", "group": "other", "alias": "b"}]

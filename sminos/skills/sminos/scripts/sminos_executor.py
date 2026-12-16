@@ -964,7 +964,7 @@ class Queries:
             self.names = sminos._known([])
         projects, channels = dict(self.names[0]), dict(self.names[1])
         seats = [s for s in self.loop.inputs.seats or () if isinstance(s, dict)]
-        memo, stale, wheres, unseen = {}, set(), {}, []
+        memo, stale, wheres, unseen, signed = {}, set(), {}, [], set()
         for s in seats:
             cwd = str(s.get("cwd") or "")
             if not cwd:
@@ -976,7 +976,10 @@ class Queries:
             elif self.seat_names[key] != where:
                 stale.add(where)   # its launch directory moved: what the seat resolved to was another's
             for d in (where, cwd):
-                if d in sminos._PROJECTS and sminos._PROJECT_SIGS.get(d) != loop_mod.resolution_sig(d, memo):
+                if d in signed or d not in sminos._PROJECTS:
+                    continue   # signed once an ask: most seats were launched where they are, many in one checkout
+                signed.add(d)
+                if sminos._PROJECT_SIGS.get(d) != loop_mod.resolution_sig(d, memo):
                     stale.add(d)
         if stale:
             self.loop.drop_resolutions(sorted(stale))
