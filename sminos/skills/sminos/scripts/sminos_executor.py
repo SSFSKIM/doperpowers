@@ -749,12 +749,12 @@ class Served:
 
     def resolve(self, sminos, project, t, sid):
         """(Project, Member) one tag reaches, or None for today's code."""
-        if t.get("short") or not t.get("name"):
+        if not t.get("name"):
             return None
-        if not t.get("project") and project is None:
-            return None
+        if not t.get("project") and project is None and not t.get("short"):
+            return None   # a bare name from no project: every project's aliases (today's code)
         msg = {"t": "resolve", "sid": sid, "name": t["name"], "q": t.get("project") or "",
-               "home": pack(project) if project is not None else None}
+               "short": t.get("short") or "", "home": pack(project) if project is not None else None}
         got = self._ask(msg, RESOLVE_WAIT)
         if got is None or got.get("t") != "one":
             self.stats["today"] += 1
@@ -1078,10 +1078,15 @@ class Queries:
         return None if v.unread else v
 
     def resolve(self, ask, link=None):
-        """_resolve_tag's tiers for the two common forms, over fresh rows."""
+        """_resolve_tag's tiers over fresh rows: `@project/alias` (and
+        `#short` behind it), `@alias` in the sender's project, and the
+        org-wide forms, `@alias#short` and a bare `@short` (or session id)
+        no alias of the sender's project answers to (org_ids)."""
         import sminos
         name, q, sid = ask.get("name"), ask.get("q"), ask.get("sid") or ""
-        if not (isinstance(name, str) and name and isinstance(q, str) and isinstance(sid, str)):
+        short = ask.get("short") or ""
+        if not (isinstance(name, str) and name and isinstance(q, str) and isinstance(sid, str)
+                and isinstance(short, str)):
             return {"t": "today", "why": "form"}
         if q:
             if sminos.is_channel_id(q):
@@ -1094,10 +1099,12 @@ class Queries:
                 v = self._view(p)
                 if v is None:
                     return {"t": "today", "why": "unread"}
-                found = sminos.match_members(name, "", [p], members_of=lambda _p, v=v: v.members)
+                found = sminos.match_members(name, short, [p], members_of=lambda _p, v=v: v.members)
                 if found:
                     return self._one(found)
             return {"t": "today", "why": "none"}
+        if short:
+            return self.org_ids(name, short)
         if not ask.get("home"):
             return {"t": "today", "why": "no project"}
         home = unpack(sminos.Project, ask["home"])
@@ -1111,7 +1118,78 @@ class Queries:
         if v is None:
             return {"t": "today", "why": "unread"}
         found = sminos.match_members(name, "", [home], ids=False, members_of=lambda _p: v.members)
-        return self._one(found) if found else {"t": "today", "why": "none"}
+        if found:
+            return self._one(found)
+        # No alias of the sender's project: today's code reads the name as a short or a session id across every
+        # project known here next (alias=False).
+        return self.org_ids(name, "")
+
+    def org_ids(self, name, short):
+        """`@alias#short` (`short`), or a bare `@short` or session id
+        (`name`, no `short`) that no alias of the sender's project answers
+        to: _resolve_tag's org-wide lookup (one_per_session of match_members
+        over org_scope), served from the projects that may hold such a
+        member alone (the events spec's M8; today's read of every project
+        cost seconds at a thousand).
+
+        Why the answer is today's, fresh against every write completed
+        before the call (E7). A member answers here only by its own
+        session's id ("alias" with `#short`, "id" for a bare one); one
+        reached through another id (a session it continues, its thread's:
+        "former-id") or an alias it held before ("former") answers only when
+        no member answers by its own, so only answers by a session's own id
+        are served, and any other outcome is today's code. A session's row
+        is folded from its own events, and its `joined`, `renamed`,
+        `retired` and continuations are written under its own writer (by
+        this machine or another, which the hub's files keep by name), so
+        the members that can answer by their own id are in the projects
+        that hold a row of a session whose id starts so, or a writer file
+        of its own (Logs.short_homes). The waiter barrier before this ask
+        took every fact before it: a new file is a directory fact on both
+        platforms; each of those projects is read afresh by stat key here,
+        so an append to one of their files that no fact announced (an
+        older copy's on macOS) is read too. A project that cannot be read,
+        or a member layer that has not read every project, is today's code.
+        One answer, or today's code."""
+        import sminos
+        want = short or name
+        ids = name if not short else ""
+        if len(short) > 8 or not short and not (8 <= len(name) and all(c in "0123456789abcdef-" for c in name)):
+            return {"t": "today", "why": "none"}   # neither a short nor a session id: no member answers by id
+        logs = self.loop.logs
+        if logs.synced:
+            logs.drain()   # what the barrier's facts noted, folded before the candidates are drawn
+        got = logs.short_homes(want[:8] if not short else want)
+        if got is None:
+            return {"t": "today", "why": "unread"}
+        homes, _sessions = got
+        self.stats["org ids"] += 1
+        scope = {p.id: p for p in sminos.org_scope()}
+        views = {}
+        for home in sorted(homes):
+            p = scope.get(os.path.basename(home))
+            if p is None:
+                continue   # retired by the org, left this machine, or no registration: not in the scope
+            v = self._view(p)
+            if v is None:
+                return {"t": "today", "why": "unread"}
+            views[p.id] = (p, v)
+        hits = []
+        for p, v in views.values():
+            for m in v.members:
+                if m.state == "retired" or sminos.has_ended(m):
+                    continue
+                how = sminos.alias_reach(m, name, short) if short else sminos.id_reach(m, ids)
+                if how in ("alias", "id"):
+                    hits.append((p, m))
+        if not hits:
+            return {"t": "today", "why": "none"}
+        best = {}
+        for p, m in hits:   # one_per_session: a dual membership answers in the project it joined last
+            ts = str(((views[p.id][1].info.get(m.session) or {}).get("joined") or {}).get("ts") or "")
+            if m.session not in best or ts > best[m.session][0]:
+                best[m.session] = (ts, p, m)
+        return self._one([(p, m) for _, p, m in best.values()])
 
     def _one(self, found):
         if len(found) != 1:

@@ -919,6 +919,28 @@ class Logs:
                 homes.add(home)
         return homes
 
+    def short_homes(self, short):
+        """The project homes that may hold a member whose own session id
+        starts with `short` (an `@alias#short` or a bare `@short`: the events
+        spec's M8), with those sessions: every home whose rows hold such a
+        session, and every home of a writer file of such a session's own
+        (own_files: a file that held only its `say`s gives it no row, and a
+        `joined` appended to it is a row once read). None while the
+        baseline is not read, or while a read failed anywhere (unread is
+        never absence): every project is the caller's to read. The caller
+        reads the homes afresh by stat key, so an unannounced append to one
+        of these files is seen; a writer file new since the last drain that
+        no fact has announced yet is the one window, as own_homes's."""
+        if not self.synced or self.partial or self.unread or not short:
+            return None
+        homes, sessions = set(), set()
+        for sid in set(self.where) | set(self.own_files):
+            if sid.startswith(short):
+                sessions.add(sid)
+                homes |= self.where.get(sid, set())
+                homes |= {os.path.dirname(os.path.dirname(path)) for path in self.own_files.get(sid, ())}
+        return homes, sessions
+
     def writer_latest(self, home):
         """{writer: the highest `ts` of its events in any file of the
         project's log} (each cursor's ranks: every event counts, a `say`

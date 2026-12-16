@@ -93,6 +93,16 @@ class Thin(Daemon):
                            capture_output=True, text=True, input=stdin, timeout=timeout)
         return r.returncode, r.stdout, r.stderr
 
+    def thin_figures(self):
+        """The loop's thin figures (sminos_executor.Queries.stats) as of now: a pass asked, which writes them."""
+        before = os.stat(self.status_path()).st_mtime_ns if os.path.exists(self.status_path()) else 0
+        sminos.sibling_module("sminos_projection").send_inject("sweep")
+        wait_for(lambda: os.path.exists(self.status_path()) and os.stat(self.status_path()).st_mtime_ns != before, 5)
+        return self.loop_figures().get("thin", {})
+
+    def status_path(self):
+        return os.path.join(os.environ["SMINOS_HOME"], "daemon", "waiter.json")
+
     def traced(self):
         try:
             with open(self.trace) as f:
@@ -140,16 +150,6 @@ class SayTest(Thin):
         self.assertTrue(wait_for(lambda: len([c for c in self.inbox(b) if "hello there" in c]) == 2, 10))
         thin = self.thin_figures()
         self.assertEqual((thin.get("one"), thin.get("deliver")), (1, 1), thin)
-
-    def thin_figures(self):
-        """The loop's thin figures (sminos_executor.Queries.stats) as of now: a pass asked, which writes them."""
-        before = os.stat(self.status_path()).st_mtime_ns if os.path.exists(self.status_path()) else 0
-        sminos.sibling_module("sminos_projection").send_inject("sweep")
-        wait_for(lambda: os.path.exists(self.status_path()) and os.stat(self.status_path()).st_mtime_ns != before, 5)
-        return self.loop_figures().get("thin", {})
-
-    def status_path(self):
-        return os.path.join(os.environ["SMINOS_HOME"], "daemon", "waiter.json")
 
     def test_a_persons_say_is_today_s(self):
         """No session in the caller's environment: a person's words, served as today's."""
@@ -344,6 +344,62 @@ class FreshnessTest(Thin):
         self.assertIn("ambiguous", err)
         code0, out0, err0 = self.run_cli("say", "@beta after", sid=a, thin=False)
         self.assertEqual((code, out, err), (code0, out0, err0))
+
+    S1 = "beef0001-0000-4000-8000-000000000001"
+    S2 = "beef0001-0000-4000-8000-000000000002"
+
+    def test_an_org_wide_short_is_served_and_today_s(self):
+        """`@alias#short` and a bare `@short`, the forms the hello tells every session to reach anyone in the
+        org by (M8 of the events spec): served by the daemon's candidates (Logs.short_homes, Queries.org_ids),
+        with today's output and event, where today's code reads every project known here."""
+        a, _ = self.opened("alpha", inbox=True)
+        b, _ = self.opened("beta", sid=self.S1, inbox=True)
+        self.start_daemon()
+        for tag, text in (("@beta#beef0001", "by its short"), ("@beef0001", "by a bare short"),
+                          ("@" + self.S1, "by its id")):
+            code, out, err = self.run_cli("say", "%s %s" % (tag, text), sid=a)
+            self.assertTrue(self.last_trace().get("served"), self.traced())
+            code0, out0, err0 = self.run_cli("say", "%s %s" % (tag, text), sid=a, thin=False)
+            self.assertEqual((code, norm(out), norm(err)), (code0, norm(out0), norm(err0)), tag)
+            self.assertEqual(code, 0, err)
+            said = [e for e in self.events() if e.get("text") == "%s %s" % (tag, text)]
+            self.assertEqual(len(said), 2, said)
+            for e in said:
+                e.pop("seq"), e.pop("ts")
+            self.assertEqual(said[0], said[1])
+            self.assertTrue(wait_for(lambda: len([c for c in self.inbox(b) if text in c]) == 2, 10), tag)
+        thin = self.thin_figures()
+        self.assertEqual((thin.get("one"), thin.get("org ids")), (3, 3), thin)
+
+    def test_an_older_copys_rename_on_a_cold_writer_makes_a_short_ambiguous_at_once(self):
+        """E7's freshness for the org-wide forms: gamma, whose session shares beta's short, appends a rename to
+        `beta` in its own cold writer as an older copy does (no poke, no fact on macOS): the next served
+        `@beta#beef0001` refuses as today's does, never a unique send on the rows from before the write."""
+        a, _ = self.opened("alpha", inbox=True)
+        b, _ = self.opened("beta", sid=self.S1, inbox=True)
+        g, gproc = self.live(sid=self.S2, name="gamma", inbox=True)
+        self.peer_set(gproc, nameSource="derived")
+        self.transcript(g)
+        self.reconcile()
+        self.age_writers(1200)
+        self.start_daemon()
+        code, out, err = self.run_cli("say", "@beta#beef0001 before", sid=a)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.last_trace().get("served"), self.traced())
+        self.age_writers(1200)
+        time.sleep(0.3)
+        self.write_own(g, [{"kind": "renamed", "alias": "beta", "name_source": "user"}])
+        n = len(self.events())
+        code, out, err = self.run_cli("say", "@beta#beef0001 after", sid=a)
+        self.assertTrue(self.last_trace().get("served"), self.traced())
+        self.assertEqual(self.events()[n:], [], "nothing appended")
+        self.assertEqual(code, 4, (out, err))
+        self.assertIn("ambiguous", err)
+        code0, out0, err0 = self.run_cli("say", "@beta#beef0001 after", sid=a, thin=False)
+        self.assertEqual((code, out, err), (code0, out0, err0))
+        code, out, err = self.run_cli("say", "@beef0001 two share it", sid=a)
+        self.assertEqual(code, 4, (out, err))
+        self.assertEqual((code, out, err), self.run_cli("say", "@beef0001 two share it", sid=a, thin=False))
 
     def age_writers(self, seconds):
         d = os.path.dirname(sminos.writer_path(self.p, sminos.writer_id("x")))

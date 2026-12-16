@@ -16,6 +16,15 @@ else
   SCRIPTS="$base/sminos/skills/sminos/scripts"
 fi
 export SCRIPTS
+if [ "$(uname)" = Darwin ]; then
+  # The owner's Macs run Homebrew's bash 5 and GNU timeout first on PATH; the runner's /bin/bash is 3.2, which
+  # the suites' scripts do not parse.
+  brew install -q bash coreutils >/dev/null 2>&1 || true
+  tools="$(mktemp -d)"
+  ln -s "$(brew --prefix)/bin/gtimeout" "$tools/timeout"
+  PATH="$tools:$(brew --prefix)/bin:$PATH"
+  export PATH
+fi
 git config --global user.name bench
 git config --global user.email bench@example.com
 ulimit -n "$(ulimit -Hn)" 2>/dev/null || ulimit -n 65536 2>/dev/null || true
