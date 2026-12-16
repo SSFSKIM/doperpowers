@@ -399,7 +399,7 @@ def _digest(scripts):
     h = hashlib.sha256()
     for name in sorted(n for n in os.listdir(scripts) if n.endswith(".py")):
         with open(os.path.join(scripts, name), "rb") as f:
-            h.update(name.encode() + b"\0" + f.read() + b"\0")
+            h.update(os.fsencode(name) + b"\0" + f.read() + b"\0")
     return h.hexdigest()
 
 

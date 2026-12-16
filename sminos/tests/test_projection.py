@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 import unittest
 from pathlib import Path
 
@@ -881,6 +882,30 @@ class QuietPassTest(unittest.TestCase):
         os.chmod(self.log(8), 0o700)
         self.sweep()
         self.assertNotIn(self.log(8), self.cov.unreadable)
+
+    def test_i_a_name_that_is_not_utf8_has_its_slot(self):
+        """A name the filesystem holds as bytes that are not UTF-8 is a str with surrogate escapes here (what
+        scandir gives on Linux): its slot is taken from its bytes, never refused."""
+        path = os.path.join(self.sh, "projects", "p\udcff", "log")
+        self.assertIn(self.cov.slice_due(path), (True, False))
+        self.cov.pass_n = zlib.crc32(os.fsencode(path)) % self.cov.list_whole
+        self.assertTrue(self.cov.slice_due(path))
+
+    def test_j_a_project_named_in_bytes_that_are_not_utf8_leaves_every_pass_whole(self):
+        try:
+            os.makedirs(os.path.join(os.fsencode(self.sh), b"projects", b"p\xff", b"log"))
+        except OSError as e:
+            self.skipTest("this filesystem refuses a name that is not UTF-8 (%s)" % e)
+        odd = os.path.join(self.sh, "projects", os.fsdecode(b"p\xff"), "log")
+        self.write(os.path.join(odd, "m.s0.jsonl"))
+        for _ in range(P.LIST_WHOLE + 1):
+            self.sweep()   # every directory's slot comes due once in these
+        self.assertIn(odd, self.cov.dirs)
+        self.assertIn(os.path.join(odd, "m.s0.jsonl"), self.cov.files)
+        cold = os.path.join(self.log(3), "m.s1.jsonl")
+        self.write(cold, old=False)
+        self.sweep()
+        self.assertIn(("changed", cold), {(f.kind, f.path) for f in self.facts}, "the pass reached its known files")
 
     def test_h_the_lever_lists_every_directory_every_pass(self):
         os.environ["SMINOS_SWEEP_RELIST"] = "1"

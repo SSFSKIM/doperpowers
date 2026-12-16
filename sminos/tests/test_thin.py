@@ -505,6 +505,17 @@ def _alive(pid):
 class AnswerRules(unittest.TestCase):
     """The loop's rules for which pass answers a served say's ask (sminos_executor.Queries)."""
 
+    def test_z_the_scripts_digest_takes_a_name_that_is_not_utf8_by_its_bytes(self):
+        """A file name the filesystem holds as bytes that are not UTF-8 (a str with surrogate escapes here, as
+        listdir gives it on Linux) digests by those bytes rather than failing the executor's start."""
+        import io
+        from unittest import mock
+        names = ["a.py", "p\udcff.py"]
+        with mock.patch.object(X.os, "listdir", lambda d: list(names)), \
+                mock.patch("builtins.open", lambda path, mode="r": io.BytesIO(b"x")):
+            got = X._digest("/nowhere")
+        self.assertEqual(len(got), 64)
+
     def test_a_hold_answers_only_from_a_senders_own_pass(self):
         ev = {"writer": "w", "seq": 3}
         held = {"outcomes": [[ev, "held:failed"]]}

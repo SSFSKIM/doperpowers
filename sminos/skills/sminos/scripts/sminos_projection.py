@@ -372,7 +372,7 @@ class Coverage:
         directory has a fixed slot of LIST_WHOLE, so every one is listed
         whole at least every LIST_WHOLE passes (a filesystem whose directory
         times are not to be trusted costs at most that long)."""
-        return bool(self.list_whole) and zlib.crc32(path.encode()) % self.list_whole == self.pass_n % self.list_whole
+        return bool(self.list_whole) and zlib.crc32(os.fsencode(path)) % self.list_whole == self.pass_n % self.list_whole
 
     def unmoved(self, d, path, st):
         """Whether a pass may skip listing `path` (stat'd as `st` now): its
