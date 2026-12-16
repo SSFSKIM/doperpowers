@@ -2082,6 +2082,9 @@ def main():
     p.add_argument("--profile", action="store_true",
                    help="quiet, active, upload: daemon run and the uplink profile themselves through the window (sminos daemon "
                         "profile)")
+    p.add_argument("--bridge-profile", metavar="DIR",
+                   help="each bridge child profiles itself whole and writes its pstats into DIR at its end "
+                        "(a live-3 diagnosis: the profiler's cost is in every figure)")
     p.add_argument("--channel-legs", action="store_true",
                    help="active: one channel of the hub checkouts' senders (bench_scale's channel_plan), and a "
                         "`channel` leg each round: a member's `say --in` it, timed from the write to its upload, "
@@ -2131,6 +2134,10 @@ def main():
     try:
         t = time.perf_counter()
         env = Fleet(root, a)
+        if a.bridge_profile:
+            os.makedirs(a.bridge_profile, exist_ok=True)
+            env.env["BENCH_BRIDGE_PROFILE"] = os.path.abspath(a.bridge_profile)
+            B.write(env.envfile, env.env)
         env.followed_ids = [x for x in env.hub_ids if x not in env.rooted_ids][2:]
         print("built %s in %.0f s: %d live sessions, %d projects (%d hub with a checkout, %d followed, %d retired, "
               "%d local, 2 machine), %d long histories, a log of %d events" % (
