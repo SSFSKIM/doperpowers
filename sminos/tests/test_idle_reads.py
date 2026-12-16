@@ -63,8 +63,9 @@ DEV = {"kind": "device", "member": "mem-1", "device": "dev-a", "keyId": "k-dev-a
 
 class Calls:
     """The file calls made while it is installed: (call, path, whether it
-    raised OSError), for builtins.open, os.stat, os.listdir, os.scandir and
-    os.getcwd."""
+    raised OSError), for builtins.open, os.stat, os.listdir, os.scandir,
+    os.getcwd and os.open (as "osopen": a directory listed by its
+    descriptor is opened so)."""
 
     def __init__(self):
         self.made = []
@@ -72,7 +73,7 @@ class Calls:
     @contextlib.contextmanager
     def counting(self):
         real = {"open": builtins.open, "stat": os.stat, "listdir": os.listdir, "scandir": os.scandir,
-                "getcwd": os.getcwd}
+                "getcwd": os.getcwd, "osopen": os.open}
 
         def wrap(name, fn):
             def call(*args, **kwargs):
@@ -89,6 +90,7 @@ class Calls:
             stack.enter_context(mock.patch("builtins.open", wrap("open", real["open"])))
             for name in ("stat", "listdir", "scandir", "getcwd"):
                 stack.enter_context(mock.patch("os." + name, wrap(name, real[name])))
+            stack.enter_context(mock.patch("os.open", wrap("osopen", real["osopen"])))
             yield self
 
     def of(self, name, path=None, ok=None):
@@ -357,7 +359,7 @@ class Recorded(Machine):
                 for s in self.sessions:
                     sminos.recorded_project(s)   # last_project reads as 1.46.0 did (below)
             self.assertEqual(calls.of("open", ok=False), [], "no open of a file that is not there")
-            listed = collections.Counter(c[1] for c in calls.made if c[0] in ("listdir", "scandir"))
+            listed = collections.Counter(c[1] for c in calls.made if c[0] in ("listdir", "scandir", "osopen"))
             self.assertTrue(logs <= set(listed), listed)
             self.assertEqual({d: n for d, n in listed.items() if d.endswith("/log") and n > 1}, {},
                              "generation %d" % generation)
@@ -433,7 +435,7 @@ class Holders(Machine):
         time.sleep(sminos.REGISTRY_RACY_NS / 1e9 + 0.05)
 
     def log_listings(self, calls):
-        return [c[1] for c in calls.made if c[0] in ("listdir", "scandir") and c[1].endswith(os.sep + "log")]
+        return [c[1] for c in calls.made if c[0] in ("listdir", "scandir", "osopen") and c[1].endswith(os.sep + "log")]
 
     def answers(self, sessions):
         """(the answers, the log directories this generation listed), each checked against the read before M7
@@ -598,6 +600,61 @@ class Holders(Machine):
                     locked.append(path)
         answers()
 
+    def test_what_a_failed_or_raced_read_found_is_kept_for_no_later_generation(self):
+        """The branch review's cases: a log directory moved aside while it was listed, or another standing at
+        its path then, is listed again at the next generation; a registration whose read failed after its stat is
+        read again; the lever's read lists by the path alone, as before (a stat that fails is no unlisted log)."""
+        import errno
+        p0, other = self.project("r0"), self.project("r1")
+        joined = {"ts": "2026-11-01T00:00:01.000Z", "seq": 1, "kind": "joined", "session": S1}
+        self.write_lines(p0, "testhost/" + S1, [joined])
+        self.age()
+        d, home = os.path.join(p0.home, "log"), p0.home
+        real_open = os.open
+
+        def aside(path, *a, **kw):   # the project moved aside and back while its log was being opened
+            if path == d:
+                os.rename(home, home + ".aside")
+                try:
+                    return real_open(path, *a, **kw)
+                finally:
+                    os.rename(home + ".aside", home)
+            return real_open(path, *a, **kw)
+
+        def swapped(path, *a, **kw):   # another directory standing at the path while it was opened
+            if path == d:
+                os.rename(d, d + ".real")
+                os.rename(os.path.join(other.home, "log"), d)
+                try:
+                    return real_open(path, *a, **kw)
+                finally:
+                    os.rename(d, os.path.join(other.home, "log"))
+                    os.rename(d + ".real", d)
+            return real_open(path, *a, **kw)
+        for race in (aside, swapped):
+            sminos._LOG_KEPT.clear()   # no listing kept: this generation lists
+            sminos.forget_caches()
+            with mock.patch("os.open", race):
+                self.assertIsNone(sminos.recorded_project(S1), race.__name__)
+            self.assertEqual(self.answers([S1])[0][S1].id, p0.id, race.__name__)
+        reg = os.path.join(p0.home, "project.json")
+        with open(reg) as f:
+            sminos.write_json(reg, dict(json.load(f), root="/somewhere"))
+        real_json = sminos.json_at
+        with mock.patch.object(sminos, "json_at", lambda path: (_ for _ in ()).throw(OSError(errno.EMFILE, "x"))
+                               if path == reg else real_json(path)):
+            sminos.forget_caches()
+            self.assertEqual(sminos._registered_at("/somewhere"), [], "read as registration() reads it")
+        sminos.forget_caches()
+        self.assertEqual(sminos._registered_at("/somewhere"), [p0.id], "and read again at the next generation")
+        real_stat = os.stat
+        with mock.patch.dict(os.environ, SMINOS_GUESS_SCAN="1"), \
+                mock.patch("os.stat", lambda path, *a, **kw: (_ for _ in ()).throw(OSError(errno.EIO, "x"))
+                           if path == d else real_stat(path, *a, **kw)):
+            sminos.forget_caches()
+            self.assertEqual(sminos._log_listed(os.path.basename(home)), (frozenset(["testhost.%s.jsonl" % S1]),
+                                                                          frozenset()))
+
     def projects_with_sessions(self, n, sessions):
         """`n` projects, each with two writer files of sessions nobody asks about; each session joined in one."""
         ps = []
@@ -654,6 +711,55 @@ class Holders(Machine):
         # Generous slack for loaded runners (the figures, about 1.0 here and 10 before M7, are in the spec's
         # Outcomes): a lookup no longer looks through every project's listing.
         self.assertLess(big, max(small, 0.002) * 3.0, "CPU %.4f s at 200 projects against %.4f s at 20" % (big, small))
+
+
+class OrgKept(Machine):
+    """M7: the org's directory made again only once daemon/org.json moved, and
+    a project's entry found by its id: what the old read gives through every
+    change of the file."""
+
+    def answers(self, ids):
+        sminos.forget_caches()
+        got = (sminos.org_directory(), [sminos.org_entry(pid) for pid in ids])
+        with mock.patch.dict(os.environ, SMINOS_ORG_REREAD="1"):
+            sminos.forget_caches()
+            d = sminos.org_directory()
+            old = (d, [next((p for p in d["projects"] if p["id"] == pid), None) if d else None for pid in ids])
+        self.assertEqual(got, old)
+        return got
+
+    def test_the_answers_are_the_old_reads_and_a_file_that_held_still_is_not_read_again(self):
+        rnd = random.Random(5)
+        path = sminos.org_path()
+        ids = ["6f6%05d-0000-4000-8000-000000000000" % i for i in range(6)]
+
+        def org(n):
+            return {"projects": [{"id": rnd.choice(ids), "name": "p%d" % k, "kind": rnd.choice(("hub", "machine")),
+                                  "retired": rnd.random() < .3} for k in range(n)] + ["junk", {"id": 3}],
+                    "machines": [{"name": "mini", "retired": rnd.random() < .5}], "at": "2026-11-01T00:00:00Z"}
+        self.answers(ids)
+        sminos.write_json(path, org(5))
+        for _ in range(12):
+            what = rnd.choice(("rename", "in-place", "remove", "torn", "same"))
+            if what == "rename":
+                sminos.write_json(path, org(rnd.randrange(1, 9)))
+            elif what == "in-place":
+                with open(path, "w") as f:
+                    json.dump(org(rnd.randrange(1, 9)), f)
+            elif what == "remove" and os.path.exists(path):
+                os.remove(path)
+            elif what == "torn":
+                with open(path, "w") as f:
+                    f.write('{"projects": [')
+            self.answers(ids)
+        sminos.write_json(path, org(5))
+        first = self.answers(ids)[0]
+        sminos.forget_caches()
+        calls = Calls()
+        with calls.counting():
+            again = sminos.org_directory()
+        self.assertIs(again, first, "made once while the file holds")
+        self.assertEqual(calls.of("open", path), [])
 
 
 # ------------------------------------------------------------- C: the working directory
