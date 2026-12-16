@@ -829,7 +829,8 @@ class Loop:
         if self.server is not None:
             feed_mod = sminos.sibling_module("sminos_feed")
             self.feed = feed_mod.Producer(self.p.sessions, self.logs, self.members, home=self.p.home,
-                                          project_of=lambda pid: self.known.get(pid) or sminos.known_project(pid))
+                                          project_of=lambda pid: self.known.get(pid) or sminos.known_project(pid),
+                                          seats=lambda: self.inputs.seats if self.started else None)
             self.p.taps.append(self.feed.on_fact)
             self.p.inject_hooks["feed-gap"] = self.feed.lose
             self.p.nudge_taps.append(self.feed.on_nudge)
@@ -981,8 +982,9 @@ class Loop:
     def start_ahead(self):
         """The start's first slice, before the member layer's baseline: the
         projects with local evidence here (seats, live records: read without
-        any log) read alone (Logs.read_ahead), then each given its start's
-        log turn (delivery from the rows as its log holds them) and those
+        any log) read alone (Logs.read_ahead), each given its start's log
+        turn (delivery from the rows as its log holds them) once read, in
+        ahead_order, and those
         whose log addresses a session with evidence here (a cold home's
         recipients are members only once reconciled) their full turns, for
         START_SLICE at most; the rest are the backlog's, ahead of every other
@@ -998,17 +1000,24 @@ class Loop:
         rollout lever until M8). The projects whose full turn ran clean."""
         with self.inputs.lock:
             here = set(self.inputs.peer_part) | set(self.inputs.seat_part)
-        read = {}
+        projects = []
         for pid in sorted(here):
             if sminos.is_channel_id(pid):
                 continue
             p = self.known.get(pid) or self.registered(pid)
-            if p is not None and self.logs.read_ahead(p):
-                read[pid] = p   # one that would not read whole is left to the baseline, which reads it again
+            if p is not None:
+                projects.append(p)
+        read = {}
+        # Each read, then given its log turn at once, those likely to owe a local recipient first and the
+        # smaller logs before the larger (ahead_order): the first delivery waits for its own project's read, not
+        # for every log with local evidence (at 300 live sessions, a hundred of them, long histories among them,
+        # were five seconds of reading: the events spec's M8).
+        for p in sorted(projects, key=self.ahead_order):
+            if self.logs.read_ahead(p):
+                read[p.id] = p   # one that would not read whole is left to the baseline, which reads it again
+                self.start_delivered.add(p.id)
+                self.turn(p, LOG)
         self.stats["ahead"] = len(read)
-        for pid, p in read.items():
-            self.start_delivered.add(pid)
-            self.turn(p, LOG)
         began, done = time.monotonic(), set()
         for pid, p in read.items():
             if time.monotonic() - began > START_SLICE:
@@ -1023,6 +1032,27 @@ class Loop:
                 if ok:
                     done.add(pid)
         return done
+
+    def ahead_order(self, p):
+        """start_ahead's order: (0 when a writer file of the project's log
+        changed after the delivery record of a session with local evidence
+        there, or one has none: it may owe that session a delivery; else 1,
+        the log's bytes). By stat alone; a project whose files cannot be
+        stated goes first (an order, never a skip)."""
+        try:
+            with os.scandir(os.path.join(p.home, "log")) as it:
+                files = [e.stat() for e in it if e.name.endswith(".jsonl") and not e.name.startswith(".")]
+        except OSError:
+            return (0, 0)
+        newest = max((st.st_mtime_ns for st in files), default=0)
+        size = sum(st.st_size for st in files)
+        for sid in self.inputs.local(p):
+            try:
+                if os.stat(os.path.join(p.home, "delivered", sminos.reader_key(sid) + ".json")).st_mtime_ns < newest:
+                    return (0, size)
+            except OSError:
+                return (0, size)
+        return (1, size)
 
     def registered(self, pid):
         """The project `pid` as refresh_known would know it: its registration

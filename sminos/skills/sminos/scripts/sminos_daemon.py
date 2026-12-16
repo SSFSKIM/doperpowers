@@ -3646,14 +3646,17 @@ def service_env():
     requests readers' whole bridge streams; SMINOS_BRIDGE_BEAT=every: the
     bridge mod's heartbeat posted every beat, which reaches the sessions
     the service launches, launch_env carrying its environment, and a
-    session started elsewhere only from its own environment)
+    session started elsewhere only from its own environment;
+    SMINOS_PEER_REREAD=1: every engine record parsed at each fresh read,
+    sminos._peer_file)
     (`SMINOS_DAEMON_LOOP=tick sminos daemon install`, then the service
     reloaded) hold for the service it installs."""
     env = {"SMINOS_HOME": sminos.root(), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
     for k in ("DAEMON_HOST", "DEVCLOUD_SEED_FILE", "DEVCLOUD_PROFILE", "SMINOS_DAEMON_LOOP", "SMINOS_UPLINK_LOOP",
               "SMINOS_TASKS_STATUS", "SMINOS_BRIDGE_PUSH", "SMINOS_THIN", "SMINOS_OWN_READ",
               "SMINOS_UPLOAD_READ", "SMINOS_SWEEP_RELIST", "SMINOS_START_AHEAD", "SMINOS_GUESS_SCAN",
-              "SMINOS_ORG_REREAD", "SMINOS_MIGRATE_REREAD", "SMINOS_REQUESTS_ONLY", "SMINOS_BRIDGE_BEAT"):
+              "SMINOS_ORG_REREAD", "SMINOS_MIGRATE_REREAD", "SMINOS_REQUESTS_ONLY", "SMINOS_BRIDGE_BEAT",
+              "SMINOS_PEER_REREAD"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     for k in sminos.gateway_env_keys():

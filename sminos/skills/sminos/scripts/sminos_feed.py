@@ -164,10 +164,15 @@ class Producer:
     `on_presence` and `on_fact` any thread's (the waiter's); `subscribe`
     any thread's."""
 
-    def __init__(self, sessions, logs, members, home=None, project_of=None):
+    def __init__(self, sessions, logs, members, home=None, project_of=None, seats=None):
         self.sessions = sessions
         self.logs = logs
         self.members = members
+        # () → the seats a view is drawn over: daemon run's loop's, kept from facts (Inputs.seats, as its turns
+        # draw theirs); None, every seat record read again for each project (sminos.seats), the uplink's own
+        # projection's way. A pass computes every project's rows: at 1,000 projects, reading the seat records
+        # each time was most of a quiet daemon run's CPU (the events spec's M8).
+        self.seats = seats or (lambda: None)
         self.home = os.path.abspath(home or sminos.root())
         self.projects_root = os.path.join(self.home, "projects")
         self.project_of = project_of or sminos.known_project   # pid → its Project, or None
@@ -331,7 +336,7 @@ class Producer:
                 project = self.project_of(pid)
                 if project is not None:
                     self.stats["computed"] += 1
-                    view = self.members.view(project, drain=False)
+                    view = self.members.view(project, all_seats=self.seats(), drain=False)
                     members = {}
                     for m in view.members:
                         if m.local and m.session:

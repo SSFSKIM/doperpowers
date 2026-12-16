@@ -6589,7 +6589,7 @@ def _reconcile(project, events, local, by_session, all_seats=None, memberships=N
         log_memo(events, "memberships", _memberships)
     threads = threads_module()
     out, busy = [], set()
-    human = threads.human_threads()
+    human = threads.human_threads_read()   # read here, never changed: open_entries, the older copies' looks, stopped
     # A transition whose process died is finished first, and nothing else is
     # done to its record in this pass (Interfaces §6, the replay).
     for t in threads.open_entries(project, human, seats() if all_seats is None else all_seats):
@@ -16155,14 +16155,49 @@ def peer_records():
 _FRESH = threading.local()   # running_now's records while it asks session_running
 
 
+# engine record path → (its stat key, the record as parsed): _peer_file's, each entry replaced, never changed.
+_PEER_KEPT = {}
+_PEER_KEPT_LOCK = threading.Lock()
+
+
+def _peer_file(p):
+    """One engine record as its file holds it now (json.load's value), parsed
+    again only once the file's stat key moved: a fresh read (running_now,
+    every delivery's hold_now) parsed every live session's record, which at
+    300 sessions was most of a delivery's cost (the events spec's M8). The
+    key is the file's device, inode, size, mtime and ctime, so a replace
+    and any write move it; a parse is kept only once the file held still
+    REGISTRY_RACY_NS before the stat, so a rewrite within one clock tick
+    that kept its size is read again. SMINOS_PEER_REREAD=1 parses every
+    file each time (the rollback). Raises as open and json.load do."""
+    st = os.stat(p)
+    key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    held = _PEER_KEPT.get(p)
+    if held is not None and held[0] == key and os.environ.get("SMINOS_PEER_REREAD") != "1":
+        return dict(held[1]) if isinstance(held[1], dict) else held[1]
+    with open(p) as f:
+        d = json.load(f)
+    with _PEER_KEPT_LOCK:
+        if time.time_ns() - st.st_mtime_ns >= REGISTRY_RACY_NS and isinstance(d, dict):
+            _PEER_KEPT[p] = (key, dict(d))
+        else:
+            _PEER_KEPT.pop(p, None)
+    return d
+
+
 def _peer_files():
     """(peer_records' records read from their files now, the names of those
     that could not be read)."""
     recs, unread = [], []
-    for p, owners in engine_record_paths():
+    paths = engine_record_paths()
+    if len(_PEER_KEPT) > 2 * len(paths) + 64:
+        with _PEER_KEPT_LOCK:   # records of ended sessions: kept no longer than their files
+            listed = {p for p, _ in paths}
+            for p in [x for x in _PEER_KEPT if x not in listed]:
+                _PEER_KEPT.pop(p, None)
+    for p, owners in paths:
         try:
-            with open(p) as f:
-                d = json.load(f)
+            d = _peer_file(p)
         except FileNotFoundError:
             continue   # its session ended while the directory was read
         except Exception:
