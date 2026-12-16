@@ -1941,6 +1941,33 @@ class JoinFlat(Rig):
         logs.unread.discard(third.home)
         self.assertTrue(os.path.isdir(bad))
 
+    def test_an_unannounced_join_in_a_file_known_only_for_its_words_is_found(self):
+        """A writer file of the session that held only `say`s gives it no row there, but it is a file of its own:
+        a `joined` appended to it that nobody announced (an older copy on macOS writes no fact) is in the
+        answer, as a read of every project finds it."""
+        projects, logs = self.setup_fleet(6)
+        target, elsewhere = projects[0], projects[3]
+        self.own(elsewhere, "say", text="hi")
+        logs.sync_all()
+        self.assertNotIn(self.SID, logs.where, "a `say` alone is no row")
+        self.own(elsewhere, "joined")   # unannounced: no sync, no note
+        sminos.SESSION_HOMES[:] = []
+        sminos.forget_caches()
+        whole = sminos.moved_here(target, self.SID)
+        sminos.SESSION_HOMES[:] = [logs.own_homes]
+        sminos.forget_caches()
+        hooked = sminos.moved_here(target, self.SID)
+        self.assertEqual((whole, hooked), (True, True), logs.own_homes(self.SID))
+        self.assertEqual(logs.own_homes(self.SID), {os.path.abspath(elsewhere.home)})
+
+    def test_a_writer_files_session_is_read_from_its_name(self):
+        import sminos_members
+        sid = self.SID
+        for name, want in (("mac.local.%s.jsonl" % sid, sid), ("h.%s~0123456789abcdef.jsonl" % sid, sid),
+                           ("a.b.c.%s.jsonl" % sid, sid), ("host.human.jsonl", None), ("%s.jsonl" % sid, None),
+                           ("hx%s.jsonl" % sid, None), ("h.%s~short.jsonl" % sid, None), ("h.%s.json" % sid, None)):
+            self.assertEqual(sminos_members.file_session(name), want, name)
+
     def test_the_loop_drains_first_so_an_announced_write_is_in_the_answer_and_answers_on_its_own_thread_alone(self):
         import threading
         projects, logs = self.setup_fleet(6)

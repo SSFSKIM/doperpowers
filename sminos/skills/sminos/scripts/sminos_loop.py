@@ -850,8 +850,9 @@ class Loop:
     def session_homes(self, sid):
         """sminos.SESSION_HOMES on this loop: the member layer drained first
         (cheap: what was noted since the batch's own drain), so every write
-        announced before the call is in the answer, an older copy's
-        unannounced one being the coverage pass's to find; on any thread but
+        announced before the call is in the answer, and an unannounced one
+        to a file of the session's that has a cursor too (Logs.own_homes); a
+        new file nobody announced is the coverage pass's to find; on any thread but
         the loop's, which owns the member layer, no answer (every project is
         read)."""
         if threading.get_ident() != getattr(self, "owner_thread", None):

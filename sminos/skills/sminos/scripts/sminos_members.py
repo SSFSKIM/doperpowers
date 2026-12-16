@@ -63,6 +63,7 @@ import bisect
 import collections
 import heapq
 import os
+import re
 from array import array
 import threading
 import time
@@ -75,6 +76,26 @@ SHADOW_EVERY = 10.0      # the member shadow's comparison, at most this often
 SHADOW_FULL = 300.0      # and every project's, info included, this often
 WORDS = ("state", "titled")   # a session's own word: its row moves, nothing a reconciliation reads does
 AGE_FIELDS = ("state_age", "active_age", "charge_age", "summary_age")
+
+
+def file_session(name):
+    """The session a writer file of a log is the own file of, read from its
+    name (`<host>.<session>.jsonl`, or an audience stream's
+    `<host>.<session>~<digest>.jsonl`), or None: a host name may hold dots,
+    so the session is the UUID that ends the name, after a dot."""
+    if not name.endswith(".jsonl"):
+        return None
+    stem = name[:-len(".jsonl")]
+    base, tilde, digest = stem.rpartition("~")
+    if tilde:
+        if not _DIGEST_RE.fullmatch(digest):
+            return None
+        stem = base
+    sid = stem[-36:]
+    return sid if len(stem) > 37 and stem[-37] == "." and sminos.UUID_RE.fullmatch(sid) else None
+
+
+_DIGEST_RE = re.compile(r"[0-9a-f]{16}")
 
 
 def _row_creating(e, sid):
@@ -357,6 +378,7 @@ class Logs:
         self.projects_root = os.path.join(self.home, "projects")
         self.projects = {}        # project home → ProjectLog
         self.where = collections.defaultdict(set)   # session → project homes whose rows hold its own
+        self.own_files = {}       # session → the paths of the files with a cursor that are its own (file_session)
         self.lock = threading.Lock()
         self.noted = set()
         self.gone = set()         # paths a fact said were removed: read again whole, whatever their key says
@@ -612,6 +634,8 @@ class Logs:
         old = p.cursors.get(path)
         before = set(old.by_sid) if old is not None else set()
         p.cursors[path] = c
+        if old is None:
+            self._own_file(path, True)
         p.lgen += 1
         p.beyond = True   # read whole: what it holds is told as any move
         self._unindex_to(p, path, old)
@@ -635,6 +659,7 @@ class Logs:
         c = p.cursors.pop(path, None)
         if c is None:
             return set()
+        self._own_file(path, False)
         self.stats["gone"] += 1
         p.lgen += 1
         p.beyond = True
@@ -645,6 +670,20 @@ class Logs:
                 s.files.discard(path)
         p.redo |= set(c.by_sid)
         return set(c.by_sid)
+
+    def _own_file(self, path, held):
+        """own_files kept as a cursor of `path` is made (held) or dropped."""
+        sid = file_session(os.path.basename(path))
+        if sid is None:
+            return
+        if held:
+            self.own_files.setdefault(sid, set()).add(path)
+        else:
+            paths = self.own_files.get(sid)
+            if paths is not None:
+                paths.discard(path)
+                if not paths:
+                    del self.own_files[sid]
 
     def _unindex_to(self, p, path, c):
         """A file's addressed events out of the project's index (it is read
@@ -854,13 +893,22 @@ class Logs:
     def own_homes(self, sid):
         """The project homes whose logs may hold an event of the session's
         own (sminos.SESSION_HOMES): those whose rows hold a row of its own,
-        and every project a read of which failed (unread is never absence);
-        None while the baseline is not read (the start's first slice, an
-        unlistable root): no answer, every project is read. As fresh as the
-        last drain."""
+        those whose logs hold a writer file of its own (own_files: a file
+        that held only its `say`s gives it no row, and an event appended to
+        it that nobody announced, an older copy's on macOS, is in no row
+        yet), and every project a read of which failed (unread is never
+        absence); None while the baseline is not read (the start's first
+        slice, an unlistable root): no answer, every project is read. So
+        every log whose files _own_events could read for the session is
+        here once its file has a cursor, and the caller reads those files
+        afresh. The one window left: a writer file of its own that is new
+        since the last drain and that no fact announced, until its
+        directory's fact (macOS's kqueue on the log directory) or the
+        coverage pass lists it."""
         if not self.synced or self.partial or self.projects_root in self.unread:
             return None
         homes = set(self.where.get(sid, ()))
+        homes |= {os.path.dirname(os.path.dirname(path)) for path in self.own_files.get(sid, ())}
         for x in self.unread:
             home = x if x in self.projects or os.path.dirname(x) == self.projects_root else self.project_of(x)
             if home is not None:
