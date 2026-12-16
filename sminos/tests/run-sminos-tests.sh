@@ -5276,9 +5276,9 @@ fi
 # The idle reads (sminos 1.46.1): what an idle uplink reads again, counted in calls and never in time, so a machine's
 # load cannot fail it. Written with 1.46.1 and named by no gate until 2026-11-12.
 if python3 -B "$SCRIPT_DIR/test_idle_reads.py" > "$TEST_ROOT/idle-reads.out" 2>&1; then
-  pass "idle reads: an unchanged uplink.json never opened, one listing of a log a generation, no getcwd outside a protected folder, one addressee index over a still log (test_idle_reads.py)"
+  pass "idle reads: an unchanged uplink.json never opened, a log listed again only once its directory moved, no getcwd outside a protected folder, one addressee index over a still log (test_idle_reads.py)"
 else
-  fail "idle reads: an unchanged uplink.json never opened, one listing of a log a generation, no getcwd outside a protected folder, one addressee index over a still log (test_idle_reads.py)"
+  fail "idle reads: an unchanged uplink.json never opened, a log listed again only once its directory moved, no getcwd outside a protected folder, one addressee index over a still log (test_idle_reads.py)"
   sed 's/^/    /' "$TEST_ROOT/idle-reads.out"
 fi
 # The org frame's `locations` (§D, §E.3): kept with the directory in one write, a frame without them keeping the

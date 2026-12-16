@@ -2,10 +2,11 @@
 """What an idle uplink reads again (both Macs' uplinks at 11-13 % of a
 core with nothing happening, the MacBook's making 7,550 file syscalls a
 second, 2026-11-11): uplink.json read by stat, and once a project's upload pass;
-where a session whose directory may not be read is recorded, told from one
-listing of each log directory a cache generation, never by opening every
-project's files under every name, and the registrations from the listing
-alone; the working directory asked only for a path inside a protected
+where a session whose directory may not be read is recorded, told from
+each log directory's listing (taken again only once the directory moved,
+and looked up by the session's file names: M7 of the events spec), never by
+opening every project's files under every name, and the registrations from
+the listing alone; the working directory asked only for a path inside a protected
 folder; the plugin manifest read by stat; the words and reach passes on the shared
 merged log, its addressee index built once while no file moved; and the
 host pass walking only a host file that moved or holds something past its
@@ -26,9 +27,11 @@ import contextlib
 import heapq
 import json
 import os
+import random
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -412,6 +415,245 @@ class Recorded(Machine):
         sminos.forget_caches()
         self.assertEqual(sminos.recorded_project(S5).id, p3.id)
         self.assertEqual(sminos.last_project(S5).id, p3.id)
+
+
+class Holders(Machine):
+    """M7 of the events spec: where a session is recorded, told from log
+    listings kept beyond their generation under each directory's stat key
+    and an index of the writer files they hold (sminos._holding_projects):
+    the old read's answers through every change a log directory meets, no
+    directory that held still listed again, and one session's lookup
+    looking through no project's listing that holds none of its files."""
+
+    HOSTS = ("testhost", "oldhost", "mini")
+
+    def age(self):
+        """Every directory written so far past the racy window (sminos.REGISTRY_RACY_NS): a listing taken now is
+        kept."""
+        time.sleep(sminos.REGISTRY_RACY_NS / 1e9 + 0.05)
+
+    def log_listings(self, calls):
+        return [c[1] for c in calls.made if c[0] in ("listdir", "scandir") and c[1].endswith(os.sep + "log")]
+
+    def answers(self, sessions):
+        """(the answers, the log directories this generation listed), each checked against the read before M7
+        (SMINOS_GUESS_SCAN=1) and the 1.46.0 reference."""
+        sminos.forget_caches()
+        calls = Calls()
+        with calls.counting():
+            got = {s: sminos.recorded_project(s) for s in sessions}
+        with mock.patch.dict(os.environ, SMINOS_GUESS_SCAN="1"):
+            sminos.forget_caches()
+            scanned = {s: sminos.recorded_project(s) for s in sessions}
+        sminos.forget_caches()
+        reference = {s: old_recorded_project(s) for s in sessions}
+        self.assertEqual(got, scanned)
+        self.assertEqual(got, reference)
+        return got, self.log_listings(calls)
+
+    def test_the_answers_are_the_old_reads_through_every_change_a_log_meets(self):
+        rnd = random.Random(7)
+        sessions = ["6f1000%02d-0000-4000-8000-0000000000%02d" % (i, i) for i in range(8)]
+        self.cut_over(former={"oldhost": sessions[:3]})
+        ps = [self.project("h%d" % i) for i in range(10)]
+        clock = iter(range(1, 100000))
+        locked = []
+        self.addCleanup(lambda: [os.chmod(d, 0o700) for d in locked])
+
+        def event(session):
+            kind = rnd.choice(("joined", "joined", "retired"))
+            return {"ts": "2026-11-01T00:00:00.%06dZ" % next(clock), "seq": next(clock), "kind": kind,
+                    "session": session}
+
+        def write(p):
+            s = rnd.choice(sessions)
+            host = rnd.choice(self.HOSTS)
+            if rnd.random() < 0.25:
+                writer = sminos.stream_writer("%s/%s" % (host, s), ["mem-%d" % rnd.randrange(3)])
+                sminos.audience_module().keep_stream(p, writer, ["mem-1"])
+            else:
+                writer = "%s/%s" % (host, s)
+            self.write_lines(p, writer, [event(s)])
+
+        def change(p):
+            """One change of a log directory; the shapes a kept listing must not miss."""
+            d = os.path.join(p.home, "log")
+            files = sorted(os.listdir(d)) if os.access(d, os.R_OK | os.X_OK) else []
+            what = rnd.choice(("append", "new", "new-clock-back", "remove", "rename", "replace", "lock", "unlock"))
+            if what == "unlock" or (d in locked and what != "lock"):
+                if d in locked:
+                    os.chmod(d, 0o700)
+                    locked.remove(d)
+                return
+            if what == "lock" and d not in locked:
+                os.chmod(d, 0)   # listed as none: every session's candidate, its files opened (and failing)
+                locked.append(d)
+            elif what == "append" and files:
+                f = os.path.join(d, rnd.choice(files))
+                with open(f, "a") as out:
+                    out.write(json.dumps({"writer": "x", **event(rnd.choice(sessions))}) + "\n")
+            elif what in ("new", "new-clock-back"):
+                st = os.stat(d)
+                write(p)
+                if what == "new-clock-back":   # a writer whose clock went back: the mtime as it was, the ctime moved
+                    os.utime(d, ns=(st.st_atime_ns, st.st_mtime_ns))
+            elif what == "remove" and files:
+                os.remove(os.path.join(d, rnd.choice(files)))
+            elif what == "rename" and files:
+                os.rename(os.path.join(d, rnd.choice(files)),
+                          os.path.join(d, "%s.%s.jsonl" % (rnd.choice(self.HOSTS), rnd.choice(sessions))))
+            elif what == "replace":   # the directory replaced whole: another inode, its copy's own times
+                tmp = d + ".new"
+                shutil.copytree(d, tmp)
+                shutil.rmtree(d)
+                os.rename(tmp, d)
+        for p in ps:
+            for _ in range(rnd.randrange(4)):
+                write(p)
+        for _round in range(3):
+            self.age()
+            _, listed = self.answers(sessions)
+            changed = rnd.sample(ps, 4)
+            for p in changed:
+                for _ in range(rnd.randrange(1, 3)):
+                    change(p)
+            _, listed = self.answers(sessions)
+            self.assertLessEqual(set(listed), {os.path.join(p.home, "log") for p in changed},
+                                 "a directory that held still is not listed again")
+
+    def test_a_file_made_under_a_clock_set_back_or_in_a_directory_replaced_is_seen(self):
+        """The edge shapes, each in a log directory whose listing was kept: a writer file made and the
+        directory's mtime set back as it was (its ctime moves), and the directory replaced by a copy holding one
+        more file and keeping the original's times (another inode)."""
+        p0, p1 = self.project("e0"), self.project("e1")
+        joined = {"ts": "2026-11-01T00:00:01.000Z", "seq": 1, "kind": "joined"}
+        self.write_lines(p0, "testhost/" + S1, [dict(joined, session=S1)])
+        self.age()
+        self.assertIsNone(self.answers([S2, S3])[0][S2], "listed, and kept")
+        d = os.path.join(p0.home, "log")
+        st = os.stat(d)
+        self.write_lines(p0, "testhost/" + S2, [dict(joined, session=S2)])
+        os.utime(d, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertEqual(os.stat(d).st_mtime_ns, st.st_mtime_ns)
+        got, listed = self.answers([S2, S3])
+        self.assertEqual((got[S2].id, listed), (p0.id, [d]))
+        self.age()
+        self.answers([S2, S3])
+        d = os.path.join(p1.home, "log")
+        st, tmp = os.stat(d), d + ".new"
+        shutil.copytree(d, tmp)
+        with open(os.path.join(tmp, "testhost.%s.jsonl" % S3), "w") as f:
+            f.write(json.dumps({"writer": "testhost/" + S3, **joined, "session": S3}) + "\n")
+        os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+        shutil.rmtree(d)
+        os.rename(tmp, d)
+        self.assertEqual(os.stat(d).st_mtime_ns, st.st_mtime_ns)
+        got, listed = self.answers([S2, S3])
+        self.assertEqual((got[S3].id, listed), (p1.id, [d]))
+
+    def test_a_directorys_guess_is_the_old_reads_through_its_registrations_changes(self):
+        """registered_guess and the roots remote_moved asks of (_registered_at): the registrations by their stat
+        keys, as known_logs reads them, answering as the glob and parse of every one did."""
+        rnd = random.Random(11)
+        top = os.path.join(BASE, "guess-roots")
+        roots = [os.path.join(top, "r%d" % i) for i in range(4)] + [os.path.join(top, "r0", "sub")]
+        asked = roots + [os.path.join(r, "deeper", "x") for r in roots] + [top, "/elsewhere"]
+        pids = ["6f5%05d-0000-4000-8000-000000000000" % i for i in range(9)]
+        locked = []
+        self.addCleanup(lambda: [os.chmod(d, 0o700) for d in locked])
+
+        def register(pid):
+            """Registered (again) at a root, a hub project's or a local one's (no guess on an enrolled machine)."""
+            pid = pid if rnd.random() < 0.7 else "local-g%s" % pid[3:8]
+            os.makedirs(os.path.join(sminos.projects_root(), pid), exist_ok=True)
+            sminos.write_json(os.path.join(sminos.projects_root(), pid, "project.json"),
+                              {"project": pid, "name": "g", "remote": "", "root": rnd.choice(roots),
+                               **({} if pid.startswith("local-") else {"hub": {"org": "org-1"}})})
+
+        def answers():
+            sminos.forget_caches()
+            got = ([sminos.registered_guess(d) for d in asked], [sminos._registered_at(r) for r in roots + [""]])
+            with mock.patch.dict(os.environ, SMINOS_GUESS_SCAN="1"):
+                sminos.forget_caches()
+                old = ([sminos.registered_guess(d) for d in asked], [sminos._registered_at(r) for r in roots + [""]])
+            self.assertEqual(got, old)
+        for pid in pids:
+            register(pid)
+        Path(sminos.projects_root(), "no-registration").mkdir()
+        for _round in range(6):
+            answers()
+            for _ in range(3):
+                pid = rnd.choice(sorted(os.listdir(sminos.projects_root())))
+                path = os.path.join(sminos.projects_root(), pid, "project.json")
+                what = rnd.choice(("again", "remove", "torn", "lock"))
+                if what == "again":
+                    register(pid if pid.startswith("6f5") else rnd.choice(pids))
+                elif what == "remove" and os.path.exists(path):
+                    os.remove(path)
+                elif what == "torn" and os.path.exists(path):
+                    with open(path, "w") as f:
+                        f.write('{"project": ')
+                elif what == "lock" and os.path.exists(path):
+                    os.chmod(path, 0)
+                    locked.append(path)
+        answers()
+
+    def projects_with_sessions(self, n, sessions):
+        """`n` projects, each with two writer files of sessions nobody asks about; each session joined in one."""
+        ps = []
+        for i in range(n):
+            p = sminos.make_project("6f4%05d-0000-4000-8000-000000000000" % i, "f%d" % i, "", "",
+                                    {"url": "http://127.0.0.1:9", "org": "org-1"})
+            sminos.project_path(p, "log")
+            ps.append(p)
+        sminos.forget_caches()
+        ps = [sminos.find_project(p.id) for p in ps]
+        for i, p in enumerate(ps):
+            for k in range(2):
+                other = "6f2%07d-0000-4000-8000-%012d" % (i, k)
+                self.write_lines(p, "testhost/" + other, [{"ts": "2026-11-01T00:00:00.000Z", "seq": 1,
+                                                           "kind": "joined", "session": other}])
+        for i, s in enumerate(sessions):
+            self.write_lines(ps[i * 7 % n], "testhost/" + s, [{"ts": "2026-11-01T00:00:01.000Z", "seq": 1,
+                                                               "kind": "joined", "session": s}])
+        return ps
+
+    def lookups(self, n, sessions):
+        """(CPU seconds of every session's lookup but the first's in a generation, the listings those lookups
+        took, the log directories the generation listed)."""
+        ps = self.projects_with_sessions(n, sessions)
+        self.age()
+        sminos.forget_caches()
+        for s in sessions:
+            sminos.recorded_project(s)   # every listing taken, and kept
+        best = None
+        for _ in range(3):
+            sminos.forget_caches()
+            calls = Calls()
+            with calls.counting():
+                self.assertEqual(sminos.recorded_project(sessions[0]).id, ps[0].id)   # the generation's stats
+            taken = []
+            real = sminos._log_listed
+            with mock.patch.object(sminos, "_log_listed", lambda name: taken.append(name) or real(name)):
+                t = time.process_time()
+                for s in sessions[1:]:
+                    sminos.recorded_project(s)
+                took = time.process_time() - t
+            best = took if best is None else min(best, took)
+        return best, taken, self.log_listings(calls)
+
+    def test_a_lookup_costs_the_same_at_ten_times_the_projects_and_lists_nothing_that_held_still(self):
+        sessions = ["6f3000%02d-0000-4000-8000-0000000000%02d" % (i, i) for i in range(20)]
+        small, taken, listed = self.lookups(20, sessions)
+        self.assertEqual(listed, [], "20 projects: a log that held still is not listed again")
+        self.assertEqual(len(taken), len(sessions) - 1, "each lookup took its own project's listing alone")
+        self.setUp()
+        big, taken, listed = self.lookups(200, sessions)
+        self.assertEqual(listed, [], "200 projects: a log that held still is not listed again")
+        self.assertEqual(len(taken), len(sessions) - 1, "each lookup took its own project's listing alone")
+        # Generous slack for loaded runners (the figures, about 1.0 here and 10 before M7, are in the spec's
+        # Outcomes): a lookup no longer looks through every project's listing.
+        self.assertLess(big, max(small, 0.002) * 3.0, "CPU %.4f s at 200 projects against %.4f s at 20" % (big, small))
 
 
 # ------------------------------------------------------------- C: the working directory
