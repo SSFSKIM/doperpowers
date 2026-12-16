@@ -120,7 +120,7 @@ RAN_KEEP = 256   # sessions past HOT_FOR the hot look's memory may hold before i
 # writer and seq) checked when it grew.
 UPLOAD_MARK = 64 * 1024
 UPLOAD_HEAD = 512
-UPLOAD_GUARD = 4096
+UPLOAD_GUARD = 1024
 # The reason an event that verifies is refused for its position (another event
 # holds it here, or it is spent).
 CONFLICT_REASON = "conflict"
@@ -473,7 +473,8 @@ class HubLog:
         #                       host pass last walked it (Link.host_pass)
         self.own_names = None  # (machine, machine_identity() it was built from, the own names): is_own's
         self.host_listing = None  # ((host store dir, its inode, mtime_ns, ctime_ns), its writer files): host_paths
-        self.indexes = {}    # own writer file → its UploadIndex (events_past), kept while the file only grows
+        self.indexes = {}    # own writer file → its UploadIndex (events_past), kept while the file only grows and is
+        #                      one of the own writers' (uploads drops the rest)
         self.read_stats = {"bytes": 0, "whole": 0}   # what events_past read: its flatness test counts it
         self.reset()
 
@@ -1289,6 +1290,9 @@ class HubLog:
         # goes first: the hub judges a notice against its registry as it stood before the batch, so the snapshot
         # of the change it announces must never go up in an earlier one (sminos_visibility).
         own = self.writers(own=True, live=live)
+        if len(self.indexes) > len(own):
+            listed = {path for _, path in own.values()}
+            self.indexes = {path: idx for path, idx in self.indexes.items() if path in listed}
         notices = {held[2] for held in self.files.values() if held[4] == "unlisted"}
         for writer, (last, path) in sorted(own.items(), key=lambda kv: (kv[0] not in notices, kv[0])):
             if not self.own(writer):

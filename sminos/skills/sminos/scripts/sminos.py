@@ -13392,9 +13392,9 @@ def _own_events(project, session, store="log", listed=None, identity=None, unrea
 # (two reads of one file store what each read, either a valid start for the next).
 _OWN_FILES = {}
 _OWN_FILES_LOCK = threading.Lock()
-OWN_FILES_MAX = 4096
+OWN_FILES_MAX = 1024   # a file each seat-less recipient pushed to lately: hundreds on a fleet
 _OWN_STATS = {"bytes": 0, "whole": 0, "appends": 0}   # what own_membership read: its flatness test counts it
-OWN_GUARD = 4096   # the last line before the offset (at most this much of it), checked when a file grew: it names
+OWN_GUARD = 1024   # the last line before the offset (at most this much of it), checked when a file grew: it names
 #                    its writer and seq, so a file rewritten or shrunk and grown back is a whole read
 OWN_HEAD = 512     # and the file's first bytes
 
