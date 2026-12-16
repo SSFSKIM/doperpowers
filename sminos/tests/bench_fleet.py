@@ -856,7 +856,9 @@ class Run:
         loop = d.get("loop") or {}
         if not loop:
             return None
-        keep = ("readyMs", "drainMs", "inputsMs", "firstMs", "firstDeliveryMs", "startMs", "resolvedAgain", "whole", "turns", "full", "facts", "nudges", "writerPasses", "batches", "pending")
+        keep = ("readyMs", "aheadMs", "ahead", "drainMs", "inputsMs", "firstMs", "firstDeliveryMs", "startMs",
+                "resolvedAgain", "whole", "turns", "full", "facts", "nudges", "writerPasses", "batches", "pending",
+                "thin")
         return {"pid": d.get("pid"), "age_s": time.time() - d["updated"] if d.get("updated") else None,
                 **{k: loop.get(k) for k in keep}}
 
@@ -1826,8 +1828,9 @@ def first_delivery(run, start, sender, recipient, every=0.2, most=300.0, before=
         f = run.loop_figures()
         return f if f and f["pid"] == run.daemon.pid and f.get("startMs") is not None else None
     loop = run.wait(said, t_spawn + most, 0.5) if run.a.daemon_loop != "tick" else None
-    out.update({k: (loop or {}).get(k) for k in ("readyMs", "drainMs", "inputsMs", "firstMs", "firstDeliveryMs",
-                                                 "startMs")}, start_said_s=(time.time() - t_spawn) if loop else None)
+    out.update({k: (loop or {}).get(k) for k in ("readyMs", "aheadMs", "ahead", "drainMs", "inputsMs", "firstMs",
+                                                 "firstDeliveryMs", "startMs")},
+               start_said_s=(time.time() - t_spawn) if loop else None)
     return out
 
 
