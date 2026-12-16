@@ -167,6 +167,29 @@ class SayTest(Thin):
         self.assertEqual(said[0], said[1])
         self.assertTrue(wait_for(lambda: len([c for c in self.inbox(b) if "from a person" in c]) == 2, 10))
 
+    def test_a_say_from_a_directory_that_is_not_utf8_is_served(self):
+        """A caller whose directory's name is bytes that are not UTF-8 (Linux allows it; APFS refuses the name, so
+        the test skips there): served, the same say as today's, delivered (the events spec's M8: the executor's
+        lines carry such a path losslessly)."""
+        a, _ = self.opened("alpha", inbox=True)
+        b, _ = self.opened("beta", inbox=True)
+        odd = os.path.join(self.root, os.fsdecode(b"sub\xff\xfe"))
+        try:
+            os.mkdir(odd)
+        except OSError as e:
+            self.skipTest("this filesystem refuses a name that is not UTF-8 (%s)" % e)
+        self.start_daemon()
+        code, out, err = self.run_cli("say", "@beta from an odd place", sid=a, cwd=odd)
+        self.assertTrue(self.last_trace().get("served"), self.traced())
+        code0, out0, err0 = self.run_cli("say", "@beta from an odd place", sid=a, cwd=odd, thin=False)
+        self.assertEqual((code, norm(out), norm(err)), (code0, norm(out0), norm(err0)))
+        self.assertEqual(code, 0, err)
+        said = [e for e in self.events() if e.get("text") == "@beta from an odd place"]
+        self.assertEqual(len(said), 2, said)
+        self.assertTrue(wait_for(lambda: len([c for c in self.inbox(b) if "odd place" in c]) == 2, 10))
+        thin = self.thin_figures()
+        self.assertEqual(thin.get("deliver"), 1, thin)
+
     def test_concurrent_callers_each_append_once_and_are_delivered_once(self):
         a, _ = self.opened("alpha", inbox=True)
         b, _ = self.opened("beta", inbox=True)
@@ -504,6 +527,22 @@ def _alive(pid):
 
 class AnswerRules(unittest.TestCase):
     """The loop's rules for which pass answers a served say's ask (sminos_executor.Queries)."""
+
+    def test_a_line_carries_any_str_os_gives_and_gives_it_back_exactly(self):
+        """The executor's lines (both ways: a child's asks, the loop's answers) are ASCII: a path that is not
+        UTF-8 (surrogate escapes, as os gives one) and a lone surrogate go and come back as they were, and the
+        path names the same bytes (the events spec's M8; it was an encoding error before)."""
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        msg = {"t": "deliver", "scripts": os.fsdecode(b"/tmp/s\xff/scripts"), "q": "caf\u00e9 \ud800", "n": 1}
+        X._send(a, msg)
+        line = b.recv(65536)
+        self.assertTrue(line.endswith(b"\n"))
+        line.decode("ascii")
+        got = json.loads(line)
+        self.assertEqual(got, msg)
+        self.assertEqual(os.fsencode(got["scripts"]), b"/tmp/s\xff/scripts")
 
     def test_z_the_scripts_digest_takes_a_name_that_is_not_utf8_by_its_bytes(self):
         """A file name the filesystem holds as bytes that are not UTF-8 (a str with surrogate escapes here, as

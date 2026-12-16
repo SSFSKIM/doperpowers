@@ -1066,10 +1066,12 @@ class Link:
         self.nudge_at = None      # monotonic: a nudge naming nothing, not accounted for yet (nudged)
         self.specific_at = -1e9   # monotonic: the last specific fact the feed told
         self.fanout_at = -1e9     # monotonic: the last fan-out of a nudge
+        self.owner = threading.get_ident()   # the thread that serves the link, and takes the feed
         if feed is not None:
             self.plane.fed = True
             self.plane.fresh = self.sync_now
             self.fed_rows(None)
+            sminos.SESSION_HOMES[:] = [self.session_homes]
         self.handlers = {"welcome": self.on_welcome, "have": self.on_have,
                          "events": self.on_events, "resend": self.on_resend, "refused": self.on_refused,
                          "part": self.on_part, "subscribe": self.on_subscribe, "unsubscribe": self.on_unsubscribe,
@@ -1116,8 +1118,26 @@ class Link:
     def close(self):
         if self.close_lanes() and self.ended():
             log("the uplink is ending during a write: the connection is closed")
+        if sminos.SESSION_HOMES == [self.session_homes]:
+            sminos.SESSION_HOMES[:] = []
         self.leaving.ended()
         self.plane.close()
+
+    def session_homes(self, sid):
+        """sminos.SESSION_HOMES in the uplink (the events spec's M8): the
+        homes of the projects the feed says may hold a membership event of
+        the session's own (Feed.session_projects), so member_project_now
+        (an upload's channel senders, a reach ask's sender) reads the
+        session's files in those alone, each afresh, not in every project
+        known here; None (every project read) on any thread but the one
+        that takes the feed, and before its first baseline."""
+        if self.feed is None or threading.get_ident() != self.owner:
+            return None
+        pids = self.feed.session_projects(sid)
+        if pids is None:
+            return None
+        root_ = sminos.projects_root()
+        return {os.path.abspath(os.path.join(root_, pid)) for pid in pids if sminos.valid_name(pid)}
 
     def dispatch(self, frame, stream):
         t = frame.get("t") if isinstance(frame, dict) else None

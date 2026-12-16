@@ -849,7 +849,10 @@ def notice_former_writers(project, view, record):
     the host), and only that session can load newer code. An event under a
     former name that carries a code came from the hub, from another machine
     enrolled under that name: no sign. The writers said are kept in
-    `record`."""
+    `record`, and with the projection's cursors, so are those whose late
+    events were all the hub's as of their latest ts (`former_checked`:
+    the log is read for one again only once that ts moves, the events
+    spec's M8)."""
     former = sminos.machine_identity()[1]
     since = enrolled_at() if former else None
     if since is None:
@@ -858,17 +861,29 @@ def notice_former_writers(project, view, record):
     said = [w for w in said if isinstance(w, str)] if isinstance(said, list) else []
     names = tuple(sorted(former))
     latest = view.events.writer_latest() if hasattr(view.events, "writer_latest") else None
+    due = None
     if latest is not None:
         # The projection's cursors: a writer under a former name not said yet whose latest ts is a second past
-        # the enrollment, or nothing of the log is read. Every rolling full turn of a hub project reached here
-        # (M7). A ts is a fixed-width UTC string (sminos.now), so one past `after` sorts at or above it, and the
-        # writer's highest sorts above that.
+        # the enrollment and past what the last read of it found all the hub's, or nothing of the log is read.
+        # Every rolling full turn of a hub project reached here (M7). A ts is a fixed-width UTC string
+        # (sminos.now), so one past `after` sorts at or above it, and the writer's highest sorts above that.
         after = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since + 1))
-        if not any(w.partition("/")[0] in former and w not in said and str(ts) >= after for w, ts in latest.items()):
+        checked = record.get("former_checked")
+        checked = {w: t for w, t in checked.items() if isinstance(t, str)} if isinstance(checked, dict) else {}
+        due = {w: str(ts) for w, ts in latest.items()
+               if w.partition("/")[0] in former and w not in said and str(ts) >= after and str(ts) > checked.get(w, "")}
+        if not due:
             return
     late = sminos.log_memo(view.events, ("former writers", names, since),
                            lambda events: late_former_writers(events, names, since))
     late = {w: e for w, e in late.items() if w not in said}
+    if due is not None:
+        # Read, and late events of these none of this machine's (each carries `mac`: the hub's): not read for
+        # again until the writer's latest ts moves. The record keeps only writers of the log's former names.
+        for w, ts in due.items():
+            if w not in late:
+                checked[w] = ts
+        record["former_checked"] = {w: t for w, t in checked.items() if w in latest}
     if not late:
         return
     me = sminos.host_name()

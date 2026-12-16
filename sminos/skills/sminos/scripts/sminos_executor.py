@@ -145,7 +145,12 @@ def peer(conn):
 
 
 def _send(conn, msg):
-    conn.sendall((json.dumps(msg, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8"))
+    """One line of JSON, ASCII alone: every str goes as written, a path
+    that is not UTF-8 too (a str with surrogate escapes, as os gives it,
+    each one a \\u escape that json.loads gives back exactly, and that os
+    takes back as the same bytes); no str can fail to encode (the events
+    spec's M8)."""
+    conn.sendall((json.dumps(msg, separators=(",", ":")) + "\n").encode("ascii"))
 
 
 def pack(value):

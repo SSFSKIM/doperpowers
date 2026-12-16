@@ -616,6 +616,54 @@ class Feed:
         self.source = None       # the Client or the Local
         self.stats = {"baselines": 0, "gaps": 0, "epochs": 0, "deltas": 0, "touches": 0, "syncs": 0, "dropped": 0}
         self.syncs = 0
+        self.homes = {}          # session → the projects whose rows hold it (session_projects)
+        self.written = {}        # session → the projects a touch named a writer file of its own in, kept
+
+    def _index(self, pid, old, new):
+        """`homes` moved from a project's rows `old` to `new`."""
+        for sid in _row_sessions(old) - _row_sessions(new):
+            held = self.homes.get(sid)
+            if held is not None:
+                held.discard(pid)
+                if not held:
+                    del self.homes[sid]
+        for sid in _row_sessions(new):
+            self.homes.setdefault(sid, set()).add(pid)
+
+    def _wrote(self, msg):
+        sid = _own_touch(msg)
+        if sid:
+            self.written.setdefault(sid, set()).add(msg["project"])
+
+    def session_projects(self, sid):
+        """The ids of the projects whose logs may hold a membership event of
+        the session's own (sminos.SESSION_HOMES's answer in the uplink, as
+        the member layer's own_homes is daemon run's): those whose rows, as
+        the feed gave them, hold it (`here`: it joined there from this
+        machine; a member; a departure), every project a touch named a
+        writer file of its own in since this feed began, and the same of
+        what has come and is not taken yet; None before a baseline (every
+        project is read). The rows are daemon run's member layer's, so a
+        membership the layer has folded is here; a write it has not been
+        told of yet is the window, as own_homes's, and a project that
+        layer could not read gives no rows (an unstrict scan skips what it
+        cannot read)."""
+        if self.gen is None:
+            return None
+        out = set(self.homes.get(sid, ())) | self.written.get(sid, set())
+        with self.inbox.cv:
+            pending = list(self.inbox.q)
+        for msg in pending:
+            t = msg.get("t")
+            if t == "rows" and sid in _row_sessions(msg.get("rows")):
+                out.add(msg.get("project"))
+            elif t == "touch" and _own_touch(msg) == sid:
+                out.add(msg.get("project"))
+            elif t == "baseline":
+                for pid, rows in (msg.get("rows") or {}).items():
+                    if sid in _row_sessions(rows):
+                        out.add(pid)
+        return {pid for pid in out if isinstance(pid, str)}
 
     def take(self):
         """What came since the last take, applied: a Change."""
@@ -636,6 +684,9 @@ class Feed:
                 self.epoch, self.gen = msg.get("epoch"), msg.get("gen")
                 self.live = dict(msg.get("live") or {})
                 self.rows = dict(msg.get("rows") or {})
+                self.homes = {}
+                for pid, rows in self.rows.items():
+                    self._index(pid, None, rows)
                 ch.rebased = True
                 continue
             if t == "synced":
@@ -663,6 +714,7 @@ class Feed:
                 ch.live.add(sid)
             elif t == "rows":
                 pid, rows = msg.get("project"), msg.get("rows")
+                self._index(pid, self.rows.get(pid), rows)
                 if rows is None:
                     self.rows.pop(pid, None)
                 else:
@@ -670,6 +722,7 @@ class Feed:
                 ch.rows.add(pid)
             elif t == "touch":
                 self.stats["touches"] += 1
+                self._wrote(msg)
                 ch.touches.append(msg)
         return ch
 
@@ -685,6 +738,30 @@ class Feed:
     def close(self):
         if self.source is not None:
             self.source.close()
+
+
+def _own_touch(msg):
+    """The session a `touch` of a project's log names a writer file of its
+    own of (`projects/<id>/log/<host>.<session>….jsonl`), or None."""
+    path, pid = msg.get("path"), msg.get("project")
+    if msg.get("cls") != "log" or not isinstance(path, str) or not isinstance(pid, str):
+        return None
+    parts = path.split("/")
+    if len(parts) != 4 or parts[0] != "projects" or parts[1] != pid or parts[2] != "log":
+        return None
+    return sminos.sibling_module("sminos_members").file_session(parts[3])
+
+
+def _row_sessions(rows):
+    """The sessions a project's rows object names: its members, `here` and
+    `left` (here holds them all as the producer writes it; each read)."""
+    if not isinstance(rows, dict):
+        return set()
+    out = set()
+    for k in ("members", "here", "left"):
+        if isinstance(rows.get(k), dict):
+            out.update(s for s in rows[k] if isinstance(s, str))
+    return out
 
 
 class Change:
