@@ -616,6 +616,51 @@ class SeatNames(test_threads.Machine):
         self.assertTrue(loop.evidence_stale, "the move is the loop's to take again")
         self.assertEqual(sorted(p.id for p in names), self.fresh_ids([seat]))
 
+    def test_a_call_checks_its_seats_once_and_sees_every_write_completed_before_it(self):
+        """E7's freshness is against every write completed before the call: a call's first ask checks the seats'
+        directories, its later asks take that check (a qualified say asks twice: names_channel, then resolve);
+        an edit made before the call is in both answers, and another call checks again and sees an edit made
+        after the first call's check."""
+        from unittest import mock
+        root = self.repo("design-co")
+        subprocess.run([sys.executable, "-B", os.path.join(SCRIPTS, "sminos.py"), "project", "init", "--name",
+                        "design"], cwd=root, check=True, capture_output=True)
+        seat = {"cwd": root, "current": "", "group": "g", "alias": "a"}
+        sminos.forget_caches()
+        sminos.seat_project(seat)   # the loop's kept resolution, made before the edit
+        loop, q = self.queries([seat])
+        q._names()
+        smns = os.path.join(root, ".smns")
+
+        def edit(name):
+            with open(smns) as f:
+                d = json.load(f)
+            d.update(project="0c8cbeea-b4a5-4fab-aad6-ea0a6ef8e6d%d" % len(name), name=name)
+            time.sleep(0.01)
+            with open(smns, "w") as f:
+                json.dump(d, f)
+
+        edit("renamed")   # completed before the call
+        loop_mod = sminos.sibling_module("sminos_loop")
+        signed = []
+        real = loop_mod.resolution_sig
+        call, other = "a" * 32, "b" * 32
+        with mock.patch.object(loop_mod, "resolution_sig", lambda d, memo=None: signed.append(d) or real(d, memo)):
+            first = [p.name for p in q._names(call=call)]
+            n = len(signed)
+            self.assertGreater(n, 0, "the call's first ask checks the seats")
+            second = [p.name for p in q._names(call=call)]
+            self.assertEqual(len(signed), n, "its second ask takes that check")
+            self.assertIn("renamed", first)
+            self.assertIn("renamed", second, "a write completed before the call, in both answers")
+            edit("again")   # after the first call's check
+            self.assertIn("again", [p.name for p in q._names(call=other)], "another call checks again")
+            self.assertGreater(len(signed), n)
+            self.assertNotIn(call, [c for c in q.calls if not q.checked(c)])
+            self.assertFalse(q.checked("not-a-token"))
+            loop.inputs.seats = list(loop.inputs.seats)   # the loop read its seats again: no call's check stands
+            self.assertFalse(q.checked(call))
+
     def test_a_seat_relocated_before_the_first_ask_is_resolved_where_it_is(self):
         """The loop resolved the seat from its transcript's launch directory; then the engine appends a
         `relocated` row naming another (another project's checkout), which moves no .smns or git anywhere: the
