@@ -2085,6 +2085,13 @@ class StartFlat(Rig):
                 return real(home, *a, **k)
             return call
         loop.deliveries.submit = submit
+        self.turns_taken = []
+        real_turn = loop.turn
+
+        def turn(q, kind, *a, **k):
+            self.turns_taken.append((q.id, kind))
+            return real_turn(q, kind, *a, **k)
+        loop.turn = turn
         with mock.patch.dict(os.environ, env), \
                 mock.patch.multiple(logs, **{x: watched(x) for x in ("info", "memberships", "lineage", "delivery",
                                                                      "writer_latest", "log_generation")}):
@@ -2119,6 +2126,14 @@ class StartFlat(Rig):
         self.assertEqual(unread, [])
         self.assertEqual(read, 1, "its full turn joined it, its delivery handed over, before the rest was read")
         self.assertNotIn(self.p.id, loop.backlog)
+
+    def test_a_quiet_project_here_takes_one_full_turn_at_the_start(self):
+        """Its full turn ahead of the baseline settles what its read ahead asked for: the drain after it brings no
+        second one (outside the slice's budget), since nothing of it moved since."""
+        import sminos_loop as mod
+        _, _, _, loop = self.start(5)
+        self.assertEqual([k for q, k in self.turns_taken if q == self.p.id], [mod.LOG, mod.FULL],
+                         "its start's log turn and one full turn")
 
     def test_the_lever_reads_every_project_first(self):
         _, read, unread, _ = self.start(30, SMINOS_START_AHEAD="0")

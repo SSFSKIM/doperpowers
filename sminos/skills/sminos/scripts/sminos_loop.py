@@ -1014,6 +1014,10 @@ class Loop:
             if time.monotonic() - began > START_SLICE:
                 break   # the rest are start_owed's, first in the backlog
             if set(self.logs.delivery(p.home).recipients()) & set(self.inputs.local(p)):
+                # The turn its read ahead queued (rows_moved, log_moved) is this one: taken now, so a quiet
+                # project takes no second full turn after the drain; what this turn queues stays owed.
+                self.turns.pop(pid, None)
+                self.scoped.pop(pid, None)
                 ok = self.turn(p, FULL)
                 self.settled(("project", pid), ok, FULL)
                 if ok:
