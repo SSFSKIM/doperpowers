@@ -36,7 +36,7 @@ Terms:
 - [x] (2026-12-14) M5 — bridges and the Task Board (switched; item 2's per-session residual measured at live 3 in a quiet window; Outcomes, M5).
 - [x] (2026-12-15) M6 — the thin CLI (served by `daemon run`'s executor; item 7 proved; item 4's `say` leg measured only in the test home, sequential, on macOS: its active-scenario proof on both platforms moved to M7 by the MacBook's load, as the design session ruled; Outcomes, M6).
 - [x] (2026-12-16) M7 — the residue: reads that grow with history or fleet (component proofs; each fix flat, or its remaining scaling stated as inherent — a registration's and a known file's stat — or taken by M8 — a qualified say's per-seat-directory check, the start's joins before the baseline, the executor's RSS — as the design session ruled; Outcomes, M7).
-- [x] (2026-12-17) M8 — scale acceptance: Linux at full scale on GitHub-hosted runners (items 1, 3, 5, 6, 9–11 proved; item 2's 1% and item 4's local, inbound and say bars measured and not met, the owner's ruling pending); the macOS full-scale run pending on the owner's board (t142) and the remote trace not proved (its plan and prerequisites recorded); levers tuned by measurement, each with its rollback (Outcomes, M8).
+- [x] (2026-12-17) M8 — scale acceptance: Linux at full scale on GitHub-hosted runners (items 1, 3, 5, 6, 9–11 proved; item 2 met on Linux under the bar as the owner restated it on 2026-12-17, with the fixed part's mean at 1.35% against 1.5%; item 4's local, inbound and say bars not met, and kept as goals by the owner's ruling, with the redesigns as tickets); the macOS full-scale run pending on the owner's board (t142) and the remote trace not proved (its plan and prerequisites recorded); levers tuned by measurement, each with its rollback (Outcomes, M8).
 - [ ] M9 — retire the old paths (after at least a week of soak on the owner's Mac with no rollback lever used).
 
 ## Architecture & Binding Commitments
@@ -252,7 +252,7 @@ The commands below are created by M0 and written back here as it lands. Each ite
    - **Hot path:** no hot polling scales with the fleet, and the hot-path cost of `daemon run` plus the uplink does not grow from 30 to 300 sessions.
    - **Coverage pass:** its amortized cost (E6), which necessarily scales with what is known, is reported on its own.
    - **Per session:** each session's residual (its mod's in-process stats, real leases and heartbeats) is bounded and stated.
-   - **Whole machine:** the quiet 300-session, 1,000-project machine, coverage passes included, stays under 1% of one core.
+   - **Whole machine:** on the quiet 300-session, 1,000-project machine, coverage passes included, `daemon run` plus the uplink stay under 1.5% of one core, with the coverage pass's amortized share reported on its own. On top of that is a per-session residual (the session's bridge child) of at most 0.005% of one core per live session on Linux and 0.012% on macOS, about 1.5% and 3.6% at 300. *Restated by the owner (2026-12-17) from "stays under 1% of one core".* M8 measured the bridges, one Python child per session, at 0.003–0.004% each on Linux and 0.008–0.010% on macOS, with their own Python work negligible. Under 1% at 300 would need a shared bridge host, a redesign left to a ticket (#900).
 3. **Active.** CPU per delivered change stays flat (within 1.5×) as unrelated fleet size and hot-log length each grow 10×. This holds for ordinary incremental work, not for necessary fan-out or repair. Tail latency and backlog are reported under contention.
 4. **Latency**, p95 with tails, on both platforms, under the active scenario's contention. Each leg is the part sminos controls.
    - Outbound and local:
@@ -829,7 +829,7 @@ Today's code launched 15 processes a second at 300 live. M8 launches none while 
     - `--bridge-profile`;
     - the loop's and the uplink's figures as deltas over each window;
     - the executor as its own role, its child's CPU counted once.
-- **Item 2 (quiet): measured on Linux under the unchanged bar, not met at 300; the owner's ruling pending.**
+- **Item 2 (quiet): met on Linux under the bar as the owner restated it (2026-12-17; Acceptance, item 2). Under the 1% it replaced, it was not met at 300.** The fixed part, `daemon run` plus the uplink, was 1.20% of a core in round 5's first run and 1.50% in its second, which is at the bar rather than under it. The mean is 1.35%. The spread comes mostly from whether one or two coverage passes fell in the 60 s window, and the amortized pass is one per 60 s, so the mean is the fair figure. t142's run at 300 is the next reading. The per-session residual is 0.003–0.004% on Linux, against 0.005%.
   - **Whole machine at 300 live, 1,000 projects: 2.12% of a core** (`daemon run` 0.52, uplink 0.68, bridges 0.92). A second run measured 2.80% (0.75 / 0.75 / 1.30), and round 2 measured 2.77%. The spread is about ±0.4, mostly from whether one or two coverage passes fall in the window. The bar is 1%.
   - At 30 live: 0.90% (0.42 / 0.35 / 0.13). With M8's levers off, 300 live was 8.1%.
   - **Hot path: does not grow from 30 to 300.**
@@ -846,7 +846,7 @@ Today's code launched 15 processes a second at 300 live. M8 launches none while 
     - the MacBook at live 3: 0.61% (`daemon run` 0.44);
     - the macOS runner at 30 (round 2): 3.71%, on a VM whose idle load reads 90–136;
     - full scale: pending t142.
-  - The restatement proposed to the owner: `daemon run` plus the uplink under 1.5% on Linux, with the pass's share reported on its own, plus a per-session residual of at most 0.005% of a core on Linux and 0.012% on macOS. The bar in Acceptance is not edited.
+  - The bar as restated (the owner, 2026-12-17): `daemon run` plus the uplink under 1.5% of one core, with the pass's share reported on its own, plus a per-session residual of at most 0.005% of a core on Linux and 0.012% on macOS. The MacBook's live-3 bridges (0.008–0.010%) are within the macOS residual; its fixed part at 300 is t142's.
 - **Item 3 (active): proved on Linux.** CPU per delivered change at 1,000 projects (round 5):
   - fleet 30 → 300 live: `daemon run` 22.7 → 28.2 ms on the short log (1.24×) and 27.5 → 36.6 ms on the long log (1.33×). All of sminos: 28.7 → 38.3 (1.34×) and 33.5 → 47.7 (1.42×).
   - hot log 10×, short → long: 1.21× at 30 and 1.30× at 300.
@@ -854,7 +854,7 @@ Today's code launched 15 processes a second at 300 live. M8 launches none while 
   - Round 1's 1.71× on the short log came from the qualified-say child (below), which also loaded the window.
   - Tail latency and backlog under contention are item 4's and item 9's rows.
   - macOS: pending t142.
-- **Item 4 (latency): measured on Linux under the unchanged bars; local, inbound and say not met; the owner's ruling pending.** p95 under the active scenario, with a 10-member channel beside it (round 5):
+- **Item 4 (latency): measured on Linux. Local, inbound and say do not meet their bars. The owner kept the bars as goals (2026-12-17): they are recorded as not met, and the redesigns that would close them are tickets: a resident CLI (#901), delivery off the single loop (#902), seat directories kept fresh by watch (#903).** p95 under the active scenario, with a 10-member channel beside it (round 5):
 
   | leg (bar) | 30 live, p50 / p95 | 300 live, p50 / p95 |
   |---|---|---|
@@ -946,7 +946,7 @@ Today's code launched 15 processes a second at 300 live. M8 launches none while 
 **Not proved, and why:**
 - **macOS at full scale** (items 1–4 at 300 on the MacBook): pending t142, at a time the owner names. The commands are in the PR.
 - **The remote trace:** above.
-- **Item 2's 1% and item 4's local, inbound and say bars on Linux:** measured, not met, the owner's ruling pending.
+- **Item 4's local, inbound and say bars on Linux:** not met. The owner kept them as goals (2026-12-17), and their redesigns are tickets #901–#903.
 - **A flip's cost from 30 to 300 live, and the store-rewrite frequency:** not measured. No window or profile pointed at either.
 
 **Review** (`doperpowers:review-code`, high, three rounds, then medium on the last wave).
@@ -967,7 +967,7 @@ Today's code launched 15 processes a second at 300 live. M8 launches none while 
 
 **Facts M9 builds on:**
 - **The levers M8 added:** `SMINOS_REQUESTS_ONLY`, `SMINOS_BRIDGE_BEAT`, `SMINOS_PEER_REREAD`. `SMINOS_BRIDGE_BEAT` lives in sessions' environments, not only `service_env`, so the soak's check must read both.
-- **Item 2's and item 4's bars** await the owner's ruling. M9 removes paths, not bars.
+- **Item 2's and item 4's bars** are settled by the owner (2026-12-17). Item 2 is restated; item 4's bars are kept as goals and recorded as not met. M9 removes paths, not bars.
 - **What M8 records as not proved** (above) is M9's to settle first or carry on, with the macOS full-scale run first.
 - **The bench workflow stays for re-runs:** push to `bench/sminos/<name>` with a matrix in `sminos/tests/bench-matrix.json`. It never runs on a PR. Its artifacts are public, synthetic figures only.
 
