@@ -3603,19 +3603,9 @@ def _membership_in_effect(session, unread=None):
     are now (last_project's scan); None for none. `unread`, a list (FV3's
     K10, membership_in_effect_strictly): the same scan and the same fold,
     each registration, listing and file read from disk now, and what is
-    there and could not be read added to it rather than skipped.
-
-    Read without `unread`, the scan reads only the logs the process's
-    member layer says may hold an event of the session's own
-    (SESSION_HOMES: `daemon run`'s loop, or the uplink's feed), as a join's
-    moved_here does, so the uplink's channel senders and reach asks
-    (member_project_now) do not grow with the projects known here (the
-    events spec's M8); a strict read, whose callers act on its absence,
-    still reads every project."""
-    homes = SESSION_HOMES[0](session) if SESSION_HOMES and unread is None else None
-    pids = sorted({os.path.basename(h) for h in homes}) if homes is not None else _project_dirs(unread)
+    there and could not be read added to it rather than skipped."""
     best, at = None, ""
-    for pid in pids:
+    for pid in _project_dirs(unread):
         # A channel is no session's project (CH1): an older copy's `join` into one is a move to read past.
         p = _registered_here(pid, unread) if not is_channel_id(pid) else None
         last = threads_module().in_effect(_own_events(p, session, unread=unread)) if p is not None else None
@@ -6502,8 +6492,7 @@ PRESENCE = []
 # [fn(session) -> a set of project homes, or None]: the logs that may hold an event of the session's own, from
 # `daemon run`'s member layer (sminos_loop.Loop.session_homes: a superset, drained first), so a join's
 # moved_here reads the session's files in those alone, not in every project known here (the events spec's M7: a
-# join's cost does not grow with the fleet), and _membership_in_effect's unstrict scan the same (M8; in the uplink,
-# sminos_uplink.Link.session_homes, from its feed); None, or empty, every project is read.
+# join's cost does not grow with the fleet); None, or empty, every project is read.
 SESSION_HOMES = []
 
 

@@ -1104,7 +1104,7 @@ class Queries:
                     return self._one(found)
             return {"t": "today", "why": "none"}
         if short:
-            return self.org_ids(name, short)
+            return self.org_ids(name, short, link)
         if not ask.get("home"):
             return {"t": "today", "why": "no project"}
         home = unpack(sminos.Project, ask["home"])
@@ -1122,9 +1122,9 @@ class Queries:
             return self._one(found)
         # No alias of the sender's project: today's code reads the name as a short or a session id across every
         # project known here next (alias=False).
-        return self.org_ids(name, "")
+        return self.org_ids(name, "", link)
 
-    def org_ids(self, name, short):
+    def org_ids(self, name, short, link=None):
         """`@alias#short` (`short`), or a bare `@short` or session id
         (`name`, no `short`) that no alias of the sender's project answers
         to: _resolve_tag's org-wide lookup (one_per_session of match_members
@@ -1164,12 +1164,14 @@ class Queries:
             return {"t": "today", "why": "unread"}
         homes, _sessions = got
         self.stats["org ids"] += 1
-        scope = {p.id: p for p in sminos.org_scope()}
+        # The seats' launch directories and their .smns checked as every ask's are (_names): a seat whose
+        # project moved is resolved again before the views say whom its members shadow.
+        self._names(None, link)
+        pids = {os.path.basename(home) for home in homes}
         views = {}
-        for home in sorted(homes):
-            p = scope.get(os.path.basename(home))
-            if p is None:
-                continue   # retired by the org, left this machine, or no registration: not in the scope
+        for p in sminos.org_scope():   # in its own order: one_per_session keeps the first of a tie, as today's
+            if p.id not in pids or p.id in views:
+                continue   # no member there answers by its id; or retired by the org, left this machine
             v = self._view(p)
             if v is None:
                 return {"t": "today", "why": "unread"}

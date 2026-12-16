@@ -1673,6 +1673,15 @@ class Units(Rig):
             os.environ.pop("SMINOS_DAEMON_LOOP", None)
             self.assertNotIn("SMINOS_DAEMON_LOOP", self.daemon.service_env())
 
+    def test_the_service_carries_m8s_levers_to_the_sessions_it_launches(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"SMINOS_BRIDGE_BEAT": "every", "SMINOS_REQUESTS_ONLY": "0"}):
+            env = self.daemon.service_env()
+        self.assertEqual((env.get("SMINOS_BRIDGE_BEAT"), env.get("SMINOS_REQUESTS_ONLY")), ("every", "0"))
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(sminos.launch_env({"model": "x"}).get("SMINOS_BRIDGE_BEAT"), "every",
+                             "a session the service launches posts every beat")
+
 
 class HistoryFlat(Rig):
     """M7 of the events spec: the rolling full turn of a project whose local member has a final record and a
@@ -1794,12 +1803,12 @@ class HistoryFlat(Rig):
             look()
             self.assertEqual((logs.stats["whole"], len(said)), (1, 1), "said: never read again for it")
             # A writer under a former name whose late events all came from the hub (they carry `mac`): read once,
-            # never said, and not read again until its latest ts moves (the events spec's M8).
+            # never said, and not read again until its file moves (the events spec's M8).
             w2 = "oldname/" + olds[1]
 
-            def hub_event(text, mac=True):
+            def hub_event(text, mac=True, ts=None):
                 with open(sminos.writer_path(self.p, w2), "a") as f:
-                    f.write(json.dumps({"ts": sminos.now(ms=True), "writer": w2, "seq": 10 ** 6 + len(text),
+                    f.write(json.dumps({"ts": ts or sminos.now(ms=True), "writer": w2, "seq": 10 ** 6 + len(text),
                                         "session": olds[1], "kind": "say", "text": text,
                                         **({"mac": "x" * 8} if mac else {})}) + "\n")
                 logs.sync(self.p)
@@ -1808,13 +1817,16 @@ class HistoryFlat(Rig):
             self.assertEqual((logs.stats["whole"], len(said)), (2, 1), "the hub's late event: read once, not said")
             for _ in range(3):
                 look()
-            self.assertEqual(logs.stats["whole"], 2, "the same latest ts: never read again")
+            self.assertEqual(logs.stats["whole"], 2, "nothing of it moved: never read again")
             time.sleep(0.002)
             hub_event("from the hub again")
             look()
-            self.assertEqual((logs.stats["whole"], len(said)), (3, 1), "its latest moved: read again")
+            self.assertEqual((logs.stats["whole"], len(said)), (3, 1), "its file moved: read again")
             time.sleep(0.002)
-            hub_event("this machine's", mac=False)
+            # One of this machine's whose ts is a second earlier than the hub's last (a skewed clock), still past
+            # the enrollment: the writer's latest ts does not move, its file does, and it is said.
+            earlier = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 1)) + ".000Z"
+            hub_event("this machine's", mac=False, ts=earlier)
             look()
             self.assertEqual((logs.stats["whole"], len(said)), (4, 2), "one of this machine's: said")
             self.assertEqual(record.get("former_writers"), [w, w2])
@@ -1906,7 +1918,7 @@ class FleetFlat(Rig):
 
 
 class OwnFleet(Rig):
-    """A fleet of registered checkouts and one session's own events in them (JoinFlat, MembershipFlat)."""
+    """A fleet of registered checkouts and one session's own events in them (JoinFlat)."""
 
     SID = "11111111-2222-4333-8444-555555555555"
 
@@ -2036,141 +2048,6 @@ class JoinFlat(OwnFleet):
         self.assertLess(figures[300], max(figures[30], 0.0005) * 3.0, figures)
 
 
-class MembershipFlat(OwnFleet):
-    """M8 of the events spec (the M7 residue): the uplink's look at the project a session is a member of now
-    (sminos.member_project_now, through _membership_in_effect: an upload's channel senders, a reach ask's
-    sender) reads the session's own files only in the projects its feed says may hold a membership of its own
-    (sminos_feed.Feed.session_projects, the uplink's SESSION_HOMES), not in every project known here; its answer
-    is the one a read of every project gives, and a strict read still reads them all."""
-
-    def feed_of(self, projects, logs):
-        """A feed whose baseline is the rows daemon run's producer would give (each project's `here`)."""
-        import sminos_feed
-        logs.sync_all()
-        rows = {}
-        for p in projects:
-            here = sminos_feed.here_of(logs.info(p.home) or {})
-            if here:
-                rows[p.id] = {"members": {}, "here": here, "left": {}, "at": 0}
-        feed = sminos_feed.Feed()
-        feed.source = object()
-        feed.inbox.put({"t": "baseline", "v": 1, "epoch": "e", "gen": 1, "live": {}, "rows": rows})
-        feed.take()
-        return feed
-
-    def hook(self, feed):
-        root_ = sminos.projects_root()
-        return lambda sid: (None if feed.session_projects(sid) is None
-                            else {os.path.abspath(os.path.join(root_, pid)) for pid in feed.session_projects(sid)})
-
-    def compare(self, projects, logs, feed=None):
-        from unittest import mock
-        sminos.SESSION_HOMES[:] = []
-        sminos.forget_caches()
-        whole = sminos.member_project_now(self.SID)
-        feed = feed or self.feed_of(projects, logs)
-        sminos.SESSION_HOMES[:] = [self.hook(feed)]
-        read = []
-        real = sminos._own_events
-        with mock.patch.object(sminos, "_own_events", lambda p, sid, *a, **k: read.append(p.id) or real(p, sid, *a, **k)):
-            sminos.forget_caches()
-            hooked = sminos.member_project_now(self.SID)
-        ids = lambda p: p.id if p is not None else None
-        return ids(whole), ids(hooked), read
-
-    def test_the_answer_is_every_project_reads_through_joins_and_moves(self):
-        projects, logs = self.setup_fleet(12)
-        a, b, c = projects[2], projects[6], projects[9]
-        self.assertEqual(self.compare(projects, logs)[:2], (None, None), "no membership anywhere")
-        self.own(a, "joined")
-        whole, hooked, read = self.compare(projects, logs)
-        self.assertEqual((whole, hooked), (a.id, a.id))
-        self.assertEqual(read, [a.id], "its one log read")
-        self.own(b, "joined")
-        self.own(a, "retired", reason="moved", project=b.id)
-        whole, hooked, read = self.compare(projects, logs)
-        self.assertEqual((whole, hooked), (b.id, b.id), "moved to b")
-        self.assertNotIn(c.id, read)
-        self.own(b, "retired", reason="moved", project=c.id)   # a move whose destination's joined is not written
-        self.assertEqual(self.compare(projects, logs)[:2], (None, None))
-        self.own(c, "joined")
-        self.assertEqual(self.compare(projects, logs)[:2], (c.id, c.id))
-        self.own(c, "retired", reason="retire")
-        self.assertEqual(self.compare(projects, logs)[:2], (None, None), "retired into nothing")
-
-    def test_a_join_the_feed_has_not_folded_is_in_the_answer_by_its_touch(self):
-        """The rows lag the write: the touch naming the session's own writer file in the new project, taken or
-        still in the inbox, puts that project in the answer."""
-        import sminos_feed
-        projects, logs = self.setup_fleet(8)
-        a, b = projects[1], projects[5]
-        self.own(a, "joined")
-        feed = self.feed_of(projects, logs)   # the baseline: a member of a alone
-        self.own(b, "joined")
-        name = sminos.writer_id(self.SID).replace("/", ".") + ".jsonl"
-        touch = {"t": "touch", "gen": 2, "cls": "log", "kind": "changed", "project": b.id,
-                 "path": "projects/%s/log/%s" % (b.id, name)}
-        feed.inbox.put(dict(touch))
-        self.assertEqual(self.compare(projects, logs, feed)[:2], (b.id, b.id), "pending in the inbox")
-        feed.take()
-        self.assertEqual(feed.session_projects(self.SID), {a.id, b.id}, "taken: kept")
-        self.assertEqual(self.compare(projects, logs, feed)[:2], (b.id, b.id))
-        # Another session's file, the host store, a file outside a log: none names this session's membership.
-        for path, cls in (("projects/%s/log/h.%s.jsonl" % (b.id, "0" * 8 + "-0000-4000-8000-" + "0" * 12), "log"),
-                          ("projects/%s/host/%s" % (b.id, name), "host"), ("projects/%s/%s" % (b.id, name), "log")):
-            self.assertNotEqual(sminos_feed._own_touch({"cls": cls, "path": path, "project": b.id}), self.SID, path)
-        self.assertEqual(sminos_feed._own_touch(touch), self.SID)
-
-    def test_no_baseline_and_strict_reads_read_every_project(self):
-        import sminos_feed
-        projects, logs = self.setup_fleet(6)
-        feed = sminos_feed.Feed()
-        self.assertIsNone(feed.session_projects(self.SID), "before a baseline: no answer")
-        self.own(projects[3], "joined")
-        feed = self.feed_of(projects, logs)
-        sminos.SESSION_HOMES[:] = [self.hook(feed)]
-        read = []
-        real = sminos._own_events
-        from unittest import mock
-        with mock.patch.object(sminos, "_own_events", lambda p, sid, *a, **k: read.append(p.id) or real(p, sid, *a, **k)):
-            sminos.forget_caches()
-            best, unread = sminos.membership_in_effect_strictly(self.SID)
-        self.assertEqual((best[0].id, unread), (projects[3].id, []))
-        self.assertLessEqual({p.id for p in projects}, set(read), "a strict read reads every project")
-
-    def test_the_uplink_answers_on_its_own_thread_alone(self):
-        import threading
-        import sminos_uplink
-        projects, logs = self.setup_fleet(4)
-        self.own(projects[1], "joined")
-        link = sminos_uplink.Link.__new__(sminos_uplink.Link)
-        link.feed, link.owner = self.feed_of(projects, logs), threading.get_ident()
-        self.assertEqual(link.session_homes(self.SID), {os.path.abspath(projects[1].home)})
-        other = []
-        t = threading.Thread(target=lambda: other.append(link.session_homes(self.SID)))
-        t.start()
-        t.join()
-        self.assertEqual(other, [None])
-
-    def test_the_look_does_not_grow_with_the_fleet(self):
-        figures = {}
-        for n in (30, 300):
-            projects, logs = self.setup_fleet(n)
-            self.own(projects[3], "joined")
-            feed = self.feed_of(projects, logs)
-            sminos.SESSION_HOMES[:] = [self.hook(feed)]
-            best = None
-            for _ in range(5):
-                sminos.forget_caches(keep_resolution=True)
-                sminos.known_logs()
-                t0 = time.process_time()
-                self.assertEqual(sminos.member_project_now(self.SID).id, projects[3].id)
-                took = time.process_time() - t0
-                best = took if best is None else min(best, took)
-            figures[n] = best
-        self.assertLess(figures[300], max(figures[30], 0.0005) * 3.0, figures)
-
-
 class LiveStub(Stub):
     """Stub, with these live sessions (their engine records) as the session layer would hold them."""
 
@@ -2260,7 +2137,7 @@ class StartFlat(Rig):
         loop.turn = turn
         with mock.patch.dict(os.environ, env), \
                 mock.patch.multiple(logs, **{x: watched(x) for x in ("info", "memberships", "lineage", "delivery",
-                                                                     "writer_latest", "log_generation")}):
+                                                                     "writer_marks", "log_generation")}):
             loop.install()
             try:
                 t0.append(time.process_time())

@@ -730,6 +730,20 @@ class ReviewedTest(Engine):
 # ------------------------------------------------------------------ M7 item 5: the pass's listings
 
 
+class RuleTest(unittest.TestCase):
+    """What the waiter tracks by name: a `.tmp` file is a write in flight and is not tracked, but a project's
+    directory may be named so (a checkout `x.tmp`), and its log is watched like any other (M8's review: an
+    org-wide `@alias#short` relies on a new writer there being a fact)."""
+
+    def test_a_project_named_tmp_is_tracked_and_a_tmp_file_is_not(self):
+        import sminos_projection as proj
+        self.assertEqual(proj._rule("projects", "local-x.tmp", True), ("dir", "project"))
+        self.assertIsNone(proj._rule("projects", "local-x.tmp", False))
+        self.assertIsNone(proj._rule("log", "host.sid.jsonl.tmp", False))
+        self.assertEqual(proj._rule("log", "host.sid.jsonl", False)[0], "file")
+        self.assertIsNone(proj._rule("home", "state.json.tmp", False))
+
+
 class QuietPassTest(unittest.TestCase):
     """The coverage pass lists a directory again only when its key moved,
     its last listing was racy or incomplete, or its rolling slice is due;

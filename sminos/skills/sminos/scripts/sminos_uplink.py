@@ -1066,12 +1066,10 @@ class Link:
         self.nudge_at = None      # monotonic: a nudge naming nothing, not accounted for yet (nudged)
         self.specific_at = -1e9   # monotonic: the last specific fact the feed told
         self.fanout_at = -1e9     # monotonic: the last fan-out of a nudge
-        self.owner = threading.get_ident()   # the thread that serves the link, and takes the feed
         if feed is not None:
             self.plane.fed = True
             self.plane.fresh = self.sync_now
             self.fed_rows(None)
-            sminos.SESSION_HOMES[:] = [self.session_homes]
         self.handlers = {"welcome": self.on_welcome, "have": self.on_have,
                          "events": self.on_events, "resend": self.on_resend, "refused": self.on_refused,
                          "part": self.on_part, "subscribe": self.on_subscribe, "unsubscribe": self.on_unsubscribe,
@@ -1118,26 +1116,8 @@ class Link:
     def close(self):
         if self.close_lanes() and self.ended():
             log("the uplink is ending during a write: the connection is closed")
-        if sminos.SESSION_HOMES == [self.session_homes]:
-            sminos.SESSION_HOMES[:] = []
         self.leaving.ended()
         self.plane.close()
-
-    def session_homes(self, sid):
-        """sminos.SESSION_HOMES in the uplink (the events spec's M8): the
-        homes of the projects the feed says may hold a membership event of
-        the session's own (Feed.session_projects), so member_project_now
-        (an upload's channel senders, a reach ask's sender) reads the
-        session's files in those alone, each afresh, not in every project
-        known here; None (every project read) on any thread but the one
-        that takes the feed, and before its first baseline."""
-        if self.feed is None or threading.get_ident() != self.owner:
-            return None
-        pids = self.feed.session_projects(sid)
-        if pids is None:
-            return None
-        root_ = sminos.projects_root()
-        return {os.path.abspath(os.path.join(root_, pid)) for pid in pids if sminos.valid_name(pid)}
 
     def dispatch(self, frame, stream):
         t = frame.get("t") if isinstance(frame, dict) else None
@@ -3576,10 +3556,15 @@ class Link:
         subscribe of a session the rows lack, an RPC's check): at most
         SYNC_WAIT, the rows held meanwhile standing after it."""
         ident = self.feed.sync(project.id)
-        deadline = time.monotonic() + SYNC_WAIT
+        began = time.monotonic()
+        deadline = began + SYNC_WAIT
+        self.figures["syncsWaited"] += 1   # the hold this costs its thread (M8 measures it on the fleet)
         while time.monotonic() < deadline:
             ch = self.take_feed()
             if ident in ch.synced:
+                held = int((time.monotonic() - began) * 1000)
+                self.figures["syncWaitMs"] += held
+                self.figures["syncWaitMaxMs"] = max(self.figures["syncWaitMaxMs"], held)
                 return True
             if self.feed.mode == "standalone":
                 # The uplink's own projection reads at once (Local.sync): no answer is a read that was not whole,
@@ -3588,6 +3573,8 @@ class Link:
                 self.defer(("project", project.id))
                 return False
             self.feed.inbox.wait(max(0.0, min(0.1, deadline - time.monotonic())))
+        self.figures["syncWaitMs"] += int(SYNC_WAIT * 1000)
+        self.figures["syncWaitMaxMs"] = max(self.figures["syncWaitMaxMs"], int(SYNC_WAIT * 1000))
         log("the feed did not answer a read of %s within %g s: its rows as last told" % (project.name, SYNC_WAIT))
         return False
 

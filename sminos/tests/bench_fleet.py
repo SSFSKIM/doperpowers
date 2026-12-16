@@ -632,8 +632,13 @@ def summarize(fig, launches, seconds):
     rows = {}
     for r in SMINOS_ROLES:
         f = fig.get(r, {})
-        cpu = f.get("cpu", 0.0) + (f.get("child_cpu", 0.0) if r != "mods" else 0.0)
-        wakeups = f.get("wakeups", 0.0) + (f.get("child_wakeups", 0.0) if r != "mods" else 0.0)
+        # The executor ignores SIGCHLD (its children reap themselves), and under that disposition what a parent
+        # is charged for them is no measure: Linux discards it, Darwin was measured charging about twice the
+        # child's own. Its per-call children count only as the processes a snapshot found (a call that began
+        # and ended between two is not counted): the thin calls' own cost is not measured by this figure.
+        reaped = r not in ("mods", "executor")
+        cpu = f.get("cpu", 0.0) + (f.get("child_cpu", 0.0) if reaped else 0.0)
+        wakeups = f.get("wakeups", 0.0) + (f.get("child_wakeups", 0.0) if reaped else 0.0)
         if r == "mods":
             cpu += fig.get("stand-ins", {}).get("child_cpu", 0.0)
             wakeups += fig.get("stand-ins", {}).get("child_wakeups", 0.0)
@@ -885,6 +890,7 @@ class Run:
         _, offset = launches_since(self.env.launches, self.offset)
         cli0, calls0, load0 = self.cli_cpu, self.cli_calls, os.getloadavg()[0]
         loop0 = self.loop_figures()
+        up0 = uplink_figures(self)
         t0 = time.time()
         extra = during(t0 + seconds) if during else None
         time.sleep(max(0.0, t0 + seconds - time.time()))
@@ -907,7 +913,15 @@ class Run:
              or not any(r == "uplink" for r, _ in before.values())),
             ("bridges %d of %d" % (sum(1 for r, _ in after.values() if r == "bridges"), self.a.live),
              sum(1 for r, _ in after.values() if r == "bridges") < self.a.live)) if bad]
-        return {"valid": not why, "invalid_why": why, "end": t1, "loop_start": loop0, "loop": self.loop_figures(),"window": t1 - t0, "load1": [load0, os.getloadavg()[0]], "figures": s, "extra": extra,
+        up1 = uplink_figures(self)
+        upd = {k: up1.get(k, 0) - up0.get(k, 0) for k in set(up0) | set(up1)
+               if isinstance(up1.get(k, 0), (int, float)) and isinstance(up0.get(k, 0), (int, float))}
+        loop1 = self.loop_figures()
+        # What the loop did in the window (its counters' moves; waiter.json is rewritten at a pass, so they lag).
+        loopd = {k: loop1[k] - loop0[k] for k in ("turns", "full", "facts", "nudges", "writerPasses", "batches")
+                 if loop0 and loop1 and isinstance(loop0.get(k), int) and isinstance(loop1.get(k), int)}
+        return {"valid": not why, "invalid_why": why, "end": t1, "loop_start": loop0, "loop": loop1,
+                "loop_moved": loopd, "uplink_figures": upd, "window": t1 - t0, "load1": [load0, os.getloadavg()[0]], "figures": s, "extra": extra,
                 "ticks": {"wall": spread([r["wall"] for r in ticks]), "cpu": spread([r["cpu"] for r in ticks])}}
 
     # ----------------------------------------------------------- the sessions
@@ -1148,7 +1162,12 @@ def sc_quiet(run):
     # --profile: `daemon run` and the uplink each profile themselves through most of the window (`sminos daemon
     # profile`, sminos_profile), what has the most time of its own kept as the verb prints it. The profiler's own
     # cost is in the window's figures: a profiled window is for where the time goes, not for how much there is.
-    out = {}
+    # Profiled once the loop's start has ended (startMs) and both have settled: a profile that catches the start's
+    # backlog of full turns says where the start's time goes, not the quiet machine's.
+    until = time.time() + 300
+    while time.time() < until and (run.loop_figures() or {}).get("startMs") is None:
+        time.sleep(2)
+    out = {"settle": settle(run)}
 
     def prof(of):
         r = subprocess.run(run.cli + ["daemon", "profile", "--of", of, "--seconds", "%d" % max(10, run.a.window - 15)],
@@ -1163,7 +1182,8 @@ def sc_quiet(run):
         t.join()
     m["profile"] = out
     for of, text in out.items():
-        print("profile of %s:\n%s" % (of, text), flush=True)
+        if of != "settle":
+            print("profile of %s:\n%s" % (of, text), flush=True)
     return m
 
 
@@ -1897,7 +1917,8 @@ def report(name, m, live):
             s["missed"]))
     for k in ("traffic", "cpu_per_send_s", "appended", "applied", "cpu_per_append_ms", "churned", "saturation",
               "unannounced", "log_events", "same_project", "written", "delivered_in_window", "delivered",
-              "write_errors", "daemon_ms_per_change", "uplink_ms_per_change", "cpu", "loop", "valid"):
+              "write_errors", "daemon_ms_per_change", "uplink_ms_per_change", "cpu", "loop", "loop_moved",
+              "uplink_figures", "valid"):
         if k in m:
             lines.append("  %s: %s" % (k, json.dumps(m[k])))
     return "\n".join(lines)
