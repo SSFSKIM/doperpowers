@@ -644,22 +644,35 @@ class SeatNames(test_threads.Machine):
         loop_mod = sminos.sibling_module("sminos_loop")
         signed = []
         real = loop_mod.resolution_sig
-        call, other = "a" * 32, "b" * 32
+        import types
+        call, other = types.SimpleNamespace(), types.SimpleNamespace()   # two calls' connections (Link)
         with mock.patch.object(loop_mod, "resolution_sig", lambda d, memo=None: signed.append(d) or real(d, memo)):
-            first = [p.name for p in q._names(call=call)]
+            first = [p.name for p in q._names(link=call)]
             n = len(signed)
             self.assertGreater(n, 0, "the call's first ask checks the seats")
-            second = [p.name for p in q._names(call=call)]
+            second = [p.name for p in q._names(link=call)]
             self.assertEqual(len(signed), n, "its second ask takes that check")
             self.assertIn("renamed", first)
             self.assertIn("renamed", second, "a write completed before the call, in both answers")
             edit("again")   # after the first call's check
-            self.assertIn("again", [p.name for p in q._names(call=other)], "another call checks again")
+            self.assertIn("again", [p.name for p in q._names(link=other)], "another call checks again")
             self.assertGreater(len(signed), n)
-            self.assertNotIn(call, [c for c in q.calls if not q.checked(c)])
-            self.assertFalse(q.checked("not-a-token"))
+            self.assertTrue(q.checked(call))
+            self.assertFalse(q.checked(None))
             loop.inputs.seats = list(loop.inputs.seats)   # the loop read its seats again: no call's check stands
             self.assertFalse(q.checked(call))
+            self.assertFalse(q.checked(other))
+            # A first ask whose check fails part-way keeps nothing: the call's next ask checks whole again.
+            failing = types.SimpleNamespace()
+            q.seat_names = {}   # every seat unseen: compared with its kept project after the signatures
+            with mock.patch.object(sminos, "seat_project", side_effect=OSError("a .git file read mid-write")):
+                with self.assertRaises(OSError):
+                    q._names(link=failing)
+            self.assertFalse(q.checked(failing), "a check that failed is not kept")
+            n = len(signed)
+            q._names(link=failing)
+            self.assertGreater(len(signed), n, "checked whole again")
+            self.assertTrue(q.checked(failing))
 
     def test_a_seat_relocated_before_the_first_ask_is_resolved_where_it_is(self):
         """The loop resolved the seat from its transcript's launch directory; then the engine appends a
