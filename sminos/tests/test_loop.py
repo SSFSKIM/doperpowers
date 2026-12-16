@@ -1872,9 +1872,17 @@ class PeerReadKept(Rig):
         with mock.patch.object(sminos.json, "load", side_effect=AssertionError("parsed again")):
             self.assertEqual(ids(later=3), [other["sessionId"]], "held still and unmoved: not parsed again")
         # Written in place, the same size, its mtime put back as it was: the ctime moved, so it is read again.
+        # On a filesystem whose clock is coarse the first rewrite can land in the ctime it already had: write
+        # again until the ctime moves (bounded), so the case is the one named whatever the clock's resolution.
         st = os.stat(path)
-        self.write(path, rec)
-        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        deadline = time.time() + 3
+        while True:
+            self.write(path, rec)
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+            if os.stat(path).st_ctime_ns != st.st_ctime_ns or time.time() > deadline:
+                break
+            time.sleep(0.05)
+        self.assertNotEqual(os.stat(path).st_ctime_ns, st.st_ctime_ns, "the ctime never moved")
         self.assertEqual(ids(later=3), [rec["sessionId"]])
         with mock.patch.dict(os.environ, {"SMINOS_PEER_REREAD": "1"}):
             calls = []
