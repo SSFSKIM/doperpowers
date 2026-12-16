@@ -6272,7 +6272,7 @@ PEER_RECORDS = []
 # (sminos_projection.Sessions.presence), which an exit tells; empty, nothing but the records is asked.
 PRESENCE = []
 # [fn(session) -> a set of project homes, or None]: the logs that may hold an event of the session's own, from
-# `daemon run`'s member layer (sminos_members.Logs.own_homes: a superset as of its last drain), so a join's
+# `daemon run`'s member layer (sminos_loop.Loop.session_homes: a superset, drained first), so a join's
 # moved_here reads the session's files in those alone, not in every project known here (the events spec's M7: a
 # join's cost does not grow with the fleet); None, or empty, every project is read.
 SESSION_HOMES = []

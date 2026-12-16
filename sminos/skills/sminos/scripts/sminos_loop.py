@@ -704,6 +704,7 @@ class Loop:
         self.evidence_stale = False   # kept resolutions dropped: the seats and sessions' evidence owed again
         self.started = False
         self.restart = False
+        self.owner_thread = None  # the thread the loop runs on, which owns the member layer (install)
         self.tasks = None         # sminos_task_status.Producer: the Task Board's per-session status (M5), at install
 
     # ------------------------------------------------ the waiter's side
@@ -813,7 +814,8 @@ class Loop:
         sminos.PEER_RECORDS[:] = [self.p.sessions.peer_records]
         sminos.PRESENCE[:] = [self.p.sessions.presence]
         sminos.RESOLUTION_SIG[:] = [resolution_sig]
-        sminos.SESSION_HOMES[:] = [self.logs.own_homes]
+        self.owner_thread = threading.get_ident()
+        sminos.SESSION_HOMES[:] = [self.session_homes]
         self.p.owner = self.post
         self.p.sessions.subscribe(lambda sid: self.post(("presence", sid)))
         self.p.sessions.record_listeners.append(lambda sids: self.post(("records", tuple(sids))))
@@ -844,6 +846,19 @@ class Loop:
             except OSError as e:
                 self.log("daemon run: the thin CLI's queries could not be served (%s): its calls resolve and deliver "
                          "today's way" % e)
+
+    def session_homes(self, sid):
+        """sminos.SESSION_HOMES on this loop: the member layer drained first
+        (cheap: what was noted since the batch's own drain), so every write
+        announced before the call is in the answer, an older copy's
+        unannounced one being the coverage pass's to find; on any thread but
+        the loop's, which owns the member layer, no answer (every project is
+        read)."""
+        if threading.get_ident() != getattr(self, "owner_thread", None):
+            return None
+        if self.logs.synced:
+            self.logs.drain()
+        return self.logs.own_homes(sid)
 
     def uninstall(self):
         if self.query_server is not None:

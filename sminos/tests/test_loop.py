@@ -1941,6 +1941,23 @@ class JoinFlat(Rig):
         logs.unread.discard(third.home)
         self.assertTrue(os.path.isdir(bad))
 
+    def test_the_loop_drains_first_so_an_announced_write_is_in_the_answer_and_answers_on_its_own_thread_alone(self):
+        import threading
+        projects, logs = self.setup_fleet(6)
+        import sminos_loop
+        loop = sminos_loop.Loop(Stub(os.environ["SMINOS_HOME"]), interval=1.0)
+        loop.logs.sync_all()   # the baseline
+        loop.owner_thread = threading.get_ident()
+        self.own(projects[2], "joined")
+        loop.logs.note(os.path.join(projects[2].home, "log", sminos.writer_id(self.SID).replace("/", ".") + ".jsonl"))
+        self.assertEqual(loop.session_homes(self.SID), {os.path.abspath(projects[2].home)},
+                         "noted and not yet drained: drained first")
+        other = []
+        t = threading.Thread(target=lambda: other.append(loop.session_homes(self.SID)))
+        t.start()
+        t.join()
+        self.assertEqual(other, [None], "another thread: no answer, every project read")
+
     def test_a_joins_look_does_not_grow_with_the_fleet(self):
         figures = {}
         for n in (30, 300):
