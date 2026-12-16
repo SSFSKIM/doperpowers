@@ -1880,6 +1880,87 @@ class FleetFlat(Rig):
 
 
 
+class JoinFlat(Rig):
+    """M7 of the events spec: a join's look for where the session comes from (sminos.moved_here, every join on
+    sight) reads the session's own files only in the logs the member layer says may hold an event of its own
+    (Logs.own_homes, sminos.SESSION_HOMES), not in every project known here, so it does not grow with the
+    fleet; its answer is the one a read of every project gives."""
+
+    SID = "11111111-2222-4333-8444-555555555555"
+
+    def setup_fleet(self, n):
+        self.fresh()
+        sys.path.insert(0, SCRIPTS)
+        import sminos_members
+        roots = FleetFlat.fleet(self, n)
+        projects = [sminos.resolve_project(r) for r in roots]
+        logs = sminos_members.Logs(os.environ["SMINOS_HOME"])
+        self.addCleanup(sminos.SESSION_HOMES.clear)
+        return projects, logs
+
+    def own(self, p, kind, **fields):
+        e = {"kind": kind, "session": self.SID, "alias": "x", "by": "", **fields}
+        sminos._append(p, sminos.writer_id(self.SID), [e])
+
+    def answers(self, projects, logs, target):
+        """moved_here's answer with the hook and without it, and the projects whose files it read with it."""
+        from unittest import mock
+        logs.sync_all()   # what the waiter would have noted
+        sminos.SESSION_HOMES[:] = []
+        sminos.forget_caches()
+        whole = sminos.moved_here(target, self.SID)
+        sminos.SESSION_HOMES[:] = [logs.own_homes]
+        read = []
+        real = sminos._own_events
+        with mock.patch.object(sminos, "_own_events", lambda p, sid, *a, **k: read.append(p.id) or real(p, sid, *a, **k)):
+            sminos.forget_caches()
+            hooked = sminos.moved_here(target, self.SID)
+        return whole, hooked, read
+
+    def test_the_answer_is_every_project_reads_and_only_the_sessions_logs_are_read(self):
+        projects, logs = self.setup_fleet(12)
+        target, elsewhere, third = projects[0], projects[5], projects[9]
+        self.assertEqual(self.answers(projects, logs, target)[:2], (False, False), "no event of its own anywhere")
+        self.own(elsewhere, "joined")
+        whole, hooked, read = self.answers(projects, logs, target)
+        self.assertEqual((whole, hooked), (True, True), "a member elsewhere: a move %r %r" % (
+            logs.own_homes(self.SID), elsewhere.home))
+        self.assertEqual(read, [elsewhere.id], "its one log read")
+        self.own(elsewhere, "retired", reason="moved", project=third.id)
+        self.assertEqual(self.answers(projects, logs, target)[:2], (False, False), "moved to another project")
+        self.own(elsewhere, "joined")
+        self.own(elsewhere, "retired", reason="moved", project=target.id)
+        self.assertEqual(self.answers(projects, logs, target)[:2], (True, True), "moved here")
+        logs.synced = False   # before the baseline (the start's first slice): no answer, every project read
+        sminos.SESSION_HOMES[:] = [logs.own_homes]
+        self.assertIsNone(logs.own_homes(self.SID))
+        logs.synced = True
+        bad = os.path.join(third.home, "log")
+        logs.unread.add(third.home)   # a project whose read failed is read again here: unread is never absence
+        self.assertIn(os.path.abspath(third.home), logs.own_homes(self.SID))
+        logs.unread.discard(third.home)
+        self.assertTrue(os.path.isdir(bad))
+
+    def test_a_joins_look_does_not_grow_with_the_fleet(self):
+        figures = {}
+        for n in (30, 300):
+            projects, logs = self.setup_fleet(n)
+            self.own(projects[3], "joined")
+            logs.sync_all()   # what the waiter would have noted
+            sminos.SESSION_HOMES[:] = [logs.own_homes]
+            best = None
+            for _ in range(5):
+                sminos.forget_caches(keep_resolution=True)
+                sminos.known_logs()   # warm, as a turn's caches are
+                t0 = time.process_time()
+                self.assertTrue(sminos.moved_here(projects[0], self.SID))
+                took = time.process_time() - t0
+                best = took if best is None else min(best, took)
+            figures[n] = best
+        # Generous slack for loaded runners (the measured figures are in the spec's Outcomes).
+        self.assertLess(figures[300], max(figures[30], 0.0005) * 3.0, figures)
+
+
 class LiveStub(Stub):
     """Stub, with these live sessions (their engine records) as the session layer would hold them."""
 

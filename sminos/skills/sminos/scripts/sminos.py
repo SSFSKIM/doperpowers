@@ -6271,6 +6271,11 @@ PEER_RECORDS = []
 # [fn(session) -> "running" | "absent" | "uncertain"]: `daemon run`'s session layer's presence
 # (sminos_projection.Sessions.presence), which an exit tells; empty, nothing but the records is asked.
 PRESENCE = []
+# [fn(session) -> a set of project homes, or None]: the logs that may hold an event of the session's own, from
+# `daemon run`'s member layer (sminos_members.Logs.own_homes: a superset as of its last drain), so a join's
+# moved_here reads the session's files in those alone, not in every project known here (the events spec's M7: a
+# join's cost does not grow with the fleet); None, or empty, every project is read.
+SESSION_HOMES = []
 
 
 def awaits_seat_owed(sid, peer, own):
@@ -7052,7 +7057,15 @@ def moved_here(project, sid):
     reconciliation that sees it gone) or in a `moved` retirement naming this
     project. The `by` of its joined says so (`move`): from a channel too, where
     an older copy's `join` put it."""
-    for p in known_logs():
+    homes = SESSION_HOMES[0](sid) if SESSION_HOMES else None
+    logs = None
+    if homes is not None:
+        # The member layer's answer: those logs alone, each by its registration (one stat), never a read of every
+        # registration; one not registered (a seat's project) is looked for among every log known here, as before.
+        logs = [known_project(os.path.basename(h)) for h in sorted(homes)]
+        if any(p is None for p in logs):
+            logs = [p for p in known_logs() if os.path.abspath(p.home) in homes]
+    for p in known_logs() if logs is None else logs:
         if p.id == project.id:
             continue
         last = threads_module().in_effect(_own_events(p, sid))

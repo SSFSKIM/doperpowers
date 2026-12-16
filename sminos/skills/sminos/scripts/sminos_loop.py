@@ -813,6 +813,7 @@ class Loop:
         sminos.PEER_RECORDS[:] = [self.p.sessions.peer_records]
         sminos.PRESENCE[:] = [self.p.sessions.presence]
         sminos.RESOLUTION_SIG[:] = [resolution_sig]
+        sminos.SESSION_HOMES[:] = [self.logs.own_homes]
         self.p.owner = self.post
         self.p.sessions.subscribe(lambda sid: self.post(("presence", sid)))
         self.p.sessions.record_listeners.append(lambda sids: self.post(("records", tuple(sids))))
@@ -852,6 +853,7 @@ class Loop:
         sminos.PEER_RECORDS[:] = []
         sminos.PRESENCE[:] = []
         sminos.RESOLUTION_SIG[:] = []
+        sminos.SESSION_HOMES[:] = []
         self.p.owner = None
 
     def run(self, stop, between=None):

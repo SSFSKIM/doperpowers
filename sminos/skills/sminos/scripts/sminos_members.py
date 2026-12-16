@@ -851,6 +851,22 @@ class Logs:
     def homes_of(self, sid):
         return sorted(self.where.get(sid, ()))
 
+    def own_homes(self, sid):
+        """The project homes whose logs may hold an event of the session's
+        own (sminos.SESSION_HOMES): those whose rows hold a row of its own,
+        and every project a read of which failed (unread is never absence);
+        None while the baseline is not read (the start's first slice, an
+        unlistable root): no answer, every project is read. As fresh as the
+        last drain."""
+        if not self.synced or self.partial or self.projects_root in self.unread:
+            return None
+        homes = set(self.where.get(sid, ()))
+        for x in self.unread:
+            home = x if x in self.projects or os.path.dirname(x) == self.projects_root else self.project_of(x)
+            if home is not None:
+                homes.add(home)
+        return homes
+
     def writer_latest(self, home):
         """{writer: the highest `ts` of its events in any file of the
         project's log} (each cursor's ranks: every event counts, a `say`
