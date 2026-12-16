@@ -78,7 +78,7 @@ kill "$sampler" 2>/dev/null
   echo "peak load1: $(awk 'NR>1 && $2>m {m=$2} END {print m}' "$OUT/machine.tsv")"
   echo "least memory available: $(awk 'NR>1 && (m=="" || $3<m) {m=$3} END {print m}' "$OUT/machine.tsv") MB"
   echo "most swap used: $(awk 'NR>1 && $4>m {m=$4} END {print m+0}' "$OUT/machine.tsv") MB"
-  echo "left after the run (python, sleep, sminos): $(pgrep -fl 'fleet_session|sminos|sleep 86398' | grep -v pgrep | wc -l | tr -d ' ')"
+  echo "left after the run (python, sleep, sminos): $(pgrep -fl 'fleet_session|sminos|sleep 86398' | grep -v -e pgrep -e bench-ci.sh | wc -l | tr -d ' ')"
 } >> "$OUT/machine.txt"
 tail -40 "$OUT/run.out"
 cat "$OUT/machine.txt"

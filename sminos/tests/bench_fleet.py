@@ -169,6 +169,7 @@ import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), as be
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import argparse
 import ctypes
+import glob
 import json
 import os
 import random
@@ -197,6 +198,7 @@ FLEET = dict(dirs=1650, per_dir=4, seats=150, live=300, gone=27, local=298, root
              host_projects=8, host_files=78, host_events=3900, former="oldbook", former_sessions=17,
              big_log=100000, seat_brief=3000, age=3.0, working=30.0, tcc=True, subs=0, human_threads=166,
              missing=6, channels=None, held=None, mode="fleet", poll=0, presence_every=0, pycalls=0)
+CHANNEL_MEMBERS = 10   # --channel-legs: the channel's members (live senders in hub checkouts, one a project)
 LONG_EVERY, LONG_SAYS = 10, 2000    # every tenth followed project's history long, LONG_SAYS says of its members
 HOT_WRITER = str(uuid.uuid5(uuid.NAMESPACE_URL, "fleet-hot-log"))   # deliver's long log: its writer's session
 MARK = "FLEET-%s"
@@ -1211,6 +1213,10 @@ def profiled(run, measure):
     for of, text in out.items():
         if of != "settle":
             print("profile of %s:\n%s" % (of, text), flush=True)
+    if run.a.measures_out:
+        # The pstats dumps (function names and counts: no file's contents) beside the figures, for their callers.
+        for path in glob.glob(os.path.join(glob.escape(run.env.sh), "daemon", "profile-*.prof")):
+            shutil.copy(path, os.path.dirname(os.path.abspath(run.a.measures_out)))
     return m
 
 
@@ -2141,8 +2147,13 @@ def main():
             print("the endpoint stand-in's welcome did not cut the machine over")
             return 1
         if a.channel_legs:
-            a.channels, a.held = 1, 1
-            run.channel = B.channels_staged(a, env)[0]   # (id, name, its members): joined by a tick first
+            # One channel of CHANNEL_MEMBERS hub senders (a working channel's size, not a fan-out to the fleet),
+            # joined by a tick first, each placed by its own change.
+            B.joined(env, a.scripts)
+            live = [s["sid"] for s in B.senders(env)][:CHANNEL_MEMBERS]
+            run.channel = B.named(B.channel_plan(B.channel_ids(1), 1, live))[0]   # (id, name, its members)
+            B.stage_channels(env, a.scripts, [run.channel])
+            print("channels: 1, of %d members across as many hub projects" % len(run.channel[2]), flush=True)
         log = open(os.path.join(root, "run.out"), "w")
         # The waiter's hook and its trace (M1): read by the overflow scenario; a daemon of earlier code ignores both.
         run.trace = os.path.join(root, "waiter-trace.jsonl")
