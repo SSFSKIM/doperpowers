@@ -406,13 +406,14 @@ held_mark() {   # <delivered record> <writer> <seq>: "<attempts> <whether seq is
 # SMINOS_PART picks one, for a CI gate each: `core` is this file's own cases,
 # `suites` the files it runs beside them (run_suites), `channels` the declared
 # channels' suites (run_channels, CH1); unset runs all three. The parts are
-# disjoint: no suite runs in two. The suites' files are cut into three lists
-# of about equal duration, `suites-a`, `suites-b` and `suites-c`, one CI gate
-# each (about 8 min each on 2026-11-21, when the one list took 24); a new file
-# goes at the end of c, and moving a cut line rebalances them.
+# disjoint: no suite runs in two. The suites' files are cut into four lists,
+# `suites-a` to `suites-d`, one CI gate each (a, b and c about 8 min each on
+# 2026-11-21, when the one list took 24; c, grown to its 20-minute timeout, cut
+# again at the question sheet on 2026-12-16); a new file goes at the end of d,
+# and moving a cut line rebalances them.
 SMINOS_PART="${SMINOS_PART:-all}"
-case "$SMINOS_PART" in all | core | suites | suites-a | suites-b | suites-c | channels) ;; *)
-  echo "SMINOS_PART is all, core, suites, suites-a, suites-b, suites-c or channels" >&2; exit 2 ;; esac
+case "$SMINOS_PART" in all | core | suites | suites-a | suites-b | suites-c | suites-d | channels) ;; *)
+  echo "SMINOS_PART is all, core, suites, suites-a, suites-b, suites-c, suites-d or channels" >&2; exit 2 ;; esac
 run_suites_a() {
   if python3 "$SCRIPT_DIR/test_tui_pending_send.py"; then pass "pending TUI sends survive stopped folding (test_tui_pending_send.py)"; else
     fail "pending TUI sends survive stopped folding (test_tui_pending_send.py)"; fi
@@ -630,6 +631,8 @@ run_suites_c() {
     fail "a session's summary: asked with its line at every derive and compaction, read from a marked answer, shown by who @<session> and who <commit>, never a withdrawn session's, and who wrote it in list --json (test_summary.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_find.py"; then pass "find as the org's search: one internal call on the first-party login, list --org's corpus capped, the shorts checked, the gate (test_find.py)"; else
     fail "find as the org's search: one internal call on the first-party login, list --org's corpus capped, the shorts checked, the gate (test_find.py)"; fi
+}
+run_suites_d() {
   # The question sheet's C2, M1 (docs/doperpowers/plans/2026-11-23-question-sheet-c2-sminos.md): the published set
   # (sminos/types/sheet/), the door and the reader.
   if python3 -B "$SCRIPT_DIR/test_sheet_contract.py"; then
@@ -763,7 +766,7 @@ run_suites_c() {
     pass "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)"
   else fail "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)"; fi
 }
-run_suites() { run_suites_a; run_suites_b; run_suites_c; }
+run_suites() { run_suites_a; run_suites_b; run_suites_c; run_suites_d; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a
 # gate of their own (sminos-channels).
 run_channels() {
@@ -851,6 +854,7 @@ case "$SMINOS_PART" in
   suites-a) run_suites_a; summary ;;
   suites-b) run_suites_b; summary ;;
   suites-c) run_suites_c; summary ;;
+  suites-d) run_suites_d; summary ;;
   channels) run_channels; summary ;;
 esac
 

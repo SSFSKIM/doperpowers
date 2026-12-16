@@ -89,6 +89,6 @@ Each entry names an area where a plausible change breaks something across module
 ## Pinned files and commands
 
 - `tests/vectors/maws/*.json` and their pins are written by `tests/vectors/maws/sync.sh <MAWS checkout> <commit> [<file>]`; `tests/rl10-conversation.json` is MAWS's fixture, its source in `tests/rl10-conversation.source.json`. Re-copy them; an edit breaks parity with MAWS.
-- `bash sminos/tests/run-sminos-tests.sh` (from the repository root) runs the hermetic suite; `SMINOS_PART=core|suites-a|suites-b|suites-c|channels` picks the part a CI gate runs (`.github/ci-kit.yml`).
+- `bash sminos/tests/run-sminos-tests.sh` (from the repository root) runs the hermetic suite; `SMINOS_PART=core|suites-a|suites-b|suites-c|suites-d|channels` picks the part a CI gate runs (`.github/ci-kit.yml`).
 - `python3 -B sminos/tests/rl10_conformance.py sminos/skills/sminos/scripts sminos/tests/rl10-conversation.json` replays the RL10 conversation.
 - `sminos/tests/bench_scale.py` (`run`, `tick`, `opens`, `verbs`, each given the scripts directory) measures the daemon's idle cost; `.github/ci-kit.yml`'s `sminos-idle` has the gate's arguments.
