@@ -8,10 +8,16 @@
    "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 300 --scenarios quiet,active --channel-legs --measures-out \"$OUT/fleet.json\""
   },
   {
+   "name": "head-300-a-plain",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 300 --scenarios quiet,active --measures-out \"$OUT/fleet.json\""
+  },
+  {
    "name": "head-300-active-profile",
    "os": "linux",
    "scripts": "head",
-   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 300 --scenarios active --profile --measures-out \"$OUT/fleet.json\""
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 300 --scenarios active --profile --channel-legs --measures-out \"$OUT/fleet.json\""
   },
   {
    "name": "head-300-quiet-profile",
@@ -20,10 +26,46 @@
    "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 300 --scenarios quiet --profile --window 100 --measures-out \"$OUT/fleet.json\""
   },
   {
-   "name": "head-upload-30-1000-profile",
+   "name": "head-300-b",
    "os": "linux",
    "scripts": "head",
-   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --projects 1000 --scenarios upload --window 60 --profile --measures-out \"$OUT/fleet.json\""
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 300 --scenarios longlog,churn,blocked,saturation,overflow --window 30 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-30-a",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --scenarios quiet,active --channel-legs --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-30-b",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --scenarios longlog,churn,blocked,saturation,overflow --window 30 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-deliver-300-1000",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 300 --projects 1000 --scenarios deliver --window 60 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-deliver-30-1000",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --projects 1000 --scenarios deliver --window 60 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-upload-30-100",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --projects 100 --scenarios upload --window 60 --measures-out \"$OUT/fleet.json\""
+  },
+  {
+   "name": "head-upload-30-1000",
+   "os": "linux",
+   "scripts": "head",
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 48 --load-wait 300 --live 30 --projects 1000 --scenarios upload --window 60 --measures-out \"$OUT/fleet.json\""
   }
  ]
 }
