@@ -1346,6 +1346,7 @@ HINTS = {"on": False}
 READING_VERBS = ("list", "find", "who", "chat", "projects", "machines", "project", "chart")
 _ENROLLED = []   # [the enrollment or None], per invocation
 _ORG_DIR = []    # [daemon/org.json as read or None], per invocation
+_ORG_KEPT = [None]   # [(org.json's path and stat key, what org_directory made of it)], beyond the generation
 _SAID = set()    # (marker, project id) said or checked in this invocation
 
 
@@ -1411,14 +1412,41 @@ def org_directory():
     """daemon/org.json — {projects, machines, at} as the uplink kept the hub's
     latest `org` frame, with `retired` the names (lower-cased) of the machines
     it retires (machine_retired), `locations` the stored statements its
-    `locations` carries (_stated) and `declared` every declared location
-    that counts (_declared) — or None before the first (or when it is
-    unreadable)."""
+    `locations` carries (_stated), `declared` every declared location
+    that counts (_declared) and `by_id` each project's entry by its id (the
+    first, as a walk of `projects` finds it: org_entry) — or None before the
+    first (or when it is unreadable). Once a cache generation, and made
+    again only once the file's stat key (file_bytes') moved: at 1,000
+    projects a parse and walk of every entry each generation was most of
+    what a qualified say's resolution grew by with the projects (M7 of the
+    events spec). Shared: read it, never change it. SMINOS_ORG_REREAD=1
+    makes it again every generation, as before (a rollout lever until M8's
+    soak)."""
     if not _ORG_DIR:
-        try:
-            d = json_at(org_path())   # the uplink writes it whole, by rename
-        except (OSError, ValueError):
+        path = org_path()
+        key = None
+        if os.environ.get("SMINOS_ORG_REREAD") != "1":
+            kept = _ORG_KEPT[0]
+            try:
+                there = (path,) + _file_key(os.stat(path))
+            except OSError:
+                there = None   # not there (or not to be looked at): nothing opened, as file_bytes opens nothing
+            if there is not None and kept is not None and kept[0] == there:
+                _ORG_DIR.append(kept[1])
+                return _ORG_DIR[0]
+            _ORG_KEPT[0] = None
             d = None
+            if there is not None:
+                try:
+                    key, d = _json_keyed(path)   # the uplink writes it whole, by rename
+                    key = (path,) + key
+                except OSError:
+                    d = None
+        else:
+            try:
+                d = json_at(path)
+            except (OSError, ValueError):
+                d = None
         ok = isinstance(d, dict) and isinstance(d.get("projects"), list) and isinstance(d.get("machines"), list)
         if ok:
             projects = [p for p in d["projects"] if isinstance(p, dict) and isinstance(p.get("id"), str)]
@@ -1426,9 +1454,14 @@ def org_directory():
             retired = {m["name"] for m in machines if m.get("retired") is True}
             retired |= {str(p.get("machine") or p.get("name") or "") for p in projects   # a channel by its id first
                         if p.get("kind") == "machine" and p.get("retired") is True and not is_channel_id(p["id"])}
+            by_id = {}
+            for p in projects:
+                by_id.setdefault(p["id"], p)
             d = {"projects": projects, "machines": machines, "at": str(d.get("at") or ""),
                  "retired": frozenset(n.lower() for n in retired if n), "locations": _stated(d.get("locations")),
-                 "declared": _declared(d.get("locations"))}
+                 "declared": _declared(d.get("locations")), "by_id": by_id}
+        if key is not None:
+            _ORG_KEPT[0] = (key, d if ok else None)
         _ORG_DIR.append(d if ok else None)
     return _ORG_DIR[0]
 
@@ -1436,7 +1469,7 @@ def org_directory():
 def org_entry(pid):
     """The org directory's entry for a project, or None."""
     d = org_directory()
-    return next((p for p in d["projects"] if p["id"] == pid), None) if d else None
+    return d["by_id"].get(pid) if d else None
 
 
 def org_retired(pid):
@@ -2323,18 +2356,68 @@ def registration_paths():
 
 
 _ROOTS = []   # [{registered root: [project ids]}], per cache generation (_registered_at)
+_ROOT_OF = {}  # project.json → (the key of the file read, the root it holds): kept beyond the generation
+
+
+def _file_key(st):
+    """file_bytes' key of a file: inode, size, mtime, ctime."""
+    return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _json_keyed(path):
+    """(the key of the very file read, from its descriptor: never another's
+    the path named a moment before, its JSON, None for bytes that are no
+    JSON); OSError as open raises it. For a cache of what a file's JSON
+    makes, kept under that key: a file that held still is never opened
+    again, one that does not parse included (file_bytes' rule)."""
+    with open(path, "rb") as f:
+        key = _file_key(os.fstat(f.fileno()))
+        data = f.read()
+    try:
+        return key, json.loads(data)
+    except ValueError:
+        return key, None
 
 
 def _registered_at(root):
     """The projects registered here at `root`, in id order: every
     registration read once per cache generation, however many projects
     remote_moved looks for (one each pass for each remote-derived project
-    with no checkout registered)."""
+    with no checkout registered): each registration's root read again only
+    once its stat key (inode, size, mtime, ctime: file_bytes') moved, from
+    the listing alone (M7 of the events spec: a parse of every registration
+    each generation at 1,000 projects); one that is there and cannot be
+    read is at "", as registration() reads it, and read again at the next
+    generation. (_guess_scan: each globbed and parsed, as before.)"""
     if not _ROOTS:
         roots = {}
-        for path in sorted(glob.glob(os.path.join(glob.escape(projects_root()), "*", "project.json"))):
-            pid = os.path.basename(os.path.dirname(path))
-            roots.setdefault(str(registration(pid).get("root") or ""), []).append(pid)
+        if _guess_scan():
+            for path in sorted(glob.glob(os.path.join(glob.escape(projects_root()), "*", "project.json"))):
+                pid = os.path.basename(os.path.dirname(path))
+                roots.setdefault(str(registration(pid).get("root") or ""), []).append(pid)
+        else:
+            for path in registration_paths():
+                pid = os.path.basename(os.path.dirname(path))
+                held = _ROOT_OF.get(path)
+                try:
+                    key = _file_key(os.stat(path))
+                except OSError:
+                    if not os.path.lexists(path):
+                        continue   # a directory with no registration, which the glob passed by
+                    key = None
+                if key is None:
+                    held = (None, "")   # there and not to be stat'd: registration()'s {}, nothing opened
+                elif held is None or held[0] != key:
+                    try:
+                        key, d = _json_keyed(path)
+                    except OSError:
+                        # registration()'s {} for this generation, kept for none: a failure (EMFILE, a write
+                        # under way) is read again at the next.
+                        _ROOT_OF.pop(path, None)
+                        held = (None, "")
+                    else:
+                        held = _ROOT_OF[path] = (key, str((d if isinstance(d, dict) else {}).get("root") or ""))
+                roots.setdefault(held[1], []).append(pid)
         _ROOTS.append(roots)
     return _ROOTS[0].get(root, [])
 
@@ -2397,27 +2480,154 @@ def recorded_project(session):
 
 
 _LOG_LISTED = {}   # project dir name → its log/'s (names, stream bases), per cache generation (_log_listed)
-_PROJECT_DIRS = []  # [the names under projects/, as listed], per cache generation (_holding_projects)
+_LOG_KEPT = {}     # a log directory's path → (its stat key, (names, stream bases)): kept beyond its generation
+# [(the names under projects/, as listed, {name: its place there}, [names whose log cannot be listed])], per cache
+# generation (_holding_projects)
+_PROJECT_DIRS = []
+# The holders' index (_holding_projects), beyond the generation: "key", (the projects root, this machine's names) it
+# is of; "of", {project dir name: the listing indexed}; "stems", {one of this machine's writer files' stem or a
+# stream's base: (the project dir names whose log holds it)}.
+_HOLDERS = {"key": None, "of": {}, "stems": {}}
 
 
-def _log_listed(name):
+def _guess_scan():
+    """SMINOS_GUESS_SCAN=1: where a session or a directory this process may
+    not read is told to be (recorded_project, registered_guess) read as
+    before M7 of the events spec (docs/doperpowers/specs/2026-12-13-sminos-
+    on-events-design.md): every log directory listed again each cache
+    generation and every project's listing looked through for each session
+    asked about (_holding_projects), every registration globbed and parsed
+    again (_registered_at). A rollout lever until M8's soak."""
+    return os.environ.get("SMINOS_GUESS_SCAN") == "1"
+
+
+def _log_listed(name, top=None):
     """(the names in projects/<name>/log, the plain writer file names its
     audience stream files are of: `<host>.<session>` for each
-    `<host>.<session>~<digest>.jsonl`), listed once per cache generation;
-    empty for a directory that is not there; None when it cannot be listed
-    (EMFILE is no empty directory), not kept: read as if unlisted."""
+    `<host>.<session>~<digest>.jsonl`), as the directory lists now, once per
+    cache generation; empty for a directory that is not there; None when it
+    cannot be listed (EMFILE is no empty directory), not kept: read as if
+    unlisted. A listing is kept beyond its generation under the stat key
+    (device, inode, mtime and ctime) of the very directory it listed (its
+    descriptor's: never another's the path named a moment before), and only
+    when the directory held still REGISTRY_RACY_NS before it was listed, so
+    a later generation stats the path and lists it again only once an entry
+    was made, removed or renamed there (each moves its mtime), or another
+    directory stands there: a coarse clock cannot hide a change made just
+    after the listing. (_guess_scan: listed by its path every generation,
+    as before.) `top`: projects_root(), as the caller read it."""
     if name not in _LOG_LISTED:
+        d = os.path.join(top or projects_root(), name, "log")
+        if _guess_scan():
+            try:
+                names = frozenset(os.listdir(d))
+            except (FileNotFoundError, NotADirectoryError):
+                names = frozenset()
+            except OSError:
+                return None
+            _LOG_LISTED[name] = (names, _stream_bases(names))
+            return _LOG_LISTED[name]
+        kept = _LOG_KEPT.get(d)
+        if kept is not None:
+            try:
+                held = _dir_key(os.stat(d)) == kept[0]
+            except OSError:
+                held = False
+            if held:
+                _LOG_LISTED[name] = kept[1]
+                return kept[1]
+        began = time.time_ns()
         try:
-            names = frozenset(os.listdir(os.path.join(projects_root(), name, "log")))
+            fd = os.open(d, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
         except (FileNotFoundError, NotADirectoryError):
-            names = frozenset()
+            _LOG_KEPT.pop(d, None)
+            _LOG_LISTED[name] = (frozenset(), frozenset())
+            return _LOG_LISTED[name]
         except OSError:
             return None
-        _LOG_LISTED[name] = (names, frozenset(m.group(1) for m in map(STREAM_FILE_RE.fullmatch, names) if m))
+        try:
+            key = _dir_key(os.fstat(fd))
+            names = frozenset(os.listdir(fd))
+        except OSError:
+            return None
+        finally:
+            os.close(fd)
+        listed = _LOG_LISTED[name] = (names, _stream_bases(names))
+        if began - max(key[2], key[3]) >= REGISTRY_RACY_NS:
+            _LOG_KEPT[d] = (key, listed)
+        else:
+            _LOG_KEPT.pop(d, None)
     return _LOG_LISTED[name]
 
 
+def _dir_key(st):
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _stream_bases(names):
+    return frozenset(m.group(1) for m in map(STREAM_FILE_RE.fullmatch, names) if m)
+
+
 STREAM_FILE_RE = re.compile(r"(.+)~[0-9a-f]{16}\.jsonl")
+
+
+def _log_dirs():
+    """This generation's (names under projects/ as listed, {name: its place
+    there}, [names whose log cannot be listed]), every log's listing taken
+    (_log_listed) and the holders' index (_HOLDERS) brought to them; with
+    _guess_scan, the names alone, each log listed where it is looked
+    through. None when projects/ cannot be listed."""
+    if not _PROJECT_DIRS:
+        top = projects_root()
+        try:
+            names = [n for n in os.listdir(top) if not n.startswith(".")]   # what glob's `*` passes by
+        except OSError:
+            return None
+        if _guess_scan():
+            _PROJECT_DIRS.append((names, None, None))
+            return _PROJECT_DIRS[0]
+        key = (top, tuple(sorted(set(machine_identity()[1]) | {host_name()})))
+        if _HOLDERS["key"] != key:
+            _HOLDERS.update(key=key, of={}, stems={})
+        of, unlisted = _HOLDERS["of"], []
+        for name in names:
+            listed = _log_listed(name, top)
+            if listed is None:
+                unlisted.append(name)
+            if of.get(name) is listed:
+                continue   # indexed from this very listing (kept: its directory's stat key held)
+            _unindex(name)
+            if listed is not None:
+                of[name] = listed
+                for stem in _stems(listed):
+                    _HOLDERS["stems"][stem] = _HOLDERS["stems"].get(stem, ()) + (name,)
+        for name in set(of) - set(names):
+            _unindex(name)
+        _PROJECT_DIRS.append((names, {n: i for i, n in enumerate(names)}, unlisted))
+    return _PROJECT_DIRS[0]
+
+
+def _stems(listed):
+    """What the holders' index keys a log's listing under: the names of
+    this machine's writers alone (its name now and every former one: the
+    only ones _holding_projects asks for), each `*.jsonl`'s without it (a
+    plain writer file's `<host>.<session>`) and each stream's base."""
+    hosts = tuple(h + "." for h in _HOLDERS["key"][1])
+    return [stem for stem in [f[:-len(".jsonl")] for f in listed[0] if f.endswith(".jsonl")] + list(listed[1])
+            if stem.startswith(hosts)]
+
+
+def _unindex(name):
+    listed = _HOLDERS["of"].pop(name, None)
+    if listed is None:
+        return
+    stems = _HOLDERS["stems"]
+    for stem in _stems(listed):
+        held = tuple(n for n in stems.get(stem, ()) if n != name)
+        if held:
+            stems[stem] = held
+        else:
+            stems.pop(stem, None)
 
 
 def _holding_projects(session):
@@ -2426,28 +2636,36 @@ def _holding_projects(session):
     name now or a former one that held it — its plain writer's or an
     audience stream's — in the order the projects directory lists them:
     where recorded_project reads its own events. Each log directory is
-    listed once a cache generation, as its answers are kept, rather than
-    every one of its files opened under every name for every session a pass
-    asks about (the MacBook's uplink, 2026-11-11: 26 sessions × 101
-    projects × 1.65 names a generation, nearly every open failing). A file
-    made since the listing is seen in the next generation, which is only as
+    listed once a cache generation at most (_log_listed: a stat while its
+    kept listing holds), as its answers are kept, rather than every one of
+    its files opened under every name for every session a pass asks about
+    (the MacBook's uplink, 2026-11-11: 26 sessions × 101 projects × 1.65
+    names a generation, nearly every open failing); and a session's file
+    names are looked up in the holders' index (_HOLDERS), never every
+    project's listing looked through for each session (M7 of the events
+    spec: the executor's warm-up spent projects × sessions so). A file made
+    since the listing is seen in the next generation, which is only as
     stale as a Guessed may be: nothing joins, moves or retires a session on
     one. last_project, whose answer a reconciliation acts on, never reads
-    through here."""
-    if not _PROJECT_DIRS:
-        try:
-            _PROJECT_DIRS.append(os.listdir(projects_root()))
-        except OSError:
-            return
+    through here. (_guess_scan: each listing looked through, as before.)"""
+    dirs = _log_dirs()
+    if dirs is None:
+        return
+    names, place, unlisted = dirs
     hosts = [host for host, held in machine_identity()[1].items() if session in held] + [host_name()]
-    for name in _PROJECT_DIRS[0]:
-        if name.startswith("."):
-            continue   # what glob's `*` passes by
+    if place is None:
+        candidates = names
+    else:
+        found = set(unlisted)
+        for host in hosts:
+            found.update(_HOLDERS["stems"].get("%s.%s" % (host, session), ()))
+        candidates = sorted((n for n in found if n in place), key=place.get)
+    for name in candidates:
         listed = _log_listed(name)
         if listed is not None:
-            names, bases = listed
+            names_, bases = listed
             plain = ["%s.%s" % (host, session) for host in hosts]
-            if not any(f + ".jsonl" in names for f in plain) \
+            if not any(f + ".jsonl" in names_ for f in plain) \
                     and not any(("%s/%s" % (host, session)).replace("/", ".") in bases for host in hosts):
                 continue
         if is_channel_id(name):
