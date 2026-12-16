@@ -640,8 +640,8 @@ class Holders(Machine):
         reg = os.path.join(p0.home, "project.json")
         with open(reg) as f:
             sminos.write_json(reg, dict(json.load(f), root="/somewhere"))
-        real_json = sminos.json_at
-        with mock.patch.object(sminos, "json_at", lambda path: (_ for _ in ()).throw(OSError(errno.EMFILE, "x"))
+        real_json = sminos._json_keyed
+        with mock.patch.object(sminos, "_json_keyed", lambda path: (_ for _ in ()).throw(OSError(errno.EMFILE, "x"))
                                if path == reg else real_json(path)):
             sminos.forget_caches()
             self.assertEqual(sminos._registered_at("/somewhere"), [], "read as registration() reads it")
@@ -760,6 +760,45 @@ class OrgKept(Machine):
             again = sminos.org_directory()
         self.assertIs(again, first, "made once while the file holds")
         self.assertEqual(calls.of("open", path), [])
+
+
+    def test_what_another_file_at_the_path_held_while_it_was_read_is_kept_for_no_later_generation(self):
+        """The branch review's case: the org's directory and a registration read while another directory stood
+        in for their parent (swapped in and back around the read) are read again once the path names the
+        file again."""
+        path = sminos.org_path()
+        sminos.write_json(path, {"projects": [{"id": "6f700000-0000-4000-8000-000000000000", "name": "real"}],
+                                 "machines": [], "at": ""})
+        p = sminos.make_project("6f700001-0000-4000-8000-000000000000", "r", "", "/real-root")
+        sminos.project_path(p, "log")
+        reg = os.path.join(p.home, "project.json")
+        sminos.write_json(reg, {"project": p.id, "name": "r", "remote": "", "root": "/real-root"})
+        for target, alt in ((path, {"projects": [{"id": "6f700002-0000-4000-8000-000000000000", "name": "alt"}],
+                                    "machines": [], "at": ""}),
+                            (reg, {"project": p.id, "name": "r", "remote": "", "root": "/alt-root"})):
+            parent = os.path.dirname(target)
+            os.makedirs(parent + ".alt")
+            sminos.write_json(os.path.join(parent + ".alt", os.path.basename(target)), alt)
+            real = sminos._json_keyed
+
+            def swapped(at, target=target, parent=parent):
+                if at != target:
+                    return real(at)
+                os.rename(parent, parent + ".real")
+                os.rename(parent + ".alt", parent)
+                try:
+                    return real(at)
+                finally:
+                    os.rename(parent, parent + ".alt")
+                    os.rename(parent + ".real", parent)
+            sminos._ORG_KEPT[0] = None
+            sminos._ROOT_OF.clear()
+            with mock.patch.object(sminos, "_json_keyed", swapped):
+                sminos.forget_caches()
+                sminos.org_directory(), sminos._registered_at("")
+            sminos.forget_caches()
+            self.assertEqual(sminos.org_entry("6f700000-0000-4000-8000-000000000000")["name"], "real")
+            self.assertEqual(sminos._registered_at("/real-root"), [p.id])
 
 
 # ------------------------------------------------------------- C: the working directory

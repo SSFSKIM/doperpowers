@@ -1426,19 +1426,24 @@ def org_directory():
         path = org_path()
         key = None
         if os.environ.get("SMINOS_ORG_REREAD") != "1":
+            kept = _ORG_KEPT[0]
             try:
-                st = os.stat(path)
-                key = (path, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                if kept is not None and kept[0] == (path,) + _file_key(os.stat(path)):
+                    _ORG_DIR.append(kept[1])
+                    return _ORG_DIR[0]
             except OSError:
-                key = None
-            if key is not None and _ORG_KEPT[0] is not None and _ORG_KEPT[0][0] == key:
-                _ORG_DIR.append(_ORG_KEPT[0][1])
-                return _ORG_DIR[0]
+                pass
             _ORG_KEPT[0] = None
-        try:
-            d = json_at(path)   # the uplink writes it whole, by rename
-        except (OSError, ValueError):
-            d = None
+            try:
+                key, d = _json_keyed(path)   # the uplink writes it whole, by rename
+                key = (path,) + key
+            except (OSError, ValueError):
+                d = None
+        else:
+            try:
+                d = json_at(path)
+            except (OSError, ValueError):
+                d = None
         ok = isinstance(d, dict) and isinstance(d.get("projects"), list) and isinstance(d.get("machines"), list)
         if ok:
             projects = [p for p in d["projects"] if isinstance(p, dict) and isinstance(p.get("id"), str)]
@@ -2348,7 +2353,23 @@ def registration_paths():
 
 
 _ROOTS = []   # [{registered root: [project ids]}], per cache generation (_registered_at)
-_ROOT_OF = {}  # project.json → (its stat key, the root registration() read there): kept beyond the generation
+_ROOT_OF = {}  # project.json → (the key of the file read, the root it holds): kept beyond the generation
+
+
+def _file_key(st):
+    """file_bytes' key of a file: inode, size, mtime, ctime."""
+    return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _json_keyed(path):
+    """(the key of the very file read, from its descriptor: never another's
+    the path named a moment before, its JSON); OSError or ValueError as
+    open and json.loads raise them. For a cache of what a file's JSON makes,
+    kept under that key."""
+    with open(path, "rb") as f:
+        key = _file_key(os.fstat(f.fileno()))
+        data = f.read()
+    return key, json.loads(data)
 
 
 def _registered_at(root):
@@ -2370,17 +2391,16 @@ def _registered_at(root):
         else:
             for path in registration_paths():
                 pid = os.path.basename(os.path.dirname(path))
+                held = _ROOT_OF.get(path)
                 try:
-                    st = os.stat(path)
+                    key = _file_key(os.stat(path))
                 except OSError:
                     if not os.path.lexists(path):
                         continue   # a directory with no registration, which the glob passed by
-                    st = None
-                key = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns) if st is not None else None
-                held = _ROOT_OF.get(path)
+                    key = None
                 if key is None or held is None or held[0] != key:
                     try:
-                        d = json_at(path)
+                        key, d = _json_keyed(path)
                     except (OSError, ValueError):
                         # registration()'s {} for this generation, kept for none: a failure (EMFILE, a write
                         # under way) is read again at the next.
