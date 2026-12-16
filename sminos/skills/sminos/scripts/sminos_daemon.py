@@ -3616,18 +3616,23 @@ def service_env():
     DEVCLOUD_PROFILE) when this environment sets them, since the census
     asks devcloud, whose exit 6 is only as good as the environment it was
     asked in (T1's M5). SMINOS_DAEMON_LOOP, SMINOS_UPLINK_LOOP,
-    SMINOS_TASKS_STATUS, SMINOS_BRIDGE_PUSH, SMINOS_THIN, SMINOS_OWN_READ
-    and SMINOS_UPLOAD_READ when set: the rollbacks to the tick's loop, the
+    SMINOS_TASKS_STATUS, SMINOS_BRIDGE_PUSH, SMINOS_THIN, SMINOS_OWN_READ,
+    SMINOS_UPLOAD_READ and M7's other read levers (SMINOS_SWEEP_RELIST,
+    SMINOS_START_AHEAD, SMINOS_GUESS_SCAN, SMINOS_ORG_REREAD,
+    SMINOS_MIGRATE_REREAD) when set: the rollbacks to the tick's loop, the
     polling uplink, the mods' own `task status`, the bridges' probes,
     today's CLI path (no executor), the delivery path's whole read of a
-    recipient's own files (sminos.own_membership) and the upload pass's
-    whole read of a writer (sminos_hublog.HubLog.events_past)
+    recipient's own files (sminos.own_membership), the upload pass's
+    whole read of a writer (sminos_hublog.HubLog.events_past), and each
+    read M7 keyed by stat or cursor read as before (each named in its
+    function's docstring)
     (`SMINOS_DAEMON_LOOP=tick sminos daemon install`, then the service
     reloaded) hold for the service it installs."""
     env = {"SMINOS_HOME": sminos.root(), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
     for k in ("DAEMON_HOST", "DEVCLOUD_SEED_FILE", "DEVCLOUD_PROFILE", "SMINOS_DAEMON_LOOP", "SMINOS_UPLINK_LOOP",
               "SMINOS_TASKS_STATUS", "SMINOS_BRIDGE_PUSH", "SMINOS_THIN", "SMINOS_OWN_READ",
-              "SMINOS_UPLOAD_READ"):
+              "SMINOS_UPLOAD_READ", "SMINOS_SWEEP_RELIST", "SMINOS_START_AHEAD", "SMINOS_GUESS_SCAN",
+              "SMINOS_ORG_REREAD", "SMINOS_MIGRATE_REREAD"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     for k in sminos.gateway_env_keys():

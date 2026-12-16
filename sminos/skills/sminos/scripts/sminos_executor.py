@@ -299,6 +299,11 @@ def _warm(sminos):
         sminos.forget_caches()
         sminos.known_logs()
         sminos.seats()
+        for path in sminos.record_files():   # migrate's input, kept by stat key (migrate_record_json)
+            try:
+                sminos.migrate_record_json(path)
+            except (OSError, ValueError):
+                pass
         time.strptime("2026-01-01T00:00:00", "%Y-%m-%dT%H:%M:%S")   # _strptime's import and its locale tables
         sminos.forget_caches()
     except BaseException:  # noqa: BLE001 — warmth is an optimisation; a child reads what it needs
