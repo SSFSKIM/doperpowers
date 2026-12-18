@@ -3,6 +3,8 @@ import type { AgentInfo, EngineInterface, On, ToolInfo } from 'claude-code'
 
 import {
   AGENT_POINTER,
+  AGENT_REGISTRY_TOOL,
+  LIST_AGENTS_TOOL,
   LIST_ENV_TOOL,
   MESSAGE_TOOL,
   SEARCH_SESSIONS_TOOL,
@@ -16,7 +18,7 @@ import {
   parseSubagentAddress,
   withSminosTools,
 } from '../../hooks/mods/tools-schema'
-import { registerTools, runListEnv, runMessage, runSearchSessions, runSpawnThread, runStopThread } from '../../hooks/mods/tools'
+import { registerTools, runAgentRegistry, runListEnv, runMessage, runSearchSessions, runSpawnThread, runStopThread } from '../../hooks/mods/tools'
 
 tier('user')
 
@@ -100,20 +102,26 @@ function denyOf(r: { result?: string; deny?: string }): string {
 }
 
 describe('tools-schema helpers', () => {
-  test('withSminosTools adds eager SpawnThread/Message and deferred ListEnv/SearchSessions/StopThread without duplicates', () => {
-    const base: ToolInfo[] = [{ name: 'Bash', description: 'Run bash', mcp: false }]
+  test('withSminosTools removes ListAgents and adds all six tools without duplicates', () => {
+    const base: ToolInfo[] = [
+      { name: 'Bash', description: 'Run bash', mcp: false },
+      { name: LIST_AGENTS_TOOL, description: 'Built-in ListAgents', mcp: false },
+    ]
     const first = withSminosTools(base)
     const second = withSminosTools(first)
     expect(second.map((t) => t.name)).toEqual([
       'Bash',
       SPAWN_THREAD_TOOL,
       MESSAGE_TOOL,
+      AGENT_REGISTRY_TOOL,
       LIST_ENV_TOOL,
       SEARCH_SESSIONS_TOOL,
       STOP_THREAD_TOOL,
     ])
     expect(first.find((t) => t.name === SPAWN_THREAD_TOOL)?.isDeferred).toBe(false)
     expect(first.find((t) => t.name === MESSAGE_TOOL)?.isDeferred).toBe(false)
+    expect(first.find((t) => t.name === AGENT_REGISTRY_TOOL)?.isDeferred).toBe(true)
+    expect(first.find((t) => t.name === AGENT_REGISTRY_TOOL)?.isReadOnly).toBe(true)
     expect(first.find((t) => t.name === LIST_ENV_TOOL)?.isDeferred).toBe(true)
     expect(first.find((t) => t.name === SEARCH_SESSIONS_TOOL)?.isDeferred).toBe(true)
     expect(first.find((t) => t.name === STOP_THREAD_TOOL)?.isDeferred).toBe(true)
@@ -189,7 +197,7 @@ describe('registerTools hooks', () => {
 
     // every tool.run hook carries a fail-closed .catch
     const runHooks = hooks.filter((h) => h.event === 'tool.run')
-    expect(runHooks.length).toBe(5)
+    expect(runHooks.length).toBe(6)
     for (const rh of runHooks) {
       expect(typeof rh.onCatch).toBe('function')
       const denied = rh.onCatch!($, {}, { error: { message: 'boom' } }) as { deny?: string }
@@ -357,7 +365,23 @@ describe('Message', () => {
   })
 })
 
-describe('ListEnv, SearchSessions, StopThread', () => {
+describe('AgentRegistry, ListEnv, SearchSessions, StopThread', () => {
+  test('AgentRegistry pipes filtered JSON args to sminos registry - and denies on error', async () => {
+    const eng = mockEngine({
+      proc: [
+        { exitCode: 0, stdout: '@alpha/lead  busy  on mac\n' },
+        { exitCode: 2, stderr: 'sminos registry: unknown key\n' },
+      ],
+    })
+    const ok = await runAgentRegistry(eng.$, { tool: AGENT_REGISTRY_TOOL, tool_use_id: 'tu_1', view: 'channels', all: true })
+    expect(okOf(ok)).toContain('@alpha/lead')
+    expect(eng.runs[0]!.argv).toEqual(['/plugin/skills/sminos/scripts/sminos', 'registry', '-'])
+    expect(JSON.parse(eng.runs[0]!.stdin ?? '')).toEqual({ view: 'channels', all: true })
+
+    const bad = await runAgentRegistry(eng.$, { bogus: true })
+    expect(denyOf(bad)).toContain('unknown key')
+  })
+
   test('ListEnv passes --include-retired when requested', async () => {
     const eng = mockEngine({ proc: [{ exitCode: 0, stdout: 'Environment: machine: mac\n' }] })
     const r = await runListEnv(eng.$, { include_retired: true })

@@ -61,6 +61,11 @@ sessions receive dedicated top-level tools backed by the CLI (with native
   Supports `name`, `brief`, `worktree` (`true` or explicit name), `host`
   (local or live enrolled devcloud VM), `channel`/`no_channel`, `model`,
   `effort`, and `agent`. Use native `Agent` for short-lived subagents.
+- **`AgentRegistry`** (deferred, replaces `ListAgents`) — lists reachable
+  threads (each opening with the `@address` `Message` takes), your
+  subagents (with cross-session `@<log>/<uuid>.<agentId>` addresses),
+  declared channels (`view: "channels"`), or identity/provenance
+  (`who: "self"`, `who: "@<tag>"`, `who: "<commit|PR>"`).
 - **`ListEnv`** (deferred) — inspects your environment (machine, org,
   project, channels) and spawnable local/remote hosts (new VMs are still
   created via `devcloud vm up --enroll`).

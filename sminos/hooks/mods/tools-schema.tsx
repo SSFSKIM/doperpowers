@@ -8,9 +8,11 @@ import type { ToolInfo } from 'claude-code'
 
 export const SPAWN_THREAD_TOOL = 'SpawnThread'
 export const MESSAGE_TOOL = 'Message'
+export const AGENT_REGISTRY_TOOL = 'AgentRegistry'
 export const LIST_ENV_TOOL = 'ListEnv'
 export const SEARCH_SESSIONS_TOOL = 'SearchSessions'
 export const STOP_THREAD_TOOL = 'StopThread'
+export const LIST_AGENTS_TOOL = 'ListAgents'
 export const SEND_MESSAGE_TOOL = 'SendMessage'
 
 /** SessionStart payload mark telling `sminos guide` that these mod tools are active. */
@@ -62,6 +64,28 @@ export const MESSAGE_SCHEMA = {
     summary: { type: 'string', description: 'Optional short one-line preview forwarded to local subagent/teammate deliveries.' },
   },
   required: ['message'],
+  additionalProperties: false,
+} as const
+
+const stringList = (description: string) => ({ type: 'array', items: { type: 'string' }, description })
+
+export const AGENT_REGISTRY_SCHEMA = {
+  type: 'object',
+  properties: {
+    view: { type: 'string', enum: ['all', 'threads', 'subagents', 'channels'], description: 'What to list: all (default: project/channel threads plus your own subagents), threads, subagents, or channels.' },
+    org: { type: 'boolean', description: 'Include every project in the org.' },
+    here: { type: 'boolean', description: 'Sessions on this machine across all projects.' },
+    projects: stringList('Filter to these projects (name or id).'),
+    machines: stringList('Filter to sessions on these machines (name prefix).'),
+    channels: stringList('Filter to members of these declared channels.'),
+    states: stringList('Filter to these states (busy, idle, waiting, stopped, gone, vacant, retired).'),
+    words: stringList('Filter to rows containing every word.'),
+    all: { type: 'boolean', description: 'Include stopped, retired, and ended rows (or retired channels).' },
+    subagents_of: { type: 'string', description: "Inspect another local thread's subagents (by alias or short id)." },
+    done: { type: 'integer', minimum: 1, description: 'Include the N most recently finished subagents.' },
+    depth: { type: 'integer', minimum: 1, description: 'Limit subagent tree depth.' },
+    who: { type: 'string', description: '"self" for your own identity/address/channels, or "@<tag>" / "<commit|PR>" for sminos who.' },
+  },
   additionalProperties: false,
 } as const
 
@@ -120,12 +144,27 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
       'Send an opaque message to local subagents/teammates or cross-session sminos threads and subagents (replaces SendMessage). ' +
       'Provide exactly one destination mode: `to` (one recipient or an array), `broadcast: true` (wake all live peers in scope), or `log: true` (passive status note waking no one). ' +
       'Local targets have no leading "@": "parent" (your immediate parent subagent, or "main" from depth 1), "main", or a local subagent name/id or teammate name. ' +
-      'Cross-session targets start with "@": @alias, @project/alias, @short, @channel/alias, or @project/<uuid>.<agentId>.',
+      'Cross-session targets start with "@": @alias, @project/alias, @short, @channel/alias, or @project/<uuid>.<agentId> (use AgentRegistry to copy exact addresses).',
     mcp: false,
     inputSchema: MESSAGE_SCHEMA as unknown as Record<string, unknown>,
     isConcurrencySafe: true,
     isDeferred: false,
     title: 'Message',
+  },
+  {
+    name: AGENT_REGISTRY_TOOL,
+    description:
+      'List persistent sminos threads, your own subagents, declared channels, or inspect an identity (replaces ListAgents). ' +
+      'Every reachable thread row opens with the exact @address Message takes; every subagent row ends with its @<log>/<uuid>.<agentId> cross-session address. ' +
+      'Use `who: "self"` for your own identity/channels, `who: "@<tag>"` or `who: "<commit|PR>"` for provenance, or `view: "channels"` for declared channels.',
+    mcp: false,
+    inputSchema: AGENT_REGISTRY_SCHEMA as unknown as Record<string, unknown>,
+    isReadOnly: true,
+    isConcurrencySafe: true,
+    isDeferred: true,
+    searchHint: 'list agents subagents threads sessions peers channels who self registry (replaces ListAgents)',
+    whenToUse: 'List reachable sminos threads, your subagents, declared channels, or look up who/self addresses for Message and StopThread.',
+    title: 'Agent registry',
   },
   {
     name: LIST_ENV_TOOL,
@@ -170,9 +209,9 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
   },
 ]
 
-const MANAGED_NAMES = new Set<string>(SMINOS_TOOL_ENTRIES.map((t) => t.name))
+const MANAGED_NAMES = new Set<string>([LIST_AGENTS_TOOL, ...SMINOS_TOOL_ENTRIES.map((t) => t.name)])
 
-/** Add the managed sminos tools once into the tool pool. */
+/** Atomic pool rewrite: remove ListAgents and existing copies, append all six sminos tools. */
 export function withSminosTools(tools: ToolInfo[]): ToolInfo[] {
   return [...tools.filter((t) => !MANAGED_NAMES.has(t.name)), ...SMINOS_TOOL_ENTRIES]
 }

@@ -3,6 +3,7 @@ import { atom, read } from 'claude-code'
 
 import {
   AGENT_POINTER,
+  AGENT_REGISTRY_TOOL,
   LIST_ENV_TOOL,
   MESSAGE_TOOL,
   SEARCH_SESSIONS_TOOL,
@@ -20,10 +21,10 @@ import {
 /**
  * Dedicated sminos mod tools (docs/doperpowers/specs/2026-12-18-sminos-mod-tools-design.md):
  *   Eager:    SpawnThread, Message (native SendMessage hidden via tool.offer)
- *   Deferred: ListEnv, SearchSessions, StopThread
+ *   Deferred: AgentRegistry (replaces ListAgents), ListEnv, SearchSessions, StopThread
  *
  * Registration & engine-verified behaviors (Claude Code 2.1.352):
- * - One `tool.list` hook adds the top-level sminos tools.
+ * - One `tool.list` hook atomically removes `ListAgents` and adds all six tools.
  * - `tool.offer` hides `SendMessage` across all loops while preserving internal
  *   `$.agent.call({ tool: 'SendMessage', input, agentId })` for local delivery
  *   (keeping exact `<agent-message from="...">` attribution, ended-subagent revival,
@@ -39,6 +40,7 @@ const THREAD_WITHIN_S = 5
 const THREAD_TIMEOUT_MS = 120_000
 const ACK_TIMEOUT_MS = 10_000
 const SAY_TIMEOUT_MS = 120_000
+const REGISTRY_TIMEOUT_MS = 120_000
 const ENV_TIMEOUT_MS = 90_000
 const SEARCH_TIMEOUT_MS = 150_000
 const STOP_TIMEOUT_MS = 120_000
@@ -46,6 +48,9 @@ const STOP_TIMEOUT_MS = 120_000
 const engineMode = atom({ plugin: 'engine', key: 'mode' } as const, 'default')
 
 const cli = ($: EngineInterface) => `${$.plugin.root}/skills/sminos/scripts/sminos`
+
+const argumentsOf = (e: object) =>
+  Object.fromEntries(Object.entries(e).filter(([key]) => !['tool', 'tool_use_id', 'agentId', 'consent'].includes(key)))
 
 async function validSessionId($: EngineInterface): Promise<string> {
   const sid = await $.session.id()
@@ -130,7 +135,7 @@ export function formatSpawnOutcome(o: SpawnOutcome): { result: string } | { deny
   }
   if (o.outcome === 'unknown') {
     return {
-      result: `Outcome unknown for thread "${o.alias ?? ''}": ${o.reason ?? 'interrupted'}. ${o.where ?? 'Check sminos list before retrying.'}`,
+      result: `Outcome unknown for thread "${o.alias ?? ''}": ${o.reason ?? 'interrupted'}. ${o.where ?? 'Check AgentRegistry before retrying.'}`,
     }
   }
   return { deny: `SpawnThread refused: ${o.reason ?? 'launch was not started'}` }
@@ -220,7 +225,7 @@ export async function runSpawnThread($: EngineInterface, e: SpawnThreadInput, si
     outcome = JSON.parse(line) as SpawnOutcome
   } catch {
     const said = combinedOutput(r, `exit ${r.exitCode}`)
-    return { deny: `SpawnThread: outcome could not be parsed (${said}). Check sminos list before retrying.` }
+    return { deny: `SpawnThread: outcome could not be parsed (${said}). Check AgentRegistry before retrying.` }
   }
 
   // Two-phase fast-return ack: only confirm synchronous delivery if this hook has not been aborted.
@@ -570,6 +575,24 @@ export async function runMessage($: EngineInterface, e: MessageInput) {
   return { result: all.join('\n') }
 }
 
+// ------------------------------------------------------------------ AgentRegistry (C5)
+
+export async function runAgentRegistry($: EngineInterface, e: object) {
+  const session = await validSessionId($)
+  if (!session) {
+    return { deny: 'AgentRegistry requires a valid sminos session UUID.' }
+  }
+  const r = await $.process.run([cli($), 'registry', '-'], {
+    stdin: JSON.stringify(argumentsOf(e)),
+    env: { CLAUDE_CODE_SESSION_ID: session },
+    timeoutMs: REGISTRY_TIMEOUT_MS,
+  })
+  if (r.exitCode === 0) {
+    return { result: combinedOutput(r, '(nothing listed)') }
+  }
+  return { deny: combinedOutput(r, `AgentRegistry failed (exit ${r.exitCode})`) }
+}
+
 // ------------------------------------------------------------------ ListEnv (C6)
 
 export async function runListEnv($: EngineInterface, e: { include_retired?: unknown }) {
@@ -758,6 +781,9 @@ export function registerTools(on: On) {
   )
   on('tool.run', { tool: new RegExp(`^${MESSAGE_TOOL}$`) }, ($, e) => runMessage($, e as MessageInput)).catch((_$, _e, next) =>
     failClosedResult(MESSAGE_TOOL, next.error),
+  )
+  on('tool.run', { tool: new RegExp(`^${AGENT_REGISTRY_TOOL}$`) }, ($, e) => runAgentRegistry($, e)).catch((_$, _e, next) =>
+    failClosedResult(AGENT_REGISTRY_TOOL, next.error),
   )
   on('tool.run', { tool: new RegExp(`^${LIST_ENV_TOOL}$`) }, ($, e) => runListEnv($, e as { include_retired?: unknown })).catch((_$, _e, next) =>
     failClosedResult(LIST_ENV_TOOL, next.error),
