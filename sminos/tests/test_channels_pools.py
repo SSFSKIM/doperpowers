@@ -9,7 +9,7 @@ of the logs holds that pool when it is called.
   beside a selector and before a text that opens with a tag, each refused as
   a usage error before anything is written, and the `@<name#short>/<alias>`
   that opens no tag refused as ordinary say refuses it; the merge base's parser and this
-  one agree on every spelling of every flag of `say` but `--p`, now refused
+  one agree on every spelling of every legacy flag of `say` but `--p`, now refused
   as ambiguous.
 - Which channels: a machine in no pool (exit 0, nothing recorded); a pool
   held by hand alone and by a stopped thread alone; two channels written, one
@@ -179,7 +179,10 @@ for argv in json.loads(sys.argv[2]):
     try:
         ns = vars(sminos.build_parser().parse_args(argv))
         ns.pop("fn", None)
-        ns.pop("pools", None)
+        # Compare the old flags' values; a newly added mode must remain inactive.
+        for mode in ("pools", "to", "broadcast", "log", "require_session"):
+            if not ns.get(mode):
+                ns.pop(mode, None)
         ns.pop("given", None)   # which flags were given, beside their values: this tree's, for --pools
         out.append(ns)
     except SystemExit as e:

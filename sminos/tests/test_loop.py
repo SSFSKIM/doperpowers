@@ -24,6 +24,7 @@ sys.path.insert(0, HERE)
 
 from test_threads import SCRIPTS, sminos, threads  # noqa: E402
 from test_threads_stopped import Rig, wait_for  # noqa: E402
+from seat_fixture import seed_seat  # noqa: E402
 import test_wake_seat  # noqa: E402
 import test_words_asks  # noqa: E402
 
@@ -1539,9 +1540,7 @@ class Units(Rig):
         self.addCleanup(loop.uninstall)
         p, smns = self.carried()
         sid, proc = self.session()
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
-        sminos.forget_caches()
+        seed_seat("g", "w", session=sid, cwd=self.root)
         loop.inputs.read_seats()
         self.assertEqual(loop.inputs.projects_of(sid), {p.id})
         loop.started = True

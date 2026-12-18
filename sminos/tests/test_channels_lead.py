@@ -808,7 +808,7 @@ class Post(Lead):
         self.assertEqual(self.line_for(out, "reader"), [sminos.WORDS_RECORDED], "left for the endpoint's word")
 
     def test_the_help_names_the_trigger_a_post_with_no_session_and_no_notice(self):
-        """The lead's post is chosen by no tag, no session and no --notice; nothing reads a terminal, so a script's
+        """The lead's inline post is chosen by no tag, no session and no --notice; nothing reads a terminal, so a script's
         or a schedule's untagged post reaches the lead too, and the help says so (CH2's final reading, H10)."""
         code, out = self.cli("help")
         self.assertEqual(code, 0, out)
@@ -816,8 +816,18 @@ class Post(Lead):
         self.assertIn("untagged a record nobody is prompted for (but one sent with no session and no --notice, a "
                       "person's at a terminal or a script's, which goes to the channel's lead when it has one)", flat)
         self.assertNotIn("typed at a terminal", flat)
-        self.assertIn("with no tag, no session and no --notice (the owner's at a terminal, or a script's) is "
-                      "addressed to that thread", flat, "the lead verb's help says the same")
+        self.assertIn("waking no one (never routes to a channel lead)", flat)
+
+    def test_an_explicit_log_from_a_terminal_bypasses_the_lead_and_preserves_literal_tags(self):
+        rtid, rsid, _ = self.live("reader")
+        self.lead_event(rtid, rsid)
+        for text in ("a note", "@reader literal"):
+            with self.subTest(text=text):
+                code, out = self.at_terminal("say", "--log", "--in", "desk", text)
+                self.assertEqual(code, 0, out)
+                e = self.says()[-1]
+                self.assertEqual((e["kind"], e["to"], e["text"]), ("human", "*", text))
+                self.assertNotIn("wake", e)
 
     def test_a_sessions_post_a_notice_and_a_tagged_post_are_not_the_leads(self):
         rtid, rsid, _ = self.live("reader")

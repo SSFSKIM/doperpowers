@@ -531,8 +531,7 @@ class Label(Machine):
         self.assertIn(" human (unverified) → @m  after the cutover", out)
 
     def test_the_forms_in_a_send_frame(self):
-        """A `send` keeps its own frame — its id is what `send --wait` looks
-        for — and carries the same clause after its sender."""
+        """A guarded send keeps its own frame and id, with the same clause after its sender."""
         def send(seq, signer=MACHINE_K, owners=None):
             return self.arrive(self.p, OTHER, seq, kind="say", sender="peer", text="hello", signer=signer,
                                owners=owners, msg_id="ab%06d" % seq, via="relay")
@@ -1250,7 +1249,7 @@ class Words(WordsRig):
         for text in ("one", "two"):
             r = sminos_cli("say", "@rover " + text, cwd=self.hp.root)
             self.assertIn("rover: recorded; the endpoint decides its delivery", r.stdout, r.stderr)
-        r = sminos_cli("send", "rover", "the send", cwd=self.hp.root)
+        r = sminos_cli("send", "--session", S1, "--", S1, "the send", cwd=self.hp.root)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertRegex(r.stdout, r"recorded testhost/human:3 for rover; the endpoint decides its delivery")
         self.assertEqual([e["seq"] for e in sminos.owed(self.hp, member(S1))], [1, 2, 3], "the endpoint absent: owed")
@@ -1268,7 +1267,7 @@ class Words(WordsRig):
         self.session(self.hp, S1, name="rover", inbox=True)
         self.endpoint(verdict="refuse")
         self.uplink()
-        r = sminos_cli("send", "rover", "refuse me", cwd=self.hp.root)
+        r = sminos_cli("send", "--session", S1, "--", S1, "refuse me", cwd=self.hp.root)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("the endpoint decides its delivery", r.stdout)
         wait_for(lambda: self.settled(self.hp, S1, "testhost/human") == 1)
@@ -1600,19 +1599,13 @@ class Held(WordsRig):
         self.assertEqual(sorted(h["member"].session for h in link.asks.values()), [S2])
         self.assertEqual(sorted(k[1] for k in link.asked), [S2])
 
-    def test_a_seated_one_on_send_wait_is_recorded_and_exits_4_without_waiting(self):
-        """An older copy's seat holding the stopped S1 (D7): an operator's
-        `send --wait` on this cut-over machine, whose words the gate holds,
-        is recorded and owed, waits for nothing and exits 4."""
-        seat_id = str(uuidlib.uuid4())
-        sminos.meta_set(seat_id, {"uuid": seat_id, "current": S1, "alias": "w", "group": "g", "cwd": self.hp.root,
-                                  "status": "idle"})
-        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
-        r = subprocess.run([sys.executable, "-B", str(SCRIPTS / "sminos.py"), "send", "g/w", "while away", "--wait"],
-                           cwd=self.hp.root, env=env, capture_output=True, text=True, timeout=60)
-        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+    def test_a_guarded_send_to_a_stopped_seat_is_recorded_and_held(self):
+        """An operator's words for an older copy's stopped seat are owed, never pushed."""
+        self.seat_it()
+        r = sminos_cli("send", "--session", S1, "--", S1, "while away", cwd=self.hp.root)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("recorded and held", r.stdout)
-        self.assertIn("nothing was started", r.stderr)
+        self.assertRegex(r.stdout.splitlines()[-1], r"^id: [0-9a-f]{8}$")
         sminos.forget_caches()
         self.assertEqual([x["text"] for x in sminos.owed(self.hp, member(S1))], ["while away"])
         self.assertEqual(self.bridge, [])
@@ -1663,32 +1656,25 @@ class Held(WordsRig):
 
     def test_a_seated_send_whose_append_waits_for_its_writers_head(self):
         """The operator's writer waiting for the upstream's head (a new
-        enrolment): the append is queued with no seq. A plain send says so
-        and exits 0; with --wait it exits 4, waiting for nothing."""
+        enrolment): the append is queued with no seq. A guarded send says so
+        and exits 0."""
         self.seat_it()
         real = sminos.waits_for_head
 
         def queued(project, writer):
             return sminos.writer_base(writer) == sminos.writer_id() or real(project, writer)
-        for argv, want in ((["send", "g/w", "queued note"], 0), (["send", "g/w", "queued wait", "--wait"], 4)):
-            with self.subTest(argv=argv), mock.patch.object(sminos, "waits_for_head", side_effect=queued), \
-                    mock.patch.dict(os.environ, {}, clear=False):
-                os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
-                out, here = io.StringIO(), os.getcwd()
-                os.chdir(self.hp.root)
-                try:
-                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-                        try:
-                            sminos.main(argv)
-                            code = 0
-                        except SystemExit as x:
-                            code = x.code or 0
-                finally:
-                    os.chdir(here)
-                    sminos.forget_caches()
-                self.assertEqual(code, want, out.getvalue())
-                self.assertNotIn("Traceback", out.getvalue())
-                self.assertIn("for w:", out.getvalue())
+
+        with mock.patch.object(sminos, "waits_for_head", side_effect=queued), mock.patch.dict(os.environ, {}):
+            os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+            out, here = io.StringIO(), os.getcwd()
+            os.chdir(self.hp.root)
+            try:
+                with contextlib.redirect_stdout(out):
+                    sminos.main(["send", "--session", S1, "--", S1, "queued note"])
+            finally:
+                os.chdir(here)
+                sminos.forget_caches()
+            self.assertIn("for w:", out.getvalue())
         self.assertEqual(self.bridge, [])
 
 class Sends(WordsRig):
@@ -1722,7 +1708,7 @@ class Sends(WordsRig):
         self.earlier(1, "valid before")
         self.earlier(2, "revoked before", signer={**MACHINE_K, "keyId": "k-gone"})
         self.revoke(keys=["k-gone"])
-        r = sminos_cli("send", "rover", "the send", cwd=self.hp.root, session=S2)
+        r = sminos_cli("send", "--session", S1, "--", S1, "the send", cwd=self.hp.root, session=S2)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("sent to rover", r.stdout)
         frames = self.inbox(S1)
@@ -1736,7 +1722,7 @@ class Sends(WordsRig):
     def test_with_the_set_unreadable_a_signed_earlier_event_holds_the_send_owed(self):
         self.earlier(1, "signed before")
         Path(rl10.revoked_path()).write_text("{not json")
-        r = sminos_cli("send", "rover", "the send", cwd=self.hp.root, session=S2)
+        r = sminos_cli("send", "--session", S1, "--", S1, "the send", cwd=self.hp.root, session=S2)
         self.assertEqual(r.returncode, 0, r.stderr)
         said, last = r.stdout.rstrip("\n").rsplit("\n", 1)
         self.assertEqual(said, "recorded 6d000002:%d for rover; it waits behind 6d000002:1, whose signer the "
@@ -1751,7 +1737,7 @@ class Sends(WordsRig):
     def test_unsigned_earlier_events_go_with_the_set_unreadable(self):
         self.earlier(1, "unsigned before", signer=None)
         Path(rl10.revoked_path()).write_text("{not json")
-        r = sminos_cli("send", "rover", "the send", cwd=self.hp.root, session=S2)
+        r = sminos_cli("send", "--session", S1, "--", S1, "the send", cwd=self.hp.root, session=S2)
         self.assertIn("sent to rover", r.stdout, r.stderr)
         self.assertEqual(len(self.inbox(S1)), 1)
         self.assertIn("unsigned before", self.inbox(S1)[0])

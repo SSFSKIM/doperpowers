@@ -151,6 +151,39 @@ class SayTest(Thin):
         thin = self.thin_figures()
         self.assertEqual((thin.get("one"), thin.get("deliver")), (1, 1), thin)
 
+    def test_explicit_say_modes_are_served_like_direct_calls(self):
+        """Each mode keeps its body opaque and its own audience across consecutive executor calls."""
+        a, _ = self.opened("alpha", inbox=True)
+        b, _ = self.opened("beta", inbox=True)
+        c, _ = self.opened("gamma", inbox=True)
+        self.start_daemon(SMINOS_THIN="1")
+        for args, body, targets in ((("--to", "@beta"), "@all literal target", {b}),
+                                    (("--broadcast",), "@beta literal broadcast", {b, c}),
+                                    (("--log",), "@all literal note", set())):
+            with self.subTest(mode=args[0]):
+                before = len(self.traced())
+                code, out, err = self.run_cli("say", *args, body, sid=a, env={"SMINOS_THIN": "1"})
+                rows = self.traced()[before:]
+                self.assertEqual([(r["verb"], r["served"]) for r in rows], [("say", True)], rows)
+                self.assertEqual(code, 0, out + err)
+                code0, out0, err0 = self.run_cli("say", *args, body, sid=a, thin=False)
+                self.assertEqual((code, norm(out), norm(err)), (code0, norm(out0), norm(err0)))
+                said = [e for e in self.events() if e.get("text") == body]
+                self.assertEqual(len(said), 2, said)
+                for e in said:
+                    e.pop("seq"), e.pop("ts")
+                self.assertEqual(said[0], said[1])
+                if targets:
+                    self.assertEqual({r["session"] for r in said[0]["to"]}, targets)
+                else:
+                    self.assertEqual(said[0]["to"], "*")
+                self.assertEqual(bool(said[0].get("wake")), args[0] == "--broadcast")
+                for sid in (a, b, c):
+                    if sid in targets:
+                        self.assertTrue(wait_for(lambda: sum(body in f for f in self.inbox(sid)) == 2, 10))
+                    else:
+                        self.assertFalse(any(body in f for f in self.inbox(sid)))
+
     def test_a_persons_say_is_today_s(self):
         """No session in the caller's environment: a person's words, served as today's."""
         self.opened("alpha", inbox=True)

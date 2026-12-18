@@ -38,6 +38,7 @@ os.environ.update(HOME=os.path.join(BASE, "home"), SMINOS_HOME=os.path.join(BASE
 sys.path.insert(0, SCRIPTS)
 
 import sminos  # noqa: E402
+from seat_fixture import seed_seat  # noqa: E402
 
 
 class JoinedMeanwhile(unittest.TestCase):
@@ -173,8 +174,7 @@ class JoinedMeanwhile(unittest.TestCase):
         # The other process moves the seat to the job it went on in, and appends the hand-off's events; this
         # reconciliation appends nothing, and the view must read the seats as the log it answers from has them.
         old = self.session("w")
-        code, out = self.cli("seat", "add", "g", "worker", "--session", old)
-        self.assertEqual(code, 0, out)
+        seed_seat("g", "worker", old, cwd=self.root)
         self.end(old)
         job = str(uuidlib.uuid4())
         self.handoff_transcript(old, job)

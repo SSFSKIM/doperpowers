@@ -441,8 +441,7 @@ class Writers(Deriving):
 
     def test_a_refilled_seats_row_names_its_previous_occupant_for_what_that_one_wrote(self):
         old, proc = self.session()
-        code, out = self.cli("seat", "add", "g", "w", "--session", old)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("w", old)
         seat_id = threads.thread_of(old)["thread"]
         self.wrote(old)
         self.end(proc)
@@ -513,8 +512,7 @@ class Writers(Deriving):
         self.assertEqual((row["summary_session"], row["status_session"]), (None, None))
         self.assertEqual(row["charge_session"], sid if row["charge"] else None)
         seated, _ = self.session()
-        code, out = self.cli("seat", "add", "g", "s", "--session", seated)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("s", seated)
         sminos.meta_set(threads.thread_of(seated)["thread"], {"now": "a line no event carries"}, bump=False)
         sminos.forget_caches()
         row = self.row(seated)

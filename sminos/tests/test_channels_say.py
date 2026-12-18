@@ -66,6 +66,7 @@ from test_channels_life import DESK, HUB, LOBBY  # noqa: E402
 from test_threads import BASE, SCRIPTS, records, sminos, threads  # noqa: E402
 from test_wake import wait_for  # noqa: E402
 from test_wake_delivery import line as held_line  # noqa: E402
+from seat_fixture import seed_seat  # noqa: E402
 import sminos_channels as channels  # noqa: E402
 
 FOREIGN = "0123abcf-4567-8abc-a123-456789abcdef"   # a channel registered under another org
@@ -1165,8 +1166,7 @@ class Read(Say):
         thread: its own messages are its thread's, whichever session wrote them (a refill's, then the first
         session restored), as a frame counts them."""
         sid, proc = self.session()
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        seed_seat("g", "w", session=sid, cwd=self.root, status="idle")
         self.reconcile()
         tid = threads.stamp(sid)
         self.assertEqual(tid, sid, "the seat's thread is its first session's id")

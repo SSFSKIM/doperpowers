@@ -345,7 +345,8 @@ scene() {
   printf '{"project": "%s", "name": "app", "hub": {"org": "org-1"}}\n' "$APP" > "$T/sa/app/.smns"
   live_pid
   session_record alder "$SA" "$LIVE_PID" "$T/sa/app"
-  run_in "$T/sa/app" "$SMINOS" seat add crew sable --session "$SS"
+  run_in "$T/sa/app" python3 -B "$SCRIPT_DIR/seat_fixture.py" crew sable --session "$SS" --status idle
+  assert_rc 0 "$RC" "seed sable in app"
   live_pid
   local s_pid=$LIVE_PID
   session_record sable "$SS" "$s_pid" "$T/sa/app"
@@ -525,7 +526,8 @@ speak_machines() {
   printf '{"project": "%s", "name": "app", "hub": {"org": "org-1"}}\n' "$APP" > "$T/pa/app/.smns"
   live_session alder "$SA" "$T/pa/app"
   live_session xeno "$SX" "$T/pa/app"
-  run_in "$T/pa/app" "$SMINOS" seat add crew sable --session "$SS"
+  run_in "$T/pa/app" python3 -B "$SCRIPT_DIR/seat_fixture.py" crew sable --session "$SS" --status idle
+  assert_rc 0 "$RC" "seed sable in app"
   live_session sable "$SS" "$T/pa/app" bg
   "$SMINOS" daemon tick >/dev/null 2>&1 || true
   ended sable

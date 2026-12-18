@@ -634,8 +634,7 @@ class NotWoken(Wakes):
 
     def test_a_seat_s_directory_is_where_its_session_runs(self):
         sid, proc = self.session()
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("w", sid)
         self.transcript(sid, rows(prompt("auto"), answer("m")))
         seat_id = next(s["seat_id"] for s in sminos.seats())
         rec = threads.get(seat_id)
@@ -867,8 +866,7 @@ class Field(Wakes):
 
     def test_a_seat_refilled_and_given_its_occupant_again(self):
         old, proc = self.session()
-        code, out = self.cli("seat", "add", "g", "w", "--session", old)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("w", old)
         seat_id = next(s["seat_id"] for s in sminos.seats())
         threads.wake_failed(seat_id, old, "x")
         threads.wake_done(seat_id, old, saved=True)
@@ -884,8 +882,7 @@ class Field(Wakes):
 
     def test_an_older_copy_s_move_of_a_seat_drops_it(self):
         old, proc = self.session()
-        code, out = self.cli("seat", "add", "g", "w", "--session", old)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("w", old)
         seat_id = next(s["seat_id"] for s in sminos.seats())
         threads.wake_failed(seat_id, old, "x")
         other = str(uuidlib.uuid4())
@@ -913,8 +910,7 @@ class Field(Wakes):
 
     def test_a_seat_holds_it_and_list_json_shows_none_of_it(self):
         sid, proc = self.session()
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("w", sid)
         seat_id = next(s["seat_id"] for s in sminos.seats())
         self.assertTrue(threads.wake_failed(seat_id, sid, "x"))
         self.assertEqual(threads.waking(threads.get(seat_id))["failed"], 1)

@@ -188,13 +188,13 @@ echo "a seat refilled: its former occupant's line names the session the seat wen
 R1=9e000009-0000-4000-8000-000000000009
 R2=af00000a-0000-4000-8000-00000000000a
 transcript "$R1" "$REPO"
-(cd "$REPO" && "$SMINOS" seat add teamproj keeper --session "$R1" >/dev/null 2>&1)
+(cd "$REPO" && python3 -B "$SCRIPT_DIR/seat_fixture.py" teamproj keeper --session "$R1" >/dev/null 2>&1)
 who --session "$R1"
 LINER="$OUT"
 assert_equals "$LINER" "Sminos-Session: keeper#9e000009 (teamproj on alpha)" "the seat's occupant's line"
 commit_with "$(printf 'keep\n\n%s' "$LINER")"
 transcript "$R2" "$REPO"
-(cd "$REPO" && "$SMINOS" seat add teamproj keeper --session "$R2" >/dev/null 2>&1)   # the refill: R1 replaced
+(cd "$REPO" && python3 -B "$SCRIPT_DIR/seat_fixture.py" teamproj keeper --session "$R2" >/dev/null 2>&1)   # the refill: R1 replaced
 who "$SHA"
 assert_contains "$OUT" "went on as keeper#af00000a" "the seat's session now, the thread its occupant was in"
 assert_not_contains "$OUT" "its session replaced" "not the replaced session as itself"

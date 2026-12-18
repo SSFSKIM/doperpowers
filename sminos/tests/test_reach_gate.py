@@ -21,7 +21,6 @@ Run: python3 -B sminos/tests/test_reach_gate.py
 
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
-import argparse
 import contextlib
 import io
 import json
@@ -38,6 +37,7 @@ sys.path.insert(0, str(HERE))
 import test_words as tw  # noqa: E402 — its machine: HOME, SMINOS_HOME, the enrollment, sessions, the uplink
 
 import endpoint_standin  # noqa: E402
+from seat_fixture import seed_seat  # noqa: E402
 import sminos  # noqa: E402
 import sminos_audience as au  # noqa: E402
 import sminos_control as control  # noqa: E402
@@ -101,8 +101,7 @@ class Rig(tw.WordsRig):
         return outcomes.Outbox(self.hp).read()
 
     def seat(self, alias, sid, owners=(records.MACHINE,)):
-        out = self.cli("seat", "add", "crew", alias, "--session", sid, session=None)
-        self.assertIn("added", out)
+        seed_seat("crew", alias, session=sid, cwd=self.hp.root)
         self.owned(sid, owners)
         sminos.forget_caches()
 
@@ -186,12 +185,12 @@ class Paths(Rig):
         ep = self.endpoint(reach_verdict=self.verdict)
         self.uplink()
         ep.wait(lambda f: f["t"] == "member" and f["session"] == RECIP)
-        out = self.cli("send", "rover", "keep out")
+        out = self.cli("send", "--session", RECIP, "--", RECIP, "keep out")
         self.assert_left_to_the_endpoint(out)
         tw.wait_for(lambda: self.settled_at("keep out"), timeout=WAIT)
         self.assertEqual(self.inbox(RECIP), [])
         self.assertIn(self.refused_line(SENDER[:8], self.seq("keep out")), tw.daemon_log())
-        self.cli("send", "rover", "come in")
+        self.cli("send", "--session", RECIP, "--", RECIP, "come in")
         tw.wait_for(lambda: self.inbox(RECIP), timeout=WAIT)
         self.assertEqual(len(self.inbox(RECIP)), 1)
         self.assertIn("come in", self.inbox(RECIP)[0])
@@ -204,12 +203,12 @@ class Paths(Rig):
         launched = self.launches()
         ep = self.endpoint(reach_verdict=self.verdict)
         self.uplink()
-        out = self.cli("send", "crew/parked", "keep out")
+        out = self.cli("send", "--session", SEATED, "--", SEATED, "keep out")
         self.assert_left_to_the_endpoint(out)
         tw.wait_for(lambda: self.settled_at("keep out", SEATED), timeout=WAIT)
         self.assertEqual(launched, [], "nothing resumed for a refused message")
         self.assertIn(self.refused_line(SENDER[:8], self.seq("keep out"), SEATED), tw.daemon_log())
-        self.cli("send", "crew/parked", "come in")
+        self.cli("send", "--session", SEATED, "--", SEATED, "come in")
         tw.wait_for(lambda: SEATED in self.inboxes and self.inbox(SEATED), timeout=WAIT)
         self.assertEqual(launched, [SEATED], "woken once, for the admitted message")
         [got] = self.inbox(SEATED)
@@ -221,12 +220,12 @@ class Paths(Rig):
         self.live(RECIP, "rover", owners=ANOTHER)
         ep = self.endpoint(reach_verdict=self.verdict)
         self.uplink()
-        out = self.cli("send", "rover", "keep out")
+        out = self.cli("send", "--session", RECIP, "--", RECIP, "keep out")
         self.assert_left_to_the_endpoint(out, "recorded %s:%d for rover; the endpoint decides its delivery" % (
             SENDER[:8], self.seq("keep out")))
         tw.wait_for(lambda: self.settled_at("keep out"), timeout=WAIT)
         self.assertEqual(self.inbox(RECIP), [])
-        self.cli("send", "rover", "come in")
+        self.cli("send", "--session", RECIP, "--", RECIP, "come in")
         tw.wait_for(lambda: self.inbox(RECIP), timeout=WAIT)
         self.assertIn("come in", self.inbox(RECIP)[0])
         self.assertEqual(hd.read_mode(hd.process(sminos.peer_for_session(RECIP)["pid"]))["mode"], "legacy")
@@ -430,7 +429,7 @@ class SameOwner(Rig):
         self.assertIn("no endpoint here", self.inbox(RECIP)[0])
         ep = self.endpoint(reach_verdict="refuse")
         self.uplink()
-        out = self.cli("send", "rover", "nor here")
+        out = self.cli("send", "--session", RECIP, "--", RECIP, "nor here")
         self.assertIn("sent to rover", out)
         ep.wait(lambda f: f["t"] == "hello")
         time.sleep(1.0)
@@ -593,35 +592,34 @@ class Capability(Rig):
         self.assertFalse(au.reach_capable(), "a machine not cut over: never")
 
 
-# ------------------------------------------------------------- the projectless push
+# ------------------------------------------------------------- a targeted say to a stopped seat
 
 
-class Projectless(Rig):
-    def resume(self, seat, msg, session=SENDER):
-        a = argparse.Namespace(seat=seat, msg=msg, wait=False, model=None, settings=None, effort=None)
-        err = io.StringIO()
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": session} if session else {}), \
-                contextlib.redirect_stderr(err):
-            if not session:
-                os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
-            try:
-                sminos.cmd_resume(a)
-            except SystemExit as e:
-                return e.code, err.getvalue()
-        return 0, err.getvalue()
+class TargetedSay(Rig):
+    def say_to_parked(self, text, session=SENDER):
+        """Run in process so the fake launcher observes any wake."""
+        out = io.StringIO()
+        here = os.getcwd()
+        try:
+            os.chdir(self.hp.root)
+            with mock.patch.dict(os.environ, {}), contextlib.redirect_stdout(out):
+                if session:
+                    os.environ["CLAUDE_CODE_SESSION_ID"] = session
+                else:
+                    os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+                sminos.main(["say", "--to", "@parked", text])
+        finally:
+            os.chdir(here)
+        return out.getvalue()
 
-    def test_a_resume_records_its_message_and_another_owners_seat_waits_for_the_endpoint(self):
-        """From T2's M2 a resume records its message as `send` records one,
-        so it is a log event the reach gate asks the endpoint about, and no
-        longer a bare text only its owners' sessions may send."""
+    def test_another_owners_seat_waits_for_the_endpoint(self):
         self.live(SENDER, "sender")
         self.seat("parked", SEATED, owners=ANOTHER)
         self.transcript(SEATED)
         launched = self.launches()
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            code, err = self.resume("crew/parked", "from outside")
-        self.assertEqual(code, 0, err)
-        self.assertIn("the endpoint decides its delivery", out.getvalue())
+        out = self.say_to_parked("from outside")
+        self.assertIn(sminos.WORDS_RECORDED, out)
+        self.assertFalse(self.settled_at("from outside", SEATED))
         self.assertEqual(launched, [], "nothing stopped or launched")
 
     def test_the_same_owner_passes(self):
@@ -629,23 +627,19 @@ class Projectless(Rig):
         self.seat("parked", SEATED)
         self.transcript(SEATED)
         launched = self.launches()
-        with contextlib.redirect_stdout(io.StringIO()):
-            code, err = self.resume("crew/parked", "from my own session")
-        self.assertEqual(code, 0, err)
+        self.say_to_parked("from my own session")
         self.assertEqual(launched, [SEATED])
         self.assertIn("from my own session", self.inbox(SEATED)[0])
 
-    def test_the_operator_s_resume_is_a_person_s_words_the_endpoint_delivers(self):
-        """The operator's resume, recorded as its `send` is (T2's M2), is a
-        person's words on a machine cut over: held for the endpoint's
-        verdict, nothing launched here."""
+    def test_the_operators_words_wait_for_the_endpoint(self):
         self.seat("parked", SEATED)
         self.transcript(SEATED)
         launched = self.launches()
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(self.resume("crew/parked", "from the terminal", session=None)[0], 0)
-        self.assertIn("the endpoint decides its delivery", out.getvalue())
+        out = self.say_to_parked("from the terminal", session=None)
+        self.assertIn(sminos.WORDS_RECORDED, out)
+        self.assertFalse(self.settled_at("from the terminal", SEATED, "testhost/human"))
         self.assertEqual(launched, [])
+
 
 # ------------------------------------------------------------- the primitive
 
@@ -697,8 +691,8 @@ class Primitive(Rig):
 
 
 class ThreadHold(Rig):
-    def test_a_plain_send_to_a_seat_not_woken_is_held_for_its_thread_and_the_endpoint_is_asked_nothing(self):
-        """A seat with no transcript here is not woken (`transcript`): a plain send to it, a peer's that reach
+    def test_a_guarded_send_to_a_seat_not_woken_is_held_for_its_thread_and_the_endpoint_is_asked_nothing(self):
+        """A seat with no transcript here is not woken (`transcript`): a guarded send to it, a peer's that reach
         would gate and an operator's that words would, is held and marked for its thread first, and no `reach?`
         or `words?` is asked for it."""
         self.live(SENDER, "sender")
@@ -708,7 +702,7 @@ class ThreadHold(Rig):
         for alias, sid, session in (("parked", SEATED, SENDER), ("idle-op", ELSEWHERE, None)):
             with self.subTest(sender="a peer" if session else "the operator"):
                 self.seat(alias, sid, owners=ANOTHER)
-                out = self.cli("send", "crew/" + alias, "while away", session=session)
+                out = self.cli("send", "--session", sid, "--", sid, "while away", session=session)
                 self.assertIn("recorded and held: the session is stopped and is not woken: no conversation of it is "
                               "on that machine", out)
                 record = sminos.delivered_load(self.hp, sid)

@@ -35,7 +35,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 
-from test_threads import Sessions, records, sminos, threads  # noqa: E402
+from test_threads import Sessions, records, seed_seat, sminos, threads  # noqa: E402
 from test_threads_ended import Ending  # noqa: E402
 
 KEYS = ["thread", "session", "short", "alias", "opened", "state", "ended", "local", "machine", "project",
@@ -161,14 +161,13 @@ class Fields(Who):
         self.assertEqual((got["thread"], got["opened"], got["session"]), ("", "", sid))
 
     def test_a_seat_a_session_of_no_thread_holds_is_no_thread(self):
-        """A seat `seat add` made for a lane B session (one the MAWS app
+        """A legacy seat for a lane B session (one the MAWS app
         launched): no record represents a thread, as its retire's guard
         reads it, so nothing is made up for it."""
         sid, _ = self.session(name="maws-seated")
         records.establish(sid, records.default_provenance())
         records.set_controller(sid, "B")
-        code, out = self.cli("seat", "add", "g", "laneb", "--session", sid)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("laneb", sid)
         self.assertIsNone(threads.get(next(s["seat_id"] for s in sminos.seats() if s["alias"] == "laneb")))
         got = self.answer("g/laneb")
         self.assertEqual((got["thread"], got["opened"], got["session"]), ("", "", sid))
@@ -184,9 +183,7 @@ class Fields(Who):
         self.assertEqual((got["thread"], got["opened"], got["session"]), (tid, "human", sid), "not the wrapper seat")
 
     def test_a_vacant_seat_has_an_empty_session(self):
-        code, out = self.cli("seat", "add", "g", "empty")
-        self.assertEqual(code, 0, out)
-        seat_id = next(s["seat_id"] for s in sminos.seats() if s["alias"] == "empty")
+        seat_id = self.seed_seat("empty")
         got = self.answer("g/empty")
         self.assertEqual((got["thread"], got["session"], got["short"], got["state"], got["ended"]),
                          (seat_id, "", "", "vacant", False))
@@ -245,8 +242,7 @@ class Carried(Who):
 class Refusals(Who):
     def test_a_name_two_threads_share_and_one_nothing_answers_exit_4_with_nothing_on_standard_output(self):
         for group in ("g", "h"):
-            code, out = self.cli("seat", "add", group, "twin")
-            self.assertEqual(code, 0, out)
+            seed_seat(group, "twin", cwd=self.root)
         code, out, err = self.who("who", "--thread", "twin")
         self.assertEqual((code, out), (4, ""))
         self.assertIn("sminos: ambiguous seat 'twin' matches: g/twin, h/twin", err)

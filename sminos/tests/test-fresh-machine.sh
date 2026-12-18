@@ -231,13 +231,13 @@ live_session spa "$SA" "$P"
 run_in "$P" "$SMINOS" list
 for n in 1 2 3; do run_in "$P" env CLAUDE_CODE_SESSION_ID="$F" "$SMINOS" say "filler $n"; done
 transcript "$R1" "$P"
-run_in "$P" "$SMINOS" seat add team keeper --session "$R1"
+run_in "$P" python3 -B "$SCRIPT_DIR/seat_fixture.py" team keeper --session "$R1"
 assert_rc 0 "$RC" "a seat filled by R1"
 live_session keeper1 "$R1" "$P" bg
 run_in "$P" "$SMINOS" list
 ended keeper1
 transcript "$R2" "$P"
-run_in "$P" "$SMINOS" seat add team keeper --session "$R2"
+run_in "$P" python3 -B "$SCRIPT_DIR/seat_fixture.py" team keeper --session "$R2"
 assert_rc 0 "$RC" "refilled by R2: the thread changed session"
 live_session keeper2 "$R2" "$P" bg
 run_in "$P" "$SMINOS" list

@@ -341,8 +341,7 @@ echo "stub: unhandled invocation: $*" >&2; exit 1
 STUB
 chmod +x "$STUB_BIN/claude"
 CLAUDE_STUB="$STUB_BIN/claude"
-# Stand-in for the `codex` CLI's `queue` verb, in its own PATH dir so one case
-# can run without it. It knows the threads listed in $STUB_STATE/codex-threads
+# Stand-in for the `codex` CLI's `queue` verb. It knows the threads listed in $STUB_STATE/codex-threads
 # (one "<uuid> <name>" per line), appends every accepted message to
 # codex-queue.log, and answers like the real CLI. It shadows any real codex:
 # the real one would spin up an app-server under the test HOME.
@@ -538,6 +537,10 @@ run_suites_b() {
   done < <(python3 -B "$SCRIPT_DIR/rl10_conformance.py" "$PLUGIN_ROOT/skills/sminos/scripts" "$SCRIPT_DIR/rl10-conversation.json" 2>&1)
 }
 run_suites_c() {
+  if python3 -B "$SCRIPT_DIR/test_worktrees.py"; then pass "managed worktrees (test_worktrees.py)"; else
+    fail "managed worktrees (test_worktrees.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_cli_cleanup.py"; then pass "thread CLI contracts (test_cli_cleanup.py)"; else
+    fail "thread CLI contracts (test_cli_cleanup.py)"; fi
   if "$SCRIPT_DIR/test-sync.sh"; then pass "sync through the endpoint, two machines (test-sync.sh)"; else
     fail "sync through the endpoint, two machines (test-sync.sh)"; fi
   if "$SCRIPT_DIR/test-archive.sh"; then pass "the archive of a hub project (test-archive.sh)"; else fail "the archive of a hub project (test-archive.sh)"; fi
@@ -954,13 +957,6 @@ run env -u SMINOS_HOME HOME="$MH" "$SMINOS" list
 if [ -L "$MH/.claude/orchestrating-daemons" ]; then pass "a missing legacy symlink is recreated on the next run"; else fail "a missing legacy symlink is recreated on the next run"; fi
 run env -u SMINOS_HOME HOME="$MH" "$SMINOS" list
 assert_contains "$(cat "$NEW/$DUP_OLD.json")" '"alias": "review-pr-470@aaaa1111"' "dedupe is idempotent (no alias@short@short)"
-run env -u SMINOS_HOME HOME="$MH" "$SMINOS" send codexy "x"
-assert_rc 4 "$RC" "send refuses a legacy codex record"
-assert_contains "$OUT" "legacy codex" "and says it is a legacy codex record"
-run env -u SMINOS_HOME HOME="$MH" "$SMINOS" resume codexy "x"
-assert_rc 4 "$RC" "resume refuses a legacy codex record"
-run env -u SMINOS_HOME HOME="$MH" "$SMINOS" fill codexy "x"
-assert_rc 4 "$RC" "fill refuses a legacy codex record"
 if ls -d "$MH/.claude/sminos.v2-"* >/dev/null 2>&1; then fail "the set-aside v2 root is removed once merged"; else pass "the set-aside v2 root is removed once merged"; fi
 run env -u SMINOS_HOME HOME="$MH" "$SMINOS" migrate
 assert_rc 0 "$RC" "explicit migrate exits 0 when nothing is left to do"
@@ -1022,29 +1018,11 @@ assert_contains "$OUT" '"parent": "orchestrator"' "converted node retains its pa
 run env -u SMINOS_HOME HOME="$MH" "$SMINOS" list work --json
 assert_contains "$OUT" '"alias": "old-worker"' "list falls back alias → name"
 
-# ---- 3) seats: validation and vacant/registered seats ------------------------
-echo "seat add:"
-run "$SMINOS" seat add grp "bad/alias"; assert_rc 2 "$RC" "alias with a slash is rejected"
-run "$SMINOS" seat add grp ".."; assert_rc 2 "$RC" "'..' is rejected as an alias"
-run "$SMINOS" seat add grp human; assert_rc 2 "$RC" "'human' is reserved"
-run "$SMINOS" seat add "../grp" x; assert_rc 2 "$RC" "group name with traversal is rejected"
+# ---- 3) list: vacant and registered legacy seats -----------------------------
+echo "seats:"
 ORCH_UUID="33333333-cccc-4000-8000-000000000003"
-run "$SMINOS" seat add grp orchestrator --role lead --session "$ORCH_UUID"
-assert_rc 0 "$RC" "registering an existing session as a seat"
-assert_equals "$OUT" "seat grp/orchestrator added (session: $ORCH_UUID)" "the confirmation line names the seat and session, no addr"
-assert_file_exists "$SMINOS_HOME/$ORCH_UUID.json" "a registered session's seat is keyed by its session id"
-assert_equals "$(has_key "$ORCH_UUID" addr)" "False" "a seat record carries no addr"
-assert_equals "$(field "$ORCH_UUID" name)" "orchestrator" "a seat record's name is its alias"
-run "$SMINOS" seat add grp q --addr q
-assert_rc 2 "$RC" "seat add --addr is an unknown argument"
-assert_equals "$(seat_id_of q)" "" "the refused seat add wrote no record"
-assert_equals "$(field "$ORCH_UUID" role)" "lead" "--role is stored"
-assert_equals "$(field "$ORCH_UUID" status)" "idle" "a registered session starts idle"
-assert_equals "$(mode_of "$SMINOS_HOME/$ORCH_UUID.json")" "0600" "seat records are private (umask 077)"
-assert_equals "$(mode_of "$SMINOS_HOME")" "0700" "the registry root is private"
-run "$SMINOS" seat add grp scribe --role writer --brief "keeps notes"
-assert_rc 0 "$RC" "adding a vacant seat"
-assert_contains "$OUT" "vacant" "vacant seat reported"
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" grp orchestrator --role lead --status idle --session "$ORCH_UUID"
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" grp scribe --role writer --brief "keeps notes"
 run "$SMINOS" list work
 assert_contains "$OUT" "vacant" "list shows the vacant seat's state word"
 run "$SMINOS" list work --json
@@ -1052,7 +1030,11 @@ assert_contains "$OUT" '"role": "writer"' "list --json carries the seat's role"
 # ---- 4) spawn ----------------------------------------------------------------
 echo "spawn:"
 cd "$WORK"
-run "$SMINOS" spawn researcher "PING-scope-42" --role researcher
+for alias in "bad/alias" ".." human all; do
+  run "$SMINOS" spawn "$alias" task
+  assert_rc 2 "$RC" "spawn rejects invalid or reserved alias $alias"
+done
+run "$SMINOS" spawn researcher "PING-scope-42"
 assert_rc 0 "$RC" "spawn exits 0"
 assert_contains "$OUT" "seat spawned: work/researcher" "spawn banner names the seat"
 R_UUID="$(banner_uuid "$OUT")"; R_SHORT="$(banner_short "$OUT")"
@@ -1062,31 +1044,30 @@ assert_equals "$(field "$R_UUID" name)" "researcher" "harness display name = ali
 assert_equals "$(has_key "$R_UUID" addr)" "False" "a spawned seat's record carries no addr"
 assert_equals "$(field "$R_UUID" group)" "work" "the group derives from the cwd"
 assert_equals "$(field "$R_UUID" parent)" "" "no parent is recorded"
-assert_equals "$(field "$R_UUID" role)" "researcher" "role recorded"
 assert_equals "$(field "$R_UUID" current)" "$R_UUID" "current = first session"
 assert_equals "$(field "$R_UUID" short)" "$R_SHORT" "short recorded"
 assert_equals "$(field "$R_UUID" status)" "idle" "a first turn that already ended records idle"
 assert_equals "$(field "$R_UUID" turns)" "1" "turn 1 recorded"
 assert_equals "$(field "$R_UUID" cwd)" "$WORK" "cwd recorded from the harness row"
-assert_contains "$(field "$R_UUID" task)" 'You are "researcher", a member of the project "work", spawned by' "every spawn renders the preamble, naming its project"
+assert_contains "$(field "$R_UUID" task)" 'You are "researcher", a persistent thread in the project "work"' "every spawn renders the preamble, naming its project"
 assert_contains "$(field "$R_UUID" task)" 'the operator. Every session working in this project is a member' "and its spawner: the operator's spawn says so"
 assert_not_contains "$(field "$R_UUID" task)" '{{' "and leaves no placeholder"
 assert_contains "$(field "$R_UUID" task)" "    sminos chat -n 30" "spawned seat reads family chat before acting, by the name its PATH holds"
 assert_not_contains "$(field "$R_UUID" task)" "$PLUGIN_ROOT" "the preamble names no installed path"
 assert_equals "$(field "$R_UUID" task | grep -m1 '^    sminos \(chat\|say\|status\|spawn\) ')" "    sminos chat -n 30" "reading chat is the first sminos instruction"
-assert_contains "$(field "$R_UUID" task)" "sminos say \"merged #12\"" "preamble teaches an untagged record"
-assert_contains "$(field "$R_UUID" task)" "sminos say \"@<alias> your change renames a column I read\"" "preamble teaches a message addressed to one member"
-assert_contains "$(field "$R_UUID" task)" "sminos say \"@all main is being rebased, stop pushing\"" "preamble teaches @all"
-assert_contains "$(field "$R_UUID" task)" "    sminos say - <<'EOF'" "preamble teaches text with code on stdin, from a quoted heredoc"
-assert_contains "$(field "$R_UUID" task)" 'keep it for what every member must act on' "and what @all is for"
-assert_contains "$(field "$R_UUID" task)" 'only the tags that open a message' "member preamble teaches that only leading tags address"
+assert_contains "$(field "$R_UUID" task)" "sminos say --log \"merged #12\"" "preamble teaches an untagged record"
+assert_contains "$(field "$R_UUID" task)" "sminos say --to @<alias> \"your change renames a column I read\"" "preamble teaches a message addressed to one member"
+assert_contains "$(field "$R_UUID" task)" "sminos say --broadcast \"main is being rebased, stop pushing\"" "preamble teaches --broadcast"
+assert_contains "$(field "$R_UUID" task)" "    sminos say --to @<alias> - <<'EOF'" "preamble teaches text with code on stdin, from a quoted heredoc"
+assert_contains "$(field "$R_UUID" task)" 'for what every live member must act on now' "and what --broadcast is for"
+assert_contains "$(field "$R_UUID" task)" 'your message body is never scanned for `@tags`' "member preamble teaches opaque message bodies"
 assert_contains "$(field "$R_UUID" task)" '@<project>/<alias>' "preamble names another project's member"
-assert_contains "$(field "$R_UUID" task)" "it, a reply line to that session's own project" "preamble: an outsider's reply line goes to its own project (CH2's final reading, H10)"
-assert_contains "$(field "$R_UUID" task)" "with no reply line: nobody answers it, and its content" "preamble teaches a machine's notice as it arrives: a chat frame from <program>@<machine>, no reply line (X8)"
+assert_contains "$(field "$R_UUID" task)" "session's own project. A machine" "preamble: an outsider's reply line goes to its own project (CH2's final reading, H10)"
+assert_contains "$(field "$R_UUID" task)" "from <program>@<machine> (devcloud@<vm>) with no reply line" "preamble teaches a machine's notice as it arrives: a chat frame from <program>@<machine>, no reply line (X8)"
 assert_contains "$(field "$R_UUID" task)" 'message tool (mcp__to-human__message, where you have it) or a' "preamble: the human is reached through the message tool or a <message>, not a say"
 assert_not_contains "$(field "$R_UUID" task)" "sminos charge" "preamble does not teach writing the in-charge line: it is derived"
 assert_contains "$(field "$R_UUID" task)" "sminos status researcher \"…\"" "and the status line, under the seat's own alias"
-assert_contains "$(field "$R_UUID" task)" "sminos spawn <alias> - --brief \"<its standing line>\" [--worktree <name>] <<'EOF'" "preamble teaches spawning a sibling with its line, its task on stdin"
+assert_contains "$(field "$R_UUID" task)" "sminos spawn - --brief \"<its standing line>\" [--worktree <name>] <<'EOF'" "preamble teaches spawning a sibling with its line, its task on stdin"
 assert_not_contains "$(field "$R_UUID" task)" 'ListAgents' "preamble no longer routes outside a family: the project is the reach"
 assert_not_contains "$(field "$R_UUID" task)" '--team' "nor teaches a team chat"
 assert_not_contains "$(field "$R_UUID" task)" 'sminos topology' "spawned seat does not read removed topology view"
@@ -1107,7 +1088,7 @@ run "$SMINOS" spawn plainworker "NOGROUP-1"
 assert_rc 0 "$RC" "a second spawn"
 P_UUID="$(banner_uuid "$OUT")"
 assert_equals "$(field "$P_UUID" group)" "work" "group derived from the cwd"
-assert_contains "$(field "$P_UUID" task)" 'You are "plainworker", a member of the project' "every spawn renders the preamble"
+assert_contains "$(field "$P_UUID" task)" 'You are "plainworker", a persistent thread in the project' "every spawn renders the preamble"
 assert_equals "$(field "$P_UUID" preamble)" "1" "and records that it did"
 
 # One name: the alias is the harness name, so there is no second address to give.
@@ -1116,29 +1097,18 @@ run "$SMINOS" spawn z "t" --addr q
 assert_rc 2 "$RC" "spawn --addr is an unknown argument"
 assert_equals "$(grep -c -- '--bg' "$STUB_STATE/log/calls.log")" "$nb" "no session is launched for the refused --addr"
 
-STUB_BG_STATE=working run "$SMINOS" spawn nowaiter "LONG-TASK-7" --no-wait
-assert_rc 0 "$RC" "--no-wait is accepted"
+STUB_BG_STATE=working run "$SMINOS" spawn nowaiter "LONG-TASK-7"
+assert_rc 0 "$RC" "spawn returns while its first turn runs"
 NW_UUID="$(banner_uuid "$OUT")"
 assert_equals "$(field "$NW_UUID" status)" "working" "a running first turn records working"
 assert_file_absent "$SMINOS_HOME/$NW_UUID.reply.txt" "no reply file while the turn runs"
-run "$SMINOS" reply nowaiter
-assert_contains "$OUT" "ANSWER:" "reply reads the running turn's transcript"
-assert_contains "$OUT" "--- latest reply ---" "reply prints its header"
-
-# spawn refuses a FILLED seat (nowaiter's session answers, busy) but RE-FILLS a
-# stopped one.
+# A live thread keeps its alias.
 printf '{"pid":%s,"sessionId":"%s","name":"nowaiter","kind":"background","status":"busy","messagingSocketPath":"%s"}\n' \
   "$SOCK_PID" "$NW_UUID" "$SOCK" > "$HOME/.claude/sessions/nowaiter.json"
 run "$SMINOS" spawn nowaiter "x"
 assert_rc 4 "$RC" "spawning a filled seat is refused"
-assert_contains "$OUT" "is filled (busy) — message it with sminos send" "filled refusal names the state word and points at send"
+assert_contains "$OUT" "already exists (busy) — message it with: sminos say --to" "collision names the state and how to reach it"
 rm -f "$HOME/.claude/sessions/nowaiter.json"
-run "$SMINOS" spawn refillme "FIRST" --role r1 --brief b1
-assert_rc 0 "$RC" "first spawn of refillme exits 0"
-RF="$(seat_id_of refillme)"
-"$SMINOS" meta set refillme ticket 42 lane implement board_dispatch n-8 >/dev/null   # pipeline-owned: ticket and the dispatch marker are per-run, lane describes the seat
-"$SMINOS" status refillme "did the first pass" >/dev/null
-RF_FIRST="$(field "$RF" current)"
 # PROVENANCE RIDES THE LAUNCH DICT. `--stamp field=value` merges into the very
 # first write of the record, which is what the board pipeline needs: a separate
 # `meta set` after the spawn never runs when the uuid poll times out or the
@@ -1153,52 +1123,17 @@ run "$SMINOS" spawn badstamp "X" --stamp nosign
 assert_rc 2 "$RC" "--stamp without field=value is a usage error"
 run "$SMINOS" spawn badstamp "X" --stamp run_bearer=leak
 assert_rc 2 "$RC" "--stamp refuses a credential field"
-# The drop and the stamp meet on a re-fill, and the stamp wins: meta_set removes
-# AFTER it merges, so a dispatched re-fill has to be exempt from its own drop.
-"$SMINOS" meta set stamped board_dispatch n-old >/dev/null
+# A stopped seat also keeps its alias and its dispatch marker.
 run "$SMINOS" spawn stamped "STAMPED-2" --stamp board_dispatch=n-new
-assert_rc 0 "$RC" "a dispatched re-fill exits 0"
-assert_equals "$(field "$ST" board_dispatch)" "n-new" "its --stamp survives the re-fill's own drop"
+assert_rc 4 "$RC" "a new dispatch cannot replace a stopped thread"
+assert_equals "$(field "$ST" board_dispatch)" "n-7" "its original dispatch marker stands"
+assert_equals "$(field "$ST" current)" "$ST" "the first session still holds it"
 
-run "$SMINOS" spawn refillme "SECOND"
-assert_rc 0 "$RC" "re-spawning a stopped seat re-fills it (exit 0)"
-assert_contains "$OUT" "seat re-filled: work/refillme" "re-fill is reported"
-assert_equals "$(banner_uuid "$OUT")" "$RF" "re-fill banner's bracket uuid is the RECORD filename, not the new session"
-assert_equals "$(seat_id_of refillme)" "$RF" "re-fill keeps the same seat id"
-assert_equals "$(field "$RF" role)" "r1" "re-fill without --role keeps the seat's role"
-assert_equals "$(field "$RF" brief)" "b1" "re-fill without --brief keeps the seat's brief"
-assert_contains "$(field "$RF" task)" "SECOND" "re-fill updates the task"
-assert_equals "$(field "$RF" turns)" "1" "re-fill resets turns"
-assert_equals "$(field "$RF" lane)" "implement" "re-fill keeps the seat-describing pipeline field (lane)"
-assert_equals "$(field "$RF" ticket)" "" "re-fill clears the predecessor's run binding (ticket)"
-# A RE-FILL IS A NEW OCCUPANT, so it does not inherit the predecessor's
-# provenance: a seat a dispatcher once launched, re-filled by hand, would
-# otherwise still read as dispatched — and the board client refuses a
-# dispatched seat whose bind never lands. A dispatched re-fill re-stamps it.
-assert_equals "$(field "$RF" board_dispatch)" "" "re-fill drops the predecessor's dispatch marker"
-assert_equals "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["history"][0]["ticket"])' "$SMINOS_HOME/$RF.json")" "42" "history[0].ticket records the predecessor's ticket"
-if [ "$(field "$RF" current)" != "$RF" ]; then pass "re-fill gives the seat a new session"; else fail "re-fill gives the seat a new session"; fi
-assert_not_contains "$(field "$RF" now)" "did the first pass" "a fresh re-fill clears the stale now line"
-assert_equals "$(field "$RF" attempts)" "2" "re-fill bumps attempts"
-assert_equals "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["history"][0]["current"])' "$SMINOS_HOME/$RF.json")" "$RF_FIRST" "history[0] records the previous occupant's session"
-run "$SMINOS" spawn refillme "THIRD" --role r2 --brief b2
-assert_equals "$(field "$RF" role)" "r2" "re-fill with --role updates the role"
-assert_equals "$(field "$RF" brief)" "b2" "re-fill with --brief updates the brief"
-assert_equals "$(field "$RF" attempts)" "3" "attempts keeps counting"
-"$SMINOS" remove work/refillme >/dev/null
-
-run "$SMINOS" spawn waiter "WAIT-1" --wait
-assert_rc 0 "$RC" "--wait exits 0 on a finished turn"
-assert_contains "$OUT" "--- reply ---" "--wait prints the reply block"
-assert_contains "$OUT" "ANSWER:" "--wait prints the reply text"
+# Completed and running turns for sync and purge below.
+run "$SMINOS" spawn waiter "WAIT-1"
 W_UUID="$(banner_uuid "$OUT")"
-assert_equals "$(field "$W_UUID" status)" "idle" "--wait records idle"
-
-STUB_BG_STATE=working run "$SMINOS" spawn slow "SLOW-1" --wait
-assert_rc 1 "$RC" "--wait watcher timeout exits 1"
-assert_contains "$OUT" "watcher expired" "watcher timeout is reported"
-S_UUID="$(seat_id_of slow)"
-assert_equals "$(field "$S_UUID" status)" "working" "watcher timeout leaves status working (the turn is live)"
+STUB_BG_STATE=working run "$SMINOS" spawn slow "SLOW-1"
+S_UUID="$(banner_uuid "$OUT")"
 
 record_count() { local n=0 f; for f in "$SMINOS_HOME"/*.json; do case "$f" in *.reply.json) ;; *) n=$((n + 1)) ;; esac; done; echo "$n"; }
 before=$(record_count)
@@ -1294,22 +1229,26 @@ assert_file_absent "$ISO_HOME/.claude/sminos" "the default registry under the se
 SUITE_REG_AFTER="$(find "$SMINOS_HOME" -type f ! -name '*.lock' | sort)"
 assert_equals "$SUITE_REG_AFTER" "$SUITE_REG_BEFORE" "and no other registry gains a file"
 
-run "$SMINOS" spawn wtworker "WT-1" --worktree "feat x"
+run "$SMINOS" spawn outside "WT-0" --worktree no-repo
+assert_rc 2 "$RC" "worktree spawn outside a repository is a usage error"
+assert_contains "$OUT" "is in no git repository" "the refusal explains what a worktree needs"
+assert_not_contains "$OUT" "Traceback" "the worktree refusal is a CLI diagnostic"
+WT_REPO="$TEST_ROOT/managed"
+git init -q "$WT_REPO"
+git -C "$WT_REPO" -c user.name=test -c user.email=t@t commit -q --allow-empty -m init
+run "$SMINOS" spawn wtworker "WT-1" --cwd "$WT_REPO" --worktree "feat x"
 assert_rc 0 "$RC" "worktree spawn exits 0"
 WT_UUID="$(banner_uuid "$OUT")"
-assert_contains "$(grep -- '--bg' "$STUB_STATE/log/calls.log" | tail -1)" "--worktree feat-x" "worktree name is sanitized"
-assert_equals "$(field "$WT_UUID" cwd)" "$WORK/.claude/worktrees/feat-x" "cwd is the worktree path the harness reports"
-assert_contains "$OUT" "worktree=" "banner notes the worktree"
+WT_PATH="$(cd "$WT_REPO" && pwd -P)/.claude/worktrees/feat-x"
+assert_not_contains "$(grep -- '^--bg' "$STUB_STATE/log/calls.log" | tail -1)" "--worktree " "sminos creates the checkout before launch"
+assert_equals "$(field "$WT_UUID" cwd)" "$WT_PATH" "the harness runs in the sanitized worktree path"
+assert_equals "$(git -C "$WT_PATH" branch --show-current)" "worktree-feat-x" "the checkout is on the requested branch"
+assert_contains "$OUT" "worktree=$WT_PATH" "banner notes the worktree"
 
 # Uniqueness is per seat: a live harness session outside the fleet that
 # already answers to the alias does not block the alias (the harness tells two
 # sessions of one name apart itself).
 printf '{"pid":%s,"sessionId":"77777777-aaaa-4000-8000-000000000007","name":"taken","kind":"interactive","status":"idle","messagingSocketPath":"%s"}\n' "$$" "$SOCK" > "$HOME/.claude/sessions/$$.json"
-run "$SMINOS" seat add grp taken
-assert_rc 0 "$RC" "seat add takes an alias a live session outside the fleet answers to"
-run "$SMINOS" seat add grp taken --session 77777777-aaaa-4000-8000-000000000007
-assert_rc 0 "$RC" "seat add registers the very session that holds the name"
-"$SMINOS" remove grp/taken >/dev/null
 run "$SMINOS" spawn taken "T"
 assert_rc 0 "$RC" "spawn takes an alias a live session outside the fleet answers to"
 rm -f "$HOME/.claude/sessions/$$.json"
@@ -1332,15 +1271,12 @@ print(sorted((d["project"], d["state"]) for d in json.load(sys.stdin) if d["alia
   "[('one', 'busy'), ('two', 'idle')]" "both projects hold a live seat named a"
 assert_equals "$(field "$TWO_A" name)" "a" "the second seat's name is its alias too"
 assert_contains "$(grep -- '--bg' "$STUB_STATE/log/calls.log" | tail -1)" "-n a " "the second seat launches under its alias"
-run "$SMINOS" send a "x"
-assert_rc 4 "$RC" "send to an alias two projects hold exits 4"
-assert_equals "$OUT" "sminos: ambiguous seat 'a' matches: one/a, two/a" "the ambiguity lists group/alias, no ids"
 run "$SMINOS" status a "x"
 assert_equals "$OUT" "sminos: ambiguous seat 'a' matches: one/a, two/a" "every seat verb lists the ambiguity the same way"
 : > "$RECEIVED"
-run "$SMINOS" send two/a "x"
-assert_rc 0 "$RC" "send to group/alias delivers"
-assert_equals "$(grep -v '^id: ' <<<"$OUT")" "sent to two/a" "the delivery names the seat by its one name, no harness name beside it"
+run "$SMINOS" say --to @two/a "x"
+assert_rc 0 "$RC" "say to a qualified alias delivers"
+assert_contains "$OUT" "a: sent" "the addressed seat received it"
 rm -f "$HOME/.claude/sessions/one-a.json" "$HOME/.claude/sessions/two-a.json"
 "$SMINOS" remove one/a >/dev/null; "$SMINOS" remove two/a >/dev/null
 
@@ -1401,7 +1337,7 @@ row = {"type": "assistant", "message": {"content": [
                               "options": [{"label": "Red"}, {"label": "Blue"}]}]}}]}}
 open(sys.argv[1], "w").write(json.dumps(row) + "\n")
 PY
-"$SMINOS" seat add grp asker --session "$ASKQ_UUID" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" grp asker --status idle --session "$ASKQ_UUID" >/dev/null
 "$SMINOS" meta set asker status blocked >/dev/null
 { echo "short=aaaa0001"; echo "uuid=$ASKQ_UUID"; echo "name=asker"; echo "state=blocked"; echo "status=idle"; echo "cwd=$WORK"; } > "$STUB_STATE/agents/aaaa0001"
 run "$SMINOS" sync asker; assert_equals "$OUT" "idle" "an ended blocked-shape turn finalizes as idle"
@@ -1409,7 +1345,7 @@ ASK_REPLY="$(cat "$SMINOS_HOME/$ASKQ_UUID.reply.txt")"
 assert_contains "$ASK_REPLY" "Which color should the widget be?" "pending AskUserQuestion surfaced in the reply"
 assert_contains "$ASK_REPLY" "Red / Blue" "pending question options rendered"
 assert_contains "$ASK_REPLY" "Before I pick, one question." "turn text still printed alongside the question"
-assert_contains "$ASK_REPLY" 'sminos send asker "<answer>"' "reply points at the answer path"
+assert_contains "$ASK_REPLY" 'sminos say --to @asker "<answer>"' "reply points at the answer path"
 assert_not_contains "$ASK_REPLY" "blocked on a harness prompt" "a rendered question gets no harness-prompt marker"
 PERM_UUID="55555555-eeee-4000-8000-000000000005"
 python3 - "$HOME/.claude/projects/fake-proj/$PERM_UUID.jsonl" <<'PY'
@@ -1417,7 +1353,7 @@ import json, sys
 open(sys.argv[1], "w").write(json.dumps(
     {"type": "assistant", "message": {"content": [{"type": "text", "text": "About to ask something."}]}}) + "\n")
 PY
-"$SMINOS" seat add grp permer --session "$PERM_UUID" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" grp permer --status idle --session "$PERM_UUID" >/dev/null
 "$SMINOS" meta set permer status blocked >/dev/null
 { echo "short=aaaa0002"; echo "uuid=$PERM_UUID"; echo "name=permer"; echo "state=blocked"; echo "status=idle"; echo "cwd=$WORK"; } > "$STUB_STATE/agents/aaaa0002"
 run "$SMINOS" sync permer; assert_equals "$OUT" "idle" "blocked-without-question also finalizes idle"
@@ -1427,8 +1363,9 @@ assert_contains "$(cat "$SMINOS_HOME/$PERM_UUID.reply.txt")" "blocked on a harne
 # between two syncs, so the record never left `idle` and the reply file still
 # describes the PREVIOUS turn. The transcript's mtime is the only witness.
 NAT_UUID="3d3d2222-abab-4000-8000-00000003d3d2"
-"$SMINOS" seat add grp nativewoke --session "$NAT_UUID" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" grp nativewoke --status idle --session "$NAT_UUID" >/dev/null
 printf 'PREVIOUS TURN TEXT\n' > "$SMINOS_HOME/$NAT_UUID.reply.txt"
+chmod 600 "$SMINOS_HOME/$NAT_UUID.reply.txt"
 python3 - "$HOME/.claude/projects/fake-proj/$NAT_UUID.jsonl" <<'PY'
 import json, sys
 open(sys.argv[1], "w").write(json.dumps(
@@ -1437,9 +1374,6 @@ PY
 python3 -c 'import os, sys, time; t = time.time()
 os.utime(sys.argv[1], (t - 10, t - 10)); os.utime(sys.argv[2], (t, t))' \
   "$SMINOS_HOME/$NAT_UUID.reply.txt" "$HOME/.claude/projects/fake-proj/$NAT_UUID.jsonl"
-run "$SMINOS" reply nativewoke
-assert_contains "$OUT" "NATIVELY WOKEN ANSWER" "reply prefers a transcript newer than the recorded reply"
-assert_not_contains "$OUT" "PREVIOUS TURN TEXT" "the previous turn's recorded reply is not what reply shows"
 { echo "short=nat00099"; echo "uuid=$NAT_UUID"; echo "name=nativewoke"; echo "state=working"; echo "status=idle"; echo "cwd=$WORK"; } > "$STUB_STATE/agents/nat00099"
 run "$SMINOS" sync nativewoke
 assert_equals "$OUT" "idle" "sync reconciles an idle seat whose transcript moved on"
@@ -1453,13 +1387,13 @@ assert_rc 0 "$RC" "sync --all runs"
 run "$SMINOS" sync
 assert_rc 0 "$RC" "bare sync = --all"
 
-# ---- 6) send: the one delivery verb ------------------------------------------
-echo "send:"
+# ---- 6) guarded delivery and Codex compatibility ------------------------------
+echo "send --session:"
 # A live peer record for the orchestrator seat: the socket server's pid is
 # alive, its socket accepts connections.
 printf '{"pid":%s,"sessionId":"%s","name":"my session","kind":"interactive","status":"idle","cwd":"%s","messagingSocketPath":"%s"}\n' \
   "$SOCK_PID" "$ORCH_UUID" "$WORK" "$SOCK" > "$HOME/.claude/sessions/$SOCK_PID.json"
-run "$SMINOS" send orchestrator "hello there"
+run "$SMINOS" send --session "$ORCH_UUID" grp/orchestrator "hello there"
 assert_rc 0 "$RC" "send to a live seat exits 0"
 assert_equals "$(grep -v '^id: ' <<<"$OUT")" "sent to grp/orchestrator" "send reports the target by its one name"
 assert_equals "$(tail -n 1 <<<"$OUT" | grep -cE '^id: [0-9a-f]{8}$')" "1" "send's last line is the id its frame carries"
@@ -1471,63 +1405,20 @@ assert_contains "$(tail -c 400 "$RECEIVED")" ']\nhello there' "the message follo
 if grep -q 'sminos message from human id=[0-9a-f]\{8\}\]' "$RECEIVED"; then pass "the frame id is eight hex digits"; else fail "the frame id is eight hex digits"; fi
 assert_equals "$(field "$ORCH_UUID" status)" "working" "a send to a live seat records its turn as working"
 "$SMINOS" meta set orchestrator status idle >/dev/null
-run "$SMINOS" send scribe "x"
-assert_rc 4 "$RC" "send to a vacant seat is refused (exit 4)"
-assert_contains "$OUT" 'sminos fill grp/scribe "<task>"' "the vacant refusal points at fill"
-run "$SMINOS" send "my session" "by name" --from ops
-assert_rc 0 "$RC" "send resolves a live harness session name when no seat matches"
-sleep 0.2
-assert_contains "$(tail -c 400 "$RECEIVED")" '[sminos message from ops id=' "--from is honored"
-assert_contains "$(tail -c 400 "$RECEIVED")" ']\nby name' "the raw-name frame carries the message"
-# --wait needs a seat record to watch: a session name or a codex thread is
-# refused before anything is delivered.
-RECV_BEFORE="$(wc -c < "$RECEIVED")"
-run "$SMINOS" send "my session" "not delivered" --wait
-assert_rc 2 "$RC" "send --wait to a raw session name is refused"
-assert_contains "$OUT" "--wait needs a seat" "the refusal says why"
-assert_equals "$(printf '%s' "$OUT" | wc -l | tr -d ' ')" "0" "the refusal is one line"
-sleep 0.2
-assert_equals "$(wc -c < "$RECEIVED")" "$RECV_BEFORE" "nothing reached the session before the refusal"
-run "$SMINOS" send nobody-here "x"
-assert_rc 4 "$RC" "send to an unknown target exits 4"
-
-# ---- 6b) codex threads, through codex's durable message queue ----------------
-# When no seat and no live harness session matches, the target is tried as a
-# Codex thread (id or exact name) via `codex queue`; `codex:` skips the lookups.
+# Only an explicit codex: target goes to the durable message queue.
 echo "send to codex:"
-NOCODEX_PATH="$STUB_BIN:$(dirname "$(command -v python3)"):/usr/bin:/bin"
-run env PATH="$NOCODEX_PATH" "$SMINOS" send nobody-here "x"
-assert_rc 4 "$RC" "without codex on PATH an unknown target still exits 4"
-assert_contains "$OUT" "no seat or live session matching" "without codex the refusal names only seats and sessions"
-assert_not_contains "$OUT" "codex" "without codex the refusal does not mention codex"
 printf '%s\n' "01a07a8a-569e-7923-b476-8a7d7d6271c3 spike thread" "01a0730b-88ff-7591-a446-c278aa14093f orchestrator" > "$STUB_STATE/codex-threads"
-run "$SMINOS" send nobody-here "x"
-assert_rc 4 "$RC" "with codex on PATH an unknown target exits 4"
-assert_contains "$OUT" "or codex thread matching" "with codex the refusal names codex threads too"
-assert_not_contains "$(cat "$STUB_STATE/log/calls.log")" "queue --thread nobody-here" "a bare name is never tried as a codex thread (a name miss costs codex a full history scan)"
-run "$SMINOS" send 01a0aaaa-0000-7000-8000-00000000dead "x"
-assert_rc 4 "$RC" "an unknown thread id exits 4"
-assert_contains "$(cat "$STUB_STATE/log/calls.log")" "queue --thread 01a0aaaa-0000-7000-8000-00000000dead" "a bare thread id IS tried with codex before giving up"
-run "$SMINOS" send codex:01a07a8a-569e-7923-b476-8a7d7d6271c3 "held back" --wait
-assert_rc 2 "$RC" "send --wait to a codex thread is refused"
-assert_contains "$OUT" "--wait needs a seat" "the codex refusal says why"
-assert_not_contains "$(cat "$STUB_STATE/log/calls.log")" "queue --thread 01a07a8a" "nothing was queued before the refusal"
-run "$SMINOS" send 01a07a8a-569e-7923-b476-8a7d7d6271c3 "ping codex"
+run "$SMINOS" send codex:01a07a8a-569e-7923-b476-8a7d7d6271c3 "ping codex"
 assert_rc 0 "$RC" "a codex thread id is accepted"
 assert_contains "$OUT" "queued for codex thread 01a07a8a-569e-7923-b476-8a7d7d6271c3 (01a0aaaa-0000-7000-8000-000000000001)" "send reports the thread and the queued submission"
 assert_contains "$OUT" "read between turns" "the report says when codex reads it"
 assert_not_contains "$OUT" "sent to" "a queued message is not reported as sent"
 assert_contains "$(cat "$STUB_STATE/log/codex-queue.log")" "[sminos message from human id=" "the queued text opens with the same frame header"
 assert_contains "$(cat "$STUB_STATE/log/codex-queue.log")" "ping codex" "the message body is queued"
-run "$SMINOS" send "spike thread" "by name"
-assert_rc 4 "$RC" "a bare codex thread NAME is not resolved"
 run "$SMINOS" send "codex:spike thread" "by name" --from ops
 assert_rc 0 "$RC" "codex:<name> resolves an exact codex thread name"
 assert_contains "$OUT" "queued for codex thread 01a07a8a" "the name is reported as its thread id"
 assert_contains "$(cat "$STUB_STATE/log/codex-queue.log")" "[sminos message from ops id=" "--from is honored for codex targets"
-run "$SMINOS" send orchestrator "to the seat"
-assert_rc 0 "$RC" "a seat alias that a codex thread also carries reaches the seat"
-assert_contains "$OUT" "sent to grp/orchestrator" "the seat wins over the codex thread of the same name"
 run "$SMINOS" send codex:orchestrator "to codex"
 assert_rc 0 "$RC" "codex: routes straight to codex"
 assert_contains "$OUT" "queued for codex thread 01a0730b" "codex: skips the seat lookup"
@@ -1560,15 +1451,15 @@ peer_with_procstart() { # procStart-string → rewrite the orchestrator's peer r
     "$SOCK_PID" "$ORCH_UUID" "$WORK" "$1" "$SOCK" > "$HOME/.claude/sessions/$SOCK_PID.json"
 }
 peer_with_procstart "$(lstart_as local)"
-run "$SMINOS" send orchestrator "procstart local"
+run "$SMINOS" send --session "$ORCH_UUID" grp/orchestrator "procstart local"
 assert_rc 0 "$RC" "a procStart written in local time identifies the process"
 peer_with_procstart "$(lstart_as utc)"
-run "$SMINOS" send orchestrator "procstart utc"
+run "$SMINOS" send --session "$ORCH_UUID" grp/orchestrator "procstart utc"
 assert_rc 0 "$RC" "a procStart written in UTC identifies the same process (the harness writes UTC; ps prints local)"
 run "$SMINOS" list work
 assert_contains "$OUT" "idle" "and the seat still reads idle rather than stopped"
 peer_with_procstart "Mon Jan  1 00:00:00 2001"
-run "$SMINOS" send orchestrator "procstart bogus"
+run "$SMINOS" send --session "$ORCH_UUID" grp/orchestrator "procstart bogus"
 assert_rc 0 "$RC" "an unrelated procStart reads as a recycled pid: the send is recorded and held (T2's §6)"
 assert_contains "$OUT" "recorded and held: the session is stopped and is not woken: no conversation of it is on that machine" "held for its thread, with no transcript for its session here (T2's §5)"
 assert_equals "$(grep -v '^id: ' <<<"$OUT" | wc -l | tr -d ' ')" "1" "said in one line, beside the id line"
@@ -1577,41 +1468,6 @@ assert_equals "$(held_debt "$ORCH_UUID")" "True 0" "owed, marked for its thread,
 assert_not_contains "$(grep -- '^--bg --resume' "$STUB_STATE/log/calls.log" | tail -1)" "procstart bogus" "no resume of a gone seat is attempted"
 printf '{"pid":%s,"sessionId":"%s","name":"my session","kind":"interactive","status":"idle","cwd":"%s","messagingSocketPath":"%s"}\n' \
   "$SOCK_PID" "$ORCH_UUID" "$WORK" "$SOCK" > "$HOME/.claude/sessions/$SOCK_PID.json"
-
-run "$SMINOS" wake orchestrator "wake up" --from boss
-assert_rc 2 "$RC" "wake exits 2"
-assert_equals "$OUT" 'sminos: wake was folded into send — sminos send <seat> "<msg>" [--wait] [--from F]' "wake answers with the pointer to send, one line"
-run "$SMINOS" wake --wait nobody-at-all "x" --from boss
-assert_rc 2 "$RC" "wake with its old flags first still exits 2"
-assert_contains "$OUT" "wake was folded into send" "and prints the pointer, never looking the seat up"
-run "$SMINOS" wake
-assert_contains "$OUT" "wake was folded into send" "a bare wake prints the pointer too"
-
-# send --wait needs EVIDENCE the message landed (the frame's id in the
-# target's transcript, or a busy row) before it waits for a reply.
-{ echo "short=orch0001"; echo "uuid=$ORCH_UUID"; echo "name=my session"; echo "kind=interactive"; echo "state="; echo "status=idle"; echo "cwd=$WORK"; } > "$STUB_STATE/agents/orch0001"
-SMINOS_ACK_TIMEOUT=0.4 run "$SMINOS" send orchestrator "ACK-0" --wait
-assert_rc 1 "$RC" "send --wait without evidence of receipt exits 1"
-assert_not_contains "$OUT" "--- reply ---" "no reply block is printed without evidence"
-"$SMINOS" meta set orchestrator status idle >/dev/null
-# The window is a liveness bound: the send waits as long as it needs for the
-# frame to land, and returns as soon as the marker is in the transcript.
-( SMINOS_ACK_TIMEOUT="$LIVENESS_SECONDS" "$SMINOS" send orchestrator "ACK-1" --wait > "$TEST_ROOT/ack.out" 2>&1; echo $? > "$TEST_ROOT/ack.rc" ) &
-ACKW=$!
-wait_until grep -qF 'ACK-1' "$RECEIVED" || echo "    (ACK-1 never reached the inbox)"
-ACK_ID="$(grep -F 'ACK-1' "$RECEIVED" | grep -o 'id=[0-9a-f]\{8\}' | tail -1 | cut -d= -f2)"
-mkdir -p "$HOME/.claude/projects/fake-proj"
-python3 - "$HOME/.claude/projects/fake-proj/$ORCH_UUID.jsonl" "$ACK_ID" <<'PY'
-import json, sys
-with open(sys.argv[1], "a") as f:
-    f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "[sminos message from human id=%s]\nACK-1" % sys.argv[2]}}) + "\n")
-    f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "ACKED " + sys.argv[2]}]}}) + "\n")
-PY
-wait "$ACKW" || true
-assert_equals "$(cat "$TEST_ROOT/ack.rc")" "0" "send --wait exits 0 once the marker appears in the transcript"
-assert_contains "$(cat "$TEST_ROOT/ack.out")" "sent to grp/orchestrator" "acknowledged send --wait names the seat"
-assert_contains "$(cat "$TEST_ROOT/ack.out")" "--- reply ---" "acknowledged send --wait prints the reply block"
-assert_contains "$(cat "$TEST_ROOT/ack.out")" "ACKED $ACK_ID" "acknowledged send --wait prints the turn's reply"
 
 # Wake branch (T2's M2): 'researcher' has a session but no live peer → its process started again with
 # `--bg --resume <id>` and no message, then the frame pushed to it as to a live session.
@@ -1627,7 +1483,7 @@ json.dump({"sessionId": sys.argv[2], "cwd": sys.argv[3], "respawnFlags": ["--per
            "state": "done"}, open(sys.argv[1], "w"))
 PY_ROW
 }
-run "$SMINOS" send researcher "again please"
+run "$SMINOS" send --session "$R_UUID" work/researcher "again please"
 assert_rc 0 "$RC" "send to a stopped seat exits 0"
 assert_contains "$OUT" "sent to work/researcher (woken)" "a send to a stopped seat wakes it and says so"
 RESUME_LINE="$(grep -- '^--bg --resume' "$STUB_STATE/log/calls.log" | tail -1)"
@@ -1639,14 +1495,10 @@ assert_equals "$(field "$R_UUID" turns)" "2" "the push increments turns"
 assert_equals "$(field "$R_UUID" short)" "$R_SHORT" "a same-id wake keeps the session's short"
 assert_equals "$(field "$R_UUID" status)" "working" "a pushed message records working"
 assert_equals "$(has_key "$R_UUID" pending_short)" "False" "a wake writes no pending_short"
-run "$SMINOS" send researcher "with reply" --wait
-assert_contains "$OUT" "--- reply ---" "send --wait prints the reply block"
-assert_contains "$OUT" "reply to " "send --wait prints the reply to its own message"
-assert_not_contains "$(grep -- '^--bg --resume' "$STUB_STATE/log/calls.log" | tail -1)" "with reply" "a live seat is pushed to, not woken"
 "$CLAUDE_STUB" stop "$R_SHORT" >/dev/null
 NJOBS=$(ls "$STUB_STATE/wake/jobs" 2>/dev/null | wc -l | tr -d ' ')
 touch "$STUB_STATE/wake/silent-copy"
-run "$SMINOS" send researcher "silent copy?"
+run "$SMINOS" send --session "$R_UUID" work/researcher "silent copy?"
 rm -f "$STUB_STATE/wake/silent-copy"
 assert_rc 0 "$RC" "a send whose wake the engine answered with a silent copy is recorded and held (T2's §6)"
 assert_contains "$OUT" "recorded and held: the session is stopped and is not woken: waking it failed, and its machine tries again" "and says so"
@@ -1654,31 +1506,6 @@ assert_equals "$(field "$R_UUID" current)" "$R_UUID" "the record is left untouch
 assert_equals "$(ls "$STUB_STATE/wake/jobs" 2>/dev/null | wc -l | tr -d ' ')" "$NJOBS" "the copy is removed: no new job is left"
 assert_contains "$(tail -4 "$STUB_STATE/log/calls.log")" "rm " "the copy was removed with claude rm"
 
-# ---- 6b) resume: process-level continuation ---------------------------------
-echo "resume:"
-run "$SMINOS" resume plainworker "RES-1"
-assert_rc 0 "$RC" "resume exits 0"
-assert_contains "$OUT" "resumed work/plainworker" "resume reports the seat"
-assert_equals "$(grep -- '^--bg --resume' "$STUB_STATE/log/calls.log" | tail -1)" "--bg --resume $P_UUID" "resume's wake argv is exactly --bg --resume <id>"
-assert_equals "$(wake_inputs "$P_UUID" | grep -c 'RES-1')" "1" "its message is pushed to the woken process once"
-assert_contains "$(cat "$SMINOS_HOME"/projects/*/log/*.jsonl)" '"text": "RES-1"' "and recorded in the project's log first, as send records one"
-assert_equals "$(field "$P_UUID" turns)" "2" "resume increments turns"
-assert_equals "$(field "$P_UUID" current)" "$P_UUID" "same-id resume keeps current"
-run "$SMINOS" resume plainworker "RES-1b" --model opus --effort high
-assert_rc 0 "$RC" "resume accepts route flags for argv compatibility"
-assert_contains "$OUT" "keeps its saved options; --model/--settings/--effort ignored" "resume warns that route flags are ignored"
-assert_equals "$(grep -- '^--bg --resume' "$STUB_STATE/log/calls.log" | tail -1)" "--bg --resume $P_UUID" "route flags never reach a resume argv"
-assert_equals "$(field "$P_UUID" model)" "" "resume leaves the recorded model untouched"
-assert_equals "$(field "$P_UUID" effort)" "" "resume leaves the recorded effort untouched"
-P_SHORT="$(field "$P_UUID" short)"
-sed -i.bak 's/^state=.*/state=working/; s/^status=.*/status=busy/' "$STUB_STATE/agents/$P_SHORT" && rm -f "$STUB_STATE/agents/$P_SHORT.bak"
-run "$SMINOS" resume plainworker "RES-2"
-assert_rc 0 "$RC" "resume of a live turn exits 0"
-assert_contains "$(grep -E '^(stop|--bg)' "$STUB_STATE/log/calls.log" | tail -2 | head -1)" "stop $P_SHORT" "a live turn is stopped before the wake"
-run "$SMINOS" resume plainworker "RES-4" --wait
-assert_rc 0 "$RC" "resume --wait exits 0"
-assert_contains "$OUT" "--- reply ---" "resume --wait prints the reply block"
-assert_contains "$OUT" "reply to " "resume --wait prints the reply to its own message"
 # The wake lock: a launch already in flight (its holder line) past the wait is not doubled.
 "$CLAUDE_STUB" stop "$R_SHORT" >/dev/null
 python3 - "$SMINOS_HOME/$R_UUID.resume.lock" <<'PY' &
@@ -1691,51 +1518,27 @@ PY
 LOCKER=$!
 sleep 0.4
 nb=$(grep -c -- '^--bg --resume' "$STUB_STATE/log/calls.log" || true)
-run "$SMINOS" send researcher "twin"
+run "$SMINOS" send --session "$R_UUID" work/researcher "twin"
 assert_rc 0 "$RC" "a send while another wake is in flight is recorded, not refused"
 assert_contains "$OUT" "researcher: recorded: its process is starting, and the daemon delivers it" "the wake in flight is a hold that passes on its own (T2's §5)"
 assert_equals "$(grep -c -- '^--bg --resume' "$STUB_STATE/log/calls.log" || true)" "$nb" "and no second launch is made"
 kill "$LOCKER" 2>/dev/null || true; wait "$LOCKER" 2>/dev/null || true
 
-# ---- 7) retire / fill --------------------------------------------------------
-echo "retire / fill:"
+# ---- 7) retire ---------------------------------------------------------------
+echo "retire:"
 run "$SMINOS" retire researcher
 assert_rc 0 "$RC" "retire exits 0"
 assert_equals "$(field "$R_UUID" status)" "retired" "retire marks the seat retired"
 assert_contains "$(tail -3 "$STUB_STATE/log/calls.log")" "stop $(field "$R_UUID" short)" "retire stops the current turn"
-assert_contains "$OUT" "sminos fill work/researcher --resume" "retire hints at re-filling"
-nb=$(grep -c -- '--bg' "$STUB_STATE/log/calls.log")
-run "$SMINOS" send researcher "are you there"
-assert_rc 4 "$RC" "send to a retired seat is refused (exit 4)"
-assert_contains "$OUT" "work/researcher is retired" "the refusal names the state"
-assert_contains "$OUT" 'sminos fill work/researcher' "and points at fill"
-assert_equals "$(grep -c -- '--bg' "$STUB_STATE/log/calls.log")" "$nb" "no session is resumed for a retired seat"
-run "$SMINOS" fill researcher "FRESH-START"
-assert_rc 0 "$RC" "fresh fill exits 0"
-assert_contains "$OUT" "seat filled: work/researcher" "fill reports the seat"
-NEWCUR="$(field "$R_UUID" current)"
-if [ "$NEWCUR" != "$R_UUID" ]; then pass "fresh fill gives the seat a new session while keeping the seat id"; else fail "fresh fill gives the seat a new session while keeping the seat id"; fi
-assert_not_contains "$(grep -- '--bg' "$STUB_STATE/log/calls.log" | tail -1)" "--resume" "fresh fill does not resume"
-assert_contains "$(field "$R_UUID" task)" 'You are "researcher", a member of the project' "fresh fill re-renders the preamble for a wired seat"
-assert_contains "$(field "$R_UUID" task)" "FRESH-START" "fresh fill carries the new task"
-assert_equals "$(field "$R_UUID" turns)" "1" "fresh fill resets turns"
-run "$SMINOS" fill researcher "CONTINUE" --resume
-assert_rc 0 "$RC" "fill --resume exits 0"
-assert_contains "$OUT" "filled work/researcher" "fill --resume reports the seat"
-assert_equals "$(grep -- '^--bg' "$STUB_STATE/log/calls.log" | tail -1)" "--bg --resume $NEWCUR" "fill --resume wakes the current session with the bare argv"
-assert_equals "$(wake_inputs "$NEWCUR" | grep -c 'CONTINUE')" "1" "and pushes its task to it once"
-assert_equals "$(field "$R_UUID" current)" "$NEWCUR" "fill --resume keeps the session id"
-printf '{"pid":%s,"sessionId":"%s","name":"researcher","kind":"bg","status":"idle","messagingSocketPath":"%s"}\n' \
-  "$SOCK_PID" "$(field "$R_UUID" current)" "$SOCK" > "$HOME/.claude/sessions/live-researcher.json"
-run "$SMINOS" fill researcher "x"
-assert_rc 4 "$RC" "filling a live seat is refused"
-rm -f "$HOME/.claude/sessions/live-researcher.json"
+assert_equals "$OUT" "retired work/researcher [$R_UUID]" "retire reports the seat and its id"
 run "$SMINOS" retire waiter --purge
 assert_rc 0 "$RC" "retire --purge exits 0"
 assert_file_absent "$SMINOS_HOME/$W_UUID.json" "purge removes the record"
 assert_file_absent "$SMINOS_HOME/$W_UUID.reply.txt" "purge removes the reply"
 run "$SMINOS" retire wtworker
 assert_contains "$OUT" "branch worktree-feat-x" "retiring a worktree'd seat notes the branch"
+assert_file_absent "$WT_PATH" "retire removes a clean managed checkout"
+assert_equals "$(git -C "$WT_REPO" branch --list worktree-feat-x | xargs)" "worktree-feat-x" "retire keeps its branch"
 
 # ---- 8) status / meta / attach ----------------------------------------
 echo "status / meta / attach:"
@@ -1806,35 +1609,9 @@ run "$SMINOS" meta get secretary status
 assert_equals "$OUT" "idle" "meta get still reads ordinary fields"
 "$SMINOS" remove grp/secretary >/dev/null
 
-# send: an ambiguous seat name propagates (exit 4), never silently falling
-# through to a raw harness-name lookup.
-"$SMINOS" seat add ga dup >/dev/null
-"$SMINOS" seat add gb dup >/dev/null
-run "$SMINOS" send dup "hi"
-assert_rc 4 "$RC" "send to an ambiguous seat name exits 4"
-assert_equals "$OUT" "sminos: ambiguous seat 'dup' matches: ga/dup, gb/dup" "the ambiguity is named, not hidden by a name fallback"
-"$SMINOS" remove ga/dup >/dev/null; "$SMINOS" remove gb/dup >/dev/null
-
-# Recycled-pid peer: a peer record whose pid is alive but names another
-# process (its procStart is not the live pid's) must NOT count as live (so it
-# can't block a fill or a name reuse). The record decides, never the socket: a
-# record whose process runs is live whether or not its inbox answers.
-STALE_UUID="99999999-abab-4000-8000-000000000099"
-"$SMINOS" seat add grp stale --session "$STALE_UUID" >/dev/null
-printf '{"pid":%s,"sessionId":"%s","name":"stale","kind":"bg","status":"idle","messagingSocketPath":"%s/gone.sock"}\n' \
-  "$$" "$STALE_UUID" "$TEST_ROOT" > "$HOME/.claude/sessions/stale.json"
-run "$SMINOS" fill grp/stale "REFILL" --resume
-assert_rc 4 "$RC" "a record whose process runs is live though its socket is missing — fill refuses (a resume would copy it)"
-assert_contains "$OUT" "is filled (idle)" "saying it is filled"
-printf '{"pid":%s,"sessionId":"%s","name":"stale","kind":"bg","status":"idle","procStart":"Mon Jan  1 00:00:00 2001","messagingSocketPath":"%s/gone.sock"}\n' \
-  "$$" "$STALE_UUID" "$TEST_ROOT" > "$HOME/.claude/sessions/stale.json"
-run "$SMINOS" fill grp/stale "REFILL" --resume
-assert_not_contains "$OUT" "is filled" "a record whose live pid is another process is not live — fill is not refused as filled"
-rm -f "$HOME/.claude/sessions/stale.json"; "$SMINOS" remove grp/stale >/dev/null
-
 # sync promotes a natively-woken idle seat (harness shows it running) to working.
 NAT_UUID="aaaa1111-abab-4000-8000-0000000a1111"
-"$SMINOS" seat add grp native --session "$NAT_UUID" >/dev/null   # status idle
+python3 -B "$SCRIPT_DIR/seat_fixture.py" grp native --status idle --session "$NAT_UUID" >/dev/null   # status idle
 { echo "short=nat00001"; echo "uuid=$NAT_UUID"; echo "name=native"; echo "state=working"; echo "status=busy"; echo "cwd=$WORK"; } > "$STUB_STATE/agents/nat00001"
 "$SMINOS" meta set native short nat00001 >/dev/null
 run "$SMINOS" sync grp/native
@@ -1844,13 +1621,13 @@ rm -f "$STUB_STATE/agents/nat00001"; "$SMINOS" remove grp/native >/dev/null
 
 # send's socket-send failure falls through to the resume path (never raises).
 FAIL_UUID="bbbb2222-abab-4000-8000-0000000b2222"
-"$SMINOS" seat add grp flaky --session "$FAIL_UUID" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" grp flaky --status idle --session "$FAIL_UUID" >/dev/null
 # Its record's pid runs but is another process (a recycled pid): not live.
 printf '{"pid":%s,"sessionId":"%s","name":"flaky","kind":"bg","status":"idle","procStart":"Mon Jan  1 00:00:00 2001","messagingSocketPath":"%s"}\n' \
   "$$" "$FAIL_UUID" "$SOCK" > "$HOME/.claude/sessions/flaky.json"
 printf '{"type":"user"}\n' > "$HOME/.claude/projects/fake-proj/$FAIL_UUID.jsonl"   # resumable: its transcript is here
 kill "$SOCK_PID" 2>/dev/null || true; wait "$SOCK_PID" 2>/dev/null || true; rm -f "$SOCK"   # socket_ok now fails
-run "$SMINOS" send grp/flaky "PLEASE"
+run "$SMINOS" send --session "$FAIL_UUID" grp/flaky "PLEASE"
 assert_rc 0 "$RC" "send whose live socket vanished still exits 0 via the wake"
 assert_contains "$OUT" "sent to grp/flaky (woken)" "the vanished-socket send fell through to a wake"
 rm -f "$HOME/.claude/sessions/flaky.json"; "$SMINOS" remove grp/flaky >/dev/null
@@ -1890,91 +1667,29 @@ assert_contains "$OUT" "cwd does not exist" "the missing cwd is named"
 # ---- 11b) exit-gate round 2 --------------------------------------------------
 echo "exit-gate round 2:"
 
-# Integration shape: spawn → retire → spawn (same alias). The second banner's
-# bracket uuid is the record filename; attempts and history track the occupants.
-run "$SMINOS" spawn resp "R-1" --role reviewer
-RESP="$(seat_id_of resp)"
-assert_equals "$(banner_uuid "$OUT")" "$RESP" "a new seat's banner bracket is its record filename"
-RESP_FIRST="$(field "$RESP" current)"
-# The pipeline stamps a failed occupant (retired_from + a note) before retiring
-# it, and retire then writes status=retired over the failure — so the stamp and
-# its note are the only surviving evidence that this occupant failed. History
-# must carry both, or the outage streak forgets every retired failure.
-"$SMINOS" meta set resp status error note "worker died mid-run" >/dev/null
-"$SMINOS" meta set resp retired_from failure >/dev/null
+# Retired aliases cannot be implicitly re-used, even if the last occupant failed.
+run "$SMINOS" spawn resp "R-1"
+RESP="$(banner_uuid "$OUT")"
+"$SMINOS" meta set resp status error note "worker died mid-run" retired_from failure >/dev/null
 run "$SMINOS" retire resp
 assert_rc 0 "$RC" "retire exits 0"
 run "$SMINOS" spawn resp "R-2"
-assert_rc 0 "$RC" "re-spawning a retired seat exits 0"
-assert_equals "$(banner_uuid "$OUT")" "$RESP" "the re-spawn banner's bracket uuid equals the record filename"
-assert_equals "$(field "$RESP" attempts)" "2" "attempts == 2 after one re-spawn"
-assert_equals "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["history"][0]["current"])' "$SMINOS_HOME/$RESP.json")" "$RESP_FIRST" "history[0].current is the first session"
-assert_equals "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["history"][0].get("retired_from",""))' "$SMINOS_HOME/$RESP.json")" "failure" "history[0] carries the predecessor's retired_from stamp"
-assert_equals "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["history"][0].get("note",""))' "$SMINOS_HOME/$RESP.json")" "worker died mid-run" "history[0] carries the note explaining the failure"
-assert_equals "$(field "$RESP" retired_from)" "" "the re-filled record itself drops the predecessor's stamp"
-assert_equals "$(field "$RESP" role)" "reviewer" "re-spawn without --role keeps the role"
+assert_rc 4 "$RC" "a retired alias is still held"
+assert_contains "$OUT" "sminos remove work/resp" "the refusal explains how to release the alias"
+assert_equals "$(field "$RESP" current)" "$RESP" "no replacement session"
+assert_equals "$(field "$RESP" retired_from)" "failure" "its failure stamp survives"
+assert_equals "$(field "$RESP" note)" "worker died mid-run" "as does the note explaining it"
 "$SMINOS" remove work/resp >/dev/null
 
-# Re-fill of a retired legacy record clears its engine fields for the new
-# Claude occupant; old scratch is historical and not deleted.
-CXR_UUID="dddd4444-abab-4000-8000-0000000d4444"
-mkdir -p "$TEST_ROOT/codexruns"
-: > "$TEST_ROOT/codexruns/cxr.events.jsonl"; : > "$TEST_ROOT/codexruns/cxr.rc"
-printf '{"uuid":"%s","name":"cxr","alias":"cxr","group":"work","status":"idle","current":"","engine":"codex","pid":"99999","event_log":"%s/codexruns/cxr.events.jsonl","cwd":"%s"}' \
-  "$CXR_UUID" "$TEST_ROOT" "$WORK" > "$SMINOS_HOME/$CXR_UUID.json"
-run "$SMINOS" spawn cxr "CLAUDE-NOW"
-assert_rc 0 "$RC" "re-spawning a retired codex seat exits 0"
-assert_equals "$(field "$CXR_UUID" engine)" "" "re-fill clears engine"
-assert_equals "$(field "$CXR_UUID" pid)" "" "re-fill clears pid"
-assert_equals "$(field "$CXR_UUID" event_log)" "" "re-fill clears event_log"
-assert_file_exists "$TEST_ROOT/codexruns/cxr.rc" "re-fill leaves legacy scratch alone"
-"$SMINOS" remove work/cxr >/dev/null
-
-# A vanished cwd holds a resume (recorded, nothing started, exit 4) and a plain send, launching nothing.
+# A vanished cwd holds the message without launching anything.
 run "$SMINOS" spawn nocwd "N"
 "$SMINOS" meta set nocwd cwd "$TEST_ROOT/vanished" >/dev/null
 nb=$(grep -c -- '--bg' "$STUB_STATE/log/calls.log")
-run "$SMINOS" resume nocwd "x"
-assert_rc 4 "$RC" "resume with a vanished cwd records its message, starts nothing and exits 4 (T2's §6)"
-assert_contains "$(printf '%s\n' "$OUT" | head -1)" "recorded and held: the session is stopped and is not woken: its directory is gone" "its first line saying it is recorded and held, and why (T2's §5)"
-assert_contains "$OUT" "nothing was started: its directory is gone" "and that nothing was started"
-run "$SMINOS" send nocwd "x"
+run "$SMINOS" send --session "$(seat_id_of nocwd)" work/nocwd "x"
 assert_rc 0 "$RC" "a plain send to a seat whose cwd vanished is recorded and held (T2's §6)"
 assert_contains "$OUT" "recorded and held: the session is stopped and is not woken: its directory is gone" "saying why (T2's §5)"
 assert_equals "$(grep -c -- '--bg' "$STUB_STATE/log/calls.log")" "$nb" "nothing is launched for a vanished cwd"
 "$SMINOS" meta set nocwd cwd "$WORK" >/dev/null; "$SMINOS" remove work/nocwd >/dev/null
-
-# Generation guard: a retire during a --wait watcher wins; the watcher writes
-# neither status nor a reply over it.
-( STUB_BG_STATE=working SMINOS_POLL_INTERVAL=0.1 DAEMON_TIMEOUT=20 "$SMINOS" spawn genseat "GEN" --wait > "$TEST_ROOT/gen.out" 2>&1; echo $? > "$TEST_ROOT/gen.rc" ) &
-GENW=$!
-# The retire must land once the spawn has written its record and let go of the
-# seat's lifecycle lock, when its watcher waits: until then a retire is refused
-# with the lock held (rc 4), and is simply tried again.
-genseat_recorded() { [ -n "$(seat_id_of genseat)" ]; }
-retire_genseat() { run "$SMINOS" retire genseat; [ "$RC" != 4 ]; }
-wait_until genseat_recorded || echo "    (genseat was never recorded)"
-wait_until retire_genseat || true
-assert_rc 0 "$RC" "retire while a watcher waits exits 0"
-# Read once the spawn has let go: until then its record may still be under its
-# provisional id, renamed to the session's once the harness names it.
-GEN="$(seat_id_of genseat)"
-wait "$GENW" || true
-assert_equals "$(field "$GEN" status)" "retired" "the watcher's finalize does not overwrite a retire"
-assert_file_absent "$SMINOS_HOME/$GEN.reply.txt" "no reply file is written over a retired seat"
-"$SMINOS" remove work/genseat >/dev/null
-
-# resume: a refused or ineffective `claude stop` aborts before any launch.
-STUB_BG_STATE=working run "$SMINOS" spawn stopper "S"
-nb=$(grep -c -- '--bg' "$STUB_STATE/log/calls.log")
-STUB_STOP_FAIL=1 run "$SMINOS" resume stopper "x"
-assert_rc 1 "$RC" "a refused claude stop aborts the resume"
-assert_contains "$OUT" "claude stop" "the stop failure is surfaced"
-STUB_STOP_NOOP=1 SMINOS_STOP_TIMEOUT=0.3 run "$SMINOS" resume stopper "x"
-assert_rc 1 "$RC" "a turn still running after the stop deadline aborts the resume"
-assert_contains "$OUT" "still running" "the still-running turn is reported"
-assert_equals "$(grep -c -- '--bg' "$STUB_STATE/log/calls.log")" "$nb" "no resume is launched over a running turn"
-"$SMINOS" remove work/stopper >/dev/null
 
 # send respects the lifecycle lock.
 python3 - "$(lock_file work/plainworker)" <<'PY' &
@@ -1986,31 +1701,9 @@ time.sleep(3)
 PY
 HOLDER=$!
 sleep 0.4
-run "$SMINOS" send plainworker "x"
+run "$SMINOS" send --session "$P_UUID" work/plainworker "x"
 assert_rc 4 "$RC" "send while the seat's lifecycle lock is held is refused"
 kill "$HOLDER" 2>/dev/null || true; wait "$HOLDER" 2>/dev/null || true
-
-# Peer liveness needs a listener: a socket FILE with nobody behind it is dead.
-DEAD_UUID="ffff5555-abab-4000-8000-0000000f5555"
-"$SMINOS" seat add grp deadsock --session "$DEAD_UUID" >/dev/null
-: > "$TEST_ROOT/dead.sock"
-printf '{"pid":%s,"sessionId":"%s","name":"deadsock","kind":"bg","status":"idle","procStart":"Mon Jan  1 00:00:00 2001","messagingSocketPath":"%s/dead.sock"}\n' \
-  "$$" "$DEAD_UUID" "$TEST_ROOT" > "$HOME/.claude/sessions/deadsock.json"
-printf '{"type":"user"}\n' > "$HOME/.claude/projects/fake-proj/$DEAD_UUID.jsonl"   # a conversation to wake
-run "$SMINOS" fill grp/deadsock "REFILL" --resume
-assert_rc 0 "$RC" "a record of another process whose socket file has no listener is not live — resume proceeds"
-rm -f "$HOME/.claude/sessions/deadsock.json" "$HOME/.claude/projects/fake-proj/$DEAD_UUID.jsonl"
-"$SMINOS" remove grp/deadsock >/dev/null
-
-# seat add --session records the harness row's short, and clears it when the row is gone.
-SA_UUID="abcd6666-abab-4000-8000-000000ab6666"
-{ echo "short=sa000001"; echo "uuid=$SA_UUID"; echo "name=sadd"; echo "kind=interactive"; echo "state="; echo "status=idle"; echo "cwd=$WORK"; } > "$STUB_STATE/agents/sa000001"
-"$SMINOS" seat add grp sadd --session "$SA_UUID" >/dev/null
-assert_equals "$(field "$SA_UUID" short)" "sa000001" "seat add --session records the current short from the harness"
-rm -f "$STUB_STATE/agents/sa000001"
-"$SMINOS" seat add grp sadd --session "$SA_UUID" >/dev/null
-assert_equals "$(field "$SA_UUID" short)" "" "seat add --session clears a short the harness no longer shows"
-"$SMINOS" remove grp/sadd >/dev/null
 
 # One liveness probe both classifies a send and routes it. A second probe could
 # disagree with the first (the session came up, or went away, in between) and
@@ -2019,7 +1712,7 @@ assert_equals "$(field "$SA_UUID" short)" "" "seat add --session clears a short 
 # that runs the session (sminos.bound_peer): it never reroutes, and one that
 # finds it gone is a socket that vanished before the write (below).
 PROBE_UUID="0f0f1212-abab-4000-8000-0000000f1212"
-"$SMINOS" seat add grp probed --session "$PROBE_UUID" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" grp probed --status idle --session "$PROBE_UUID" >/dev/null
 printf '{"type":"user"}\n' > "$HOME/.claude/projects/fake-proj/$PROBE_UUID.jsonl"
 PROBE_OUT="$(python3 - "$PLUGIN_ROOT/skills/sminos/scripts" "$PROBE_UUID" "$SOCK" <<'PY'
 import contextlib, io, sys
@@ -2085,13 +1778,13 @@ os.unlink(path)              # nobody can connect after this
 c.close(); srv.close()
 PY
 OS_UUID="0a0a7777-abab-4000-8000-0000000a7777"
-"$SMINOS" seat add grp oneshot --session "$OS_UUID" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" grp oneshot --status idle --session "$OS_UUID" >/dev/null
 python3 "$TEST_ROOT/oneshot.py" "$TEST_ROOT/oneshot.sock" & OS_PID=$!; disown "$OS_PID"
 for _ in $(seq 1 50); do [ -S "$TEST_ROOT/oneshot.sock" ] && break; sleep 0.05; done
 printf '{"pid":%s,"sessionId":"%s","name":"oneshot","kind":"bg","status":"idle","messagingSocketPath":"%s/oneshot.sock"}\n' \
   "$OS_PID" "$OS_UUID" "$TEST_ROOT" > "$HOME/.claude/sessions/oneshot.json"
 printf '{"type":"user"}\n' > "$HOME/.claude/projects/fake-proj/$OS_UUID.jsonl"   # a conversation to wake
-run "$SMINOS" send grp/oneshot "HELLO"
+run "$SMINOS" send --session "$OS_UUID" grp/oneshot "HELLO"
 assert_rc 0 "$RC" "a socket that vanishes before the frame is written falls through to a wake (exit 0)"
 assert_contains "$OUT" "failed before the frame was written" "the pre-write failure is explained"
 assert_contains "$OUT" "sent to grp/oneshot (woken)" "the send completed after a wake"
@@ -2123,22 +1816,22 @@ assert_equals "$AFTER_PHASE" "after" "a close-out failure after the frame was wr
 rm -f "$HOME/.claude/sessions/"*.json
 printf '{"pid":%s,"sessionId":"%s","name":"my session","kind":"interactive","status":"idle","cwd":"%s","messagingSocketPath":"%s"}\n' \
   "$SOCK_PID" "$ORCH_UUID" "$WORK" "$SOCK" > "$HOME/.claude/sessions/$SOCK_PID.json"
-run "$SMINOS" send orchestrator "from a terminal"
+run "$SMINOS" send --session "$ORCH_UUID" grp/orchestrator "from a terminal"
 assert_rc 0 "$RC" "send without a session id in the environment exits 0"
 sleep 0.2
 assert_contains "$(tail -c 400 "$RECEIVED")" '[sminos message from human id=' "no session id in the environment → human"
 ID_UUID="0b0b8888-abab-4000-8000-0000000b8888"
-"$SMINOS" seat add grp me-agent --session "$ID_UUID" >/dev/null
-CLAUDE_CODE_SESSION_ID="$ID_UUID" run "$SMINOS" send orchestrator "from an agent"
+python3 -B "$SCRIPT_DIR/seat_fixture.py" grp me-agent --status idle --session "$ID_UUID" >/dev/null
+CLAUDE_CODE_SESSION_ID="$ID_UUID" run "$SMINOS" send --session "$ORCH_UUID" grp/orchestrator "from an agent"
 assert_rc 0 "$RC" "send from a registered agent session exits 0"
 sleep 0.2
 assert_contains "$(tail -c 400 "$RECEIVED")" '[sminos message from me-agent id=' "an agent's default --from is its seat alias"
-CLAUDE_CODE_SESSION_ID="$ID_UUID" run "$SMINOS" send orchestrator "impostor" --from human
+CLAUDE_CODE_SESSION_ID="$ID_UUID" run "$SMINOS" send --session "$ORCH_UUID" grp/orchestrator "impostor" --from human
 assert_rc 4 "$RC" "--from human inside a Claude session is refused"
 "$SMINOS" remove grp/me-agent >/dev/null
 run "$SMINOS" spawn me-agent "NON-FAMILY-IDENTITY"  # no explicit group, no preamble
 PLAIN_ME="$(banner_uuid "$OUT")"
-CLAUDE_CODE_SESSION_ID="$PLAIN_ME" run "$SMINOS" send orchestrator "from a pipeline root"
+CLAUDE_CODE_SESSION_ID="$PLAIN_ME" run "$SMINOS" send --session "$ORCH_UUID" grp/orchestrator "from a pipeline root"
 assert_rc 0 "$RC" "a non-family seat still sends to an unrelated seat"
 sleep 0.2
 assert_contains "$(tail -c 400 "$RECEIVED")" '[sminos message from me-agent id=' "a non-family seat still derives sender alias"
@@ -2151,43 +1844,23 @@ assert_equals "$OUT" "live" "sync claims nothing (live) when the harness fails"
 assert_equals "$(field "$(seat_id_of unk)" status)" "working" "a harness failure never finalizes a seat"
 "$SMINOS" remove work/unk >/dev/null
 
-# A previous occupant that still answers blocks a fresh re-fill.
+# A previous occupant that still answers keeps the alias after retirement.
 PO_UUID="0c0c9999-abab-4000-8000-0000000c9999"
-"$SMINOS" seat add work prevocc --session "$PO_UUID" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" work prevocc --status idle --session "$PO_UUID" >/dev/null
 "$SMINOS" meta set prevocc status retired >/dev/null
 printf '{"pid":%s,"sessionId":"%s","name":"prevocc","kind":"bg","status":"idle","messagingSocketPath":"%s"}\n' \
   "$SOCK_PID" "$PO_UUID" "$SOCK" > "$HOME/.claude/sessions/prevocc.json"
 run "$SMINOS" spawn prevocc "again"
 assert_rc 4 "$RC" "re-spawn is refused while the previous occupant still answers"
-assert_contains "$OUT" "previous occupant" "the live previous occupant is named"
-assert_contains "$OUT" "still answers — stop it first" "the hint says to stop it"
-assert_not_contains "$OUT" "sminos resume" "and not resume, which refuses a retired seat (T1's M4)"
-assert_not_contains "$OUT" "sminos send" "and not send, which refuses a retired seat"
-run "$SMINOS" fill work/prevocc "again"
-assert_rc 4 "$RC" "fresh fill is refused while the previous occupant still answers"
-assert_contains "$OUT" "still answers — stop it first" "fill's hint says to stop it"
-assert_not_contains "$OUT" "sminos resume" "and not resume"
-assert_not_contains "$OUT" "sminos send" "and not send"
+assert_contains "$OUT" "already exists" "the refusal names the collision"
+assert_equals "$(field "$PO_UUID" current)" "$PO_UUID" "the previous occupant is untouched"
 rm -f "$HOME/.claude/sessions/prevocc.json"; "$SMINOS" remove work/prevocc >/dev/null
 
-# Repointing a seat whose occupant is STILL LIVE would leave that process
-# running with nothing in the fleet naming it: refused, and the record is left
-# exactly as it was.
+# A legacy seat lists under its alias, even when the harness uses another name.
 RPT_UUID="0e0ebbbb-abab-4000-8000-0000000ebbbb"
-"$SMINOS" seat add grp pinned --session "$RPT_UUID" >/dev/null
-# The live session answers to the harness name it already had (a `seat add
-# --session` seat was never named by sminos) — only the record ties the
-# process to the fleet.
+python3 -B "$SCRIPT_DIR/seat_fixture.py" grp pinned --status idle --session "$RPT_UUID" >/dev/null
 printf '{"pid":%s,"sessionId":"%s","name":"a name sminos never chose","kind":"interactive","status":"idle","messagingSocketPath":"%s"}\n' \
   "$SOCK_PID" "$RPT_UUID" "$SOCK" > "$HOME/.claude/sessions/pinned.json"
-run "$SMINOS" seat add grp pinned --session "0e0ecccc-abab-4000-8000-0000000ecccc"
-assert_rc 4 "$RC" "re-pointing a seat whose session is still live is refused"
-assert_contains "$OUT" "still holds a live session" "the refusal names the live session"
-assert_not_contains "$OUT" "addr" "the refusal names no addr"
-assert_equals "$(printf '%s' "$OUT" | grep -c .)" "1" "the refusal is one stderr line"
-assert_equals "$(field "$RPT_UUID" current)" "$RPT_UUID" "the refused re-point left the session untouched"
-run "$SMINOS" seat add grp pinned --role keeper
-assert_rc 0 "$RC" "a seat add that re-points nothing succeeds while the occupant is live"
 run "$SMINOS" list work --json
 assert_contains "$OUT" '"alias": "pinned"' "a joined session lists under its alias"
 assert_not_contains "$OUT" "a name sminos never chose" "never under the harness name it kept"
@@ -2195,35 +1868,18 @@ run "$SMINOS" list work
 assert_contains "$OUT" "pinned" "the joined seat's row reads its alias"
 assert_contains "$(printf '%s\n' "$OUT" | grep pinned)" "idle" "with its session's live word"
 rm -f "$HOME/.claude/sessions/pinned.json"
-run "$SMINOS" seat add grp pinned --session "0e0ecccc-abab-4000-8000-0000000ecccc"
-assert_rc 0 "$RC" "once the occupant is gone the same re-point succeeds"
-assert_equals "$(field "$RPT_UUID" current)" "0e0ecccc-abab-4000-8000-0000000ecccc" "and the new session is recorded"
 "$SMINOS" remove grp/pinned >/dev/null
 
 # harness_row prefers a RUNNING row for the session over the recorded short
 # (attach reads it for the short id to attach to).
 HR_UUID="0d0daaaa-abab-4000-8000-0000000daaaa"
-"$SMINOS" seat add grp revived --session "$HR_UUID" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" grp revived --status idle --session "$HR_UUID" >/dev/null
 "$SMINOS" meta set revived short hr000001 >/dev/null
 { echo "short=hr000001"; echo "uuid=$HR_UUID"; echo "name=revived"; echo "state=stopped"; echo "status="; echo "cwd=$WORK"; } > "$STUB_STATE/agents/hr000001"
 { echo "short=hr000002"; echo "uuid=$HR_UUID"; echo "name=revived"; echo "state=working"; echo "status=busy"; echo "cwd=$WORK"; } > "$STUB_STATE/agents/hr000002"
 run "$SMINOS" attach grp/revived
 assert_equals "$OUT" "claude attach hr000002" "an out-of-band revival's running row wins over the stale recorded short"
 rm -f "$STUB_STATE/agents/hr000001" "$STUB_STATE/agents/hr000002"; "$SMINOS" remove grp/revived >/dev/null
-
-# peer liveness: a recycled pid (procStart differs from the live process) is dead.
-RP_UUID="0e0ebbbb-abab-4000-8000-0000000ebbbb"
-printf '{"pid":%s,"sessionId":"%s","name":"recycled","kind":"bg","status":"idle","procStart":"Mon Jan  1 00:00:00 1990","messagingSocketPath":"%s"}\n' \
-  "$$" "$RP_UUID" "$SOCK" > "$HOME/.claude/sessions/recycled.json"
-run "$SMINOS" send recycled "R"
-assert_rc 4 "$RC" "a peer record whose procStart does not match the live pid is not a live session to send to"
-LSTART="$(LC_ALL=C ps -o lstart= -p $$ | sed 's/  */ /g;s/^ //;s/ $//')"
-printf '{"pid":%s,"sessionId":"%s","name":"recycled","kind":"bg","status":"idle","procStart":"%s","messagingSocketPath":"%s"}\n' \
-  "$$" "$RP_UUID" "$LSTART" "$SOCK" > "$HOME/.claude/sessions/recycled.json"
-run "$SMINOS" send recycled "R"
-assert_rc 0 "$RC" "a peer record whose procStart matches the live pid is live"
-assert_contains "$OUT" "sent to session recycled" "and the raw-name send reaches it"
-rm -f "$HOME/.claude/sessions/recycled.json"
 
 # status / meta set never resurrect a removed seat (unit level).
 RES_OUT="$(python3 - "$PLUGIN_ROOT/skills/sminos/scripts" <<'PY'
@@ -2237,40 +1893,11 @@ PY
 )"
 assert_equals "$RES_OUT" "refused absent" "a create=False write on a missing record writes nothing and creates nothing"
 
-# send to a raw harness name: a SendFailed before the write is 'not live' (exit
-# 4); after the write it is 'uncertain' (exit 1). Driven at unit level — the
-# failure is injected into send_frame, so no timing race decides the outcome.
-printf '{"pid":%s,"sessionId":"1a1adddd-abab-4000-8000-0000001adddd","name":"rawname","kind":"interactive","status":"idle","messagingSocketPath":"%s"}\n' \
-  "$SOCK_PID" "$SOCK" > "$HOME/.claude/sessions/rawname.json"
-RAW_OUT="$(python3 - "$PLUGIN_ROOT/skills/sminos/scripts" 2>"$TEST_ROOT/raw-codes.err" <<'PY'
-import argparse, sys
-sys.path.insert(0, sys.argv[1])
-import sminos
-codes = []
-for phase in ("before", "after"):
-    def boom(path, text, sender="", phase=phase):
-        raise sminos.SendFailed(phase, OSError("injected"))
-    sminos.send_frame = boom
-    try:
-        sminos.cmd_send(argparse.Namespace(target="rawname", msg="x", frm="", wait=False, session=None))
-        codes.append("0")
-    except SystemExit as e:
-        codes.append(str(e.code))
-print(" ".join(codes))
-PY
-)"
-RAW_CODES="$(printf '%s\n' "$RAW_OUT" | grep -v '^id: ')"
-assert_equals "$RAW_CODES" "4 1" "raw-name send: failure before the write exits 4, after the write exits 1"
-assert_equals "$(printf '%s\n' "$RAW_OUT" | grep -c '^id: [0-9a-f]\{8\}$')" "1" "raw-name send: the written frame's id said, the unwritten one's not"
-assert_contains "$(cat "$TEST_ROOT/raw-codes.err")" "session 'rawname' went away mid-send (injected) — not live" "the failure before the write says the session is not live"
-assert_contains "$(cat "$TEST_ROOT/raw-codes.err")" "delivery to session 'rawname' is UNCERTAIN" "the failure after the write says delivery is uncertain"
-rm -f "$HOME/.claude/sessions/rawname.json"
-
-# retire hint for a legacy codex record.
+# A legacy codex record has the same retirement banner.
 CXH_UUID="1b1beeee-abab-4000-8000-0000001beeee"
 printf '{"uuid":"%s","name":"cxh","alias":"cxh","group":"grp","status":"idle","current":"%s","engine":"codex","pid":"99999"}' "$CXH_UUID" "$CXH_UUID" > "$SMINOS_HOME/$CXH_UUID.json"
 run "$SMINOS" retire grp/cxh
-assert_contains "$OUT" "no resume path; remove with: sminos remove grp/cxh" "retire of a codex record hints at remove, not fill --resume"
+assert_equals "$(tail -1 <<<"$OUT")" "retired grp/cxh [$CXH_UUID]" "retire identifies the legacy record without a refill hint"
 "$SMINOS" remove grp/cxh >/dev/null
 
 # Aside merge: a colliding board is appended with renumbered ids; any other
@@ -2340,22 +1967,22 @@ st_peer "$ST_LONG" lone-seat-with-a-long-name-past-24 ',"status":"busy"'
 # (a directory in no repository names its seats' project): st, st2, st4.
 mkdir -p "$TEST_ROOT/st" "$TEST_ROOT/st2" "$TEST_ROOT/st4"
 cd "$TEST_ROOT/st"
-"$SMINOS" seat add st s-busy --session "$ST_BUSY" >/dev/null
-"$SMINOS" seat add st s-shell --session "$ST_SHELL" >/dev/null
-"$SMINOS" seat add st s-bare --session "$ST_BARE" >/dev/null
-"$SMINOS" seat add st s-idle --role scout --session "$ST_IDLE" >/dev/null
-"$SMINOS" seat add st s-wait --session "$ST_WAIT" >/dev/null
-"$SMINOS" seat add st s-stop --session "$ST_STOP" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" st s-busy --status idle --session "$ST_BUSY" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" st s-shell --status idle --session "$ST_SHELL" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" st s-bare --status idle --session "$ST_BARE" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" st s-idle --role scout --status idle --session "$ST_IDLE" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" st s-wait --status idle --session "$ST_WAIT" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" st s-stop --status idle --session "$ST_STOP" >/dev/null
 # s-stop's transcript is on this machine and the harness does not list it;
 # s-gone's session is listed by the harness but has no transcript here. The
 # transcript decides: it is what a `claude --bg --resume` needs.
 mkdir -p "$HOME/.claude/projects/fake-proj"
 printf '{"type":"user","message":{"role":"user","content":"start"}}\n' > "$HOME/.claude/projects/fake-proj/$ST_STOP.jsonl"
 { echo "short=5a5a000a"; echo "uuid=$ST_GONE"; echo "name=s-gone"; echo "state=stopped"; echo "cwd=$WORK"; } > "$STUB_STATE/agents/5a5a000a"
-"$SMINOS" seat add st s-gone --session "$ST_GONE" >/dev/null
-"$SMINOS" seat add st s-ret --session "$ST_RET" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" st s-gone --status idle --session "$ST_GONE" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" st s-ret --status idle --session "$ST_RET" >/dev/null
 "$SMINOS" meta set st/s-ret status retired >/dev/null
-"$SMINOS" seat add st s-vac >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" st s-vac >/dev/null
 # The recorded status never speaks for the word: a `working` record whose
 # session is idle reads idle.
 "$SMINOS" meta set st/s-idle status working >/dev/null
@@ -2390,8 +2017,8 @@ assert_not_contains "$OUT" "old harness name" "a stale addr or name on disk neve
 assert_contains "$OUT" '"name": "s-old"' "the record's name reads as its alias"
 "$SMINOS" remove st3/s-old >/dev/null
 "$SMINOS" meta set st/s-busy now "parsing the schema" >/dev/null
-(cd "$TEST_ROOT/st2" && "$SMINOS" seat add st2 lone-seat-with-a-long-name-past-24 --session "$ST_LONG" >/dev/null)
-(cd "$TEST_ROOT/st2" && "$SMINOS" seat add st2 z --role reviewer >/dev/null)
+(cd "$TEST_ROOT/st2" && python3 -B "$SCRIPT_DIR/seat_fixture.py" st2 lone-seat-with-a-long-name-past-24 --status idle --session "$ST_LONG" >/dev/null)
+(cd "$TEST_ROOT/st2" && python3 -B "$SCRIPT_DIR/seat_fixture.py" st2 z --role reviewer >/dev/null)
 run "$SMINOS" list st
 assert_rc 0 "$RC" "list of a project exits 0"
 st_rows() { # label word rest ... → rows as list prints them (`alias [short]` padded to 18, kind seat, word to 7, machine)
@@ -2420,7 +2047,7 @@ run "$SMINOS" list --json st
 assert_contains "$OUT" '"state": "stopped"' "--json keeps a stopped row"
 assert_contains "$OUT" '"state": "retired"' "--json keeps a retired row"
 assert_contains "$OUT" '"state": "gone"' "--json keeps a gone row"
-(cd "$TEST_ROOT/st4" && "$SMINOS" seat add st4 ghost --session 0e0e0e0e-0e0e-4000-8000-0e0e0e0e0e0e >/dev/null)
+(cd "$TEST_ROOT/st4" && python3 -B "$SCRIPT_DIR/seat_fixture.py" st4 ghost --status idle --session 0e0e0e0e-0e0e-4000-8000-0e0e0e0e0e0e >/dev/null)
 run "$SMINOS" list st4
 assert_equals "$OUT" "$(printf '(no members in st4)\n+1 hidden (stopped, retired, gone) — sminos list --stopped shows stopped; --all shows all')" "a project of only folded members says so, naming the project it read, then the count on its own line"
 "$SMINOS" remove st4/ghost >/dev/null
@@ -2479,17 +2106,17 @@ done
 run "$SMINOS" tui st --headless --width 140 --height 40 --keys "a,!focus:st/s-stop,s"
 assert_contains "$OUT" "send → st/s-stop ▏" "s on a stopped seat opens the send line (the send resumes it)"
 nb=$(grep -c -- '--bg' "$STUB_STATE/log/calls.log" || true)
-run "$SMINOS" send st/s-gone "hi"
+run "$SMINOS" send --session "$ST_GONE" st/s-gone "hi"
 assert_rc 0 "$RC" "a plain send to a gone seat is recorded and held (T2's §6)"
 assert_contains "$OUT" "for s-gone: recorded and held: the session is stopped and is not woken: no conversation of it is on that machine" "one line saying why (T2's §5)"
 assert_equals "$(held_debt "$ST_GONE")" "True 0" "owed, marked for its thread, no attempt counted"
 assert_equals "$(grep -c -- '--bg' "$STUB_STATE/log/calls.log" || true)" "$nb" "and nothing launched for it"
-run "$SMINOS" send st/s-ret "hi"
+run "$SMINOS" send --session "$ST_RET" st/s-ret "hi"
 assert_rc 4 "$RC" "send to a retired seat is refused even while its session answers"
-assert_contains "$OUT" "sminos fill st/s-ret" "pointing at fill"
+assert_contains "$OUT" "spawn a fresh thread" "the retired-seat refusal recommends a new thread"
 nb=$(grep -c -- '^--bg --resume' "$STUB_STATE/log/calls.log" || true)
 run "$SMINOS" tui st --headless --width 140 --height 40 --keys "a,!focus:st/s-stop,s,text:back to work,enter"
-assert_contains "$OUT" "send s-stop back to work → rc=0 sent to st/s-stop" "the TUI's send to a stopped seat resumes it"
+assert_contains "$OUT" "send s-stop back to work → rc=0 recorded testhost/human:" "the TUI's send to a stopped seat resumes it"
 assert_equals "$(grep -c -- '^--bg --resume' "$STUB_STATE/log/calls.log" || true)" "$((nb + 1))" "through one --bg --resume"
 assert_equals "$(grep -- '^--bg --resume' "$STUB_STATE/log/calls.log" | tail -1)" "--bg --resume $ST_STOP" "carrying no message"
 assert_contains "$(cat "$STUB_STATE/wake/inputs/$ST_STOP" 2>/dev/null)" "back to work" "which is pushed to it once it runs"
@@ -2499,9 +2126,7 @@ assert_contains "$OUT" "s-ret is retired" "and says why"
 run "$SMINOS" tui st --headless --all --width 140 --height 40 --keys "!focus:st/s-gone,s"
 assert_not_contains "$OUT" "send → st/s-gone" "s on a gone seat opens no send line"
 assert_contains "$OUT" "s-gone is gone — no transcript for its session on this machine" "and says why"
-assert_contains "$OUT" "sminos fill st/s-gone" "pointing at fill"
-run "$SMINOS" reply st/s-idle
-assert_contains "$OUT" "st/s-idle  [$ST_IDLE]  state=idle  turns=" "reply's summary line carries the state word, not the recorded status"
+assert_contains "$OUT" "sminos retire st/s-gone" "pointing at retirement"
 rm -f "$STUB_STATE/agents/5a5a000a" "$HOME/.claude/sessions/"st-*.json
 for a in s-busy s-shell s-bare s-idle s-wait s-stop s-gone s-ret s-vac; do "$SMINOS" remove "st/$a" >/dev/null; done
 "$SMINOS" remove st2/lone-seat-with-a-long-name-past-24 >/dev/null
@@ -2533,12 +2158,12 @@ org_peer lead "$LEAD_UUID" busy
 org_peer scout "$SCOUT_UUID" idle
 org_peer scribe "$SCRIBE_UUID" busy
 org_peer qa "$QA_UUID" waiting
-"$SMINOS" seat add org lead --role LEAD --session "$LEAD_UUID" >/dev/null
-"$SMINOS" seat add org scout --role RES --session "$SCOUT_UUID" >/dev/null
-"$SMINOS" seat add org scribe --role DOC --session "$SCRIBE_UUID" >/dev/null
-"$SMINOS" seat add org intern >/dev/null
-"$SMINOS" seat add org qa --role QA --session "$QA_UUID" >/dev/null
-"$SMINOS" seat add org old-worker >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" org lead --role LEAD --status idle --session "$LEAD_UUID" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" org scout --role RES --status idle --session "$SCOUT_UUID" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" org scribe --role DOC --status idle --session "$SCRIBE_UUID" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" org intern >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" org qa --role QA --status idle --session "$QA_UUID" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" org old-worker >/dev/null
 "$SMINOS" meta set org/old-worker status retired >/dev/null
 "$SMINOS" status org/scribe "notes → board" >/dev/null
 "$SMINOS" status org/scout "스펙 읽는 중 어쩌구저쩌구 매우 긴 문장입니다" >/dev/null
@@ -2636,7 +2261,7 @@ assert_contains "$OUT" "attach org/scout cc000002 → claude attach cc000002" "e
 assert_contains "$OUT" "would run: claude attach cc000002" "the footer flashes the attach command"
 run $TUI --keys "end,enter"
 assert_not_contains "$OUT" "attach org/intern" "enter on a vacant seat attaches nothing"
-assert_contains "$OUT" "intern is vacant — no session to attach; sminos fill org/intern" "the footer explains the vacant seat and names the fill command"
+assert_contains "$OUT" "intern is vacant — no session to attach" "the footer explains the vacant seat"
 run $TUI --keys "down,down,enter" --no-tmux
 assert_contains "$OUT" "→ claude attach cc000002" "--no-tmux still records the plain attach command"
 # Tall enough for all six boxes: the two vacant seats order by their
@@ -2654,11 +2279,11 @@ run $TUI --keys "s,text:abc,esc"
 assert_not_contains "$OUT" "send → org/qa" "esc cancels the send line"
 assert_contains "$OUT" "enter attach · s send" "and the footer shows the keys again"
 run $TUI --keys "end,s"
-assert_contains "$OUT" 'intern is vacant — nothing to send to; sminos fill org/intern "<task>" fills it' "s on a vacant seat refuses with the reason"
+assert_contains "$OUT" 'intern is vacant — nothing to send to; start a new thread with sminos spawn' "s on a vacant seat refuses with the reason"
 assert_not_contains "$OUT" "send →" "and opens no send line"
 run $TUI --keys "down,down,s,text:ping-from-tui here,enter"
-assert_contains "$OUT" "send scout ping-from-tui here → rc=0 sent to org/scout" "enter on the send line delivers through the real launcher and records the result"
-assert_contains "$(tail -c 400 "$RECEIVED")" "[sminos message from human id=" "the frame reached the seat's inbox socket with the human sender line"
+assert_contains "$OUT" "send scout ping-from-tui here → rc=0 recorded testhost/human:" "enter on the send line delivers through the real launcher and records the result"
+assert_contains "$(tail -c 400 "$RECEIVED")" "from human" "the frame reached the seat's inbox socket with the human sender line"
 assert_contains "$(tail -c 400 "$RECEIVED")" "]\nping-from-tui here" "carrying the typed message"
 run $TUI --keys b
 assert_contains "$OUT" "── chat · org · " "b shows the focused member's project chat"
@@ -2711,7 +2336,7 @@ assert_contains "$OUT" "▸ " "enter on a project collapses it"
 # rebuild does that when the focused member disappears); !drop removes a box
 # from the layout (a snapshot does that when a seat is retired mid-turn).
 run $TUI --keys "down,down,s,text:bound,!focus:org/qa,enter"
-assert_contains "$OUT" "send scout bound → rc=0 sent to org/scout" "a composed message goes to the member that was focused when the editor opened, not to wherever the focus moved"
+assert_contains "$OUT" "send scout bound → rc=0 recorded testhost/human:" "a composed message goes to the member that was focused when the editor opened, not to wherever the focus moved"
 assert_contains "$OUT" "--- focus: org/qa" "even though the focus did move"
 run $TUI --keys "down,down,s,text:gone,!drop:org/scout,enter"
 assert_contains "$OUT" "org/scout is no longer on the chart — nothing was sent" "a message is dropped, with a reason, when its target leaves the chart while it is being typed"
@@ -2740,6 +2365,7 @@ touch "$RECEIVED"   # a family-only run starts before any frame has arrived
 rm -f "$HOME/.claude/sessions/"*.json
 cd "$WORK"
 git -c init.defaultBranch=main init -q "$WORK"
+git -C "$WORK" -c user.name=test -c user.email=t@t commit -q --allow-empty -m init
 "$SMINOS" project init --name fam-work >/dev/null
 FAMP="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["project"])' "$WORK/.smns")"
 FAMLOG="$SMINOS_HOME/projects/$FAMP/log"
@@ -2747,10 +2373,10 @@ recv_size() { wc -c < "$RECEIVED" | tr -d ' '; }
 run "$SMINOS" spawn root-alone 'ROOT-TASK'
 assert_rc 0 "$RC" "a seat spawns into the project"
 ROOT_ID="$(banner_uuid "$OUT")"
-assert_contains "$(field "$ROOT_ID" task)" 'You are "root-alone", a member of the project "fam-work", spawned by' "every spawn renders the preamble, naming the project"
+assert_contains "$(field "$ROOT_ID" task)" 'You are "root-alone", a persistent thread in the project "fam-work"' "every spawn renders the preamble, naming the project"
 assert_not_contains "$(field "$ROOT_ID" task)" '"none"' "the preamble never invents a none host"
 assert_not_contains "$(field "$ROOT_ID" task)" '{{' "and leaves no placeholder"
-assert_contains "$(field "$ROOT_ID" task)" 'only the tags that open a message' "the preamble teaches that only leading tags address"
+assert_contains "$(field "$ROOT_ID" task)" 'your message body is never scanned for `@tags`' "the preamble teaches opaque message bodies"
 export CLAUDE_CODE_SESSION_ID="$ROOT_ID"
 run "$SMINOS" chat -n 30
 assert_rc 0 "$RC" "a seat alone in its project reads the chat as the preamble says"
@@ -2764,15 +2390,16 @@ assert_rc 0 "$RC" "a seat alone in its project still records"
 assert_contains "$(cat "$FAMLOG/testhost.$ROOT_ID.jsonl")" '"text": "not yet"' "into its own writer file"
 unset CLAUDE_CODE_SESSION_ID
 "$SMINOS" remove work/root-alone >/dev/null
-run "$SMINOS" seat add fam lead --session 11111111-aaaa-4000-8000-000000000001
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" fam lead --status idle --session 11111111-aaaa-4000-8000-000000000001
 LEAD=11111111-aaaa-4000-8000-000000000001
-run "$SMINOS" seat add fam a --session 22222222-aaaa-4000-8000-000000000002
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" fam a --status idle --session 22222222-aaaa-4000-8000-000000000002
 A=22222222-aaaa-4000-8000-000000000002
-run "$SMINOS" seat add fam b --session 33333333-aaaa-4000-8000-000000000003
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" fam b --status idle --session 33333333-aaaa-4000-8000-000000000003
 B=33333333-aaaa-4000-8000-000000000003
-run "$SMINOS" seat add other x --session 44444444-aaaa-4000-8000-000000000004
+X_SID=44444444-aaaa-4000-8000-000000000004
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" other x --status idle --session "$X_SID"
 # A bare alias outranks id prefixes: `a` is also a hex prefix of another seat's id.
-run "$SMINOS" seat add other hexa --session aaaaaaab-aaaa-4000-8000-0000000000ab
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" other hexa --status idle --session aaaaaaab-aaaa-4000-8000-0000000000ab
 assert_rc 0 "$RC" "a seat whose id starts with the alias a is added"
 run "$SMINOS" meta get a group
 assert_rc 0 "$RC" "a bare alias resolves beside a seat-id prefix match"
@@ -2854,7 +2481,7 @@ export CLAUDE_CODE_SESSION_ID="$A"
 run "$SMINOS" list --json
 assert_contains "$OUT" '"alias": "lead"' "a member lists the project"
 assert_contains "$OUT" '"alias": "x"' "every member of it, whichever group its seat is in"
-run "$SMINOS" send other/x hi
+run "$SMINOS" send --session "$X_SID" other/x hi
 assert_rc 0 "$RC" "a send to a gone seat of the project is recorded and held for it, not refused as outside a family"
 assert_contains "$OUT" 'for x: recorded and held: the session is stopped and is not woken: no conversation of it is on that machine' "naming why (T2's §5)"
 run "$SMINOS" say '@x hi'
@@ -2868,10 +2495,6 @@ run "$SMINOS" say --team '@lead hi'
 assert_rc 2 "$RC" "say --team is gone with the per-host chats"
 run "$SMINOS" say --in lead hi
 assert_rc 2 "$RC" "--in is the operator's, not a session's"
-unset CLAUDE_CODE_SESSION_ID
-CLAUDE_CODE_SESSION_ID=55555555-aaaa-4000-8000-000000000005 run "$SMINOS" seat add fam interactive --session 55555555-aaaa-4000-8000-000000000005
-assert_rc 0 "$RC" "a session registers itself as a seat through seat add"
-"$SMINOS" remove fam/interactive >/dev/null
 export CLAUDE_CODE_SESSION_ID="$A"
 run "$SMINOS" spawn c t --worktree c
 assert_rc 0 "$RC" "a member spawns a sibling"
@@ -2936,19 +2559,11 @@ print(ms[cur].by if cur in ms else "-", cur in ms)
 PY_SPAWNED
 )"
 assert_equals "$SPAWNED" "a True" "and stays a member, its spawner kept as provenance"
-printf '{"type":"user"}\n' > "$HOME/.claude/projects/fake-proj/$A.jsonl"   # a conversation for its wake
-"$SMINOS" fill fam/a "back" --resume >/dev/null
+unset CLAUDE_CODE_SESSION_ID
 rm -f "$HOME/.claude/sessions/b.json"
 printf 'short=bbbb0003\nuuid=%s\nname=b\nstate=stopped\nstatus=\ncwd=%s\n' "$B" "$WORK" > "$STUB_STATE/agents/bbbb0003"
-printf '{"type":"user"}\n' > "$HOME/.claude/projects/fake-proj/$B.jsonl"   # stopped, not gone: its transcript is here
-export CLAUDE_CODE_SESSION_ID="$A"
-run "$SMINOS" spawn c 'restore the seat'
-assert_rc 0 "$RC" "a member re-fills a stopped seat of the project"
-assert_equals "$(field "$C" parent)" "" "the re-filled seat records no parent"
-unset CLAUDE_CODE_SESSION_ID
-run "$SMINOS" seat add fam all
-assert_rc 2 "$RC" "all alias is reserved"
-# Board pipeline workers are seats like any other: they list, spawn, and resume.
+printf '{"type":"user"}\n' > "$HOME/.claude/projects/fake-proj/$B.jsonl"
+# Board pipeline workers are seats like any other: they list, spawn, and message each other.
 run "$SMINOS" spawn pipeline-root t
 PIPE="$(seat_id_of pipeline-root)"
 CLAUDE_CODE_SESSION_ID="$(field "$PIPE" current)"
@@ -2958,14 +2573,14 @@ assert_contains "$OUT" '"alias": "x"' "a pipeline worker lists the project"
 run "$SMINOS" spawn pipeline-child t
 assert_rc 0 "$RC" "a pipeline worker spawns"
 assert_equals "$(field "$(seat_id_of pipeline-child)" parent)" '' "what it spawns records no parent"
-X_SID=44444444-aaaa-4000-8000-000000000004
 printf '{"type":"user"}\n' > "$HOME/.claude/projects/fake-proj/$X_SID.jsonl"   # a conversation to wake
 bg_row "$X_SID" "$(field "$(seat_id_of x)" cwd)"
-run "$SMINOS" resume other/x 'pipeline resume'
-assert_rc 0 "$RC" "a pipeline worker can resume another seat"
+run "$SMINOS" say --to @x 'pipeline message'
+assert_rc 0 "$RC" "a pipeline worker can message another seat"
+assert_contains "$(wake_inputs "$X_SID")" "pipeline message" "the message wakes the stopped seat"
 unset CLAUDE_CODE_SESSION_ID
 # A blocked row with no process must reconcile even if the record was already idle.
-run "$SMINOS" seat add fam blocked-one --session 55555555-aaaa-4000-8000-000000000005
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" fam blocked-one --status idle --session 55555555-aaaa-4000-8000-000000000005
 BLOCK=55555555-aaaa-4000-8000-000000000005
 printf 'short=abcde012\nuuid=%s\nname=blocked-one\nstate=blocked\nstatus=\n' "$BLOCK" > "$STUB_STATE/agents/abcde012"
 run "$SMINOS" list --state gone
@@ -2978,7 +2593,7 @@ BLOCK_GEN="$(field "$BLOCK" gen)"
 run "$SMINOS" sync fam/blocked-one
 assert_contains "$OUT" 'noop' "repeated blocked sync has nothing new to reconcile"
 assert_equals "$(field "$BLOCK" gen)" "$BLOCK_GEN" "repeated sync does not bump lifecycle generation"
-run "$SMINOS" seat add fam blocked-working --session bbbbbbbb-aaaa-4000-8000-00000000000b
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" fam blocked-working --status idle --session bbbbbbbb-aaaa-4000-8000-00000000000b
 BW=bbbbbbbb-aaaa-4000-8000-00000000000b
 printf 'short=abcde013\nuuid=%s\nname=blocked-working\nstate=blocked\nstatus=\n' "$BW" > "$STUB_STATE/agents/abcde013"
 "$SMINOS" meta set blocked-working status working >/dev/null
@@ -2987,11 +2602,11 @@ assert_contains "$OUT" idle "working record with dead blocked row reconciles to 
 assert_contains "$(cat "$SMINOS_HOME/$BW.reply.txt")" 'blocked on a harness prompt' "working blocked row records pending question"
 
 # Fan-out continues after a stopped member's resume is refused.
-run "$SMINOS" seat add fam duo --session 66666666-aaaa-4000-8000-000000000006
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" fam duo --status idle --session 66666666-aaaa-4000-8000-000000000006
 DUO=66666666-aaaa-4000-8000-000000000006
-run "$SMINOS" seat add fam d1 --session 77777777-aaaa-4000-8000-000000000007
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" fam d1 --status idle --session 77777777-aaaa-4000-8000-000000000007
 D1=77777777-aaaa-4000-8000-000000000007
-run "$SMINOS" seat add fam d2 --session 88888888-aaaa-4000-8000-000000000008
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" fam d2 --status idle --session 88888888-aaaa-4000-8000-000000000008
 D2=88888888-aaaa-4000-8000-000000000008
 printf 'short=dddd0001\nuuid=%s\nname=d1\nstate=stopped\n' "$D1" > "$STUB_STATE/agents/dddd0001"
 printf 'short=dddd0002\nuuid=%s\nname=d2\nstate=stopped\n' "$D2" > "$STUB_STATE/agents/dddd0002"
@@ -3031,7 +2646,7 @@ unset CLAUDE_CODE_SESSION_ID
 # woken (T2's §4): no resume is attempted, the message is held for its thread
 # and the sender told why, and the live member still gets the message.
 D4=4d4d4d4d-aaaa-4000-8000-0000000000d4
-"$SMINOS" seat add fam d4 --session "$D4" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" fam d4 --status idle --session "$D4" >/dev/null
 "$SMINOS" meta set fam/d4 cwd "$WORK" >/dev/null
 printf '{"pid":%s,"sessionId":"%s","name":"d2","kind":"background","status":"idle","messagingSocketPath":"%s"}\n' \
   "$SOCK_PID" "$D2" "$SOCK" > "$HOME/.claude/sessions/fam-d2.json"
@@ -3046,7 +2661,7 @@ assert_not_contains "$(cat "$STUB_STATE/log/calls.log")" "--resume $D4" "no resu
 assert_contains "$OUT" 'd2: sent' "and the fan-out still reaches the live member"
 rm -f "$HOME/.claude/sessions/fam-d2.json"
 "$SMINOS" remove fam/d4 >/dev/null
-run "$SMINOS" seat add fam d3 --session 99999999-aaaa-4000-8000-000000000009
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" fam d3 --status idle --session 99999999-aaaa-4000-8000-000000000009
 export CLAUDE_CODE_SESSION_ID="$D1"
 D3=99999999-aaaa-4000-8000-000000000009
 printf 'short=dddd0003\nuuid=%s\nname=d3\nstate=stopped\n' "$D3" > "$STUB_STATE/agents/dddd0003"
@@ -3066,7 +2681,7 @@ assert_equals "$(held_mark "$SMINOS_HOME/projects/$FAMP/delivered/$D3.json" "tes
 assert_not_contains "$(cat "$SMINOS_HOME/projects/$FAMP/delivered/$D3.json" 2>/dev/null)" "\"testhost/$D1\": {\"settled\": $(last_seq "$FAMLOG/testhost.$D1.jsonl")" "and not settled: the wake carried nothing"
 assert_equals "$(has_key "$D3" pending_short)" "False" "a wake writes no pending_short"
 unset CLAUDE_CODE_SESSION_ID
-run "$SMINOS" seat add fam solo --session aaaaaaaa-aaaa-4000-8000-00000000000a
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" fam solo --status idle --session aaaaaaaa-aaaa-4000-8000-00000000000a
 export CLAUDE_CODE_SESSION_ID=aaaaaaaa-aaaa-4000-8000-00000000000a
 run "$SMINOS" say 'on my own'
 assert_rc 0 "$RC" "a seat that spawned nothing and was spawned by no one speaks in its project"
@@ -3078,7 +2693,7 @@ unset CLAUDE_CODE_SESSION_ID
 # Malformed and torn lines, and concurrent appends, are pinned in "projects
 # and the log" below, on the writer files that replaced the per-host chats.
 # The startup window: no current, harness row matches provisional short.
-run "$SMINOS" seat add fam starter --session aaaaaaaa-bbbb-4000-8000-00000000000a
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" fam starter --status idle --session aaaaaaaa-bbbb-4000-8000-00000000000a
 START=aaaaaaaa-bbbb-4000-8000-00000000000a
 PROVISIONAL=bbbbbbbb-bbbb-4000-8000-00000000000b
 python3 - "$SMINOS_HOME/$START.json" "$SMINOS_HOME/$PROVISIONAL.json" <<'PY_PROVISIONAL'
@@ -3131,7 +2746,7 @@ PY_ATOMIC
 assert_equals "$RESULT" '-9' "the record writer was killed before replacement"
 assert_equals "$(cat "$SMINOS_HOME/projects/$FAMP/delivered/$D2.json")" "$BEFORE_REC" "a killed write preserves the whole delivery record"
 # A member retired while an earlier member's push ran is not resumed from a stale snapshot.
-run "$SMINOS" seat add fam stale --session eeeeeeee-aaaa-4000-8000-00000000000e
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" fam stale --status idle --session eeeeeeee-aaaa-4000-8000-00000000000e
 STALE=eeeeeeee-aaaa-4000-8000-00000000000e
 printf 'short=eeee000e\nuuid=%s\nname=stale\nstate=stopped\ncwd=%s\n' "$STALE" "$WORK" > "$STUB_STATE/agents/eeee000e"
 "$SMINOS" meta set fam/stale cwd "$WORK" >/dev/null
@@ -3148,7 +2763,7 @@ print(mod.push_member(member, "[sminos chat fam-work testhost/human:99 from huma
 PY_STALE
 )"
 assert_contains "$PUSHED" 'recorded' "a push decides retirement on the reloaded record"
-assert_contains "$PUSHED" 'is retired; re-fill it to reach it' "a tagged retired member still warns"
+assert_contains "$PUSHED" 'is retired; spawn a fresh thread for new work' "a tagged retired member still warns"
 assert_not_contains "$(cat "$STUB_STATE/log/calls.log")" "--resume $STALE" "a retired member is never resumed"
 assert_equals "$(field "$STALE" status)" retired "a stale push leaves the member retired"
 "$SMINOS" remove fam/stale >/dev/null
@@ -3177,13 +2792,6 @@ assert_file_absent "$SMINOS_HOME/$DUO.json" "and purges the one seat named"
 assert_file_exists "$SMINOS_HOME/$D1.json" "nothing else: there is no tree to cascade through"
 assert_contains "$(tail -1 "$FAMLOG/testhost.$DUO.jsonl")" '"kind": "retired"' "a purge records the session retired"
 
-
-run "$SMINOS" seat add fam legacy --session dddddddd-aaaa-4000-8000-00000000000d
-"$SMINOS" meta set fam/legacy engine codex >/dev/null
-"$SMINOS" list >/dev/null 2>&1  # migrate retires the legacy record once
-run "$SMINOS" resume fam/legacy 'try legacy'
-assert_rc 4 "$RC" "resume refuses legacy codex seat"
-assert_contains "$OUT" 'its resume path was retired — retire or remove the seat' "resume keeps actionable legacy codex refusal"
 python3 - "$FAMLOG/h0.human.jsonl" <<'PY_HISTORY'
 import json, sys
 with open(sys.argv[1], 'w') as f:
@@ -3300,10 +2908,10 @@ SA=a0000001-0000-4000-8000-0000000000a1
 SB=b0000002-0000-4000-8000-0000000000b2
 SC=c0000003-0000-4000-8000-0000000000c3
 SD=d0000004-0000-4000-8000-0000000000d4
-"$SMINOS" seat add demo a --session "$SA" >/dev/null
-"$SMINOS" seat add demo b --session "$SB" >/dev/null
-"$SMINOS" seat add demo c --session "$SC" >/dev/null
-"$SMINOS" seat add demo d --session "$SD" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" demo a --status idle --session "$SA" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" demo b --status idle --session "$SB" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" demo c --status idle --session "$SC" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" demo d --status idle --session "$SD" >/dev/null
 for m in a b c; do start_inbox "$m"; done
 live_peer a "$SA" idle
 live_peer b "$SB" idle
@@ -3359,10 +2967,10 @@ assert_equals "$(python3 -c 'import json, sys; print(json.loads(open(sys.argv[1]
   "@b the fix is in \`parse()\`; \$HOME stays \"as is\", it's 'kept'
 second line" "the log keeps the text verbatim, less the heredoc's last newline"
 assert_contains "$(inbox b)" 'the fix is in `parse()`' "the frame carries it as written"
-run "$SMINOS" send b - <<'BODY'
+run "$SMINOS" say --to @b - <<'BODY'
 see `make check` for $PATH
 BODY
-assert_rc 0 "$RC" "a send reads its message from stdin given -"
+assert_rc 0 "$RC" "say --to reads its message from stdin given -"
 assert_contains "$(inbox b)" 'see `make check` for $PATH' "and delivers it verbatim"
 assert_contains "$(tail -1 "$SMINOS_HOME/projects/$DEMO/log/testhost.$SA.jsonl")" "\"alias\": \"b\"" "its audience is the live members at submission"
 assert_not_contains "$(tail -1 "$SMINOS_HOME/projects/$DEMO/log/testhost.$SA.jsonl")" "\"alias\": \"d\"" "a stopped member is not in its audience"
@@ -3370,7 +2978,7 @@ assert_not_contains "$(tail -1 "$SMINOS_HOME/projects/$DEMO/log/testhost.$SA.jso
 # A member that joins after the broadcast never receives it.
 SE=e0000005-0000-4000-8000-0000000000e5
 unset CLAUDE_CODE_SESSION_ID
-"$SMINOS" seat add demo e --session "$SE" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" demo e --status idle --session "$SE" >/dev/null
 start_inbox e
 live_peer e "$SE" idle
 CLAUDE_CODE_SESSION_ID="$SA" run "$SMINOS" say "@e welcome"
@@ -3391,7 +2999,7 @@ CLAUDE_CODE_SESSION_ID="$SA" run "$SMINOS" say "report: the @b attempt failed"
 assert_not_contains "$OUT" "b:" "an @ later in the text addresses no one"
 # Ambiguity: two members share an alias; #short and @short tell them apart.
 SC2=c0000006-0000-4000-8000-0000000000c6
-"$SMINOS" seat add other c --session "$SC2" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" other c --status idle --session "$SC2" >/dev/null
 CLAUDE_CODE_SESSION_ID="$SA" run "$SMINOS" say "@c hi"
 assert_rc 4 "$RC" "a tag matching two members is refused"
 assert_contains "$OUT" "c#c0000003" "naming the first as alias#short"
@@ -3424,7 +3032,7 @@ gitq init -q "$P2"
 (cd "$P2" && "$SMINOS" project init --name other >/dev/null)
 OTHER="$(smns_id "$P2")"
 SX=0a000008-0000-4000-8000-0000000000a8
-(cd "$P2" && "$SMINOS" seat add other x --session "$SX" >/dev/null)
+(cd "$P2" && python3 -B "$SCRIPT_DIR/seat_fixture.py" other x --status idle --session "$SX" >/dev/null)
 start_inbox x
 live_peer x "$SX" idle
 CLAUDE_CODE_SESSION_ID="$SA" run "$SMINOS" say "@other/x the shared plugin changed"
@@ -3473,7 +3081,7 @@ assert_file_exists "$SMINOS_HOME/projects/$DEMO/cursors/human.json" "with a curs
 
 # send is recorded to the one session it reaches, and never owed again.
 : > "$TEST_ROOT/in-b.received"
-run "$SMINOS" send demo/b "direct line"
+run "$SMINOS" send --session "$SB" demo/b "direct line"
 assert_rc 0 "$RC" "send still delivers"
 assert_contains "$(inbox b)" "[sminos message from human id=" "with its own frame"
 assert_contains "$(tail -1 "$SMINOS_HOME/projects/$DEMO/log/testhost.human.jsonl")" '"text": "direct line"' "send is recorded in the target's project"
@@ -3499,7 +3107,7 @@ import json,sys; print(unwrap(json.loads(open(sys.argv[1]).read().splitlines()[-
 DEMO_HUMAN="$SMINOS_HOME/projects/$DEMO/log/testhost.human.jsonl"
 # --from signs the frame; the log keeps who sent it.
 : > "$TEST_ROOT/in-b.received"
-run "$SMINOS" send demo/b "signed" --from sweep
+run "$SMINOS" send --session "$SB" demo/b "signed" --from sweep
 assert_contains "$(inbox b)" "[sminos message from sweep id=" "--from signs the frame"
 assert_contains "$(tail -1 "$DEMO_HUMAN")" '"kind": "human", "from": "human"' "the log keeps the operator as the sender"
 assert_contains "$(tail -1 "$DEMO_HUMAN")" '"via": "sweep"' "and carries the override beside it"
@@ -3530,14 +3138,14 @@ e = mod.log_append(p, w, "human", **{"from": "human", "to": [{"session": sys.arg
 mod.delivered_fail(p, sys.argv[3], w, e["seq"])
 PY_PENDING
 : > "$TEST_ROOT/in-b.received"
-run "$SMINOS" send demo/b "after pending"
+run "$SMINOS" send --session "$SB" demo/b "after pending"
 assert_rc 0 "$RC" "a send behind a pending event delivers"
 assert_equals "$(last_frame b | python3 -c 'import sys; c = sys.stdin.read(); print(-1 < c.find("earlier pending") < c.find("after pending"))')" True "the earlier pending event goes first, in the same push"
 assert_equals "$(owed_count "$SB")" 0 "and both are settled"
 # A message the log cannot hold is not sent.
 chmod 400 "$DEMO_HUMAN"
 : > "$TEST_ROOT/in-b.received"
-run "$SMINOS" send demo/b "unrecordable"
+run "$SMINOS" send --session "$SB" demo/b "unrecordable"
 chmod 600 "$DEMO_HUMAN"
 assert_rc 1 "$RC" "a send that cannot be recorded fails"
 assert_contains "$OUT" "could not be recorded" "and says why"
@@ -3554,41 +3162,9 @@ PY_RACE
 )"
 assert_equals "$CURSOR_RACE" '{"w/one": 5, "w/two": 4}' "overlapping reads merge per writer, never moving a cursor back"
 # A session cannot send to its own seat.
-CLAUDE_CODE_SESSION_ID="$SB" run "$SMINOS" send demo/b "to myself"
+CLAUDE_CODE_SESSION_ID="$SB" run "$SMINOS" send --session "$SB" demo/b "to myself"
 assert_rc 2 "$RC" "a send to your own seat is refused"
 assert_contains "$OUT" "you cannot send to yourself" "with the reason"
-# A send another deliverer settled first still waits for the turn under --wait.
-printf 'short=bbbb0b02\nuuid=%s\nname=b\nkind=interactive\nstate=\nstatus=idle\ncwd=%s\n' "$SB" "$PR" > "$STUB_STATE/agents/bbbb0b02"
-: > "$TEST_ROOT/in-b.received"
-python3 - "$SMINOS_PY" "$DEMO" "$SB" > "$TEST_ROOT/race-wait.out" 2>&1 <<'PY_RACE_WAIT' &
-import argparse, importlib.util, sys
-spec = importlib.util.spec_from_file_location("sminos", sys.argv[1]); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-append = mod.log_append
-def append_then_deliver(project, writer, kind, **fields):
-    e = append(project, writer, kind, **fields)
-    if fields.get("msg_id"):  # a concurrent deliverer gets there first
-        mod.deliver_next(project, next(m for m in mod.members(project) if m.session == sys.argv[3]))
-    return e
-mod.log_append = append_then_deliver
-mod.cmd_send(argparse.Namespace(target="demo/b", msg="raced", frm="", wait=True, session=None))
-PY_RACE_WAIT
-RACEW=$!
-for _ in $(seq 1 100); do grep -q 'id=' "$TEST_ROOT/in-b.received" && break; sleep 0.05; done
-RACE_ID="$(grep -o 'id=[0-9a-f]\{8\}' "$TEST_ROOT/in-b.received" | tail -1 | cut -d= -f2)"
-sleep 0.3
-if kill -0 "$RACEW" 2>/dev/null; then pass "send --wait is still waiting for the turn the other deliverer started"
-else fail "send --wait is still waiting for the turn the other deliverer started"; fi
-python3 - "$HOME/.claude/projects/pl-proj/$SB.jsonl" "$RACE_ID" <<'PY_TURN'
-import json, sys
-with open(sys.argv[1], "a") as f:
-    f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "[sminos message from human id=%s]\nraced" % sys.argv[2]}}) + "\n")
-    f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "RACED " + sys.argv[2]}]}}) + "\n")
-PY_TURN
-wait "$RACEW" || true
-assert_equals "$(grep -c 'raced' "$TEST_ROOT/in-b.received")" 1 "the settled send is not pushed twice"
-assert_contains "$(cat "$TEST_ROOT/race-wait.out")" "delivered by a concurrent delivery" "send says who delivered it"
-assert_contains "$(cat "$TEST_ROOT/race-wait.out")" "--- reply ---" "and still prints the reply block"
-assert_contains "$(cat "$TEST_ROOT/race-wait.out")" "RACED $RACE_ID" "with the turn's reply"
 # On a machine cut over to its endpoint (O12 M6) an operator's send and say
 # are a person's words, which only the endpoint's verdict delivers: both send
 # paths (a seat's, a seatless session's) and say's fast path record the event,
@@ -3610,7 +3186,7 @@ printf '{"pid":%s,"sessionId":"%s","name":"sl","nameSource":"user","kind":"inter
 : > "$TEST_ROOT/in-b.received"
 OWED_B="$(owed_count "$SB")"
 NUDGE_BEFORE="$(python3 -c 'import os, sys; print(os.stat(sys.argv[1]).st_mtime_ns if os.path.exists(sys.argv[1]) else 0)' "$SMINOS_HOME/daemon/nudge")"
-run_in "$PR" "$SMINOS" send demo/b "words held for b"
+run_in "$PR" "$SMINOS" send --session "$SB" demo/b "words held for b"
 assert_rc 0 "$RC" "on a cut-over machine an operator's send to a seat exits 0"
 assert_contains "$OUT" "for b; the endpoint decides its delivery" "saying it is recorded and the endpoint decides its delivery"
 assert_contains "$OUT" "recorded testhost/human:" "naming the event"
@@ -3619,7 +3195,7 @@ assert_equals "$(owed_count "$SB")" "$((OWED_B + 1))" "the send stays owed to b"
 assert_contains "$(tail -1 "$DEMO_HUMAN")" '"text": "words held for b"' "recorded in the project's log"
 assert_equals "$(python3 -c 'import os, sys; print(os.stat(sys.argv[1]).st_mtime_ns > int(sys.argv[2]))' "$SMINOS_HOME/daemon/nudge" "$NUDGE_BEFORE")" True \
   "and the daemon nudged, whose uplink asks"
-run_in "$PR" "$SMINOS" send sl "words held for a seatless session"
+run_in "$PR" "$SMINOS" send --session "$SSL" sl "words held for a seatless session"
 assert_rc 0 "$RC" "an operator's send to a seatless session exits 0"
 assert_contains "$OUT" "for sl; the endpoint decides its delivery" "recorded alike"
 assert_equals "$(inbox sl)" "" "and pushing nothing"
@@ -3640,7 +3216,7 @@ PY_HELD
 assert_contains "$(cat "$TEST_ROOT/cut-deliver.out")" "0 [('testhost/human', 'words held for b')]" \
   "the daemon's delivery leaves the writer owed for the endpoint, at its first held event"
 assert_equals "$(inbox b)" "" "nothing pushed by it either"
-CLAUDE_CODE_SESSION_ID="$SA" run_in "$PR" "$SMINOS" send demo/b "a peer's send"
+CLAUDE_CODE_SESSION_ID="$SA" run_in "$PR" "$SMINOS" send --session "$SB" demo/b "a peer's send"
 assert_rc 0 "$RC" "a session's send to a seat exits 0"
 assert_contains "$(inbox b)" "a peer's send" "a session's send is a peer's: pushed as today"
 # The earlier events a session's send carries to a seat are checked against the
@@ -3664,7 +3240,7 @@ OWED_B="$(owed_count "$SB")"
 signed_by_a "signed by a revoked key" k-gone "signed and kept" k-kept
 printf '{"version": 3, "devices": [], "members": [], "keys": ["k-gone"]}\n' > "$SMINOS_HOME/daemon/revoked.json"
 : > "$TEST_ROOT/in-b.received"
-CLAUDE_CODE_SESSION_ID="$SA" run_in "$PR" "$SMINOS" send demo/b "after a revoked one"
+CLAUDE_CODE_SESSION_ID="$SA" run_in "$PR" "$SMINOS" send --session "$SB" demo/b "after a revoked one"
 assert_rc 0 "$RC" "a session's send behind a revoked event exits 0"
 assert_contains "$(inbox b)" "after a revoked one" "the send is pushed"
 assert_contains "$(inbox b)" "signed and kept" "with the valid earlier event"
@@ -3673,7 +3249,7 @@ assert_equals "$(owed_count "$SB")" "$OWED_B" "all three leave b's owed events"
 signed_by_a "signed, set unreadable" k-kept
 printf '{not json' > "$SMINOS_HOME/daemon/revoked.json"
 : > "$TEST_ROOT/in-b.received"
-CLAUDE_CODE_SESSION_ID="$SA" run_in "$PR" "$SMINOS" send demo/b "behind an unclearable one"
+CLAUDE_CODE_SESSION_ID="$SA" run_in "$PR" "$SMINOS" send --session "$SB" demo/b "behind an unclearable one"
 assert_rc 0 "$RC" "a session's send behind an event the set cannot clear exits 0"
 assert_contains "$OUT" "for b; it waits behind" "saying it is recorded and what it waits behind"
 assert_equals "$(inbox b)" "" "and pushing nothing"
@@ -3701,9 +3277,10 @@ e = mod.log_append(p, w, "human", **{"from": "human", "to": [{"session": sys.arg
                                     "text": "@all stale broadcast", "wake": True})
 mod.delivered_fail(p, sys.argv[3], w, e["seq"])  # it failed while b was live
 PY_WAKE
+printf '{"type":"user"}\n' > "$HOME/.claude/projects/pl-proj/$SB.jsonl"   # stopped, not gone: its transcript is here
 mv "$HOME/.claude/sessions/pl-b.json" "$TEST_ROOT/pl-b.json.aside"   # b stops
 : > "$STUB_STATE/log/calls.log"
-run "$SMINOS" send demo/b "after a broadcast"
+run "$SMINOS" send --session "$SB" demo/b "after a broadcast"
 assert_rc 0 "$RC" "a send to a stopped member behind a pending @all delivers"
 assert_contains "$OUT" "sent to demo/b (woken)" "by waking it"
 assert_contains "$(cat "$STUB_STATE/wake/inputs/$SB" 2>/dev/null)" "after a broadcast" "the push after the wake carries the send"
@@ -3711,7 +3288,6 @@ assert_not_contains "$(cat "$STUB_STATE/wake/inputs/$SB" 2>/dev/null)" "stale br
 assert_equals "$(owed_count "$SB")" 0 "the broadcast is settled by passing"
 "$CLAUDE_STUB" stop "${SB:0:8}" >/dev/null   # the woken process stopped: b is its inbox stand-in again
 mv "$TEST_ROOT/pl-b.json.aside" "$HOME/.claude/sessions/pl-b.json"
-rm -f "$STUB_STATE/agents/bbbb0b02"
 
 # The merged display: per-writer streams in seq order, heads by (ts, writer).
 MERGE="$SMINOS_HOME/projects/merge-test"
@@ -3803,7 +3379,7 @@ mod.wake_member = lambda *a, **k: ("", None)
 print(json.dumps({k: v for k, v in mod.deliver_next(project, member).items() if k != "outcomes"}))
 PY_DELIVER
 SG=09000009-0000-4000-8000-000000000009
-"$SMINOS" seat add demo g --session "$SG" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" demo g --status idle --session "$SG" >/dev/null
 W10=0c00000c-0000-4000-8000-00000000000c
 python3 - "$SMINOS_PY" "$DEMO" "$W10" <<'PY_FILL'
 import importlib.util, sys
@@ -3833,7 +3409,7 @@ assert_equals "$(python3 "$DELIVERY_TEST" "$SMINOS_PY" "$DEMO" "$SG" sticky "$RE
 assert_equals "$(tr '\n' ' ' < "$REC")" "fail:ten fail:ten sent:ten sent:eleven " "in order"
 assert_equals "$(python3 "$DELIVERY_TEST" "$SMINOS_PY" "$DEMO" "$SG" sticky "$REC")" '{"delivered": 0, "pending": 0}' "nothing is delivered twice"
 # The same, with the sender's fast path and a daemon tick (two deliver_next) at once.
-"$SMINOS" seat add demo h --session 0a00000a-0000-4000-8000-00000000000a >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" demo h --status idle --session 0a00000a-0000-4000-8000-00000000000a >/dev/null
 SH=0a00000a-0000-4000-8000-00000000000a
 python3 - "$SMINOS_PY" "$DEMO" "$SH" <<'PY_FILL2'
 import importlib.util, sys
@@ -3856,7 +3432,7 @@ assert_equals "$(head -1 "$REC")" "fail:ten" "the first attempt at 10 failed and
 # in-process race above stays: it stages a failure inside the race itself.)
 SQ=0d00000d-0000-4000-8000-00000000000d
 WQ=0e00000e-0000-4000-8000-00000000000e
-"$SMINOS" seat add demo q --session "$SQ" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" demo q --status idle --session "$SQ" >/dev/null
 mkdir -p "$HOME/.claude/projects/q-proj"
 printf '{"type":"user"}\n' > "$HOME/.claude/projects/q-proj/$SQ.jsonl"   # q is stopped: a tag resumes it
 python3 - "$SMINOS_PY" "$DEMO" "$WQ" <<'PY_FILLQ'
@@ -4184,7 +3760,7 @@ assert_equals "$(inbox ir)" "" "though its process still runs"
 rm -f "$HOME/.claude/sessions/pf-ir.json"
 run "$SMINOS" list
 
-# Occupancy: a fresh fill displaces; a resume of a retired seat re-joins.
+# A retired seat stays retired when the project is reconciled.
 run "$SMINOS" retire pc
 assert_rc 0 "$RC" "retire a seat"
 assert_equals "$(events_of "$PC")" "joined in-charge retired:retire " "retire records retired"
@@ -4197,35 +3773,21 @@ assert_equals "$(events_of "$PC")" "joined in-charge retired:retire " "a retired
 run "$SMINOS" list
 assert_not_contains "$OUT" "  pc " "and is folded away"
 rm -f "$HOME/.claude/sessions/pf-pc.json"
-run "$SMINOS" fill pc "again"
-assert_rc 0 "$RC" "a fresh fill of the retired seat"
-PC2="$(field "$PC" current)"
-assert_equals "$(events_of "$PC")" "joined in-charge retired:retire retired:replaced " "the displaced session is retired as replaced"
-assert_equals "$(events_of "$PC2")" "joined in-charge " "the new one joins (the seat's brief stays its line)"
-assert_equals "$(python3 -c 'import json,sys
-a = json.loads(open(sys.argv[1]).read().splitlines()[-1])["ts"]; b = json.loads(open(sys.argv[2]).readline())["ts"]
-print(a <= b)' "$PFLOG/testhost.$PC.jsonl" "$PFLOG/testhost.$PC2.jsonl")" "True" "retired (replaced) is written before joined"
-run "$SMINOS" retire pc
-run "$SMINOS" fill pc "continue" --resume
-assert_rc 0 "$RC" "fill --resume of the retired seat"
-assert_equals "$(field "$PC" current)" "$PC2" "keeps its session"
-assert_equals "$(events_of "$PC2")" "joined in-charge retired:retire joined " "and re-joins it under the same uuid"
-"$CLAUDE_STUB" stop "${PC2:0:8}" >/dev/null   # its woken process stopped
-run "$SMINOS" list --stopped
-assert_contains "$OUT" "pc" "the revived seat lists again with --stopped once its process stops"
-# seat add records joined; remove records retired.
+# Explicitly removing the retired seat frees the alias for a fresh thread.
+"$SMINOS" remove pc >/dev/null
+run "$SMINOS" spawn pc "again"
+assert_rc 0 "$RC" "spawn after explicit removal succeeds"
+PC2="$(banner_uuid "$OUT")"
+assert_not_contains "$PC2" "$PC" "the new thread has its own session"
+assert_equals "$(events_of "$PC2")" "joined " "the fresh thread does not inherit the old brief"
+# Removing an occupied legacy seat records its retirement too.
 SAS=2a000007-0000-4000-8000-00000000002a
-run "$SMINOS" seat add pf-repo added --session "$SAS"
-assert_rc 0 "$RC" "seat add registers a session"
-assert_equals "$OUT" "seat pf-repo/added added (session: $SAS)" "naming no parent"
-assert_equals "$(events_of "$SAS")" "joined " "seat add records joined"
-run "$SMINOS" seat add pf-repo added --parent pc
-assert_rc 2 "$RC" "seat add --parent is gone"
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" pf-repo added --status idle --session "$SAS"
 run "$SMINOS" remove pf-repo/added
 assert_equals "$(events_of "$SAS")" "joined retired:retire " "remove records retired"
 
 # Lifecycle order is by seq within the session's own file, never by ts: the
-# hook's joined at session start, then an operator retire and a resume under
+# hook's joined at session start, then an operator retire and a historical re-join under
 # a clock stepped back.
 HK=2b000008-0000-4000-8000-00000000002b
 printf '{"uuid":"%s","current":"%s","alias":"hk","group":"pf-repo","status":"idle","cwd":"%s"}' \
@@ -4244,7 +3806,9 @@ real_now = mod.now
 mod.now = lambda ms=False: "2001-01-01T00:00:00.000Z" if ms else real_now(ms)   # the clock steps back
 mod.main(["retire", hk])
 retired = hk not in {m.session for m in mod.members(p)}
-mod.main(["fill", hk, "back", "--resume"])
+mod.meta_set(hk, {"status": "idle"})
+mod.lifecycle(p, hk, "joined", **mod.joined_fields("hk", "seat", mod.reload_seat(hk)["cwd"], "", "", hk, "", "seat", session=hk))
+mod.forget_caches()
 rejoined = hk in {m.session for m in mod.members(p)}
 mod.now = real_now
 mod.main(["status", hk, "first"])
@@ -4270,30 +3834,26 @@ assert_contains "$(inbox ib)" "from nowhere" "and delivers"
 P4="$TEST_ROOT/pf-second"
 mkdir -p "$P4"
 gitq init -q "$P4"
-(cd "$P4" && "$SMINOS" seat add pf-second ib --session 2c000009-0000-4000-8000-00000000002c >/dev/null)
+(cd "$P4" && python3 -B "$SCRIPT_DIR/seat_fixture.py" pf-second ib --status idle --session 2c000009-0000-4000-8000-00000000002c >/dev/null)
 run_in "$TEST_ROOT/nowhere" "$SMINOS" say "@ib which one"
 assert_rc 4 "$RC" "a name two projects hold is refused from no project"
 assert_contains "$OUT" "pfdemo/ib#${IB:0:8}" "naming each with its project"
 assert_contains "$OUT" "pf-second/ib#2c000009" "both"
 run "$SMINOS" say "@ib in my project"
 assert_rc 0 "$RC" "inside a project the same name resolves in it"
-run "$SMINOS" send ib "direct to a session"
+run "$SMINOS" send --session "$IB" ib "direct to a session"
 assert_rc 0 "$RC" "send reaches a seat-less member"
 assert_contains "$OUT" "sent to ib" "and says so"
 assert_contains "$(inbox ib)" "[sminos message from human id=" "with send's own frame, over its socket"
 assert_contains "$(tail -1 "$PFLOG/testhost.human.jsonl")" "\"session\": \"$IB\"" "recorded to its session"
 assert_equals "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["testhost/human"]["settled"])' "$SMINOS_HOME/projects/$PF/delivered/$IB.json")" \
   "$(tail -1 "$PFLOG/testhost.human.jsonl" | python3 -c 'import json,sys; print(json.load(sys.stdin)["seq"])')" "and settled in its delivery record"
-SMINOS_ACK_TIMEOUT=0.4 run "$SMINOS" send ib "waited for" --wait
-assert_rc 1 "$RC" "send --wait to a seat-less member pushes and waits for its reply by the message's id (T2's §6): none here"
-assert_contains "$OUT" "no evidence that ib received the message" "the waiter looked for the message's id in its transcript"
-assert_contains "$(inbox ib)" "waited for" "the message was pushed to its process"
 CLAUDE_CODE_SESSION_ID="$IB" run "$SMINOS" status ib "reading the schema"
 assert_rc 0 "$RC" "a seat-less member sets its status"
 assert_contains "$(tail -1 "$PFLOG/testhost.$IB.jsonl")" '"kind": "status"' "as a status event in its own file"
 run "$SMINOS" status pc "parsing"
 assert_contains "$(tail -1 "$PFLOG/testhost.$PC2.jsonl")" '"kind": "status", "session": "'"$PC2"'", "text": "parsing"' "a seat's status is an event too"
-assert_equals "$(field "$PC" now)" "parsing" "beside the local now line"
+assert_equals "$(field "$PC2" now)" "parsing" "beside the local now line"
 run "$SMINOS" list
 assert_contains "$OUT" "· now: reading the schema" "list shows a member's status"
 
@@ -4418,7 +3978,7 @@ rm -f "$HOME/.claude/sessions/pf-tardyjob.json"
 # A seat that held the session moves to the job.
 SO=5e000022-0000-4000-8000-00000000005e
 SN=5f000023-0000-4000-8000-00000000005f
-run "$SMINOS" seat add pf-repo warden --session "$SO"
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" pf-repo warden --status idle --session "$SO"
 pf_peer warden "$SO" idle user
 run "$SMINOS" list
 handoff_tx "$SO" "$SN"
@@ -4434,7 +3994,7 @@ rm -f "$HOME/.claude/sessions/pf-warden.json" "$HOME/.claude/sessions/pf-wardenj
 # is read once the record is there and the old process has exited.
 KO=6a000024-0000-4000-8000-00000000006a
 KN=6b000025-0000-4000-8000-00000000006b
-run "$SMINOS" seat add pf-repo keeper --session "$KO"
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" pf-repo keeper --status idle --session "$KO"
 pf_peer keeper "$KO" idle user
 run "$SMINOS" list
 bg_peer keeperjob "$KN" auto
@@ -4471,7 +4031,7 @@ rm -f "$HOME/.claude/sessions/pf-keeperjob.json"
 # readable: the target is the job, by its alias and by the old session id
 # alike, the id binding the job.
 bound_pair() { # alias old new query — a seat whose hand-off is readable but not yet read
-  run "$SMINOS" seat add pf-repo "$1" --session "$2"
+  run python3 -B "$SCRIPT_DIR/seat_fixture.py" pf-repo "$1" --status idle --session "$2"
   pf_peer "$1" "$2" idle user
   run "$SMINOS" list
   bg_peer "$1job" "$3" auto
@@ -4517,7 +4077,7 @@ rm -f "$HOME/.claude/sessions/pf-claspjob2.json"
 # done: nothing retired and the seat unmoved, and the next reading finishes it.
 GO=6c000026-0000-4000-8000-00000000006c
 GN=6d000027-0000-4000-8000-00000000006d
-run "$SMINOS" seat add pf-repo gatekeeper --session "$GO"
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" pf-repo gatekeeper --status idle --session "$GO"
 pf_peer gatekeeper "$GO" idle user
 run "$SMINOS" list
 handoff_tx "$GO" "$GN"
@@ -4608,11 +4168,11 @@ DL=3a000010-0000-4000-8000-00000000003a
 pf_peer dupe "$DL" idle user
 run "$SMINOS" list
 assert_equals "$(json_row dupe session)" "$DL" "the seat-less session goes by its harness name"
-run "$SMINOS" seat add pf-repo dupe --session "$DS"
+run python3 -B "$SCRIPT_DIR/seat_fixture.py" pf-repo dupe --status idle --session "$DS"
 # A project qualifier, by name or by id, resolves the same way: only a full id
 # or a group qualifier that is no project names a seat directly.
 for name in dupe pfdemo/dupe "$PF/dupe"; do
-  for verb in "send $name hi" "status $name busy" "retire $name"; do
+  for verb in "status $name busy" "retire $name"; do
     run "$SMINOS" $verb
     assert_rc 4 "$RC" "$verb: a name a seat and a seat-less session share is refused"
     assert_contains "$OUT" "pf-repo/dupe" "$verb: naming the seat"
@@ -4620,10 +4180,12 @@ for name in dupe pfdemo/dupe "$PF/dupe"; do
   done
 done
 assert_not_contains "$(field "$DS" status)" "retired" "the refused retires touched nothing"
-run "$SMINOS" say "@dupe hi"
-assert_rc 4 "$RC" "a tag both answer to is refused"
-assert_contains "$OUT" "dupe#${DS:0:8}" "naming the seat"
-assert_contains "$OUT" "dupe#${DL:0:8}" "and the session"
+for name in dupe pfdemo/dupe "$PF/dupe"; do
+  run "$SMINOS" say --to "@$name" hi
+  assert_rc 4 "$RC" "a tag both answer to is refused: @$name"
+  assert_contains "$OUT" "dupe#${DS:0:8}" "naming the seat"
+  assert_contains "$OUT" "dupe#${DL:0:8}" "and the session"
+done
 run "$SMINOS" say "@dupe#${DL:0:4} only you"
 assert_rc 0 "$RC" "#short picks one"
 assert_contains "$(inbox dupe)" "only you" "and delivers to it"
@@ -4631,7 +4193,7 @@ run "$SMINOS" status pf-repo/dupe "the seat's"
 assert_rc 0 "$RC" "a group qualifier that is no project names the seat directly"
 run "$SMINOS" status "$DS" "the seat's, by id"
 assert_rc 0 "$RC" "and so does its full id"
-run "$SMINOS" send "dupe#${DL:0:4}" "the session one"
+run "$SMINOS" say --to "@dupe#${DL:0:4}" "the session one"
 assert_rc 0 "$RC" "alias#short picks the seat-less one"
 assert_contains "$(inbox dupe)" "the session one" "and reaches it"
 rm -f "$HOME/.claude/sessions/pf-dupe.json"
@@ -4641,7 +4203,7 @@ rm -f "$HOME/.claude/sessions/pf-dupe.json"
 # refused, never carried out on the replacement (§2: an address is a session).
 BS1=4d000019-0000-4000-8000-00000000004d
 BS2=4e00001a-0000-4000-8000-00000000004e
-"$SMINOS" seat add pf-repo bound --session "$BS1" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" pf-repo bound --status idle --session "$BS1" >/dev/null
 pf_peer bound "$BS1" idle seat
 start_inbox bound2   # the replacement's inbox
 refill_under() { # seat-id new-session cli-args... — the verb, the seat refilled just before its lock is had
@@ -4665,7 +4227,7 @@ PY_REFILL
 }
 printf '{"pid":%s,"sessionId":"%s","name":"bound","nameSource":"seat","kind":"bg","status":"idle","cwd":"%s","messagingSocketPath":"%s"}\n' \
   "$SOCK_PID" "$BS2" "$R" "$TEST_ROOT/in-bound2.sock" > "$HOME/.claude/sessions/pf-bound2.json"
-refill_under "$BS1" "$BS2" send "bound#${BS1:0:8}" "for the first session only"
+refill_under "$BS1" "$BS2" send --session "$BS1" "bound#${BS1:0:8}" "for the first session only"
 assert_rc 4 "$RC" "a send to alias#short whose session left the seat before the lock is refused"
 assert_contains "$OUT" "no send: session ${BS1:0:8} left seat pf-repo/bound, which now holds ${BS2:0:8}" "saying the named session left the seat"
 assert_equals "$(inbox bound2)$(inbox bound)" "" "nothing reaches the replacement, nor anyone"
@@ -4679,7 +4241,7 @@ rm -f "$HOME/.claude/sessions/pf-bound.json" "$HOME/.claude/sessions/pf-bound2.j
 # the frame settles, a warning says what failed, and the next recipient is
 # still delivered.
 STP=4c000018-0000-4000-8000-00000000004c
-"$SMINOS" seat add pf-repo stp --session "$STP" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" pf-repo stp --status idle --session "$STP" >/dev/null
 printf '{"type":"user"}\n' > "$HOME/.claude/projects/pl-proj/$STP.jsonl"   # stopped: its transcript is here
 : > "$TEST_ROOT/in-ib.received"
 chmod 400 "$PFLOG/testhost.$STP.jsonl"
@@ -4693,12 +4255,12 @@ assert_contains "$(inbox ib)" "wake both" "which is delivered"
 assert_equals "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["testhost/human"]["settled"])' "$SMINOS_HOME/projects/$PF/delivered/$STP.json")" \
   "$(tail -1 "$PFLOG/testhost.human.jsonl" | python3 -c 'import json,sys; print(json.load(sys.stdin)["seq"])')" "the launched frame is settled, never pushed again"
 "$SMINOS" remove pf-repo/stp >/dev/null
-# send and status reconcile the project before they resolve: a session no
+# say and status reconcile the project before they resolve: a session no
 # reading verb has seen yet is joined, then reached.
 FR=3b000011-0000-4000-8000-00000000003b
 pf_peer fresh "$FR" idle user
-run "$SMINOS" send fresh "first contact"
-assert_rc 0 "$RC" "a send before any list reaches a session that just opened"
+run "$SMINOS" say --to @fresh "first contact"
+assert_rc 0 "$RC" "a say before any list reaches a session that just opened"
 assert_equals "$(events_of "$FR")" "joined " "joining it first"
 FR2=3c000012-0000-4000-8000-00000000003c
 pf_peer fresh2 "$FR2" idle user
@@ -4709,11 +4271,11 @@ rm -f "$HOME/.claude/sessions/pf-fresh.json" "$HOME/.claude/sessions/pf-fresh2.j
 # From inside a project a bare name never reaches past it, recorded or not.
 FA=3d000013-0000-4000-8000-00000000003d
 pf_peer faraway "$FA" idle user "$P4"
-run "$SMINOS" send faraway "across"
+run "$SMINOS" say --to @faraway "across"
 assert_rc 4 "$RC" "a bare name of another project's live session is refused"
-assert_contains "$OUT" "elsewhere: pf-second/faraway#${FA:0:8}" "pointing at the qualified name"
+assert_contains "$OUT" "elsewhere: @pf-second/faraway#${FA:0:8}" "pointing at the qualified name"
 assert_equals "$(inbox faraway)" "" "and nothing is sent"
-run "$SMINOS" send pf-second/faraway "across, qualified"
+run "$SMINOS" say --to @pf-second/faraway "across, qualified"
 assert_rc 0 "$RC" "the qualified name reaches it"
 assert_contains "$(log_of local-pf-second)" "across, qualified" "recorded in its project's log"
 rm -f "$HOME/.claude/sessions/pf-faraway.json"
@@ -4815,7 +4377,7 @@ for i in 1 2; do
   { echo "short=c4c4c40$i"; echo "uuid=$S"; echo "name=worker"; echo "state=working"; echo "status=idle"; echo "cwd=$C4/p$i"; } > "$C4/stub/agents/c4c4c40$i"
   printf '{"pid":%s,"sessionId":"%s","name":"worker","kind":"background","status":"idle","cwd":"%s","messagingSocketPath":"%s"}\n' \
     "$SOCK_PID" "$S" "$C4/p$i" "$SOCK" > "$C4/home/.claude/sessions/w$i.json"
-  run_in "$C4/p$i" env "${C4E[@]}" "$SMINOS" seat add "g$i" worker --session "$S"
+  run_in "$C4/p$i" env "${C4E[@]}" python3 -B "$SCRIPT_DIR/seat_fixture.py" "g$i" worker --status idle --session "$S"
   C4W+=("$(smns_id "$C4/p$i")")
 done
 FIRST="$(printf '%s\n' "${C4W[@]}" | sort | head -1)"
@@ -4843,7 +4405,7 @@ for who in free seat; do
     "$SOCK_PID" "$S" "$C5/work" "$TEST_ROOT/in-c5-$who.sock" > "$C5/home/.claude/sessions/c5-$who.json"
   [ "$who" = free ] && run_in "$C5/work" env "${C5E[@]}" "$SMINOS" list
 done
-run_in "$C5/work" env "${C5E[@]}" "$SMINOS" seat add work parser --session 5c000001-0000-4000-8000-00000000005c
+run_in "$C5/work" env "${C5E[@]}" python3 -B "$SCRIPT_DIR/seat_fixture.py" work parser --status idle --session 5c000001-0000-4000-8000-00000000005c
 run_in "$C5/work" env "${C5E[@]}" "$SMINOS" tui --headless --width 120 --height 40 --keys "!focus:work/parser#5c000001,s,text:to the seat,enter"
 assert_contains "$OUT" "send parser#5c000001 to the seat → rc=0" "the seat is reached from its box, though a seat-less member shares its name"
 assert_contains "$(inbox c5-seat)" "to the seat" "the frame lands in the seat's session"
@@ -4855,7 +4417,7 @@ assert_contains "$(inbox c5-free)" "to the free one" "reaching its own session"
 # A lifecycle event is part of its verb: a failed append exits 1, saying the
 # local operation completed and the log write failed.
 RFS=4b000017-0000-4000-8000-00000000004b
-"$SMINOS" seat add pf-repo rfail --session "$RFS" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" pf-repo rfail --status idle --session "$RFS" >/dev/null
 chmod 400 "$PFLOG/testhost.$RFS.jsonl"
 run "$SMINOS" retire pf-repo/rfail
 chmod 600 "$PFLOG/testhost.$RFS.jsonl"
@@ -4929,14 +4491,14 @@ assert_equals "$(od_row devcloud-setup kind)" "interactive" "and its kind, from 
 OD_SEAT=0d000002-0000-4000-8000-0000000000d2
 od_peer seat quiet-seat "$OD_SEAT" bg idle "$ODA"
 od_tx "$OD_SEAT"
-"$SMINOS" seat add od-alpha quiet-seat --session "$OD_SEAT" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" od-alpha quiet-seat --status idle --session "$OD_SEAT" >/dev/null
 assert_equals "$(od_row quiet-seat state)" "idle" "a running seat whose inbox does not answer reads the record's word, never stopped"
 assert_equals "$(od_row quiet-seat kind)" "seat" "a seat's kind is seat"
 : > "$STUB_STATE/log/calls.log"
 run "$SMINOS" say "@quiet-seat are you there"
 assert_contains "$OUT" "quiet-seat: recorded" "a tagged say to it is recorded"
 assert_equals "$(grep -c -- '--resume' "$STUB_STATE/log/calls.log" || true)" "0" "and launches no claude --bg --resume of the running process"
-run "$SMINOS" send od-alpha/quiet-seat "are you there"
+run "$SMINOS" send --session "$OD_SEAT" od-alpha/quiet-seat "are you there"
 assert_rc 0 "$RC" "a plain send to a running seat whose inbox does not answer is recorded and held (T2's §6)"
 assert_contains "$OUT" "for quiet-seat: recorded: its process is starting, and the daemon delivers it" "saying the daemon delivers it once it answers (T2's §5)"
 assert_equals "$(held_debt "$OD_SEAT")" "True 0" "owed, marked for its thread, no attempt counted"
@@ -5175,27 +4737,12 @@ python3 "$TEST_ROOT/oneshot.py" "$TEST_ROOT/od-flip.sock" & EXTRA_PIDS+=("$!")
 for _ in $(seq 1 50); do [ -S "$TEST_ROOT/od-flip.sock" ] && break; sleep 0.05; done
 od_peer flip flipper "$OD_FLIP" bg idle "$ODA" "$TEST_ROOT/od-flip.sock"
 od_tx "$OD_FLIP"
-"$SMINOS" seat add od-alpha flipper --session "$OD_FLIP" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" od-alpha flipper --status idle --session "$OD_FLIP" >/dev/null
 : > "$STUB_STATE/log/calls.log"
-run_in "$ODA" "$SMINOS" send od-alpha/flipper "are you there"
+run_in "$ODA" "$SMINOS" send --session "$OD_FLIP" od-alpha/flipper "are you there"
 assert_rc 4 "$RC" "send whose inbox vanished after the probe, its process running, is refused (exit 4)"
 assert_contains "$OUT" "runs, but its inbox does not answer" "saying why"
 assert_equals "$(grep -c -- '--resume' "$STUB_STATE/log/calls.log" || true)" "0" "and resumes nothing"
-# resume itself never launches over a running process it cannot stop: here
-# the harness lists no row and the seat records no short to stop.
-STUB_AGENTS_FAIL=1 run_in "$ODA" "$SMINOS" resume od-alpha/quiet-seat "go on"
-assert_rc 1 "$RC" "resume of a running seat it cannot stop is refused"
-assert_contains "$OUT" "still runs" "saying the session still runs"
-assert_equals "$(grep -c -- '--resume' "$STUB_STATE/log/calls.log" || true)" "0" "and launches no resume"
-# A short the seat recorded is no proof of a background job of this session (T2's M2): with no job list to show
-# one, nothing is stopped and nothing launched.
-"$SMINOS" meta set od-alpha/quiet-seat short 0d00ab02 >/dev/null
-: > "$STUB_STATE/log/calls.log"
-SMINOS_STOP_TIMEOUT=0.5 STUB_AGENTS_FAIL=1 run_in "$ODA" "$SMINOS" resume od-alpha/quiet-seat "go on"
-assert_not_contains "$(cat "$STUB_STATE/log/calls.log")" "stop 0d00ab02" "resume never stops a short the seat recorded alone"
-assert_rc 1 "$RC" "and, its process still running, refuses"
-assert_contains "$OUT" "still runs" "saying the session still runs"
-assert_equals "$(grep -c -- '--resume' "$STUB_STATE/log/calls.log" || true)" "0" "and launches no resume"
 cd "$WORK"
 rm -f "$HOME/.claude/sessions/od-"*.json
 
@@ -6897,7 +6444,7 @@ not_named cnrepo-s9 "$CS" "an owner's rename that shadows another member"
 # A seat with no set line.
 CT=0c00000a-0000-4000-8000-0000000000ca
 cn_member cnseat-engine "$CT" derived
-"$SMINOS" seat add cn-repo cnseat --session "$CT" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" cn-repo cnseat --status idle --session "$CT" >/dev/null
 not_named cnseat "$CT" "a seat"
 # A member that stopped after its row was read: a session its human opened,
 # stopped, is not forked (T1's M3), so no line and no name.
@@ -6974,16 +6521,12 @@ cn_member cnrepo-q7 "$CQ" derived
 STUB_FORK_RESULT=$'Owns the seated work.\nname: seated-later-name' run "$SMINOS" derive cnrepo-q7
 run "$SMINOS" name-due --session "$CQ"
 assert_equals "$RC|$OUT" "0|seated-later-name" "(a proposal for a seat-less session is due)"
-# This code refuses `seat add --session` for a session its human opened that is a member (its thread
-# record keeps it); an older sminos still gives one a seat, as its seat record says (older_seat).
+# A legacy seat may wrap a session its human opened.
 older_seat() { # group alias session cwd — a seat record as an older sminos's `seat add --session` writes it
   printf '{"uuid":"%s","current":"%s","name":"%s","alias":"%s","group":"%s","status":"idle","cwd":"%s","history":[]}' \
     "$3" "$3" "$2" "$2" "$1" "$4" > "$SMINOS_HOME/$3.json"
   chmod 600 "$SMINOS_HOME/$3.json"
 }
-run "$SMINOS" seat add cn-repo cnseatq --session "$CQ"
-assert_rc 4 "$RC" "seat add --session is refused for a member its human opened"
-assert_contains "$OUT" "its record already keeps it" "saying its record keeps it"
 older_seat cn-repo cnseatq "$CQ" "$R4"
 run "$SMINOS" name-due --session "$CQ"
 assert_equals "$RC|$OUT" "0|" "nor once the session took a seat"

@@ -154,7 +154,7 @@ class Senders(Deliveries):
         if path == "say":
             return self.say("@%s %s" % (target.alias if target.kind == "seat" else short, text), sender=sender)
         if path == "send":
-            return self.send(target.alias if target.kind == "seat" else short, text, sender=sender)
+            return self.send(target.sid, text, sender=sender)
         return self.say("@%s %s" % (short, text), sender=sender, cwd=self.other)
 
     def wave(self, target, paths, n, k, first=0):
@@ -521,8 +521,7 @@ class Between(Senders):
         msgs = self.held_by_failure(target)
         launched = self.launches()
         new, proc = self.session(name="w-new")
-        code, out = self.cli("seat", "add", s["group"], "w", "--session", new)
-        self.assertEqual(code, 0, out)
+        self.assertTrue(sminos.refill_seat(self.p, s, target.sid, new, ""))
         self.end(proc)
         self.assert_settled(target.sid, msgs, ("ended",))   # in the refill's entry
         self.due()
@@ -605,7 +604,8 @@ class Race(Senders):
             token = "r-%d-%d." % (self.waves, j)
             env = dict({k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"},
                        CLAUDE_CODE_SESSION_ID=s)
-            argv = ["send", target.sid[:8], token] if path == "send" else ["say", "@%s %s" % (target.sid[:8], token)]
+            argv = (["send", "--session", target.sid, target.sid, token] if path == "send" else
+                    ["say", "@%s %s" % (target.sid[:8], token)])
             procs.append(subprocess.Popen([sys.executable, "-B", SCRIPT] + argv, env=env, text=True,
                                           cwd=self.other if path == "project" else self.root,
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE))

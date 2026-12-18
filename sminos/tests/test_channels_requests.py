@@ -165,10 +165,7 @@ class Requests(Store):
 
     def seat(self, alias):
         """A live session given a seat of its own alias: (thread id, session, process)."""
-        sid, proc = self.session()
-        code, out = self.cli("seat", "add", "g", alias, "--session", sid)
-        self.assertEqual(code, 0, out)
-        return threads.thread_of(sid)["thread"], sid, proc
+        return self.spawned(alias)
 
     def two(self):
         """A live human-opened thread and a second live session of this machine (a requester)."""

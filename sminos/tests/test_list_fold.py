@@ -29,19 +29,24 @@ class ListFold(unittest.TestCase):
         cls.env.update(HOME=str(cls.home), SMINOS_HOME=str(cls.home / "registry"), DAEMON_HOST="testhost")
         subprocess.run(["git", "init", "-q", str(cls.cwd)], env=cls.env, check=True)
         cls.cli("project", "init", "--name", "fold")
-        cls.cli("seat", "add", "fold", "stopped-seat", "--session", STOPPED)
-        cls.cli("seat", "add", "fold", "gone-seat", "--session", GONE)
-        cls.cli("seat", "add", "fold", "retired-seat")
+        cls.seed_seat("fold", "stopped-seat", "--session", STOPPED)
+        cls.seed_seat("fold", "gone-seat", "--session", GONE)
+        cls.seed_seat("fold", "retired-seat")
         cls.cli("meta", "set", "fold/retired-seat", "status", "retired")
-        cls.cli("seat", "add", "fold", "vacant-seat")
-        cls.cli("seat", "add", "other", "other-vacant", cwd=cls.home / "other")
-        cls.cli("seat", "add", "sleepers", "only-stopped", "--session",
+        cls.seed_seat("fold", "vacant-seat")
+        cls.seed_seat("other", "other-vacant", cwd=cls.home / "other")
+        cls.seed_seat("sleepers", "only-stopped", "--session",
                 "abc00003-0000-4000-8000-000000000003", cwd=cls.home / "sleepers")
         transcripts = cls.home / ".claude/projects/fake-project"
         transcripts.mkdir(parents=True)
         for session in (STOPPED, "abc00003-0000-4000-8000-000000000003"):
             (transcripts / (session + ".jsonl")).write_text(
                 json.dumps({"type": "user", "message": {"role": "user", "content": "start"}}) + "\n")
+
+    @classmethod
+    def seed_seat(cls, *args, cwd=None):
+        subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("seat_fixture.py")), *args],
+                       cwd=cwd or cls.cwd, env=cls.env, check=True, capture_output=True)
 
     @classmethod
     def cli(cls, *args, cwd=None):

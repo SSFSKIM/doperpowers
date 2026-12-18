@@ -13,7 +13,7 @@
 # message into another project is recorded where it delivers and copied into
 # the sender's own log (`copy`, `to[].project`), and the copy delivers
 # nothing; a reply through the frame's reply line crosses back the same way;
-# `send` on a machine cut over never takes the raw-name route. Two machines
+# `say --to` on a machine cut over never takes the raw-name route. Two machines
 # simulated on one Mac — two SMINOS_HOMEs, alpha and beta, each cut over to
 # its own endpoint_standin.py and running its daemon, delivering to scripted
 # inboxes — what one endpoint took reaching the other as arrivals
@@ -374,20 +374,20 @@ rl10_as rb beta
 until_true relayed got r-m8 "only on the machine" || true
 got r-m8 "only on the machine" && pass "RL10: and m8 receives it on beta" || fail "RL10: and m8 receives it on beta"
 
-echo "RL10: send:"
+echo "RL10: say --to:"
 rl10_as ra alpha
 RHL=6a0000c1-0000-4000-8000-0000000000c1
 live_session hl "$RHL" "$RABARE" sdk-cli r-hl
-run_in "$RRA" "$SMINOS" send hl "raw by name"
-assert_rc 4 "$RC" "RL10: send to a harness name no member answers to is refused on a machine cut over"
-in_session "$RSA" "$RABARE" "$SMINOS" send hl "raw from a session"
+run_in "$RRA" "$SMINOS" say --to "@hl" "raw by name"
+assert_rc 4 "$RC" "RL10: say --to refuses a raw harness name on a machine cut over"
+in_session "$RSA" "$RABARE" "$SMINOS" say --to "@hl" "raw from a session"
 assert_rc 4 "$RC" "RL10: from a session too"
 assert_equals "$(received r-hl)" "" "RL10: and nothing reaches the session by its raw name"
-run_in "$RRA" "$SMINOS" send rb "a bare send"
-assert_rc 4 "$RC" "RL10: send to another project's member by its bare name is refused"
+run_in "$RRA" "$SMINOS" say --to "@rb" "a bare address"
+assert_rc 4 "$RC" "RL10: say --to refuses a bare alias from another project"
 assert_contains "$OUT" "projB/rb#${RRBS:0:8}" "RL10: naming it as <project>/<alias>#<short>"
-in_session "$RSA" "$RRA" "$SMINOS" send "projB/rb" "sent across"
-assert_rc 0 "$RC" "RL10: send <project>/<alias> records for the member"
+in_session "$RSA" "$RRA" "$SMINOS" say --to "@projB/rb" "sent across"
+assert_rc 0 "$RC" "RL10: say --to @<project>/<alias> records for the member"
 assert_contains "$(events_with "$RAID" "sent across")" "\"copy\": \"$RBID:alpha/$RSA:" "RL10: with its copy in the sender's project"
 until_true r_up "$EPA" "$RBID" "sent across" || true
 r_up "$EPA" "$RBID" "sent across" && pass "RL10: alpha's endpoint takes it in projB" || fail "RL10: alpha's endpoint takes it in projB"
@@ -395,7 +395,7 @@ rl10_as rb beta
 until_true relayed got r-rb "sent across" || true
 got r-rb "sent across" && pass "RL10: and beta delivers it" || fail "RL10: and beta delivers it"
 
-echo "RL10: send alias#short:"
+echo "RL10: say --to @alias#short:"
 rl10_as ra alpha
 RP1=dddd00e2-0000-4000-8000-000000000001
 RP2=dddd00e2-0000-4000-8000-000000000002
@@ -403,13 +403,13 @@ live_session peer "$RP1" "$RRA" cli r-peer-a
 live_session peer "$RP2" "$RABARE" cli r-peer-b
 run_in "$RABARE" "$SMINOS" list
 run_in "$RRA" "$SMINOS" list
-in_session "$RSA" "$RRA" "$SMINOS" send "peer#dddd00e2" "which peer"
-assert_rc 4 "$RC" "RL10: send alias#short two sessions answer to is refused, one of them in the caller's project"
+in_session "$RSA" "$RRA" "$SMINOS" say --to "@peer#dddd00e2" "which peer"
+assert_rc 4 "$RC" "RL10: say --to @alias#short two sessions answer to is refused, one of them in the caller's project"
 assert_contains "$OUT" "alpha/peer#dddd00e2" "RL10: naming the one in the machine project"
 assert_contains "$OUT" "projA/peer#dddd00e2" "RL10: and the one in the caller's"
 assert_equals "$(received r-peer-a)$(received r-peer-b)" "" "RL10: and sends nothing"
-in_session "$RSA" "$RRA" "$SMINOS" send "x1#6d0000dd" "x1 across"
-assert_rc 0 "$RC" "RL10: send alias#short reaches a session of another project when it is the only one"
+in_session "$RSA" "$RRA" "$SMINOS" say --to "@x1#6d0000dd" "x1 across"
+assert_rc 0 "$RC" "RL10: say --to @alias#short reaches a session of another project when it is the only one"
 assert_contains "$(events_with "$RAMP" "x1 across")" "\"session\": \"$RX1\"" "RL10: in its project's log"
 
 echo "RL10: a copy that cannot be written:"

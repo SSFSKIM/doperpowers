@@ -55,6 +55,7 @@ from test_threads import SCRIPTS, Killed, records, sminos, threads  # noqa: E402
 from test_wake import wait_for  # noqa: E402
 from test_wake_delivery import Deliveries  # noqa: E402
 from test_channels_life import DESK, Life  # noqa: E402
+from seat_fixture import seed_seat  # noqa: E402
 import sminos_channels as channels  # noqa: E402
 import sminos_policy  # noqa: E402
 
@@ -1844,14 +1845,12 @@ class Seats(Channel):
     def test_d15_a_seat_made_again_over_a_purged_seats_session_is_pushed_what_lies_past_its_new_boundary(self):
         sid, proc = self.session()
         received = self.inbox(sid, proc)
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        seed_seat("g", "w", session=sid, cwd=self.root, status="idle")
         self.add(sid, sid, DESK)
         code, out = self.cli("remove", "g/w")
         self.assertEqual(code, 0, out)
         before = self.message((sid, sid), text="before the seat was made again")
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        seed_seat("g", "w", session=sid, cwd=self.root, status="idle")
         self.add(sid, sid, DESK)
         late = self.message((sid, sid), writer=W2, text="imported late", ts="2026-01-01T00:00:00.000Z")
         self.deliver()

@@ -9,8 +9,7 @@
 - A stopped thread's questions are closed within its own episodes, in the
   project each was asked in.
 - A send's end found after its append is decided under its locks, and says
-  what was recorded; a running session its human opened is not told it is
-  stopped.
+  what was recorded.
 - The sweep ends only the canonical record; a lane B join is not stamped
   with a thread that only had the session; launch options end at `--`.
 - `join` reads the membership it leaves under its lock, and that lock stays
@@ -364,7 +363,7 @@ class HeldAgain(Rig):
                 pass
             return got
         with mock.patch.object(sminos, "record_message", side_effect=reopened_and_ticked):
-            code, out = self.cli("send", "alpha", "mid append")
+            code, out = self.cli("send", "--session", sid, "alpha", "mid append")
         waiter[0].wait(30)
         self.assertEqual(code, 0, out)
         self.assertIn("recorded and held", out)
@@ -378,7 +377,7 @@ class HeldAgain(Rig):
         A later runs again as a thread of its own."""
         sid = self.stopped()
         tid = threads.stamp(sid)
-        code, out = self.cli("send", "alpha", "held for alpha")
+        code, out = self.cli("send", "--session", sid, "alpha", "held for alpha")
         self.assertIn("recorded and held", out)
         _, q = self.live(sid=sid)
         job = str(uuidlib.uuid4())
@@ -464,7 +463,7 @@ class HeldRecord(Rig):
             self.assertNotEqual(threads.stamp(sid), tid)
             return real(*a, **k)
         with mock.patch.object(sminos, "held_record", side_effect=rebound):
-            code, out = self.cli("send", "alpha", "for the original thread")
+            code, out = self.cli("send", "--session", sid, "alpha", "for the original thread")
         self.assertEqual(code, 0, out)
         self.assertIn("no longer fills the thread it was sent to", out)
         self.tick()
@@ -558,10 +557,9 @@ class Send(Rig):
 
     def test_an_end_found_after_the_append_is_final_whatever_follows_the_locks(self):
         sid, _ = self.live(inbox=True)
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("w", sid)
         with self.ended_after_the_append(None):
-            code, out = self.cli("send", "g/w", "after its end")
+            code, out = self.cli("send", "--session", sid, "g/w", "after its end")
         self.assertEqual(code, 4, out)
         self.assertEqual(self.inbox(sid), [], "nothing pushed")
 
@@ -572,7 +570,7 @@ class Send(Rig):
                                   "status": "idle"})
         sminos.forget_caches()
         with self.ended_after_the_append({"at": sminos.now(), "reason": "retire", "by": "", "pid": None}):
-            code, out = self.cli("send", "g/w", "after its end")
+            code, out = self.cli("send", "--session", sid, "g/w", "after its end")
         self.assertEqual(code, 4, out)
         self.assertNotIn("nothing was recorded", out)
         self.assertIn("was recorded and is settled with its end", out)
@@ -585,32 +583,13 @@ class Send(Rig):
         sminos.forget_caches()
         with self.ended_after_the_append({"at": sminos.now(), "reason": "retire", "by": "", "pid": None}), \
                 mock.patch.object(sminos, "waits_for_head", return_value=True):
-            code, out = self.cli("send", "g/w", "after its end")
+            code, out = self.cli("send", "--session", sid, "g/w", "after its end")
         self.assertEqual(code, 4, out)
         self.assertNotIn("Traceback", out)
         self.assertIn("it waits in", out)
         self.assertNotIn("pushed nowhere", out, "a queued message is in no log an end has settled")
         self.assertIn("delivered to it if it has returned", out)
         self.assertEqual(self.inbox(sid), [])
-
-    def test_a_running_session_its_human_opened_is_not_told_it_is_stopped(self):
-        """T2's §6: `resume` of one a terminal holds pushes to it and says so; `fill --resume` of a live one is
-        refused as a filled seat is, nothing recorded."""
-        sid, _ = self.opened(inbox=True)
-        with mock.patch.object(sminos, "run_claude_bg") as launched, \
-                mock.patch.object(sminos, "claude_stop") as stopped:
-            code, out = self.cli("resume", "alpha", "x")
-            self.assertEqual(code, 0, out)
-            self.assertIn("a terminal holds it", out)
-            self.assertNotIn("stopped", out)
-            self.assertNotIn("reopens", out)
-            self.assertEqual(len(self.inbox(sid)), 1, "pushed to the process that runs")
-            code, out = self.cli("fill", "alpha", "y", "--resume")
-            self.assertEqual(code, 4, out)
-            self.assertIn("is filled", out)
-            launched.assert_not_called()
-            stopped.assert_not_called()
-        self.assertEqual(len(self.inbox(sid)), 1, "the refused fill pushed nothing")
 
 
 class Canonical(Rig):
@@ -734,7 +713,7 @@ class Debt(Rig):
             self.assertEqual(code, 0, out)
             return real(*a, **k)
         with mock.patch.object(sminos, "record_message", side_effect=retired_first):
-            code, out = self.cli("send", "alpha", "after its retire")
+            code, out = self.cli("send", "--session", sid, "alpha", "after its retire")
         self.assertEqual(code, 4, out)
         self.assertIn("has ended", out)
         self.assertEqual(self.inbox(sid), [], "nothing pushed")
@@ -753,7 +732,7 @@ class Debt(Rig):
         """Review 3, item 10."""
         sid, _ = self.opened(inbox=True)
         with self.retire_first(), mock.patch.object(sminos, "waits_for_head", return_value=True):
-            code, out = self.cli("send", "alpha", "queued after its retire")
+            code, out = self.cli("send", "--session", sid, "alpha", "queued after its retire")
         self.assertEqual(code, 4, out)
         self.assertIn("has ended: the message is queued", out)
         self.assertEqual(self.inbox(sid), [])
@@ -764,7 +743,7 @@ class Debt(Rig):
         self.end(proc)
         self.reconcile()
         with self.retire_first("held_record"):   # between the lookup and the record (the delivery lock its own)
-            code, out = self.cli("send", "alpha", "held after its retire")
+            code, out = self.cli("send", "--session", sid, "alpha", "held after its retire")
         self.assertEqual(code, 4, out)
         self.assertIn("has ended", out)
         self.assertNotIn("recorded and held", out)
@@ -828,7 +807,7 @@ class Debt(Rig):
                           machine="elsewhere", cwd="/w", worktree="", role="", seat=seat, by="",
                           session_kind="bg")
         sminos.forget_caches()
-        code, out = self.cli("send", seat, "by its seat id")
+        code, out = self.cli("say", "--to", "@" + seat, "by its seat id")
         self.assertEqual(code, 0, out)
         self.assertIn("far", out)
         self.assertEqual([e["text"] for e in self.own_to(sid)], ["by its seat id"])
@@ -849,7 +828,7 @@ class Debt(Rig):
         self.assertTrue(got, "the second clear's release")
         self.assertEqual(threads.get(tid)["released"]["alias"], "gamma")
 
-    def test_a_resume_of_an_ended_session_an_older_copy_seated_records_nothing(self):
+    def test_a_send_to_an_ended_session_an_older_copy_seated_records_nothing(self):
         """[scalpel-5#6]"""
         sid, proc = self.opened()
         self.end(proc)
@@ -862,7 +841,7 @@ class Debt(Rig):
                                   "status": "idle"})
         sminos.forget_caches()
         with mock.patch.object(sminos, "run_claude_bg") as launched:
-            code, out = self.cli("resume", "g/w", "after its end")
+            code, out = self.cli("send", "--session", sid, "g/w", "after its end")
         self.assertEqual(code, 4, out)
         launched.assert_not_called()
         self.assertNotIn("reads the message", out)
@@ -890,8 +869,7 @@ class Debt(Rig):
         path = records.record_path(sid)
         with open(path, "w") as f:
             f.write("{not json")
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("w", sid)
         with open(path, "w") as f:
             f.write(good)
         sminos.forget_caches()
@@ -901,15 +879,15 @@ class Debt(Rig):
 
     def test_a_refused_send_leaves_no_seat_lock_held(self):
         """The older residue: a `send` refusal path left its name lock open."""
-        code, out = self.cli("seat", "add", "g", "w", "--session", str(uuidlib.uuid4()))
-        self.assertEqual(code, 0, out)
+        sid = str(uuidlib.uuid4())
+        self.seed_seat("w", sid)
         held = []
         real = sminos.lock_names
         with mock.patch.object(sminos, "lock_names", side_effect=lambda *a, **k: held.append(real(*a, **k)) or held[-1]):
             sminos.forget_caches()
             try:
                 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                    sminos.cmd_send(sminos.build_parser().parse_args(["send", "g/w", "x"]))
+                    sminos.cmd_send(sminos.build_parser().parse_args(["send", "--session", sid, "g/w", "x"]))
             except SystemExit as e:
                 self.assertEqual(e.code, 4)
         self.assertTrue(held)
