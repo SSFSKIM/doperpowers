@@ -133,7 +133,11 @@ describe('tools-schema helpers', () => {
     expect(hasUnquotedWhitespace('@"my session"')).toBe(false)
     expect(hasQualifier('@proj/peer')).toBe(true)
     expect(hasQualifier('@peer')).toBe(false)
-    expect(parseSubagentAddress(`@proj/${SESSION}.sub_1`)).toEqual({ session: SESSION, agent: 'sub_1' })
+    const id = `${SESSION}.sub_1`
+    for (const address of [`@proj/${id}`, `@${id}`, `@"proj/${id}"`, `@"${id}"`, `@proj/"${id}"`]) {
+      expect(parseSubagentAddress(address)).toEqual({ session: SESSION, agent: 'sub_1' })
+    }
+    expect(parseSubagentAddress(`@proj/"${id}`)).toBeNull()
     expect(parseSubagentAddress('@proj/peer')).toBeNull()
   })
 
@@ -348,6 +352,16 @@ describe('Message', () => {
     expect(engMix.runs[0]!.argv).not.toContain(`@proj/${SESSION}.parent1`)
   })
 
+  for (const address of [`@p1/"${SESSION}.parent1"`, `@"p1/${SESSION}.parent1"`]) {
+    test(`deduplicates local lead and ${address} without a second delivery via sminos`, async () => {
+      const { $, calls, runs } = mockEngine({ agents: [makeAgent('parent1', { name: 'lead' })] })
+      okOf(await runMessage($, { to: ['lead', address], message: 'hi' }))
+      expect(calls.length).toBe(1)
+      expect(calls[0]!.tool).toBe('SendMessage')
+      expect(runs.length).toBe(0)
+    })
+  }
+
   test('appends sminos @name hint when native SendMessage refuses unknown bare name matching a sminos member', async () => {
     const eng = mockEngine({
       agentCall: [{ deny: "No agent named 'ops-peer' is reachable" }],
@@ -425,6 +439,18 @@ describe('Message', () => {
     expect(okOf(await runMessage($, { to: '@peer', message: 'hi' }))).toContain('sminos: timed out')
   })
 
+  for (const mode of ['broadcast', 'log']) {
+    test(`a thrown ${mode} warns of possible writes before retrying instead of denying`, async () => {
+      const { $, runs } = mockEngine({ proc: [new Error('timed out')] })
+      const response = await runMessage($, { [mode]: true, message: 'heads up' })
+      expect(runs.length).toBe(1)
+      expect('deny' in response).toBe(false)
+      const result = okOf(response)
+      expect(result).toMatch(/may .*?(recorded|delivered)/i)
+      expect(result).toMatch(/log before retry/i)
+    })
+  }
+
   test('enforces non-widening broadcast scopes, strict channel validation, log mode, and partial vs zero-write exits', async () => {
     const eng = mockEngine({ proc: [{ exitCode: 0, stdout: 'broadcast ok\n' }] })
     // scope: project + machine pins --this-project
@@ -484,6 +510,12 @@ describe('AgentRegistry, ListEnv, SearchSessions, StopThread', () => {
     const r = await runListEnv(eng.$, { include_retired: true })
     expect('result' in r).toBe(true)
     expect(eng.runs[0]!.argv).toContain('--include-retired')
+  })
+
+  test('SearchSessions invokes find in read-only mode before the query separator', async () => {
+    const { $, runs } = mockEngine({ proc: [{ exitCode: 0, stdout: '{"matches":[]}' }] })
+    okOf(await runSearchSessions($, { query: 'auth' }))
+    expect(runs[0]!.argv.slice(1)).toEqual(['find', '--json', '--read-only', '--', 'auth'])
   })
 
   test('SearchSessions distinguishes exit-4 empty JSON matches from exit-4 invalid scope errors', async () => {

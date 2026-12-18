@@ -280,7 +280,9 @@ export function hasQualifier(raw: string): boolean {
 const SUBAGENT_TARGET_RE = /^@(?:[^/\s"]+\/)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([A-Za-z0-9_-]{1,64})$/
 
 export function parseSubagentAddress(raw: string): { session: string; agent: string } | null {
-  const m = SUBAGENT_TARGET_RE.exec(raw)
+  // Quotes can enclose the whole tag or only the name after a qualifier.
+  const canonical = raw.replace(/^@([^/\s"]+\/)?"([^"]+)"$/, '@$1$2')
+  const m = SUBAGENT_TARGET_RE.exec(canonical)
   return m ? { session: m[1]!, agent: m[2]! } : null
 }
 

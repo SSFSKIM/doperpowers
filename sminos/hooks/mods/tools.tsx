@@ -361,6 +361,24 @@ export async function runMessage($: EngineInterface, e: MessageInput) {
   if (hasSelector && e.channel !== undefined) {
     return { deny: 'Message: channel cannot be combined with scope, project, or machine.' }
   }
+
+  async function sendBroadcastOrLog(argv: string[], session: string) {
+    argv.push('--', '-')
+    try {
+      const r = await $.process.run(argv, {
+        stdin: body,
+        env: { CLAUDE_CODE_SESSION_ID: session },
+        timeoutMs: SAY_TIMEOUT_MS,
+      })
+      const res = sayResult(r)
+      return res.kind === 'deny' ? { deny: res.text } : { result: res.text }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      const effect = isBroadcast ? 'The broadcast may already have been delivered' : 'The note may already have been recorded'
+      return { result: `Outcome uncertain: ${msg}. ${effect}. Inspect the log before retrying.` }
+    }
+  }
+
   if (isBroadcast) {
     const scope = e.scope
     if (scope !== undefined && scope !== 'project' && scope !== 'here' && scope !== 'org') {
@@ -411,14 +429,7 @@ export async function runMessage($: EngineInterface, e: MessageInput) {
         argv.push('--this-project', '--machine', machine)
       }
     }
-    argv.push('--', '-')
-    const r = await $.process.run(argv, {
-      stdin: body,
-      env: { CLAUDE_CODE_SESSION_ID: session },
-      timeoutMs: SAY_TIMEOUT_MS,
-    })
-    const res = sayResult(r)
-    return res.kind === 'deny' ? { deny: res.text } : { result: res.text }
+    return sendBroadcastOrLog(argv, session)
   }
 
   if (isLog) {
@@ -433,14 +444,7 @@ export async function runMessage($: EngineInterface, e: MessageInput) {
     if (channelRaw !== '') {
       argv.push('--in', channelRaw)
     }
-    argv.push('--', '-')
-    const r = await $.process.run(argv, {
-      stdin: body,
-      env: { CLAUDE_CODE_SESSION_ID: session },
-      timeoutMs: SAY_TIMEOUT_MS,
-    })
-    const res = sayResult(r)
-    return res.kind === 'deny' ? { deny: res.text } : { result: res.text }
+    return sendBroadcastOrLog(argv, session)
   }
 
   // `to` mode: normalize & validate ALL recipients up front before any delivery runs.
@@ -660,7 +664,7 @@ export async function runSearchSessions($: EngineInterface, e: SearchSessionsInp
   if (typeof e.query !== 'string' || e.query.trim() === '') {
     return { deny: 'SearchSessions requires a non-empty query.' }
   }
-  const argv = [cli($), 'find', '--json']
+  const argv = [cli($), 'find', '--json', '--read-only']
   if (e.org === true) {
     argv.push('--org')
   }

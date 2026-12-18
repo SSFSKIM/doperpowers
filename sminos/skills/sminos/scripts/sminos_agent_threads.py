@@ -50,7 +50,6 @@ STARTED, ACCEPTED, REFUSED, UNKNOWN = "started", "accepted", "refused", "unknown
 LOOK = ("before trying again, look: AgentRegistry (or `sminos list`) shows whether %(alias)s runs; nothing retries it")
 LOOK_ON = ("before trying again, look: devcloud vm ssh %(vm)s -- sminos list shows whether %(alias)s runs there; "
            "nothing retries it")
-RESERVED_ADDRESS_NAMES = frozenset({"org", "here", "all", "log", "self", "parent", "main"})
 LS_TIMEOUT = 60
 
 
@@ -139,8 +138,13 @@ def held(rid, ext):
 
 def daemon_runs():
     try:
-        d = sminos.daemon_module()
-        return bool(d.held_by(d.run_lock_path()))
+        # daemon.held_by opens with a+: ListEnv must not create a daemon directory or lock.
+        with open(os.path.join(sminos.root(), "daemon", "run.lock")) as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            return False
     except OSError:
         return False
 
@@ -187,7 +191,7 @@ def loop_address(home, sid, agent):
 def reaching_address(home_id, project_id, alias, session, short):
     """Use an alias when it reaches just this session, never a launcher's job id."""
     prefix = "@%s/" % project_id if project_id else "@"
-    reserved = alias.lower() in RESERVED_ADDRESS_NAMES
+    reserved = alias.lower() in sminos.RESERVED_MOD_ALIASES
     sminos.forget_caches()
     if project_id or not reserved:
         first = "@" + alias if home_id == project_id and not reserved else prefix + alias
@@ -310,6 +314,20 @@ def driver_words(why):
     return why.replace(": nothing was spawned", "").replace("; nothing was spawned", "")
 
 
+def caller_spawn_refusal(sid, *, home=..., runs=None):
+    """Whether a spawn outcome could reach its caller. Reuse the launcher's own snapshot when provided."""
+    if not sminos.UUID_RE.fullmatch(sid):
+        return "SpawnThread requires a valid session (CLAUDE_CODE_SESSION_ID)"
+    if home is ...:
+        home = sminos.caller_project(sminos.caller_seat())
+    if home is None or sminos.member_row(home, sid) is None:
+        return "this session is not a member of a sminos project here, so spawn outcomes and replies could not reach it"
+    if not (daemon_runs() if runs is None else runs) and not interactive(sid):
+        return ("this session runs in the background and no sminos daemon runs on this machine, so an async spawn "
+                "outcome could not be delivered: start the daemon (`sminos daemon install`), or spawn from an interactive session")
+    return ""
+
+
 def hosts_view(session="", include_retired=False):
     """Build the environment & host availability table for `ListEnv` (`sminos env`).
     Returns (caller_info, rows, notes). Never includes a `(a new VM)` row."""
@@ -329,9 +347,10 @@ def hosts_view(session="", include_retired=False):
         "cwd": cwd,
         "channels": chans,
     }
-    rows = [{"machine": me, "start": True, "local": True,
-             "how": "this machine (SpawnThread without host)"}]
-    barred = driver_words(sminos.sibling_module("sminos_on").route_refusal(session))
+    caller_refused = caller_spawn_refusal(session, home=proj)
+    rows = [{"machine": me, "start": not caller_refused, "local": True,
+             **({"why": caller_refused} if caller_refused else {"how": "this machine (SpawnThread without host)"})}]
+    barred = caller_refused or driver_words(sminos.sibling_module("sminos_on").route_refusal(session))
     if e is None:
         return caller_info, rows, ["this machine is not enrolled in an org: threads can only start locally"]
     names, unread = org_names()
@@ -398,11 +417,12 @@ def cmd_env(a):
     if not sminos.UUID_RE.fullmatch(sid):
         sminos.die("env: invalid CLAUDE_CODE_SESSION_ID", sminos.EXIT_USAGE)
     include_retired = bool(getattr(a, "include_retired", False))
-    if getattr(a, "json", False):
-        caller_info, rows, notes = hosts_view(sid, include_retired=include_retired)
-        print(json.dumps({"caller": caller_info, "hosts": rows, "notes": notes}, indent=2))
-        return
-    print(env_text(sid, include_retired=include_retired))
+    with sminos.no_reconcile():
+        if getattr(a, "json", False):
+            caller_info, rows, notes = hosts_view(sid, include_retired=include_retired)
+            print(json.dumps({"caller": caller_info, "hosts": rows, "notes": notes}, indent=2))
+            return
+        print(env_text(sid, include_retired=include_retired))
 
 
 # ------------------------------------------------------------ cmd_thread & thread-ack
@@ -412,8 +432,11 @@ def cmd_thread(a):
     """`sminos spawn --thread ...`: accept request, launch detached worker, wait up to --within."""
     begun = time.time()
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-    if not sminos.UUID_RE.fullmatch(sid):
-        refuse("SpawnThread requires a valid session (CLAUDE_CODE_SESSION_ID)")
+    home = checked(sminos.caller_project, sminos.caller_seat())
+    runs = daemon_runs()
+    refused = caller_spawn_refusal(sid, home=home, runs=runs)
+    if refused:
+        refuse(refused)
     if getattr(a, "subagent", None) and not sminos.AGENT_ID_RE.fullmatch(a.subagent):
         refuse("--subagent names a subagent by its id: %s" % a.subagent)
     if not (a.task or "").strip():
@@ -422,14 +445,6 @@ def cmd_thread(a):
         refuse("--channel and --no-channel cannot be combined")
     if getattr(a, "agent", None) and not sminos.valid_agent_name(a.agent):
         refuse("invalid agent %r (must start with a letter or digit; no spaces or leading '-')" % a.agent)
-    caller = sminos.caller_seat()
-    home = checked(sminos.caller_project, caller)
-    if home is None or sminos.member_row(home, sid) is None:
-        refuse("this session is not a member of a sminos project here, so spawn outcomes and replies could not reach it")
-    runs = daemon_runs()
-    if not runs and not interactive(sid):
-        refuse("this session runs in the background and no sminos daemon runs on this machine, so an async spawn "
-               "outcome could not be delivered: start the daemon (`sminos daemon install`), or spawn from an interactive session")
     route = route_now(getattr(a, "host", None))
     if route is not None:
         cwd = os.getcwd()
@@ -663,7 +678,7 @@ def launch(rec):
         "alias": done["alias"],
         "address": reaching_address(rec["project"], pid, done["alias"], done["session"], done["short"]),
         "session": done["session"],
-        "short": done["short"],
+        "short": done["session"][:8],
         "project": pid,
         "cwd": done["cwd"],
         "worktree": rec.get("worktree") or "",
@@ -798,7 +813,7 @@ def conversation_now(rec):
     err = io.StringIO()
     try:
         with contextlib.redirect_stderr(err):
-            got = sminos.agent_member(tiers, rec["session"])
+            got = sminos.agent_member(tiers, rec["session"], follow_former=not rec.get("agent"))
     except SystemExit as e:
         return None, said(err.getvalue(), e)
     return got if got is not None else (None, "not listed in any local project")
@@ -808,8 +823,8 @@ def told_in_log(rec, logs, sessions):
     for p in logs:
         for e in sminos.log_read(p):
             if e.get(SPAWN_MARK) == rec["id"] and sminos.writer_session(e["writer"]) in sessions:
-                return e
-    return None
+                return p, e
+    return None, None
 
 
 def tell_if_owed(rid):
@@ -847,8 +862,9 @@ def tell(rec):
     home = sminos.known_project(rec["project"])
     sessions = {rec["session"], member.session, *member.former}
     logs = list({p.id: p for p in (home, dest) if p is not None}.values())
-    e = told_in_log(rec, logs, sessions)
+    found_proj, e = told_in_log(rec, logs, sessions)
     if e is None:
+        found_proj = dest
         to = {"session": member.session, "alias": member.alias}
         text = outcome_text(rec)
         if rec.get("agent"):
@@ -859,25 +875,37 @@ def tell(rec):
                                           extra={SPAWN_MARK: rec["id"]})
         except Exception as err:  # noqa: BLE001
             return {"error": "not recorded: %s: %s" % (type(err).__name__, err)}
-    if e["seq"] is None or not member.local:
+    if e["seq"] is None:
         sminos.nudge_daemon()
         return {"event": None, "owed": True}
 
-    # An earlier worker may have died after appending but before pushing. The log
-    # prevents a duplicate append; only the delivery record proves settlement.
-    def owed():
-        return sminos._owed([e], member.session, sminos.delivered_load(dest, member.session))
+    # A worker may die after appending and the requester may then move.
+    # Writer sequences and their settlements are local to the log of the append.
+    writer_sid = sminos.writer_session(e["writer"])
 
-    if owed():
-        try:
-            sminos.deliver_next(dest, member, due=True)
-            pending = owed()
-        except Exception:  # noqa: BLE001
-            pending = True
-        if pending:
+    def owed():
+        record = sminos.delivered_load_strict(found_proj, writer_sid)
+        return sminos._owed([e], writer_sid, record)
+
+    try:
+        if not owed():
+            return {"event": sminos.event_ref(e)}
+        recipient = sminos.member_row(found_proj, writer_sid)
+        if recipient is None and member.local:
+            recipient = member._replace(session=writer_sid)
+        if recipient is not None and recipient.local:
+            sminos.deliver_next(found_proj, recipient, due=True)
+            if not owed():
+                return {"event": sminos.event_ref(e)}
+        elif not member.local:
             sminos.nudge_daemon()
-            return {"error": "outcome recorded as %s but delivery still pending" % sminos.event_ref(e)}
-    return {"event": sminos.event_ref(e)}
+            return {"event": None, "owed": True}
+    except sminos.PositionsUnread as err:
+        return {"error": str(err)}
+    except Exception:  # noqa: BLE001
+        pass  # The sweep retries from the same log.
+    sminos.nudge_daemon()
+    return {"error": "outcome recorded as %s but delivery still pending" % sminos.event_ref(e)}
 
 
 # ------------------------------------------------------------ recovery sweep

@@ -149,7 +149,11 @@ def print_self(sid):
     chans = active_channels(sid)
     if named is not None:
         alias, proj = named
-        addr = "@%s/%s" % (proj.name, alias or sid[:8])
+        m = sminos.member_row(proj, sid)
+        addr = sminos.row_address(m, proj) if m is not None else ""
+        if not addr:
+            brief = "@%s/%s" % (proj.id, sid[:8])
+            addr = brief if sminos.addresses_session(brief, sid) else "@%s/%s" % (proj.id, sid)
         print("self: %s  %s  [%s]" % (alias or sid[:8], addr, sid[:8]))
         print("  session:  %s" % sid)
         print("  project:  %s (%s)" % (proj.name, proj.id))
@@ -199,7 +203,8 @@ def cmd_registry(a):
     view = pick(got)
     sminos.LISTING = True
     try:
-        answer(view, got, sid)
+        with sminos.no_reconcile():
+            answer(view, got, sid)
     finally:
         sminos.LISTING = False
         del sminos._ADDRESS_HOME[:]

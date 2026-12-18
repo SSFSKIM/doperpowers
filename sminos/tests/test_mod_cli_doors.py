@@ -310,13 +310,67 @@ class ModCliDoorsTest(unittest.TestCase):
         self.assertNotIn("tell_error", sat.read(rid))
         self.assertEqual([e for e in sminos.log_read(self.proj) if e.get(sminos.SPAWN_MARK) == rid], [event])
 
+    def test_recovery_settles_in_original_log_after_requester_moves(self):
+        sid, rid = self.caller_sid, "1234567890abcdef"
+        sat.write({"id": rid, "session": sid, "project": self.proj.id,
+                   "answer": "message", "created": time.time(), "alias": "worker",
+                   "outcome": {"outcome": "refused", "reason": "test"}})
+        writer = sminos.writer_id(sid)
+        recipient = [{"session": sid, "alias": self.caller_alias}]
+        event = sminos.log_append(self.proj, writer, "say", **{
+            "from": self.caller_alias, "to": recipient, "text": "original outcome", sminos.SPAWN_MARK: rid})
+        # The worker died before pushing; the same writer/seq in beta is unrelated.
+        beta = sminos.make_project("proj-beta", "beta", "", self.proj_dir)
+        sminos.project_path(beta, "log")
+        sminos.write_override(sid, beta.id)
+        sminos.retire_moved(self.proj, sid, beta)
+        sminos.lifecycle(beta, sid, "joined", **sminos.joined_fields(
+            self.caller_alias, "session", self.proj_dir, "", "", "", "", "human", session=sid))
+        other = sminos.log_append(beta, writer, "say", **{
+            "from": self.caller_alias, "to": recipient, "text": "unrelated", sminos.SPAWN_MARK: "aaaaaaaaaaaaaaaa"})
+        self.assertEqual(event["seq"], other["seq"])
+        sminos.delivered_settle(beta, sid, writer, other["seq"])
+        sminos.forget_caches()
+        self.assertIsNone(sminos.member_row(self.proj, sid))
+        self.assertEqual(sat.conversation_now(sat.read(rid))[0].id, beta.id)
+
+        # With no inbox available a moved membership is not proof of delivery.
+        with mock.patch.object(sminos, "nudge_daemon"):
+            sat.duty()
+        self.assertNotIn("told", sat.read(rid))
+        self.assertIn("pending", sat.read(rid)["tell_error"])
+        with mock.patch.object(sminos, "socket_ok", return_value=True), \
+                mock.patch.object(sminos.control_module(), "push_live") as push:
+            sat.duty()
+        self.assertEqual(push.call_count, 1)
+        self.assertIn("original outcome", push.call_args.args[2])
+        self.assertTrue(sminos.settled_already(self.proj, sid, writer, event["seq"]))
+        self.assertEqual(sat.read(rid)["told"], {"event": sminos.event_ref(event)})
+        self.assertFalse(any(e.get(sminos.SPAWN_MARK) == rid for e in sminos.log_read(beta)))
+
+    def test_recovered_outcome_defers_if_delivery_record_is_unreadable(self):
+        sid, rid = self.caller_sid, "1234567890abcdef"
+        rec = {"id": rid, "session": sid, "project": self.proj.id}
+        sminos.log_append(self.proj, sminos.writer_id(sid), "say", **{
+            "from": self.caller_alias, "to": [{"session": sid, "alias": self.caller_alias}],
+            "text": "possibly already delivered", sminos.SPAWN_MARK: rid})
+        with open(sminos.project_path(self.proj, "delivered", sid + ".json"), "w") as f:
+            f.write("{")
+        with mock.patch.object(sminos, "deliver_next") as push:
+            self.assertIn("error", sat.tell(rec))
+        push.assert_not_called()
+
     def test_recovered_unsequenced_or_remote_outcome_nudges_daemon(self):
         rec = {"id": "1234567890abcdef", "session": self.caller_sid, "project": self.proj.id}
         member = sminos.member_row(self.proj, self.caller_sid)
         for seq, local in ((None, True), (1, False)):
+            event = {"seq": seq, "writer": sminos.writer_id(self.caller_sid), "kind": "say",
+                     "to": [{"session": self.caller_sid}], sminos.SPAWN_MARK: rec["id"]}
+            recipient = member._replace(local=local)
             with self.subTest(seq=seq, local=local), \
-                    mock.patch.object(sat, "conversation_now", return_value=(self.proj, member._replace(local=local))), \
-                    mock.patch.object(sat, "told_in_log", return_value={"seq": seq, "writer": "w"}), \
+                    mock.patch.object(sat, "conversation_now", return_value=(self.proj, recipient)), \
+                    mock.patch.object(sminos, "member_row", return_value=recipient), \
+                    mock.patch.object(sat, "told_in_log", return_value=(self.proj, event)), \
                     mock.patch.object(sminos, "nudge_daemon") as nudge:
                 self.assertEqual(sat.tell(rec), {"event": None, "owed": True})
                 nudge.assert_called_once()
@@ -338,7 +392,7 @@ class ModCliDoorsTest(unittest.TestCase):
                       {"id": "room", "state": "refused", "why": "limit"},
                       {"id": "lobby", "state": "failed", "why": "identity"}]
         sid = str(uuid.uuid4())
-        done = {"alias": "worker", "session": sid, "short": sid[:8], "cwd": self.proj_dir,
+        done = {"alias": "worker", "session": sid, "short": "job-id", "cwd": self.proj_dir,
                 "project": self.proj, "channels": placements, "note": "previous note"}
         with mock.patch.object(sminos, "spawn_here", return_value=done):
             local = sat.launch(rec)
@@ -354,6 +408,7 @@ class ModCliDoorsTest(unittest.TestCase):
             old = sat.launch_on({**rec, "on": "vm"})
         for result in (local, there):
             with self.subTest(result=result):
+                self.assertEqual(result["short"], sid[:8])
                 self.assertEqual(result["channels"], ["desk"])
                 for entry in placements[1:]:
                     self.assertIn(entry["id"], result["note"])
@@ -531,6 +586,19 @@ exit 2
         with open(path + ".calls") as f:
             self.assertEqual(f.read().splitlines(), ["vm ls --json --no-reap"])
 
+    def test_background_caller_without_daemon_cannot_spawn_on_any_host(self):
+        session_file = os.path.join(self.home, ".claude", "sessions", "%d.json" % os.getpid())
+        sminos.write_json(session_file, dict(sminos.json_at(session_file), kind="bg"))
+        rc, out, err = self.run_cli("env", "--json")
+        self.assertEqual(rc, 0, err)
+        [local] = json.loads(out)["hosts"]
+        self.assertFalse(local["start"])
+        self.assertFalse(os.path.exists(os.path.join(self.sminos_home, "daemon", "run.lock")))
+        rc, out, err = self.run_cli("spawn", "--thread", "--alias", "worker", "--", "-", stdin_text="test")
+        self.assertEqual(rc, sminos.EXIT_UNKNOWN, err)
+        self.assertEqual(local["why"], json.loads(out)["reason"])
+        self.assertIn("daemon", local["why"])
+
     def test_env_requires_session(self):
         for sid in ("", "12345678"):
             rc, _, err = self.run_cli("env", extra_env={"CLAUDE_CODE_SESSION_ID": sid})
@@ -591,6 +659,55 @@ exit 2
             with mock.patch.object(sreg, "run") as run:
                 sreg.answer("who", {"who": target}, self.caller_sid)
                 run.assert_called_once_with(["who", target])
+
+    def test_discovery_does_not_join_an_unrecorded_live_session_or_migrate(self):
+        fork = sminos.sibling_module("sminos_fork")
+        for args in (["registry", "-"], ["env"], ["find", "--json", "--read-only", "--", "who knows auth"]):
+            with self.subTest(verb=args[0]):
+                shutil.rmtree(os.path.join(self.proj.home, "log"), ignore_errors=True)
+                sminos.forget_caches()
+                with mock.patch.object(fork, "ask_model", return_value=SimpleNamespace(text='{"matches": []}')), \
+                        mock.patch.object(sminos, "migrate", wraps=sminos.migrate) as migration, \
+                        mock.patch.object(sys, "stdin", io.StringIO("{}")), contextlib.redirect_stdout(io.StringIO()):
+                    if args[0] == "find":
+                        with self.assertRaises(SystemExit) as done:
+                            sminos.main(args)
+                        self.assertEqual(done.exception.code, sminos.EXIT_UNKNOWN)
+                    else:
+                        sminos.main(args)
+                self.assertEqual(sminos.log_read(self.proj), [])
+                migration.assert_not_called()
+
+    def test_registry_and_spawn_qualify_reserved_alias(self):
+        rc, out, err = self.run_cli("spawn", "--thread", "--alias", "here", "--within", "10", "--", "-",
+                                    stdin_text="test", extra_env={"SMINOS_THREAD_ACK_GRACE": "0.8"})
+        self.assertEqual(rc, 0, out + err)
+        result = json.loads(out)
+        self.assertEqual(self.run_cli("thread-ack", result["request"])[0], 0)
+        expected = "@%s/here" % self.proj.id
+        self.assertEqual(result["address"], expected)
+        # The launch stand-in reports a job, not a live engine record. Show the new session as running.
+        session_file = os.path.join(self.home, ".claude", "sessions", "%d.json" % os.getpid())
+        sminos.write_json(session_file, dict(sminos.json_at(session_file), sessionId=result["session"], name="here"))
+        for request in ({}, {"who": "self"}):
+            with self.subTest(request=request):
+                rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps(request),
+                                            extra_env={"CLAUDE_CODE_SESSION_ID": result["session"]})
+                self.assertEqual(rc, 0, err)
+                self.assertIn(expected, out)
+                self.assertNotIn("@here", out)
+
+    def test_row_address_qualifies_spaces_and_falls_back_to_full_uuid(self):
+        member = sminos.member_row(self.proj, self.caller_sid)._replace(alias="two words")
+        qualified = '@"%s/two words"' % self.proj.id
+        full = "@%s/%s" % (self.proj.id, self.caller_sid)
+        # A reserved alias keeps its project qualifier even if only the full id is unambiguous there.
+        with mock.patch.object(sminos, "addresses_session", side_effect=lambda tag, sid: tag in (full, "@" + member.short)):
+            self.assertEqual(sminos.row_address(member._replace(alias="here"), self.proj), full)
+        for expected in (qualified, full):
+            with self.subTest(expected=expected), mock.patch.object(
+                    sminos, "addresses_session", side_effect=lambda tag, sid: tag in (expected, "@" + sid)):
+                self.assertEqual(sminos.row_address(member, self.proj), expected)
 
     def test_registry_views_and_validation(self):
         # who: self

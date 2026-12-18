@@ -286,6 +286,38 @@ class SubagentMessagingTests(unittest.TestCase):
         # Main inbox received nothing
         self.assertEqual(len(ib_alice.frames), 0)
 
+    def test_subagent_addresses_do_not_follow_a_continuation(self):
+        former = "11111111-1111-4111-8111-111111111111"
+        successor = "22222222-2222-4222-8222-222222222222"
+        sender = "33333333-3333-4333-8333-333333333333"
+        sminos.lifecycle(self.proj, former, "joined", **sminos.joined_fields(
+            "alice", "interactive", self.repo, "", "", "", "", "user", session=former))
+        sminos.lifecycle(self.proj, former, "retired", reason="continued", to=successor)
+        inbox = self.add_live_session(self.proj, successor, "alice")
+        self.add_live_session(self.proj, sender, "bob")
+        fb = self.add_bridge(successor, lambda req: (200, {"ok": True, "result": {"sent": True}}))
+        member = sminos.member_row(self.proj, successor)
+        self.assertIn(former, member.former)
+        rc, out, err = self.run_cli("say", "--to", f"@{self.proj.id}/{former}.a1", "--require-session",
+                                    "only for the old session", sid=sender)
+        self.assertEqual(rc, sminos.EXIT_UNKNOWN, out + err)
+        self.assertFalse(sminos.log_read(self.proj, kinds=("say",)))
+        self.assertEqual(fb.received, [])
+        self.assertEqual(inbox.frames, [])
+
+        # The same stale address cannot enter via a channel or be replayed from an old channel log.
+        thread = member.thread or former
+        with mock.patch.object(channels, "_refuse_uncarried"), \
+                mock.patch.object(channels, "roster", return_value=[(self.proj, member)]), \
+                mock.patch.object(channels, "thread_of_row", return_value=(thread, successor)), \
+                redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as refused:
+            channels.agent_entry(self.proj, former)
+        self.assertEqual(refused.exception.code, sminos.EXIT_UNKNOWN)
+        owing = channels.Owing(self.proj, thread, successor, {}, self.proj, member, None)
+        event = {"writer": sminos.writer_id(sender), "seq": 1,
+                 "to": [{"thread": thread, "session": former, "agent": "a1"}]}
+        self.assertTrue(channels.agent_stale(owing, event))
+
     def test_definite_refusal_falls_back_to_main_and_ambiguous_never_double_delivers(self):
         s_alice = "11111111-1111-4111-8111-111111111112"
         s_bob = "22222222-2222-4222-8222-222222222223"
@@ -336,6 +368,63 @@ class SubagentMessagingTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(len(ib_alice.frames), 0)
         self.assertEqual(res["outcomes"], [(ev, "sent?")])
+
+    def test_unreadable_handoff_blocks_daemon_and_send_without_rewriting(self):
+        sid = "11111111-1111-4111-8111-111111111111"
+        writer = sminos.writer_id("22222222-2222-4222-8222-222222222222")
+        inbox = self.add_live_session(self.proj, sid, "alice")
+        fb = self.add_bridge(sid, lambda req: (200, {"ok": False, "code": "refused", "error": "stopped"}))
+        member = sminos.member_row(self.proj, sid)
+        event = sminos.log_append(self.proj, writer, "say", **{
+            "from": "bob", "to": [{"session": sid, "alias": "alice", "agent": "a1"}],
+            "text": f"{sminos.agent_label('a1')}\nnever replay"})
+        sminos.delivered_handoff(self.proj, sid, writer, event["seq"])
+        path = os.path.join(self.proj.home, "delivered", sid + ".json")
+        before = sminos.json_at(path)
+        read = sminos.json_at
+
+        def fail_fence(name):
+            if name == path:
+                raise OSError("lost access")
+            return read(name)
+
+        for mode in ("daemon", "send"):
+            with self.subTest(mode=mode), mock.patch.object(sminos, "json_at", side_effect=fail_fence):
+                if mode == "daemon":
+                    result = sminos.deliver_next(self.proj, member, due=True)
+                    self.assertEqual(result["outcomes"], [])
+                else:
+                    delivery = sminos.SendDelivery(self.proj, sid, writer, event)
+                    try:
+                        if not delivery.held:
+                            delivery.push(sminos.peer_for_session(sid), sid, live=True)
+                        self.assertIn("cannot be read", delivery.held or "")
+                        self.assertEqual(delivery.queue, [])
+                    finally:
+                        delivery.release()
+                self.assertEqual(read(path), before)
+                self.assertEqual(fb.received, [])
+                self.assertEqual(inbox.frames, [])
+
+    def test_handoff_refuses_existing_or_unreadable_fence(self):
+        sid = "11111111-1111-4111-8111-111111111111"
+        writer = sminos.writer_id("22222222-2222-4222-8222-222222222222")
+        for outcome in ("sent?", "sent"):
+            sminos.delivered_handoff(self.proj, sid, writer, 1, outcome)
+            with self.subTest(outcome=outcome), self.assertRaises(ValueError):
+                sminos.delivered_handoff(self.proj, sid, writer, 1)
+            self.assertEqual(sminos.delivered_load(self.proj, sid)[writer]["pushed"], [1, outcome])
+        path = os.path.join(self.proj.home, "delivered", sid + ".json")
+        for contents in ("{", "[]"):
+            with open(path, "w") as f:
+                f.write(contents)
+            with self.subTest(contents=contents), self.assertRaises(sminos.PositionsUnread):
+                sminos.delivered_handoff(self.proj, sid, writer, 1)
+        os.unlink(path)
+        os.symlink("missing", path)
+        with self.assertRaises(sminos.PositionsUnread):
+            sminos.delivered_handoff(self.proj, sid, writer, 1)
+        self.assertTrue(os.path.islink(path))
 
     def test_send_delivery_settles_persisted_agent_handoff_before_next_send(self):
         alice = "11111111-1111-4111-8111-111111111111"

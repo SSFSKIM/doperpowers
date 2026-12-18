@@ -2751,14 +2751,14 @@ def speak(channel, a, session, tags, on_append=None, held_out=None, failures_out
 
 
 def agent_entry(channel, session):
-    """(the `to` entry, (project, member)) of the roster's row holding or continuing `session`, else exit 4."""
+    """(the `to` entry, (project, member)) of the roster's row holding `session`, else exit 4."""
     found = sminos.known_project(channel.id)
     if found is None:
         sminos.die("no channel '%s' is known on this machine" % channel.name, sminos.EXIT_UNKNOWN)
     channel = found
     _refuse_uncarried(channel, "say into")
     for p, m in roster(channel):
-        if m.state != "retired" and not sminos.has_ended(m) and (m.session == session or session in m.former):
+        if m.state != "retired" and not sminos.has_ended(m) and m.session == session:
             got = thread_of_row(p, m)
             if got is not None:
                 return {"session": got[1], "alias": m.alias, "thread": got[0]}, (p, m)
@@ -4051,11 +4051,11 @@ def owed(d, events, record=None):
 
 
 def agent_stale(o, e):
-    """Whether `e` is for a subagent of a session that is neither `o.session` nor one it continues (`former`)."""
+    """Whether `e` is for another session’s subagent, even across a continuation."""
     entry = sminos.agent_target(e, o.thread)
     if entry is None:
         return False
-    if entry.get("session") == o.session or entry.get("session") in tuple(o.member.former):
+    if entry.get("session") == o.session:
         return False
     sminos.daemon_log("delivery: %s is for subagent %s of session %s, which thread %s no longer holds: settled stale, "
                       "pushed to none" % (sminos.event_ref(e), entry["agent"], str(entry.get("session"))[:8],
