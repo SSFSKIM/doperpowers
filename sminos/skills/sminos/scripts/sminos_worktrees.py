@@ -90,37 +90,113 @@ def said(p):
     return ((p.stderr or p.stdout or "").strip().splitlines() or ["exit %d" % p.returncode])[-1]
 
 
-def worktrees(cwd):
-    """[{path, branch, locked, bare, prunable}] of the repository `cwd` is in, the main working tree first (`branch`
-    "" for a detached one); None outside git."""
-    p = git(cwd, "worktree", "list", "--porcelain")
-    if p.returncode != 0:
-        return None
-    out, cur = [], None
-    for line in p.stdout.splitlines():
-        key, _, value = line.partition(" ")
-        if key == "worktree":
-            cur = {"path": value, "branch": "", "locked": None, "bare": False, "prunable": False}
-            out.append(cur)
-        elif cur is not None and key == "branch":
-            cur["branch"] = value[len("refs/heads/"):] if value.startswith("refs/heads/") else value
-        elif cur is not None and key == "locked":
-            cur["locked"] = value
-        elif cur is not None and key == "bare":
-            cur["bare"] = True
-        elif cur is not None and key == "prunable":
-            cur["prunable"] = True
-    return out
+def _read_text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _parse_head_branch(head_text):
+    if head_text.startswith("ref: refs/heads/"):
+        return head_text[len("ref: refs/heads/"):]
+    return ""
+
+
+def common_git_dir_of(cwd):
+    """Absolute common git directory for `cwd` (touches only `cwd`), or "" outside git."""
+    if not cwd or not os.path.isdir(cwd):
+        return ""
+    p = git(cwd, "rev-parse", "--git-common-dir")
+    if p.returncode != 0 or not p.stdout.strip():
+        return ""
+    raw = p.stdout.strip()
+    return raw if os.path.isabs(raw) else os.path.abspath(os.path.join(cwd, raw))
+
+
+def _is_bare_common(cgd):
+    p = git(cgd, "--git-dir", cgd, "config", "--bool", "--get", "core.bare")
+    return p.returncode == 0 and p.stdout.strip() == "true"
 
 
 def main_root(cwd):
-    """The main working tree of the repository `cwd` is in (git's first worktree); Refused outside one."""
-    trees = worktrees(cwd)
-    if not trees:
+    """The main working tree of the repository `cwd` is in, discovered via targeted
+    git queries on `cwd` alone (never calling `git worktree list`, which probes
+    every unrelated linked checkout including protected folders); Refused outside git
+    or in a bare repository."""
+    if not cwd or not os.path.isdir(cwd):
         raise Refused("%s is in no git repository, and a worktree is a git checkout's" % cwd)
-    if trees[0]["bare"]:
+    cgd = common_git_dir_of(cwd)
+    if not cgd or not os.path.isdir(cgd):
+        raise Refused("%s is in no git repository, and a worktree is a git checkout's" % cwd)
+    if _is_bare_common(cgd):
         raise Refused("%s is in a bare repository, which has no main checkout to put .claude/worktrees under" % cwd)
-    return trees[0]["path"]
+    # Standard repository: <main_root>/.git
+    if os.path.basename(cgd) == ".git":
+        return os.path.dirname(cgd)
+    # Separate git dir / submodule: check core.worktree, else show-toplevel when inside main checkout
+    wt_cfg = git(cgd, "--git-dir", cgd, "config", "--get", "core.worktree")
+    if wt_cfg.returncode == 0 and wt_cfg.stdout.strip():
+        raw = wt_cfg.stdout.strip()
+        return raw if os.path.isabs(raw) else os.path.abspath(os.path.join(cgd, raw))
+    top = git(cwd, "rev-parse", "--show-toplevel")
+    if top.returncode == 0 and top.stdout.strip():
+        return top.stdout.strip()
+    raise Refused("%s is in a bare repository, which has no main checkout to put .claude/worktrees under" % cwd)
+
+
+def registered_worktrees(root, refused_fn=None):
+    """Read linked worktree registrations directly from `<common_git_dir>/worktrees/`
+    without running `git worktree list` or probing any external checkout path.
+    Entries whose recorded checkout path matches `refused_fn` are skipped before
+    any filesystem call touches them."""
+    cgd = common_git_dir_of(root)
+    if not cgd:
+        return []
+    wt_admin = os.path.join(cgd, "worktrees")
+    if not os.path.isdir(wt_admin):
+        return []
+    out = []
+    try:
+        names = sorted(os.listdir(wt_admin))
+    except OSError:
+        return []
+    for item in names:
+        gdir = os.path.join(wt_admin, item)
+        if not os.path.isdir(gdir):
+            continue
+        raw_gd = _read_text(os.path.join(gdir, "gitdir"))
+        if not raw_gd:
+            continue
+        gd_path = raw_gd if os.path.isabs(raw_gd) else os.path.abspath(os.path.join(gdir, raw_gd))
+        wt_path = os.path.dirname(gd_path) if os.path.basename(gd_path) == ".git" else gd_path
+        if refused_fn is not None and refused_fn(wt_path):
+            continue
+        head = _read_text(os.path.join(gdir, "HEAD"))
+        lock_file = os.path.join(gdir, "locked")
+        locked = _read_text(lock_file) if os.path.lexists(lock_file) else None
+        out.append({"path": wt_path, "branch": _parse_head_branch(head), "locked": locked,
+                    "gitdir": gdir, "bare": False, "prunable": False})
+    return out
+
+
+def worktrees(cwd):
+    """[{path, branch, locked, bare, prunable}] of the repository `cwd` is in,
+    reading metadata directly from `<common_git_dir>/worktrees/` (never touching
+    unrelated linked worktrees); None outside git."""
+    cgd = common_git_dir_of(cwd)
+    if not cgd or not os.path.isdir(cgd):
+        return None
+    bare = _is_bare_common(cgd)
+    try:
+        mroot = cgd if bare else main_root(cwd)
+    except Refused:
+        return None
+    head = _read_text(os.path.join(cgd, "HEAD"))
+    main_entry = {"path": mroot, "branch": _parse_head_branch(head), "locked": None,
+                  "gitdir": cgd, "bare": bare, "prunable": False}
+    return [main_entry] + registered_worktrees(mroot)
 
 
 def same(a, b):
@@ -167,8 +243,16 @@ def worktree_lock(locks_dir, root, name):
 
 
 def entry(root, path, refused_fn=None):
-    return next((t for t in worktrees(root) or []
-                 if not (refused_fn is not None and refused_fn(t["path"])) and same(t["path"], path)), None)
+    """Find the registered worktree entry matching `path` via direct gitdir metadata
+    (skipping protected registrations before touching their paths)."""
+    for t in registered_worktrees(root, refused_fn=refused_fn):
+        if same(t["path"], path):
+            return t
+    if not (refused_fn is not None and refused_fn(root)) and same(root, path):
+        cgd = common_git_dir_of(root)
+        return {"path": root, "branch": _parse_head_branch(_read_text(os.path.join(cgd, "HEAD"))) if cgd else "",
+                "locked": None, "gitdir": cgd, "bare": False, "prunable": False}
+    return None
 
 
 def launch_object(settings):
@@ -247,17 +331,6 @@ def git_dir_of(path):
     return p.stdout.strip() if p.returncode == 0 else ""
 
 
-def common_git_dir_of(root):
-    """Absolute common git directory for `root`, or "" if git cannot read it."""
-    if not root or not os.path.isdir(root):
-        return ""
-    p = git(root, "rev-parse", "--git-common-dir")
-    if p.returncode != 0 or not p.stdout.strip():
-        return ""
-    raw = p.stdout.strip()
-    return raw if os.path.isabs(raw) else os.path.abspath(os.path.join(root, raw))
-
-
 def _pre_init_path(root, name):
     """Pre-registration setup sentinel under the main repo's common git dir,
     written before `git worktree add --no-checkout` and cleared only after
@@ -312,33 +385,35 @@ def _rel_under(child, parent):
 
 
 def managed_checkout_of(cwd, refused_fn=None):
-    """If `cwd` lies inside a `.claude/worktrees/<name>` checkout registered by git,
-    return `(main_root, name)` so ordinary spawns inside it acquire the same per-worktree
-    lock as `--worktree` and `retire`; otherwise return `("", "")`. Never probes
-    unrelated or protected-folder worktree entries."""
+    """If `cwd` lies inside a managed checkout under `<main_root>/.claude/worktrees/`
+    (even when `.claude/worktrees` is a symlink to another directory), return
+    `(main_root, name)` using targeted git queries on `cwd` alone — never running
+    `git worktree list` or probing unrelated linked worktrees."""
     if not cwd or (refused_fn is not None and refused_fn(cwd)):
         return "", ""
     mroot = main_root_or(cwd)
-    if not mroot:
+    if not mroot or (refused_fn is not None and refused_fn(mroot)):
         return "", ""
     wt_base = os.path.join(mroot, SUFFIX)
+    if refused_fn is not None and refused_fn(wt_base):
+        return "", ""
     if not os.path.isdir(wt_base):
         return "", ""
     wt_base_real = os.path.realpath(wt_base)
-    marker = SUFFIX.lower()
-    for e in worktrees(mroot) or []:
-        raw_ep = e["path"]
-        if refused_fn is not None and refused_fn(raw_ep):
-            continue
-        # Filter without touching unrelated linked worktrees outside .claude/worktrees
-        if marker not in os.path.normpath(raw_ep).lower():
-            continue
-        if not inside(raw_ep, wt_base_real) or same(raw_ep, wt_base_real):
-            continue
-        if inside(cwd, raw_ep):
-            rel = _rel_under(raw_ep, wt_base_real)
-            if rel and rel not in (".", "..") and not rel.startswith(".." + os.sep):
-                return mroot, rel
+    if refused_fn is not None and refused_fn(wt_base_real):
+        return "", ""
+    top_p = git(cwd, "rev-parse", "--show-toplevel")
+    top = top_p.stdout.strip() if top_p.returncode == 0 else ""
+    if top and not (refused_fn is not None and refused_fn(top)) and inside(top, wt_base_real) and not same(top, wt_base_real):
+        rel = _rel_under(top, wt_base_real)
+        if rel and rel not in (".", "..") and not rel.startswith(".." + os.sep):
+            return os.path.realpath(mroot), rel
+    # Also catch directories inside `.claude/worktrees/<name>` whose `.git` pointer is missing/broken
+    if inside(cwd, wt_base_real) and not same(cwd, wt_base_real):
+        rel = _rel_under(cwd, wt_base_real)
+        first = rel.split(os.sep, 1)[0] if rel else ""
+        if first and first not in (".", ".."):
+            return os.path.realpath(mroot), first
     return "", ""
 
 
@@ -383,6 +458,18 @@ def make(cwd, name, settings_file="", refused_fn=None):
         if e["branch"] != branch:
             raise Refused("%s is a worktree on %s, not %s: it is not this thread's to reuse; give another --worktree, or "
                           "move it" % (ep, e["branch"] or "a detached HEAD", branch))
+        # Verify the directory on disk is genuinely this intact checkout (not missing .git / prunable / corrupted).
+        if not os.path.lexists(os.path.join(ep, ".git")):
+            raise Refused("%s is registered as a worktree, but its .git pointer is missing: remove it with "
+                          "`git worktree remove --force %s` and retry" % (ep, ep))
+        top_p = git(ep, "rev-parse", "--show-toplevel")
+        actual_gd = git_dir_of(ep)
+        head_p = git(ep, "symbolic-ref", "--short", "-q", "HEAD")
+        if (top_p.returncode != 0 or not same(top_p.stdout.strip(), ep)
+                or not actual_gd or (e.get("gitdir") and not same(actual_gd, e["gitdir"]))
+                or head_p.returncode != 0 or head_p.stdout.strip() != branch):
+            raise Refused("%s is registered for %s, but its checkout is corrupted or unreadable: remove it with "
+                          "`git worktree remove --force %s` and retry" % (ep, branch, ep))
         return ep, False
     if os.path.lexists(path):
         raise Refused("%s is there and is no worktree of %s: move it, or give another --worktree" % (path, root))

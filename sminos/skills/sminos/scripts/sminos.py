@@ -12769,6 +12769,15 @@ def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, s
     copied = said.copied if said is not None else bool(sid and home is not None and home.id != dest.id)
     extra = dict(said.fields) if said is not None else {"from_project": home.id} if copied else {}
     recorded = []
+    queued_members = None
+
+    def _queued_member(r):
+        nonlocal queued_members
+        if said is not None and said.rows:
+            return (said.rows.get(r.get("thread")) or (None, None))[1]
+        if queued_members is None:
+            queued_members = {m.session: m for m in members(dest)} if not is_channel_id(dest.id) else {}
+        return queued_members.get(r.get("session"))
 
     def appended(e, rs):
         if on_append is not None:
@@ -12780,20 +12789,54 @@ def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, s
             print(waits_line(dest, e["writer"]))
             if getattr(a, "body_only", False) and rs:
                 for r in rs:
-                    print("%s: queued (%s)" % (r["alias"], dest.name))
+                    m = _queued_member(r)
+                    if m is not None and not m.local and remote_held(m) and why_of(m) == "read-only":
+                        rline = remote_line(m) or "recorded: %s admits nothing from another machine, and refuses it there" % m.machine
+                        print("%s: %s" % (r["alias"], rline))
+                        if failures_out is not None:
+                            failures_out.append((r["alias"], rline))
+                    else:
+                        print("%s: queued (%s)" % (r["alias"], dest.name))
             return
         print("recorded %s in %s" % (event_ref(e), dest.name))
         recorded.append((e, rs))
     au = audience_module()
-    try:
-        say_appends(dest, sid, kind, recipients, a.text, None if wake else raws, sender, wake, a.notice, extra,
-                    appended)
-    except au.Unreachable as err:
-        die(str(err), EXIT_UNKNOWN)
-    except au.StreamUnknown as err:
-        die("say could not be recorded: %s" % err, 1)
-    except OSError as err:
-        die("say could not be recorded: %s" % err, 1)
+    if failures_out is not None:
+        # Explicit `--to`: keep all-or-nothing audience preflight, then isolate OSError per split so
+        # an append failure on a later split still delivers and reports earlier accepted splits.
+        try:
+            splits = streams_for(dest, sid, recipients, a.text, None if wake else raws)
+        except au.Unreachable as err:
+            die(str(err), EXIT_UNKNOWN)
+        except au.StreamUnknown as err:
+            die("say could not be recorded: %s" % err, 1)
+        note_transcripts(r["session"] for _, _, rs, _ in splits for r in rs)
+        for split_writer, aud, rs, split in splits:
+            fields = {"from": sender, "to": rs if (rs or wake) else "*", "text": split,
+                      **({"notice": a.notice} if a.notice is not None else {})}
+            if wake:
+                fields["wake"] = True
+            fields.update(extra or {})
+            try:
+                keep_stream(dest, split_writer, aud)
+                e = log_append(dest, split_writer, kind, **fields)
+            except OSError as err:
+                warn("say could not be recorded in %s: %s" % (dest.name, err))
+                for r in rs:
+                    print("%s: not recorded (%s)" % (r["alias"], err))
+                    failures_out.append((r["alias"], str(err)))
+                continue
+            appended(e, rs)
+    else:
+        try:
+            say_appends(dest, sid, kind, recipients, a.text, None if wake else raws, sender, wake, a.notice, extra,
+                        appended)
+        except au.Unreachable as err:
+            die(str(err), EXIT_UNKNOWN)
+        except au.StreamUnknown as err:
+            die("say could not be recorded: %s" % err, 1)
+        except OSError as err:
+            die("say could not be recorded: %s" % err, 1)
     if said is not None and said.after:
         print(said.after)
     if recorded and copied and said is None:
@@ -18407,6 +18450,12 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
                 wt_cm.__exit__(None, None, None)
                 unlock(locks)
                 die("spawn: working directory %s no longer exists" % cwd, EXIT_USAGE)
+            wt_checkout = os.path.join(mroot, wt_mod.SUFFIX, wt_in)
+            if wt_mod.is_initializing(wt_checkout, root=mroot, name=wt_in):
+                wt_cm.__exit__(None, None, None)
+                unlock(locks)
+                die("spawn: %s is an incomplete worktree left by an interrupted setup: remove it with "
+                    "`git worktree remove --force %s` and retry" % (wt_checkout, wt_checkout), EXIT_USAGE)
     try:
         if asked is not None:
             spawner = asked.get("by")
@@ -21627,7 +21676,7 @@ def seat_owner_guard(s0, purge, how, thread_id=None, keyed=False):
                        else "%s/%s" % (s0["group"], s0["alias"]))
 
 
-def _retire_worktree_note(s):
+def _retire_worktree_note(s, pre_thread=None):
     """Clean up a sminos-managed worktree under its per-worktree lock once the
     thread has ended, checking creation-token provenance, protected-folder guards,
     positive process-stop evidence (including wake starting grace and a removal-
@@ -21677,7 +21726,7 @@ def _retire_worktree_note(s):
             if held:
                 return "the thread's process still runs"
             threads_mod, wm = threads_module(), wake_module()
-            trec = threads_mod.get(fresh["seat_id"]) or threads_mod.current_record(cur, fresh=True)
+            trec = threads_mod.get(fresh["seat_id"]) or threads_mod.current_record(cur, fresh=True) or pre_thread
             if trec is not None and wm.starting(trec, cur) is not None:
                 job = threads_mod.waking(trec, cur).get("job") or {}
                 jshort = str(job.get("short") or "")
@@ -21706,14 +21755,13 @@ def _retire_worktree_note(s):
                     # Strict transcript discovery: fail closed if any project dir or stat is unreadable
                     # (TranscriptIndex.refresh() silently skips unreadable directories).
                     listed = _transcripts_listed(sid)
-                    tpath = max(listed, key=listed.get) if listed else ""
-                    if tpath:
+                    for tpath in listed:
                         with reads_whole() as bad_reads:
                             before = len(bad_reads)
                             eff = launch_cwd(sid, transcript=tpath, fallback="", fresh=True)
                             if len(bad_reads) > before:
                                 return paths, label
-                        if eff:
+                        if eff and eff not in paths:
                             paths.append(eff)
                 except OSError:
                     return paths, label
@@ -21735,8 +21783,11 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
                              keyed=keyed is not None)
     locks, s = locked_fresh(s0, "retire", session, keyed=keyed is not None)
     try:
+        threads_mod = threads_module()
+        pre_thread = threads_mod.get(s["seat_id"]) or (
+            threads_mod.current_record(s["current"], fresh=True) if s.get("current") else None)
         ended = end_and_stop(s, purge, asked, thread_id=thread_id, keyed=keyed)
-        wt_note = _retire_worktree_note(s)
+        wt_note = _retire_worktree_note(s, pre_thread=pre_thread)
         if purge:
             print("purged %s/%s [%s] from the registry (session transcript left intact)%s" % (
                 s["group"], s["alias"], s["seat_id"], wt_note))

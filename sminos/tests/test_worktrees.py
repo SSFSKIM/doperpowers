@@ -571,5 +571,48 @@ class Retired(Repo):
         self.assertFalse(os.path.exists(self.path("nogd")))
 
 
+    def test_no_global_worktree_list_symlinked_parent_and_corrupted_reuse_refused(self):
+        # 1. Verify no global `git worktree list` runs during discovery, make, entry, or retire
+        git_calls = []
+        real_git = wt.git
+
+        def spy_git(cwd, *args):
+            git_calls.append(args)
+            return real_git(cwd, *args)
+
+        with mock.patch.object(wt, "git", side_effect=spy_git):
+            path, managed = wt.make(self.work, "nolist")
+            self.assertTrue(managed)
+            self.assertEqual(wt.managed_checkout_of(path)[1], "nolist")
+            tok = wt.read_token(path)
+            seat = {"seat_id": "s1", "worktree": "nolist", "cwd": path, "alias": "a",
+                    "worktree_managed": True, "worktree_token": tok}
+            note = wt.retired_note(seat, True, locked_root=self.work, require_token=True)
+            self.assertIn("was clean and is removed", note)
+        self.assertFalse(any(a[:2] == ("worktree", "list") for a in git_calls),
+                         "global git worktree list must never run: %r" % (git_calls,))
+
+        # 2. Corrupted/prunable checkout (missing .git) is refused on reuse rather than silently accepted
+        bad_path, _ = wt.make(self.work, "corrupt")
+        os.rename(os.path.join(bad_path, ".git"), os.path.join(bad_path, ".git.moved"))
+        with self.assertRaises(wt.Refused) as cm:
+            wt.make(self.work, "corrupt")
+        self.assertIn(".git pointer is missing", str(cm.exception))
+        os.rename(os.path.join(bad_path, ".git.moved"), os.path.join(bad_path, ".git"))
+
+        # 3. Symlinked `.claude/worktrees` directory to a differently named location still locks & detects
+        ext_repo = os.path.join(self.tmp, "sym-repo")
+        os.makedirs(ext_repo)
+        git(ext_repo, "init", "-q")
+        commit(ext_repo, "init")
+        ext_store = os.path.join(self.tmp, "external-wt-pool")
+        os.makedirs(ext_store)
+        os.makedirs(os.path.join(ext_repo, ".claude"), exist_ok=True)
+        os.symlink(ext_store, os.path.join(ext_repo, ".claude", "worktrees"))
+        sym_wt, sym_managed = wt.make(ext_repo, "sym1")
+        self.assertTrue(sym_managed)
+        self.assertEqual(wt.managed_checkout_of(sym_wt), (os.path.realpath(ext_repo), "sym1"))
+
+
 if __name__ == "__main__":
     unittest.main()

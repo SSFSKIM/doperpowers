@@ -836,5 +836,106 @@ class ReviewHardening(BaseRig):
         self.assertIn("bob: sent", out_iso)
 
 
+    def test_round3_purge_grace_multi_config_relocation_and_ordinary_incomplete(self):
+        # 1. `retire --purge` during accepted wake starting grace preserves checkout & never recreates seat file
+        rc, out, err, l = self.mock_spawn("wt-pg", "work", "--worktree", "feat-pg")
+        self.assertEqual(rc, 0, out + err)
+        wt_pg = os.path.join(self.repo, ".claude", "worktrees", "feat-pg")
+        with mock.patch.object(sminos, "process_holds", return_value=(False, True)), \
+                mock.patch.object(sminos.wake_module(), "starting", return_value={"short": "12345678"}), \
+                mock.patch.object(sminos, "job_of", return_value=(True, {"state": "working"})):
+            rc_p, out_p, err_p = self.run_cli("retire", "--purge", "wt-pg")
+        self.assertEqual(rc_p, 0, out_p + err_p)
+        self.assertIn("starting grace", out_p)
+        self.assertTrue(os.path.isdir(wt_pg), "purge must keep worktree while accepted wake is in starting grace")
+        self.assertFalse(os.path.exists(sminos.meta_path(l["sid"])), "purged seat file must not be recreated")
+
+        # 2. Newer transcript copy in another config cannot hide relocation into the checkout
+        rc2, out2, err2, l2 = self.mock_spawn("wt-mc", "work", "--worktree", "feat-mc")
+        self.assertEqual(rc2, 0, out2 + err2)
+        wt_mc = os.path.join(self.repo, ".claude", "worktrees", "feat-mc")
+        other_sid = self.seed_member("reloc-peer")
+        cfg1_dir = os.path.join(sminos.session_config_dir(other_sid), "projects", "p1")
+        cfg2_dir = os.path.join(self.tmp, "other-cfg", "projects", "p2")
+        os.makedirs(cfg1_dir, exist_ok=True)
+        os.makedirs(cfg2_dir, exist_ok=True)
+        t1 = os.path.join(cfg1_dir, other_sid + ".jsonl")
+        t2 = os.path.join(cfg2_dir, other_sid + ".jsonl")
+        with open(t1, "w") as f:
+            f.write(json.dumps({"type": "user", "cwd": self.repo}) + "\n")
+            f.write(json.dumps({"type": "relocated", "sessionId": other_sid, "relocatedCwd": wt_mc}) + "\n")
+        with open(t2, "w") as f:
+            f.write(json.dumps({"type": "user", "cwd": self.tmp}) + "\n")
+        os.utime(t1, (1000, 1000))
+        os.utime(t2, (2000, 2000))
+        with mock.patch.object(sminos, "process_holds", return_value=(False, True)), \
+                mock.patch.object(sminos, "_transcripts_listed", return_value={t1: 1000.0, t2: 2000.0}):
+            note_mc = sminos._retire_worktree_note(sminos.reload_seat(l2["sid"]))
+        self.assertIn("reloc-peer", note_mc)
+        self.assertTrue(os.path.isdir(wt_mc), "newer copy in another config must not hide relocation")
+
+        # 3. Ordinary `spawn --cwd <incomplete worktree>` refuses under the worktree lock
+        bare_wt = os.path.join(self.repo, ".claude", "worktrees", "inc-ord")
+        _git(self.repo, "worktree", "add", "--no-checkout", "-b", "worktree-inc-ord", bare_wt, "HEAD")
+        pre = wt._pre_init_path(self.repo, "inc-ord")
+        with open(pre, "w") as f:
+            f.write("initializing\n")
+        try:
+            rc_inc, out_inc, err_inc, _ = self.mock_spawn("ord-child", "work", "--cwd", bare_wt)
+        finally:
+            os.unlink(pre)
+            _git(self.repo, "worktree", "remove", "--force", bare_wt)
+        self.assertEqual(rc_inc, 2, out_inc + err_inc)
+        self.assertIn("incomplete worktree", err_inc)
+
+    def test_round3_split_append_failure_delivers_accepted_and_queued_remote_readonly_exits_5(self):
+        s_a = self.seed_member("alice")
+        s_b = self.seed_member("bob")
+
+        # 1. Two audience splits: split 1 appends & delivers (`alice: sent`), split 2 fails with OSError (`bob: not recorded`), exit 5
+        fake_splits = [
+            ("testhost/w1", {}, [{"session": s_a, "alias": "alice"}], "split body"),
+            ("testhost/w2", {}, [{"session": s_b, "alias": "bob"}], "split body"),
+        ]
+        real_append = sminos.log_append
+
+        def fail_second_split(dest, writer, kind, **fields):
+            if writer == "testhost/w2":
+                raise OSError("disk full on stream 2")
+            return real_append(dest, writer, kind, **fields)
+
+        def ok_deliver(dest, member, due=True, owing=None):
+            return {"outcomes": [(sminos.log_read(dest)[-1], "sent")]}
+
+        with mock.patch.object(sminos, "streams_for", return_value=fake_splits), \
+                mock.patch.object(sminos, "keep_stream"), \
+                mock.patch.object(sminos, "log_append", side_effect=fail_second_split), \
+                mock.patch.object(sminos, "deliver_next", side_effect=ok_deliver):
+            rc_sp, out_sp, err_sp = self.run_cli("say", "--to", "@alice @bob", "split body")
+        self.assertEqual(rc_sp, sminos.EXIT_PARTIAL, out_sp + err_sp)
+        self.assertIn("alice: sent", out_sp)
+        self.assertIn("bob: not recorded", out_sp)
+        self.assertNotIn("nothing was sent", out_sp)
+
+        # 2. Queued seq=None write to remote published read-only member reports refusal and exits 5 (not 0)
+        r_sid = str(uuidlib.uuid4())
+        rw = "other-mac/%s" % r_sid
+        sminos.log_append(self.proj, rw, "joined", session=r_sid, alias="remq", name_source="user",
+                          machine="other-mac", cwd="/w", worktree="", role="", seat="", by="",
+                          session_kind="seat", repo="repo", branch="main", thread=r_sid)
+        sminos.log_append(self.proj, rw, "state", session=r_sid, state="stopped",
+                          machine="other-mac", wake="held", why="read-only")
+        sminos.forget_caches()
+
+        def queued_append(dest, writer, kind, **fields):
+            return {"writer": writer, "seq": None, "kind": kind, **fields}
+
+        with mock.patch.object(sminos, "log_append", side_effect=queued_append):
+            rc_qr, out_qr, err_qr = self.run_cli("say", "--to", "@remq", "queued to ro")
+        self.assertEqual(rc_qr, sminos.EXIT_PARTIAL, out_qr + err_qr)
+        self.assertIn("refuses it there", out_qr)
+        self.assertNotIn("nothing was sent", out_qr)
+
+
 if __name__ == "__main__":
     unittest.main()
