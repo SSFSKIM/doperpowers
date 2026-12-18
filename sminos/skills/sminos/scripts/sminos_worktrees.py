@@ -120,35 +120,51 @@ def _gitdir_branch(gdir):
     return ""
 
 
-def _path_refused(path, refused_fn):
-    """Lexically check `path` and every symlink target along its ancestors with
-    `refused_fn` BEFORE descending into or statting a protected target."""
+def _path_refused(path, refused_fn, max_links=40):
+    """Lexically check `path` and every chained symlink target along its components
+    with `refused_fn` BEFORE descending into or statting any protected target.
+    Fails closed (returns True) on symlink loops or unreadable links."""
     if refused_fn is None or not path:
         return False
     if refused_fn(path):
         return True
-    cur = os.path.abspath(path)
-    parts = []
-    while True:
-        head, tail = os.path.split(cur)
-        if not tail:
-            break
-        parts.append(tail)
-        cur = head
-    built = cur
-    for part in reversed(parts):
-        built = os.path.join(built, part)
+    pending = list(os.path.abspath(path).split(os.sep))
+    # Preserve leading root `/`
+    built = os.sep if pending and pending[0] == "" else ""
+    queue = [part for part in pending if part]
+    links = 0
+    while queue:
+        part = queue.pop(0)
+        if part == ".":
+            continue
+        if part == "..":
+            built = os.path.dirname(built) or os.sep
+            if refused_fn(built):
+                return True
+            continue
+        built = os.path.join(built, part) if built else part
         if refused_fn(built):
             return True
         if os.path.islink(built):
+            links += 1
+            if links > max_links:
+                return True
             try:
                 target = os.readlink(built)
             except OSError:
                 return True
-            resolved = target if os.path.isabs(target) else os.path.normpath(os.path.join(os.path.dirname(built), target))
-            if refused_fn(resolved):
-                return True
-            built = resolved
+            if os.path.isabs(target):
+                if refused_fn(target):
+                    return True
+                built = os.sep
+                queue = [q for q in target.split(os.sep) if q] + queue
+            else:
+                parent = os.path.dirname(built) or os.sep
+                cand = os.path.normpath(os.path.join(parent, target))
+                if refused_fn(cand):
+                    return True
+                built = parent
+                queue = [q for q in target.split(os.sep) if q] + queue
     return False
 
 
@@ -180,19 +196,22 @@ def main_root(cwd):
         raise Refused("%s is in no git repository, and a worktree is a git checkout's" % cwd)
     if _is_bare_common(cgd):
         raise Refused("%s is in a bare repository, which has no main checkout to put .claude/worktrees under" % cwd)
-    # Standard repository: <main_root>/.git
-    if os.path.basename(cgd) == ".git":
-        return os.path.dirname(cgd)
-    # Separate git dir / submodule: check core.worktree, else only trust --show-toplevel when cwd IS the main checkout
+    # 1. Explicit core.worktree takes precedence (e.g. `git init --separate-git-dir <storage>/.git`).
     wt_cfg = git(cgd, "--git-dir", cgd, "config", "--get", "core.worktree")
     if wt_cfg.returncode == 0 and wt_cfg.stdout.strip():
         raw = wt_cfg.stdout.strip()
         return raw if os.path.isabs(raw) else os.path.abspath(os.path.join(cgd, raw))
+    # 2. When cwd IS the main checkout (its git-dir equals the common git-dir), trust its own --show-toplevel.
     gd = git_dir_of(cwd)
     if gd and same(gd, cgd):
         top = git(cwd, "rev-parse", "--show-toplevel")
         if top.returncode == 0 and top.stdout.strip():
             return top.stdout.strip()
+    # 3. Standard layout `<main_root>/.git` (only when `<main_root>` is actually a git checkout whose gitdir is `cgd`).
+    if os.path.basename(cgd) == ".git":
+        cand = os.path.dirname(cgd)
+        if os.path.isdir(cand) and same(os.path.join(cand, ".git"), cgd):
+            return cand
     raise Refused("%s is a linked worktree of a separate git directory whose main checkout cannot be determined "
                   "(core.worktree is unset)" % cwd)
 
@@ -438,7 +457,7 @@ def _lexical_worktree_ancestor(cwd):
     so an interrupted checkout whose `.git` pointer is missing or broken still resolves
     to its parent repository and worktree name without relying on git inside `cwd`."""
     parts = os.path.normpath(os.path.abspath(cwd)).split(os.sep)
-    for i in range(len(parts) - 2):
+    for i in reversed(range(len(parts) - 2)):
         if parts[i] == ".claude" and parts[i + 1] == "worktrees" and parts[i + 2]:
             parent = os.sep.join(parts[:i]) or os.sep
             return parent, parts[i + 2]
@@ -510,7 +529,7 @@ def base_commit(cwd, settings_file=""):
     return found
 
 
-def make(cwd, name, settings_file="", refused_fn=None):
+def make(cwd, name, settings_file="", refused_fn=None, git_refused_fn=None):
     """The worktree `name` for a thread launched from `cwd`: `(path, managed)`,
     where `managed` is True only when sminos freshly created the checkout
     (False when reusing a pre-existing directory on its branch); Refused,
@@ -526,7 +545,7 @@ def make(cwd, name, settings_file="", refused_fn=None):
     e = entry(root, path, refused_fn=refused_fn)
     if e is not None and os.path.isdir(e["path"]):
         ep = e["path"]
-        if _path_refused(ep, refused_fn):
+        if _path_refused(ep, refused_fn) or (git_refused_fn is not None and git_refused_fn(ep)):
             raise Refused("%s is in a protected folder this process may not access" % ep)
         if is_initializing(ep, root=root, name=name):
             raise Refused("%s is an incomplete worktree left by an interrupted setup: remove it with "
@@ -542,11 +561,12 @@ def make(cwd, name, settings_file="", refused_fn=None):
         actual_gd = git_dir_of(ep)
         head_p = git(ep, "symbolic-ref", "-q", "HEAD")
         commit_p = git(ep, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-        index_p = git(ep, "status", "--porcelain", "--untracked-files=no")
+        has_index = bool(actual_gd and os.path.isfile(os.path.join(actual_gd, "index")))
+        index_p = git(ep, "status", "--porcelain", "--untracked-files=no") if has_index else None
         if (top_p.returncode != 0 or not same(top_p.stdout.strip(), ep)
                 or not actual_gd or (e.get("gitdir") and not same(actual_gd, e["gitdir"]))
                 or head_p.returncode != 0 or head_p.stdout.strip() != "refs/heads/%s" % branch
-                or commit_p.returncode != 0 or index_p.returncode != 0):
+                or commit_p.returncode != 0 or not has_index or index_p.returncode != 0):
             raise Refused("%s is registered for %s, but its checkout, branch commit, or git index is unreadable: "
                           "inspect it before retrying" % (ep, branch))
         return ep, False
@@ -673,8 +693,8 @@ def inside(child, parent):
 
 
 def retired_note(seat, stopped, others=(), unread=(), threads=(), threads_unread=(),
-                 locked_root="", require_token=False, refused_fn=None, extra_cwds=None, removed_out=None,
-                 recheck_stopped=None):
+                 locked_root="", require_token=False, refused_fn=None, git_refused_fn=None, extra_cwds=None,
+                 removed_out=None, recheck_stopped=None):
     """Retire's line for a thread's worktree (C2.5), its leading two spaces
     included; "" for a thread with none. Removes the directory ONLY when:
     - `seat.get("worktree_managed") is True` (positive provenance that sminos
@@ -770,7 +790,7 @@ def retired_note(seat, stopped, others=(), unread=(), threads=(), threads_unread
                 matched = True
         if not matched and safe_name(str(o.get("worktree") or "")) == safe_name(name) and o.get("cwd"):
             ocwd = str(o["cwd"])
-            if _path_refused(ocwd, refused_fn):
+            if _path_refused(ocwd, refused_fn) or (git_refused_fn is not None and git_refused_fn(ocwd)):
                 protected_users.append(label)
             elif os.path.isdir(ocwd) and same(main_root_or(ocwd), root):
                 matched = True

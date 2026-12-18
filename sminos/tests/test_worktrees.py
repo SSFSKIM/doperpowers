@@ -671,5 +671,44 @@ class Retired(Repo):
         self.assertEqual(wt.managed_checkout_of(broken_dir), (os.path.realpath(self.work), "broken-ptr"))
 
 
+    def test_round5_chained_symlinks_missing_index_nested_ancestor_and_dotgit_separate_dir(self):
+        # 1. Chained symlink `.claude/worktrees -> link1 -> Documents/pool` refused lexically
+        r1 = os.path.join(self.tmp, "chain-repo")
+        os.makedirs(r1)
+        git(r1, "init", "-q")
+        commit(r1, "init")
+        docs_pool = os.path.join(self.tmp, "Documents", "chain-pool")
+        os.makedirs(docs_pool)
+        mid_link = os.path.join(self.tmp, "mid-pool-link")
+        os.symlink(docs_pool, mid_link)
+        os.makedirs(os.path.join(r1, ".claude"), exist_ok=True)
+        os.symlink(mid_link, os.path.join(r1, ".claude", "worktrees"))
+        with self.assertRaises(wt.Refused):
+            wt.make(r1, "c1", refused_fn=lambda p: "Documents" in p)
+        self.assertFalse(os.path.exists(os.path.join(docs_pool, "c1")))
+
+        # 2. Missing private index file refuses reuse
+        mi_wt, _ = wt.make(self.work, "noindex")
+        mi_idx = os.path.join(wt.git_dir_of(mi_wt), "index")
+        os.unlink(mi_idx)
+        with self.assertRaises(wt.Refused):
+            wt.make(self.work, "noindex")
+
+        # 3. Nearest enclosing worktree chosen on nested repo broken pointer
+        outer = os.path.join(self.tmp, "outer", ".claude", "worktrees", "outer-wt", "nested")
+        inner = os.path.join(outer, ".claude", "worktrees", "inner-wt")
+        os.makedirs(inner)
+        self.assertEqual(wt._lexical_worktree_ancestor(inner), (os.path.abspath(outer), "inner-wt"))
+
+        # 4. `git init --separate-git-dir <storage>/.git` uses main checkout, not `<storage>`
+        storage = os.path.join(self.tmp, "dotgit-storage")
+        main_dir = os.path.join(self.tmp, "dotgit-main")
+        os.makedirs(storage)
+        os.makedirs(main_dir)
+        git(main_dir, "init", "-q", "--separate-git-dir", os.path.join(storage, ".git"))
+        commit(main_dir, "init")
+        self.assertEqual(os.path.realpath(wt.main_root(main_dir)), os.path.realpath(main_dir))
+
+
 if __name__ == "__main__":
     unittest.main()

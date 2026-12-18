@@ -18429,7 +18429,7 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
                 if mroot:
                     wt_cm = wt_mod.worktree_lock(os.path.join(root(), "locks"), mroot, worktree)
                     wt_cm.__enter__()
-                launch_cwd, wt_managed = wt_mod.make(cwd, worktree, settings, refused_fn=read_refused)
+                launch_cwd, wt_managed = wt_mod.make(cwd, worktree, settings, refused_fn=read_refused, git_refused_fn=git_refused)
                 wt_token = wt_mod.read_token(launch_cwd) if wt_managed else ""
             except wt_mod.Refused as e:
                 if wt_cm is not None:
@@ -21701,7 +21701,7 @@ def _retire_worktree_note(s, pre_thread=None):
     if not cwd:
         return "  NOTE: work is on branch %s — merge or remove its worktree yourself." % branch
     refused_fn = read_refused
-    if read_refused(cwd) or git_refused(cwd):
+    if wt_mod._path_refused(cwd, read_refused) or git_refused(cwd):
         return ("  NOTE: its worktree %s is left in place: %s is in a protected folder this process may not read; "
                 "its branch %s is kept." % (cwd, cwd, branch))
     mroot = wt_mod.main_root_or(cwd)
@@ -21770,7 +21770,8 @@ def _retire_worktree_note(s, pre_thread=None):
         removed_out = []
         note = wt_mod.retired_note(fresh, stopped, others, unread, threads=threads_list, threads_unread=threads_unread,
                                    locked_root=mroot, require_token=True, refused_fn=refused_fn,
-                                   extra_cwds=extra_cwds, removed_out=removed_out, recheck_stopped=check_stopped)
+                                   git_refused_fn=git_refused, extra_cwds=extra_cwds, removed_out=removed_out,
+                                   recheck_stopped=check_stopped)
         if removed_out and reloaded is not None:
             meta_set(fresh["seat_id"], {"worktree_managed": False, "worktree_token": "", "worktree_removed": True},
                      create=False)
