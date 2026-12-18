@@ -64,8 +64,8 @@ class PendingSend(unittest.TestCase):
     def assert_sent_to_target(self):
         self.keys("enter")
         self.run_cli.assert_called_once_with(
-            [sminos.LAUNCHER, "send", self.target.seat["seat_id"], "pending message"],
-            capture_output=True, text=True, timeout=60,
+            [sminos.LAUNCHER, "say", "--to", "@" + self.target.seat["seat_id"], "-"],
+            input="pending message", capture_output=True, text=True, timeout=60,
         )
         self.assertIsNone(self.state["input"])
         self.assertIsNone(self.state["input_target"])

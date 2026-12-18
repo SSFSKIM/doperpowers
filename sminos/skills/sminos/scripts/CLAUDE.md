@@ -25,7 +25,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_jobs.py` — subagents, background jobs and MCP status, from transcript rows and the bridge's and engine's facts.
 - `sminos_marks.py` — Python port of to-human's `<message>` parser (`tests/marks_parity.py`).
 - `sminos_media.py` — a desk upload's files, written link-safely under the session's directory.
-- `sminos_on.py` — `spawn --on <vm>|new`: a session opened on a devcloud VM.
+- `sminos_on.py` — `spawn --on <vm>`: a thread opened on an existing devcloud VM (`--on new` is refused).
 - `sminos_outcomes.py` — outcomes of delivering events written outside this machine, recorded for the hub.
 - `sminos_owed.py` — versioned files of what the uplink still owes the hub across restarts.
 - `sminos_plane.py` — the session plane: presence, subscriptions, transcript indexes and their warmer.
@@ -57,6 +57,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_waiter.py` — one kernel queue for a process's hints and deadlines: kqueue on macOS, epoll with inotify and pidfds on Linux.
 - `sminos_wake.py` — what waking a stopped thread reads and says, with no effects of its own.
 - `sminos_words_act.py` — `sminos words act`, the door of the owner's replies from a surface: a reply recorded once a key, its session resolved by strict reads; its docstring states how the apply finds its own effect.
+- `sminos_worktrees.py` — sminos-managed git worktrees for `spawn --worktree` and clean locked removal on `retire`.
 - `sminos_words.py` — the words door's reply store (the hosted store's H6, G-words): one file a reply under `doors/words/replies/`, never in a log; `sminos.deliver_reply` is its one deliverer, on the endpoint's word.
 
 ## Where to stop and read first

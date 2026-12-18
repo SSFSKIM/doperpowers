@@ -234,26 +234,27 @@ assert_not_contains "$OUT" "a session is not one" "not refused as a session"
 assert_equals "$(seat_on_vm1 w11)" "w11 boss" "the seat is vm1's"
 
 echo "== from a terminal, with the carried flags"
+git -C "$VH/work/x" init -q && git -C "$VH/work/x" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 standin
 set +e
-OUTS="$(cd "$WORK" && printf '%s' "$TASK" | "$SMINOS" spawn w2 - --on vm1 --cwd '~/work/x' --role tester --brief 'its brief' \
-  --worktree wt1 --stamp en_test=1 --model opus --effort high --permission-mode plan 2>"$T/err")"
+OUTS="$(cd "$WORK" && printf '%s' "$TASK" | "$SMINOS" spawn w2 - --on vm1 --cwd '~/work/x' --brief 'its brief' \
+  --worktree wt1 --agent reviewer --stamp en_test=1 --model opus --effort high --permission-mode plan 2>"$T/err")"
 RC=$?
 set -e
 assert_rc 0 "$RC" "spawned from a terminal"
 LAUNCH="$(last_launch)"
-assert_contains "$LAUNCH" 'spawned by\nthe operator.' "the preamble says the operator"
-for want in '"--permission-mode", "plan"' '"--model", "opus"' '"--effort", "high"' '"--worktree", "wt1"' '"-n", "w2"'; do
+assert_contains "$LAUNCH" 'spawned by the operator.' "the preamble says the operator"
+for want in '"--permission-mode", "plan"' '"--model", "opus"' '"--effort", "high"' '"--agent", "reviewer"' '"-n", "w2"'; do
   assert_contains "$LAUNCH" "$want" "the VM's launch carries $want"
 done
 REC="$(python3 -c 'import glob, json, os, sys
 for p in glob.glob(os.path.join(sys.argv[1], "*.json")):
     d = json.load(open(p))
     if d.get("alias") == "w2":
-        print(d.get("role"), d.get("brief"), d.get("en_test"), d.get("cwd"))' "$VS")"
-assert_equals "$REC" "tester its brief 1 $VH/work/x" "role, brief and stamp on the seat, in ~/work/x under vm1's home"
+        print(d.get("agent"), d.get("brief"), d.get("en_test"), d.get("worktree_managed"), d.get("cwd"))' "$VS")"
+assert_equals "$REC" "reviewer its brief 1 True $VH/work/x/.claude/worktrees/wt1" "agent, brief, stamp and managed worktree on the seat"
 
-echo "== a stopped seat is re-filled, a filled one refused"
+echo "== a filled or stopped seat is refused (no implicit refill)"
 standin
 W1_SESSION="$(python3 -c 'import glob, json, os, sys
 print(next(json.load(open(p))["current"] for p in glob.glob(os.path.join(sys.argv[1], "*.json")) if json.load(open(p)).get("alias") == "w1"))' "$VS")"
@@ -262,14 +263,13 @@ printf '{"pid":%s,"sessionId":"%s","name":"w1","nameSource":"user","kind":"bg","
   "$W1_PID" "$W1_SESSION" "$VH/Developer/GitHub/repo" > "$VH/.claude/sessions/w1.json"
 on w1 --on vm1
 assert_rc 4 "$RC" "a filled seat: the VM's exit"
-assert_contains "$OUT" "seat repo/w1 is filled" "its own sentence"
+assert_contains "$OUT" "thread repo/w1 already exists" "its own sentence"
 assert_contains "$OUT" "vm1's sminos answered exit 4" "and the Mac's"
 kill "$W1_PID" 2>/dev/null || true
 wait "$W1_PID" 2>/dev/null || true
 rm -f "$VH/.claude/sessions/w1.json"
 on w1 --on vm1
-assert_rc 0 "$RC" "a stopped seat"
-assert_contains "$OUTS" "seat re-filled on vm1: " "is re-filled"
+assert_rc 4 "$RC" "a stopped/gone seat is also refused (never refilled)"
 
 echo "== the VM's refusals"
 standin
@@ -295,50 +295,20 @@ identity "$VS" vm1 org-2
 on w4 --on vm1
 assert_rc 1 "$RC" "vm1 of another org"
 assert_contains "$OUT" "spawn: this machine is enrolled in another org than the machine that asked" "the VM's sentence"
-standin '{"up": {"name": "vm1"}}'
-on w4 --on new
-assert_rc 1 "$RC" "another org under --on new"
-assert_equals "$(calls)" "up ssh" "is never waited on"
 rm "$VS/daemon/identity.json"
 standin
 on w4 --on vm1
 assert_rc 1 "$RC" "vm1 not enrolled"
 assert_contains "$OUT" "spawn --on: vm1 is not enrolled in the org" "refused in the Mac's words"
 assert_equals "$(seat_on_vm1 w4)" "" "no seat made"
-
-echo "== --on new: the wait for enrollment"
-standin '{"up": {"name": "vm1"}}'
-( n=0; until [ "$(ssh_calls)" -ge 2 ] || [ $n -ge 600 ]; do sleep 0.05; n=$((n + 1)); done
-  identity "$VS" vm1 org-1 ) & PIDS+=("$!")
-SMINOS_ON_ENROLL_POLL=0.3 on w5 --on new
-assert_rc 0 "$RC" "spawned once the VM enrolled"
-assert_contains "$OUT" "vm1 is up and not enrolled in the org yet: waiting up to 11 minutes" "the note"
-assert_equals "$(grep -c 'is up and not enrolled' <<<"$OUT")" "1" "said once"
-# The host enrolls as the second try is under way: that try, or a third, spawns.
-if [[ "$(calls)" == "up ssh ssh" || "$(calls)" == "up ssh ssh ssh" ]]; then pass "tried again on the VM's own word"
-else fail "tried again on the VM's own word: $(calls)"; fi
-FIRST_READY="$(grep -n 'vm1  ready in' <<<"$OUTS" | cut -d: -f1)"
-SPAWN_LINE="$(grep -n 'seat spawned on vm1' <<<"$OUTS" | cut -d: -f1)"
-if [ -n "$FIRST_READY" ] && [ -n "$SPAWN_LINE" ] && [ "$FIRST_READY" -lt "$SPAWN_LINE" ]; then
-  pass "devcloud's lines before the spawn's"; else fail "devcloud's lines before the spawn's"; fi
-assert_contains "$OUT" "vm1 is kept and this session's thread owns it: devcloud vm down vm1 ends it" "and who owns it"
-rm "$VS/daemon/identity.json"
-standin '{"up": {"name": "vm1"}}'
-SMINOS_ON_ENROLL_POLL=0.6 SMINOS_ON_ENROLL_WAIT=0.6 on w6 --on new   # one poll spans the wait: a fast VM side fits no try that the wait cuts short
-assert_rc 1 "$RC" "never enrolled"
-assert_contains "$OUT" "spawn --on new: vm1 did not enroll within 0 minutes: nothing was spawned. Once sminos machines lists it, sminos spawn --on vm1 spawns there. The VM vm1 is kept" "past the bound, kept"
 identity "$VS" vm1 org-1
 
-echo "== --on new: devcloud's refusals and an up that names nothing"
-standin '{"up": {"exit": 4, "lines": ["caps      over the count cap"]}}'
-on w7 --on new
-assert_rc 4 "$RC" "a cap: devcloud's exit"
-assert_contains "$OUT" "pass --vm-confirmed" "the way on"
-assert_equals "$(calls)" "up" "no vm ssh"
-standin '{"up": {"lines": ["created   vm9 (id 1)"]}}'
-on w7 --on new
-assert_rc 1 "$RC" "an up that names no host"
-assert_contains "$OUT" "did not name one host where sminos reads it" "said so"
+echo "== --on new: refused (exit 2) without calling devcloud"
+standin
+on w5 --on new
+assert_rc 2 "$RC" "--on new refused with exit 2"
+assert_contains "$OUT" "devcloud vm up --enroll" "points to devcloud vm up --enroll"
+assert_equals "$(calls)" "" "devcloud never called for --on new"
 
 echo "== what is not known"
 standin '{"ssh_hosts": {"vmold": {"exit": 2}}}'
@@ -356,10 +326,6 @@ printf '{"projects": [], "machines": [{"name": "mini"}], "at": ""}' > "$SMINOS_H
 on w8 --on mini
 assert_contains "$OUT" "mini is a machine of this org that devcloud has no host for. If it is a Mac" "the note for a machine of the org"
 rm "$SMINOS_HOME/daemon/org.json"
-standin '{"up": {"name": "dc-gone-0001"}}'
-on w8 --on new
-assert_contains "$OUT" "the outcome on dc-gone-0001 is not known" "under new, a host ssh does not know"
-assert_contains "$OUT" "The VM dc-gone-0001 is kept and this session's thread owns it" "the kept-VM directions"
 
 echo "== today's call by hand"
 standin
@@ -636,13 +602,13 @@ assert_contains "$OUT" "whether its enrollment carries that project could not be
 assert_not_contains "$OUT" "it is listed here once" "and no promise"
 assert_contains "$OUT" "the time for placing ran out" "its placement: time"
 
-echo "== --worktree onto a seat already in desk, landing in a project vm1 does not carry: no placement at all"
+echo "== --worktree landing in a project vm1 does not carry: no placement at all"
 mkdir -p "$VH/work/stale"   # the engine's checkout: a stale .smns naming another org, a project vm1 does not carry
 printf '{"project": "5e000000-0000-4000-8000-00000000057a", "name": "stale", "remote": "", "hub": {"org": "org-2"}}' \
   > "$VH/work/stale/.smns"
 echo "$VH/work/stale" > "$T/vm1/claude/bg-cwd"
 standin
-on c1 --on vm1 --channel "$DESK" --channel "$OTHERDESK" --worktree wt9
+on c1b --on vm1 --channel "$DESK" --channel "$OTHERDESK"
 rm "$T/vm1/claude/bg-cwd"
 assert_rc 0 "$RC" "the spawn stands"
 assert_contains "$OUT" "which its enrollment does not carry" "G1's note"
@@ -650,10 +616,10 @@ assert_contains "$OUT" "none of the placements asked for (desk, desk) was made: 
 for absent in "channel add" "once it is listed here" ": in desk" "not placed in"; do
   assert_not_contains "$OUT" "$absent" "nothing said of which channels it is in ($absent)"
 done
-C1B="$(seat_session c1)"
-assert_equals "$(stated "$C1B")" "" "no statement under the refill's writer"
+C1B="$(seat_session c1b)"
+assert_equals "$(stated "$C1B")" "" "no statement under the uncarried thread's writer"
 assert_contains "$(python3 -c 'import glob, json, os, sys
-print(next(json.load(open(p)).get("channels") for p in glob.glob(os.path.join(sys.argv[1], "*.json")) if json.load(open(p)).get("alias") == "c1"))' "$VS")" "$DESK" "the seat's record still holds desk"
+print(next(json.load(open(p)).get("channels") for p in glob.glob(os.path.join(sys.argv[1], "*.json")) if json.load(open(p)).get("alias") == "c1"))' "$VS")" "$DESK" "c1's record still holds desk"
 
 echo "== the merge base's sminos as the VM side, onto a seat already in one of two channels asked and in a third"
 OLD="$T/old"
@@ -665,14 +631,14 @@ git -C "$TOP" archive "$MERGE_BASE" sminos | tar -x -C "$OLD"
 held_by() { python3 -c 'import glob, json, os, sys
 print(" ".join(next(json.load(open(p)).get("channels") for p in glob.glob(os.path.join(sys.argv[1], "*.json")) if json.load(open(p)).get("alias") == sys.argv[2])))' "$VS" "$1"; }
 standin
-on c2 --on vm1 --channel "$OTHERDESK"   # by this version: c2 is in desk and the other desk
-assert_equals "$(held_by c2)" "$DESK $OTHERDESK" "(c2 in desk and a third channel)"
+on c2m --on vm1 --channel "$DESK" --channel "$OTHERDESK"   # by this version: c2m is in desk and the other desk
+assert_equals "$(held_by c2m)" "$DESK $OTHERDESK" "(c2m in desk and a third channel)"
 standin "{\"sminos\": \"$OLD/sminos/skills/sminos/scripts/sminos\"}"
-on c2 --on vm1 --channel "$DESK" --channel "$LOBBY"
+on c2m --on vm1 --channel "$DESK" --channel "$LOBBY"
 assert_rc 0 "$RC" "the thread opens"
-assert_equals "$(held_by c2)" "$DESK $OTHERDESK" "the seat still in the two it was in: an older VM changes no membership"
-C2B="$(seat_session c2)"
-assert_contains "$OUT" "spawn completed, but vm1's sminos did not carry out the placements asked for (it predates spawn --channel). Which channels c2#${C2B:0:8} is in is not known here" "the Mac says the VM did not carry them out"
+assert_equals "$(held_by c2m)" "$DESK $OTHERDESK" "the seat still in the two it was in: an older VM changes no membership"
+C2B="$(seat_session c2m)"
+assert_contains "$OUT" "spawn completed, but vm1's sminos did not carry out the placements asked for (it predates spawn --channel). Which channels c2m#${C2B:0:8} is in is not known here" "the Mac says the VM did not carry them out"
 assert_contains "$OUT" "It was told to reach you as @${S:0:8}" "and which address the child was given"
 assert_not_contains "$OUTS" ": in desk" "naming no channel it is in"
 
@@ -734,16 +700,15 @@ SMINOS_ON_ENROLL_POLL=1 SMINOS_ON_ENROLL_WAIT=1 on c8 --on vm1 --channel "$DESK"
 assert_rc 75 "$RC" "the wait's end"
 assert_equals "$(( $(ssh_calls) - CALLS ))" "1" "after one whole try"
 assert_contains "$OUT" "vm1's sminos had kept no welcome of its endpoint within 0 minutes" "its words"
-assert_contains "$OUT" "spawn the seat again with --on vm1 (keep the alias, the task and each --channel; leave out --vm-project and --vm-confirmed" "and the way on"
+assert_contains "$OUT" "spawn the thread again with --on vm1" "and the way on"
 assert_equals "$(launches)" "$BEFORE" "no launch"
 
 echo "== the VM's refusals: an endpoint that serves no channels, a channel it does not carry, the spawner shadowed"
 welcome "$VS" '["access"]'
-standin '{"up": {"name": "vm1"}}'
-on c9 --on new --channel "$DESK"
+standin
+on c9 --on vm1 --channel "$DESK"
 assert_rc 1 "$RC" "refused"
 assert_contains "$OUT" "this machine's endpoint serves no channels" "the VM's line"
-assert_contains "$OUT" "The VM vm1 is kept and this session's thread owns it" "a VM --on new made is said kept, and whose"
 welcome "$VS"
 ROOM_ID=00000003-0000-8000-8000-000000000000
 register "$VS" "$ROOM_ID" room org-2

@@ -62,8 +62,9 @@ shared log, optional lead, and machine pool.
                    # record an untagged note in the project or channel log with an opaque body,
                    waking no one (never routes to a channel lead)
     sminos say      [--in <project|channel>] <text|->     # backwards-compatible inline form:
-                   leading @tags address recipients (@all for live members); untagged records
-                   without waking (or routes to a channel's lead from a terminal)
+                   leading @tags address recipients (@all for live members); untagged a record
+                   nobody is prompted for (but one sent with no session and no --notice, a person's
+                   at a terminal or a script's, which goes to the channel's lead when it has one)
     sminos say      [--org] [--project P,..] [--machine M,..] [--here] [--state W,..] <text|->
                    # selector broadcast (list's filters): wakes every live session of that scope
     sminos say      --notice <program> …                  # a machine's own program speaking
@@ -114,7 +115,8 @@ shared log, optional lead, and machine pool.
     sminos answer   <member> <request> <answer>...        # a question it asked, one answer per question
                    (an option's label or number; multi-select: "1,3"); its async questions too
     sminos sheet    show <member>|--session <id> [--json [--keys K,..]]   # a session's question sheet
-    sminos sheet    answer|dismiss|retract|remove|put|surfaces|version ...
+    sminos sheet    answer|dismiss|retract|put|surfaces|version ...
+    sminos sheet    remove <member>|--session <id>       # a stopped session's sheet (refused while it runs)
     sminos task     assign|revise|withdraw|done|reopen|comment|list|show|waiting|decline|defer|undefer|dismiss ...
                    # the human's task board on this machine
     sminos bridge   --session <id>                        # the bridge mod's child (not for a person to run)
@@ -184,34 +186,26 @@ occupant — is named, as `@short`, `alias#short` or its full id, by the
 session the member is now, unless it runs again: then it is a member of its
 own, and its id names it.
 
-Messaging is one verb, `send`: to a live seat it writes a frame to the
-session's inbox socket — the socket the harness's native cross-session
-SendMessage tool also rides, wrapped in that tool's own envelope — which the
-harness delivers as a peer message (an idle session starts a new turn, a busy
-one reads it at its next tool round); a stopped one is woken first, and the
-frame pushed to it as to a live one. A peer's message always takes the inbox. The owner's
+Messaging is unified under `say` (`--to` for individual sessions, `--broadcast`
+for live sessions, `--log` for untagged notes — all with an opaque body — plus
+backwards-compatible inline `@tags`). To a live member it writes a frame to the
+session's inbox socket (an idle session starts a new turn, a busy one reads it
+at its next tool round); a stopped thread is woken first in the background and
+the frame pushed to it. A peer's message always takes the inbox. The owner's
 (owner_event) takes a session's bridge (the bridge mod) instead, as the
-human's words, submitted once per log event however often it is delivered,
-and a --bg job with no bridge takes it through the engine supervisor's
-`reply`. `resume` is
-the process-level continuation the board pipeline relays through: a wake
-(`claude --bg --resume <id>` with no message, in the environment the
-engine's background launch gives it, not the terminal's it was opened in)
-and the push of its message.
+human's words, submitted once per log event however often it is delivered.
 
 State lives under $SMINOS_HOME (default ~/.claude/sminos; $DAEMON_HOME is the
-older name of the same root and is honored). Records are <seat-id>.json at the
-root — seat id = the first session's uuid — and the board pipeline reads and
-writes them directly under the shared flock file .metalock. A project (a
-committed .smns; else, on an enrolled machine, the repository's remote's
-project, else the machine's own; else the owning git repository) keeps its
-append-only event log, one file per writer, at projects/<id>/log/, with each reader's cursor and
-each recipient's delivery record beside it. Names are [A-Za-z0-9._-]{1,64};
-`human` is the reserved operator identity.
+older name of the same root and is honored). Spawned thread records live at
+<seat-id>.json at the root — id = the thread's session uuid — under the shared
+flock file .metalock. A project keeps its append-only event log, one file per
+writer, at projects/<id>/log/, with each reader's cursor and each recipient's
+delivery record beside it. Names are [A-Za-z0-9._-]{1,64}; `human` and `all`
+are reserved.
 
-Exit codes: 0 ok, 1 harness failure, 2 usage (including `wake`, folded into
-`send`), 4 unknown seat/group, a target `send` cannot reach (not live, or a
-vacant, retired, or gone seat), or a seat that is already filled.
+Exit codes: 0 ok, 1 harness/runtime failure, 2 usage error, 3 held recipient
+(`say --exit-held`), 4 unknown/refused/colliding target or no match (`find`),
+5 partial delivery (`say --to`).
 """
 
 import argparse
@@ -18571,17 +18565,62 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
 
 
 def spawn_provenance(settings, merged, terminal=False, spawner=None):
-    """The machine-held record a spawned session gets before it starts
-    (RL6's rules): its origin, and its owners and reach."""
+    """A spawned session's provenance (sminos_records), fixed at its launch
+    (`terminal`: the last case, whatever runs it; a spawn another machine
+    asked for, whose spawner's session is not this machine's, `spawner`
+    the request's `by`):
+    - for a desk member (a desk RPC's spawn, desk_member): owned by them,
+      their principal, origin `maws` naming them the requester;
+    - from inside a session: its record's owners, proofs, principal and
+      inference copied, origin `sminos-spawn` naming it, provisional when
+      its record is (or when it has none); its access and shares copied
+      too, so a spawn never widens reach (O18 D10), and private with no
+      shares when its record file cannot be read (its policy unknown); the
+      child's policyRev its own, from 0;
+    - from an operator's terminal: the machine's owners, origin
+      `sminos-spawn`; the default policy, as for a desk spawn. A spawn
+      another machine asked for whose `by` names the spawner's whole
+      session id and a machine not this one (MAWS's peer-sessions spec
+      §13 (a)) is that, the record naming the session and its machine
+      beside the origin (`remoteSpawner`, where a copy before S1 does not
+      read it): an address, which grants the spawner nothing here.
+    A seat launched with settings of its own runs on them: its inference is
+    the merged launch file (`merged`), never its content. Otherwise the
+    spawner's slot, or the parent's inference, stands."""
     records = records_module()
-    if terminal or not os.environ.get("CLAUDE_CODE_SESSION_ID"):
-        origin = {"kind": "spawn"}
-        if spawner and spawner.get("session"):
-            origin["spawnerSession"] = spawner["session"]
-            if spawner.get("machine"):
-                origin["spawnerMachine"] = spawner["machine"]
-        return records.terminal_provenance(origin, settings=settings, merged=merged)
-    return records.child_provenance(os.environ["CLAUDE_CODE_SESSION_ID"], settings=settings, merged=merged)
+    route = {"kind": "route", "settingsRef": merged} if settings else None
+    member = "" if terminal else desk_member()
+    caller = "" if terminal else os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if member:
+        return {**records.default_provenance("launch"), "origin": {"kind": "maws", "requester": member},
+                "owners": [member], "ownersProof": desk_proof(), "principal": member,
+                "inference": route or records.slot()}
+    if UUID_RE.fullmatch(caller):
+        parent = records.read(caller)
+        policy = {"access": "private", "shares": []} if parent is None and records.unreadable(caller) \
+            else {k: v for k, v in records.policy_carried(parent or {}).items() if k != "policyRev"}
+        parent = parent or records.default_provenance()
+        return {**{k: parent[k] for k in records.PROVENANCE}, **policy,
+                "origin": {"kind": "sminos-spawn", "spawnerSession": caller},
+                "inference": route or parent["inference"], "source": "launch" if records.is_final(parent) else "default",
+                "basis": "launch"}
+    beside = {}
+    named = (spawner or {}).get("session") if terminal else None
+    machine = (spawner or {}).get("machine")
+    if isinstance(named, str) and UUID_RE.fullmatch(named) and isinstance(machine, str) and machine \
+            and not is_self(machine):
+        # Recorded only with its machine: a reader looks for a spawner named without one on the seat's own.
+        beside["remoteSpawner"] = {"session": named, "machine": machine}
+    return {**records.default_provenance("launch"), "origin": {"kind": "sminos-spawn"}, **beside,
+            "inference": route or records.slot()}
+
+
+# The spawner a spawn another machine asked for names (`--asked-from`'s `by`), as its preamble's {{BY}}.
+SPAWNER_WORDS = '%(alias)s (@%(short)s, in %(project_name)s on %(machine)s; sminos say "@%(short)s …" reaches it)'
+# The same where the request asks for channels (EN.G2's plan, §1): the qualified address, which a channel-mate's
+# alias cannot take (sminos_on.spawner_tag builds `tag`, and hold_to_spawner asks that very tag).
+SPAWNER_WORDS_PLACED = ('%(alias)s (%(tag)s, in %(project_name)s on %(machine)s; sminos say "%(tag)s …" reaches it as '
+                        'it is now; once it has sent you a message, answer by the reply line of its latest message)')
 
 
 def placing_names(asked):
@@ -21054,8 +21093,6 @@ def bound_target(a):
     session = a.session.strip().lower()
     if not UUID_RE.fullmatch(session):
         die("send --session takes a whole session id, not %r" % a.session, EXIT_USAGE)
-    if a.wait:
-        die("send --session takes no --wait: a program reads its recorded message by the `id:` line", EXIT_USAGE)
     if a.target.startswith(CODEX_PREFIX):
         die("send --session names a session of this machine; a codex thread is none", EXIT_USAGE)
     target = find_target(a.target)
