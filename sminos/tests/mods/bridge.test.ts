@@ -1613,6 +1613,20 @@ describe('peer-tell', () => {
     ])
   })
 
+  test('deduplicates repeated peer-tell calls carrying the same delivery key', async () => {
+    const h = harness({ agents: [BG] })
+    await h.ready()
+    expect(await h.command({ op: 'peer-tell', agentId: BG.id, text: 'once', key: 'proj:w:1:sid:a1' })).toMatchObject({
+      ok: true,
+      result: { sent: true },
+    })
+    expect(await h.command({ op: 'peer-tell', agentId: BG.id, text: 'once', key: 'proj:w:1:sid:a1' })).toMatchObject({
+      ok: true,
+      result: { sent: true, deduplicated: true },
+    })
+    expect(h.calls.filter((c) => c.op === 'send')).toHaveLength(1)
+  })
+
   test('returns code refused on engine refusal and bad-request on invalid id or blank text', async () => {
     const h = harness({ agents: [BG], sendRefuses: 'Agent was stopped by user' })
     await h.ready()

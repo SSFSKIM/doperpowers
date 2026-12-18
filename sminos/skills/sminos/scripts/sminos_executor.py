@@ -1323,6 +1323,8 @@ def _slim(result):
     out["outcomes"] = [[ref(ev), str(o)] for ev, o in result.get("outcomes") or ()]
     if result.get("gated"):
         out["gated"] = [ref(ev) for ev in result["gated"]]
+    if result.get("agent_paths"):
+        out["agent_paths"] = dict(result["agent_paths"])
     return out
 
 

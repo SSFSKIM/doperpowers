@@ -4844,6 +4844,29 @@ def delivered_pushed(project, session_uuid, writer, seq, outcome):
             writer, seq, session_uuid, err))
 
 
+def delivered_handoff(project, session_uuid, writer, seq, outcome="sent?"):
+    """Strict durable pre-handoff fence persisted under the delivery lock BEFORE
+    posting `peer-tell`: raises OSError if it cannot be written, so a crash
+    mid-handoff recovers on the next pass as `outcome` (`sent?`) without a
+    second `peer-tell` or main-loop fallback."""
+    record = _writable(project, session_uuid)
+    w = _next_check(record, writer, seq)
+    record[writer] = _entry(w["settled"], seq, w["attempts"] if w["pending"] == seq else 0,
+                            w.get("revoked", ()), [seq, outcome], w.get("held", ()))
+    _delivered_write(project, session_uuid, record)
+
+
+def delivered_handoff_clear(project, session_uuid, writer, seq):
+    """Clear a pre-handoff fence once the bridge proved definite non-delivery."""
+    record = _writable(project, session_uuid)
+    w = _next_check(record, writer, seq)
+    pushed = w.get("pushed")
+    if isinstance(pushed, list) and len(pushed) == 2 and pushed[0] == seq:
+        record[writer] = _entry(w["settled"], w["pending"], w["attempts"],
+                                w.get("revoked", ()), None, w.get("held", ()))
+        _delivered_write(project, session_uuid, record)
+
+
 def delivered_held(project, session_uuid, writer, seq, thread=None):
     """Note that this machine decided the writer's owed event `seq` held for
     the session (T1's M3: a thread its human opened that no process held):
@@ -8652,14 +8675,21 @@ def reconcile(project):
                           seats_by_session(project, all_seats), all_seats))
 
 
+# An event's field naming a SpawnThread request whose outcome it delivers (sminos_agent_threads.SPAWN_MARK).
+SPAWN_MARK = "spawn_request"
+
+
 def _owed(events, session, record):
     # Imported history was delivered by the old chat: it is never owed; nor
     # is a copy, by its `copy` key alone (addressed_to), so a reader without
     # that rule owes it to no one either — its recipients are another log's.
+    # A session's own event is owed to it only when it is for a subagent of
+    # its own (agent_of) or is the outcome of a SpawnThread request (SPAWN_MARK).
     # An event marked revoked (delivered_revoke) is owed no more.
     out = []
     for e in events:
-        if e["writer"].startswith("legacy/") or writer_session(e["writer"]) == session \
+        if e["writer"].startswith("legacy/") or (writer_session(e["writer"]) == session
+                                                 and not agent_of(e, session) and not e.get(SPAWN_MARK)) \
                 or not addressed_to(e, session):
             continue
         w = _delivery(record, e["writer"])
@@ -9234,6 +9264,8 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
                             break
                         if outside and policy.read_only():
                             outcome = outcomes.READ_ONLY
+                        elif o is not None and channels.agent_stale(o, e):
+                            outcome = "recorded"   # subagent of an earlier occupant: settled stale, pushed to none
                         elif o is None and stale_hold(record, session, e):
                             outcome = "recorded"   # held for a thread this session no longer fills: pushed to none
                         elif o is None and (unknown := held_unreadable(record, e)):
@@ -9275,6 +9307,9 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
                                                getattr(outcome, "thread", None) if o is None else o.thread)
                     concluded = _conclude(project, member, session, e, outcome, outside, **_kw(o))
                     result["outcomes"].append((e, outcome))   # once concluded: a stopped pass (PassLost) reports none
+                    apath = AGENT_PATHS.get((e["writer"], e["seq"], session))
+                    if apath is not None:
+                        result.setdefault("agent_paths", {})["%s\t%s\t%s" % (e["writer"], e["seq"], session)] = apath
                     if not concluded:
                         result["pending"] += len(queue) - i
                         break
@@ -10898,6 +10933,101 @@ def owner_name(owner):
 TAG_RE = re.compile(r'@(?:"([^"\n]+)"|([\w.-]+(?:/[\w.-]+)?))(?:#([0-9a-f]{1,8}))?')
 SPACE_RE = re.compile(r"\s*")
 
+# Subagent addressing (@<log>/<session-uuid>.<agentId>, Phase 2 C3) and reserved aliases.
+AGENT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+SUBAGENT_ADDR_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([A-Za-z0-9_-]{1,64})")
+RESERVED_ALIASES = ("human", "all")
+AGENT_LABEL = ('[sminos: this message is for your subagent %s. If it reached you instead, pass it on with '
+               'Message (or SendMessage) to "%s" if it still matters]')
+AGENT_PATHS = {}
+LISTING = False
+_ADDRESS_HOME = []
+
+
+def alias_refused(alias):
+    """Why an alias is no seat's, or "": a reserved word or an agent address shape."""
+    if alias in RESERVED_ALIASES:
+        return "the alias '%s' is reserved" % alias
+    if SUBAGENT_ADDR_RE.fullmatch(alias):
+        return "the alias '%s' has an agent address's shape (<session id>.<agent id>)" % alias
+    return ""
+
+
+def agent_address(log_id, session, agent):
+    """The address of subagent `agent` of session `session`, said in `log_id` ("" for none)."""
+    return "@%s%s.%s" % ("%s/" % log_id if log_id and valid_name(log_id) else "", session, agent)
+
+
+def agent_of_tag(t):
+    """(session, agent id) of a tag naming a subagent (an agent address), else None."""
+    m = SUBAGENT_ADDR_RE.fullmatch(t["name"]) if not t.get("short") else None
+    return (m.group(1), m.group(2)) if m else None
+
+
+def agent_label(agent):
+    """Leading line of a message stored for subagent `agent` (labelled by construction for main-loop fallback)."""
+    return AGENT_LABEL % (agent, agent)
+
+
+def agent_body(text, agent):
+    """`text` with the leading subagent fallback label removed when delivering directly into `agent`."""
+    label = agent_label(agent) + "\n"
+    i = text.find(label)
+    return text if i < 0 else text[:i] + text[i + len(label):]
+
+
+def agent_of(e, session):
+    """The subagent of `session` an event is addressed to, else ""."""
+    to = e.get("to") if isinstance(e, dict) else None
+    if not isinstance(to, list):
+        return ""
+    for r in to:
+        if isinstance(r, dict) and r.get("session") == session and isinstance(r.get("agent"), str) \
+                and AGENT_ID_RE.fullmatch(r["agent"]):
+            return r["agent"]
+    return ""
+
+
+def agent_target(e, thread):
+    """The `to` entry of a channel event naming `thread` for one of its subagents, else None."""
+    to = e.get("to") if isinstance(e, dict) else None
+    if not (isinstance(to, list) and thread):
+        return None
+    return next((r for r in to if isinstance(r, dict) and r.get("thread") == thread
+                 and isinstance(r.get("agent"), str) and AGENT_ID_RE.fullmatch(r["agent"])), None)
+
+
+def agent_path(e, session, why):
+    """Record how a subagent delivery in this process resolved ("" = direct peer-tell, else fallback reason)."""
+    if len(AGENT_PATHS) >= 256:
+        AGENT_PATHS.clear()
+    AGENT_PATHS[(e["writer"], e["seq"], session)] = why
+
+
+def agent_line(e, session, agent, outcome, said, paths=None):
+    """Format a recipient line for a subagent-addressed delivery."""
+    woken = " (its session woken)" if outcome.startswith("woken") else ""
+    if outcome.endswith("?"):
+        return ("not known%s: handed to its session's bridge, and no answer says whether it reached subagent %s; "
+                "nothing was sent again" % (woken, agent))
+    if outcome not in PUSHED:
+        return said
+    key_str = "%s\t%s\t%s" % (e["writer"], e["seq"], session)
+    why = (paths or {}).get(key_str)
+    if why is None:
+        why = AGENT_PATHS.get((e["writer"], e["seq"], session))
+    if why is None:
+        return said
+    if why == "":
+        return "delivered into subagent %s%s" % (agent, woken)
+    return "sent to its main loop, labelled for subagent %s, for it to pass on%s: %s" % (agent, woken, why)
+
+
+def from_agent_of(e):
+    """The subagent that sent an event, as its sender claims it (`from_agent`), else ""."""
+    a = e.get("from_agent") if isinstance(e, dict) else None
+    return a if isinstance(a, str) and AGENT_ID_RE.fullmatch(a) else ""
+
 
 def leading_tags(text):
     """The tags that open a message — `@name`, `@"name with spaces"`,
@@ -12220,7 +12350,10 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             return
         if mine:
             woken = {"woken": "sent (woken)", "woken?": "sent? (woken)"}   # §5: a live push's words, woken
-            print("%s: %s" % (name(r), woken.get(mine[0], mine[0])))
+            said = woken.get(mine[0], mine[0])
+            if r.get("agent"):
+                said = agent_line(e, session, r["agent"], mine[0], said, paths=result.get("agent_paths"))
+            print("%s: %s" % (name(r), said))
             if failures_out is not None and mine[0] not in ("sent", "woken", "recorded", "delivered", HOLDER_AWAITING) \
                     and not str(mine[0]).startswith("held:"):
                 failures_out.append((name(r), str(mine[0])))
@@ -12363,6 +12496,8 @@ def say_scoped(a, home, sender, writer, kind, sid):
             fields = {"from": sender, "to": rs, "text": a.text, "wake": True, "scope": scope, **notice_field(a)}
             if home is not None and home.id != dest.id:
                 fields["from_project"] = home.id  # the sender's own project, where a reply finds it
+            if getattr(a, "from_agent", ""):
+                fields["from_agent"] = a.from_agent
             try:
                 keep_stream(dest, split_writer, aud)
                 e = log_append(dest, split_writer, kind, **fields)
@@ -12424,6 +12559,9 @@ def parse_to_tags(values):
                     % word, EXIT_USAGE)
             project, _, name = (m.group(1) or m.group(2)).rpartition("/")
             tag = {"raw": m.group(0), "project": project, "name": name, "short": m.group(3) or ""}
+            ag = agent_of_tag(tag)
+            if ag is not None:
+                tag["session"], tag["agent"] = ag
             if tag["name"] == "all" and not tag["short"]:
                 die("say --to names individual sessions only — use `sminos say --broadcast%s` instead of %s" % (
                     (" --in " + shlex.quote(project)) if project else "", tag["raw"]), EXIT_USAGE)
@@ -12434,10 +12572,24 @@ def parse_to_tags(values):
     return tags
 
 
+def agent_member(log, session):
+    """(project, member) that currently holds or continues `session` within `log`; exit 4 if stale/ended."""
+    found = one_per_session([(p, m) for p in log for m in members(p)
+                             if m.state != "retired" and not has_ended(m)
+                             and (m.session == session or session in m.former)])
+    if not found:
+        die("no session %s is a member here now: it ended, or its seat was replaced by a fresh session, which "
+            "is not the one its subagents belonged to (a message for them is stale)" % session[:8], EXIT_UNKNOWN)
+    return found[0]
+
+
 def cmd_say_to(a, sid):
-    """Deliver an opaque body (`a.text`) to one or more individual session tags from `--to`.
-    Resolves every project and channel target independently, supports multi-project and mixed
-    channel/former-member destinations, and enforces retry-safe partial outcomes:
+    """Deliver an opaque body (`a.text`) to one or more individual session or subagent tags from `--to`.
+    Resolves every project and channel target independently, supports multi-project, mixed
+    channel/former-member, and `@<log>/<uuid>.<agentId>` subagent destinations (each distinct
+    subagent in its own labelled event, routed into the target's session-bound project log so
+    older Phase 1 channel readers cannot misdeliver across replacements), validates `--in-channel`
+    strictly as a declared channel before sending anything, and enforces retry-safe partial outcomes:
     any accepted `log_append` (including durably queued `seq=None`) increments `appended`; exit 5
     (`EXIT_PARTIAL`) when at least one write succeeded and another target failed, was refused, or
     had a failed/uncertain delivery outcome; emit `nothing was sent` as the last stdout line only
@@ -12449,6 +12601,17 @@ def cmd_say_to(a, sid):
     if selector_given(a) or given & {"projects", "machine"}:
         die("say --to names individual sessions: drop selector flags, or use --broadcast")
     tags = parse_to_tags(a.to)
+    in_ch_name = getattr(a, "in_channel", "") or ""
+    in_ch = None
+    if in_ch_name:
+        in_ch = names_channel(in_ch_name)
+        if in_ch is None:
+            print("nothing was sent", flush=True)
+            die("no channel '%s' is known on this machine" % in_ch_name, EXIT_UNKNOWN)
+        for t in tags:
+            if t["project"]:
+                print("nothing was sent", flush=True)
+                die("say --to with channel '%s': drop qualifier '%s/' on %s" % (in_ch_name, t["project"], t["raw"]), EXIT_USAGE)
     a.body_only = True
     if sid:
         caller = caller_seat()
@@ -12461,6 +12624,7 @@ def cmd_say_to(a, sid):
 
     proj_groups = {}      # project.id -> (Project, [recipient_dict], [(session, told_line)])
     proj_order = []
+    proj_agents = []      # [(Project, recipient_dict)] — each distinct (project, session, agent) gets its own event
     chan_groups = {}      # channel.id -> (Channel, [entry_dict], {thread: (Project, Member)})
     chan_order = []
     failures = []
@@ -12475,14 +12639,49 @@ def cmd_say_to(a, sid):
         if told_line:
             told_lines.append((m.session, told_line))
 
+    def add_proj_agent(dest, m, agent_id):
+        rec_ag = {"session": m.session, "alias": m.alias, "agent": agent_id}
+        if not any(d.id == dest.id and r["session"] == rec_ag["session"] and r["agent"] == rec_ag["agent"]
+                   for d, r in proj_agents):
+            proj_agents.append((dest, rec_ag))
+
     for t in tags:
-        ch = None
-        if t["project"]:
+        ch = in_ch
+        if ch is None and t["project"]:
             try:
                 ch = names_channel(t["project"])
             except SystemExit as ex:
                 failures.append(ex.code if isinstance(ex.code, int) and ex.code else 1)
                 continue
+        if t.get("agent"):
+            if ch is not None:
+                try:
+                    _entry_r, (dest, m) = chans.agent_entry(ch, t["session"])
+                except SystemExit as ex:
+                    failures.append(ex.code if isinstance(ex.code, int) and ex.code else 1)
+                    continue
+                if dest.id not in {q.id for q in org_scope()}:
+                    warn("subagent %s in channel %s belongs to uncarried project '%s'; "
+                         "message the thread @%s/%s instead" % (t["agent"], ch.name, dest.name, ch.name, m.alias))
+                    failures.append(EXIT_UNKNOWN)
+                    continue
+                add_proj_agent(dest, m, t["agent"])
+                continue
+            try:
+                q = t["project"]
+                log = [p for p in project_tiers(q) if not org_retired(p.id)] if q else org_scope()
+                if q and not log:
+                    die("no project '%s' is known on this machine" % q, EXIT_UNKNOWN)
+                dest, m = agent_member(log, t["session"])
+            except SystemExit as ex:
+                failures.append(ex.code if isinstance(ex.code, int) and ex.code else 1)
+                continue
+            if is_channel_id(dest.id):
+                warn(chans.NO_DIRECTORYS % (dest.name, dest.name))
+                failures.append(1)
+                continue
+            add_proj_agent(dest, m, t["agent"])
+            continue
         if ch is not None:
             try:
                 resolved = chans.resolve_to_target(ch, t, sid)
@@ -12520,12 +12719,14 @@ def cmd_say_to(a, sid):
     counter = {"appended": 0}
     held_all = []
     delivery_failures = []
+    orig_text = a.text
 
     def mark_append(_e, _rs):
         counter["appended"] += 1
 
     for pid in proj_order:
         dest, recs, told_lines = proj_groups[pid]
+        a.text = orig_text
         try:
             say_into(a, dest, home, sid, sender, writer, kind, recs, False, None,
                      told=told_lines, on_append=mark_append, held_out=held_all, failures_out=delivery_failures)
@@ -12537,8 +12738,21 @@ def cmd_say_to(a, sid):
                 print("%s: delivery uncertain (%s) in %s — check before retrying" % (r["alias"], ex, dest.name))
             failures.append(1)
 
+    for dest, rec_ag in proj_agents:
+        a.text = "%s\n%s" % (agent_label(rec_ag["agent"]), orig_text)
+        try:
+            say_into(a, dest, home, sid, sender, writer, kind, [rec_ag], False, None,
+                     on_append=mark_append, held_out=held_all, failures_out=delivery_failures)
+        except SystemExit as ex:
+            failures.append(ex.code if isinstance(ex.code, int) and ex.code else 1)
+        except OSError as ex:
+            warn("say delivery error in %s: %s" % (dest.name, ex))
+            print("%s: delivery uncertain (%s) in %s — check before retrying" % (rec_ag["alias"], ex, dest.name))
+            failures.append(1)
+
     for cid in chan_order:
         ch, ch_recs, ch_rows = chan_groups[cid]
+        a.text = orig_text
         try:
             chans.speak_resolved(ch, a, sid, ch_recs, ch_rows, on_append=mark_append, held_out=held_all,
                                  failures_out=delivery_failures)
@@ -12549,6 +12763,7 @@ def cmd_say_to(a, sid):
             for r in ch_recs:
                 print("%s: delivery uncertain (%s) in %s — check before retrying" % (r["alias"], ex, ch.name))
             failures.append(1)
+    a.text = orig_text
 
     if delivery_failures:
         failures.append(1)
@@ -12573,6 +12788,13 @@ def cmd_say(a):
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     if getattr(a, "require_session", False) and not UUID_RE.fullmatch(sid):
         die("say --require-session: CLAUDE_CODE_SESSION_ID is not set to a valid session id")
+    if getattr(a, "from_agent", "") and not AGENT_ID_RE.fullmatch(a.from_agent):
+        die("--from-agent names a subagent by its id: %s" % a.from_agent, EXIT_USAGE)
+    if (getattr(a, "to", None) is None and not getattr(a, "broadcast", False) and not getattr(a, "log", False)
+            and a.notice is None and not a.pools and any(agent_of_tag(t) for t in leading_tags(a.text))):
+        raws, body = audience_module().leading_run(a.text)
+        a.to = [r.rstrip(",:;") for r in raws]
+        a.text = body
     modes = [name for name, on in (("--to", getattr(a, "to", None) is not None),
                                    ("--broadcast", bool(getattr(a, "broadcast", False))),
                                    ("--log", bool(getattr(a, "log", False)))) if on]
@@ -12620,6 +12842,13 @@ def cmd_say(a):
         for q in a.projects:
             if names_channel(q) is not None:
                 die(chans.SELECTOR_NAMES_CHANNEL % (q, q), 1)
+        if getattr(a, "this_project", False):
+            cur_home = caller_project(caller_seat() if sid else None)
+            if cur_home is None:
+                die("say --broadcast --this-project: this session is not in a project", EXIT_UNKNOWN)
+            if is_channel_id(cur_home.id):
+                die(chans.NO_DIRECTORYS % (cur_home.name, cur_home.name), 1)
+            a.projects = [cur_home.id]
         scoped = selector_given(a)
         if sid:
             if a.in_:
@@ -12764,10 +12993,12 @@ def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, s
     if sid:
         if wake:
             recipients = [r for r in recipients if r["session"] != sid]
-        elif any(r["session"] == sid for r in recipients):
+        elif any(r["session"] == sid and not r.get("agent") for r in recipients):
             die("you cannot tag yourself")
     copied = said.copied if said is not None else bool(sid and home is not None and home.id != dest.id)
     extra = dict(said.fields) if said is not None else {"from_project": home.id} if copied else {}
+    if getattr(a, "from_agent", ""):
+        extra["from_agent"] = a.from_agent
     recorded = []
     queued_members = None
 
@@ -15989,6 +16220,8 @@ def forget_caches(keep_resolution=False):
     _PSTART.clear()
     _TRANSCRIPTS.clear()
     _RECORDED_DIRS[0] = None
+    AGENT_PATHS.clear()
+    _ADDRESS_HOME.clear()
     for index in [_TINDEX, *list(_TINDEXES.values())]:
         index.stale()
     if not keep_resolution:
@@ -16826,23 +17059,32 @@ CLOSING_TAG_RE = re.compile("[%s](?!\\\\)(?=%s[%s]%s%s(?:[^A-Za-z0-9_\\-]|$))" %
 NAME_DROP = ("Cc", "Cf", "Cs", "Zl", "Zp")
 
 
-def reply_line(session, project=""):
-    """The body's closing line for a peer's frame: how to answer the session
-    that sent it, as a command a model that knows nothing of sminos can run
-    (named by this install's path, which the recipient shares: delivery is
-    always on its own machine; the plugin's bin/ may not be on its PATH, as
-    in a session started before the plugin had one, or an SDK session). The tag names
-    the sender by its short in its own project (`@<project id>/<short>`: the
-    event's `from_project` when it spoke into another project's log, else the log's
-    own), so a reply reaches it from any project and on any machine; the
-    envelope carries no `from` address, so SendMessage has none to answer.
-    The project part sits inside a double-quoted shell argument and arrives in
-    synced log events, so one that is not id-shaped (valid_name) is left out."""
+def reply_tag(session, project="", agent=""):
+    """The `@...` reply tag naming `session` (or its subagent `agent`) in `project`."""
     if not valid_name(project):
         project = ""
-    return '[To reply, run in Bash: %s say "@%s%s <your reply>"]' % (
-        shlex.quote(os.path.join(getattr(REPLY_CLI, "dir", None) or SCRIPT_DIR, "sminos")),
-        "%s/" % project if project else "", session[:8])
+    if agent and AGENT_ID_RE.fullmatch(agent) and UUID_RE.fullmatch(session):
+        return agent_address(project, session, agent)
+    return "@%s%s" % ("%s/" % project if project else "", session[:8])
+
+
+def reply_line(session, project="", agent=""):
+    r"""The body's closing single line for a main-loop peer frame (preserving MAWS's
+    SMINOS_REPLY_LINE and SMINOS_NOTE parsing contract): names the sender by its short
+    in its own project (`@<project>/<short>`), or `@<project>/<session>.<agent>` when
+    the sender was a subagent (both match MAWS's `@[^\s"/]+/[^\s"/]+`)."""
+    tag = reply_tag(session, project, agent)
+    return '[To reply, run in Bash: %s say "%s <your reply>"]' % (
+        shlex.quote(os.path.join(getattr(REPLY_CLI, "dir", None) or SCRIPT_DIR, "sminos")), tag)
+
+
+# Reply lines for subagent peer-tell deliveries (bridge-only, never parsed by MAWS SMINOS_REPLY_LINE).
+OWN_MAIN_REPLY = '[To reply, use Message with to: "main"]'
+
+
+def subagent_reply_line(session, project="", agent=""):
+    """Closing line on a peer-tell delivery into a subagent (where the sminos mod is guaranteed loaded)."""
+    return '[To reply, use Message with to: "%s"]' % reply_tag(session, project, agent)
 
 
 # A thread's own CLI for reply_line: daemon run's delivery pass for a sender's call (sminos_loop.Deliveries, a say
@@ -16850,25 +17092,19 @@ def reply_line(session, project=""):
 REPLY_CLI = threading.local()
 
 
-def peer_envelope(text, sender="", reply_to="", project=""):
+def peer_envelope(text, sender="", reply_to="", project="", reply_agent=""):
     """The text wrapped as the engine's own SendMessage wraps a peer message
     (2.1.300 SPEC §38.23.1): `<cross-session-message from-name="…">`, the
-    body, the closing tag. The receiving engine reads `from-name` into the
-    message's origin (the speaker its transcript and MAWS draw) when the
-    envelope round-trips its parser: the name stripped as it strips one, and
-    a closing tag in the body escaped as it escapes one. No `from` address:
-    there is no inbox a reply could reach through SendMessage — a member
-    answers with `sminos say`, which, given `reply_to` (the sending session),
-    the body's last line spells out (reply_line)."""
+    body, the closing tag. Preserves MAWS's single-line SMINOS_REPLY_LINE."""
     if reply_to:
-        text = "%s\n%s" % (text, reply_line(reply_to, project))
+        text = "%s\n%s" % (text, reply_line(reply_to, project, reply_agent))
     name = "".join(ch for ch in re.sub(r'["<>]', "", sender) if unicodedata.category(ch) not in NAME_DROP)
     name = name.strip()[:64].strip()  # the engine keeps 64 code points, trimmed
     body = CLOSING_TAG_RE.sub("<\\\\", text)
     return "<%s%s>\n%s\n</%s>" % (PEER_TAG, ' from-name="%s"' % name if name else "", body, PEER_TAG)
 
 
-def send_frame(path, text, sender="", reply_to="", project=""):
+def send_frame(path, text, sender="", reply_to="", project="", reply_agent=""):
     """Write one message frame to a session's inbox socket.
 
     The frame is a plain user message whose content is the text in the peer
@@ -16879,7 +17115,8 @@ def send_frame(path, text, sender="", reply_to="", project=""):
     user's words. Callers also put identity in the text's first line.
     Raises SendFailed(phase) — see the class.
     """
-    frame = {"type": "user", "message": {"role": "user", "content": peer_envelope(text, sender, reply_to, project)}}
+    frame = {"type": "user", "message": {"role": "user", "content": peer_envelope(
+        text, sender, reply_to, project, reply_agent)}}
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(5)
     try:
@@ -18731,8 +18968,8 @@ def spawn_here(a, asked=None):
     alias = a.alias or auto_alias(a.brief, group=group, cwd=cwd)
     if not valid_name(alias):
         die("bad alias: %s" % alias)
-    if alias in ("human", "all"):
-        die("the alias '%s' is reserved" % alias)
+    if alias_refused(alias):
+        die(alias_refused(alias))
     placing = None
     if asked is not None:
         if asked.get("channels"):
@@ -20538,10 +20775,14 @@ class SendDelivery:
         verb goes by the bridge as the owner's words (EN.G1's plan, §1)."""
         self.skipped = [e for e in self.queue if e.get("wake") and not live]
         out = []
+
+        def _isolated(ev):
+            return bool(agent_of(ev, self.session) or from_agent_of(ev) or ev.get(SPAWN_MARK))
+
         for e in self.queue:
             if e in self.skipped or e in self.stale:
                 continue
-            if out and run_sender(out[-1][-1]) == run_sender(e):
+            if out and not _isolated(e) and not _isolated(out[-1][-1]) and run_sender(out[-1][-1]) == run_sender(e):
                 out[-1].append(e)
             else:
                 out.append([e])
@@ -22329,18 +22570,67 @@ def other_live_sessions(shown):
     return out
 
 
-def row_cells(m, project=None):
+def addresses_session(tag, session):
+    """Whether `@tag`, given to `Message` / `say --to` from the caller, uniquely reaches `session`."""
+    if not _ADDRESS_HOME:
+        _ADDRESS_HOME.append(caller_project(caller_seat()))
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        try:
+            toks = parse_to_tags([tag])
+            if len(toks) != 1 or toks[0].get("agent"):
+                return False
+            t = toks[0]
+            if t["project"] and names_channel(t["project"]) is not None:
+                return False
+            _p, m = resolve_tag(_ADDRESS_HOME[0], t)
+            return m.session == session
+        except (SystemExit, ValueError):
+            return False
+
+
+def row_address(m, p=None):
+    """Shortest unambiguous `@address` reaching member `m` (of project `p`), or "" if unreachable."""
+    if not m.session or m.state in ("vacant", "retired") or has_ended(m):
+        return ""
+    tags = []
+    if m.alias and m.alias != m.short and m.alias != m.session:
+        quoted = re.search(r"\s", m.alias) is not None
+        tags.append('@"%s"' % m.alias if quoted else "@" + m.alias)
+        if p is not None and not quoted and valid_name(p.id):
+            tags.append("@%s/%s" % (p.id, m.alias))
+    if m.short:
+        if p is not None and valid_name(p.id):
+            tags.append("@%s/%s" % (p.id, m.short))
+        tags.append("@" + m.short)
+    tags.append("@" + m.session)
+    return next((t for t in tags if addresses_session(t, m.session)), "")
+
+
+def row_cells(m, project=None, of=None):
     """(columns, the rest) of a list row: `alias [short]`, kind, word,
     @machine, the project (a flat list only), repo@branch; then the
     in-charge line with its age, `· now:` the status, `· by` the spawner,
     `· not woken:` why this machine holds a stopped thread of it, of either
     kind (hold_for, the cached hold: T2's §5 words, the ceiling named when
-    it is the cause), `· active` the age of its last activity."""
+    it is the cause), `· active` the age of its last activity.
+    Under LISTING (`AgentRegistry` / `SearchSessions`), opens with `row_address`
+    and uses `on <machine>` so no `@` names a machine."""
     label = "%s [%s]" % (m.alias, m.short) if m.short else m.alias
+    machine = "@" + m.machine
+    if LISTING:
+        pr = project or of
+        to = row_address(m, pr)
+        if not to:
+            label = "%s (no address: %s)" % (label, "ended" if has_ended(m) else m.state or "no session")
+        elif to in ("@" + m.alias, '@"%s"' % m.alias) or (pr is not None and to == "@%s/%s" % (pr.id, m.alias)):
+            label = "%s [%s]" % (to, m.short) if m.short else to
+        else:
+            label = "%s (%s)" % (to, m.alias) if m.alias and m.alias not in (m.short, m.session) else to
+        machine = "on " + m.machine
     where = (m.repo + ("@" + m.branch if m.branch else "")) if m.repo else ""
     rec = session_running(m.session) if m.local and m.session else None
     kind = (m.kind or "?") + (" desktop" if rec and engine_facts(rec)["desktop"] else "")
-    cells = [label, kind, m.state or "?", "@" + m.machine] + ([project.name] if project else []) + [where]
+    cells = [label, kind, m.state or "?", machine] + ([project.name] if project else []) + [where]
     rest = []
     if charge_shown(m):
         rest.append("works on: %s%s" % (charge_shown(m), " (%s)" % short_age(m.charge_age)
@@ -22532,6 +22822,15 @@ def cmd_subagents(a):
     if inspection:
         for e in agents:
             e["inspectionOnly"] = True
+    if LISTING and not a.json:
+        sub_proj = last_project(session)
+        sub_log = sub_proj.id if sub_proj is not None else ""
+        for e in list(agents) + list(ended):
+            aid = e.get("agentId") or ""
+            if sub_log and UUID_RE.fullmatch(session) and AGENT_ID_RE.fullmatch(aid):
+                e["address"] = agent_address(sub_log, session, aid)
+            else:
+                e["address"] = "(no cross-session address: not a sminos member)"
     if a.json:
         print(json.dumps({"self": me, "scope": scope, "counts": counts, "agents": agents, "notes": view.notes},
                          indent=2))
@@ -22541,8 +22840,11 @@ def cmd_subagents(a):
         print(self_line(me))
     whose = "subagents" if not inspection else "subagents of %s [%s]" % (member or session[:8], session[:8])
     if inspection:
-        print("%s — inspection only: SendMessage reaches only your own session's subagents; reach this session "
-              "with sminos say --to" % whose)
+        if LISTING:
+            print("%s — pass a subagent's @ address in Message(to) to reach it directly" % whose)
+        else:
+            print("%s — inspection only: SendMessage reaches only your own session's subagents; reach this session "
+                  "with sminos say --to" % whose)
         whose = "  "
     if a.done is not None:
         print("%s, the %d ended last, newest first:" % (
@@ -22550,7 +22852,8 @@ def cmd_subagents(a):
         lines = V.done_lines(agents)
         print("\n".join(lines) if lines else "  (none has ended)")
         if lines and not inspection:
-            print("SendMessage to an agentId resumes that agent, when its work should go on")
+            print("Message(to: \"<agentId>\") resumes an ended subagent when its work should go on" if LISTING
+                  else "SendMessage to an agentId resumes that agent, when its work should go on")
     else:
         header = V.counts_line(counts) if a.all else V.active_line(view.active_counts())
         print((whose + " " if not inspection else "  ") + header
@@ -22644,7 +22947,7 @@ def cmd_list(a):
         print("(no members in %s)" % (", ".join(p.name for p in projects) if projects else "any project known here"))
     if len(sections) == 1:
         print(sections[0][0].name)
-        print_rows([row_cells(m) for m in sections[0][1]])
+        print_rows([row_cells(m, of=sections[0][0]) for m in sections[0][1]])
     elif sections:
         print_rows([row_cells(m, p) for p, rows in sections for m in rows])
     if loose:
@@ -23400,7 +23703,10 @@ def board_line(session, source):
     return "Ticket board: %s." % "; ".join(parts) if parts else ""
 
 
-def guide_text(session, launch, source="", title=""):
+TOOLS_MARK = "sminos_tools"
+
+
+def guide_text(session, launch, source="", title="", tools=False):
     """The SessionStart guidance (§9) for a session launched in `launch` on
     this enrolled machine: who it is and where its project comes from, then
     the verbs that find and reach the org's other sessions, and last, where
@@ -23478,9 +23784,24 @@ def guide_text(session, launch, source="", title=""):
               " session not in it, marked (not in <channel>) after its sender, ends with a reply line to that"
               " session's own project: run each as given"
               % ("s" if len(channels) > 1 else "", ", ".join(sorted(channels)), cli)] if channels else []
-    return "\n".join([
-        "sminos: you are %s in project %s on machine %s: %s. A `cd` does not change your project.%s%s"
-        % (who, project.name, enrollment()["machine"], where, thread, fork)] + inside + [
+    tool_lines = [
+        "Other Claude sessions work in this org, on every enrolled machine and in every repository. "
+        "Use your sminos tools to coordinate (no Bash quoting needed):",
+        '  Message         replaces SendMessage: pass to: "@alias" / "@project/short" / "@project/<uuid>.<agent>"'
+        ' (or array) for peer threads/subagents, bare id/name/"parent"/"main" for local subagents,'
+        " broadcast: true (with scope/channel/project/machine), or log: true for untagged notes."
+        ' Reply to incoming peer frames with Message(to: "<@tag>").',
+        "  SpawnThread     starts a fresh persistent peer thread (local or existing devcloud VM, optional worktree,"
+        " brief, channel/no_channel, model, effort, agent); use Agent for short-lived subagents.",
+        "  AgentRegistry   (deferred, replaces ListAgents) lists threads, subagents, channels, and `who` lookups"
+        " with copyable @ addresses.",
+        "  ListEnv         (deferred) lists spawnable machines and environments.",
+        "  SearchSessions  (deferred) semantic search across threads with scope filters.",
+        "  StopThread      (deferred) wake-safe `halt` or permanent `retire` of a persistent thread (TaskStop stays for subagents/shells).",
+        "  CLI-only in Bash: `%s chat` (read log history), `%s watch`, `%s channel create|add|...`%s."
+        % (cli, cli, cli, ("; " + make.strip()) if make else ""),
+    ]
+    cli_lines = [
         "Other Claude sessions work in this org, on every enrolled machine and in every repository. "
         "To find one or tell it something, run sminos in Bash:",
         "  %s list            peer sessions in your project; --here sessions on this machine, --org every connected"
@@ -23498,7 +23819,11 @@ def guide_text(session, launch, source="", title=""):
         " with the same flags (they combine) but you" % cli,
         "  %s say --to @<short> - <<'EOF'   the text on stdin, as written: for text with backticks, quotes, $ or"
         " several lines (the shell runs a backtick inside double quotes)" % cli,
-    ] + join + [
+    ]
+    return "\n".join([
+        "sminos: you are %s in project %s on machine %s: %s. A `cd` does not change your project.%s%s"
+        % (who, project.name, enrollment()["machine"], where, thread, fork)] + inside + (
+        tool_lines if tools else cli_lines) + join + [
         "Peers are equals. Work is divided among sessions so that each keeps one area's details in its context,"
         " not to give any session authority over an area: no session needs another's consent, and none can withhold it."
         " When another session may know an area better than you do, ask it for advice; the decision stays yours."
@@ -23969,7 +24294,8 @@ def cmd_guide(_a):
     text = ""
     try:
         launch = launch_cwd(session, str(payload.get("transcript_path") or ""), fallback=cwd)
-        text = guide_text(session, launch, str(payload.get("source") or ""), str(payload.get("session_title") or ""))
+        text = guide_text(session, launch, str(payload.get("source") or ""), str(payload.get("session_title") or ""),
+                          tools=bool(payload.get(TOOLS_MARK)))
         roster = roster_text(session, launch) if text and payload.get("source") in ROSTER_SOURCES else ""
         text += "\n" + roster if roster else ""
     except Exception as e:  # noqa: BLE001 — guidance is a courtesy; a failure must never fail the session's start
@@ -24213,6 +24539,17 @@ def reach_lines(p, m):
         return ["  it is retired — %s" % fill_words(m.seat)]
     if m.end in END_REASONS and m.thread:
         return ["  it %s; %s" % ended_words(m)]
+    if LISTING:
+        addr = row_address(m, p) or ("@" + reach_tag(m))
+        if m.state in FILLED:
+            return ['  reach: Message(to: "%s", message: "...")' % addr]
+        if released_row(m):
+            return ['  reach: Message(to: "%s", message: "...")  (released for memory: held until MAWS runs it again)' % addr]
+        if m.seat:
+            why = hold_for(m.session)
+            held = ("  (the stopped thread is not woken: %s; the message is held until a process of it runs)"
+                    % hold_words(why, m.session) if why else "  (the stopped thread is woken)")
+            return ['  reach: Message(to: "%s", message: "...")%s' % (addr, held)]
     if m.state in FILLED:
         return ['  reach: sminos say "@%s ..."' % reach_tag(m)]
     if released_row(m):
@@ -24738,6 +25075,9 @@ def build_parser():
     say.add_argument("--broadcast", action="store_true")
     say.add_argument("--log", action="store_true")
     say.add_argument("--require-session", dest="require_session", action="store_true")
+    say.add_argument("--from-agent", dest="from_agent", default="")
+    say.add_argument("--in-channel", dest="in_channel", default="")
+    say.add_argument("--this-project", dest="this_project", action="store_true")
     say.add_argument("--in", dest="in_", default="", action=Given)
     say.add_argument("--notice", default=None)
     say.add_argument("--exit-held", action="store_true")

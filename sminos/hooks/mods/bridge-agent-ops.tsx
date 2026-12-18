@@ -216,10 +216,30 @@ const PEER_AGENT_ID = /^[A-Za-z0-9_-]{1,64}$/
  * the main loop on, labelled. Not in OPS, the desk's capability list: no desk
  * or device sends it, and a bridge before it answers `unknown op`, a refusal too.
  */
-export async function peerTellAgent($: EngineInterface, agentId: unknown, text: unknown): Promise<Answer> {
+const PEER_KEY_MAX = 256
+const PEER_KEY_RE = /^[^\u0000-\u001f\u007f]{1,256}$/
+
+export async function peerTellAgent($: EngineInterface, agentId: unknown, text: unknown, key?: unknown): Promise<Answer> {
   if (typeof agentId !== 'string' || !PEER_AGENT_ID.test(agentId) || typeof text !== 'string' || text.trim() === '') {
     return { ok: false, error: 'peer-tell needs an agent id and the text', code: 'bad-request' }
   }
+  if (key !== undefined && (typeof key !== 'string' || !PEER_KEY_RE.test(key))) {
+    return { ok: false, error: 'peer-tell key must be a printable string (1..256 chars)', code: 'bad-request' }
+  }
+  if (key !== undefined && state.peerKeys.has(key)) {
+    return { ok: true, result: { sent: true, deduplicated: true } }
+  }
   const r = await $.session.send({ to: { agentId }, text })
-  return r.isDelivered ? { ok: true, result: { sent: true } } : { ok: false, error: r.reason, code: 'refused' }
+  if (!r.isDelivered) {
+    return { ok: false, error: r.reason, code: 'refused' }
+  }
+  if (key !== undefined) {
+    state.peerKeys.add(key)
+    while (state.peerKeys.size > PEER_KEY_MAX) {
+      const oldest = state.peerKeys.values().next().value
+      if (oldest === undefined) break
+      state.peerKeys.delete(oldest)
+    }
+  }
+  return { ok: true, result: { sent: true } }
 }

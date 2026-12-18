@@ -213,8 +213,11 @@ class Cursor:
         to = e.get("to")
         if not isinstance(to, list) or not to or "copy" in e:
             return ()
+        wsid = sminos.writer_session(w)
+        spawn_mark = bool(e.get(sminos.SPAWN_MARK))
         out = []
         named = {}
+        self_owed = set()
         for x in to:
             s = x.get("session") if isinstance(x, dict) else None
             if isinstance(s, str) and s:
@@ -223,11 +226,14 @@ class Cursor:
                 held = named.get(s)
                 # "" when an entry naming it binds no installation; else the installations its entries name
                 named[s] = "" if inst == "" or held == "" else (held or frozenset()) | {inst}
+                if s == wsid and (spawn_mark or (isinstance(x.get("agent"), str)
+                                                 and sminos.AGENT_ID_RE.fullmatch(x["agent"]))):
+                    self_owed.add(s)
         for s, inst in named.items():
             refs = self.to.setdefault(s, {}).get(w)
             if refs is None:
                 refs = self.to[s][w] = Refs()
-            refs.add(e["seq"], r, off, inst)
+            refs.add(e["seq"], r, off, inst, self_owed=(s in self_owed))
             out.append(s)
         return out
 
@@ -239,12 +245,12 @@ class Refs:
     """One writer's events of one file addressed to one session, in seq order:
     their seqs, ranks, line offsets (read_line) and the installations each
     is bound to ("" for none: sminos.bound_here's rule, asked when drawn)."""
-    __slots__ = ("seqs", "ranks", "offs", "insts")
+    __slots__ = ("seqs", "ranks", "offs", "insts", "self_owed")
 
     def __init__(self):
-        self.seqs, self.ranks, self.offs, self.insts = array("q"), [], array("q"), None
+        self.seqs, self.ranks, self.offs, self.insts, self.self_owed = array("q"), [], array("q"), None, None
 
-    def add(self, seq, rank, off, inst=""):
+    def add(self, seq, rank, off, inst="", self_owed=False):
         self.seqs.append(seq)
         self.ranks.append(rank)
         self.offs.append(off)
@@ -252,6 +258,10 @@ class Refs:
             if self.insts is None:
                 self.insts = [""] * (len(self.seqs) - 1)   # kept only once one is bound
             self.insts.append(inst)
+        if self_owed:
+            if self.self_owed is None:
+                self.self_owed = set()
+            self.self_owed.add(seq)
 
     def bound(self, j, here):
         """Whether the j-th may be owed on this installation (`here`, its id,
@@ -973,7 +983,14 @@ class Logs:
         for path in p.to_files.get(sid) or ():
             c = p.cursors.get(path)
             for w, refs in ((c.to.get(sid) or {}).items() if c is not None else ()):
-                if w.startswith("legacy/") or sminos.writer_session(w) == sid or not refs.seqs:
+                if w.startswith("legacy/") or not refs.seqs:
+                    continue
+                if sminos.writer_session(w) == sid:
+                    if not refs.self_owed:
+                        continue
+                    settled = sminos._delivery(record, w)["settled"]
+                    if any(seq in refs.self_owed for _, seq, _ in refs.above(settled, here)):
+                        return True
                     continue
                 if refs.last_bound(here) > sminos._delivery(record, w)["settled"]:
                     return True
@@ -1087,11 +1104,16 @@ class Delivery:
         by_writer = {}
         here = installation()
         for path, w, r in self.to.get(sid, ()):
-            if w.startswith("legacy/") or sminos.writer_session(w) == sid:
+            if w.startswith("legacy/"):
+                continue
+            own = sminos.writer_session(w) == sid
+            if own and not r.self_owed:
                 continue
             settled = floor.get(w, 0) if floor is not None else sminos._delivery(record, w)["settled"]
-            by_writer.setdefault(w, []).extend((rank, w, seq, path, off)
-                                               for rank, seq, off in r.above(settled, here))
+            by_writer.setdefault(w, []).extend(
+                (rank, w, seq, path, off)
+                for rank, seq, off in r.above(settled, here)
+                if not own or seq in r.self_owed)
         # Each writer's in its seq order (a writer split over two files, its clock gone back, ranks them apart),
         # the writers merged by their heads' ranks, as the log's merge takes them.
         streams = [sorted(xs, key=lambda x: x[2]) for xs in by_writer.values()]

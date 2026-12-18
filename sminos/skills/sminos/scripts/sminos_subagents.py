@@ -1028,12 +1028,17 @@ def tree_lines(entries, ended=()):
     for e in entries:
         label = "  " * e["depth"] + e["agentId"] + (" (%s)" % e["name"] if e["name"] else "")
         rows.append([label, _type_text(e), _cut(e["description"], DESCRIPTION_WIDTH), state_text(e),
-                     "wt " + _home(e["worktree"]) if e["worktree"] else ""])
+                     "wt " + _home(e["worktree"]) if e["worktree"] else ""] + _address(e))
     for e in ended:
         rows.append([e["agentId"] + (" (%s)" % e["name"] if e["name"] else ""), _type_text(e),
                      _cut(e["description"], DESCRIPTION_WIDTH), ended_text(e),
-                     "wt " + _home(e["worktree"]) if e["worktree"] else ""])
+                     "wt " + _home(e["worktree"]) if e["worktree"] else ""] + _address(e))
     return _aligned(rows)
+
+
+def _address(e):
+    """Cross-session agent address column when attached under sminos.LISTING."""
+    return [e["address"]] if "address" in e else []
 
 
 def done_lines(entries):
@@ -1043,7 +1048,8 @@ def done_lines(entries):
         at = _epoch(e["since"]) if e["since"] else None
         when = time.strftime("%m-%d %H:%M", time.localtime(at)) if at is not None else "?"
         outcome = e["state"] + (" by " + e["stoppedBy"] if e["stoppedBy"] else "")
-        rows.append([when, e["agentId"], _type_text(e), _cut(e["description"], DESCRIPTION_WIDTH), outcome])
+        rows.append([when, e["agentId"], _type_text(e), _cut(e["description"], DESCRIPTION_WIDTH), outcome]
+                    + _address(e))
     return _aligned(rows)
 
 

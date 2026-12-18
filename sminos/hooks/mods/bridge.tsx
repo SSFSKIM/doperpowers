@@ -496,7 +496,7 @@ function commandAnswer($: EngineInterface, command: Command): Answered | Promise
     case 'tell':
       return tellAgent($, command.agentId, command.text, command.resolvedAgentId)
     case 'peer-tell':
-      return peerTellAgent($, command.agentId, command.text)
+      return peerTellAgent($, command.agentId, command.text, command.key)
     case 'media':
       return acceptMedia($, command)
     case 'ask':
