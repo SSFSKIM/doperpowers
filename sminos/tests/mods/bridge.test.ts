@@ -25,6 +25,7 @@ import {
   MANAGED_OFF_LINE,
   OFF_LINE,
   ON_LINE,
+  OPS,
   RECORD_WAIT_MS,
   ROWS_POLLS,
   ROWS_POLL_MS,
@@ -1588,6 +1589,50 @@ describe('tell', () => {
     expect(await h.command({ op: 'tell', agentId: 'a\nb', text: 'hi' })).toMatchObject({ ok: false, error: 'tell needs an agent id or name, and the text' })
     expect(h.calls.filter((c) => c.op === 'send')).toEqual([])
   })
+})
+
+describe('peer-tell', () => {
+  const BG = { id: 'a1b2c3d4e5f6a7b8c', description: 'Sleep a while', type: 'general-purpose', status: 'running', name: 'bg sleeper' }
+  const DONE = { id: 'ad00000000000000d', description: 'Done already', type: 'general-purpose', status: 'completed', name: 'finished one' }
+
+  test('delivers peer text verbatim without TELL_LINE and revives ended agents without consulting agent.list', async () => {
+    const h = harness({ agents: [BG, DONE] })
+    await h.ready()
+    expect(OPS).not.toContain('peer-tell')
+    expect(await h.command({ op: 'peer-tell', agentId: DONE.id, text: 'peer body\n[To reply, use Message with to: "@p/12345678"]' })).toMatchObject({
+      ok: true,
+      result: { sent: true },
+    })
+    expect(await h.command({ op: 'peer-tell', agentId: 'a_restarted_agent_1', text: 'from peer after restart' })).toMatchObject({
+      ok: true,
+      result: { sent: true },
+    })
+    expect(h.calls.filter((c) => c.op === 'send')).toEqual([
+      { op: 'send', args: { to: { agentId: DONE.id }, text: 'peer body\n[To reply, use Message with to: "@p/12345678"]' } },
+      { op: 'send', args: { to: { agentId: 'a_restarted_agent_1' }, text: 'from peer after restart' } },
+    ])
+  })
+
+  test('returns code refused on engine refusal and bad-request on invalid id or blank text', async () => {
+    const h = harness({ agents: [BG], sendRefuses: 'Agent was stopped by user' })
+    await h.ready()
+    expect(await h.command({ op: 'peer-tell', agentId: BG.id, text: 'hi' })).toMatchObject({
+      ok: false,
+      code: 'refused',
+      error: 'Agent was stopped by user',
+    })
+    for (const bad of [
+      { agentId: '', text: 'hi' },
+      { agentId: 'has space', text: 'hi' },
+      { agentId: 'a'.repeat(65), text: 'hi' },
+      { agentId: BG.id, text: '' },
+      { agentId: BG.id, text: '  \n' },
+      { agentId: 123, text: 'hi' },
+    ]) {
+      expect(await h.command({ op: 'peer-tell', ...bad })).toMatchObject({ ok: false, code: 'bad-request' })
+    }
+  })
+
 })
 
 describe('model and effort', () => {
@@ -7454,6 +7499,7 @@ describe('lane B: the observer (O12 M3)', () => {
     { op: 'btw', prompt: 'why?' },
     { op: 'stop-agent', agentId: 'a1', from: 'desk' },
     { op: 'tell', agentId: 'a1', text: 'x' },
+    { op: 'peer-tell', agentId: 'a1', text: 'x' },
     { op: 'media', upload: 'u1', root: '/w', files: [] },
     { op: 'ask', prompt: 'why?' },
     { op: 'dismiss', request: 'toolu_a1', by: 'cli' },

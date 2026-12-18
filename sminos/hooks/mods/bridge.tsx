@@ -33,7 +33,7 @@ import { OBSERVER_REASON, controlsOf } from './bridge-controls'
 import { READ_KINDS, readKind } from './bridge-reads'
 import { endOrphanedSideQuestions, sideQuestion } from './bridge-btw'
 import { askTurnEnded, endOrphanedAsks, forkQuestion, noteMainResponse } from './bridge-ask'
-import { engineError, forNotes, notifiedStops, stopAgent, tellAgent } from './bridge-agent-ops'
+import { engineError, forNotes, notifiedStops, peerTellAgent, stopAgent, tellAgent } from './bridge-agent-ops'
 import { acceptMedia, claimMedia, mediaLoaded, mediaPassedOn, mediaTurnEnded, mediaTurnStarted, observeMediaResult } from './bridge-media'
 import { abandonedStep, admission, enterStep, holderLoaded, isHolderLoaded, leaveStep, mainTurnOver, mainTurnStarted, onHolderLine, promptRow, promptSettled, promptSubmitted, receiptsAdmitted, receiptsStopped, sessionStarted, stoppedStep, waitAtFence } from './bridge-holder'
 import { receiptRow, receiptsCarried } from './bridge-receipts'
@@ -346,7 +346,7 @@ export const READS = ['status', 'catalog', ...READ_KINDS]
  * nudge that the session's question sheet drain its inbox (sheet.tsx), which
  * a MAWS-run session's observer answers too: no control.
  */
-const CONTROL_OPS = new Set(OPS.filter((op) => op !== 'ping' && op !== 'read' && op !== 'sheet'))
+const CONTROL_OPS = new Set([...OPS.filter((op) => op !== 'ping' && op !== 'read' && op !== 'sheet'), 'peer-tell'])
 /** An observer's refusal: MAWS controls this session (its lane B), and two controllers on one session is what observing prevents. */
 export const LANE_B = 'lane-b'
 /** The lane verdict kept for a module reload (types/sminos.d.ts): the process's, so a reload never re-opens the provisional window. */
@@ -495,6 +495,8 @@ function commandAnswer($: EngineInterface, command: Command): Answered | Promise
       return stopAgent($, command.agentId, command.from, command.resolvedAgentId)
     case 'tell':
       return tellAgent($, command.agentId, command.text, command.resolvedAgentId)
+    case 'peer-tell':
+      return peerTellAgent($, command.agentId, command.text)
     case 'media':
       return acceptMedia($, command)
     case 'ask':
