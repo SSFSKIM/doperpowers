@@ -1,6 +1,6 @@
 ---
 name: sminos
-description: Deep sminos reference for what the dedicated tools do not cover — channels management, watching/steering/interrupting sessions, question sheets, chat/report history, project join, reach/access policy, and .smns/daemon/hub setup. Use Message, SpawnThread, AgentRegistry, ListEnv, SearchThreads, and StopThread directly for routine coordination.
+description: Deep sminos reference for what the dedicated tools do not cover — channels management, watching/steering/interrupting sessions, question sheets, chat/report history, project join, reach/access policy, and .smns/daemon/hub setup. Use MessageAgent, SpawnThread, AgentRegistry, ListEnv, SearchThreads, and StopThread directly for routine coordination.
 ---
 
 # Sminos — the project family
@@ -35,7 +35,7 @@ sessions sent your human partner. Git and board events are not copied
 in: name the commit, PR, or ticket.
 
 **Tools vs CLI.** When function hooks are enabled, use the six top-level
-tools directly for routine coordination — `Message` (replacing hidden
+tools directly for routine coordination — `MessageAgent` (replacing hidden
 `SendMessage` for local subagents and sminos threads/channels),
 `SpawnThread`, and deferred `AgentRegistry` (replacing `ListAgents`),
 `ListEnv`, `SearchThreads`, and `StopThread`. The sections below cover
@@ -140,12 +140,12 @@ spawned.
     sminos decide <member> <request> allow|deny [--message M]  # answer a permission prompt (`watch` shows id)
     sminos answer <member> <request> <answer>...    # answer a prompt it raised, one answer per question
 
-Use `steer` (or `interrupt`, then `Message`) to redirect a busy thread
-mid-turn; `Message` waits for the next tool round or turn. These
+Use `steer` (or `interrupt`, then `MessageAgent`) to redirect a busy thread
+mid-turn; `MessageAgent` waits for the next tool round or turn. These
 controls run through the session's bridge mod (`steer` falls back to a
 `--bg` supervisor or inbox frame; the rest require the bridge and say
 so). If a thread goes `waiting` on an escalated permission or question
-prompt, `Message` reaches it without unblocking it — inspect with
+prompt, `MessageAgent` reaches it without unblocking it — inspect with
 `sminos watch` and settle with `decide` / `answer` (which race the
 terminal dialog; whichever lands first settles it once). These verbs act
 on this machine's processes only; `attach` is in `sminos help`.

@@ -1599,7 +1599,7 @@ describe('peer-tell', () => {
     const h = harness({ agents: [BG, DONE] })
     await h.ready()
     expect(OPS).not.toContain('peer-tell')
-    expect(await h.command({ op: 'peer-tell', agentId: DONE.id, text: 'peer body\n[To reply, use Message with to: "@p/12345678"]' })).toMatchObject({
+    expect(await h.command({ op: 'peer-tell', agentId: DONE.id, text: 'peer body\n[To reply, use MessageAgent with to: "@p/12345678"]' })).toMatchObject({
       ok: true,
       result: { sent: true },
     })
@@ -1608,7 +1608,7 @@ describe('peer-tell', () => {
       result: { sent: true },
     })
     expect(h.calls.filter((c) => c.op === 'send')).toEqual([
-      { op: 'send', args: { to: { agentId: DONE.id }, text: 'peer body\n[To reply, use Message with to: "@p/12345678"]' } },
+      { op: 'send', args: { to: { agentId: DONE.id }, text: 'peer body\n[To reply, use MessageAgent with to: "@p/12345678"]' } },
       { op: 'send', args: { to: { agentId: 'a_restarted_agent_1' }, text: 'from peer after restart' } },
     ])
   })

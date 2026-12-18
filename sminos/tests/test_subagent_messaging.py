@@ -282,10 +282,10 @@ class SubagentMessagingTests(unittest.TestCase):
         self.assertEqual(fb.received[0]["agentId"], "a1_sub")
         self.assertEqual(fb.received[0]["session"], s_alice)
         self.assertTrue(fb.received[0].get("key", "").startswith(f"{self.proj.id}:"))
-        # Fallback label stripped from subagent delivery, closed with Message reply hint
+        # Fallback label stripped from subagent delivery, closed with MessageAgent reply hint
         self.assertNotIn("this message is for your subagent", fb.received[0]["text"])
         self.assertIn("reply to subagent", fb.received[0]["text"])
-        self.assertIn(f'[To reply, use Message with to: "@{self.proj.id}/{s_bob[:8]}"]', fb.received[0]["text"])
+        self.assertIn(f'[To reply, use MessageAgent with to: "@{self.proj.id}/{s_bob[:8]}"]', fb.received[0]["text"])
         # Main inbox received nothing
         self.assertEqual(len(ib_alice.frames), 0)
 
@@ -962,7 +962,7 @@ class SubagentMessagingTests(unittest.TestCase):
         sminos.forget_caches()
         g_tools = sminos.guide_text(s_alice, self.repo, tools=True)
         g_cli = sminos.guide_text(s_alice, self.repo, tools=False)
-        for name in ("Message", "SpawnThread", "AgentRegistry", "ListEnv", "SearchThreads", "StopThread"):
+        for name in ("MessageAgent", "SpawnThread", "AgentRegistry", "ListEnv", "SearchThreads", "StopThread"):
             self.assertIn(name, g_tools)
         self.assertIn("sminos say --to", g_cli)
         self.assertNotIn("SpawnThread", g_cli)

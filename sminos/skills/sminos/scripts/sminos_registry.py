@@ -7,7 +7,7 @@ Design: docs/doperpowers/specs/2026-12-18-sminos-mod-tools-design.md (C4).
 Reads one JSON object on stdin and prints the model-facing registry view under
 `sminos.LISTING = True` so every thread opens with its unambiguous `@address`
 (`on <machine>`) and every subagent ends with its `@<log>/<uuid>.<agentId>`
-address (ready for `Message` `to`).
+address (ready for `MessageAgent` `to`).
 
 Views:
 - `who`: `"self"` (this session's identity, `@address`, project, machine, active

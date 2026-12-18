@@ -93,7 +93,7 @@ for testable logic (whether you implement directly or delegate it to workers).
 The session that dispatched you holds the design and the work around
 yours, and hears nothing from you between dispatch and return unless you
 speak; each message costs it a turn over its whole context. Message it —
-`Message` (or `SendMessage`) to `main` — when you hold something it needs: a decision
+`MessageAgent` (or `SendMessage`) to `main` — when you hold something it needs: a decision
 you made or a spec statement you revised, for it to check against the
 design; an input you will need from it or the human, sent as soon as you
 can foresee it so the answer is there when you reach that step; or what it

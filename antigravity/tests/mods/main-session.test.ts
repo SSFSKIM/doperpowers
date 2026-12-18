@@ -1222,13 +1222,13 @@ describe('antigravity main-session Neon ACP', () => {
       expect(mapMcpCallToClaudeTool({ callId: name, name, arguments: input }, catalog))
         .toEqual({ toolName, input, isFinalToHumanMessage: false })
     }
-    expect(names).not.toContain('claude_sminos_message')
+    expect(names).not.toContain('claude_message_agent')
     expect(prompt).not.toContain('claude_agent_registry')
   })
 
   test('Neon advertises and routes sminos tools separately from the to-human message tool', () => {
     const mappings = [
-      ['claude_sminos_message', 'Message', { to: ['worker', '@peer'], message: 'hi' }, ['message']],
+      ['claude_message_agent', 'MessageAgent', { to: ['worker', '@peer'], message: 'hi' }, ['message']],
       ['claude_spawn_thread', 'SpawnThread', { prompt: 'work', worktree: true, channel: ['ops'] }, ['prompt']],
       ['claude_agent_registry', 'AgentRegistry', { view: 'subagents', done: 2, states: ['idle'] }, undefined],
       ['claude_list_env', 'ListEnv', { include_retired: true }, undefined],
@@ -1246,7 +1246,7 @@ describe('antigravity main-session Neon ACP', () => {
       expect(tool!.inputSchema.required).toEqual(required)
       const properties = tool!.inputSchema.properties as Record<string, unknown>
       for (const key of Object.keys(input)) expect(properties[key]).toBeDefined()
-      expect(tool!._meta?.['antigravity/alwaysLoad'] === true).toBe(toolName === 'Message' || toolName === 'SpawnThread')
+      expect(tool!._meta?.['antigravity/alwaysLoad'] === true).toBe(toolName === 'MessageAgent' || toolName === 'SpawnThread')
       expect(prompt).toContain(`${toolName} -> ${name}`)
       expect(mapMcpCallToClaudeTool({ callId: name, name, arguments: input }, catalog))
         .toEqual({ toolName, input, isFinalToHumanMessage: false })
@@ -1265,12 +1265,12 @@ describe('antigravity main-session Neon ACP', () => {
   test('the pool can still contain SendMessage when sminos hides it at tool.offer', () => {
     const catalog = buildHarnessCatalog([
       { name: 'SendMessage', description: 'Native agent messaging', mcp: false },
-      { name: 'Message', description: 'Message peers', mcp: false },
+      { name: 'MessageAgent', description: 'Message peers', mcp: false },
     ])
-    expect(catalog.tools.map(t => t.name)).toEqual(['claude_sminos_message'])
+    expect(catalog.tools.map(t => t.name)).toEqual(['claude_message_agent'])
     expect('error' in mapMcpCallToClaudeTool({ callId: 'native', name: 'claude_send_message', arguments: {} }, catalog)).toBe(true)
     const prompt = buildSystemPromptAppend({ catalog }).text
-    expect(prompt).toContain('Message -> claude_sminos_message')
+    expect(prompt).toContain('MessageAgent -> claude_message_agent')
     expect(prompt).not.toContain('claude_send_message')
     expect(prompt).not.toContain('claude_spawn_thread')
   })

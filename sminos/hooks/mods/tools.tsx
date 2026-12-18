@@ -5,10 +5,10 @@ import {
   AGENT_POINTER,
   AGENT_REGISTRY_TOOL,
   LIST_ENV_TOOL,
-  MESSAGE_TOOL,
+  MESSAGE_AGENT_TOOL,
   SCOPE_TOKENS,
   SEARCH_THREADS_TOOL,
-  SEND_MESSAGE_TOOL,
+  SEND_MESSAGE_AGENT_TOOL,
   SPAWN_THREAD_TOOL,
   STOP_THREAD_TOOL,
   TOOLS_MARK,
@@ -21,7 +21,7 @@ import {
 
 /**
  * Dedicated sminos mod tools (docs/doperpowers/specs/2026-12-18-sminos-mod-tools-design.md):
- *   Eager:    SpawnThread, Message (native SendMessage hidden via tool.offer)
+ *   Eager:    SpawnThread, MessageAgent (native SendMessage hidden via tool.offer)
  *   Deferred: AgentRegistry (replaces ListAgents), ListEnv, SearchThreads, StopThread
  *
  * Registration & engine-verified behaviors (Claude Code 2.1.352):
@@ -111,7 +111,7 @@ export function formatSpawnOutcome(o: SpawnOutcome): { result: string } | { deny
       parts.push(`Channels: ${o.channels.map((c) => `@${c}`).join(', ')}.`)
     }
     if (o.address) {
-      parts.push(`Address: ${o.address} — reach it with Message({ to: "${o.address}", message: "..." }). It reports back by message; no automatic completion notice will arrive.`)
+      parts.push(`Address: ${o.address} — reach it with MessageAgent({ to: "${o.address}", message: "..." }). It reports back by message; no automatic completion notice will arrive.`)
     } else {
       parts.push(`No cross-machine address is available: ${o.unreachable ?? 'its machine does not carry its project'}.`)
     }
@@ -227,9 +227,9 @@ export async function runSpawnThread($: EngineInterface, e: SpawnThreadInput, si
   return formatSpawnOutcome(outcome)
 }
 
-// ------------------------------------------------------------------ Message (C2)
+// ------------------------------------------------------------------ MessageAgent (C2)
 
-type MessageInput = {
+type MessageAgentInput = {
   message?: unknown
   to?: unknown
   broadcast?: unknown
@@ -287,7 +287,7 @@ async function sminosHintForBareName($: EngineInterface, session: string, bareNa
       timeoutMs: 5_000,
     })
     if (r.exitCode === 0) {
-      return ` (sminos has a thread matching "@${bareName}" — retry Message with to: "@${bareName}")`
+      return ` (sminos has a thread matching "@${bareName}" — retry MessageAgent with to: "@${bareName}")`
     }
   } catch {
     // Advisory hint only.
@@ -310,40 +310,40 @@ function sayResult(r: { exitCode: number; stdout: string; stderr: string }): { k
   return { kind: 'partial', text: text || `sminos say ended with uncertain status (exit ${r.exitCode})` }
 }
 
-export async function runMessage($: EngineInterface, e: MessageInput) {
+export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) {
   if (typeof e.message !== 'string' || e.message.trim() === '') {
-    return { deny: 'Message requires a non-empty message body.' }
+    return { deny: 'MessageAgent requires a non-empty message body.' }
   }
   const body = e.message
   const hasTo = e.to !== undefined
   const isBroadcast = e.broadcast === true
   const isLog = e.log === true
   if (e.broadcast !== undefined && typeof e.broadcast !== 'boolean') {
-    return { deny: 'Message: broadcast must be a boolean.' }
+    return { deny: 'MessageAgent: broadcast must be a boolean.' }
   }
   if (e.log !== undefined && typeof e.log !== 'boolean') {
-    return { deny: 'Message: log must be a boolean.' }
+    return { deny: 'MessageAgent: log must be a boolean.' }
   }
   const modeCount = (hasTo ? 1 : 0) + (isBroadcast ? 1 : 0) + (isLog ? 1 : 0)
   if (modeCount === 0) {
-    return { deny: 'Message requires one delivery target: pass `to`, `broadcast: true`, or `log: true`.' }
+    return { deny: 'MessageAgent requires one delivery target: pass `to`, `broadcast: true`, or `log: true`.' }
   }
   if (modeCount > 1) {
-    return { deny: 'Message accepts only one delivery mode at a time: pass one of `to`, `broadcast: true`, or `log: true`.' }
+    return { deny: 'MessageAgent accepts only one delivery mode at a time: pass one of `to`, `broadcast: true`, or `log: true`.' }
   }
 
   const channelRaw = typeof e.channel === 'string' ? e.channel.trim().replace(/^@/, '') : ''
   if (e.channel !== undefined && (typeof e.channel !== 'string' || channelRaw === '' || /\s/.test(channelRaw))) {
-    return { deny: 'Message: channel must be a single non-empty declared channel name or id.' }
+    return { deny: 'MessageAgent: channel must be a single non-empty declared channel name or id.' }
   }
   const hasSelector = e.scope !== undefined || e.project !== undefined || e.machine !== undefined
   const summary = typeof e.summary === 'string' && e.summary.trim() !== '' ? e.summary.trim() : undefined
 
   if (hasSelector && !isBroadcast) {
-    return { deny: 'Message: scope, project, and machine modifiers are valid only with broadcast: true.' }
+    return { deny: 'MessageAgent: scope, project, and machine modifiers are valid only with broadcast: true.' }
   }
   if (hasSelector && e.channel !== undefined) {
-    return { deny: 'Message: channel cannot be combined with scope, project, or machine.' }
+    return { deny: 'MessageAgent: channel cannot be combined with scope, project, or machine.' }
   }
 
   async function sendBroadcastOrLog(argv: string[], session: string) {
@@ -366,25 +366,25 @@ export async function runMessage($: EngineInterface, e: MessageInput) {
   if (isBroadcast) {
     const scope = e.scope
     if (scope !== undefined && scope !== 'project' && scope !== 'here' && scope !== 'org') {
-      return { deny: 'Message: scope must be one of "project", "here", or "org".' }
+      return { deny: 'MessageAgent: scope must be one of "project", "here", or "org".' }
     }
     if (e.project !== undefined && !validSelector(e.project)) {
-      return { deny: 'Message: project must contain one or more non-empty comma-separated project names or ids.' }
+      return { deny: 'MessageAgent: project must contain one or more non-empty comma-separated project names or ids.' }
     }
     if (e.machine !== undefined && !validSelector(e.machine)) {
-      return { deny: 'Message: machine must contain one or more non-empty comma-separated machine names.' }
+      return { deny: 'MessageAgent: machine must contain one or more non-empty comma-separated machine names.' }
     }
     const project = e.project?.trim() ?? ''
     const machine = e.machine?.trim() ?? ''
     if (scope === 'here' && machine !== '') {
-      return { deny: 'Message: scope "here" cannot be combined with machine (drop machine, or use scope "org" or "project").' }
+      return { deny: 'MessageAgent: scope "here" cannot be combined with machine (drop machine, or use scope "org" or "project").' }
     }
     if (scope === 'org' && project !== '') {
-      return { deny: 'Message: scope "org" cannot be combined with project (drop scope or use scope "project").' }
+      return { deny: 'MessageAgent: scope "org" cannot be combined with project (drop scope or use scope "project").' }
     }
     const session = await validSessionId($)
     if (!session) {
-      return { deny: 'Message broadcast requires a valid sminos session UUID.' }
+      return { deny: 'MessageAgent broadcast requires a valid sminos session UUID.' }
     }
     const argv = [cli($), 'say', '--require-session', '--broadcast']
     if (e.agentId !== undefined) {
@@ -419,7 +419,7 @@ export async function runMessage($: EngineInterface, e: MessageInput) {
   if (isLog) {
     const session = await validSessionId($)
     if (!session) {
-      return { deny: 'Message log requires a valid sminos session UUID.' }
+      return { deny: 'MessageAgent log requires a valid sminos session UUID.' }
     }
     const argv = [cli($), 'say', '--require-session', '--log']
     if (e.agentId !== undefined) {
@@ -434,12 +434,12 @@ export async function runMessage($: EngineInterface, e: MessageInput) {
   // `to` mode: normalize & validate ALL recipients up front before any delivery runs.
   const rawList = typeof e.to === 'string' ? [e.to] : Array.isArray(e.to) ? e.to : null
   if (rawList === null || rawList.length === 0) {
-    return { deny: 'Message: `to` must be a non-empty string or array of recipient strings.' }
+    return { deny: 'MessageAgent: `to` must be a non-empty string or array of recipient strings.' }
   }
   const normalized: string[] = []
   for (const item of rawList) {
     if (typeof item !== 'string' || item.trim() === '') {
-      return { deny: 'Message: every recipient in `to` must be a non-empty string.' }
+      return { deny: 'MessageAgent: every recipient in `to` must be a non-empty string.' }
     }
     normalized.push(item.trim())
   }
@@ -453,16 +453,16 @@ export async function runMessage($: EngineInterface, e: MessageInput) {
         return { deny: error }
       }
       if (channelRaw !== '' && hasQualifier(r)) {
-        return { deny: `Message: recipient "${r}" already includes a qualifier and cannot be combined with channel: "${channelRaw}".` }
+        return { deny: `MessageAgent: recipient "${r}" already includes a qualifier and cannot be combined with channel: "${channelRaw}".` }
       }
       // TAG_RE quotes the whole tag, not just the qualified alias, and has no literal quote escape.
       if (r.slice(0, -1).includes('\\"')) {
-        return { deny: 'Message: sminos cannot address names containing a literal double quote.' }
+        return { deny: 'MessageAgent: sminos cannot address names containing a literal double quote.' }
       }
       sminosRaw.push(r.replace(/^@([A-Za-z0-9_.-]+\/)"/, '@"$1'))
     } else {
       if (channelRaw !== '') {
-        return { deny: `Message: channel "${channelRaw}" applies only to sminos @ targets, not local recipient "${r}".` }
+        return { deny: `MessageAgent: channel "${channelRaw}" applies only to sminos @ targets, not local recipient "${r}".` }
       }
       localRaw.push(r)
     }
@@ -470,7 +470,7 @@ export async function runMessage($: EngineInterface, e: MessageInput) {
 
   const session = sminosRaw.length > 0 || localRaw.length > 0 ? await validSessionId($) : ''
   if (sminosRaw.length > 0 && !session) {
-    return { deny: 'Message to sminos @ addresses requires a valid sminos session UUID.' }
+    return { deny: 'MessageAgent to sminos @ addresses requires a valid sminos session UUID.' }
   }
 
   // Resolve and deduplicate local recipients up front.
@@ -515,7 +515,7 @@ export async function runMessage($: EngineInterface, e: MessageInput) {
     let call
     try {
       call = await $.agent.call({
-        tool: SEND_MESSAGE_TOOL,
+        tool: SEND_MESSAGE_AGENT_TOOL,
         input,
         ...(e.agentId !== undefined ? { agentId: e.agentId } : {}),
       })
@@ -577,7 +577,7 @@ export async function runMessage($: EngineInterface, e: MessageInput) {
   }
 
   if (okLines.length === 0 && !uncertain) {
-    return { deny: errLines.join('\n') || 'Message failed: nothing was sent.' }
+    return { deny: errLines.join('\n') || 'MessageAgent failed: nothing was sent.' }
   }
   const label = uncertain ? 'failed or uncertain' : 'failed'
   const all = [...okLines, ...errLines.map((l) => `${label}: ${l}`)]
@@ -767,7 +767,7 @@ export function registerTools(on: On) {
   })
 
   // Hide native SendMessage across all loops while keeping internal $.agent.call({ tool: 'SendMessage' }) alive.
-  on('tool.offer', { tool: SEND_MESSAGE_TOOL }, () => ({ isOffered: false }))
+  on('tool.offer', { tool: SEND_MESSAGE_AGENT_TOOL }, () => ({ isOffered: false }))
 
   // Hide SpawnThread and StopThread from built-in read-only Explore / Plan loops.
   on('tool.offer', { tool: new RegExp(`^(?:${SPAWN_THREAD_TOOL}|${STOP_THREAD_TOOL})$`) }, (_$, e, next) =>
@@ -787,8 +787,8 @@ export function registerTools(on: On) {
   on('tool.run', { tool: new RegExp(`^${SPAWN_THREAD_TOOL}$`) }, ($, e, next) => runSpawnThread($, e as SpawnThreadInput, next.signal)).catch(
     (_$, _e, next) => failClosedResult(SPAWN_THREAD_TOOL, next.error),
   )
-  on('tool.run', { tool: new RegExp(`^${MESSAGE_TOOL}$`) }, ($, e) => runMessage($, e as MessageInput)).catch((_$, _e, next) =>
-    failClosedResult(MESSAGE_TOOL, next.error),
+  on('tool.run', { tool: new RegExp(`^${MESSAGE_AGENT_TOOL}$`) }, ($, e) => runMessageAgent($, e as MessageAgentInput)).catch((_$, _e, next) =>
+    failClosedResult(MESSAGE_AGENT_TOOL, next.error),
   )
   on('tool.run', { tool: new RegExp(`^${AGENT_REGISTRY_TOOL}$`) }, ($, e) => runAgentRegistry($, e)).catch((_$, _e, next) =>
     failClosedResult(AGENT_REGISTRY_TOOL, next.error),

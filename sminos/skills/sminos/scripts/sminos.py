@@ -11029,7 +11029,7 @@ SUBAGENT_ADDR_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}
 RESERVED_ALIASES = ("human", "all")
 RESERVED_MOD_ALIASES = frozenset({"org", "here", "all", "log", "self", "parent", "main"})
 AGENT_LABEL = ('[sminos: this message is for your subagent %s. If it reached you instead, pass it on with '
-               'Message (or SendMessage) to "%s" if it still matters]')
+               'MessageAgent (or SendMessage) to "%s" if it still matters]')
 AGENT_PATHS = {}
 LISTING = False
 _ADDRESS_HOME = []
@@ -17178,12 +17178,12 @@ def reply_line(session, project="", agent=""):
 
 
 # Reply lines for subagent peer-tell deliveries (bridge-only, never parsed by MAWS SMINOS_REPLY_LINE).
-OWN_MAIN_REPLY = '[To reply, use Message with to: "main"]'
+OWN_MAIN_REPLY = '[To reply, use MessageAgent with to: "main"]'
 
 
 def subagent_reply_line(session, project="", agent=""):
     """Closing line on a peer-tell delivery into a subagent (where the sminos mod is guaranteed loaded)."""
-    return '[To reply, use Message with to: "%s"]' % reply_tag(session, project, agent)
+    return '[To reply, use MessageAgent with to: "%s"]' % reply_tag(session, project, agent)
 
 
 # A thread's own CLI for reply_line: daemon run's delivery pass for a sender's call (sminos_loop.Deliveries, a say
@@ -18745,7 +18745,7 @@ def normalize_spawn_args(a):
 
 
 THREAD_REPORT = ("Report back to the requester by messaging %(report_to)s "
-                 '(Message with to: "%(report_to)s", or sminos say --to %(report_to)s "...").')
+                 '(MessageAgent with to: "%(report_to)s", or sminos say --to %(report_to)s "...").')
 
 
 def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effort, locks, verb,
@@ -22858,7 +22858,7 @@ def other_live_sessions(shown):
 
 
 def addresses_session(tag, session):
-    """Whether `@tag`, given to `Message` / `say --to` from the caller, uniquely reaches `session`."""
+    """Whether `@tag`, given to `MessageAgent` / `say --to` from the caller, uniquely reaches `session`."""
     if not _ADDRESS_HOME:
         _ADDRESS_HOME.append(caller_project(caller_seat()))
     with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
@@ -23134,7 +23134,7 @@ def cmd_subagents(a):
     whose = "subagents" if not inspection else "subagents of %s [%s]" % (member or session[:8], session[:8])
     if inspection:
         if LISTING:
-            print("%s — pass a subagent's @ address in Message(to) to reach it directly" % whose)
+            print("%s — pass a subagent's @ address in MessageAgent(to) to reach it directly" % whose)
         else:
             print("%s — inspection only: SendMessage reaches only your own session's subagents; reach this session "
                   "with sminos say --to" % whose)
@@ -23145,7 +23145,7 @@ def cmd_subagents(a):
         lines = V.done_lines(agents)
         print("\n".join(lines) if lines else "  (none has ended)")
         if lines and not inspection:
-            print("Message(to: \"<agentId>\") resumes an ended subagent when its work should go on" if LISTING
+            print("MessageAgent(to: \"<agentId>\") resumes an ended subagent when its work should go on" if LISTING
                   else "SendMessage to an agentId resumes that agent, when its work should go on")
     else:
         header = V.counts_line(counts) if a.all else V.active_line(view.active_counts())
@@ -24086,10 +24086,10 @@ def guide_text(session, launch, source="", title="", tools=False):
     tool_lines = [
         "Other Claude sessions work in this org, on every enrolled machine and in every repository. "
         "Use your sminos tools to coordinate (no Bash quoting needed):",
-        '  Message         replaces SendMessage: pass to: "@alias" / "@project/short" / "@project/<uuid>.<agent>"'
+        '  MessageAgent    replaces SendMessage: pass to: "@alias" / "@project/short" / "@project/<uuid>.<agent>"'
         ' (or array) for peer threads/subagents, bare id/name/"parent"/"main" for local subagents,'
         " broadcast: true (with scope/channel/project/machine), or log: true for untagged notes."
-        ' Reply to incoming peer frames with Message(to: "<@tag>").',
+        ' Reply to incoming peer frames with MessageAgent(to: "<@tag>").',
         "  SpawnThread     starts a fresh persistent peer thread (local or existing devcloud VM, optional worktree,"
         " brief, channel/no_channel, model, effort, agent); use Agent for short-lived subagents.",
         "  AgentRegistry   (deferred, replaces ListAgents) lists threads, subagents, channels, and `who` lookups"
@@ -24841,14 +24841,14 @@ def reach_lines(p, m):
     if LISTING:
         addr = row_address(m, p) or ("@" + reach_tag(m))
         if m.state in FILLED:
-            return ['  reach: Message(to: "%s", message: "...")' % addr]
+            return ['  reach: MessageAgent(to: "%s", message: "...")' % addr]
         if released_row(m):
-            return ['  reach: Message(to: "%s", message: "...")  (released for memory: held until MAWS runs it again)' % addr]
+            return ['  reach: MessageAgent(to: "%s", message: "...")  (released for memory: held until MAWS runs it again)' % addr]
         if m.seat:
             why = hold_for(m.session)
             held = ("  (the stopped thread is not woken: %s; the message is held until a process of it runs)"
                     % hold_words(why, m.session) if why else "  (the stopped thread is woken)")
-            return ['  reach: Message(to: "%s", message: "...")%s' % (addr, held)]
+            return ['  reach: MessageAgent(to: "%s", message: "...")%s' % (addr, held)]
     if m.state in FILLED:
         return ['  reach: sminos say "@%s ..."' % reach_tag(m)]
     if released_row(m):

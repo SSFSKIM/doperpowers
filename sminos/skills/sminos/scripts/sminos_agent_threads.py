@@ -795,7 +795,7 @@ def outcome_text(rec):
                    "Note: %s. " % o["note"] if o.get("note") else "", vm_stop(o) if o.get("machine") else "", ref))
     if o["outcome"] == STARTED:
         return ("sminos: the thread you started with SpawnThread runs: %(address)s (session %(short)s%(on)s). "
-                "Reach it with Message to \"%(address)s\". It reports to you by message; no completion notice will "
+                "Reach it with MessageAgent to \"%(address)s\". It reports to you by message; no completion notice will "
                 "come. " % {**o, "on": " on %s" % o["machine"] if o.get("machine") else ""}) + (
                     "Note: %s. " % o["note"] if o.get("note") else "") + (vm_stop(o) if o.get("machine") else "") + ref
     if o["outcome"] == REFUSED:

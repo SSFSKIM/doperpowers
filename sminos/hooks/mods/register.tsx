@@ -29,7 +29,7 @@ export function register(on: On) {
   registerBridge(on)
   // Inside the bridge, so the bridge reports a refused call as the session saw it.
   registerBackticks(on)
-  // Six dedicated sminos mod tools (SpawnThread, Message, AgentRegistry, ListEnv, SearchThreads, StopThread).
+  // Six dedicated sminos mod tools (SpawnThread, MessageAgent, AgentRegistry, ListEnv, SearchThreads, StopThread).
   registerTools(on)
   // The sheet's line above the prompt, outside today's (which yields under the sheet).
   registerSheetBand(on)

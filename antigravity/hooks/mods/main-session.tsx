@@ -732,8 +732,8 @@ function bashToolDescription(claudeDescription: string | undefined): string {
 const stringList = (description: string) => ({ type: 'array', items: { type: 'string' }, description })
 
 const SMINOS_TOOLS: Record<string, McpToolDef> = {
-  Message: {
-    name: 'claude_sminos_message',
+  MessageAgent: {
+    name: 'claude_message_agent',
     description: 'Send a message to an agent or sminos thread, broadcast to peers, or log a note.',
     inputSchema: {
       type: 'object',
@@ -787,7 +787,7 @@ const SMINOS_TOOLS: Record<string, McpToolDef> = {
   },
   AgentRegistry: {
     name: 'claude_agent_registry',
-    description: 'List sminos threads, subagents, channels and addresses for Message.',
+    description: 'List sminos threads, subagents, channels and addresses for MessageAgent.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -869,7 +869,7 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
 
   // sminos hides SendMessage at tool.offer, not tool.list: the pool can still
   // include it for internal deliveries. Only advertise and route the replacement.
-  if (byName.has('Message')) byName.delete('SendMessage')
+  if (byName.has('MessageAgent')) byName.delete('SendMessage')
   if (byName.has('AgentRegistry')) byName.delete('ListAgents')
 
   const tools: McpToolDef[] = []
@@ -910,7 +910,7 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
             description: 'Optional reasoning effort level',
           },
           isolation: { type: 'string', enum: ['worktree', 'remote'] },
-          name: { type: 'string', description: byName.has('Message') ? 'Optional subagent name for Message' : 'Optional subagent name for SendMessage' },
+          name: { type: 'string', description: byName.has('MessageAgent') ? 'Optional subagent name for MessageAgent' : 'Optional subagent name for SendMessage' },
         },
         required: ['description', 'prompt'],
       },

@@ -6,9 +6,9 @@ import {
   AGENT_REGISTRY_TOOL,
   LIST_AGENTS_TOOL,
   LIST_ENV_TOOL,
-  MESSAGE_TOOL,
+  MESSAGE_AGENT_TOOL,
   SEARCH_THREADS_TOOL,
-  SEND_MESSAGE_TOOL,
+  SEND_MESSAGE_AGENT_TOOL,
   SPAWN_THREAD_TOOL,
   STOP_THREAD_TOOL,
   TOOLS_MARK,
@@ -18,7 +18,7 @@ import {
   parseSubagentAddress,
   withSminosTools,
 } from '../../hooks/mods/tools-schema'
-import { registerTools, runAgentRegistry, runListEnv, runMessage, runSearchThreads, runSpawnThread, runStopThread } from '../../hooks/mods/tools'
+import { registerTools, runAgentRegistry, runListEnv, runMessageAgent, runSearchThreads, runSpawnThread, runStopThread } from '../../hooks/mods/tools'
 
 tier('user')
 
@@ -112,14 +112,14 @@ describe('tools-schema helpers', () => {
     expect(second.map((t) => t.name)).toEqual([
       'Bash',
       SPAWN_THREAD_TOOL,
-      MESSAGE_TOOL,
+      MESSAGE_AGENT_TOOL,
       AGENT_REGISTRY_TOOL,
       LIST_ENV_TOOL,
       SEARCH_THREADS_TOOL,
       STOP_THREAD_TOOL,
     ])
     expect(first.find((t) => t.name === SPAWN_THREAD_TOOL)?.isDeferred).toBe(false)
-    expect(first.find((t) => t.name === MESSAGE_TOOL)?.isDeferred).toBe(false)
+    expect(first.find((t) => t.name === MESSAGE_AGENT_TOOL)?.isDeferred).toBe(false)
     expect(first.find((t) => t.name === AGENT_REGISTRY_TOOL)?.isDeferred).toBe(true)
     expect(first.find((t) => t.name === AGENT_REGISTRY_TOOL)?.isReadOnly).toBe(true)
     expect(first.find((t) => t.name === LIST_ENV_TOOL)?.isDeferred).toBe(true)
@@ -141,7 +141,7 @@ describe('tools-schema helpers', () => {
     expect(parseSubagentAddress('@proj/peer')).toBeNull()
   })
 
-  test('formatSearchResult shows member summaries and only offers Message for reachable rows', () => {
+  test('formatSearchResult shows member summaries and only offers MessageAgent for reachable rows', () => {
     const project = { project_id: 'p1', project: 'alpha', machine: 'mac' }
     const formatted = formatSearchResult({
       matches: [
@@ -157,30 +157,30 @@ describe('tools-schema helpers', () => {
     expect(formatted).toContain('next: verify redirects')
     expect(formatted).not.toContain('old assignment')
     expect(formatted).toContain('charge: prior auth work')
-    expect(formatted).toContain('reach: Message({ to: "@p1/12345678"')
+    expect(formatted).toContain('reach: MessageAgent({ to: "@p1/12345678"')
     expect(formatted).toContain('status: ended/unreachable (retired)')
-    expect(formatted).not.toContain('Message({ to: "@p1/87654321"')
+    expect(formatted).not.toContain('MessageAgent({ to: "@p1/87654321"')
   })
 
   test('formatSearchResult uses the verified address, otherwise the full session instead of a colliding short', () => {
     const row = { project: 'p1', session: SESSION, short: '1a000001', alias: 'lead', state: 'idle' }
     const verified = formatSearchResult({ matches: [{ ...row, address: ' @p1/lead ' }] })
     const quoted = formatSearchResult({ matches: [{ ...row, address: '@"p1/build lead"' }] })
-    expect(quoted).toContain('reach: Message({ to: "@\\"p1/build lead\\""')
-    expect(verified).toContain('reach: Message({ to: "@p1/lead"')
+    expect(quoted).toContain('reach: MessageAgent({ to: "@\\"p1/build lead\\""')
+    expect(verified).toContain('reach: MessageAgent({ to: "@p1/lead"')
     for (const match of [row, { ...row, address: ' ' }, { ...row, project_id: 'p1', project: 'Alpha' }]) {
       const fallback = formatSearchResult({ matches: [match] })
-      expect(fallback).toContain(`reach: Message({ to: "@p1/${SESSION}"`)
+      expect(fallback).toContain(`reach: MessageAgent({ to: "@p1/${SESSION}"`)
       expect(fallback).not.toContain('@p1/1a000001"')
     }
-    expect(formatSearchResult({ matches: [{ ...row, project: undefined }] })).toContain(`reach: Message({ to: "@${SESSION}"`)
+    expect(formatSearchResult({ matches: [{ ...row, project: undefined }] })).toContain(`reach: MessageAgent({ to: "@${SESSION}"`)
   })
 
   test('formatSearchResult checks end independently of state, keeping stopped threads wakeable', () => {
     const row = { project_id: 'p1', short: '12345678', state: 'stopped' }
-    expect(formatSearchResult({ matches: [row] })).toContain('reach: Message(')
+    expect(formatSearchResult({ matches: [row] })).toContain('reach: MessageAgent(')
     for (const ended of [{ ...row, end: 'ended' }, { ...row, state: 'gone' }, { ...row, state: 'vacant' }]) {
-      expect(formatSearchResult({ matches: [ended] })).not.toContain('reach: Message(')
+      expect(formatSearchResult({ matches: [ended] })).not.toContain('reach: MessageAgent(')
     }
   })
 
@@ -192,7 +192,7 @@ describe('tools-schema helpers', () => {
     })
     expect(formatted).toContain('@p1/12345678')
     expect(formatted).toContain('touched oauth')
-    expect(formatted).toContain('Message({ to: "@p1/12345678"')
+    expect(formatted).toContain('MessageAgent({ to: "@p1/12345678"')
     expect(formatted).toContain('dropped 1 unlisted reference')
   })
 })
@@ -226,8 +226,8 @@ describe('registerTools hooks', () => {
     expect(passed[TOOLS_MARK]).toBe(true)
 
     // tool.offer hides SendMessage everywhere
-    const offerSend = hooks.find((h) => h.event === 'tool.offer' && h.matcher?.tool === SEND_MESSAGE_TOOL)!
-    expect(await offerSend.fn($, { tool: SEND_MESSAGE_TOOL, for: 'list' }, async () => ({ isOffered: true }))).toEqual({ isOffered: false })
+    const offerSend = hooks.find((h) => h.event === 'tool.offer' && h.matcher?.tool === SEND_MESSAGE_AGENT_TOOL)!
+    expect(await offerSend.fn($, { tool: SEND_MESSAGE_AGENT_TOOL, for: 'list' }, async () => ({ isOffered: true }))).toEqual({ isOffered: false })
 
     // tool.offer hides SpawnThread and StopThread for Explore/Plan, passes through for main/general-purpose
     const offerWrite = hooks.find((h) => h.event === 'tool.offer' && h.matcher?.tool instanceof RegExp)!
@@ -340,7 +340,7 @@ describe('SpawnThread', () => {
   })
 })
 
-describe('Message', () => {
+describe('MessageAgent', () => {
   test('routes depth-1 and depth-2 parent/main and deduplicates local + own cross-session subagent address', async () => {
     const agents = [
       makeAgent('parent1', { name: 'lead' }),
@@ -348,27 +348,27 @@ describe('Message', () => {
     ]
     // Depth-2 subagent messaging "parent" reaches parent1 (not main) with agentId: 'child2'
     const eng1 = mockEngine({ agents })
-    const r1 = await runMessage(eng1.$, { to: 'parent', message: 'done', agentId: 'child2', summary: 'child update' })
+    const r1 = await runMessageAgent(eng1.$, { to: 'parent', message: 'done', agentId: 'child2', summary: 'child update' })
     expect('result' in r1).toBe(true)
     expect(eng1.calls).toEqual([{ tool: 'SendMessage', input: { to: 'parent1', message: 'done', summary: 'child update' }, agentId: 'child2' }])
 
     // Depth-1 subagent messaging "parent" reaches "main"
     const eng2 = mockEngine({ agents })
-    await runMessage(eng2.$, { to: ['parent', 'main'], message: 'all set', agentId: 'parent1' })
+    await runMessageAgent(eng2.$, { to: ['parent', 'main'], message: 'all set', agentId: 'parent1' })
     expect(eng2.calls.length).toBe(1) // deduplicated!
     expect(eng2.calls[0]).toEqual({ tool: 'SendMessage', input: { to: 'main', message: 'all set' }, agentId: 'parent1' })
 
     // Main loop messaging "parent" or "main" is refused
     const engMain = mockEngine({ agents })
-    expect(denyOf(await runMessage(engMain.$, { to: 'parent', message: 'hi' }))).toContain('main session')
-    expect(denyOf(await runMessage(engMain.$, { to: 'main', message: 'hi' }))).toContain('main session')
+    expect(denyOf(await runMessageAgent(engMain.$, { to: 'parent', message: 'hi' }))).toContain('main session')
+    expect(denyOf(await runMessageAgent(engMain.$, { to: 'main', message: 'hi' }))).toContain('main session')
 
     // Mixed batch naming same local subagent by name, id, and @proj/<own-session>.<agentId> deduplicates cleanly
     const engMix = mockEngine({
       agents,
       proc: [{ exitCode: 0, stdout: 'sent to @peer\n' }],
     })
-    const rMix = await runMessage(engMix.$, {
+    const rMix = await runMessageAgent(engMix.$, {
       to: ['lead', 'parent1', `@proj/${SESSION}.parent1`, '@peer'],
       message: 'sync up',
     })
@@ -384,7 +384,7 @@ describe('Message', () => {
     const { $, calls, runs } = mockEngine()
     const id = 'a1234567890abcdef'
     const pinned = `${id} [246073]`
-    okOf(await runMessage($, { to: [pinned, id], message: 'hi' }))
+    okOf(await runMessageAgent($, { to: [pinned, id], message: 'hi' }))
     expect(calls).toEqual([{ tool: 'SendMessage', input: { to: pinned, message: 'hi' } }])
     expect(runs.length).toBe(0)
   })
@@ -394,7 +394,7 @@ describe('Message', () => {
       const { $, calls, runs } = mockEngine({ agents: [] })
       const id = 'a1234567890abcdef'
       const local = id + pin
-      okOf(await runMessage($, { to: [local, `@p1/${SESSION}.${id}`], message: 'hi' }))
+      okOf(await runMessageAgent($, { to: [local, `@p1/${SESSION}.${id}`], message: 'hi' }))
       expect(calls).toEqual([{ tool: 'SendMessage', input: { to: local, message: 'hi' } }])
       expect(runs).toHaveLength(0)
     })
@@ -403,7 +403,7 @@ describe('Message', () => {
   for (const address of ['parent1', `@p1/${SESSION}.parent1`]) {
     test(`deduplicates pinned lead and ${address} while preserving the pin on SendMessage`, async () => {
       const { $, calls, runs } = mockEngine({ agents: [makeAgent('parent1', { name: 'lead' })] })
-      okOf(await runMessage($, { to: ['lead [246073]', address], message: 'hi' }))
+      okOf(await runMessageAgent($, { to: ['lead [246073]', address], message: 'hi' }))
       expect(calls).toEqual([{ tool: 'SendMessage', input: { to: 'lead [246073]', message: 'hi' } }])
       expect(runs.length).toBe(0)
     })
@@ -412,7 +412,7 @@ describe('Message', () => {
   for (const address of [`@p1/"${SESSION}.parent1"`, `@"p1/${SESSION}.parent1"`]) {
     test(`deduplicates local lead and ${address} without a second delivery via sminos`, async () => {
       const { $, calls, runs } = mockEngine({ agents: [makeAgent('parent1', { name: 'lead' })] })
-      okOf(await runMessage($, { to: ['lead', address], message: 'hi' }))
+      okOf(await runMessageAgent($, { to: ['lead', address], message: 'hi' }))
       expect(calls.length).toBe(1)
       expect(calls[0]!.tool).toBe('SendMessage')
       expect(runs.length).toBe(0)
@@ -424,7 +424,7 @@ describe('Message', () => {
       agentCall: [{ deny: "No agent named 'ops-peer' is reachable" }],
       proc: [{ exitCode: 0, stdout: '@ops-peer ...\n' }],
     })
-    const r = await runMessage(eng.$, { to: 'ops-peer', message: 'ping' })
+    const r = await runMessageAgent(eng.$, { to: 'ops-peer', message: 'ping' })
     expect(denyOf(r)).toContain('to: "@ops-peer"')
   })
 
@@ -435,7 +435,7 @@ describe('Message', () => {
       { scope: ' ' }, { scope: ' org ' }, { scope: false }, { project: null }, { machine: 123 },
       ...[' ', ',', 'a,', ',b', 'a,,b', 'a, ,b'].flatMap((s) => [{ project: s }, { machine: s }]),
     ]) {
-      denyOf(await runMessage($, { broadcast: true, ...selectors, message: 'hi' }))
+      denyOf(await runMessageAgent($, { broadcast: true, ...selectors, message: 'hi' }))
     }
     expect(runs.length).toBe(0)
   })
@@ -443,8 +443,8 @@ describe('Message', () => {
   test('refuses even empty selectors alongside channel or outside broadcast', async () => {
     const { $, runs, calls } = mockEngine()
     for (const selector of [{ scope: '' }, { project: '' }, { machine: '' }]) {
-      denyOf(await runMessage($, { to: 'lead', ...selector, message: 'hi' }))
-      denyOf(await runMessage($, { broadcast: true, channel: 'ops', ...selector, message: 'hi' }))
+      denyOf(await runMessageAgent($, { to: 'lead', ...selector, message: 'hi' }))
+      denyOf(await runMessageAgent($, { broadcast: true, channel: 'ops', ...selector, message: 'hi' }))
     }
     expect(runs.length).toBe(0)
     expect(calls.length).toBe(0)
@@ -457,7 +457,7 @@ describe('Message', () => {
       '@proj/a/b', '@-proj/a', '@bad#/peer', '@proj/pe"er', '@a @b', '@org', '@here', '@all', '@log',
       '@proj/all', '@project:foo', '@a@b', '@"my\\"session"',
     ]) {
-      denyOf(await runMessage($, { to: ['lead', target], message: 'hi' }))
+      denyOf(await runMessageAgent($, { to: ['lead', target], message: 'hi' }))
     }
     expect(calls.length).toBe(0)
     expect(runs.length).toBe(0)
@@ -465,7 +465,7 @@ describe('Message', () => {
 
   test('passes single quoted names and encodes qualified names in the CLI whole-tag syntax', async () => {
     const { $, runs } = mockEngine()
-    okOf(await runMessage($, { to: ['@"my session"', '@proj/"two words"', '@peer#a123'], message: 'hi' }))
+    okOf(await runMessageAgent($, { to: ['@"my session"', '@proj/"two words"', '@peer#a123'], message: 'hi' }))
     expect(runs[0]!.argv).toContain('@"my session"')
     expect(runs[0]!.argv).toContain('@"proj/two words"')
     expect(runs[0]!.argv).toContain('@peer#a123')
@@ -478,28 +478,28 @@ describe('Message', () => {
         return { text: 'lead acknowledged' }
       },
     })
-    const result = okOf(await runMessage($, { to: ['lead', 'helper'], message: 'hi' }))
+    const result = okOf(await runMessageAgent($, { to: ['lead', 'helper'], message: 'hi' }))
     expect(result).toContain('lead acknowledged')
     expect(result).toContain('helper: engine timeout')
   })
 
   test('preserves local delivery when the sminos batch throws', async () => {
     const { $ } = mockEngine({ proc: [new Error('process timeout')] })
-    const result = okOf(await runMessage($, { to: ['lead', '@peer'], message: 'hi' }))
+    const result = okOf(await runMessageAgent($, { to: ['lead', '@peer'], message: 'hi' }))
     expect(result).toContain('Sent to lead')
     expect(result).toContain('sminos: process timeout')
   })
 
   test('a thrown send alone is uncertain, not a zero-write denial', async () => {
     const { $ } = mockEngine({ agentCall: () => { throw 'interrupted' }, proc: [new Error('timed out')] })
-    expect(okOf(await runMessage($, { to: 'lead', message: 'hi' }))).toContain('lead: interrupted')
-    expect(okOf(await runMessage($, { to: '@peer', message: 'hi' }))).toContain('sminos: timed out')
+    expect(okOf(await runMessageAgent($, { to: 'lead', message: 'hi' }))).toContain('lead: interrupted')
+    expect(okOf(await runMessageAgent($, { to: '@peer', message: 'hi' }))).toContain('sminos: timed out')
   })
 
   for (const mode of ['broadcast', 'log']) {
     test(`a thrown ${mode} warns of possible writes before retrying instead of denying`, async () => {
       const { $, runs } = mockEngine({ proc: [new Error('timed out')] })
-      const response = await runMessage($, { [mode]: true, message: 'heads up' })
+      const response = await runMessageAgent($, { [mode]: true, message: 'heads up' })
       expect(runs.length).toBe(1)
       expect('deny' in response).toBe(false)
       const result = okOf(response)
@@ -511,17 +511,17 @@ describe('Message', () => {
   test('enforces non-widening broadcast scopes, strict channel validation, log mode, and partial vs zero-write exits', async () => {
     const eng = mockEngine({ proc: [{ exitCode: 0, stdout: 'broadcast ok\n' }] })
     // scope: project + machine pins --this-project
-    await runMessage(eng.$, { broadcast: true, scope: 'project', machine: 'mac', message: 'heads up' })
+    await runMessageAgent(eng.$, { broadcast: true, scope: 'project', machine: 'mac', message: 'heads up' })
     expect(eng.runs[0]!.argv).toContain('--this-project')
     expect(eng.runs[0]!.argv).toContain('--machine')
     expect(eng.runs[0]!.argv).toContain('mac')
 
     // Invalid scope combos refused before spawning CLI
-    expect(denyOf(await runMessage(eng.$, { broadcast: true, scope: 'here', machine: 'mac', message: 'x' }))).toContain('here')
-    expect(denyOf(await runMessage(eng.$, { broadcast: true, scope: 'org', project: 'p', message: 'x' }))).toContain('org')
-    expect(denyOf(await runMessage(eng.$, { to: '@proj/peer', channel: 'ops', message: 'x' }))).toContain('qualifier')
-    expect(denyOf(await runMessage(eng.$, { to: '@a @b', message: 'x' }))).toContain('array')
-    expect(denyOf(await runMessage(eng.$, { to: '@peer', broadcast: true, message: 'x' }))).toContain('only one delivery mode')
+    expect(denyOf(await runMessageAgent(eng.$, { broadcast: true, scope: 'here', machine: 'mac', message: 'x' }))).toContain('here')
+    expect(denyOf(await runMessageAgent(eng.$, { broadcast: true, scope: 'org', project: 'p', message: 'x' }))).toContain('org')
+    expect(denyOf(await runMessageAgent(eng.$, { to: '@proj/peer', channel: 'ops', message: 'x' }))).toContain('qualifier')
+    expect(denyOf(await runMessageAgent(eng.$, { to: '@a @b', message: 'x' }))).toContain('array')
+    expect(denyOf(await runMessageAgent(eng.$, { to: '@peer', broadcast: true, message: 'x' }))).toContain('only one delivery mode')
 
     // Partial failure (exit 5, no "nothing was sent") returns non-denying result; "nothing was sent" returns deny
     const engPart = mockEngine({
@@ -530,15 +530,15 @@ describe('Message', () => {
         { exitCode: 4, stdout: 'nothing was sent\n', stderr: 'sminos: unknown @ghost\n' },
       ],
     })
-    const partial = await runMessage(engPart.$, { to: ['@a', '@b'], message: 'hi' })
+    const partial = await runMessageAgent(engPart.$, { to: ['@a', '@b'], message: 'hi' })
     expect(okOf(partial)).toContain('sent to @a')
 
-    const denied = await runMessage(engPart.$, { to: '@ghost', message: 'hi' })
+    const denied = await runMessageAgent(engPart.$, { to: '@ghost', message: 'hi' })
     expect(denyOf(denied)).toContain('nothing was sent')
 
     // log: true with channel passes --log --in <channel>
     const engLog = mockEngine({ proc: [{ exitCode: 0, stdout: 'recorded\n' }] })
-    await runMessage(engLog.$, { log: true, channel: 'ops', message: '@all passive note' })
+    await runMessageAgent(engLog.$, { log: true, channel: 'ops', message: '@all passive note' })
     expect(engLog.runs[0]!.argv).toContain('--log')
     expect(engLog.runs[0]!.argv).toContain('--in')
     expect(engLog.runs[0]!.argv).toContain('ops')

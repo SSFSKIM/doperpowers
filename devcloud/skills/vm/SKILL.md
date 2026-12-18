@@ -84,7 +84,7 @@ because a single-project look found nothing: without a channel filter a
 project listing can miss the thread. Once opened, the thread is a
 session on the VM that your human partner sees and steers from the desk
 like any other, and its first message names you and how to reach you: it
-reports back with commits pushed, pull requests, and `Message` (`sminos
+reports back with commits pushed, pull requests, and `MessageAgent` (`sminos
 say --to`) to you. Work that is not pushed lives only on the VM.
 
 ## Its end
@@ -135,7 +135,7 @@ it:
 
 From then on the VM's notices go to that thread, and it is the one that
 cannot be retired while the VM exists. The verb sends that thread
-nothing: tell it (`Message({ to: "@<alias>#<short>", ... })` or `sminos
+nothing: tell it (`MessageAgent({ to: "@<alias>#<short>", ... })` or `sminos
 say --to @<alias>#<short> …`, as the verb printed it) that it owns the
 VM now and what the VM is for. `sminos retire` of a
 thread that owns a VM is refused, naming the VM, `devcloud vm down` and

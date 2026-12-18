@@ -7,13 +7,13 @@ import type { ToolInfo } from 'claude-code'
  */
 
 export const SPAWN_THREAD_TOOL = 'SpawnThread'
-export const MESSAGE_TOOL = 'Message'
+export const MESSAGE_AGENT_TOOL = 'MessageAgent'
 export const AGENT_REGISTRY_TOOL = 'AgentRegistry'
 export const LIST_ENV_TOOL = 'ListEnv'
 export const SEARCH_THREADS_TOOL = 'SearchThreads'
 export const STOP_THREAD_TOOL = 'StopThread'
 export const LIST_AGENTS_TOOL = 'ListAgents'
-export const SEND_MESSAGE_TOOL = 'SendMessage'
+export const SEND_MESSAGE_AGENT_TOOL = 'SendMessage'
 
 /** SessionStart payload mark telling `sminos guide` that these mod tools are active. */
 export const TOOLS_MARK = 'sminos_tools'
@@ -47,7 +47,7 @@ export const SPAWN_THREAD_SCHEMA = {
   additionalProperties: false,
 } as const
 
-export const MESSAGE_SCHEMA = {
+export const MESSAGE_AGENT_SCHEMA = {
   type: 'object',
   properties: {
     message: { type: 'string', description: 'Opaque message body (never scanned for @tags; safe for markdown, code, or leading @mentions).' },
@@ -132,7 +132,7 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
       'Spawn a persistent background Claude session (sminos thread) rather than a short-lived subagent. ' +
       'Use when work should outlive this turn, needs ongoing interaction with your human partner in MAWS or peers, or should stay wakeable by message after its turn ends; use Agent for bounded tasks that report back to you, and the repository backlog for deferred work rather than an idle thread. ' +
       'Pass `worktree: true` (or a name) for parallel code threads editing the same repository so they do not clobber each other (sminos owns `.claude/worktrees/<name>` on `worktree-<name>` and removes it cleanly on retire, keeping the branch). ' +
-      'Returns an @address (or an accepted request id whose outcome arrives as a message); if an outcome is `unknown`, inspect with the commands it names before retrying so you do not start a duplicate thread. Reach the thread with Message({ to: "<@address>" }), and stop or retire local threads with StopThread.',
+      'Returns an @address (or an accepted request id whose outcome arrives as a message); if an outcome is `unknown`, inspect with the commands it names before retrying so you do not start a duplicate thread. Reach the thread with MessageAgent({ to: "<@address>" }), and stop or retire local threads with StopThread.',
     mcp: false,
     inputSchema: SPAWN_THREAD_SCHEMA as unknown as Record<string, unknown>,
     isConcurrencySafe: true,
@@ -140,23 +140,23 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
     title: 'Spawn thread',
   },
   {
-    name: MESSAGE_TOOL,
+    name: MESSAGE_AGENT_TOOL,
     description:
       'Send an opaque message to local subagents/teammates or cross-session sminos threads and subagents (replaces SendMessage). ' +
       'Provide exactly one destination mode: `to` (one recipient or an array), `broadcast: true` (wake all live peers in scope), or `log: true` (passive status note waking no one). ' +
       'Local targets have no leading "@": "parent" (your immediate parent subagent, or "main" from depth 1), "main", or a local subagent name/id or teammate name. ' +
       'Cross-session targets start with "@": @alias, @project/alias, @short, @channel/alias, or @project/<uuid>.<agentId> (use AgentRegistry to copy exact addresses).',
     mcp: false,
-    inputSchema: MESSAGE_SCHEMA as unknown as Record<string, unknown>,
+    inputSchema: MESSAGE_AGENT_SCHEMA as unknown as Record<string, unknown>,
     isConcurrencySafe: true,
     isDeferred: false,
-    title: 'Message',
+    title: 'Message agent',
   },
   {
     name: AGENT_REGISTRY_TOOL,
     description:
       'List persistent sminos threads, your own subagents, declared channels, or inspect an identity (replaces ListAgents). ' +
-      'Every reachable thread row opens with the exact @address Message takes; every subagent row ends with its @<log>/<uuid>.<agentId> cross-session address. ' +
+      'Every reachable thread row opens with the exact @address MessageAgent takes; every subagent row ends with its @<log>/<uuid>.<agentId> cross-session address. ' +
       'Use `who: "self"` for your own identity/channels, `who: "@<tag>"` or `who: "<commit|PR>"` for provenance, or `view: "channels"` for declared channels.',
     mcp: false,
     inputSchema: AGENT_REGISTRY_SCHEMA as unknown as Record<string, unknown>,
@@ -164,7 +164,7 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
     isConcurrencySafe: true,
     isDeferred: true,
     searchHint: 'list agents subagents threads sessions peers channels who self registry (replaces ListAgents)',
-    whenToUse: 'List reachable sminos threads, your subagents, declared channels, or look up who/self addresses for Message and StopThread.',
+    whenToUse: 'List reachable sminos threads, your subagents, declared channels, or look up who/self addresses for MessageAgent and StopThread.',
     title: 'Agent registry',
   },
   {
@@ -235,12 +235,12 @@ export const SCOPE_TOKENS = new Set(['@org', '@here', '@all', '@log'])
 
 /** Validate one atomic --to recipient before any local member of a mixed batch gets the message. */
 export function validateSminosTarget(raw: string): string | null {
-  const invalid = `Message: invalid recipient "${raw}"; expected @alias, @short, @project/alias, or @channel/alias.`
+  const invalid = `MessageAgent: invalid recipient "${raw}"; expected @alias, @short, @project/alias, or @channel/alias.`
   if (!raw.startsWith('@') || raw.length === 1) {
     return invalid
   }
   if (hasUnquotedWhitespace(raw)) {
-    return `Message: "${raw}" contains whitespace; pass multiple recipients as an array, e.g. to: ["@a", "@b"].`
+    return `MessageAgent: "${raw}" contains whitespace; pass multiple recipients as an array, e.g. to: ["@a", "@b"].`
   }
   let name = raw.slice(1)
   if (hasQualifier(raw)) {
@@ -260,7 +260,7 @@ export function validateSminosTarget(raw: string): string | null {
     return invalid
   }
   if (SCOPE_TOKENS.has(raw.toLowerCase()) || name === 'all' || name.endsWith('/all')) {
-    return `Message: "${raw}" is a scope token, not a recipient; use broadcast: true (with scope/channel) or log: true.`
+    return `MessageAgent: "${raw}" is a scope token, not a recipient; use broadcast: true (with scope/channel) or log: true.`
   }
   return null
 }
@@ -336,7 +336,7 @@ export function formatSearchResult(parsed: Record<string, unknown>): string {
     if (m.end || ['retired', 'gone', 'vacant'].includes(state)) {
       lines.push(`  status: ended/unreachable (${state || 'ended'})`)
     } else {
-      lines.push(`  reach: Message({ to: ${JSON.stringify(addr)}, message: "..." })`)
+      lines.push(`  reach: MessageAgent({ to: ${JSON.stringify(addr)}, message: "..." })`)
     }
   }
   if (note) {

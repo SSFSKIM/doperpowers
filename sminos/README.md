@@ -13,7 +13,7 @@ members, and the owner may name a lead (`sminos channel lead`), the thread a
 person's untagged post there goes to.
 The plugin carries the `sminos` CLI (on every session's PATH, from its `bin/`) and skill, the shell hooks that join a
 session to its project and record what it sent its human, and the function
-hooks (mods) that make a session reachable from outside it: the bridge, the dedicated thread/messaging tools (`SpawnThread`, `Message`, `AgentRegistry`, `ListEnv`, `SearchThreads`, `StopThread`), the
+hooks (mods) that make a session reachable from outside it: the bridge, the dedicated thread/messaging tools (`SpawnThread`, `MessageAgent`, `AgentRegistry`, `ListEnv`, `SearchThreads`, `StopThread`), the
 async question tool `mcp__sminos__AskUserQuestion` (or, with
 `SMINOS_QUESTION_SHEET` on and a surface to answer on, the session's
 question sheet: up to twenty questions a call, revised and withdrawn,
