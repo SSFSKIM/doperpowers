@@ -2116,7 +2116,7 @@ assert_rc 4 "$RC" "send to a retired seat is refused even while its session answ
 assert_contains "$OUT" "spawn a fresh thread" "the retired-seat refusal recommends a new thread"
 nb=$(grep -c -- '^--bg --resume' "$STUB_STATE/log/calls.log" || true)
 run "$SMINOS" tui st --headless --width 140 --height 40 --keys "a,!focus:st/s-stop,s,text:back to work,enter"
-assert_contains "$OUT" "send s-stop back to work → rc=0 recorded testhost/human:" "the TUI's send to a stopped seat resumes it"
+assert_contains "$OUT" "send s-stop back to work → rc=0 s-stop: sent (woken)" "the TUI's send to a stopped seat resumes it"
 assert_equals "$(grep -c -- '^--bg --resume' "$STUB_STATE/log/calls.log" || true)" "$((nb + 1))" "through one --bg --resume"
 assert_equals "$(grep -- '^--bg --resume' "$STUB_STATE/log/calls.log" | tail -1)" "--bg --resume $ST_STOP" "carrying no message"
 assert_contains "$(cat "$STUB_STATE/wake/inputs/$ST_STOP" 2>/dev/null)" "back to work" "which is pushed to it once it runs"
@@ -2282,7 +2282,7 @@ run $TUI --keys "end,s"
 assert_contains "$OUT" 'intern is vacant — nothing to send to; start a new thread with sminos spawn' "s on a vacant seat refuses with the reason"
 assert_not_contains "$OUT" "send →" "and opens no send line"
 run $TUI --keys "down,down,s,text:ping-from-tui here,enter"
-assert_contains "$OUT" "send scout ping-from-tui here → rc=0 recorded testhost/human:" "enter on the send line delivers through the real launcher and records the result"
+assert_contains "$OUT" "send scout ping-from-tui here → rc=0 scout: sent" "enter on the send line delivers through the real launcher and records the result"
 assert_contains "$(tail -c 400 "$RECEIVED")" "from human" "the frame reached the seat's inbox socket with the human sender line"
 assert_contains "$(tail -c 400 "$RECEIVED")" "]\nping-from-tui here" "carrying the typed message"
 run $TUI --keys b
@@ -2336,7 +2336,7 @@ assert_contains "$OUT" "▸ " "enter on a project collapses it"
 # rebuild does that when the focused member disappears); !drop removes a box
 # from the layout (a snapshot does that when a seat is retired mid-turn).
 run $TUI --keys "down,down,s,text:bound,!focus:org/qa,enter"
-assert_contains "$OUT" "send scout bound → rc=0 recorded testhost/human:" "a composed message goes to the member that was focused when the editor opened, not to wherever the focus moved"
+assert_contains "$OUT" "send scout bound → rc=0 scout: sent" "a composed message goes to the member that was focused when the editor opened, not to wherever the focus moved"
 assert_contains "$OUT" "--- focus: org/qa" "even though the focus did move"
 run $TUI --keys "down,down,s,text:gone,!drop:org/scout,enter"
 assert_contains "$OUT" "org/scout is no longer on the chart — nothing was sent" "a message is dropped, with a reason, when its target leaves the chart while it is being typed"

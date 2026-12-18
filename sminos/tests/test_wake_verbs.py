@@ -504,7 +504,8 @@ class Remote(Verbs):
                 self.assertEqual(code, 0, out)
                 self.assertIn("far: " + said, out)
                 code, out = self.cli("say", "--to", "@far#%s" % sid[:8], "a note")
-                self.assertEqual(code, 0, out)
+                expected_rc = sminos.EXIT_PARTIAL if (value, why) == ("held", "read-only") else 0
+                self.assertEqual(code, expected_rc, out)
                 self.assertIn("far: " + said, out)
 
     def hint(self, sid):
