@@ -50,20 +50,18 @@ export const SPAWN_THREAD_SCHEMA = {
 export const MESSAGE_AGENT_SCHEMA = {
   type: 'object',
   properties: {
-    message: { type: 'string', description: 'Opaque message body (never scanned for @tags; safe for markdown, code, or leading @mentions).' },
     to: {
       anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
-      description: 'One or more recipients: "parent", "main", a local subagent name/id or teammate name, or a sminos @ address (@alias, @project/alias, @short, @channel/alias, @project/<uuid>.<agentId>). Mutually exclusive with broadcast and log.',
+      description:
+        'Recipient(s) or broadcast/log destination. ' +
+        'Local (no "@"): "parent", "main", or a local subagent name/id or teammate name. ' +
+        'Cross-session ("@"): @alias, @project/alias, @channel/alias, @short, or @project/<uuid>.<agentId> (array for multiple recipients). ' +
+        'Broadcast (single string, wakes live peers excluding self): "@all" (this project), "@<channel-or-project>/all", "@here" (this machine), "@org" (entire org). ' +
+        'Passive log note (single string, wakes no one): "@log" (this project) or "@<channel>/log".',
     },
-    broadcast: { type: 'boolean', description: 'Wake every live session in scope (excluding yourself). Mutually exclusive with to and log.' },
-    log: { type: 'boolean', description: 'Record an untagged status note in the project log (or channel log with channel), waking no one. Mutually exclusive with to and broadcast.' },
-    channel: { type: 'string', description: 'Explicit declared channel name/id. Valid with log, broadcast, or unqualified @alias targets in to.' },
-    scope: { type: 'string', enum: ['project', 'here', 'org'], description: 'Broadcast scope (valid only with broadcast: true; mutually exclusive with channel).' },
-    project: { type: 'string', description: 'Project name/id filter for broadcast: true (mutually exclusive with channel and scope: "org").' },
-    machine: { type: 'string', description: 'Machine name filter for broadcast: true (mutually exclusive with channel and scope: "here").' },
-    summary: { type: 'string', description: 'Optional short one-line preview forwarded to local subagent/teammate deliveries.' },
+    message: { type: 'string', description: 'Opaque message body (never scanned for @tags; safe for markdown, code, or leading @mentions).' },
   },
-  required: ['message'],
+  required: ['to', 'message'],
   additionalProperties: false,
 } as const
 
@@ -142,10 +140,10 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
   {
     name: MESSAGE_AGENT_TOOL,
     description:
-      'Send an opaque message to local subagents/teammates or cross-session sminos threads and subagents (replaces SendMessage). ' +
-      'Provide exactly one destination mode: `to` (one recipient or an array), `broadcast: true` (wake all live peers in scope), or `log: true` (passive status note waking no one). ' +
+      'Send an opaque message to local subagents/teammates, cross-session sminos threads/subagents, broadcasts, or passive logs (replaces SendMessage). ' +
       'Local targets have no leading "@": "parent" (your immediate parent subagent, or "main" from depth 1), "main", or a local subagent name/id or teammate name. ' +
-      'Cross-session targets start with "@": @alias, @project/alias, @short, @channel/alias, or @project/<uuid>.<agentId> (use AgentRegistry to copy exact addresses).',
+      'Cross-session targets start with "@": @alias, @project/alias, @channel/alias, @short, or @project/<uuid>.<agentId> (use AgentRegistry for exact addresses; pass an array for multiple recipients). ' +
+      'Single-string special destinations: "@all" / "@<channel-or-project>/all" / "@here" / "@org" broadcast to live peers excluding self; "@log" / "@<channel>/log" record a passive note waking no one.',
     mcp: false,
     inputSchema: MESSAGE_AGENT_SCHEMA as unknown as Record<string, unknown>,
     isConcurrencySafe: true,
@@ -233,6 +231,48 @@ export function hasUnquotedWhitespace(raw: string): boolean {
 
 export const SCOPE_TOKENS = new Set(['@org', '@here', '@all', '@log'])
 
+const QUALIFIER_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
+
+export type SpecialDestination =
+  | { kind: 'broadcast'; mode: 'project' | 'here' | 'org' }
+  | { kind: 'broadcast'; mode: 'named'; target: string }
+  | { kind: 'log'; channel: string }
+
+/** Parse a single-string broadcast or passive-log destination in `to` (unquoted, without #short). */
+export function parseSpecialDestination(raw: string): SpecialDestination | null {
+  if (!raw.startsWith('@') || raw.includes('"') || raw.includes('#')) {
+    return null
+  }
+  const lower = raw.toLowerCase()
+  if (lower === '@all') {
+    return { kind: 'broadcast', mode: 'project' }
+  }
+  if (lower === '@here') {
+    return { kind: 'broadcast', mode: 'here' }
+  }
+  if (lower === '@org') {
+    return { kind: 'broadcast', mode: 'org' }
+  }
+  if (lower === '@log') {
+    return { kind: 'log', channel: '' }
+  }
+  const body = raw.slice(1)
+  const slash = body.indexOf('/')
+  if (slash > 0 && body.indexOf('/', slash + 1) === -1) {
+    const qual = body.slice(0, slash)
+    const tail = body.slice(slash + 1).toLowerCase()
+    if (QUALIFIER_RE.test(qual)) {
+      if (tail === 'all') {
+        return { kind: 'broadcast', mode: 'named', target: qual }
+      }
+      if (tail === 'log') {
+        return { kind: 'log', channel: qual }
+      }
+    }
+  }
+  return null
+}
+
 /** Validate one atomic --to recipient before any local member of a mixed batch gets the message. */
 export function validateSminosTarget(raw: string): string | null {
   const invalid = `MessageAgent: invalid recipient "${raw}"; expected @alias, @short, @project/alias, or @channel/alias.`
@@ -242,10 +282,13 @@ export function validateSminosTarget(raw: string): string | null {
   if (hasUnquotedWhitespace(raw)) {
     return `MessageAgent: "${raw}" contains whitespace; pass multiple recipients as an array, e.g. to: ["@a", "@b"].`
   }
+  if (parseSpecialDestination(raw) !== null) {
+    return `MessageAgent: broadcast/log destination "${raw}" must be passed alone as a single \`to\` string, not combined with other recipients.`
+  }
   let name = raw.slice(1)
   if (hasQualifier(raw)) {
     const slash = name.indexOf('/')
-    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name.slice(0, slash))) {
+    if (!QUALIFIER_RE.test(name.slice(0, slash))) {
       return invalid
     }
     name = name.slice(slash + 1)
@@ -259,8 +302,9 @@ export function validateSminosTarget(raw: string): string | null {
     // TAG_RE uses Python's Unicode \w and an optional #short suffix.
     return invalid
   }
-  if (SCOPE_TOKENS.has(raw.toLowerCase()) || name === 'all' || name.endsWith('/all')) {
-    return `MessageAgent: "${raw}" is a scope token, not a recipient; use broadcast: true (with scope/channel) or log: true.`
+  const lowerName = name.toLowerCase()
+  if (lowerName === 'all' || lowerName.endsWith('/all')) {
+    return `MessageAgent: "${raw}" is a broadcast target; pass to: "@all" or "@<channel-or-project>/all" alone.`
   }
   return null
 }

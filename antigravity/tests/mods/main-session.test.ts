@@ -1228,7 +1228,7 @@ describe('antigravity main-session Neon ACP', () => {
 
   test('Neon advertises and routes sminos tools separately from the to-human message tool', () => {
     const mappings = [
-      ['claude_message_agent', 'MessageAgent', { to: ['worker', '@peer'], message: 'hi' }, ['message']],
+      ['claude_message_agent', 'MessageAgent', { to: ['worker', '@peer'], message: 'hi' }, ['to', 'message']],
       ['claude_spawn_thread', 'SpawnThread', { prompt: 'work', worktree: true, channel: ['ops'] }, ['prompt']],
       ['claude_agent_registry', 'AgentRegistry', { view: 'subagents', done: 2, states: ['idle'] }, undefined],
       ['claude_list_env', 'ListEnv', { include_retired: true }, undefined],

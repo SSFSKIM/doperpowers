@@ -738,20 +738,18 @@ const SMINOS_TOOLS: Record<string, McpToolDef> = {
     inputSchema: {
       type: 'object',
       properties: {
-        message: { type: 'string', description: 'Opaque message body (never scanned for @tags; safe for markdown, code, or leading @mentions).' },
         to: {
           anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
-          description: 'One or more recipients: "parent", "main", a local subagent name/id or teammate name, or a sminos @ address (@alias, @project/alias, @short, @channel/alias, @project/<uuid>.<agentId>). Mutually exclusive with broadcast and log.',
+          description:
+            'Recipient(s) or broadcast/log destination. ' +
+            'Local (no "@"): "parent", "main", or a local subagent name/id or teammate name. ' +
+            'Cross-session ("@"): @alias, @project/alias, @channel/alias, @short, or @project/<uuid>.<agentId> (array for multiple recipients). ' +
+            'Broadcast (single string, wakes live peers excluding self): "@all" (this project), "@<channel-or-project>/all", "@here" (this machine), "@org" (entire org). ' +
+            'Passive log note (single string, wakes no one): "@log" (this project) or "@<channel>/log".',
         },
-        broadcast: { type: 'boolean', description: 'Wake every live session in scope (excluding yourself). Mutually exclusive with to and log.' },
-        log: { type: 'boolean', description: 'Record an untagged status note in the project log (or channel log with channel), waking no one. Mutually exclusive with to and broadcast.' },
-        channel: { type: 'string', description: 'Explicit declared channel name/id. Valid with log, broadcast, or unqualified @alias targets in to.' },
-        scope: { type: 'string', enum: ['project', 'here', 'org'], description: 'Broadcast scope (valid only with broadcast: true; mutually exclusive with channel).' },
-        project: { type: 'string', description: 'Project name/id filter for broadcast: true (mutually exclusive with channel and scope: "org").' },
-        machine: { type: 'string', description: 'Machine name filter for broadcast: true (mutually exclusive with channel and scope: "here").' },
-        summary: { type: 'string', description: 'Optional short one-line preview forwarded to local subagent/teammate deliveries.' },
+        message: { type: 'string', description: 'Opaque message body (never scanned for @tags; safe for markdown, code, or leading @mentions).' },
       },
-      required: ['message'],
+      required: ['to', 'message'],
       additionalProperties: true,
     },
     _meta: { ...ALWAYS_LOAD_META },

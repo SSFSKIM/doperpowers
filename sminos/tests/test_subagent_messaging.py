@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for Phase 2 C2/C3/C9: cross-session subagent addressing, crash-safe peer-tell,
-session-bound channel routing, SendDelivery isolation, non-widening broadcast scope,
-strict --channel-only, sminos_members self-owed parity, and mod-aware guide_text."""
+session-bound channel routing, SendDelivery isolation, --broadcast-in channel/project resolution,
+sminos_members self-owed parity, and mod-aware guide_text."""
 import os.path, runpy  # noqa: E401
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 
@@ -773,21 +773,18 @@ class SubagentMessagingTests(unittest.TestCase):
         self.assertNotIn("thread", proj_says[0]["to"][0])
         self.assertEqual(len(fb.received), 1)
 
-    def test_strict_in_channel_never_falls_back_to_project_name(self):
-        s_alice = "11111111-1111-4111-8111-111111111116"
+    def test_log_in_non_channel_refuses_cleanly_under_require_session(self):
         s_bob = "22222222-2222-4222-8222-222222222227"
-        ib_alice = self.add_live_session(self.proj, s_alice, "alice")
         self.add_live_session(self.proj, s_bob, "bob")
 
-        # 'alpha' is a PROJECT, not a declared channel -> --channel-only alpha MUST refuse!
-        rc, out, err = self.run_cli("say", "--to", "@alice", "--channel-only", "alpha", "--require-session",
+        # 'alpha' is a PROJECT, not a declared channel -> --log --in alpha --require-session refuses cleanly!
+        rc, out, err = self.run_cli("say", "--log", "--in", "alpha", "--require-session",
                                     "must refuse", sid=s_bob)
-        self.assertNotEqual(rc, 0)
+        self.assertEqual(rc, sminos.EXIT_UNKNOWN)
         self.assertIn("nothing was sent", out)
         self.assertIn("no channel 'alpha'", err)
-        self.assertEqual(len(ib_alice.frames), 0)
 
-    def test_broadcast_this_project_machine_does_not_widen_to_other_projects(self):
+    def test_broadcast_in_routes_to_channel_or_project_and_refuses_unknown_or_conflict(self):
         s_alice = "11111111-1111-4111-8111-111111111117"
         s_bob = "22222222-2222-4222-8222-222222222228"
         s_carol = "33333333-3333-4333-8333-333333333339"
@@ -795,11 +792,53 @@ class SubagentMessagingTests(unittest.TestCase):
         self.add_live_session(self.proj, s_bob, "bob")
         ib_carol = self.add_live_session(self.proj2, s_carol, "carol")
 
-        rc, out, err = self.run_cli("say", "--broadcast", "--this-project", "--machine", "testhost",
-                                    "--require-session", "alpha only", sid=s_bob, cwd=self.repo)
+        # Broadcast to another project via --broadcast-in
+        rc, out, err = self.run_cli("say", "--broadcast", "--broadcast-in", "beta",
+                                    "--require-session", "beta only", sid=s_bob, cwd=self.repo)
         self.assertEqual(rc, 0, out + err)
-        self.assertEqual(len(ib_alice.frames), 1)
-        self.assertEqual(len(ib_carol.frames), 0)
+        self.assertEqual(len(ib_carol.frames), 1)
+        self.assertEqual(len(ib_alice.frames), 0)
+
+        # Broadcast to a declared channel via --broadcast-in routes through channels.speak with @all
+        cid = "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1d"
+        os.makedirs(os.path.join(sminos.projects_root(), cid, "log"), exist_ok=True)
+        sminos.write_json(os.path.join(sminos.projects_root(), cid, "project.json"), {
+            "project": cid, "name": "ops", "remote": "", "root": "", "kind": "channel",
+        })
+        sminos.forget_caches()
+        with mock.patch.object(channels, "speak") as speak:
+            rc, out, err = self.run_cli("say", "--broadcast", "--broadcast-in", "ops",
+                                        "--require-session", "ops only", sid=s_bob, cwd=self.repo)
+        self.assertEqual(rc, 0, out + err)
+        speak.assert_called_once()
+        self.assertEqual(speak.call_args.args[0].id, cid)
+        self.assertEqual(speak.call_args.args[3][0]["name"], "all")
+
+        # Ambiguous name shared by a channel and project refuses cleanly with nothing was sent
+        cid_clash = "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1e"
+        os.makedirs(os.path.join(sminos.projects_root(), cid_clash, "log"), exist_ok=True)
+        sminos.write_json(os.path.join(sminos.projects_root(), cid_clash, "project.json"), {
+            "project": cid_clash, "name": "beta", "remote": "", "root": "", "kind": "channel",
+        })
+        sminos.forget_caches()
+        rc, out, err = self.run_cli("say", "--broadcast", "--broadcast-in", "beta",
+                                    "--require-session", "ambiguous", sid=s_bob, cwd=self.repo)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("nothing was sent", out)
+
+        # Unknown target prints nothing was sent and exits non-zero
+        rc, out, err = self.run_cli("say", "--broadcast", "--broadcast-in", "ghost",
+                                    "--require-session", "nobody", sid=s_bob, cwd=self.repo)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("nothing was sent", out)
+
+        # Conflicting flags refused with EXIT_USAGE
+        rc, out, err = self.run_cli("say", "--broadcast", "--broadcast-in", "beta", "--in", "ops",
+                                    "--require-session", "conflict", sid=s_bob, cwd=self.repo)
+        self.assertEqual(rc, sminos.EXIT_USAGE)
+        rc, out, err = self.run_cli("say", "--log", "--broadcast-in", "beta",
+                                    "--require-session", "wrong mode", sid=s_bob, cwd=self.repo)
+        self.assertEqual(rc, sminos.EXIT_USAGE)
 
     def test_broadcast_rejects_empty_selector_segments_before_writing(self):
         alice = "11111111-1111-4111-8111-111111111111"

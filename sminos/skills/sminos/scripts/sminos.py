@@ -11028,6 +11028,7 @@ AGENT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 SUBAGENT_ADDR_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([A-Za-z0-9_-]{1,64})")
 RESERVED_ALIASES = ("human", "all")
 RESERVED_MOD_ALIASES = frozenset({"org", "here", "all", "log", "self", "parent", "main"})
+QUALIFIED_RESERVED_MOD_ALIASES = frozenset({"all", "log"})
 AGENT_LABEL = ('[sminos: this message is for your subagent %s. If it reached you instead, pass it on with '
                'MessageAgent (or SendMessage) to "%s" if it still matters]')
 AGENT_PATHS = {}
@@ -12684,8 +12685,7 @@ def cmd_say_to(a, sid):
     Resolves every project and channel target independently, supports multi-project, mixed
     channel/former-member, and `@<log>/<uuid>.<agentId>` subagent destinations (each distinct
     subagent in its own labelled event, routed into the target's session-bound project log so
-    older Phase 1 channel readers cannot misdeliver across replacements), validates `--in-channel`
-    strictly as a declared channel before sending anything, and enforces retry-safe partial outcomes:
+    older Phase 1 channel readers cannot misdeliver across replacements), and enforces retry-safe partial outcomes:
     any accepted `log_append` (including durably queued `seq=None`) increments `appended`; exit 5
     (`EXIT_PARTIAL`) when at least one write succeeded and another target failed, was refused, or
     had a failed/uncertain delivery outcome; emit `nothing was sent` as the last stdout line only
@@ -12697,17 +12697,6 @@ def cmd_say_to(a, sid):
     if selector_given(a) or given & {"projects", "machine"}:
         die("say --to names individual sessions: drop selector flags, or use --broadcast")
     tags = parse_to_tags(a.to)
-    in_ch_name = getattr(a, "channel_only", "") or ""
-    in_ch = None
-    if in_ch_name:
-        in_ch = names_channel(in_ch_name)
-        if in_ch is None:
-            print("nothing was sent", flush=True)
-            die("no channel '%s' is known on this machine" % in_ch_name, EXIT_UNKNOWN)
-        for t in tags:
-            if t["project"]:
-                print("nothing was sent", flush=True)
-                die("say --to with channel '%s': drop qualifier '%s/' on %s" % (in_ch_name, t["project"], t["raw"]), EXIT_USAGE)
     a.body_only = True
     if sid:
         caller = caller_seat()
@@ -12742,8 +12731,8 @@ def cmd_say_to(a, sid):
             proj_agents.append((dest, rec_ag))
 
     for t in tags:
-        ch = in_ch
-        if ch is None and t["project"]:
+        ch = None
+        if t["project"]:
             try:
                 ch = names_channel(t["project"])
             except SystemExit as ex:
@@ -12887,6 +12876,8 @@ def cmd_say(a):
         die("say --require-session: CLAUDE_CODE_SESSION_ID is not set to a valid session id")
     if getattr(a, "from_agent", "") and not AGENT_ID_RE.fullmatch(a.from_agent):
         die("--from-agent names a subagent by its id: %s" % a.from_agent, EXIT_USAGE)
+    if getattr(a, "broadcast_in", None) is not None and not getattr(a, "broadcast", False):
+        die("say: --broadcast-in requires --broadcast", EXIT_USAGE)
     if (getattr(a, "to", None) is None and not getattr(a, "broadcast", False) and not getattr(a, "log", False)
             and a.notice is None and not a.pools and any(agent_of_tag(t) for t in leading_tags(a.text))):
         raws, body = audience_module().leading_run(a.text)
@@ -12914,6 +12905,10 @@ def cmd_say(a):
             return
         if sid:
             if a.in_:
+                if getattr(a, "require_session", False):
+                    print("nothing was sent", flush=True)
+                    die("no channel '%s' is known on this machine (--log with --in names a declared channel)" % a.in_,
+                        EXIT_UNKNOWN)
                 die("--in is for an operator or a channel — a session's --log records in its own project")
             caller = caller_seat()
             home = caller_project(caller)
@@ -12932,22 +12927,40 @@ def cmd_say(a):
         if getattr(a, "blank_selector", False) or any(not getattr(a, key) for key in given & {"projects", "machine"}):
             die("say --broadcast: --project and --machine require nonempty comma-separated names", EXIT_USAGE)
         a.body_only = True
-        spoken = names_channel(a.in_) if a.in_ else None
-        if spoken is not None:
-            if selector_given(a) or given & {"projects", "machine"}:
-                die("say --broadcast --in <channel> broadcasts to that channel: drop selector flags")
-            chans.speak(spoken, a, sid, [{"kind": "tag", "raw": "@all", "project": "", "name": "all", "short": ""}])
-            return
-        for q in a.projects:
-            if names_channel(q) is not None:
-                die(chans.SELECTOR_NAMES_CHANNEL % (q, q), 1)
-        if getattr(a, "this_project", False):
-            cur_home = caller_project(caller_seat() if sid else None)
-            if cur_home is None:
-                die("say --broadcast --this-project: this session is not in a project", EXIT_UNKNOWN)
-            if is_channel_id(cur_home.id):
-                die(chans.NO_DIRECTORYS % (cur_home.name, cur_home.name), 1)
-            a.projects = [cur_home.id]
+        bcast_in = getattr(a, "broadcast_in", None)
+        if bcast_in is not None:
+            if a.in_ or "in_" in given or selector_given(a) or given & {"projects", "machine"}:
+                die("say --broadcast --broadcast-in names its channel or project: drop --in and selector flags",
+                    EXIT_USAGE)
+            if not bcast_in or not valid_name(bcast_in) or "," in bcast_in:
+                die("say --broadcast --broadcast-in requires a single channel or project name", EXIT_USAGE)
+            try:
+                spoken = names_channel(bcast_in)
+            except SystemExit:
+                print("nothing was sent", flush=True)
+                raise
+            if spoken is not None:
+                chans.speak(spoken, a, sid, [{"kind": "tag", "raw": "@all", "project": "", "name": "all", "short": ""}])
+                return
+            try:
+                proj = find_project(bcast_in)
+            except SystemExit:
+                print("nothing was sent", flush=True)
+                raise
+            if is_channel_id(proj.id):
+                print("nothing was sent", flush=True)
+                die(chans.NO_DIRECTORYS % (proj.name, proj.name), 1)
+            a.projects = [proj.id]
+        else:
+            spoken = names_channel(a.in_) if a.in_ else None
+            if spoken is not None:
+                if selector_given(a) or given & {"projects", "machine"}:
+                    die("say --broadcast --in <channel> broadcasts to that channel: drop selector flags")
+                chans.speak(spoken, a, sid, [{"kind": "tag", "raw": "@all", "project": "", "name": "all", "short": ""}])
+                return
+            for q in a.projects:
+                if names_channel(q) is not None:
+                    die(chans.SELECTOR_NAMES_CHANNEL % (q, q), 1)
         scoped = selector_given(a)
         if sid:
             if a.in_:
@@ -22882,11 +22895,12 @@ def row_address(m, p=None):
     tags = []
     qualified = p is not None and valid_name(p.id)
     reserved = (m.alias or "").lower() in RESERVED_MOD_ALIASES
+    qual_reserved = (m.alias or "").lower() in QUALIFIED_RESERVED_MOD_ALIASES
     if m.alias and m.alias != m.short and m.alias != m.session:
         fmt = '@"%s"' if re.search(r"\s", m.alias) else "@%s"
         if not reserved:
             tags.append(fmt % m.alias)
-        if qualified:
+        if qualified and not qual_reserved:
             tags.append(fmt % (p.id + "/" + m.alias))
     if m.short:
         if qualified:
@@ -24086,10 +24100,10 @@ def guide_text(session, launch, source="", title="", tools=False):
     tool_lines = [
         "Other Claude sessions work in this org, on every enrolled machine and in every repository. "
         "Use your sminos tools to coordinate (no Bash quoting needed):",
-        '  MessageAgent    replaces SendMessage: pass to: "@alias" / "@project/short" / "@project/<uuid>.<agent>"'
-        ' (or array) for peer threads/subagents, bare id/name/"parent"/"main" for local subagents,'
-        " broadcast: true (with scope/channel/project/machine), or log: true for untagged notes."
-        ' Reply to incoming peer frames with MessageAgent(to: "<@tag>").',
+        '  MessageAgent    replaces SendMessage ({ to, message }): local ("parent", "main", subagent id/name),'
+        ' cross-session ("@alias", "@project/short", "@channel/alias", "@project/<uuid>.<agent>", or array),'
+        ' broadcast ("@all", "@<channel-or-project>/all", "@here", "@org"), or passive log ("@log", "@<channel>/log").'
+        ' Reply to incoming peer frames with MessageAgent({ to: "<@tag>", message: "..." }).',
         "  SpawnThread     starts a fresh persistent peer thread (local or existing devcloud VM, optional worktree,"
         " brief, channel/no_channel, model, effort, agent); use Agent for short-lived subagents.",
         "  AgentRegistry   (deferred, replaces ListAgents) lists threads, subagents, channels, and `who` lookups"
@@ -25386,8 +25400,7 @@ def build_parser():
     say.add_argument("--log", action="store_true")
     say.add_argument("--require-session", dest="require_session", action="store_true")
     say.add_argument("--from-agent", dest="from_agent", default="")
-    say.add_argument("--channel-only", dest="channel_only", default="")
-    say.add_argument("--this-project", dest="this_project", action="store_true")
+    say.add_argument("--broadcast-in", dest="broadcast_in", default=None)
     say.add_argument("--in", dest="in_", default="", action=Given)
     say.add_argument("--notice", default=None)
     say.add_argument("--exit-held", action="store_true")

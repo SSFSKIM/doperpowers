@@ -192,8 +192,9 @@ def reaching_address(home_id, project_id, alias, session, short):
     """Use an alias when it reaches just this session, never a launcher's job id."""
     prefix = "@%s/" % project_id if project_id else "@"
     reserved = alias.lower() in sminos.RESERVED_MOD_ALIASES
+    qual_reserved = alias.lower() in sminos.QUALIFIED_RESERVED_MOD_ALIASES
     sminos.forget_caches()
-    if project_id or not reserved:
+    if not qual_reserved and (project_id or not reserved):
         first = "@" + alias if home_id == project_id and not reserved else prefix + alias
         if sminos.addresses_session(first, session):
             return first

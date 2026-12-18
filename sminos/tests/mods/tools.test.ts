@@ -348,9 +348,9 @@ describe('MessageAgent', () => {
     ]
     // Depth-2 subagent messaging "parent" reaches parent1 (not main) with agentId: 'child2'
     const eng1 = mockEngine({ agents })
-    const r1 = await runMessageAgent(eng1.$, { to: 'parent', message: 'done', agentId: 'child2', summary: 'child update' })
+    const r1 = await runMessageAgent(eng1.$, { to: 'parent', message: 'done', agentId: 'child2' })
     expect('result' in r1).toBe(true)
-    expect(eng1.calls).toEqual([{ tool: 'SendMessage', input: { to: 'parent1', message: 'done', summary: 'child update' }, agentId: 'child2' }])
+    expect(eng1.calls).toEqual([{ tool: 'SendMessage', input: { to: 'parent1', message: 'done' }, agentId: 'child2' }])
 
     // Depth-1 subagent messaging "parent" reaches "main"
     const eng2 = mockEngine({ agents })
@@ -419,35 +419,20 @@ describe('MessageAgent', () => {
     })
   }
 
-  test('appends sminos @name hint when native SendMessage refuses unknown bare name matching a sminos member', async () => {
+  test('appends sminos @name hint when native SendMessage refuses unknown bare name matching a sminos member or scope', async () => {
     const eng = mockEngine({
       agentCall: [{ deny: "No agent named 'ops-peer' is reachable" }],
       proc: [{ exitCode: 0, stdout: '@ops-peer ...\n' }],
     })
     const r = await runMessageAgent(eng.$, { to: 'ops-peer', message: 'ping' })
     expect(denyOf(r)).toContain('to: "@ops-peer"')
-  })
 
-  test('refuses malformed broadcast selectors instead of silently widening delivery', async () => {
-    const { $, runs } = mockEngine()
-    for (const selectors of [
-      { project: ',', machine: 'testhost' }, { project: '' }, { scope: 'org', machine: '' }, { scope: '' },
-      { scope: ' ' }, { scope: ' org ' }, { scope: false }, { project: null }, { machine: 123 },
-      ...[' ', ',', 'a,', ',b', 'a,,b', 'a, ,b'].flatMap((s) => [{ project: s }, { machine: s }]),
-    ]) {
-      denyOf(await runMessageAgent($, { broadcast: true, ...selectors, message: 'hi' }))
-    }
-    expect(runs.length).toBe(0)
-  })
-
-  test('refuses even empty selectors alongside channel or outside broadcast', async () => {
-    const { $, runs, calls } = mockEngine()
-    for (const selector of [{ scope: '' }, { project: '' }, { machine: '' }]) {
-      denyOf(await runMessageAgent($, { to: 'lead', ...selector, message: 'hi' }))
-      denyOf(await runMessageAgent($, { broadcast: true, channel: 'ops', ...selector, message: 'hi' }))
-    }
-    expect(runs.length).toBe(0)
-    expect(calls.length).toBe(0)
+    const engScope = mockEngine({
+      agentCall: [{ deny: "No agent named 'all' is reachable" }, { deny: "No agent named 'log' is reachable" }],
+    })
+    expect(denyOf(await runMessageAgent(engScope.$, { to: 'all', message: 'hi' }))).toContain('to: "@all"')
+    expect(denyOf(await runMessageAgent(engScope.$, { to: 'log', message: 'hi' }))).toContain('to: "@log"')
+    expect(engScope.runs.length).toBe(0)
   })
 
   test('validates every @recipient before any local delivery in a mixed batch', async () => {
@@ -455,7 +440,7 @@ describe('MessageAgent', () => {
     for (const target of [
       '@', '@proj/', '@"unterminated', '@/foo', '@""', '@a"b', '@"a"b"', '@proj/""', '@proj/"open',
       '@proj/a/b', '@-proj/a', '@bad#/peer', '@proj/pe"er', '@a @b', '@org', '@here', '@all', '@log',
-      '@proj/all', '@project:foo', '@a@b', '@"my\\"session"',
+      '@proj/all', '@ops/log', '@"all"', '@proj/"all"', '@"proj/all"', '@project:foo', '@a@b', '@"my\\"session"',
     ]) {
       denyOf(await runMessageAgent($, { to: ['lead', target], message: 'hi' }))
     }
@@ -463,12 +448,19 @@ describe('MessageAgent', () => {
     expect(runs.length).toBe(0)
   })
 
-  test('passes single quoted names and encodes qualified names in the CLI whole-tag syntax', async () => {
+  test('passes single quoted names, qualified reserved aliases with #short, and encodes qualified quoted names', async () => {
     const { $, runs } = mockEngine()
-    okOf(await runMessageAgent($, { to: ['@"my session"', '@proj/"two words"', '@peer#a123'], message: 'hi' }))
+    okOf(await runMessageAgent($, {
+      to: ['@"my session"', '@proj/"two words"', '@peer#a123', '@proj/log#12345678', '@"log"', '@proj/here', '@proj/org'],
+      message: 'hi',
+    }))
     expect(runs[0]!.argv).toContain('@"my session"')
     expect(runs[0]!.argv).toContain('@"proj/two words"')
     expect(runs[0]!.argv).toContain('@peer#a123')
+    expect(runs[0]!.argv).toContain('@proj/log#12345678')
+    expect(runs[0]!.argv).toContain('@"log"')
+    expect(runs[0]!.argv).toContain('@proj/here')
+    expect(runs[0]!.argv).toContain('@proj/org')
   })
 
   test('preserves prior local delivery when another local send throws', async () => {
@@ -496,10 +488,10 @@ describe('MessageAgent', () => {
     expect(okOf(await runMessageAgent($, { to: '@peer', message: 'hi' }))).toContain('sminos: timed out')
   })
 
-  for (const mode of ['broadcast', 'log']) {
-    test(`a thrown ${mode} warns of possible writes before retrying instead of denying`, async () => {
+  for (const dest of ['@all', '@log']) {
+    test(`a thrown ${dest} warns of possible writes before retrying instead of denying`, async () => {
       const { $, runs } = mockEngine({ proc: [new Error('timed out')] })
-      const response = await runMessageAgent($, { [mode]: true, message: 'heads up' })
+      const response = await runMessageAgent($, { to: dest, message: 'heads up' })
       expect(runs.length).toBe(1)
       expect('deny' in response).toBe(false)
       const result = okOf(response)
@@ -508,20 +500,33 @@ describe('MessageAgent', () => {
     })
   }
 
-  test('enforces non-widening broadcast scopes, strict channel validation, log mode, and partial vs zero-write exits', async () => {
-    const eng = mockEngine({ proc: [{ exitCode: 0, stdout: 'broadcast ok\n' }] })
-    // scope: project + machine pins --this-project
-    await runMessageAgent(eng.$, { broadcast: true, scope: 'project', machine: 'mac', message: 'heads up' })
-    expect(eng.runs[0]!.argv).toContain('--this-project')
-    expect(eng.runs[0]!.argv).toContain('--machine')
-    expect(eng.runs[0]!.argv).toContain('mac')
+  test('routes @all, @<channel-or-project>/all, @here, @org, @log, and @<channel>/log through `to` and handles partial vs zero-write exits', async () => {
+    const cases: Array<[string, string[]]> = [
+      ['@all', ['say', '--require-session', '--broadcast', '--', '-']],
+      ['@here', ['say', '--require-session', '--broadcast', '--here', '--', '-']],
+      ['@org', ['say', '--require-session', '--broadcast', '--org', '--', '-']],
+      ['@ops/all', ['say', '--require-session', '--broadcast', '--broadcast-in', 'ops', '--', '-']],
+      ['@log', ['say', '--require-session', '--log', '--', '-']],
+      ['@ops/log', ['say', '--require-session', '--log', '--in', 'ops', '--', '-']],
+    ]
+    for (const [to, expectedArgs] of cases) {
+      const eng = mockEngine({ proc: [{ exitCode: 0, stdout: 'ok\n' }] })
+      okOf(await runMessageAgent(eng.$, { to, message: '@literal body' }))
+      expect(eng.runs[0]!.argv.slice(1)).toEqual(expectedArgs)
+      expect(eng.runs[0]!.stdin).toBe('@literal body')
+    }
 
-    // Invalid scope combos refused before spawning CLI
-    expect(denyOf(await runMessageAgent(eng.$, { broadcast: true, scope: 'here', machine: 'mac', message: 'x' }))).toContain('here')
-    expect(denyOf(await runMessageAgent(eng.$, { broadcast: true, scope: 'org', project: 'p', message: 'x' }))).toContain('org')
-    expect(denyOf(await runMessageAgent(eng.$, { to: '@proj/peer', channel: 'ops', message: 'x' }))).toContain('qualifier')
-    expect(denyOf(await runMessageAgent(eng.$, { to: '@a @b', message: 'x' }))).toContain('array')
-    expect(denyOf(await runMessageAgent(eng.$, { to: '@peer', broadcast: true, message: 'x' }))).toContain('only one delivery mode')
+    // Subagent caller forwards --from-agent on broadcasts and logs
+    const engSub = mockEngine({ proc: [{ exitCode: 0, stdout: 'ok\n' }] })
+    okOf(await runMessageAgent(engSub.$, { to: '@ops/log', message: 'note', agentId: 'sub1' }))
+    expect(engSub.runs[0]!.argv.slice(1)).toEqual(['say', '--require-session', '--log', '--from-agent', 'sub1', '--in', 'ops', '--', '-'])
+
+    // Whitespace / missing to refused before spawning CLI
+    const engBad = mockEngine()
+    expect(denyOf(await runMessageAgent(engBad.$, { to: '@a @b', message: 'x' }))).toContain('array')
+    expect(denyOf(await runMessageAgent(engBad.$, { message: 'x' }))).toContain('`to`')
+    expect(denyOf(await runMessageAgent(engBad.$, { to: '@"all"', message: 'x' }))).toContain('broadcast')
+    expect(engBad.runs.length).toBe(0)
 
     // Partial failure (exit 5, no "nothing was sent") returns non-denying result; "nothing was sent" returns deny
     const engPart = mockEngine({
@@ -535,13 +540,6 @@ describe('MessageAgent', () => {
 
     const denied = await runMessageAgent(engPart.$, { to: '@ghost', message: 'hi' })
     expect(denyOf(denied)).toContain('nothing was sent')
-
-    // log: true with channel passes --log --in <channel>
-    const engLog = mockEngine({ proc: [{ exitCode: 0, stdout: 'recorded\n' }] })
-    await runMessageAgent(engLog.$, { log: true, channel: 'ops', message: '@all passive note' })
-    expect(engLog.runs[0]!.argv).toContain('--log')
-    expect(engLog.runs[0]!.argv).toContain('--in')
-    expect(engLog.runs[0]!.argv).toContain('ops')
   })
 })
 

@@ -180,7 +180,7 @@ for argv in json.loads(sys.argv[2]):
         ns = vars(sminos.build_parser().parse_args(argv))
         ns.pop("fn", None)
         # Compare the old flags' values; a newly added mode must remain inactive.
-        for mode in ("pools", "to", "broadcast", "log", "require_session", "from_agent", "channel_only", "this_project"):
+        for mode in ("pools", "to", "broadcast", "log", "require_session", "from_agent", "broadcast_in"):
             if not ns.get(mode):
                 ns.pop(mode, None)
         ns.pop("given", None)   # which flags were given, beside their values: this tree's, for --pools

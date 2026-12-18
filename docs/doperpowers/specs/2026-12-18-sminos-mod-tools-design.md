@@ -6,7 +6,7 @@ Give Claude Code sessions first-class, structured tools for persistent thread sp
 
 After this change lands, in any session where the `sminos` mod loads:
 - **Spawning (`SpawnThread`, eager):** Any main session or authorized subagent can spawn a fresh persistent sminos thread (locally or onto an existing enrolled devcloud VM) with structured `name`, `brief`, `host`, `cwd`, `worktree`, `channel` / `no_channel`, `model`, `effort`, and `agent` inputs, receiving either the new thread's `@address` immediately (with durable unacknowledged-result fallback if the turn aborts before delivery) or an `accepted` handle whose outcome arrives by message even if the calling turn is interrupted. Native `Agent` remains for short-lived subagents, with a one-sentence `tool.describe` pointer to `SpawnThread`.
-- **Messaging (`MessageAgent`, eager — replacing hidden `SendMessage`):** One structured, opaque-body messaging tool handles local subagents (by id, name, `"main"`, and `"parent"` so nested subagents can message their immediate parent or siblings with native `<agent-message from="...">` attribution and ended-subagent revival) as well as sminos threads, multi-recipient lists, scoped broadcasts (`broadcast: true`), log notes (`log: true`), channels, and cross-session subagent delivery (`@<log>/<session-uuid>.<agentId>` via `peer-tell`, reviving ended subagents from disk with crash-safe at-most-once handoff). Native `SendMessage` is hidden from every loop via `tool.offer`.
+- **Messaging (`MessageAgent`, eager — replacing hidden `SendMessage`):** One compact two-field (`{ to, message }`), opaque-body messaging tool handles local subagents (by id, name, `"main"`, and `"parent"` so nested subagents can message their immediate parent or siblings with native `<agent-message from="...">` attribution and ended-subagent revival) as well as sminos threads, multi-recipient lists, broadcasts (`"@all"`, `"@<channel-or-project>/all"`, `"@here"`, `"@org"`), passive log notes (`"@log"`, `"@<channel>/log"`), channels (`"@<channel>/<alias>"`), and cross-session subagent delivery (`@<log>/<session-uuid>.<agentId>` via `peer-tell`, reviving ended subagents from disk with crash-safe at-most-once handoff). Native `SendMessage` is hidden from every loop via `tool.offer`.
 - **Discovery & search (deferred behind `ToolSearch`):**
   - `AgentRegistry` replaces `ListAgents` (removed via `tool.list`): lists live threads/sessions, subagents (self or another thread's), channels, and `who` lookups, with every row carrying an address `MessageAgent` accepts directly.
   - `ListEnv` lists this machine, enrolled org machines, and live/non-live devcloud VMs with spawn eligibility and refusal reasons (ready for Phase 3's live hub/MAWS host presence).
@@ -57,41 +57,33 @@ All six tools are added as **non-MCP top-level tools** (`mcp: false`) in a singl
 
 ### C2. `MessageAgent` Tool Contract & Routing
 
-Schema (`inputSchema`):
+Schema (`inputSchema` — two required fields, zero mode-exclusivity or unused preview fields):
+- `to`: `string | string[]` (required) — recipient(s) or a single-string broadcast/log destination:
+  - Local (no leading `@`, string or array): `"parent"`, `"main"`, or a local subagent id/name or teammate name (`name [ref]` supported).
+  - Cross-session (`@`, string or array): `@alias`, `@project/alias`, `@channel/alias`, `@short`, `@project/<uuid>.<agentId>`, `@channel/<uuid>.<agentId>`.
+  - Broadcast (single string only, wakes live peers excluding sender): `"@all"` (caller's project), `"@<channel-or-project>/all"` (resolved via `sminos say --broadcast --broadcast-in <name>`, checking declared channels first, refusing channel/project name ambiguity, then projects), `"@here"` (this machine), `"@org"` (entire org).
+  - Passive log note (single string only, wakes no one): `"@log"` (caller's project log) or `"@<channel>/log"` (`sminos say --log --in <channel>`, requiring a declared channel).
 - `message`: `string` (required, non-empty opaque body — never scanned for `@tags`).
-- Destination (mutually exclusive — **exactly one** of `to`, `broadcast: true`, or `log: true` must be supplied; any combination or omission is refused before sending anything):
-  - `to`: `string | string[]` — one or more atomic recipients (`"parent"`, `"main"`, a local subagent id/name or teammate name, or a sminos `@` address such as `@alias`, `@project/alias`, `@short`, `@channel/alias`, `@project/<uuid>.<agentId>`).
-  - `broadcast`: `boolean` — send to every live session in scope (excluding sender).
-  - `log`: `boolean` — record an untagged note in the project log (or channel log with `channel`), waking no one.
-- Optional modifiers:
-  - `channel`: `string` — explicit channel name/id. Valid with `log` (`--in <channel>`), `broadcast` (`--in <channel>`), or `@` targets in `to` (validated strictly as a declared channel via `--channel-only` before any send — **never** falling back to a project of the same name — and refusing any target that already includes a `/` qualifier). Refused if passed with local non-`@` targets or alongside `scope`/`project`/`machine`.
-  - `scope`: `'project' | 'here' | 'org'` — valid only with `broadcast: true` (mutually exclusive with `channel`).
-  - `project`: `string` — valid only with `broadcast: true` (mutually exclusive with `channel` and `scope: 'org'`).
-  - `machine`: `string` — valid only with `broadcast: true` (mutually exclusive with `channel` and `scope: 'here'`).
-  - `summary`: `string` — optional short preview label forwarded to local `SendMessage` calls.
-  - *(No `notice` parameter: `sminos say --notice` is strictly for machine-level non-session programs and is refused whenever `CLAUDE_CODE_SESSION_ID` is set.)*
+- *(Dropped from earlier draft on human review: `summary` was never transmitted or rendered in `MessageAgent`'s transcript; `channel`, `broadcast`, `log`, `scope`, `project`, and `machine` folded into `to`, cutting the eager schema from 9 fields to 2 and eliminating broadcast-widening flag combinations. Rare machine-filtered blind broadcasts stay on `sminos say --broadcast --machine ...` in Bash or explicit `AgentRegistry` + `to: [...]` arrays. No `notice` parameter: `sminos say --notice` is strictly for machine-level non-session programs.)*
 
-Non-widening broadcast scope contract (prevents silent widening or union surprises):
-- `channel` given → `sminos say --broadcast --in <channel>` (members of that channel only).
-- `scope: "project"` (or omitted with no `project`/`channel`) + `machine: "x"` → CLI resolves caller's current project and pins `--project <caller_project_id> --machine x` (refused if caller has no project), so `machine` **narrows** the current project instead of widening to the entire org.
-- `scope: "org"` + optional `machine: "x"` → `sminos say --broadcast --org [--machine x]` (every org project, optionally narrowed to machine `x`).
-- `scope: "here"` + optional `project: "p"` → `sminos say --broadcast --here [--project p]` (`scope: "here"` with `machine` is refused because `--here --machine` is a union in `sminos list`).
-- `project: "p"` + optional `machine: "x"` (with `scope` omitted or `"project"`) → `sminos say --broadcast --project p [--machine x]`.
+Collision-free addressing with reserved aliases:
+- `RESERVED_MOD_ALIASES` (`org`, `here`, `all`, `log`, `self`, `parent`, `main`) prevents bare `@<alias>` emission in `row_address` and `reaching_address`; `QUALIFIED_RESERVED_MOD_ALIASES` (`all`, `log`) also prevents `@<project>/all` and `@<project>/log` emission (falling back to `@<project>/<short>`). Explicit `#short` pins (`@proj/log#12345678`) and quoted aliases (`@"log"`) remain individual recipients.
 
 Validation & routing rules (checked **before** any send runs):
-1. Empty `message` (whitespace-only) or empty `to` entry is refused.
-2. Any `@` recipient containing unquoted whitespace (e.g. `"@a @b"`) is refused with a hint to pass an array `["@a", "@b"]` (quoted aliases such as `@"my session"` remain valid single tokens).
-3. Local targets (entries without leading `@`):
+1. Empty `message` (whitespace-only) or missing/empty `to` entry is refused.
+2. Special broadcast/log tokens (`@all`, `@<x>/all`, `@here`, `@org`, `@log`, `@<x>/log`) are handled only as a single target; combining any of them in a multi-recipient array is refused up front before any delivery runs.
+3. Any `@` recipient containing unquoted whitespace (e.g. `"@a @b"`) is refused with a hint to pass an array `["@a", "@b"]` (quoted aliases such as `@"my session"` remain valid single tokens).
+4. Local targets (entries without leading `@`):
    - `"parent"`: refused from the main loop (`e.agentId === undefined`). From any subagent, resolves via `$.agent.list()` to `me.parentId ?? "main"` (so nested subagents reach their immediate parent subagent and depth-1 subagents reach `"main"`).
    - `"main"`: refused from the main loop. From a subagent, sends to `"main"`.
-   - Any other bare target (subagent id, subagent name, teammate name, `name [ref]`): passed directly to `$.agent.call({ tool: 'SendMessage', input: { to: resolved, message, ...(summary && { summary }) }, ...(e.agentId !== undefined && { agentId: e.agentId }) })`.
+   - Any other bare target (subagent id, subagent name, teammate name, `name [ref]`): passed directly to `$.agent.call({ tool: 'SendMessage', input: { to: resolved, message }, ...(e.agentId !== undefined && { agentId: e.agentId }) })`.
    - Deduplication: identical resolved local endpoints in one array (e.g. a subagent named by both its `id` and its `name`, or `"parent"` beside its resolved parent id) are deduplicated before sending.
-   - If native `SendMessage` refuses with `No agent named '<name>' is reachable` (and the input wasn't `"parent"`/`"main"`), the hook checks whether sminos knows a live member by `<name>` and appends a hint (`to: "@<name>"`) without silently rerouting.
-4. Sminos targets (`@`-prefixed `to` entries, `broadcast: true`, or `log: true`):
+   - If native `SendMessage` refuses with `No agent named '<name>' is reachable` (and the input wasn't `"parent"`/`"main"`), the hook appends a hint (`to: "@<name>"`) for scope words (`all`, `here`, `org`, `log`) or matching sminos threads without silently rerouting.
+5. Sminos targets (`@`-prefixed individual recipients, broadcasts, or logs):
    - Requires a valid session UUID from `$.session.id()` (refused otherwise — never writes as the operator).
    - Invokes `sminos say` with `CLAUDE_CODE_SESSION_ID=<session>`, `--require-session`, `--from-agent <e.agentId>` (when called from a subagent), and `message` on stdin.
-   - Outcome reporting: exit 0 returns CLI output lines; stdout ending with `nothing was sent` returns `{ deny: text }` (pure refusal); `EXIT_PARTIAL` (5) or any other non-zero exit without `nothing was sent` returns a non-denying structured warning result containing every printed line so the model sees which deliveries succeeded or are uncertain and does not blindly retry.
-5. Mixed arrays (`to` containing both local and `@` targets): all entries, modifiers, and explicit `channel` preconditions are validated up front before any delivery runs (and if a local subagent is also named in the same batch by its own `@<project>/<own-session>.<agentId>` address, deduplicate the duplicate endpoint so it is not sent twice); local targets run via `$.agent.call` and `@` targets run as one `sminos say --to` batch; results are reported per recipient, returning `{ deny }` only when zero deliveries succeeded and a partial/uncertain report whenever at least one succeeded or is uncertain.
+   - Outcome reporting: exit 0 returns CLI output lines; stdout ending with `nothing was sent` or exit 2 returns `{ deny: text }` (pure refusal); `EXIT_PARTIAL` (5) or any other non-zero exit without `nothing was sent` returns a non-denying structured warning result containing every printed line so the model sees which deliveries succeeded or are uncertain and does not blindly retry.
+6. Mixed arrays (`to` containing both local and `@` targets): all entries are validated up front before any delivery runs (and if a local subagent is also named in the same batch by its own `@<project>/<own-session>.<agentId>` address, deduplicate the duplicate endpoint so it is not sent twice); local targets run via `$.agent.call` and `@` targets run as one `sminos say --to` batch; results are reported per recipient, returning `{ deny }` only when zero deliveries succeeded and a partial/uncertain report whenever at least one succeeded or is uncertain.
 
 ### C3. Cross-Session Subagent Addressing, Crash-Safe `peer-tell`, and Event-Driven Daemon Parity
 
@@ -250,12 +242,11 @@ Every check below is run against the finished branch before PR creation (hermeti
   - Depth-1 subagent `MessageAgent(to: "parent", ...)` and `MessageAgent(to: "main", ...)` deliver to main with `<agent-message from="...">`.
   - Nested subagent (depth-2) `MessageAgent(to: "parent", ...)` delivers directly to its immediate parent subagent (NOT main) with `<agent-message from="...">`; `MessageAgent(to: "<sibling-name>", ...)` revives an ended sibling and delivers with `<agent-message from="...">`.
   - Main loop `MessageAgent(to: "parent" | "main")` is refused; unknown bare name matching a sminos member includes the `@name` hint without silently rerouting; duplicate local references in one array deduplicate cleanly.
-- **A3. `MessageAgent` sminos routing & non-widening scope (hermetic + mod tests + thin executor):**
+- **A3. `MessageAgent` sminos routing, broadcasts, & logs (hermetic + mod tests + thin executor):**
   - Single and multi-recipient `to: ["@a", "@b"]` deliver opaque bodies; partial failure returns partial/uncertain outcome without claiming nothing was sent; zero-write refusal returns `{ deny }`.
   - Mixed `[@S.a, @S.b, @S]` batch writes independent labelled events for each subagent and separate plain event for `@S`, handling partial failure accurately; duplicate local + `@<project>/<own-sid>.<aid>` endpoints deduplicate.
-  - `broadcast: true` enforces non-widening scope (`scope: "project"` + `machine: "x"` pins `--project <current>` rather than widening to org; `scope: "here"` + `machine` refused; `scope: "org"` + `project` refused; `channel` + `to` validates declared channel strictly and never falls back to a project of the same name).
-  - `log: true` (project and `channel`) writes an untagged note waking no one, even if the body starts with `@all`.
-  - Missing session UUID and conflicting flags are refused before sending anything.
+  - Broadcast destinations (`"@all"`, `"@<channel-or-project>/all"`, `"@here"`, `"@org"`) route cleanly (with `--broadcast-in` resolving declared channels and projects and refusing unknown/ambiguous names); passive log destinations (`"@log"`, `"@<channel>/log"`) write untagged notes waking no one even when the body starts with `@all`, and refuse non-channel names cleanly.
+  - Special broadcast/log tokens mixed into multi-recipient arrays, missing session UUIDs, and malformed `@` addresses are refused before sending anything; `row_address` and `reaching_address` avoid colliding with reserved bare/qualified destinations.
 - **A4. Cross-session subagent addressing, crash-safe `peer-tell`, and daemon parity (hermetic + mod tests):**
   - Subagent sending `MessageAgent(to: "@peer", ...)` records `from_agent` and delivers a peer frame whose single-line `SMINOS_REPLY_LINE` carries `@<project>/<session-uuid>.<agentId>` (passing MAWS's `SMINOS_REPLY_LINE` and `test_words_reply.py`).
   - Peer replying to `@<project>/<session-uuid>.<agentId>` delivers into that subagent via bridge `peer-tell` (stripping `AGENT_LABEL`, closing with `[To reply, use MessageAgent with to: "..."]`), reviving an ended subagent.

@@ -632,8 +632,10 @@ class ModCliDoorsTest(unittest.TestCase):
     def test_reaching_address_avoids_reserved_names_and_ambiguous_shorts(self):
         pid, sid = self.proj.id, self.caller_sid
         with mock.patch.object(sminos, "addresses_session", return_value=True):
-            for alias in ("org", "here", "all", "log", "self", "parent", "MAIN"):
+            for alias in ("org", "here", "self", "parent", "MAIN"):
                 self.assertEqual(sat.reaching_address(pid, pid, alias, sid, "job"), "@%s/%s" % (pid, alias))
+            for alias in ("all", "log", "ALL", "LOG"):
+                self.assertEqual(sat.reaching_address(pid, pid, alias, sid, "job"), "@%s/%s" % (pid, sid[:8]))
         with mock.patch.object(sminos, "addresses_session", side_effect=[False, True]):
             self.assertEqual(sat.reaching_address(pid, pid, "worker", sid, "job"), "@%s/%s" % (pid, sid[:8]))
         with mock.patch.object(sminos, "addresses_session", return_value=False):
@@ -968,9 +970,14 @@ exit 2
         member = sminos.member_row(self.proj, self.caller_sid)._replace(alias="two words")
         qualified = '@"%s/two words"' % self.proj.id
         full = "@%s/%s" % (self.proj.id, self.caller_sid)
-        # A reserved alias keeps its project qualifier even if only the full id is unambiguous there.
+        # A reserved alias keeps its project qualifier even if only the full id is unambiguous there;
+        # `all` and `log` skip @<proj>/<alias> too so they never collide with @<proj>/all or @<ch>/log.
         with mock.patch.object(sminos, "addresses_session", side_effect=lambda tag, sid: tag in (full, "@" + member.short)):
             self.assertEqual(sminos.row_address(member._replace(alias="here"), self.proj), full)
+        short_qual = "@%s/%s" % (self.proj.id, member.short)
+        with mock.patch.object(sminos, "addresses_session", return_value=True):
+            self.assertEqual(sminos.row_address(member._replace(alias="log"), self.proj), short_qual)
+            self.assertEqual(sminos.row_address(member._replace(alias="all"), self.proj), short_qual)
         for expected in (qualified, full):
             with self.subTest(expected=expected), mock.patch.object(
                     sminos, "addresses_session", side_effect=lambda tag, sid: tag in (expected, "@" + sid)):

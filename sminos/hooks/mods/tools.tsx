@@ -13,7 +13,7 @@ import {
   STOP_THREAD_TOOL,
   TOOLS_MARK,
   formatSearchResult,
-  hasQualifier,
+  parseSpecialDestination,
   parseSubagentAddress,
   validateSminosTarget,
   withSminosTools,
@@ -232,13 +232,6 @@ export async function runSpawnThread($: EngineInterface, e: SpawnThreadInput, si
 type MessageAgentInput = {
   message?: unknown
   to?: unknown
-  broadcast?: unknown
-  log?: unknown
-  channel?: unknown
-  scope?: unknown
-  project?: unknown
-  machine?: unknown
-  summary?: unknown
   agentId?: string
 }
 
@@ -278,7 +271,15 @@ function resolveLocalEndpoint(raw: string, agents: AgentInfo[], callerAgentId: s
 }
 
 async function sminosHintForBareName($: EngineInterface, session: string, bareName: string): Promise<string> {
-  if (!session || bareName.includes(' ') || bareName.startsWith('@')) {
+  if (bareName.includes(' ') || bareName.startsWith('@')) {
+    return ''
+  }
+  const lower = bareName.toLowerCase()
+  if (lower === 'all' || lower === 'here' || lower === 'org' || lower === 'log') {
+    const kind = lower === 'log' ? 'passive log note' : 'sminos broadcast'
+    return ` (for a ${kind}, retry MessageAgent with to: "@${lower}")`
+  }
+  if (!session) {
     return ''
   }
   try {
@@ -315,123 +316,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
     return { deny: 'MessageAgent requires a non-empty message body.' }
   }
   const body = e.message
-  const hasTo = e.to !== undefined
-  const isBroadcast = e.broadcast === true
-  const isLog = e.log === true
-  if (e.broadcast !== undefined && typeof e.broadcast !== 'boolean') {
-    return { deny: 'MessageAgent: broadcast must be a boolean.' }
-  }
-  if (e.log !== undefined && typeof e.log !== 'boolean') {
-    return { deny: 'MessageAgent: log must be a boolean.' }
-  }
-  const modeCount = (hasTo ? 1 : 0) + (isBroadcast ? 1 : 0) + (isLog ? 1 : 0)
-  if (modeCount === 0) {
-    return { deny: 'MessageAgent requires one delivery target: pass `to`, `broadcast: true`, or `log: true`.' }
-  }
-  if (modeCount > 1) {
-    return { deny: 'MessageAgent accepts only one delivery mode at a time: pass one of `to`, `broadcast: true`, or `log: true`.' }
-  }
 
-  const channelRaw = typeof e.channel === 'string' ? e.channel.trim().replace(/^@/, '') : ''
-  if (e.channel !== undefined && (typeof e.channel !== 'string' || channelRaw === '' || /\s/.test(channelRaw))) {
-    return { deny: 'MessageAgent: channel must be a single non-empty declared channel name or id.' }
-  }
-  const hasSelector = e.scope !== undefined || e.project !== undefined || e.machine !== undefined
-  const summary = typeof e.summary === 'string' && e.summary.trim() !== '' ? e.summary.trim() : undefined
-
-  if (hasSelector && !isBroadcast) {
-    return { deny: 'MessageAgent: scope, project, and machine modifiers are valid only with broadcast: true.' }
-  }
-  if (hasSelector && e.channel !== undefined) {
-    return { deny: 'MessageAgent: channel cannot be combined with scope, project, or machine.' }
-  }
-
-  async function sendBroadcastOrLog(argv: string[], session: string) {
-    argv.push('--', '-')
-    try {
-      const r = await $.process.run(argv, {
-        stdin: body,
-        env: { CLAUDE_CODE_SESSION_ID: session },
-        timeoutMs: SAY_TIMEOUT_MS,
-      })
-      const res = sayResult(r)
-      return res.kind === 'deny' ? { deny: res.text } : { result: res.text }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      const effect = isBroadcast ? 'The broadcast may already have been delivered' : 'The note may already have been recorded'
-      return { result: `Outcome uncertain: ${msg}. ${effect}. Inspect the log before retrying.` }
-    }
-  }
-
-  if (isBroadcast) {
-    const scope = e.scope
-    if (scope !== undefined && scope !== 'project' && scope !== 'here' && scope !== 'org') {
-      return { deny: 'MessageAgent: scope must be one of "project", "here", or "org".' }
-    }
-    if (e.project !== undefined && !validSelector(e.project)) {
-      return { deny: 'MessageAgent: project must contain one or more non-empty comma-separated project names or ids.' }
-    }
-    if (e.machine !== undefined && !validSelector(e.machine)) {
-      return { deny: 'MessageAgent: machine must contain one or more non-empty comma-separated machine names.' }
-    }
-    const project = e.project?.trim() ?? ''
-    const machine = e.machine?.trim() ?? ''
-    if (scope === 'here' && machine !== '') {
-      return { deny: 'MessageAgent: scope "here" cannot be combined with machine (drop machine, or use scope "org" or "project").' }
-    }
-    if (scope === 'org' && project !== '') {
-      return { deny: 'MessageAgent: scope "org" cannot be combined with project (drop scope or use scope "project").' }
-    }
-    const session = await validSessionId($)
-    if (!session) {
-      return { deny: 'MessageAgent broadcast requires a valid sminos session UUID.' }
-    }
-    const argv = [cli($), 'say', '--require-session', '--broadcast']
-    if (e.agentId !== undefined) {
-      argv.push('--from-agent', e.agentId)
-    }
-    if (channelRaw !== '') {
-      argv.push('--in', channelRaw)
-    } else if (scope === 'org') {
-      argv.push('--org')
-      if (machine !== '') {
-        argv.push('--machine', machine)
-      }
-    } else if (scope === 'here') {
-      argv.push('--here')
-      if (project !== '') {
-        argv.push('--project', project)
-      }
-    } else if (project !== '') {
-      argv.push('--project', project)
-      if (machine !== '') {
-        argv.push('--machine', machine)
-      }
-    } else {
-      // scope === 'project' or omitted: pin caller's project when machine is passed so it never widens to org!
-      if (machine !== '') {
-        argv.push('--this-project', '--machine', machine)
-      }
-    }
-    return sendBroadcastOrLog(argv, session)
-  }
-
-  if (isLog) {
-    const session = await validSessionId($)
-    if (!session) {
-      return { deny: 'MessageAgent log requires a valid sminos session UUID.' }
-    }
-    const argv = [cli($), 'say', '--require-session', '--log']
-    if (e.agentId !== undefined) {
-      argv.push('--from-agent', e.agentId)
-    }
-    if (channelRaw !== '') {
-      argv.push('--in', channelRaw)
-    }
-    return sendBroadcastOrLog(argv, session)
-  }
-
-  // `to` mode: normalize & validate ALL recipients up front before any delivery runs.
   const rawList = typeof e.to === 'string' ? [e.to] : Array.isArray(e.to) ? e.to : null
   if (rawList === null || rawList.length === 0) {
     return { deny: 'MessageAgent: `to` must be a non-empty string or array of recipient strings.' }
@@ -444,6 +329,55 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
     normalized.push(item.trim())
   }
 
+  // Single-string broadcast / passive-log destinations (`@all`, `@<ch-or-proj>/all`, `@here`, `@org`, `@log`, `@<ch>/log`).
+  if (normalized.length === 1) {
+    const special = parseSpecialDestination(normalized[0]!)
+    if (special !== null) {
+      const session = await validSessionId($)
+      if (!session) {
+        const what = special.kind === 'broadcast' ? 'broadcast' : 'log'
+        return { deny: `MessageAgent ${what} requires a valid sminos session UUID.` }
+      }
+      const argv = [cli($), 'say', '--require-session']
+      if (special.kind === 'log') {
+        argv.push('--log')
+        if (e.agentId !== undefined) {
+          argv.push('--from-agent', e.agentId)
+        }
+        if (special.channel !== '') {
+          argv.push('--in', special.channel)
+        }
+      } else {
+        argv.push('--broadcast')
+        if (e.agentId !== undefined) {
+          argv.push('--from-agent', e.agentId)
+        }
+        if (special.mode === 'org') {
+          argv.push('--org')
+        } else if (special.mode === 'here') {
+          argv.push('--here')
+        } else if (special.mode === 'named') {
+          argv.push('--broadcast-in', special.target)
+        }
+      }
+      argv.push('--', '-')
+      try {
+        const r = await $.process.run(argv, {
+          stdin: body,
+          env: { CLAUDE_CODE_SESSION_ID: session },
+          timeoutMs: SAY_TIMEOUT_MS,
+        })
+        const res = sayResult(r)
+        return res.kind === 'deny' ? { deny: res.text } : { result: res.text }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        const effect = special.kind === 'broadcast' ? 'The broadcast may already have been delivered' : 'The note may already have been recorded'
+        return { result: `Outcome uncertain: ${msg}. ${effect}. Inspect the log before retrying.` }
+      }
+    }
+  }
+
+  // Individual recipient mode: validate ALL recipients up front before any delivery runs.
   const localRaw: string[] = []
   const sminosRaw: string[] = []
   for (const r of normalized) {
@@ -452,18 +386,12 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
       if (error) {
         return { deny: error }
       }
-      if (channelRaw !== '' && hasQualifier(r)) {
-        return { deny: `MessageAgent: recipient "${r}" already includes a qualifier and cannot be combined with channel: "${channelRaw}".` }
-      }
       // TAG_RE quotes the whole tag, not just the qualified alias, and has no literal quote escape.
       if (r.slice(0, -1).includes('\\"')) {
         return { deny: 'MessageAgent: sminos cannot address names containing a literal double quote.' }
       }
       sminosRaw.push(r.replace(/^@([A-Za-z0-9_.-]+\/)"/, '@"$1'))
     } else {
-      if (channelRaw !== '') {
-        return { deny: `MessageAgent: channel "${channelRaw}" applies only to sminos @ targets, not local recipient "${r}".` }
-      }
       localRaw.push(r)
     }
   }
@@ -509,9 +437,6 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
 
   for (const item of localPlan) {
     const input: Record<string, unknown> = { to: item.to, message: body }
-    if (summary !== undefined) {
-      input.summary = summary
-    }
     let call
     try {
       call = await $.agent.call({
@@ -548,9 +473,6 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
     const argv = [cli($), 'say', '--require-session']
     if (e.agentId !== undefined) {
       argv.push('--from-agent', e.agentId)
-    }
-    if (channelRaw !== '') {
-      argv.push('--channel-only', channelRaw)
     }
     for (const t of sminosTargets) {
       argv.push('--to', t)
