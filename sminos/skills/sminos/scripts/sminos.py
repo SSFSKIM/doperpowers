@@ -11587,26 +11587,6 @@ def thread_owed(session):
     return threads_module().current_record(session, fresh=True) is not None
 
 
-def verb_to_thread(project, m, text, wait, verb, stop_turn=False, sender=None, via=None, msg_id=None):
-    """`resume`, `fill --resume` and `send --wait` aimed at a thread of this
-    machine that holds no seat here, of either kind (T2's §6): refused for
-    one that has ended, nothing recorded; else the message recorded first,
-    as `send` records one, and delivered as the verb's own call delivers it
-    (verb_delivered): a stopped thread woken and pushed to, a live one
-    pushed to, or the message held and the verb exiting 4. `verb`: "resumed"
-    or "filled", "" for `send --wait`; `stop_turn` (`resume`): a live
-    background turn stopped first."""
-    if has_ended(m):
-        die(ended_refusal(m.alias, m), EXIT_UNKNOWN)
-    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-    via = via or default_from("")
-    sender = sender or ("human" if not sid else via)
-    msg_id = msg_id or uuidlib.uuid4().hex[:8]
-    delivery = record_message(project, m.session, m.alias, sender, via, text, msg_id)
-    ended_after_record(project, m.alias, m.session, delivery)   # ended since it was looked up: said so, exit 4
-    verb_delivered(project, m.session, m.alias, delivery, msg_id, verb, wait, stop_turn)
-
-
 # The line a verb prints, on stdout, when its message is recorded and owed to the session but not pushed (T2's M4):
 # the daemon delivers it. A script (the board's `_resume_one`) reads it rather than the exit code or the prose.
 OWED_LINE = "owed: %s"
@@ -11819,25 +11799,6 @@ def verb_delivered(project, session, alias, delivery, msg_id, verb="", wait=Fals
     die("not pushed now (%s): the daemon tries it again" % outcome, 1)
 
 
-def remote_held_wait(project, m, text, sender, via, msg_id=None):
-    """`send --wait` to a stopped thread another machine published as held
-    (X3), on its `stopped` state or a `gone` one (a spawned thread whose
-    conversation is not there, state_wake): recorded for its machine, the
-    sender told what that machine
-    published (remote_line), and exit 4: no reply is waited for here. A
-    machine published `read-only` refuses the message there, which no
-    process of the thread waits for."""
-    e = record_message(project, m.session, m.alias, sender, via, text, msg_id or uuidlib.uuid4().hex[:8], deliver=False)
-    if isinstance(e, WaitingSend):
-        e.recorded_owed(m.alias)
-    else:
-        print("recorded %s for %s: %s" % (event_ref(e), m.alias, remote_line(m) or held_line_151(m.machine)),
-              flush=True)
-        nudge_daemon()
-    die("nothing was started: %s runs on %s, which %s it; no reply is waited for" % (
-        m.alias, m.machine, "refuses" if why_of(m) == "read-only" else "holds"), EXIT_UNKNOWN)
-
-
 def push_member(member, text, tagged, session=None, event=None, project=None, words=None, thread=None, looked=None):
     """Push one frame to a member that runs: to the live session (push_live:
     an owner's event through its bridge, keyed by `event`, the log event the
@@ -11868,7 +11829,7 @@ def push_member(member, text, tagged, session=None, event=None, project=None, wo
         fresh = reload_seat(member_seat["seat_id"])
         if fresh is None or fresh["status"] == "retired":
             if fresh is not None and tagged:
-                warn("%s is retired; re-fill it to reach it" % fresh["alias"])
+                warn("%s is retired; spawn a fresh thread for new work" % fresh["alias"])
             return "recorded"
         if session and fresh["current"] != session or not fresh["current"]:
             return "recorded"
@@ -17502,8 +17463,8 @@ def transcript_reply(session_id, seat_ref="<seat>"):
                     pending.append("Q: %s%s" % (q.get("question", ""), ("\n   options: " + opts) if opts else ""))
     out = text
     if pending:
-        out += ('\n[pending AskUserQuestion — the seat is blocked on it; answer with '
-                'sminos send %s "<answer>"]\n' % seat_ref) + "\n".join(pending)
+        out += ('\n[pending AskUserQuestion — the thread is blocked on it; answer with '
+                'sminos say --to @%s "<answer>"]\n' % seat_ref) + "\n".join(pending)
     return out.strip()
 
 
@@ -17517,7 +17478,7 @@ def record_reply(turn_id, seat_id, state, seat_ref="<seat>"):
     if state in ("blocked", "done-blocked") and "[pending AskUserQuestion" not in out:
         out += ("\n[blocked on a harness prompt — no pending AskUserQuestion in the transcript, "
                 "most likely a permission prompt holding a tool call. Resume with an answer/"
-                "instruction via sminos send (the pending call is interrupted), or 'claude attach' "
+                "instruction via sminos say --to (the pending call is interrupted), or 'claude attach' "
                 "the session to approve it interactively.]")
     os.makedirs(root(), exist_ok=True)
     with open(reply_path(seat_id), "w") as f:
@@ -18198,46 +18159,6 @@ def env_default(value, env_name):
     return value if value is not None else os.environ.get(env_name, "")
 
 
-def finish_turn(seat_id, short, alias, uuid_hint, guard, said=None):
-    """--wait: watch a turn to its end, record the reply, return the status.
-
-    The final write is CONDITIONAL on `guard`: minutes may pass in the watcher,
-    during which the seat could be purged or re-filled into a different session.
-    meta_set_if re-reads under the lock and writes only if the record still
-    exists and the guard (same session, and same launch when we know its short)
-    still holds — never resurrecting a purged record nor clobbering a newer
-    session. A watcher timeout is not a finished turn: status stays working
-    (also conditionally) and the reply is readable later with `sminos reply`;
-    `said`, given, is called before anything is written: what the spawn says
-    of its launch before this exit (a spawn placed in channels, EN.G2's §1:
-    after the launch nothing is a refusal), and then a status write that
-    fails is a warning, never an end that says nothing."""
-    uuid, state, _cwd, finished = poll_until_done(short, watcher_iterations())
-    if not finished:
-        if said is None:
-            meta_set_if(seat_id, {"status": "working", "updated": now()}, guard)
-        else:
-            said()
-            try:
-                meta_set_if(seat_id, {"status": "working", "updated": now()}, guard)
-            except (OSError, LockBusy) as e:
-                warn("the seat %s is still working, and its status was not recorded: %s"
-                     % (alias, e or "its lock is busy"))
-        sys.stderr.write("sminos: watcher expired; turn %s of %s is still running (status=working). "
-                         "Read it later with: sminos reply %s\n" % (short, alias, alias))
-        sys.exit(1)
-    status = status_for_state(state)
-    # The reply rides the same guarded, in-lock write: never a reply file next
-    # to a record that was retired, purged, or re-filled while we waited.
-    meta_set_if(seat_id, {"status": status, "updated": now()}, guard, reply=(uuid or uuid_hint, state, alias))
-    return status
-
-
-def print_reply_block(seat_id):
-    print("--- reply ---")
-    print(reply_text(seat_id) or "(no reply yet)")
-
-
 def cwd_or_die(cwd, verb):
     """Resolve a launch cwd, or die: an unattended auto-mode worker must run in a
     real directory. Never silently substitute HOME — that would drop the worker
@@ -18384,11 +18305,11 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
             engine_worktree = worktree
             wt_managed = False
         else:
-            mroot = wt_mod.main_root(cwd)
-            if mroot:
-                wt_cm = wt_mod.worktree_lock(os.path.join(root(), "locks"), mroot, worktree)
-                wt_cm.__enter__()
             try:
+                mroot = wt_mod.main_root(cwd)
+                if mroot:
+                    wt_cm = wt_mod.worktree_lock(os.path.join(root(), "locks"), mroot, worktree)
+                    wt_cm.__enter__()
                 launch_cwd, wt_managed = wt_mod.make(cwd, worktree, settings)
             except wt_mod.Refused as e:
                 if wt_cm is not None:
@@ -18715,182 +18636,6 @@ def spawn_here(a, asked=None):
                        permission_mode=a.permission_mode, asked=asked, placing=placing, agent=a.agent or "")
 
 
-def cmd_seat_add(a):
-    if not valid_name(a.group):
-        die("bad group name: %s" % a.group)
-    if not valid_name(a.alias):
-        die("bad alias: %s" % a.alias)
-    if a.alias in ("human", "all"):
-        die("the alias '%s' is reserved" % a.alias)
-    session = a.session or ""
-    if session and not UUID_RE.fullmatch(session):
-        die("--session must be a session uuid (8-4-4-4-12 hex): %s" % session)
-    locks = lock_names([seat_key(a.group, a.alias)])
-    if session:
-        thread = threads_module().thread_of(session)
-        if thread is not None and thread["opened"] == "human":
-            unlock(locks)
-            die("session %s is a session its human opened, and its record already keeps it: it takes no seat"
-                % session[:8], EXIT_UNKNOWN)
-    existing = [s for s in seats(a.group) if s["alias"] == a.alias]
-    if existing and (why := displace_refusal(existing[0], session)):
-        unlock(locks)
-        die(why, EXIT_UNKNOWN)
-    # A registered session's short is whatever the harness shows for it right
-    # now (a `seat add --session` seat was never spawned by sminos, so nothing
-    # else records it); absent a row it is cleared, never left stale.
-    row = agent_row(session_id=session) if session else None
-    short = str((row or {}).get("id") or "")
-    refill, displaced_stamp = None, ""
-    if existing:
-        s = existing[0]
-        seat_id = s["seat_id"]
-        if not finish_thread(seat_id):   # an entry left open is finished before the record changes
-            unlock(locks)
-            die("seat %s/%s holds a transition not finished yet (its events or settlement could not be completed "
-                "now): nothing was changed, and the next reading verb finishes it" % (a.group, a.alias), 1)
-        # What the replay left is what is displaced: its occupant read again, and checked again.
-        s = reload_seat(seat_id)
-        if s is None:
-            unlock(locks)
-            die("seat %s/%s was removed (a purge of it, left open, was finished): nothing was changed; run it again "
-                "to add the seat anew" % (a.group, a.alias), EXIT_UNKNOWN)
-        if (why := displace_refusal(s, session)):
-            unlock(locks)
-            die(why, EXIT_UNKNOWN)
-        existing = [s]
-        fields = {"role": a.role if a.role is not None else s["role"],
-                  "brief": a.brief if a.brief is not None else s["brief"], "updated": now()}
-        if session:
-            fields.update({"short": short, "status": "idle", "host": host_name(), "boot_id": boot_id()})
-            project = seat_project(reload_seat(seat_id) or s)
-            if session != s["current"] and project is not None and not guessed(project) \
-                    and threads_module().lane_a(session):
-                refill = project   # `current` is the advance's (below); a lane B session's seat is no thread
-            elif session != s["current"]:
-                # No journal (a project not read here, a lane B session), but the claim is any claim's: under both
-                # stores' locks, refused when another record holds the session or an entry was begun since the
-                # one finished above (sminos_threads.repoint_seat). The displaced session's retirement keeps the
-                # stamp it had, though a lane B session's seat is no thread once it takes it.
-                displaced_stamp = threads_module().stamp(s["current"]) if s["current"] else ""
-                if not threads_module().repoint_seat(seat_id, {**fields, "current": session}, expect=s["current"]):
-                    unlock(locks)
-                    now_ = reload_seat(seat_id) or {}
-                    if now_.get("pending"):
-                        die("seat %s/%s holds a transition begun meanwhile: nothing was changed, and the next "
-                            "reading verb finishes it" % (a.group, a.alias), 1)
-                    if now_.get("current") != s["current"]:
-                        die("seat %s/%s changed meanwhile (it holds %s now): nothing was changed; run it again"
-                            % (a.group, a.alias, str(now_.get("current") or "no session")[:8]), EXIT_UNKNOWN)
-                    die("session %s is another thread's (a record its human opened, or another seat, holds it): it "
-                        "takes no seat" % session[:8], EXIT_UNKNOWN)
-                fields = None
-            if refill is not None:
-                refill = (refill, fields)   # written by the refill's own advance, with `current`, or not at all
-                fields = None
-        if fields is not None and not meta_set_if(seat_id, fields, lambda data: keep_end(data, fields, session)):
-            unlock(locks)
-            die("seat %s/%s holds a transition begun meanwhile, or is gone: nothing was changed" % (a.group, a.alias), 1)
-    else:
-        seat_id = session if session else str(uuidlib.uuid4())
-        if os.path.exists(meta_path(seat_id)):
-            die("a seat record for session %s already exists (%s/%s)" % (
-                session, meta_get(seat_id, "group"), meta_get(seat_id, "alias") or meta_get(seat_id, "name")), EXIT_UNKNOWN)
-        made = {
-            "uuid": seat_id, "current": session, "short": short, "name": a.alias, "alias": a.alias,
-            "group": a.group, "role": a.role or "",
-            "brief": a.brief or "", "task": "", "now": "", "note": "", "cwd": os.getcwd(), "worktree": "",
-            "model": "", "settings": "", "effort": "", "status": "idle" if session else "vacant",
-            "host": host_name() if session else "", "boot_id": boot_id() if session else "",
-            "created": now(), "updated": now(), "turns": "0", "preamble": "1", "attempts": 1, "history": []}
-        if not session:
-            meta_set(seat_id, made)
-        elif not threads_module().claim_seat(seat_id, made):
-            unlock(locks)
-            die("session %s is another thread's (a record its human opened, or another seat, holds it): it takes "
-                "no seat" % session[:8], EXIT_UNKNOWN)
-    if refill is not None:
-        # The session joins as this seat, displacing the one it held, as by a
-        # fill: the refill's journaled advance (Interfaces §6, row 6).
-        refill_seat(refill[0], reload_seat(seat_id), existing[0]["current"], session, caller_alias(), refill[1])
-        if (reload_seat(seat_id) or {}).get("current") != session:
-            unlock(locks)
-            die("session %s is another thread's (a record its human opened, or another seat, holds it): it takes "
-                "no seat" % session[:8], EXIT_UNKNOWN)
-    elif session:
-        # The session joins as this seat; a session the seat held before is
-        # displaced, as by a fill.
-        if existing and existing[0]["current"] and existing[0]["current"] != session:
-            lifecycle(seat_project(existing[0]), existing[0]["current"], "retired", by=caller_alias(),
-                      reason="replaced", **({"thread": displaced_stamp} if displaced_stamp else {}))
-        join_seat(reload_seat(seat_id), by=caller_alias())
-    unlock(locks)
-    retired = bool(session) and (reload_seat(seat_id) or {}).get("status") == "retired"
-    print("seat %s/%s %s (%s)%s" % (a.group, a.alias, "updated" if existing else "added",
-                                    ("session: " + session) if session else "vacant",
-                                    "; it stays retired: a fill returns it" if retired else ""))
-
-
-def displace_refusal(s, session):
-    """Why `seat add --session` may not put `session` in seat `s`'s place,
-    or "": its occupant still runs (repointing a seat is how a record
-    forgets which process it describes: that process would run on with
-    nothing in the fleet naming it), or is a session its human opened,
-    which its record keeps (D7: an older copy's seat of it is never its
-    authority). Whether it runs is its process's, read afresh
-    (running_now): whether its inbox answers yet is delivery's question."""
-    cur = s["current"]
-    if not session or not cur or session == cur:
-        return ""
-    peer = running_now(cur)
-    if peer:
-        return ("seat %s/%s still holds a live session (%s, pid %s) — repointing it would strand that process "
-                "outside the fleet; retire or remove the seat first" % (s["group"], s["alias"], cur[:8], peer.get("pid")))
-    if opened_by_human(cur):
-        return ("seat %s/%s holds session %s, a session its human opened, which its record keeps: seat add does not "
-                "displace it" % (s["group"], s["alias"], cur[:8]))
-    return ""
-
-
-def refill_launch(seat, fields, remove, by, failed):
-    """The launch write of a refill onto a seat that holds a session
-    (spawn_fresh): the launch's fields, and the displaced session's
-    `retired`, reason `replaced`, no `to`, owed in that session's own
-    project, by one journaled advance of the seat's record (Interfaces §6,
-    row 6), so no write detaches the session the seat held but the one
-    that owes its retirement, whichever project the refill moves the seat
-    to. The seat's `current` is then "" until the new session's id is known
-    (the first turn's lookup by short reads a seat so: caller_seat), and the
-    advance at poll time owes the new session's `joined`. The id of the
-    advance's entry when it was begun (a failed append is in `failed`, the
-    entry left open: the poll's advance may queue behind it alone); None for
-    a seat whose session has no log here to owe it to, or that is no thread
-    (a lane B session's): the caller writes the launch's fields as before
-    threads; False when it applies and was not begun (its record could not
-    be written, or changed meanwhile): the caller writes nothing over the
-    session the seat holds."""
-    old, threads = seat["current"], threads_module()
-    project = seat_project(seat)
-    if project is None or guessed(project):
-        return None
-    began = []
-    try:
-        if threads.ensure(old, seat=seat, project=project) is None:
-            return None
-        # What was held for the session displaced is settled in the entry (T2's M3), as a hand-off's advance
-        # settles it: a seat given that session again holds no debt from before.
-        thread_transition(project, seat["seat_id"], "advance",
-                          [{"kind": "retired", "session": old, "by": by, "reason": "replaced"}],
-                          required=True, began=began, fields=fields, remove=remove,
-                          guard=lambda t: t["current"] == old, settle=old)
-    except LogWriteFailed as e:
-        failed.append("%s — the next reading verb finishes it" % e)
-    except (OSError, LockBusy) as e:
-        warn("the thread record of seat %s could not be written: %s" % (seat["seat_id"][:8], e or "its lock is busy"))
-    # The entry as begin wrote it, whichever process appended its events or cleared it.
-    return began[0]["id"] if began else False
-
-
 def refill_seat(project, seat, old, new, by, edit=None):
     """A seat given another session by `seat add --session` (Interfaces §6,
     row 6): the thread keeps its id, alias and in-charge line, and takes
@@ -18925,88 +18670,7 @@ def refuse_codex(s):
         die(legacy_codex_refusal(s), EXIT_UNKNOWN)
 
 
-def cmd_fill(a):
-    s0, bound, opened = resolve_seat_or_opened(a.seat, "fill it")
-    if opened is not None:
-        m = opened[1]
-        if not a.resume:
-            die("%s; a fresh fill of it is refused, and nothing was recorded" % human_refusal(m.alias), EXIT_UNKNOWN)
-        warn_resume_flags(a)
-        rec = running_now(m.session) if not has_ended(m) else None
-        if rec is not None:
-            # A live one is refused as a filled seat is (T2's §6), nothing recorded: send reaches it.
-            die("%s is filled (%s) — use sminos send" % (m.alias, peer_state(rec)), EXIT_UNKNOWN)
-        verb_to_thread(opened[0], m, a.task, a.wait, "filled")
-        return
-    refuse_codex(s0)
-    # Re-load under the lock and act on the fresh values: between resolve and
-    # lock the seat could have been re-filled or retired (and a bound session replaced: refused).
-    locks, s = locked_fresh(s0, "fill", bound)
-    refuse_codex(s)
-    live = state(s)
-    if live in FILLED:
-        die("seat %s/%s is filled (%s) — use sminos send" % (s["group"], s["alias"], live), EXIT_UNKNOWN)
-    if peer_for_session(s["current"]):  # a retired seat whose session still runs
-        die("seat %s/%s: the previous occupant (session %s) still answers — stop it first%s" % (
-            s["group"], s["alias"], s["current"][:8], "" if live == "retired" else ", or use sminos resume"),
-            EXIT_UNKNOWN)
-    if a.resume:
-        if not s["current"]:
-            die("seat %s/%s has no session to resume — fill it fresh (without --resume)" % (s["group"], s["alias"]), EXIT_UNKNOWN)
-        warn_resume_flags(a)
-        if live != "retired":
-            # A stopped seat: its task recorded first, as `send` records one, then the wake and the push (T2's M2).
-            unlock(locks)
-            deliver_verb(s, s["current"], a.task, a.wait, "filled")
-            return
-        # A retired seat returns: the wake first, which returns it (its W8, journaled) once its process runs; then
-        # the task, recorded after the return's entry was begun (a return settles what was addressed before it)
-        # and delivered as `send` delivers it, counted as the woken push it is. What can refuse the task without
-        # asking anyone is checked before anything starts (its stream; a seat whose project is not read here, where
-        # no return could be journaled); a wake that does not make it live leaves it retired, nothing recorded.
-        project = seat_project(s)   # none read here: resume_session refuses the return, which nothing could record
-        # The stream the task's event would go under (D4, D10): chosen here, appended after the return.
-        refusal = stream_choice(project, os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
-                                [{"session": s["current"], "alias": s["alias"]}],
-                                "send not delivered: it could not be recorded in %s's log" % project.name)[1] \
-            if project is not None and not guessed(project) else None
-        if refusal:
-            unlock(locks)
-            die(*refusal)
-        try:
-            woke = resume_session(s, locks, returns=True)
-        except ResumeHeld as e:
-            e.record(a.task)   # the session its human opened is its own record's to wake (T2's M4)
-            return
-        except ResumeRefused as e:
-            unlock(locks)
-            die(e.message, e.code)
-        if not woke.live:
-            unlock(locks)
-            die("seat %s/%s was not woken: %s; nothing was recorded" % (s["group"], s["alias"], wake_words(woke.why)),
-                EXIT_UNKNOWN if woke.why in ("gone", "lane", "ended", "transcript") else
-                EXIT_USAGE if woke.why == "cwd" else 1)
-        # The seat's lifecycle lock kept from the return through its task's record and push (send_to_seat takes it
-        # over): no other verb's change of the seat comes between them.
-        deliver_verb(reload_seat(s["seat_id"]) or s, s["current"], a.task, a.wait, "filled", woke=True, locks=locks)
-        return
-    settings = a.settings if a.settings is not None else (s["settings"] or os.environ.get("DAEMON_CLAUDE_SETTINGS", ""))
-    effort = a.effort if a.effort is not None else (s["effort"] or os.environ.get("DAEMON_CLAUDE_EFFORT", ""))
-    model = a.model if a.model is not None else s["model"]
-    # The seat's cwd is already the worktree path when it had one, so no
-    # --worktree on a re-fill: the fresh session runs where the seat lives.
-    cwd = cwd_or_die(s["cwd"], "fill")
-    spawn_fresh(s["seat_id"], s["alias"], s["group"], s["role"], s["brief"],
-                a.task, cwd, "", model, settings, effort, a.wait, locks, "filled")
-
-
 # ------------------------------------------------------------ resume / send
-
-
-def warn_resume_flags(a):
-    if any(getattr(a, k, None) is not None for k in ("model", "settings", "effort")):
-        sys.stderr.write("sminos: a resumed background session keeps its saved options; "
-                         "--model/--settings/--effort ignored (use fill without --resume to change them)\n")
 
 
 # ------------------------------------------------------------ the wake (T2's M2, the plan's §3)
@@ -19884,37 +19548,6 @@ def retired_seat_refusal(s):
     return "seat %s is retired — spawn a fresh thread instead" % ref
 
 
-def cmd_resume(a):
-    """`sminos resume <seat> <msg>`: a live background turn of the seat
-    stopped, the seat woken, and its message pushed to it (T2's M2). The
-    message is recorded first, as `send` records one (record_send), so it
-    is durable before anything is launched and has an id `--wait` looks
-    for; it is then delivered as `send` delivers it (send_to_seat)."""
-    s0, bound, opened = resolve_seat_or_opened(a.seat, "resume it")
-    warn_resume_flags(a)
-    if opened is not None:
-        verb_to_thread(opened[0], opened[1], a.msg, a.wait, "resumed", stop_turn=True)
-        return
-    deliver_verb(s0, bound, a.msg, a.wait, "resumed", stop_turn=True)
-
-
-def deliver_verb(s, bound, msg, wait, verb, stop_turn=False, woke=False, locks=None):
-    """A verb's message to a seat (`resume`, `fill --resume`), recorded and
-    delivered as `send` records and delivers one (T2's M2); `locks`, the
-    seat's lifecycle locks its caller holds already (a retired seat's
-    return), which the send takes over."""
-    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-    frm = default_from("")
-    sender = "human" if not sid else ((caller_seat() or {}).get("alias") or frm)
-    msg_id = uuidlib.uuid4().hex[:8]
-    try:
-        send_to_seat(s, compose_frame(frm, msg_id, msg), msg_id, wait,
-                     record=lambda seat: record_send(seat, sender, frm, msg, msg_id), session=bound, sender=frm,
-                     verb=verb, stop_turn=stop_turn, woke=woke, locks=locks)
-    except ResumeRefused as e:   # the seat's own refusals ahead of the wake (resume_session), as `send` exits on them
-        die(e.message, e.code)
-
-
 def default_from(explicit):
     """The sender identity for send and say.
 
@@ -20152,13 +19785,6 @@ def _wait_reply(cur, ref, name, msg_id, seat):
         meta_set_if(seat[0]["seat_id"], {"status": "idle", "updated": now()}, seat[1], reply=(cur, "done", name))
     print("--- reply ---")
     print(reply_to(cur, msg_id, tail.read())[1] or "(no reply yet)")
-
-
-WAKE_POINTER = 'wake was folded into send — sminos send <seat> "<msg>" [--wait] [--from F]'
-
-
-def cmd_wake(_a):
-    die(WAKE_POINTER)
 
 
 def compose_frame(sender, msg_id, msg, label=""):
@@ -20628,6 +20254,8 @@ def cmd_halt(a):
                 or fresh_t["current"] != seat["current"] or threads.record_ended(fresh_t)
                 or fresh_s["status"] == "retired"):
             die("thread %s changed before it could be stopped; nothing was stopped" % ref, EXIT_UNKNOWN)
+        if wake_module().starting(fresh_t, seat["current"]) is not None:
+            die("halt %s: %s; nothing was stopped" % (ref, wake_words("starting")), EXIT_UNKNOWN)
         held, readable = process_holds(seat["current"])
         if not readable:
             die("halt %s: running jobs could not be read; nothing was stopped" % ref, 1)
@@ -20673,11 +20301,6 @@ def cmd_send(a):
         SEND_IDS.clear()
         SEND_SAID.clear()
         BOUND_SENDS.clear()
-
-
-def refuse_wait(target):
-    die("--wait needs a seat, or a thread of this machine: '%s' is neither, so there is no reply to watch for — send "
-        "without --wait" % target)
 
 
 class SendDelivery:
@@ -21230,42 +20853,6 @@ def _send(a):
 
 
 # ------------------------------------------------ reply / sync / status
-
-
-def cmd_reply(a):
-    kind, found = find_seat(a.seat, caller_scope())
-    if kind == "ambiguous":
-        die(ambiguous_seat(a.seat, found), EXIT_UNKNOWN)
-    if kind != "ok":
-        # A session with no seat (T2's M4: what a `--wait` that expired names): its transcript's last reply.
-        target = find_target(a.seat)
-        if target[0] != "member":
-            die("no seat or session matching '%s'" % a.seat, EXIT_UNKNOWN)
-        m = target[2]
-        if not m.local:
-            die("%s runs on %s: its reply is read there" % (m.alias, m.machine), EXIT_UNKNOWN)
-        print("%s  [%s]  state=%s" % (m.alias, m.short, m.state))
-        print("--- latest reply ---")
-        print(transcript_reply(m.session, m.alias) or "(no reply yet)")
-        return
-    s = found
-    print("%s/%s  [%s]  state=%s  turns=%s" % (s["group"], s["alias"], s["seat_id"], state(s), s["turns"]))
-    first = (s["task"].strip().splitlines() or [""])[0]
-    print("task: %s" % first)
-    print("--- latest reply ---")
-    cur = s["current"] or s["seat_id"]
-    ref = "%s/%s" % (s["group"], s["alias"])
-    if s["status"] == "working":
-        # A turn is in flight (or a watcher expired on it): the recorded reply
-        # file belongs to a PREVIOUS turn — the live truth is the transcript.
-        print(transcript_reply(cur, ref) or reply_text(s["seat_id"]) or "(no reply yet)")
-    else:
-        # The recorded reply can still be stale/empty — the spawn watcher gave
-        # up before the first turn finished, or the seat was woken natively and
-        # finished a turn no sminos verb ever recorded. A transcript newer than
-        # the reply file is that turn, and it wins.
-        fresh = transcript_reply(cur, ref) if reply_stale(s["seat_id"], cur) else ""
-        print(fresh or reply_text(s["seat_id"]) or transcript_reply(cur, ref) or "(no reply yet)")
 
 
 def sync_one(s0):
@@ -21951,7 +21538,7 @@ def _retire_worktree_note(s):
     if not s.get("worktree"):
         return ""
     wt_mod = sibling_module("sminos_worktrees")
-    mroot = wt_mod.main_root(s["cwd"]) if s.get("cwd") else ""
+    mroot = wt_mod.main_root_or(s["cwd"]) if s.get("cwd") else ""
     wt_cm = wt_mod.worktree_lock(os.path.join(root(), "locks"), mroot, s["worktree"]) if mroot else None
     if wt_cm is not None:
         wt_cm.__enter__()
@@ -22732,7 +22319,7 @@ def cmd_subagents(a):
     whose = "subagents" if not inspection else "subagents of %s [%s]" % (member or session[:8], session[:8])
     if inspection:
         print("%s — inspection only: SendMessage reaches only your own session's subagents; reach this session "
-              "with sminos send" % whose)
+              "with sminos say --to" % whose)
         whose = "  "
     if a.done is not None:
         print("%s, the %d ended last, newest first:" % (

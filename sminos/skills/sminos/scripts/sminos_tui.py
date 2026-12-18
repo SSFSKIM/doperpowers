@@ -9,7 +9,7 @@ send line being typed, or a short flash message.
 Everything that decides is a pure function over one `state` dict:
 handle_key() is the whole keymap, paint() draws a state onto any Screen.
 Effects live behind an Actions object — RealActions opens tmux windows and
-runs `sminos send`; HeadlessActions records what it would have done — so the
+runs `sminos say --to`; HeadlessActions records what it would have done — so the
 same code runs under curses and under `sminos tui --headless --keys …` (the
 test surface). Nothing here writes to the registry.
 """
