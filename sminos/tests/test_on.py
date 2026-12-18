@@ -117,7 +117,9 @@ def vm_side(argv):
     session variable cleared), read by sminos's own parser as the VM's sminos reads them."""
     words = argv[argv.index("--") + 1:]
     assert words[:len(REMOTE_HEAD)] == REMOTE_HEAD, words
-    return sminos.build_parser().parse_args(words[len(REMOTE_HEAD):])
+    ns = sminos.build_parser().parse_args(words[len(REMOTE_HEAD):])
+    sminos.normalize_spawn_args(ns)
+    return ns
 
 
 def gitq(*args, cwd=None):
@@ -279,16 +281,22 @@ class On(Machine):
 class Usage(On):
     def test_each_usage_refusal_is_2_and_calls_nothing(self):
         for argv, words in (
-                (["--on", "vm1", "--vm-project", "a/b"], "--vm-project and --vm-confirmed are for the VM that "
-                                                         "--on new makes: drop them, or pass --on new"),
-                (["--on", "vm1", "--vm-confirmed"], "--vm-project and --vm-confirmed are for the VM"),
-                (["--on", "vm1", "--wait"], "spawn --on: --wait watches a seat of this machine"),
-                (["--on", "new", "--settings", "{}"], "spawn --on: --settings names a file of this machine"),
+                (["--on", "new"], "devcloud vm up --enroll"),
+                (["--on", "vm1", "--vm-project", "a/b"], "unrecognized arguments"),
+                (["--on", "vm1", "--vm-confirmed"], "unrecognized arguments"),
+                (["--on", "vm1", "--wait"], "unrecognized arguments"),
+                (["--on", "vm1", "--role", "r"], "unrecognized arguments"),
+                (["--on", "vm1", "--settings", "{}"], "spawn --on: --settings names a file of this machine"),
                 (["--on", "vm1", "--cwd", "work/x"], "spawn --on: --cwd is a path on the other machine"),
                 (["--on", "testhost"], "spawn --on: testhost is this machine: drop --on"),
                 (["--on", "TestHost"], "spawn --on: TestHost is this machine: drop --on")):
             with self.subTest(argv=argv):
                 self.refused(2, words, *argv)
+
+    def test_on_new_refused_from_session_and_terminal_and_never_calls_devcloud(self):
+        self.refused(2, "devcloud vm up --enroll", "--on", "new")
+        self.refused(2, "devcloud vm up --enroll", "--on", "new", session="")
+        self.assertEqual(self.calls(), [])
 
     def test_on_a_devcloud_host_it_is_refused(self):
         marker = os.path.join(self.home, "boot.env")
@@ -298,9 +306,7 @@ class Usage(On):
 
     def test_a_mac_not_enrolled_is_refused_before_devcloud(self):
         self.unenroll()
-        for vm in ("vm1", "new"):
-            with self.subTest(vm=vm):
-                self.refused(1, "spawn --on: this machine is not enrolled in the org", "--on", vm)
+        self.refused(1, "spawn --on: this machine is not enrolled in the org", "--on", "vm1")
 
     def test_no_devcloud_and_an_old_one(self):
         with mock.patch.object(sminos.threads_module(), "find_devcloud", return_value=(None, "PATH (none)")):
@@ -316,29 +322,25 @@ class Usage(On):
             self.refused(1, "spawn --on: the devcloud at %s is 0.17.3, and spawn --on needs 0.18.0 or later" % cli,
                          "--on", "vm1")
 
-
-    def test_vm_flags_without_on_are_row_1_and_nothing_is_launched(self):
+    def test_retired_vm_flags_without_on_exit_2_and_launch_nothing(self):
         with mock.patch.object(sminos, "run_claude_bg") as launch:
             for argv in (["--vm-project", "a/b"], ["--vm-confirmed"]):
                 with self.subTest(argv=argv):
-                    self.refused(2, "--vm-project and --vm-confirmed are for the VM that --on new makes: drop them, "
-                                    "or pass --on new", *argv)
+                    self.refused(2, "unrecognized arguments", *argv)
         launch.assert_not_called()
 
     def test_an_empty_task_is_refused_before_devcloud_runs(self):
-        for where in ("vm1", "new"):
-            with self.subTest(where=where):
-                self.answers("vm1", self.spawned())
-                self.refused(2, "spawn --on: the task is empty", "--on", where, task="")
-                self.assertEqual(self.calls(), [], "devcloud never called")
+        self.answers("vm1", self.spawned())
+        self.refused(2, "spawn --on: the task is empty", "--on", "vm1", task="")
+        self.assertEqual(self.calls(), [], "devcloud never called")
 
     def test_a_malformed_stamp_is_refused_before_devcloud_runs(self):
-        for where, stamp, words in (("vm1", "nofield", "--stamp takes field=value: nofield"),
-                                    ("new", "=x", "--stamp takes field=value: =x"),
-                                    ("new", "a_token=1", "'a_token' is a credential field")):
-            with self.subTest(where=where, stamp=stamp):
+        for stamp, words in (("nofield", "--stamp takes field=value: nofield"),
+                             ("=x", "--stamp takes field=value: =x"),
+                             ("a_token=1", "'a_token' is a credential field")):
+            with self.subTest(stamp=stamp):
                 self.answers("vm1", self.spawned())
-                self.refused(2, words, "--on", where, "--stamp", stamp)
+                self.refused(2, words, "--on", "vm1", "--stamp", stamp)
 
     def test_the_fixtures_git_reaches_local_repositories_only(self):
         done = subprocess.run(["git", "ls-remote", "https://127.0.0.1:9/example/repo"], capture_output=True,
@@ -478,454 +480,29 @@ class Reach(On):
         self.assertEqual(code, 0, err)
 
 
-    def test_a_process_gone_while_the_vm_is_made_is_not_settled_and_the_vm_is_kept(self):
-        for basis in ("hook", "launch"):
-            with self.subTest(basis=basis):
-                self.forget_calls()
-                self.sid, proc = self.session(root=self.work)
-                records.establish(self.sid, records.default_provenance(basis))
-                sminos.forget_caches()
-                self.reconcile(sminos.resolve_project(self.work))
-                gate = os.path.join(self.home, "gate-" + basis)
-                self.cfg["up"] = {"gate": gate}
-                self.answers("dc-x-0001", self.spawned(machine="dc-x-0001"))
+class NamedVmWait(On):
+    """Waiting on a named VM that has not read the spawner or kept a welcome yet, plus --agent and optional alias."""
 
-                def gone():
-                    end = time.monotonic() + 20
-                    while "up" not in self.verbs() and time.monotonic() < end:
-                        time.sleep(0.02)
-                    proc.kill()
-                    proc.wait()
-                    os.unlink(self.peer_path(proc.pid))   # sminos's own copy of the engine's records is not told
-                    open(gate, "w").close()
-                t = threading.Thread(target=gone)
-                t.start()
-                out, err = self.refused(1, "spawn --on: this session's reach could not be read (its record is not "
-                                           "settled: no running process of it is found on this machine)",
-                                        "--on", "new", called=["up"])
-                t.join()
-                self.assertIn(". The VM dc-x-0001 is kept and", err)
+    NOT_READ = (1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "spawner-unknown"})], False)
+    WELCOME = (1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "welcome-unknown"})], False)
 
-
-class New(On):
-    def up_args(self):
-        [up] = [c for c in self.calls() if c[1] == "up"]
-        return up[2:]
-
-    def test_what_vm_up_is_called_with(self):
-        self.answers("dc-x-0001", self.spawned(machine="dc-x-0001"))
-        code, out, err = self.spawn("--on", "new")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.up_args(), ["--enroll", "--keep", "--expect-creator=%s" % self.sid[:8], "--label=w",
-                                          "--project=example/repo@topic"])
-        self.assertIn("sminos: note: making a VM (a few minutes; devcloud's own lines follow): devcloud vm up "
-                      "--enroll --keep --expect-creator=%s --label=w --project=example/repo@topic" % self.sid[:8], err)
-        lines = out.splitlines()
-        self.assertTrue(lines.index("dc-x-0001  ready in 0m01s") < len(lines) - 1, "devcloud's lines come first")
-        self.assertEqual(lines[-1], 'seat spawned on dc-x-0001: repo/w  [a1b2c3d4 / %s]  status=working  (message '
-                                    'it: sminos say "@%s …"; it is listed here once dc-x-0001\'s events arrive)'
-                         % (SEAT, JOB[:8]))
-        self.assertIn("sminos: note: dc-x-0001 is kept and this session's thread owns it: devcloud vm down "
-                      "dc-x-0001 ends it, and it sends a notice after three idle days", err)
-        self.assertNotIn("the VM's checkout is at", err)
-        ssh = [c for c in self.calls() if c[1] == "ssh"][0]
-        self.assertEqual(ssh[2:4], ["dc-x-0001", "--"])
-        # The VM's sminos started with the session variable cleared, for that call alone: a client that sends it
-        # and a host that accepts it would otherwise have the transport's call refused as a session's (H3). `vm up`
-        # runs here, under this session, as above.
-        self.assertEqual(ssh[4:9], ["env", "-u", "CLAUDE_CODE_SESSION_ID", "sminos", "spawn"])
-        there = vm_side(ssh)
-        request = json.loads(there.asked_from)
-        self.assertEqual(request, {"v": 1, "nonce": NONCE, "org": "org-1", "origin": KEY,
-                                   "by": {"alias": request["by"]["alias"], "short": self.sid[:8],
-                                          "project": sminos.resolve_project(self.work).id,
-                                          "project_name": sminos.resolve_project(self.work).name,
-                                          "machine": "testhost", "session": self.sid}})
-        self.assertEqual(there.cwd, "~/Developer/GitHub/repo")
-        self.assertTrue(all(w.startswith(("--asked-from=", "--cwd=", "--permission-mode=")) for w in ssh[9:12]),
-                        "each value one word, the request's too: %r" % ssh[9:12])
-
-    def test_devcloud_reads_each_value_of_vm_up_as_it_was_sent(self):
-        """Each value `vm up` is given is one `--flag=value` word, read here by devcloud's own parser: a label
-        that opens with `-` (an alias after `--`) and a project that does are values, not flags (G3)."""
-        self.answers("dc-x-0001", self.spawned(machine="dc-x-0001", alias="-review"))
-        code, out, err = self.sminos_argv("spawn", "--on", "new", "--vm-project=-odd/repo@-ref", "--vm-confirmed",
-                                          "--", "-review", "a task")
-        self.assertEqual(code, 0, err)
-        [up] = [c for c in self.calls() if c[1] == "up"]
-        args = devcloud_reads(up[1:])
-        self.assertEqual((args.command, args.label, args.project, args.expect_creator, args.enroll, args.keep,
-                          args.confirmed), ("up", "-review", ["-odd/repo@-ref"], self.sid[:8], True, True, True))
-
-    def test_label_confirmed_and_named_projects(self):
-        self.answers("dc-x-0001", self.spawned(machine="dc-x-0001", alias="Big_W"))
-        gitq("remote", "set-url", "origin", "https://github.com/example/nowhere", cwd=self.work)  # origin unasked
-        code, _, err = self.spawn("--on", "new", "--vm-project", "example/repo@main", "--vm-project", "maws",
-                                  "--vm-confirmed", alias="Big_W")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.up_args(), ["--enroll", "--keep", "--expect-creator=%s" % self.sid[:8],
-                                          "--project=example/repo@main", "--project=maws", "--confirmed"])
-
-    def test_devcloud_reading_another_creator_makes_nothing_and_spawns_nothing(self):
-        self.cfg["up"] = {"creator": "ffffffff"}
-        self.save()
-        out, err = self.refused(1, "spawn --on new: devcloud vm up exited 1; its own lines above say why, and what "
-                                   "became of any VM it made. Nothing was spawned", "--on", "new", called=["up"])
-        self.assertIn("devcloud vm: --expect-creator: the caller expects @%s as this host's creator, and devcloud "
-                      "read @ffffffff: nothing was made" % self.sid[:8], err)
-
-    def test_a_cap_passes_through_with_its_exit_and_the_way_on(self):
-        self.cfg["up"] = {"lines": ["caps      over the count cap"], "exit": 4,
-                          "stderr": "devcloud vm: over the count cap: ask the person, then pass --confirmed\n"}
-        self.save()
-        out, err = self.refused(4, ". The cap is the person's: after their yes to this exact request, pass "
-                                   "--vm-confirmed", "--on", "new", called=["up"])
-        self.assertIn("caps      over the count cap", out)
-
-    ACCOUNT = "account   main (fake)  location fsn1  type medium (4 vCPU, 8 GB, 160 GB disk)  lifetime keep"
-    CAPS = "caps      unconfirmed 0/3 ok, size 4/8 vCPU ok, disk 160/200 GB ok"
-    CREATED = "created   dc-x-0001 (id 1) from base, slow path"
-    MAYBE = ("sminos: spawn --on new: a VM may have been made all the same, since a provider can make one and lose "
-             "the answer that names it: before running this again, devcloud vm ls shows it, kept and owned by this "
-             "session's thread, and devcloud vm down <name> removes it\n")
-
-    def failed_up(self, lines, code, stderr):
-        self.forget_calls()
-        self.cfg["up"] = {"lines": lines, "exit": code, "stderr": stderr}
-        self.save()
-        return self.refused(code, "spawn --on new: devcloud vm up exited %d; its own lines above say why, and what "
-                                  "became of any VM it made. Nothing was spawned" % code, "--on", "new",
-                            called=["up"])
-
-    def test_an_up_that_failed_after_it_named_its_vm_says_it_is_kept_whose_it_is_and_what_ends_it(self):
-        """--keep: no lease bounds the VM, so sminos names it, its owner and its down, as after `ready`."""
-        _, err = self.failed_up([self.ACCOUNT, self.CAPS, self.CREATED], 1,
-                                "devcloud vm: the boot failed at step secrets (it broke); the VM dc-x-0001 is kept "
-                                "for inspection, with no lease: devcloud vm down dc-x-0001 removes it\n")
-        self.assertTrue(err.endswith("Nothing was spawned. The VM dc-x-0001 is kept and this session's thread owns it: "
-                                     "devcloud vm down dc-x-0001 ends it\n"), err)
-        self.assertNotIn("lease bounds", err)
-        self.assertNotIn("may have been made", err)
-        _, err = self.failed_up([self.ACCOUNT, self.CAPS, self.CREATED], 1,
-                                "devcloud vm: the recount after the create failed: list failed; dc-x-0001 could not "
-                                "be deleted: down it, or the reaper will\n")
-        self.assertIn(". The VM dc-x-0001 is kept and this session's thread owns it", err)
-
-    def test_an_up_whose_own_recount_deleted_the_vm_says_nothing_is_kept(self):
-        for code, words in ((4, "over the count cap (4 unconfirmed alive after the create, cap 3: another driver "
-                                "created one meanwhile); deleted dc-x-0001: ask the person, then pass --confirmed"),
-                            (1, "the recount after the create failed: list failed; deleted dc-x-0001")):
-            with self.subTest(code=code):
-                _, err = self.failed_up([self.ACCOUNT, self.CAPS, self.CREATED], code, "devcloud vm: %s\n" % words)
-                self.assertNotIn("is kept", err)
-                self.assertNotIn("may have been made", err)
-
-    def test_an_up_that_failed_past_its_caps_naming_no_vm_ends_saying_one_may_exist(self):
-        _, err = self.failed_up([self.ACCOUNT, self.CAPS], 1, "devcloud vm: fake: describe of server 7 failed\n")
-        self.assertTrue(err.endswith(self.MAYBE), err)
-        self.assertNotIn(". The VM ", err)
-
-    def test_an_up_refused_before_any_create_says_no_vm_may_exist(self):
-        for lines, code, words in (([self.ACCOUNT, self.CAPS], 4, "over the count cap: ask the person"),
-                                   ([self.ACCOUNT, self.CAPS], 3, "fake refused the create (limit)"),
-                                   ([], 1, "--enroll: nothing was made"), ([], 3, "--enroll: nothing was made")):
-            with self.subTest(code=code, words=words):
-                _, err = self.failed_up(lines, code, "devcloud vm: %s\n" % words)
-                self.assertNotIn("may have been made", err)
-                self.assertNotIn("is kept", err)
-
-    def test_an_up_that_succeeded_without_a_usable_ready_line_keeps_the_vm_it_created(self):
-        self.forget_calls()
-        self.cfg["up"] = {"lines": [self.ACCOUNT, self.CAPS, self.CREATED]}
-        self.save()
-        _, err = self.refused(1, "spawn --on new: devcloud vm up succeeded and did not name one host where sminos "
-                                 "reads it", "--on", "new", called=["up"])
-        self.assertTrue(err.endswith(". The VM dc-x-0001 is kept and this session's thread owns it: devcloud vm down "
-                                     "dc-x-0001 ends it\n"), err)
-        self.cfg["up"] = {"lines": [self.ACCOUNT, self.CAPS]}
-        self.save()
-        self.forget_calls()
-        _, err = self.refused(1, "did not name one host where sminos reads it", "--on", "new", called=["up"])
-        self.assertTrue(err.endswith(self.MAYBE), err)
-
-    def test_only_the_recounts_own_line_says_a_vm_was_deleted(self):
-        """Another line that holds `deleted <name>` is not the recount's: the VM is kept."""
-        _, err = self.failed_up([self.ACCOUNT, self.CAPS, self.CREATED], 1,
-                                "devcloud vm: the boot failed at step secrets (it was deleted dc-x-0001's key, then "
-                                "retried); the VM dc-x-0001 is kept for inspection, with no lease: devcloud vm down "
-                                "dc-x-0001 removes it\n")
-        self.assertIn(". The VM dc-x-0001 is kept and this session's thread owns it", err)
-
-    def test_an_up_that_names_no_host_or_two(self):
-        for lines in (["created   dc-x-0001"], ["a  ready in 0m01s", "b  ready in 0m02s"]):
-            with self.subTest(lines=lines):
-                self.forget_calls()
-                self.cfg["up"] = {"lines": lines}
-                self.save()
-                self.refused(1, "spawn --on new: devcloud vm up succeeded and did not name one host where sminos "
-                                "reads it", "--on", "new", called=["up"])
-
-    def test_the_checkout_at_another_commit_is_said(self):
-        other = "f" * 40
-        self.answers("dc-x-0001", self.spawned(machine="dc-x-0001", head=other))
-        code, out, err = self.spawn("--on", "new")
-        self.assertEqual(code, 0, err)
-        self.assertIn("sminos: note: the VM's checkout is at %s, not at %s, the commit origin's topic was at when it "
-                      "was checked" % (other, self.commit), err)
-        self.assertNotIn("moved", err, "the HEAD is read after the job started: it shows a difference, not its cause")
-        self.answers("vm1", self.spawned(head=other))
-        code, out, err = self.spawn("--on", "vm1")
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("the VM's checkout is at", err)
-        self.assertNotIn("is kept and", err)
-        # An explicit --cwd: the session's directory need not be the checkout of the branch derived, so its commit
-        # says nothing of that branch.
-        self.answers("dc-x-0001", self.spawned(machine="dc-x-0001", head=other, cwd="/home/u/elsewhere"))
-        code, out, err = self.spawn("--on", "new", "--cwd", "~/elsewhere")
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("the VM's checkout is at", err)
-        # The derived checkout named with --cwd is compared; another checkout the engine ran in (--worktree) is not.
-        self.answers("dc-x-0001", self.spawned(machine="dc-x-0001", head=other))
-        code, out, err = self.spawn("--on", "new", "--cwd", "~/Developer/GitHub/repo")
-        self.assertIn("the VM's checkout is at", err)
-        self.answers("dc-x-0001", self.spawned(machine="dc-x-0001", head=other,
-                                               cwd="/home/u/Developer/GitHub/repo/.claude/worktrees/wt"))
-        code, out, err = self.spawn("--on", "new", "--worktree", "wt")
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("the VM's checkout is at", err)
-
-    def test_from_a_terminal_new_is_refused(self):
-        self.refused(1, "spawn --on new: no session runs this, so the VM would have no owner", "--on", "new",
-                     session=False)
-
-    def test_a_worktree_origin_does_not_hold_at_its_commit_each_with_the_ways_out(self):
-        gitq("commit", "-q", "--allow-empty", "-m", "two", cwd=self.work)
-        ahead = gitq("rev-parse", "HEAD", cwd=self.work)
-        self.refused(1, "spawn --on new: origin's topic is at %s and this checkout is at %s, so the VM would clone "
-                        "without what differs: push it, or name the ref with --vm-project example/repo@<ref>"
-                        % (self.commit, ahead), "--on", "new")
-        gitq("checkout", "-q", "-b", "lone", cwd=self.work)
-        gitq("push", "-q", "origin", "HEAD:refs/heads/x/lone", cwd=self.work)
-        self.refused(1, "spawn --on new: origin has no branch lone, and the VM clones from GitHub, so it would not "
-                        "get this work: push it (git push -u origin lone), or name what the VM checks out with "
-                        "--vm-project example/repo@<ref>", "--on", "new")
-        gitq("checkout", "-q", "--detach", cwd=self.work)
-        self.refused(1, "spawn --on new: this checkout is on no branch, and the VM clones a branch or a ref from "
-                        "GitHub: check a pushed branch out, or name the ref with --vm-project example/repo@<ref>",
-                     "--on", "new")
-        gitq("checkout", "-q", "topic", cwd=self.work)
-        gitq("remote", "set-url", "origin", "https://gitlab.example/example/repo", cwd=self.work)
-        self.refused(1, "spawn --on new: %s is in no repository whose origin is on GitHub, so there is nothing to "
-                        "tell the VM to check out: name it with --vm-project owner/repo[@ref]" % self.work,
-                     "--on", "new")
-        gitq("remote", "set-url", "origin", "https://github.com/example/silent", cwd=self.work)
-        with open(os.path.join(os.environ["HOME"], ".gitconfig"), "a") as f:
-            f.write('[url "%s"]\n\tinsteadOf = https://github.com/example/silent\n'
-                    % os.path.join(self.home, "nothing-here"))
-        self.refused(1, "spawn --on new: origin did not say where topic is (", "--on", "new")
-
-    def test_two_linked_worktrees_each_read_in_their_own(self):
-        gitq("checkout", "-q", "-b", "main", cwd=self.work)
-        gitq("push", "-q", "origin", "main", cwd=self.work)
-        linked = os.path.join(self.home, "linked")
-        gitq("worktree", "add", "-q", "-b", "feature", linked, cwd=self.work)
-        gitq("commit", "-q", "--allow-empty", "-m", "unpushed", cwd=linked)
-        mine = gitq("rev-parse", "HEAD", cwd=linked)
-        gitq("push", "-q", "origin", "%s:refs/heads/feature" % self.commit, cwd=linked)
-        self.sid, _ = self.session(root=linked)
-        self.recorded(self.sid)
-        self.refused(1, "spawn --on new: origin's feature is at %s and this checkout is at %s" % (self.commit, mine),
-                     "--on", "new", cwd=linked)
-        self.sid, _ = self.session(root=self.work)
-        self.recorded(self.sid)
-        self.answers("dc-x-0001", self.spawned(machine="dc-x-0001"))
-        code, _, err = self.spawn("--on", "new")
-        self.assertEqual(code, 0, err)
-        self.assertIn("--project=example/repo@main", [c for c in self.calls() if c[1] == "up"][0])
-
-    def test_a_linked_worktrees_own_origin_is_the_one_read(self):
-        linked = os.path.join(self.home, "linked")
-        gitq("worktree", "add", "-q", "-b", "feature", linked, cwd=self.work)
-        gitq("config", "extensions.worktreeConfig", "true", cwd=self.work)
-        gitq("config", "--worktree", "remote.origin.url", "https://github.com/example/fork", cwd=linked)
-        fork = os.path.join(self.home, "fork.git")
-        gitq("clone", "-q", "--bare", self.bare, fork)
-        gitq("push", "-q", fork, "feature", cwd=linked)
-        with open(os.path.join(os.environ["HOME"], ".gitconfig"), "a") as f:
-            f.write('[url "%s"]\n\tinsteadOf = https://github.com/example/fork\n' % fork)
-        self.sid, _ = self.session(root=linked)
-        self.recorded(self.sid)
-        self.answers("dc-x-0001", self.spawned(machine="dc-x-0001"))
-        code, _, err = self.spawn("--on", "new", cwd=linked)
-        self.assertEqual(code, 0, err)
-        self.assertIn("--project=example/fork@feature", [c for c in self.calls() if c[1] == "up"][0])
-
-    def test_reach_narrowed_while_the_vm_is_made_refuses_saying_it_is_kept(self):
-        gate = os.path.join(self.home, "gate")
-        self.cfg["up"] = {"gate": gate}
-        self.answers("dc-x-0001", self.spawned(machine="dc-x-0001"))
-
-        def narrow():
-            end = time.monotonic() + 20
-            while "up" not in self.verbs() and time.monotonic() < end:
-                time.sleep(0.02)
-            records.set_policy(self.sid, lambda access, shares: ("private", shares))
-            open(gate, "w").close()
-        t = threading.Thread(target=narrow)
-        t.start()
-        out, err = self.refused(1, "spawn --on: this session's reach is not this machine's default (its access is "
-                                   "private)", "--on", "new", called=["up"])
-        t.join()
-        self.assertIn(". The VM dc-x-0001 is kept and this session's thread owns it: devcloud vm down dc-x-0001 "
-                      "ends it", err)
-
-    def test_reach_narrowed_between_two_tries_of_the_wait(self):
-        self.answers("dc-x-0001", on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "not-enrolled"}), code=1)
-
-        def narrow():
-            end = time.monotonic() + 20
-            while "ssh" not in self.verbs() and time.monotonic() < end:
-                time.sleep(0.02)
-            records.set_policy(self.sid, lambda access, shares: ("private", shares))
-        t = threading.Thread(target=narrow)
-        t.start()
-        with mock.patch.dict(os.environ, {"SMINOS_ON_ENROLL_POLL": "0.5"}):
-            out, err = self.refused(1, "(its access is private)", "--on", "new", called=["up", "ssh"])
-        t.join()
-        self.assertIn("is up and not enrolled in the org yet: waiting up to 11 minutes", err)
-        self.assertIn("is kept and this session's thread owns it", err)
-
-
-    def test_each_try_of_the_wait_names_the_spawner_where_it_is_then(self):
-        """The spawner's project changed on disk while the VM enrolled (its checkout's `.smns`, written by another
-        process): the try that spawns reads it again and sends the address as it is then, never the one read before
-        the VM was made; the nonce stays the request's."""
-        moved = str(uuidlib.uuid4())
-        sent = []
-
-        def run(c, args, stdin=None, timeout=None, keep_err=False, **kw):
-            if args[:2] == ["vm", "up"]:
-                c.ready.append("dc-x-0001")
-                return 0, ["dc-x-0001  ready in 0m01s"], "", False, True
-            sent.append(json.loads(vm_side(args).asked_from))
-            if len(sent) == 1:
-                with open(os.path.join(self.work, ".smns"), "w") as f:
-                    json.dump({"project": moved, "name": "moved", "remote": "", "hub": {"org": "org-1"}}, f)
-                return 1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "not-enrolled"})], "", False, True
-            return 0, [self.spawned(machine="dc-x-0001")], "", False, True
-        before = sminos.resolve_project(self.work)
-        with mock.patch.object(on, "run_devcloud", side_effect=run), \
-                mock.patch.dict(os.environ, {"SMINOS_ON_ENROLL_POLL": "0.01"}):
-            code, out, err = self.spawn("--on", "new")
-        self.assertEqual(code, 0, err)
-        self.assertEqual([(r["by"]["project"], r["by"]["project_name"]) for r in sent],
-                         [(before.id, before.name), (moved, "moved")])
-        self.assertEqual({r["nonce"] for r in sent}, {NONCE})
-
-    def test_a_tag_named_as_the_branch_reads_the_branch(self):
-        gitq("tag", "topic", cwd=self.work)
-        self.answers("dc-x-0001", self.spawned(machine="dc-x-0001"))
-        code, _, err = self.spawn("--on", "new")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.up_args()[-1:], ["--project=example/repo@topic"])
-
-    def test_devcloud_reading_no_creating_session_makes_nothing_and_spawns_nothing(self):
-        self.cfg["up"] = {"creator": None}
-        self.save()
-        out, err = self.refused(1, "spawn --on new: devcloud vm up exited 1; its own lines above say why, and what "
-                                   "became of any VM it made. Nothing was spawned", "--on", "new", called=["up"])
-        self.assertIn("devcloud vm: --expect-creator: the caller expects @%s as this host's creator, and devcloud "
-                      "read no creating session here" % self.sid[:8], err)
-
-    def test_a_line_of_up_that_opens_the_mark_is_passed_through(self):
-        said = "sminos-spawn %s {}" % NONCE
-        self.cfg["up"] = {"lines": [said, "dc-x-0001  ready in 0m01s"]}
-        self.answers("dc-x-0001", self.spawned(machine="dc-x-0001"))
-        code, out, err = self.spawn("--on", "new")
-        self.assertEqual(code, 0, err)
-        self.assertIn(said, out.splitlines())
-
-    def waited(self, *answers, wait="60", poll="30", bound="480", reach_takes=0, on_="new", spawned=False, argv=()):
-        """`--on new` under a clock that only sleeping and each read of the reach rule (`reach_takes` seconds)
-        move, devcloud answering `up` with a host and each `vm ssh` with the next of `answers` ((exit, lines,
-        timed out)): (exit, stderr, each try's (start, bound))."""
+    def waited(self, *answers, wait="60", poll="30", bound="480", on_="vm1", spawned=False, argv=()):
         clock, tries, left = [1000.0], [], list(answers)
         self.ssh_args = []
-        reach = on.reach
-
-        def slow_reach(c):
-            clock[0] += reach_takes
-            reach(c)
 
         def run(c, args, stdin=None, timeout=None, keep_err=False, **kw):
-            if args[:2] == ["vm", "up"]:
-                c.ready.append("dc-x-0001")   # as run_devcloud's reading of the ready line records it
-                return 0, ["dc-x-0001  ready in 0m01s"], "", False, True
             tries.append((clock[0], timeout))
             self.ssh_args.append(args)
             code, lines, timed_out = left.pop(0)
             return code, lines, "", timed_out, True
         fake = mock.Mock(monotonic=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + s))
         env = {"SMINOS_ON_ENROLL_WAIT": wait, "SMINOS_ON_ENROLL_POLL": poll, "SMINOS_ON_TIMEOUT": bound}
-        with mock.patch.object(on, "run_devcloud", side_effect=run), mock.patch.object(on, "time", fake), \
-                mock.patch.object(on, "reach", slow_reach), mock.patch.dict(os.environ, env):
+        with mock.patch.object(on, "run_devcloud", side_effect=run), mock.patch.object(on, "time", fake),                 mock.patch.dict(os.environ, env):
             code, out, err = self.spawn("--on", on_, *argv)
         self.assertEqual("seat spawned on" in out, spawned, out + err)
         return code, err, tries
 
-    def test_the_wait_starts_no_try_at_its_deadline_and_bounds_each_by_what_is_left(self):
-        no = (1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "not-enrolled"})], False)
-        code, err, tries = self.waited(no, no, (0, [self.spawned(machine="dc-x-0001")], False))
-        self.assertEqual(tries, [(1000.0, 480.0), (1030.0, 30.0)])
-        self.assertEqual(code, 1, err)
-        self.assertIn("spawn --on new: dc-x-0001 did not enroll within 1 minutes: nothing was spawned", err)
-        self.assertIn(". The VM dc-x-0001 is kept and", err)
-
-    def test_no_try_starts_past_the_deadline_however_long_the_reach_read_takes(self):
-        no = (1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "not-enrolled"})], False)
-        code, err, tries = self.waited(no, (0, [self.spawned(machine="dc-x-0001")], False), reach_takes=40)
-        self.assertEqual(tries, [(1080.0, 480.0)], "the reach read before the second try ends past the deadline")
-        self.assertEqual(code, 1, err)
-        self.assertIn("spawn --on new: dc-x-0001 did not enroll within 1 minutes: nothing was spawned", err)
-
-    def test_a_try_cut_short_by_the_deadline_may_have_spawned(self):
-        no = (1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "not-enrolled"})], False)
-        code, err, tries = self.waited(no, (-15, [], True))
-        self.assertEqual(tries, [(1000.0, 480.0), (1030.0, 30.0)])
-        self.assertEqual(code, 1, err)
-        self.assertIn("spawn --on: dc-x-0001 gave no outcome within 1 minutes, and the call was stopped: a session may "
-                      "or may not have started there, and devcloud vm ssh dc-x-0001 -- sminos list shows", err)
-        self.assertNotIn("nothing was spawned", err)
-        self.assertIn(". The VM dc-x-0001 is kept and", err)
-
-    NOT_ENROLLED = (1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "not-enrolled"})], False)
-    NOT_READ = (1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "spawner-unknown"})], False)
-
-    def test_a_vm_that_has_not_read_the_spawner_is_tried_again_within_the_enrollment_s_bound(self):
-        """One bound, from the first refusal of either kind: enrolled late, then still downloading the project's log,
-        then spawned."""
-        code, err, tries = self.waited(self.NOT_ENROLLED, self.NOT_READ,
-                                       (0, [self.spawned(machine="dc-x-0001")], False), wait="90", spawned=True)
-        self.assertEqual(code, 0, err)
-        self.assertEqual(tries, [(1000.0, 480.0), (1030.0, 60.0), (1060.0, 30.0)])
-        self.assertIn("dc-x-0001 is up and not enrolled in the org yet: waiting up to 2 minutes", err)
-        self.assertIn("dc-x-0001 has not read this session from the project's log yet (a machine enrolled moments "
-                      "ago downloads it first): waiting for it, within the same 2 minutes, then spawning", err)
-
-    def test_at_the_bound_nothing_is_opened_and_the_vm_is_kept(self):
-        code, err, tries = self.waited(self.NOT_READ, self.NOT_READ, self.NOT_READ)
-        self.assertEqual(tries, [(1000.0, 480.0), (1030.0, 30.0)])
-        self.assertEqual(code, on.EXIT_LATER, err)
-        self.assertIn("spawn --on: dc-x-0001 had not read this session from the project's log within 1 minutes (it "
-                      "is still downloading the log): no thread was opened there. Once it has, sminos spawn --on "
-                      "dc-x-0001 opens it", err)
-        self.assertIn(". The VM dc-x-0001 is kept and this session's thread owns it: devcloud vm down dc-x-0001 ends "
-                      "it", err)
-        self.assertNotIn("did not enroll", err)
-
     def test_a_named_vm_that_has_not_read_the_spawner_is_waited_for_too(self):
-        """A VM that exists can be behind on the project's log as well; it is never one the Mac made, so nothing is
-        said kept."""
         code, err, tries = self.waited(self.NOT_READ, (0, [self.spawned()], False), on_="vm1", spawned=True)
         self.assertEqual(code, 0, err)
         self.assertEqual(len(tries), 2)
@@ -933,18 +510,53 @@ class New(On):
         self.assertEqual(code, on.EXIT_LATER, err)
         self.assertNotIn("is kept", err)
 
+    def test_a_vm_that_has_kept_no_welcome_is_waited_on_and_sends_the_same_channels(self):
+        register(DESK, "desk")
+        line = self.spawned(machine="vm1", channels=[{"id": DESK, "state": "applied", "why": ""}])
+        code, err, tries = self.waited(self.WELCOME, self.NOT_READ, (0, [line], False), wait="90",
+                                       on_="vm1", spawned=True, argv=("--channel", "desk"))
+        self.assertEqual((code, len(tries)), (0, 3), err)
+        sent = {json.dumps(json.loads(vm_side(a).asked_from)["channels"]) for a in self.ssh_args}
+        self.assertEqual(sent, {json.dumps([{"id": DESK, "name": "desk"}])})
+
+    def test_at_the_wait_s_end_nothing_was_opened_exit_75_and_the_way_on(self):
+        register(DESK, "desk")
+        code, err, tries = self.waited(self.WELCOME, self.WELCOME, self.WELCOME, on_="vm1", argv=("--channel", "desk"))
+        self.assertEqual(code, on.EXIT_LATER, err)
+        self.assertIn("had kept no welcome", err)
+        self.assertIn("spawn the thread again with --on vm1", err)
+
+    def test_agent_carried_only_when_specified_and_optional_alias_works(self):
+        self.answers("vm1", self.spawned(machine="vm1"))
+        code, out, err = self.spawn("--on", "vm1", "--agent", "reviewer")
+        self.assertEqual(code, 0, err)
+        ssh_call = [c for c in self.calls() if c[1] == "ssh"][0]
+        self.assertIn("--agent=reviewer", ssh_call)
+        self.assertEqual(vm_side(ssh_call).agent, "reviewer")
+
+        self.forget_calls()
+        self.answers("vm1", self.spawned(machine="vm1"))
+        code, out, err = self.spawn("--on", "vm1")
+        self.assertEqual(code, 0, err)
+        ssh_call = [c for c in self.calls() if c[1] == "ssh"][0]
+        self.assertFalse(any(w.startswith("--agent") for w in ssh_call))
+
+        self.forget_calls()
+        self.answers("vm1", self.spawned(machine="vm1", alias="thread-abcdef"))
+        with mock.patch.object(sminos, "auto_alias", return_value="thread-abcdef"):
+            code, out, err = self.sminos_argv("spawn", "do the work", "--on", "vm1")
+        self.assertEqual(code, 0, err)
+        ssh_call = [c for c in self.calls() if c[1] == "ssh"][0]
+        self.assertEqual(vm_side(ssh_call).alias, "thread-abcdef")
+
     def test_a_spawner_named_as_someone_else_is_never_waited_on(self):
         shadowed = (1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "spawner-shadowed"})], False)
-        for on_ in ("new", "vm1"):
-            with self.subTest(on=on_):
-                code, err, tries = self.waited(shadowed, (0, [self.spawned()], False), on_=on_)
-                self.assertEqual((code, len(tries)), (1, 1), err)
-                self.assertIn("sminos answered exit 1; its line above says why", err)
-                self.assertNotIn("waiting", err)
+        code, err, tries = self.waited(shadowed, (0, [self.spawned()], False), on_="vm1")
+        self.assertEqual((code, len(tries)), (1, 1), err)
+        self.assertIn("sminos answered exit 1; its line above says why", err)
+        self.assertNotIn("waiting", err)
 
-    def test_an_enrollment_gone_or_changed_between_tries_refuses_and_keeps_the_vm(self):
-        """The request's org is the enrollment's as it is at each try: never another org's, and none sent once
-        this machine is no longer enrolled."""
+    def test_an_enrollment_gone_or_changed_between_tries_refuses_on_named_vm(self):
         identity = os.path.join(os.environ["SMINOS_HOME"], "daemon", "identity.json")
         for change, words in ((lambda: os.unlink(identity), "spawn --on: this machine is no longer enrolled in the org"),
                               (lambda: self.enroll(org="org-2"), "spawn --on: this machine is now enrolled in "
@@ -954,25 +566,18 @@ class New(On):
                 sent = []
 
                 def run(c, args, stdin=None, timeout=None, keep_err=False, **kw):
-                    if args[:2] == ["vm", "up"]:
-                        c.ready.append("dc-x-0001")
-                        return 0, ["dc-x-0001  ready in 0m01s"], "", False, True
                     sent.append(json.loads(vm_side(args).asked_from))
                     change()
-                    return 1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "not-enrolled"})], "", False, \
-                        True
+                    return 1, self.NOT_READ[1], "", False, True
+
                 with mock.patch.object(on, "run_devcloud", side_effect=run), \
                         mock.patch.dict(os.environ, {"SMINOS_ON_ENROLL_POLL": "0.01"}):
-                    code, out, err = self.spawn("--on", "new")
+                    code, out, err = self.spawn("--on", "vm1")
                 self.assertEqual(code, 1, err)
                 self.assertIn(words, err)
-                self.assertIn(". The VM dc-x-0001 is kept and", err)
                 self.assertEqual([r["org"] for r in sent], ["org-1"], "no second try")
 
     def test_each_try_is_given_what_the_one_read_of_the_clock_left(self):
-        """A clock that moves at every read: the wait's end and the try's budget are one read, so no try is started
-        with nothing left (the transport would take that as a call cut short, which may have spawned), and the wait
-        ends at row 27a."""
         clock, given = [1000.0], []
 
         def monotonic():
@@ -980,25 +585,20 @@ class New(On):
             return clock[0]
 
         def run(c, args, stdin=None, timeout=None, keep_err=False, **kw):
-            if args[:2] == ["vm", "up"]:
-                c.ready.append("dc-x-0001")
-                return 0, ["dc-x-0001  ready in 0m01s"], "", False, True
             given.append(timeout)
             return 1, self.NOT_READ[1], "", False, True
-        # A sleep may end a little early: the clock never lands on the wait's end exactly.
+
         fake = mock.Mock(monotonic=monotonic, sleep=lambda s: clock.__setitem__(0, clock[0] + 0.9 * s))
         env = {"SMINOS_ON_ENROLL_WAIT": "60", "SMINOS_ON_ENROLL_POLL": "1"}
         with mock.patch.object(on, "run_devcloud", side_effect=run), mock.patch.object(on, "time", fake), \
                 mock.patch.dict(os.environ, env):
-            code, out, err = self.spawn("--on", "new")
+            code, out, err = self.spawn("--on", "vm1")
         self.assertEqual(code, on.EXIT_LATER, err)
         self.assertGreater(len(given), 20)
         self.assertTrue(all(t > 0 for t in given), "a try given %r" % min(given))
 
     def test_the_wait_s_end_is_read_before_the_route_back(self):
-        """A route back read after the wait has ended would refuse in its own words; the wait's end is what is
-        true."""
-        clock, left = [1000.0], [self.NOT_READ, self.NOT_READ, (0, [self.spawned(machine="dc-x-0001")], False)]
+        clock, left = [1000.0], [self.NOT_READ, self.NOT_READ, (0, [self.spawned()], False)]
         reach = on.reach
 
         def late_reach(c):
@@ -1007,145 +607,73 @@ class New(On):
             reach(c)
 
         def run(c, args, stdin=None, timeout=None, keep_err=False, **kw):
-            if args[:2] == ["vm", "up"]:
-                c.ready.append("dc-x-0001")
-                return 0, ["dc-x-0001  ready in 0m01s"], "", False, True
             code, lines, timed_out = left.pop(0)
             return code, lines, "", timed_out, True
+
         fake = mock.Mock(monotonic=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + s))
         env = {"SMINOS_ON_ENROLL_WAIT": "60", "SMINOS_ON_ENROLL_POLL": "30"}
         with mock.patch.object(on, "run_devcloud", side_effect=run), mock.patch.object(on, "time", fake), \
                 mock.patch.object(on, "reach", late_reach), mock.patch.dict(os.environ, env):
-            code, out, err = self.spawn("--on", "new")
+            code, out, err = self.spawn("--on", "vm1")
         self.assertEqual(code, on.EXIT_LATER, err)
         self.assertIn("had not read this session from the project's log within 1 minutes", err)
         self.assertNotIn("the route back, read past the wait", err)
 
-    def test_stopped_between_two_tries_of_the_wait_keeps_the_vm(self):
-        def guard(*_):
-            raise AssertionError("the SIGTERM reached this test's own handler, not sminos's")
-        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, guard))
-        no = (1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "not-enrolled"})], "", False, True)
-        real = time.sleep
-
-        def run(c, args, stdin=None, timeout=None, keep_err=False, **kw):
-            if args[:2] == ["vm", "up"]:
-                c.ready.append("dc-x-0001")   # as run_devcloud's reading of the ready line records it
-                return 0, ["dc-x-0001  ready in 0m01s"], "", False, True
-            return no
-
-        def term(seconds):
-            os.kill(os.getpid(), signal.SIGTERM)
-            real(1)   # the signal lands here
-
-        def interrupt(seconds):
-            raise KeyboardInterrupt
-        for how, sleep in (("SIGTERM", term), ("an interrupt", interrupt)):
-            with self.subTest(how=how):
-                with mock.patch.object(on, "run_devcloud", side_effect=run), \
-                        mock.patch.object(on, "time", mock.Mock(monotonic=time.monotonic, sleep=sleep)):
-                    code, out, err = self.spawn("--on", "new")
-                self.assertEqual(code, 1, err)
-                self.assertIn("spawn --on: stopped: nothing was spawned. The VM dc-x-0001 is kept and", err)
-
-    def stopped(self, *argv):
-        """`spawn --on …` given a SIGTERM once devcloud's stand-in has reached its gate."""
+    def test_stopped_while_the_vm_side_runs_says_where_to_look(self):
         self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, lambda *_: None))
-        marker = os.path.join(self.home, "said")
+        marker = os.path.join(self.home, "said-vm1")
         with contextlib.suppress(FileNotFoundError):
-            os.unlink(marker)   # a call before this one's
-        for held in [self.cfg.get("up") or {}] + list(self.cfg["ssh_hosts"].values()):
-            if "hold" in held:
-                held["said"] = marker
+            os.unlink(marker)
+        self.forget_calls()
+        self.cfg = {"ssh_hosts": {"vm1": {"stdout": "", "exit": 0, "hold": os.path.join(self.home, "never"),
+                                          "said": marker}}}
         self.save()
         t = stop_soon(lambda: os.path.exists(marker))
-        code, out, err = self.spawn(*argv)
+        code, out, err = self.spawn("--on", "vm1")
         t.join()
         self.assertEqual(code, 1, err)
         self.assertNotIn("seat spawned on", out)
-        return err
+        self.assertIn("a session may or may not have started there, and devcloud vm ssh vm1 -- sminos list shows", err)
+        self.assertNotIn("nothing was spawned", err)
 
-    def test_stopped_while_up_runs_after_it_made_its_vm_and_before_ready_keeps_it(self):
-        """One disposition for a failure, a stop and an unusable `ready` output: the VM a `created` line named, said
-        kept with its owner and its down; and no `vm ssh`, which only a `ready` line starts."""
-        self.cfg["up"] = {"lines": [New.ACCOUNT, New.CAPS, New.CREATED], "hold": os.path.join(self.home, "never")}
-        err = self.stopped("--on", "new")
-        self.assertIn("spawn --on: stopped while devcloud ran", err)
-        self.assertTrue(err.endswith(". The VM dc-x-0001 is kept and this session's thread owns it: devcloud vm down "
-                                     "dc-x-0001 ends it\n"), err)
-        self.assertEqual(self.verbs(), ["up"])
-
-    def test_stopped_while_up_runs_past_its_caps_naming_nothing_says_one_may_exist(self):
-        self.cfg["up"] = {"lines": [New.ACCOUNT, New.CAPS], "hold": os.path.join(self.home, "never")}
-        err = self.stopped("--on", "new")
-        self.assertIn("spawn --on: stopped while devcloud ran", err)
-        self.assertTrue(err.endswith(New.MAYBE), err)
-        self.assertEqual(self.verbs(), ["up"])
-
-    def test_stopped_while_up_runs_after_it_named_its_host_keeps_the_vm(self):
-        self.cfg["up"] = {"hold": os.path.join(self.home, "never")}
-        self.answers("dc-x-0001", self.spawned(machine="dc-x-0001"))
-        err = self.stopped("--on", "new")
-        self.assertIn("spawn --on: stopped while devcloud ran", err)
-        self.assertIn(". The VM dc-x-0001 is kept and", err)
-        self.assertEqual(self.verbs(), ["up"])
-
-    def test_stopped_after_up_exited_before_its_result_returned_keeps_the_vm(self):
-        closed, calls = on.closed, []
-
-        def stopped_once(files):
-            calls.append(files)
-            if len(calls) == 1:   # up's own: its child has exited, and its result is not yet returned
-                raise KeyboardInterrupt
-            closed(files)
-        with mock.patch.object(on, "closed", stopped_once):
-            code, out, err = self.spawn("--on", "new")
-        self.assertEqual(code, 1, err)
-        self.assertIn("dc-x-0001  ready in 0m01s", out.splitlines())
-        self.assertIn("spawn --on: stopped while devcloud ran", err)
-        self.assertIn(". The VM dc-x-0001 is kept and", err)
-        self.assertEqual(self.verbs(), ["up"])
-        for files in calls:
-            closed(files)
-
-    def test_stopped_while_the_vm_side_runs_says_where_to_look(self):
-        for argv, vm in ((["--on", "vm1"], "vm1"), (["--on", "new"], "dc-x-0001")):
-            with self.subTest(vm=vm):
-                self.forget_calls()
-                self.cfg = {"ssh_hosts": {vm: {"stdout": "", "exit": 0, "hold": os.path.join(self.home, "never")}}}
-                err = self.stopped(*argv)
-                self.assertIn("a session may or may not have started there, and devcloud vm ssh %s -- sminos list "
-                              "shows" % vm, err)
-                self.assertNotIn("nothing was spawned", err)
-                if vm == "dc-x-0001":
-                    self.assertIn(". The VM dc-x-0001 is kept and", err)
-
-    # EN.G2's §1: a VM that has kept no welcome yet, asked for channels.
-    WELCOME = (1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "welcome-unknown"})], False)
-
-    def test_a_vm_that_has_kept_no_welcome_is_waited_on_named_or_new_and_each_try_sends_the_same_channels(self):
+    def test_implicit_remote_channel_degrades_to_unplaced_while_explicit_stays_strict(self):
         register(DESK, "desk")
-        for on_ in ("vm1", "new"):
-            with self.subTest(on=on_):
-                line = self.spawned(machine=on_ if on_ != "new" else "dc-x-0001",
-                                    channels=[{"id": DESK, "state": "applied", "why": ""}])
-                code, err, tries = self.waited(self.WELCOME, self.NOT_READ, (0, [line], False), wait="90",
-                                               on_=on_, spawned=True, argv=("--channel", "desk"))
-                self.assertEqual((code, len(tries)), (0, 3), err)
-                self.assertIn("has kept no welcome of its endpoint yet (a machine enrolled moments ago keeps it once "
-                              "its uplink connects): waiting up to 2 minutes for it, then spawning", err)
-                sent = {json.dumps(json.loads(vm_side(a).asked_from)["channels"]) for a in self.ssh_args}
-                self.assertEqual(sent, {json.dumps([{"id": DESK, "name": "desk"}])})
+        # 1. Implicit inherited channel refused by VM (`endpoint serves no channels`) -> degrades once to unplaced!
+        sent_requests = []
 
-    def test_at_the_wait_s_end_nothing_was_opened_exit_75_and_the_way_on(self):
-        register(DESK, "desk")
-        code, err, tries = self.waited(self.WELCOME, self.WELCOME, self.WELCOME, on_="vm1", argv=("--channel", "desk"))
-        self.assertEqual(code, on.EXIT_LATER, err)
-        self.assertIn("spawn --on: vm1's sminos had kept no welcome of its endpoint within 1 minutes, so whether it "
-                      "serves channels is not known: no thread was opened there. devcloud vm ssh vm1 -- sminos daemon "
-                      "status shows its uplink; once it is connected, spawn the seat again with --on vm1 (keep the "
-                      "alias, the task and each --channel; leave out --vm-project and --vm-confirmed, which only a "
-                      "new VM takes) and it opens it", err)
+        def run_implicit(c, args, stdin=None, timeout=None, keep_err=False, **kw):
+            req = json.loads(vm_side(args).asked_from)
+            sent_requests.append(req)
+            if req.get("channels"):
+                return (1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "other"})],
+                        "sminos: spawn: this machine's endpoint serves no channels (its welcome listed none)",
+                        False, True)
+            return 0, [self.spawned(machine="vm1")], "", False, True
+
+        with mock.patch.object(on, "run_devcloud", side_effect=run_implicit), \
+                mock.patch.object(sminos, "resolve_default_channels", return_value=["desk"]):
+            code, out, err = self.spawn("--on", "vm1")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("seat spawned on vm1", out)
+        self.assertIn("spawning unplaced instead", err)
+        self.assertEqual(len(sent_requests), 2)
+        self.assertTrue(sent_requests[0].get("channels"))
+        self.assertNotIn("channels", sent_requests[1])
+
+        # 2. Explicit --channel with the exact same VM refusal stays STRICT (exits 1, never retries unplaced)!
+        sent_explicit = []
+
+        def run_explicit(c, args, stdin=None, timeout=None, keep_err=False, **kw):
+            req = json.loads(vm_side(args).asked_from)
+            sent_explicit.append(req)
+            return (1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "other"})],
+                    "sminos: spawn: this machine's endpoint serves no channels (its welcome listed none)",
+                    False, True)
+
+        with mock.patch.object(on, "run_devcloud", side_effect=run_explicit):
+            code2, out2, err2 = self.spawn("--on", "vm1", "--channel", "desk")
+        self.assertEqual(code2, 1, out2 + err2)
+        self.assertEqual(len(sent_explicit), 1, "explicit --channel never degrades to unplaced")
 
 
 class Bound(On):
@@ -1344,20 +872,6 @@ class Outcome(On):
         self.assertEqual(code, 1)
         self.assertIn("spawn --on: vm1 is not enrolled in the org", err)
         self.assertEqual([c[1] for c in self.calls()].count("ssh"), 2, "no second call for a VM named")
-
-    def test_under_new_a_line_outside_the_table_is_never_tried_again(self):
-        for line, code in ((on.outcome_line(NONCE, {"ok": False, "exit": 2, "why": "not-enrolled"}), 2),
-                           (on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "elsewhere"}), 1),
-                           (on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "not-enrolled",
-                                                    "not_carried": 7}), 1)):
-            with self.subTest(line=line):
-                self.forget_calls()
-                self.answers("dc-x-0001", line, code=code)
-                c, out, err = self.spawn("--on", "new")
-                self.assertEqual(c, code, err)
-                self.assertIn("is not known (the outcome line does not read as one)", err)
-                self.assertIn("is kept and this session's thread owns it", err)
-                self.assertEqual(self.verbs(), ["up", "ssh"])
 
     def test_a_name_devcloud_has_no_vm_for(self):
         code, out, err = self.spawn("--on", "mini")
@@ -1793,8 +1307,8 @@ class VmSide(On):
         given = []
 
         def fresh(*args, **kw):
-            given.append(args[5])
-            for held in args[12]:   # the seat's lock, which spawn_fresh's own path releases
+            given.append(args[3])
+            for held in args[9]:   # the seat's lock, which spawn_fresh's own path releases
                 held.close()
             raise SystemExit(0)
         err = io.StringIO()
@@ -1830,7 +1344,7 @@ class VmSide(On):
     def test_option_like_values_reach_the_vm_as_the_mac_read_them(self):
         """`--brief=--review` and an alias after `--`, through the real parser on both sides: the forwarded words
         parse on the VM to what they parsed to on the Mac."""
-        for argv in (["spawn", "w", "a task", "--on", "vm1", "--brief=--review", "--role=-r", "--stamp=k=-v"],
+        for argv in (["spawn", "w", "a task", "--on", "vm1", "--brief=--review", "--agent=reviewer", "--stamp=k=-v"],
                      ["spawn", "--on", "vm1", "--", "-alias", "-dash task"]):
             with self.subTest(argv=argv):
                 sent = {}
@@ -1839,6 +1353,7 @@ class VmSide(On):
                     sent["args"] = args
                     return 0, [self.spawned(alias=c.a.alias)], "", False, True
                 mac = sminos.build_parser().parse_args(argv)
+                sminos.normalize_spawn_args(mac)
                 with mock.patch.object(on, "run_devcloud", side_effect=run):
                     code, out, err = self.sminos_argv(*argv)
                 self.assertEqual(code, 0, err)
@@ -1849,10 +1364,11 @@ class VmSide(On):
                 with contextlib.redirect_stderr(said):
                     try:
                         there = sminos.build_parser().parse_args(words)
+                        sminos.normalize_spawn_args(there)
                     except SystemExit:
                         self.fail("the VM's parser refused %r: %s" % (words, said.getvalue()))
-                self.assertEqual((there.alias, there.task, there.brief, there.role, there.stamp),
-                                 (mac.alias, "-", mac.brief, mac.role, mac.stamp))
+                self.assertEqual((there.alias, there.task, there.brief, there.agent, there.stamp),
+                                 (mac.alias, "-", mac.brief, mac.agent, mac.stamp))
                 self.assertIsNotNone(there.asked_from)
 
     def test_without_the_flag_spawn_is_as_before(self):
@@ -1992,7 +1508,6 @@ class OnChannels(On):
 
     def test_a_name_refused_on_the_mac_calls_no_devcloud(self):
         self.refused(4, "no channel 'nowhere' is known on this machine", "--on", "vm1", "--channel", "nowhere")
-        self.refused(4, "no channel 'nowhere' is known on this machine", "--on", "new", "--channel", "nowhere")
         register(ids(1)[0], "desk")
         self.refused(4, "ambiguous name 'desk'", "--on", "vm1", "--channel", "desk")
         self.refused(4, "is a project, not a channel", "--on", "vm1", "--channel", sminos.resolve_project(self.work).id)
@@ -2003,7 +1518,7 @@ class OnChannels(On):
             register(cid, "c" + cid[:8])
         argv = [w for cid in many for w in ("--channel", cid)]
         self.refused(1, "--channel names 129 channels, and a thread is in at most 128: nothing was spawned",
-                     "--on", "new", *argv)
+                     "--on", "vm1", *argv)
         folded = many[:128]
         self.answers("vm1", self.placed(*[(cid, "applied", "") for cid in folded]))
         code, out, err = self.spawn("--on", "vm1", *[w for cid in folded + folded[:5] for w in ("--channel", cid)])
@@ -2014,7 +1529,7 @@ class OnChannels(On):
         register(ids(1)[0], "far", hub={"url": HUB["url"], "org": "org-2"})
         self.refused(1, "cannot spawn a thread into far: this machine's enrollment does not carry its log (its "
                         "registration on this machine names another org): nothing was spawned",
-                     "--on", "new", "--channel", "far")
+                     "--on", "vm1", "--channel", "far")
 
     def test_a_spawner_whose_project_id_fits_no_qualifier_is_refused_before_devcloud(self):
         real = on.route_back
@@ -2022,7 +1537,7 @@ class OnChannels(On):
         def odd(c, enrolled):
             return {**real(c, enrolled), "project": "an id with spaces"}
         with mock.patch.object(on, "route_back", side_effect=odd):
-            self.refused(1, "this session's project id is not one a tag's qualifier takes", "--on", "new",
+            self.refused(1, "this session's project id is not one a tag's qualifier takes", "--on", "vm1",
                          "--channel", "desk")
             self.answers("vm1", self.spawned())
             code, out, err = self.spawn("--on", "vm1")

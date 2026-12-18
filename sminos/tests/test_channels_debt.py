@@ -50,6 +50,7 @@ import test_threads_ended as T1_ended  # noqa: E402
 from test_threads import SCRIPTS, Killed, records, sminos, threads  # noqa: E402
 from test_channels_life import DESK, LOBBY, Life  # noqa: E402
 import test_channels_requests as CH1_requests  # noqa: E402 — by module: its own tests are not run again here
+from seat_fixture import seed_seat  # noqa: E402
 import sminos_channels as channels  # noqa: E402
 
 FAR = "beta"                                         # another machine's name
@@ -359,10 +360,9 @@ class Refill(Debts, T1.Sessions):
         new, _ = self.session(kind="bg")
         records.establish(new, T1.OWNED)
         records.set_controller(new, "B")
-        code, out = self.cli("seat", "add", "g", "worker", "--session", new)
-        self.assertEqual(code, 0, out)
+        self.assertTrue(threads.repoint_seat(seat_id, {"current": new}, expect=old))
         sminos.forget_caches()
-        self.assertEqual(sminos.load_seat(sminos.meta_path(seat_id))["current"], new, "repointed by the verb")
+        self.assertEqual(sminos.load_seat(sminos.meta_path(seat_id))["current"], new, "repointed to lane B")
         self.assertNotIn("channels", sminos.load_seat(sminos.meta_path(seat_id)), "the seat's keys dropped (CH1)")
         self.assertIsNone(self.debt_of(seat_id), "row D4: no membership, no debt")
         self.message(DESK, (new, seat_id))
@@ -653,8 +653,7 @@ class Returns(Debts, T1_ended.Ending):
 class Purged(Debts, T1.Sessions):
     def test_d15_a_seat_made_again_over_a_purged_seats_session_is_that_thread_with_its_record(self):
         sid, proc = self.session()
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        seed_seat("g", "w", session=sid, cwd=self.root, status="idle")
         self.assertIsNotNone(threads.get(sid), "the seat's id is its session's")
         self.add(sid, sid, DESK)
         a = self.message(DESK, (sid, sid))
@@ -663,8 +662,7 @@ class Purged(Debts, T1.Sessions):
         self.assertEqual(code, 0, out)
         self.assertIsNone(threads.get(sid), "purged")
         before = self.message(DESK, (sid, sid))       # reaches the machine before the seat is made again
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        seed_seat("g", "w", session=sid, cwd=self.root, status="idle")
         self.add(sid, sid, DESK)
         self.assertEqual(threads.get(sid)["thread"], sid)
         late = self.message(DESK, (sid, sid), writer=W2, ts="2026-01-01T00:00:00.000Z")

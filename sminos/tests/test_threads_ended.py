@@ -10,9 +10,7 @@ docs/doperpowers/plans/2026-11-17-sminos-threads-t1.md, the milestone's
 - A retire, by another session or by the session itself: recorded before
   anything is stopped, and holding against the process it saw.
 - The return: reopened by its human, an ended thread is a member again
-  under its thread id, alias, in-charge line and channels; a spawned one
-  returns by a fill, fresh or `--resume`, or by its human reopening its
-  session, and by nothing else.
+  under its thread id, alias, in-charge line and channels.
 - The journal of each end and of a return, the process killed after the
   record's write, after the event and after the settlement.
 - An older copy's unstamped `retire`, read from the log alone.
@@ -94,7 +92,7 @@ class Ending(Rig):
             sminos.write_json(path, held)
 
     def engine(self, sid, short=None):
-        """The harness's two steps a fill takes, stood in for: the engine's
+        """The harness's two launch steps, stood in for: the engine's
         start (a process for `sid`) and the launcher's wait for its id; with
         `short` "", a start that launched nothing."""
         def start(args, cwd, settings):
@@ -163,8 +161,7 @@ class Ending(Rig):
     def seated(self, alias="w"):
         """A spawned thread: a seat whose session runs, with a transcript."""
         sid, proc = self.session(name=alias)
-        code, out = self.cli("seat", "add", "g", alias, "--session", sid)
-        self.assertEqual(code, 0, out)
+        self.seed_seat(alias, sid)
         self.transcript(sid, mode="auto")   # a turn a resume may carry on (T2's M3: `plan` would hold it for `mode`)
         seat_id = next(s["seat_id"] for s in sminos.seats() if s["alias"] == alias)
         return sid, proc, seat_id
@@ -409,9 +406,7 @@ class Retire(Ending):
 
 
 class Spawned(Ending):
-    """An ended seat returns by a fill, fresh or `--resume`, and by its human
-    reopening its session; `send`, `resume` and a tagged `say` are refused,
-    naming the fill."""
+    """Only reopening the session returns an ended seat, never a message."""
 
     def setUp(self):
         super().setUp()
@@ -424,42 +419,19 @@ class Spawned(Ending):
     def seat(self):
         return sminos.load_seat(sminos.meta_path(self.seat_id))
 
-    def test_send_resume_and_a_tagged_say_do_not_return_it(self):
+    def test_send_and_a_tagged_say_do_not_return_it(self):
         start, poll = self.engine(self.sid)
         with start, poll:
-            for argv, said in ((("send", "g/w", "hello"), "fill"), (("resume", "g/w", "go on"), "a fill returns it")):
+            for argv in (("send", "--session", self.sid, "g/w", "hello"),
+                         ("say", "--to", "@w", "are you there")):
                 with self.subTest(argv=argv):
                     code, out = self.cli(*argv)
                     self.assertEqual(code, 4, out)
-                    self.assertIn(said, out)
-            code, out = self.say("@w are you there")
-        self.assertEqual(code, 4, out)
-        self.assertIn("a fill returns it", out)
+                    self.assertIn("is retired", out)
+                    self.assertIn("spawn", out)
         self.assertEqual(self.launched, [], "no claude call")
         self.assertEqual(self.seat()["status"], "retired")
         self.assertFalse(self.is_member(self.sid))
-
-    def test_fill_resume_returns_it(self):
-        start, poll = self.engine(self.sid)
-        with start, poll:
-            code, out = self.cli("fill", "g/w", "carry on", "--resume")
-        self.assertEqual(code, 0, out)
-        self.assertEqual(len(self.launched), 1)
-        e = threads.in_effect(self.own(self.sid))
-        self.assertEqual((e["kind"], e["thread"]), ("joined", self.seat_id))
-        self.assertNotEqual(self.seat()["status"], "retired")
-        self.assertIsNone(self.seat().get("ended"))
-
-    def test_a_fresh_fill_returns_it(self):
-        new = str(uuidlib.uuid4())
-        start, poll = self.engine(new)
-        with start, poll:
-            code, out = self.cli("fill", "g/w", "a fresh task")
-        self.assertEqual(code, 0, out)
-        seat = self.seat()
-        self.assertEqual((seat["current"], seat.get("ended")), (new, None))
-        self.assertNotEqual(seat["status"], "retired")
-        self.assertEqual(threads.in_effect(self.own(new))["thread"], self.seat_id)
 
     def test_its_human_reopening_its_session_returns_it(self):
         self.live(sid=self.sid, name="w")
@@ -648,9 +620,7 @@ class OlderCopy(Ending):
 
 
 class EndStands(Ending):
-    """What may return an ended thread, and only it: a fill that launched,
-    or a process its end did not see, chosen for that very end; each read
-    again where it acts."""
+    """A process its end did not see may return the thread, for that very end only."""
 
     def seat(self, seat_id):
         return sminos.load_seat(sminos.meta_path(seat_id))
@@ -662,49 +632,6 @@ class EndStands(Ending):
         code, out = self.cli("retire", "g/" + alias)
         self.assertEqual(code, 0, out)
         return sid, seat_id
-
-    def test_a_resume_whose_seat_ended_while_it_waited_for_the_resume_lock_is_refused(self):
-        sid, proc, seat_id = self.seated(alias="v")
-        self.end(proc)
-        self.reconcile()
-        real = sminos.wake_lock
-
-        def ended_meanwhile(tid, *a, **k):
-            got = real(tid, *a, **k)   # the sweep's end, written while it held this lock out, is in the record now
-            at = sminos.now()
-            sminos.meta_set(seat_id, {"status": "retired", "updated": at,
-                                      "ended": {"at": at, "reason": "ended", "by": "", "pid": None}})
-            return got
-        before = self.own(sid)
-        start, poll = self.engine(sid)
-        with start, poll, mock.patch.object(sminos, "wake_lock", side_effect=ended_meanwhile):
-            code, out = self.cli("resume", "g/v", "go on")
-        self.assertEqual(code, 4, out)
-        self.assertIn("a fill returns it", out)
-        self.assertEqual(self.launched, [], "nothing launched")
-        self.assertEqual((self.seat(seat_id)["status"], self.seat(seat_id)["ended"]["reason"]), ("retired", "ended"))
-        self.assertEqual(self.own(sid), before, "nothing joined it again")
-
-    def test_a_fill_resume_that_launched_nothing_leaves_the_seat_retired(self):
-        sid, seat_id = self.retired_seat()
-        start, poll = self.engine(sid, short="")
-        with start, poll:
-            code, out = self.cli("fill", "g/w", "carry on", "--resume")
-        self.assertEqual(code, 1, out)
-        seat = self.seat(seat_id)
-        self.assertEqual((seat["status"], seat["ended"]["reason"]), ("retired", "retire"))
-        self.assertFalse(self.is_member(sid))
-
-    def test_seat_add_of_an_ended_seats_own_occupant_does_not_return_it(self):
-        sid, seat_id = self.retired_seat()
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
-        self.assertIn("stays retired", out)
-        seat = self.seat(seat_id)
-        self.assertEqual((seat["status"], seat["ended"]["reason"]), ("retired", "retire"))
-        self.assertFalse(self.is_member(sid))
-        self.reconcile()
-        self.assertFalse(self.is_member(sid), "nor does the next reconciliation")
 
     def test_a_return_chosen_for_an_older_end_does_not_undo_a_newer_self_retire(self):
         sid, tid = self.ended_by_rule()
@@ -744,18 +671,6 @@ class EndStands(Ending):
         self.sweep()
         self.assertFalse(threads.record_ended(threads.get(tid)), "not ended on the mark from before")
         self.assertTrue(self.is_member(sid))
-
-    def test_a_fresh_fill_drops_the_stop_mark_of_the_session_it_replaces(self):
-        _, seat_id = self.retired_seat()
-        self.assertTrue(threads.update(seat_id, {"stopped": ago(2 * PERIOD), "swept": ago(2 * PERIOD)}))
-        new = str(uuidlib.uuid4())
-        start, poll = self.engine(new)
-        with start, poll:
-            code, out = self.cli("fill", "g/w", "a fresh task")
-        self.assertEqual(code, 0, out)
-        seat = self.seat(seat_id)
-        self.assertEqual((seat["current"], seat.get("ended"), seat.get("stopped"), seat.get("swept")),
-                         (new, None, None, None))
 
     def older_copys_retired_seat(self):
         """A seat an older CLI retired: its `status` and `updated`, and its unstamped `retired`."""
@@ -933,7 +848,7 @@ class Refusals(Ending):
         self.assertTrue(self.is_member(sid, q))
         code, out = self.cli("retire", sid, cwd=there)
         self.assertEqual(code, 0, out)
-        for argv in (("say", "@%s are you there" % sid[:8]), ("send", sid[:8], "are you there")):
+        for argv in (("say", "@%s are you there" % sid[:8]), ("say", "--to", "@" + sid[:8], "are you there")):
             with self.subTest(argv=argv):
                 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
                 code, out = self.cli(*argv)
@@ -1061,55 +976,6 @@ class Boundaries(Ending):
         self.assertIsNone(sminos.load_seat(sminos.meta_path(seat_id))["ended"]["pid"])
         stop.assert_not_called()
 
-    def test_a_fill_resume_whose_return_is_not_finished_writes_nothing_through_it_and_says_so(self):
-        sid, proc, seat_id = self.seated()
-        self.end(proc)
-        self.reconcile()
-        code, out = self.cli("retire", "g/w")
-        self.assertEqual(code, 0, out)
-        real = sminos.settle_ended
-        start, poll = self.engine(sid)
-        with start, poll, mock.patch.object(sminos, "settle_ended", side_effect=lambda p, s, lock_until=None,
-                                            until=None: False if until is not None else real(p, s, lock_until, until)):
-            code, out = self.cli("fill", "g/w", "carry on", "--resume")
-        self.assertEqual(code, 1, out)
-        self.assertIn("its joined waits for the next reconciliation", out)
-        seat = sminos.load_seat(sminos.meta_path(seat_id))
-        self.assertEqual(seat["pending"]["op"], "return")
-        self.assertNotEqual(seat["status"], "working", "nothing written through its open entry")
-        self.reconcile()
-        self.assertTrue(self.is_member(sid))
-        self.assertIsNone(sminos.load_seat(sminos.meta_path(seat_id)).get("pending"))
-
-    def test_an_edit_of_a_seat_its_end_reached_meanwhile_keeps_it_retired(self):
-        sid, proc, seat_id = self.seated()
-        self.end(proc)
-        self.reconcile()
-        real = sminos.seat_project
-
-        def ended_meanwhile(s):
-            if s and s.get("seat_id") == seat_id and "ended" not in (sminos.reload_seat(seat_id) or {}):
-                at = sminos.now()   # the sweep's end, between the edit's read and its write
-                sminos.meta_set(seat_id, {"status": "retired", "updated": at,
-                                          "ended": {"at": at, "reason": "ended", "by": "", "pid": None}})
-            return real(s)
-        with mock.patch.object(sminos, "seat_project", side_effect=ended_meanwhile):
-            code, out = self.cli("seat", "add", "g", "w", "--session", sid, "--role", "reviewer")
-        self.assertEqual(code, 0, out)
-        seat = sminos.load_seat(sminos.meta_path(seat_id))
-        self.assertEqual((seat["status"], seat["ended"]["reason"], seat["role"]), ("retired", "ended", "reviewer"))
-
-    def test_an_edit_of_a_seat_an_older_copy_retired_keeps_the_time_of_its_end(self):
-        sid, proc, seat_id = self.seated()
-        self.end(proc)
-        self.reconcile()
-        at = ago(600)
-        sminos.meta_set(seat_id, {"status": "retired", "updated": at})
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid, "--role", "reviewer")
-        self.assertEqual(code, 0, out)
-        seat = sminos.load_seat(sminos.meta_path(seat_id))
-        self.assertEqual((seat["status"], seat["updated"], seat["role"]), ("retired", at, "reviewer"))
-
     def test_a_retired_seat_named_by_its_short_and_an_ended_thread_by_its_full_id_are_refused_saying_so(self):
         sid, proc, seat_id = self.seated()
         self.end(proc)
@@ -1120,9 +986,9 @@ class Boundaries(Ending):
         code, out = self.cli("retire", "beta")
         self.assertEqual(code, 0, out)
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
-        for argv, said in ((("say", "@%s are you there" % sid[:8]), "is retired — a fill returns it"),
-                           (("send", sid[:8], "are you there"), "g/w is retired"),
-                           (("send", other, "are you there"), "beta was retired")):
+        for argv, said in ((("say", "@%s are you there" % sid[:8]), "is retired — spawn a fresh thread"),
+                           (("send", "--session", sid, sid[:8], "are you there"), "g/w is retired"),
+                           (("say", "--to", "@" + other, "are you there"), "beta was retired")):
             with self.subTest(argv=argv):
                 code, out = self.cli(*argv)
                 self.assertEqual(code, 4, out)
@@ -1169,7 +1035,7 @@ class Canonical(Ending):
         row = next((" ".join(line.split()) for line in out.splitlines() if line.lstrip().startswith("w [")), "")
         self.assertIn("retired", row, out)
         self.assertNotIn("idle", row)
-        code, out = self.cli("send", "g/w", "are you there")
+        code, out = self.cli("send", "--session", sid, "g/w", "are you there")
         self.assertEqual(code, 4, out)
         self.assertIn("has ended", out)
         self.assertEqual(self.inbox(sid), [], "nothing reached it")
@@ -1250,59 +1116,12 @@ class Canonical(Ending):
         self.assertTrue(swapped)
         self.assertNotIn(mock.call("newjob01"), sminos.claude_stop.call_args_list)
 
-    def test_an_unconfirmed_fill_resume_does_not_return_the_seat(self):
-        """A launch that printed its banner and no process of which holds the
-        session within the wake's wait (§3, row 16): not live, nothing
-        returned and nothing recorded."""
-        sid, seat_id = EndStands.retired_seat(self)
-        with mock.patch.object(sminos, "run_claude_bg", return_value=(sid[:8], "backgrounded · %s" % sid[:8])), \
-                mock.patch.dict(os.environ, {"SMINOS_UUID_POLL": "2", "SMINOS_POLL_INTERVAL": "0.05"}):
-            code, out = self.cli("fill", "g/w", "carry on", "--resume")
-        self.assertEqual(code, 1, out)
-        seat = sminos.load_seat(sminos.meta_path(seat_id))
-        self.assertEqual((seat["status"], (seat.get("ended") or {}).get("reason")), ("retired", "retire"))
-        self.assertFalse(self.is_member(sid))
-        self.assertIn("does not answer yet; nothing was recorded", out)
-        self.assertFalse([e for e in sminos.log_read(self.p) if e.get("text") == "carry on"])
-
-    def open_end(self, seat_id, sid):
-        at = sminos.now()
-        return threads.begin(seat_id, "end", self.p, [{"kind": "retired", "session": sid, "by": "", "reason": "retire"}],
-                             fields={"status": "retired", "updated": at,
-                                     "ended": {"at": at, "reason": "retire", "by": "", "pid": None}}, settle=sid)
-
-    def test_seat_add_is_refused_while_an_end_it_cannot_finish_is_open(self):
-        sid, proc, seat_id = self.seated()
-        self.end(proc)
-        self.reconcile()
-        self.assertIsNotNone(self.open_end(seat_id, sid))
-        with mock.patch.object(sminos, "settle_ended", return_value=False):
-            code, out = self.cli("seat", "add", "g", "w", "--session", sid, "--role", "reviewer")
-        self.assertEqual(code, 1, out)
-        seat = sminos.load_seat(sminos.meta_path(seat_id))
-        self.assertEqual((seat["role"], seat["pending"]["op"]), ("", "end"))
-
-    def test_seat_add_writes_nothing_through_an_end_begun_meanwhile(self):
-        sid, proc, seat_id = self.seated()
-        self.end(proc)
-        self.reconcile()
-        real = sminos.seat_project
-
-        def begun_meanwhile(s):
-            if s and s.get("seat_id") == seat_id and not (sminos.reload_seat(seat_id) or {}).get("pending"):
-                self.assertIsNotNone(self.open_end(seat_id, sid))
-            return real(s)
-        with mock.patch.object(sminos, "seat_project", side_effect=begun_meanwhile):
-            code, out = self.cli("seat", "add", "g", "w", "--session", sid, "--role", "reviewer")
-        self.assertEqual(code, 1, out)
-        self.assertEqual(sminos.load_seat(sminos.meta_path(seat_id))["role"], "")
-
     def test_a_qualified_tag_naming_a_retired_seat_by_its_short_is_refused_saying_so(self):
         sid, _ = EndStands.retired_seat(self)
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
         code, out = self.say("@%s/%s are you there" % (self.p.name, sid[:8]))
         self.assertEqual(code, 4, out)
-        self.assertIn("is retired — a fill returns it", out)
+        self.assertIn("is retired — spawn a fresh thread", out)
 
 
 # ------------------------------------------------------------ the Task Board's exemption (B1a, D7)

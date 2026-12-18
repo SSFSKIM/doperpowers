@@ -13,7 +13,7 @@ docs/doperpowers/plans/2026-11-21-sminos-environments-en-g1.md, Interfaces
 - the route: the inbox frame from `<program>@<machine>` with no reply line,
   never the bridge or a supervisor, for a verdict of `words`, of `peer` and
   for none; a receipt's marker first; a stopped thread woken for it;
-- a direct `send`, `send --wait` and `resume` pushing a queue that holds a
+- a guarded `send --session` pushing a queue that holds a
   notice as runs, each by its own route, settled as each lands;
 - `say --exit-held`: exit 3 where a tagged recipient's line is a held one,
   on this machine and for another machine's published state.
@@ -435,7 +435,7 @@ class Runs(Notices):
         sid = str(uuidlib.uuid4())
         received = self.terminal(sid)
         e = self.notice(sid, "devcloud on vm: owed")
-        code, out = self.send(sid[:8], "the operator's send")
+        code, out = self.cli("send", "--session", sid, sid[:8], "the operator's send")
         self.assertEqual(code, 0, out)
         [got] = self.received(received)
         self.assertEqual(envelope(got)[0], "devcloud@testhost")
@@ -459,7 +459,7 @@ class Runs(Notices):
         self.notice(sid, "devcloud on vm: the first")
         self.notice(sid, "backup on vm: the second", program="backup")
         self.notice(sid, "backup on vm: the third", program="backup")
-        code, out = self.send(sid[:8], "the operator's send")
+        code, out = self.cli("send", "--session", sid, sid[:8], "the operator's send")
         self.assertEqual(code, 0, out)
         got = self.received(received)
         self.assertEqual([envelope(g)[0] for g in got], ["devcloud@testhost", "backup@testhost"])
@@ -484,7 +484,7 @@ class Runs(Notices):
                 raise sminos.SendFailed("before", "the session went away")
             return real(peer, session, text, event, *a, **k)
         with mock.patch.object(control, "push_live", push_live):
-            code, out = self.send(sid[:8], "never handed over")
+            code, out = self.cli("send", "--session", sid, sid[:8], "never handed over")
         self.assertEqual(code, 4, out)
         self.assertEqual(self.settled(sid), e["seq"], "the notice's alone")
         self.assertEqual(self.owed(sid), ["never handed over"])
@@ -506,7 +506,7 @@ class Runs(Notices):
         self.terminal(sid)
         e = self.notice(sid, "devcloud on vm: uncertain")
         with self.uncertain_at(1):
-            code, out = self.send(sid[:8], "still queued")
+            code, out = self.cli("send", "--session", sid, sid[:8], "still queued")
         self.assertEqual(code, 1, out)
         [mine] = self.logged("still queued")
         self.assertIn("is UNCERTAIN for %s, pushed ahead of this message" % sminos.event_ref(e), out)
@@ -522,14 +522,14 @@ class Runs(Notices):
         self.terminal(sid)
         self.notice(sid, "devcloud on vm: lands")
         with self.uncertain_at(2):
-            code, out = self.send(sid[:8], "the verb itself")
+            code, out = self.cli("send", "--session", sid, sid[:8], "the verb itself")
         self.assertEqual(code, 1, out)
         self.assertIn("the frame was written but the close-out failed (the close-out failed); do not blindly re-send",
                       out)
         self.assertNotIn("pushed ahead of this message", out)
         self.assertEqual(self.owed(sid), [])
 
-    def test_send_wait_pushes_both_and_returns_the_reply_to_its_own_message(self):
+    def test_a_guarded_send_pushes_both_and_reports_its_own_message_id(self):
         took = self.bridge(took=False)
         code, out = self.cli("spawn", "w", "the task")
         self.assertEqual(code, 0, out)
@@ -538,26 +538,27 @@ class Runs(Notices):
         self.assertTrue(wait_for(lambda: self.record(sid) is not None))
         self.assertTrue(wait_for(lambda: self.record(sid)["status"] == "idle", timeout=30))
         before = len(self.frames(sid))
-        e = self.notice(sid, "devcloud on vm: before the wait", alias="w")
-        code, out = self.cli("send", "w", "waited on", "--wait")
+        e = self.notice(sid, "devcloud on vm: before the send", alias="w")
+        code, out = self.cli("send", "--session", sid, "w", "sent directly")
         self.assertEqual(code, 0, out)
-        [mine] = self.logged("waited on")
-        self.assertIn("reply to %s" % mine["msg_id"], out)
+        [mine] = self.logged("sent directly")
+        self.assertIn("id: %s" % mine["msg_id"], out)
+        self.assertTrue(wait_for(lambda: len(self.frames(sid)) >= before + 2))
         frames = self.frames(sid)[before:]
         self.assertEqual([envelope(f)[0] for f in frames], ["devcloud@testhost", "human"], "two pushes, in order")
-        self.assertIn("devcloud on vm: before the wait", frames[0])
+        self.assertIn("devcloud on vm: before the send", frames[0])
         self.assertIn("id=%s" % mine["msg_id"], frames[1])
         self.assertEqual([c[1]["seq"] for c in took], [mine["seq"]], "the bridge offered the verb's alone")
         self.assertEqual(self.settled(sid), mine["seq"])
         self.assertLess(e["seq"], mine["seq"])
 
-    def test_resume_of_a_stopped_seat_wakes_it_once_and_pushes_both(self):
+    def test_a_send_to_a_stopped_seat_wakes_it_once_and_pushes_both(self):
         took = self.bridge()
         s = self.seat()
         sid = s["current"]
         launched = self.launches()
         e = self.notice(sid, "devcloud on vm: while stopped", alias="w")
-        code, out = self.cli("resume", "w", "start over")
+        code, out = self.cli("send", "--session", sid, "w", "start over")
         self.assertEqual(code, 0, out)
         self.assertEqual(self.launches(), launched + 1, "one wake")
         self.assertTrue(wait_for(lambda: self.frames(sid)))
@@ -571,27 +572,29 @@ class Runs(Notices):
         self.assertEqual(self.settled(sid), routed["seq"])
         self.assertLess(e["seq"], routed["seq"])
 
-    def test_a_held_thread_pushes_nothing_marks_both_and_the_wait_exits_4(self):
+    def test_a_held_thread_pushes_nothing_marks_both_and_reports_why(self):
         tid, sid = self.human_thread("plan")
         e = self.notice(sid, "devcloud on vm: held too")
-        code, out = self.cli("send", sid[:8], "held send", "--wait")
-        self.assertEqual(code, 4, out)
+        code, out = self.cli("send", "--session", sid, sid[:8], "held send")
+        self.assertEqual(code, 0, out)
         self.assertIn(line("mode"), out)
         [mine] = self.logged("held send")
-        self.assertEqual({seq for _, seq in self.marked(sid)}, {e["seq"], mine["seq"]})
+        self.assertEqual(self.marked(sid), {(mine["writer"], mine["seq"]): tid})
+        self.tick()   # A guarded send marks its own hold; the daemon also processes the outstanding notice.
+        self.assertEqual(self.marked(sid), {(ev["writer"], ev["seq"]): tid for ev in (e, mine)})
         self.assertEqual(self.frames(sid), [])
         self.assertEqual(self.resumes(sid), [])
 
-    def test_with_no_notice_queued_each_verb_makes_its_one_push(self):
+    def test_with_no_notice_queued_each_send_makes_its_one_push(self):
         took = self.bridge()
         sid = str(uuidlib.uuid4())
         received = self.terminal(sid)
-        code, out = self.send(sid[:8], "alone")
+        code, out = self.cli("send", "--session", sid, sid[:8], "alone")
         self.assertEqual(code, 0, out)
         self.assertEqual(len(took), 1)
         self.assertEqual(self.received(received), [])
         s = self.seat()
-        code, out = self.cli("resume", "w", "alone again")
+        code, out = self.cli("send", "--session", s["current"], "w", "alone again")
         self.assertEqual(code, 0, out)
         self.assertEqual(len(took), 2)
         self.assertIn("alone again", took[1][2])
@@ -1074,7 +1077,7 @@ class GroupedReceipts(ReceiptRig):
         sid = s["current"]
         carried = self.board(sid, "[tasks v2] addressed", alias="w")
         skipped = self.board(sid, "[tasks v2] for the live alone", alias="w", wake=True, addressed=True)
-        code, out = self.cli("resume", "w", "start over")
+        code, out = self.cli("send", "--session", sid, "w", "start over")
         self.assertEqual(code, 0, out)
         self.assertEqual(self.word(sid, carried), "woken", "the run that woke it")
         self.assertEqual(self.word(sid, skipped), "recorded")
@@ -1084,13 +1087,13 @@ class GroupedReceipts(ReceiptRig):
         sid, _ = self.live_member()
         first = self.board(sid, "[tasks v2] first")
         second = self.board(sid, "[tasks v2] second", wake=True, addressed=True)
-        code, out = self.send(sid[:8], "the operator's send")
+        code, out = self.cli("send", "--session", sid, sid[:8], "the operator's send")
         self.assertEqual(code, 0, out)
         self.assertEqual((self.word(sid, first), self.word(sid, second)), ("sent", "sent"))
         other, _ = self.live_member()
         e = self.board(other, "[tasks v2] uncertain")
         with Runs.uncertain_at(self, 1):
-            code, out = self.send(other[:8], "still queued")
+            code, out = self.cli("send", "--session", other, other[:8], "still queued")
         self.assertEqual(code, 1, out)
         self.assertEqual(self.word(other, e), "sent?")
 
@@ -1105,7 +1108,7 @@ class GroupedReceipts(ReceiptRig):
         def push_live(*a, **k):
             raise sminos.SendFailed("before", "the session went away")
         with mock.patch.object(control, "push_live", push_live):
-            code, out = self.send(sid[:8], "never handed over")
+            code, out = self.cli("send", "--session", sid, sid[:8], "never handed over")
         self.assertEqual(code, 4, out)
         self.assertEqual(self.word(sid, stale), "recorded")
         self.assertIsNone(self.receipt(sid, failed))

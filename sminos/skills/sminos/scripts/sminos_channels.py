@@ -2584,7 +2584,7 @@ def _sender_now(channel, session):
     return t["thread"], held
 
 
-def speak(channel, a, session, tags):
+def speak(channel, a, session, tags, on_append=None, held_out=None, failures_out=None):
     """The door (§2): a say that names a channel, by `--in` or by a tag's
     qualifier, from a session or a person at a terminal (`session` ""). It
     decides, before anything is appended: the form (no selector beside it);
@@ -2665,8 +2665,9 @@ def speak(channel, a, session, tags):
                 recipients.append(r)
                 rows[r["thread"]] = (p, m)
     else:
+        body_only = bool(getattr(a, "body_only", False))
         au = sminos.audience_module()
-        run = au.leading_run(a.text)[0]
+        run = [] if body_only else au.leading_run(a.text)[0]
         outs, held, skipped = {}, [], False
         for i, t in enumerate(inside):
             where, p, m, _ = reach_in(channel, t["name"], t["short"], at="@", how=True,
@@ -2701,7 +2702,7 @@ def speak(channel, a, session, tags):
                        sminos.EXIT_UNKNOWN)
         if tags and not recipients and not outs:
             sminos.die(NONE_ADDRESSED % channel.name, sminos.EXIT_UNKNOWN)
-        if skipped:
+        if skipped and not body_only:
             # A row given no entry has no tag in the text either, on either route (in the channel, or directly to a
             # thread that left it): a stream splitter rebuilds the text only for several audiences, and one
             # audience's event would name the row it skipped.
@@ -2719,10 +2720,12 @@ def speak(channel, a, session, tags):
                     draws.append([])
                     at = len(direct) - 1
                 draws[at].append(place)
-            sminos.say_into(a, dest, home, session, sender, writer, kind, direct, False, draws, told=told)
+            sminos.say_into(a, dest, home, session, sender, writer, kind, direct, False,
+                            None if body_only else draws, told=told, on_append=on_append, held_out=held_out,
+                            failures_out=failures_out)
             return
-        raws = held
-    if not tags and not session and a.notice is None:
+        raws = None if body_only else held
+    if not tags and not session and a.notice is None and not getattr(a, "body_only", False):
         # An untagged post with no session and no --notice (a person's at a terminal of this machine, or a script's)
         # is addressed to the lead (CH2's M8, §5),
         # read here, where it is written; a session's, and a machine's notice, stay untagged.
@@ -2743,7 +2746,60 @@ def speak(channel, a, session, tags):
         fields["from_project"] = home.id   # the sender's own project, where a reply finds it (C5)
     said = Said(fields, outsider, NOT_A_MEMBER % (channel.name, home.name) + (SELF_ADD % channel.name if _may_self_add(session) else "")
                 if outsider else "", rows)
-    sminos.say_into(a, channel, home, session, sender, writer, kind, recipients, wake, raws, said=said)
+    sminos.say_into(a, channel, home, session, sender, writer, kind, recipients, wake, raws, said=said,
+                    on_append=on_append, held_out=held_out, failures_out=failures_out)
+
+
+def resolve_to_target(channel, tag, session):
+    """Resolve one explicit `say --to @<channel>/<alias>` target independently
+    (without inline single-log all-or-nothing coupling).
+    Returns:
+      ("in", channel_project, entry_dict, (member_project, member))
+      ("out", member_project, member, told_line)
+    or raises SystemExit via sminos.die on refusal (unknown, uncarried, departed
+    unreachable, torn row, or self-tag)."""
+    found = sminos.known_project(channel.id)
+    if found is None:
+        sminos.die("no channel '%s' is known on this machine" % channel.name, sminos.EXIT_UNKNOWN)
+    channel = found
+    _refuse_uncarried(channel, "say into")
+    where, p, m, _ = reach_in(channel, tag["name"], tag["short"], at="@", how=True)
+    if where == "out":
+        if m is None or p.id not in {q.id for q in sminos.org_scope()}:
+            sminos.die(CANNOT_REACH % (tag["raw"], channel.name), sminos.EXIT_UNKNOWN)
+        if session and m.session == session:
+            sminos.die("you cannot tag yourself (%s)" % tag["raw"], sminos.EXIT_USAGE)
+        return ("out", p, m, SENT_DIRECTLY % (tag["raw"], channel.name, p.name))
+    if session and m.session == session:
+        sminos.die("you cannot tag yourself (%s)" % tag["raw"], sminos.EXIT_USAGE)
+    r = _entry_of(channel, p, m)
+    if r is None:
+        sminos.die("%s: no valid channel membership entry in %s" % (tag["raw"], channel.name), sminos.EXIT_UNKNOWN)
+    return ("in", channel, r, (p, m))
+
+
+def speak_resolved(channel, a, session, recipients, rows, on_append=None, held_out=None, failures_out=None):
+    """Speak an opaque `--to` body into `channel` for pre-resolved channel
+    recipients (`recipients`, `rows`), keeping the exact same sender/outsider
+    provenance and delivery path as `speak`."""
+    if session:
+        caller = sminos.caller_seat()
+        home = sminos.caller_project(caller)
+        sender = caller["alias"] if caller else sminos.default_from("")
+        writer, kind = sminos.writer_id(session), "say"
+    else:
+        home, sender, writer, kind = None, "human", sminos.writer_id(), "human"
+    thread, member = _sender_now(channel, session)
+    outsider = bool(session) and not member
+    if outsider and home is None:
+        sminos.die(NO_HOME % channel.name, 1)
+    fields = {"thread": thread} if kind == "say" and thread else {}
+    if outsider:
+        fields["from_project"] = home.id
+    said = Said(fields, outsider, NOT_A_MEMBER % (channel.name, home.name) + (SELF_ADD % channel.name if _may_self_add(session) else "")
+                if outsider else "", rows)
+    sminos.say_into(a, channel, home, session, sender, writer, kind, recipients, False, None, said=said,
+                    on_append=on_append, held_out=held_out, failures_out=failures_out)
 
 
 def owing_for(channel, thread):

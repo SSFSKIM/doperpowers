@@ -273,7 +273,7 @@ PY
 
 echo "a seat the engine relocated:"
 SEAT2=1a000015-0000-4000-8000-000000000015
-run_in "$B3" "$SMINOS" seat add crew mover --session "$SEAT2"
+run_in "$B3" python3 -B "$SCRIPT_DIR/seat_fixture.py" crew mover --session "$SEAT2"
 live_pid
 session_record mover "$SEAT2" "$LIVE_PID" "$B3"
 transcript "$SEAT2" "$B3"
@@ -418,7 +418,7 @@ run_in "$T/x" in_session "$S4" "$SMINOS" join local-legacy
 assert_rc 1 "$RC" "join local-<name> on an enrolled machine is refused"
 assert_contains "$OUT" "history" "saying a local project is kept only as history"
 SEAT=1a000005-0000-4000-8000-000000000005
-run_in "$R" "$SMINOS" seat add crew seatling --session "$SEAT"
+run_in "$R" python3 -B "$SCRIPT_DIR/seat_fixture.py" crew seatling --session "$SEAT"
 run_in "$T/x" in_session "$SEAT" "$SMINOS" join other
 assert_rc 1 "$RC" "join from a seat is refused"
 assert_contains "$OUT" "a seat's project is where it was spawned" "saying why"
@@ -532,12 +532,12 @@ assert_contains "$(cat "$STUB_STATE/calls")" "-p --resume $S18" "while a session
 
 echo "a seat whose session runs under another config dir:"
 S19=1a000019-0000-4000-8000-000000000019
-run_in "$CR" "$SMINOS" seat add crew tuned --session "$S19"
+run_in "$CR" python3 -B "$SCRIPT_DIR/seat_fixture.py" crew tuned --session "$S19"
 ENGINE_DIR="$CFG" transcript "$S19" "$CR"
 S19_TX=$TX
 hook_payload SessionStart "$S19" "$CR" "$S19_TX" | CLAUDE_CONFIG_DIR="$CFG" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK"
 : > "$STUB_STATE/calls"
-run_in "$CR" "$SMINOS" resume crew/tuned "go on"
+run_in "$CR" "$SMINOS" say --to @tuned "go on"
 # From T2's M4 another config dir is a hold, not a refusal: the message recorded and held, nothing started (§6).
 assert_contains "$OUT" "recorded and held: the session is stopped and is not woken: it runs under another config dir" \
   "is not resumed from a process under another config dir"
@@ -545,8 +545,8 @@ assert_not_contains "$(cat "$STUB_STATE/calls")" "--resume $S19" "nothing launch
 run_in "$CR" in_session "$S18" "$SMINOS" say "@tuned are you there"
 assert_contains "$OUT" "tuned: recorded" "a message to it is recorded for it, not pushed"
 assert_not_contains "$(cat "$STUB_STATE/calls")" "--resume $S19" "the delivery resumes nothing either"
-run_in "$CR" env CLAUDE_CONFIG_DIR="$CFG" "$SMINOS" resume crew/tuned "go on"
-# From T2's M2 a resume's message is recorded and delivered as a send's: on this machine, cut over, an operator's
+run_in "$CR" env CLAUDE_CONFIG_DIR="$CFG" "$SMINOS" say --to @tuned "go on"
+# On this machine, cut over, an operator's message
 # is the endpoint's to decide, so the verb records it and wakes nothing itself.
 assert_contains "$OUT" "the endpoint decides its delivery" "a process under its own config dir is not refused: its message is recorded"
 S20=1a000020-0000-4000-8000-000000000020   # running under CFG, its engine yet to write a transcript
@@ -566,7 +566,7 @@ kill "$S20_PID"; wait "$S20_PID" 2>/dev/null || true
 "$SMINOS" daemon tick >/dev/null 2>&1 || true
 [ ! -e "$SMINOS_HOME/config-dirs/$S20.json" ] && pass "until it ends with none" || fail "until it ends with none"
 S21=1a000021-0000-4000-8000-000000000021   # ended under CFG a month ago, its transcript kept
-run_in "$CR" "$SMINOS" seat add crew aged --session "$S21"
+run_in "$CR" python3 -B "$SCRIPT_DIR/seat_fixture.py" crew aged --session "$S21"
 ENGINE_DIR="$CFG" transcript "$S21" "$CR"
 S21_TX=$TX
 hook_payload SessionStart "$S21" "$CR" "$S21_TX" | CLAUDE_CONFIG_DIR="$CFG" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK"
@@ -582,9 +582,9 @@ print(sminos.transcript_path(sys.argv[1]))
 PY
 )" "$S21_TX" "so its transcript is still found"
 : > "$STUB_STATE/calls"
-run_in "$CR" "$SMINOS" resume crew/aged "back"
+run_in "$CR" "$SMINOS" say --to @aged "back"
 assert_contains "$OUT" "recorded and held: the session is stopped and is not woken: it runs under another config dir" \
-  "and a resume from here still refused"
+  "and its message is still held from here"
 assert_not_contains "$(cat "$STUB_STATE/calls")" "--resume $S21" "launching nothing"
 
 echo "the hook's cheap look, on a machine not enrolled:"

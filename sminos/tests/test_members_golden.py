@@ -60,6 +60,7 @@ sys.path.insert(0, SCRIPTS)
 
 import sminos  # noqa: E402
 import sminos_members as M  # noqa: E402
+from seat_fixture import seed_seat  # noqa: E402
 
 # Revisions of this repository, each the merge that released the version (test-older-cli.sh pins the first two).
 OLDER = {"1.27.10": "aefb80aa55bb8d95c47341ca21051ba244e103dd",
@@ -297,6 +298,15 @@ class Golden(unittest.TestCase):
         self.compare("alpha", members=M.Members(M.Logs(os.environ["SMINOS_HOME"])), case="restart over the store")
         self.compare("alpha", case="kept from facts across the same writes")
 
+    def seat(self, alias, sid=""):
+        if self.older:
+            # The old CLI itself must write the store in the compatibility cases.
+            args = ("--session", sid) if sid else ()
+            code, out = self.cli("seat", "add", "g", alias, *args)
+            self.assertEqual(code, 0, out)
+        else:
+            seed_seat("g", alias, session=sid, cwd=self.repos["alpha"])
+
     def test_a_seat_a_fork_and_a_thread(self):
         if self.VERSION == "1.27.10":
             self.skipTest("the seat verbs of this code")
@@ -304,10 +314,8 @@ class Golden(unittest.TestCase):
         fork = self.session("forked")
         os.makedirs(os.path.join(os.environ["SMINOS_HOME"], "internal"), exist_ok=True)
         open(os.path.join(os.environ["SMINOS_HOME"], "internal", str(self.procs[fork].pid)), "w").close()
-        code, out = self.cli("seat", "add", "g", "worker", "--session", a)
-        self.assertEqual(code, 0, out)
-        code, out = self.cli("seat", "add", "g", "spare")
-        self.assertEqual(code, 0, out)
+        self.seat("worker", a)
+        self.seat("spare")
         self.cli("list")
         self.compare("alpha", case="a seat, a vacant seat and a fork")
         mine = self.members.view(self.project("alpha"))
@@ -322,8 +330,7 @@ class Golden(unittest.TestCase):
         if self.VERSION == "1.27.10":
             self.skipTest("the seat verbs of this code")
         old = self.session("w")
-        code, out = self.cli("seat", "add", "g", "worker", "--session", old)
-        self.assertEqual(code, 0, out)
+        self.seat("worker", old)
         self.cli("list")
         seat = self.members.bindings(old)["seat"]
         self.assertEqual(seat["alias"], "worker")

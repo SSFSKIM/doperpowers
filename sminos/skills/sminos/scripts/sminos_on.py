@@ -1,17 +1,20 @@
-"""`sminos spawn --on <vm>|new` (EN.G1's plan,
+"""`sminos spawn --on <vm>` (EN.G1's plan,
 docs/doperpowers/plans/2026-11-21-sminos-environments-en-g1.md, Interfaces §7
-and §8): a session opened on a devcloud VM from a session on a Mac.
+and §8; updated by docs/doperpowers/specs/2026-12-18-sminos-cli-cleanup-design.md):
+a thread opened on an existing, enrolled devcloud VM from a Mac.
+
+Host creation (`--on new`) is retired: create and enroll hosts with
+`devcloud vm up --enroll`, then spawn onto an existing host.
 
 The Mac side (spawn_on) decides everything it can by itself before devcloud
-runs, in §7's order: usage, this machine (a host, not enrolled, named
-itself), the caller's route back (an address, a project this enrollment
-carries, a reach that is this machine's default), devcloud's CLI, and for
-`new` the projects the VM checks out. Then `devcloud vm up --enroll --keep
---expect-creator=<short>` for `new`, and the VM side over `devcloud vm ssh
-<vm> -- env -u CLAUDE_CODE_SESSION_ID sminos spawn --asked-from=<request> …
--- <alias> -`, the task on standard input. It prints a spawn only on one
-whole outcome line from the VM that it can hold to its call; anything else
-is an outcome that is not known. It writes nothing in sminos's store.
+runs: usage, this machine (a host, not enrolled, named itself), the caller's
+route back (an address, a project this enrollment carries, a reach that is
+this machine's default), and devcloud's CLI. Then the VM side runs over
+`devcloud vm ssh <vm> -- env -u CLAUDE_CODE_SESSION_ID sminos spawn
+--asked-from=<request> … -- <alias> -`, the task on standard input. It prints
+a spawn only on one whole outcome line from the VM that it can hold to its
+call; anything else is an outcome that is not known. It writes nothing in
+sminos's store.
 
 The VM side is `cmd_spawn` itself (read_request, Answering, admit,
 expand_home, hold_to_origin, hold_to_org, hold_to_spawner): the same spawn
@@ -19,9 +22,8 @@ under the same locks, refused where this machine is not enrolled, is of
 another org, holds another repository's checkout where the Mac inferred the
 directory, would put the session in a project its enrollment does not
 carry, or has not read the spawner the request names from its log yet
-(which the Mac waits out), and ending, for
-every way it ends after the request was read, with the outcome line. The
-line's shape is one, printed here and accepted here (outcome_whole).
+(which the Mac waits out), and ending, for every way it ends after the
+request was read, with the outcome line.
 
 `--channel` (EN.G2's plan, docs/doperpowers/plans/2026-11-23-sminos-
 environments-en-g2.md, Interfaces §1): the Mac resolves and checks the
@@ -53,22 +55,13 @@ import sminos
 HOST_MARKER = "/etc/devcloud/boot.env"      # devcloud's own test of a host
 DEVCLOUD_ON_MIN = (0, 18, 0)                 # the devcloud that has `up --enroll --expect-creator` and `vm owner`
 CHECKOUTS = "~/Developer/GitHub"             # where a host's boot checks projects out
-LABEL_RE = re.compile(r"[a-z0-9-]{1,20}")    # devcloud's rule for --label
-READY_RE = re.compile(r"(\S+)  ready in \d+m\d\ds")   # the one line in which `vm up` names its host
-CREATED_RE = re.compile(r"created   (\S+) \(id [^)]*\) from .*")   # where `vm up` first names the VM it made
-CAPS_LINE = "caps      "                   # `vm up`'s caps line, printed before it makes anything
-# `vm up`'s recount saying it deleted the VM it made, in its two forms, the whole line on standard error.
-DELETED_RE = re.compile(r"devcloud vm: (?:over the count cap \(.*\); deleted (?P<cap>\S+): ask the person, then pass "
-                        r"--confirmed|the recount after the create failed: .*; deleted (?P<failed>\S+))")
-MAYBE = ("spawn --on new: a VM may have been made all the same, since a provider can make one and lose the answer that "
-         "names it: before running this again, devcloud vm ls shows it, kept and owned by %s, and devcloud vm down "
-         "<name> removes it")
 ENROLL_WAIT, ENROLL_POLL, REMOTE_TIMEOUT = 660, 30, 480   # seconds; SMINOS_ON_ENROLL_WAIT, _POLL, SMINOS_ON_TIMEOUT
-LS_REMOTE_TIMEOUT = 30
 PIPE_DRAIN, PIPE_GRACE = 10, 1   # seconds devcloud's output is read for once it exited unbounded; past a deadline
 
-# `new` always means a VM to be made: a host of that name is reached with `devcloud vm ssh`, never with --on.
+# `new` is reserved and refused: host creation lives in devcloud, never sminos spawn.
 NEW = "new"
+NEW_REMOVED = ("spawn --on new was removed: sminos spawn no longer creates VMs. Create and enroll a host "
+               "with `devcloud vm up --enroll`, then spawn onto it with `sminos spawn --on <vm>`")
 OUTCOME = "sminos-spawn"
 NONCE_RE = re.compile(r"[0-9a-f]{16}")
 SHORT_RE = re.compile(r"[0-9a-f]{8}")
@@ -82,8 +75,6 @@ WAITED_ON = ("not-enrolled", "spawner-unknown", "welcome-unknown")
 EXIT_LATER = 75   # row 27a: the VM had not read the spawner by the wait's end; sysexits' EX_TEMPFAIL, try again later
 BY_KEYS = ("alias", "short", "project", "project_name", "machine")
 
-VM_ONLY = "--vm-project and --vm-confirmed are for the VM that --on new makes: drop them, or pass --on new"
-KEPT = ". The VM %(vm)s is kept and %(owner)s owns it: devcloud vm down %(vm)s ends it"
 UNREAD = ("spawn --on: this session's reach could not be read (%s), and a session is opened on another machine only "
           "from one whose reach is known to be this machine's default: nothing was spawned")
 GONE = "its record is not settled: no running process of it is found on this machine"
@@ -211,8 +202,7 @@ def channels_whole(v):
 
 def read_request(a):
     """`--asked-from`'s value, held to §8's shape (request_whole); exit 2
-    with no outcome line for anything else. `--wait` beside it is a usage
-    error, answered."""
+    with no outcome line for anything else."""
     try:
         d = json.loads(a.asked_from)
     except ValueError:
@@ -220,9 +210,6 @@ def read_request(a):
     if not request_whole(d):
         sminos.die("spawn: --asked-from is not a request this version reads", sminos.EXIT_USAGE)
     by = d["by"]
-    if a.wait:
-        with Answering(d["nonce"]):
-            sminos.die("spawn: --asked-from with --wait: the machine that asked watches nothing here")
     # The protocol's fields alone: what this side marks on the request (`launched`, `unanswered`) is its own,
     # never a key the wire carried.
     # The spawner's full session id, which an older Mac does not send: kept only whole and begun by its short, so the
@@ -543,51 +530,17 @@ def reach_refusal(session):
 
 
 class Call:
-    """One `spawn --on`: what was decided, and the VM once one was made."""
+    """One `spawn --on <vm>`: what was decided and which VM is being reached."""
 
     def __init__(self, a):
         self.a = a
-        self.new = a.on == NEW
         self.session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
         if not sminos.UUID_RE.fullmatch(self.session):
             self.session = ""
-        self.made = None          # the VM `vm up` made, once it did
-        self.ready = []           # the hosts `vm up`'s ready lines named, as its output was read
-        self.created = []         # the VMs its `created` lines named
-        self.deleted = set()      # the VMs its recount said it deleted (DELETED_RE)
-        self.past_caps = False    # whether it printed its caps line, after which it may make a VM
-        self.up_exit = None       # its exit, once it ended other than 0
         self.devcloud = ""
-        self.checked = None       # (branch, commit, the checkout derived for it) of a derived project, for row 33
         self.reaching = None      # the VM a run of the VM side was started on whose outcome is not yet read
         self.channels = None      # --channel's channels, [{"id", "name"}] with this machine's names (EN.G2's §1)
-
-    def vm(self):
-        """The VM made: the one `vm up` was seen to name, once one was: its
-        `ready` line, else its `created` line where its recount did not say
-        it deleted it. Only `ready` lets the VM side start (make_vm)."""
-        if self.made or len(self.ready) == 1:
-            return self.made or self.ready[0]
-        if len(self.created) == 1 and self.created[0] not in self.deleted:
-            return self.created[0]
-        return None
-
-    def maybe(self):
-        """Whether a VM may exist that `vm up` named nowhere: it named none,
-        got past its caps line, and did not end with a cap's (4) or a
-        provider's refusal (3), the two ways it ends there having made
-        nothing."""
-        return not (self.made or self.ready or self.created) and self.past_caps and self.up_exit not in (3, 4)
-
-    def owner(self):
-        thread = sminos.threads_module().thread_of(self.session) if self.session else None
-        return "this session's thread" if thread is not None else "this session"
-
-    def kept(self):
-        vm = self.vm()
-        if vm is None:
-            return ""
-        return KEPT % {"vm": vm, "owner": self.owner()}
+        self.channels_implicit = False
 
     def look(self, vm):
         """Where to look after a call to `vm` whose outcome is not known:
@@ -606,17 +559,10 @@ class Call:
                 "whether it was launched" % (vm, vm, vm, each))
 
     def refuse(self, words, code=1):
-        """Every refusal or unknown outcome after usage, `vm up`'s failure, a
-        stop and an unusable `ready` output among them, says what may exist:
-        a VM named (KEPT), or one that may have been made (MAYBE, last)."""
-        if self.maybe():
-            sys.stderr.write("sminos: %s\n" % words)
-            sminos.die(MAYBE % self.owner(), code)
-        sminos.die(words + self.kept(), code)
-
+        sminos.die(words, code)
 
 def spawn_on(a):
-    """`spawn` with --on: the checks in §7's order, `vm up` for `new`, the
+    """`spawn` with --on <vm>: the checks, the
     VM side over `devcloud vm ssh`, the wait, the line. Exits; returns nothing."""
     c = Call(a)
     usage(c)
@@ -634,36 +580,41 @@ def spawn_on(a):
 
 
 def checked_and_run(c):
-    """spawn_on's steps after usage, in §7's order."""
+    """spawn_on's steps after usage."""
     a = c.a
     if os.path.exists(HOST_MARKER):
-        c.refuse("spawn --on: this machine is a devcloud host, and devcloud's driver, which makes and reaches hosts, "
+        c.refuse("spawn --on: this machine is a devcloud host, and devcloud's driver, which reaches hosts, "
                  "runs on a Mac only: nothing was spawned. Run it from a session on a Mac; here, sminos spawn without "
                  "--on spawns on this machine")
     enrolled = sminos.enrollment()
     if enrolled is None:
         c.refuse("spawn --on: this machine is not enrolled in the org, so a session on another machine could tell "
                  "this one nothing and would not be listed here: nothing was spawned")
-    if not c.new and a.on.lower() == sminos.host_name().lower():
+    if a.on.lower() == sminos.host_name().lower():
         c.refuse("spawn --on: %s is this machine: drop --on" % a.on, sminos.EXIT_USAGE)
     by = route_back(c, enrolled) if c.session else None
-    c.channels = channels_asked(c, enrolled, by)
+    if c.a.channel:
+        c.channels = channels_asked(c, enrolled, by)
+    elif getattr(c.a, "implicit_channel", None):
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(buf):
+                c.channels = channels_asked(c, enrolled, by, wanted=c.a.implicit_channel)
+            c.channels_implicit = bool(c.channels)
+        except SystemExit:
+            _, why = said_last(buf.getvalue())
+            sminos.note("not inheriting channel (%s) for --on %s: %s; spawning unplaced"
+                        % (", ".join(c.a.implicit_channel), a.on, why or "cannot place"))
+            c.channels = None
     devcloud(c)
-    cwd, projects = os.getcwd(), None
-    if c.new:
-        if not c.session:
-            c.refuse("spawn --on new: no session runs this, so the VM would have no owner: run it from a session, or "
-                     "make the VM yourself (devcloud vm up) and name it (sminos spawn --on <name>)")
-        projects = a.vm_project or [derived_project(c, cwd)]
-    directory, origin = where(c, cwd, projects)
-    vm = make_vm(c, projects) if c.new else a.on
+    cwd = os.getcwd()
+    directory, origin = where(c, cwd)
     request = {"v": 1, "nonce": secrets.token_hex(8), "org": enrolled["org"], "origin": origin, "by": by}
     if c.channels:
         request["channels"] = c.channels   # the same on every try (remote)
-    remote(c, vm, request, directory, enrolled)
+    remote(c, a.on, request, directory, enrolled)
 
-
-def channels_asked(c, enrolled, by):
+def channels_asked(c, enrolled, by, wanted=None):
     """--channel on the Mac (EN.G2's §1), after this machine is known to be
     enrolled and the spawner's route back is read, before devcloud is looked
     for: the names resolved and folded here, refused as a spawn here refuses
@@ -672,9 +623,10 @@ def channels_asked(c, enrolled, by):
     since the thread could be given no address a channel-mate's name cannot
     take; and the request it will send held to the VM side's own test. None
     without --channel."""
-    if not c.a.channel:
+    wanted = c.a.channel if wanted is None else wanted
+    if not wanted:
         return None
-    asked = sminos.channels_module().for_spawn(c.a.channel, here=False)
+    asked = sminos.channels_module().for_spawn(wanted, here=False)
     if by is not None and not sminos.valid_name(by["project"]):
         c.refuse("spawn --on: this session's project id is not one a tag's qualifier takes, so the thread placed in "
                  "channels could be given no address for its spawner that a channel-mate's name cannot take: nothing "
@@ -688,15 +640,12 @@ def channels_asked(c, enrolled, by):
 
 def usage(c):
     a = c.a
+    if a.on == NEW:
+        sminos.die(NEW_REMOVED, sminos.EXIT_USAGE)
     if not sminos.valid_name(a.alias):
         sminos.die("bad alias: %s" % a.alias)
     if a.alias in ("human", "all"):
         sminos.die("the alias '%s' is reserved" % a.alias)
-    if (a.vm_project or a.vm_confirmed) and not c.new:
-        sminos.die(VM_ONLY)
-    if a.wait:
-        sminos.die("spawn --on: --wait watches a seat of this machine, and this seat is made on another: drop it (the "
-                   "session reports with sminos say)")
     if a.settings is not None:
         sminos.die("spawn --on: --settings names a file of this machine, which the other machine does not hold: drop "
                    "it (the session runs on that machine's settings)")
@@ -705,10 +654,8 @@ def usage(c):
     if a.cwd and not (os.path.isabs(a.cwd) or a.cwd.startswith("~/")):
         sminos.die("spawn --on: --cwd is a path on the other machine: give it absolute, or from the home there as ~/…")
     if a.task == "":
-        # An unset variable, say: the other machine refuses it (cmd_spawn), after `new` has made a VM for it.
         sminos.die("spawn --on: the task is empty: give it as the argument, or as - with the text on standard input")
     sminos.parse_stamps(a.stamp)   # as the other machine's spawn reads them, refused here before anything is made
-
 
 def route_back(c, enrolled):
     """(e): the calling session's address, its project carried by this
@@ -765,64 +712,18 @@ def github_repo(url):
     return (parts[0], parts[1]) if host == "github.com" and len(parts) == 2 and all(parts) else None
 
 
-def derived_project(c, cwd):
-    """`<owner>/<repo>@<branch>` read in the caller's own worktree, taken
-    only when origin, asked by the exact ref, holds the branch at this
-    worktree's commit (rows 14 to 18). Origin is asked at the url read
-    (origin_url): a linked worktree's own configuration can add a url to
-    the remote, which `git ls-remote origin` would not take first."""
-    url = checkout_url(cwd)
-    repo = github_repo(url)
-    if repo is None:
-        c.refuse("spawn --on new: %s is in no repository whose origin is on GitHub, so there is nothing to tell the "
-                 "VM to check out: name it with --vm-project owner/repo[@ref]" % cwd)
-    name = "%s/%s" % repo
-    # The full ref: --short answers heads/<branch> where a tag has the branch's name.
-    code, ref = git(cwd, "symbolic-ref", "-q", "HEAD")
-    branch = ref[len("refs/heads/"):] if code == 0 and ref.startswith("refs/heads/") else ""
-    if not branch:
-        c.refuse("spawn --on new: this checkout is on no branch, and the VM clones a branch or a ref from GitHub: "
-                 "check a pushed branch out, or name the ref with --vm-project %s@<ref>" % name)
-    _, commit = git(cwd, "rev-parse", "HEAD")
-    code, out = git(cwd, "ls-remote", url, ref, timeout=LS_REMOTE_TIMEOUT)
-    if code != 0:
-        said = (out.splitlines() or [""])[-1] if code is not None else out
-        c.refuse("spawn --on new: origin did not say where %s is (%s): try again, or name the ref with --vm-project "
-                 "%s@<ref>" % (branch, said or "git ls-remote exited %s" % code, name))
-    rows = [line.split("\t") for line in out.splitlines() if line.strip()]
-    rows = [r for r in rows if len(r) == 2 and r[1] == ref]
-    if not rows:
-        c.refuse("spawn --on new: origin has no branch %s, and the VM clones from GitHub, so it would not get this "
-                 "work: push it (git push -u origin %s), or name what the VM checks out with --vm-project %s@<ref>"
-                 % (branch, branch, name))
-    if rows[0][0] != commit:
-        c.refuse("spawn --on new: origin's %s is at %s and this checkout is at %s, so the VM would clone without what "
-                 "differs: push it, or name the ref with --vm-project %s@<ref>" % (branch, rows[0][0], commit, name))
-    c.checked = (branch, commit, "%s/%s" % (CHECKOUTS, repo[1]))
-    return "%s@%s" % (name, branch)
-
-
-def where(c, cwd, projects):
-    """(g): the session's directory on the VM and the request's `origin`:
+def where(c, cwd):
+    """The session's directory on the VM and the request's `origin`:
     --cwd as given (origin null), else the VM's checkout of the repository,
     which the VM holds to it."""
     if c.a.cwd:
         return c.a.cwd, None
-    if projects is not None:
-        first = projects[0].split("@", 1)[0]
-        parts = first.split("/")
-        if len(parts) != 2 or not all(parts):
-            c.refuse("spawn --on new: %s is a registry name, whose checkout only its registry places: name the "
-                     "session's directory on the VM with --cwd" % projects[0], sminos.EXIT_USAGE)
-        owner, repo = parts
-    else:
-        found = github_repo(checkout_url(cwd))
-        if found is None:
-            c.refuse("spawn --on: %s is in no repository whose origin is on GitHub, so the session's directory on %s "
-                     "cannot be derived: name it with --cwd" % (cwd, c.a.on), sminos.EXIT_USAGE)
-        owner, repo = found
+    found = github_repo(checkout_url(cwd))
+    if found is None:
+        c.refuse("spawn --on: %s is in no repository whose origin is on GitHub, so the session's directory on %s "
+                 "cannot be derived: name it with --cwd" % (cwd, c.a.on), sminos.EXIT_USAGE)
+    owner, repo = found
     return "%s/%s" % (CHECKOUTS, repo), ("github.com/%s/%s" % (owner, repo)).lower()
-
 
 def child_env():
     """This process's environment, with the directory of sminos's own
@@ -856,18 +757,11 @@ def run_devcloud(c, args, stdin=None, timeout=None, keep_err=False, vm=None, non
     threads = sminos.threads_module()
     lines, err, pumps, proc = [], [], [], None
     mark = "%s %s " % (OUTCOME, nonce) if nonce else None
-    up = args[:2] == ["vm", "up"]
 
     def pump_out():
         for raw in proc.stdout:
             line = raw.decode("utf-8", "replace").rstrip("\n")
             lines.append(line)
-            if up and (m := READY_RE.fullmatch(line)):
-                c.ready.append(m.group(1))
-            if up and (m := CREATED_RE.fullmatch(line)):
-                c.created.append(m.group(1))
-            if up and line.startswith(CAPS_LINE):
-                c.past_caps = True
             if mark is None or not line.startswith(mark):
                 sys.stdout.write(line + "\n")
                 sys.stdout.flush()
@@ -875,8 +769,6 @@ def run_devcloud(c, args, stdin=None, timeout=None, keep_err=False, vm=None, non
     def pump_err():
         for raw in proc.stderr:
             text = raw.decode("utf-8", "replace")
-            if up and (m := DELETED_RE.fullmatch(text.rstrip("\n"))):
-                c.deleted.add(m.group("cap") or m.group("failed"))
             if keep_err:
                 err.append(text)
             sys.stderr.write(text)
@@ -945,45 +837,36 @@ def closed(files):
             f.close()
 
 
-def make_vm(c, projects):
-    """(h): `devcloud vm up` for `new`; the host its `ready` line names.
-    Each value is one `--flag=value` word, so that devcloud's parser reads
-    one that opens with `-` (a label `-review`) as the value it is."""
-    a = c.a
-    args = ["--enroll", "--keep", "--expect-creator=%s" % c.session[:8]]
-    if LABEL_RE.fullmatch(a.alias):
-        args.append("--label=%s" % a.alias)
-    for p in projects:
-        args.append("--project=%s" % p)
-    if a.vm_confirmed:
-        args.append("--confirmed")
-    sminos.note("making a VM (a few minutes; devcloud's own lines follow): devcloud vm up %s" % shlex.join(args))
-    code, _, _, _, _ = run_devcloud(c, ["vm", "up"] + args, keep_err=True)
-    if code != 0:
-        # A VM made with --keep has no lease to bound it: what may exist is said (Call.refuse).
-        c.up_exit = code
-        c.refuse("spawn --on new: devcloud vm up exited %d; its own lines above say why, and what became of any VM it "
-                 "made. Nothing was spawned%s" % (code, ". The cap is the person's: after their yes to this exact "
-                                                       "request, pass --vm-confirmed" if code == 4 else ""), code)
-    if len(c.ready) != 1:
-        c.refuse("spawn --on new: devcloud vm up succeeded and did not name one host where sminos reads it: find the "
-                 "VM with devcloud vm ls, then sminos spawn --on <name>")
-    c.made = c.ready[0]
-    return c.made
-
-
 def carried(a, directory):
     """The VM side's flags: the directory, the mode, and each carried flag
     given, each value as one `--flag=value` word, so that a value the
     Mac's parser took (`--brief=--review`) is not read there as a flag."""
     out = ["--cwd=%s" % directory, "--permission-mode=%s" % a.permission_mode]
-    for flag, value in (("--role", a.role), ("--brief", a.brief), ("--worktree", a.worktree or None),
-                        ("--model", a.model), ("--effort", a.effort)):
+    for flag, value in (("--brief", a.brief), ("--worktree", a.worktree or None),
+                        ("--model", a.model), ("--effort", a.effort),
+                        ("--agent", getattr(a, "agent", None) or None)):
         if value is not None:
             out.append("%s=%s" % (flag, value))
     for stamp in a.stamp or []:
         out.append("--stamp=%s" % stamp)
     return out
+
+
+def _implicit_channel_refused(d, err):
+    """Whether a definite pre-launch VM refusal (verdict == 'refused') came from
+    hold_to_channels, so implicit single-channel inheritance may fall back once
+    to an unplaced spawn without retrying any launch or non-channel refusal."""
+    why = d.get("why")
+    if why == "welcome-unknown":
+        return True
+    if why == "other":
+        low = str(err or "")
+        return any(m in low for m in (
+            "endpoint serves no channels",
+            "has retired channel ",
+            "does not carry the log of channel ",
+        ))
+    return False
 
 
 def remote(c, vm, request, directory, enrolled):
@@ -1007,15 +890,11 @@ def remote(c, vm, request, directory, enrolled):
         if waited_on[-1] == "welcome-unknown":
             c.refuse("spawn --on: %s's sminos had kept no welcome of its endpoint within %d minutes, so whether it "
                      "serves channels is not known: no thread was opened there. devcloud vm ssh %s -- sminos daemon "
-                     "status shows its uplink; once it is connected, spawn the seat again with --on %s (keep the "
-                     "alias, the task and each --channel; leave out --vm-project and --vm-confirmed, which only a "
-                     "new VM takes) and it opens it" % (vm, round(wait / 60), vm, vm), EXIT_LATER)
-        if waited_on[-1] == "spawner-unknown":
-            c.refuse("spawn --on: %s had not read this session from the project's log within %d minutes (it is "
-                     "still downloading the log): no thread was opened there. Once it has, sminos spawn --on %s "
-                     "opens it" % (vm, round(wait / 60), vm), EXIT_LATER)
-        c.refuse("spawn --on new: %s did not enroll within %d minutes: nothing was spawned. Once sminos "
-                 "machines lists it, sminos spawn --on %s spawns there" % (vm, round(wait / 60), vm))
+                     "status shows its uplink; once it is connected, spawn the thread again with --on %s (keep the "
+                     "alias, the task and each --channel) and it opens it" % (vm, round(wait / 60), vm, vm), EXIT_LATER)
+        c.refuse("spawn --on: %s had not read this session from the project's log within %d minutes (it is "
+                 "still downloading the log): no thread was opened there. Once it has, sminos spawn --on %s "
+                 "opens it" % (vm, round(wait / 60), vm), EXIT_LATER)
     while True:
         if deadline is not None:
             wait_over(deadline - time.monotonic())   # past the wait's end, before the route back: the end is said
@@ -1057,21 +936,26 @@ def remote(c, vm, request, directory, enrolled):
             unknown(c, vm, d, code, err)
         if verdict == "ok":
             break
+        if c.channels and c.channels_implicit and _implicit_channel_refused(d, err):
+            names = ", ".join(ch["name"] for ch in c.channels)
+            sminos.note("%s could not place inherited channel (%s); spawning unplaced instead" % (vm, names))
+            c.channels = None
+            c.channels_implicit = False
+            c.reaching = None
+            request = {k: v for k, v in request.items() if k != "channels"}
+            continue
         if d["why"] not in WAITED_ON:
             c.refuse("spawn --on: %s's sminos answered exit %d; its line above says why, and what, if anything, exists "
                      "there" % (vm, d["exit"]), d["exit"])
         c.reaching = None   # it answered that it is not enrolled, or has not read the spawner: nothing was spawned
-        if d["why"] == "not-enrolled" and not c.new:
+        if d["why"] == "not-enrolled":
             c.refuse("spawn --on: %s is not enrolled in the org (no endpoint on it has been welcomed: a host made "
                      "without the MAWS project, or one whose enrollment has not finished; devcloud vm ssh %s -- "
                      "devcloud status shows its maws step), so no other machine would see a session there: nothing "
                      "was spawned" % (vm, vm))
         if deadline is None:
             deadline = time.monotonic() + wait
-            if d["why"] == "not-enrolled":
-                sminos.note("%s is up and not enrolled in the org yet: waiting up to %d minutes for its endpoint (the "
-                            "host tries again every 5), then spawning" % (vm, round(wait / 60)))
-            elif d["why"] == "welcome-unknown":
+            if d["why"] == "welcome-unknown":
                 sminos.note("%s's sminos has kept no welcome of its endpoint yet (a machine enrolled moments ago "
                             "keeps it once its uplink connects): waiting up to %d minutes for it, then spawning"
                             % (vm, round(wait / 60)))
@@ -1109,14 +993,6 @@ def remote(c, vm, request, directory, enrolled):
               % (line, d["session"] if c.channels else d["session"][:8], d["machine"]), flush=True)
     if c.channels:
         said_placements(c, d)
-    if c.made is not None:
-        sminos.note(c.kept()[len(". The VM "):] + ", and it sends a notice after three idle days")
-        # Only where the session runs in the checkout the branch was derived for, which an explicit --cwd or a
-        # --worktree need not be.
-        if c.checked is not None and in_checkout(d["cwd"], c.checked[2]) and d["head"] and d["head"] != c.checked[1]:
-            # Read after the job started, the VM's HEAD shows a difference, not its cause.
-            sminos.note("the VM's checkout is at %s, not at %s, the commit origin's %s was at when it was checked"
-                        % (d["head"], c.checked[1], c.checked[0]))
     sys.exit(0)
 
 
@@ -1163,14 +1039,6 @@ def said_placements(c, d):
                         % (label, name, machine, words(p["state"], p["why"]), p["id"], session, machine))
 
 
-def in_checkout(cwd, checkout):
-    """Whether the VM's `cwd` is `checkout` (`~/…`, from the VM's home, which
-    this machine does not know: the same path below some home)."""
-    rel = checkout[2:] if checkout.startswith("~/") else None
-    cwd = cwd.rstrip("/")
-    return cwd == checkout.rstrip("/") if rel is None else cwd.endswith("/" + rel.rstrip("/"))
-
-
 def unknown(c, vm, reason, code, err):
     """Row 29, with row 24's note after it; exits."""
     words = ("spawn --on: the outcome on %s is not known (%s): a session may or may not have started there%s"
@@ -1179,7 +1047,7 @@ def unknown(c, vm, reason, code, err):
         words += ". What devcloud or the host printed above may say why"
         if code == 2:
             words += ". It ended with a usage error, so its sminos may predate this call"
-    sys.stderr.write("sminos: %s%s\n" % (words, c.kept()))
+    sys.stderr.write("sminos: %s\n" % words)
     if "devcloud vm: no VM named" in err and is_org_machine(vm):
         sminos.note("%s is a machine of this org that devcloud has no host for. If it is a Mac: a session is not opened "
                     "on a Mac from another machine in this version, since a Mac's login keychain is closed to an ssh "

@@ -31,8 +31,6 @@ ARGV = {
     "send": ["send", "peer", "-"],
     "spawn": ["spawn", "helper", "-", "--brief", "owns the parser"],
     "steer": ["steer", "peer", "-"],
-    "resume": ["resume", "helper", "-"],
-    "fill": ["fill", "helper", "-"],
     "compact": ["compact", "peer", "-"],
 }
 
@@ -83,6 +81,10 @@ class StdinBodies(unittest.TestCase):
         self.assertEqual((a.alias, a.task, a.brief), ("helper", "the task", "owns the parser"))
         a = self.run_main(["say", "--org", "-"], b"to everyone\n")
         self.assertEqual((a.text, a.org), ("to everyone", True))
+        a = self.run_main(["say", "--to", "@peer", "-"], b"opaque body\n")
+        self.assertEqual((a.text, a.to), ("opaque body", ["@peer"]))
+        a = self.run_main(["spawn", "-", "--brief", "parser work"], b"task on stdin\n")
+        self.assertEqual((a.alias, a.task, a.brief), ("", "task on stdin", "parser work"))
 
     def test_only_one_line_ending_is_taken(self):
         self.assertEqual(self.run_main(["say", "-"], b"a\n\n").text, "a\n")

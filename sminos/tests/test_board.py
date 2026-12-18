@@ -41,6 +41,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 from test_threads import records, sminos, threads  # noqa: E402,F401
 from test_threads_ended import Ending  # noqa: E402
 from test_threads_stopped import wait_for  # noqa: E402
+from seat_fixture import seed_seat  # noqa: E402
 
 CLEARED_HOOK = os.path.join(os.path.dirname(HERE), "hooks", "smns-cleared.sh")
 ENROLLED = {"machine": "testhost", "org": "org-1", "url": ""}
@@ -312,10 +313,8 @@ class Retire(Board):
 
     def spawned(self, alias="w1"):
         sid, _ = self.session()
-        code, out = self.cli("seat", "add", "g", alias, "--session", sid)
-        self.assertEqual(code, 0, out)
-        seat = next(s for s in sminos.seats() if s["alias"] == alias)
-        return sid, seat["seat_id"], "g/" + alias
+        seat_id = seed_seat("g", alias, session=sid, cwd=self.root)
+        return sid, seat_id, "g/" + alias
 
     def assert_one_settle_after_the_end(self, tid, gone):
         calls = self.settle_calls()

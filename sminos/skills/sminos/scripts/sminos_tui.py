@@ -9,7 +9,7 @@ send line being typed, or a short flash message.
 Everything that decides is a pure function over one `state` dict:
 handle_key() is the whole keymap, paint() draws a state onto any Screen.
 Effects live behind an Actions object — RealActions opens tmux windows and
-runs `sminos send`; HeadlessActions records what it would have done — so the
+runs `sminos say --to`; HeadlessActions records what it would have done — so the
 same code runs under curses and under `sminos tui --headless --keys …` (the
 test surface). Nothing here writes to the registry.
 """
@@ -38,7 +38,7 @@ HELP_LINES = [
     "home / end — first / last root box",
     "enter — on a member: open its conversation (claude attach) in a new tmux window, or switch to that window if it is open",
     "enter — on a project: collapse / expand its members",
-    "s — type a message for the focused member; enter sends it (sminos send: a live member over its inbox socket, a stopped seat resumed), esc cancels",
+    "s — type a message for the focused member; enter sends it (sminos say --to: a live member over its inbox socket, a stopped thread woken), esc cancels",
     "b — toggle the bottom panel: member detail ↔ the focused project's chat",
     "tab — move the keys into the chat list (enter opens a message, tab back)",
     "a — show / hide stopped, retired and gone members",
@@ -308,11 +308,11 @@ def handle_key(state, key, actions):
             flash(state, "move to a member to send it a message")
         elif node["state"] == "gone":
             ref = seat_name(node)
-            flash(state, "%s is gone — no transcript for its session on this machine; sminos fill %s \"<task>\" or "
-                  "sminos retire %s" % (node["label"], ref, ref))
+            flash(state, "%s is gone — no transcript for its session on this machine; sminos retire %s or spawn a "
+                  "fresh thread" % (node["label"], ref))
         elif node["state"] in ("vacant", "retired"):
-            flash(state, "%s is %s — nothing to send to; sminos fill %s \"<task>\" fills it" % (
-                node["label"], node["state"], seat_name(node)))
+            flash(state, "%s is %s — nothing to send to; start a new thread with sminos spawn" % (
+                node["label"], node["state"]))
         else:
             # A stopped seat too: the send resumes it.
             state["input"], state["input_target"] = "", (node["id"], node["name"], node["project"])
@@ -333,8 +333,8 @@ def handle_key(state, key, actions):
 
 
 def seat_name(node):
-    """What a hint names a member by, for the operator to type: a seat's
-    group/alias (what `fill` takes), else its session id."""
+    """What a hint names a member by, for the operator to type: a thread's
+    group/alias, else its session id."""
     seat = node["seat"]
     return "%s/%s" % (seat["group"], seat["alias"]) if seat else node["ref"]
 
@@ -344,7 +344,7 @@ def attach_target(node):
     if node["kind"] != "seat":
         return "", "move to a member to open its conversation"
     if node["state"] == "vacant":
-        return "", "%s is vacant — no session to attach; sminos fill %s \"<task>\"" % (node["label"], seat_name(node))
+        return "", "%s is vacant — no session to attach" % node["label"]
     if node["seat"] is None and not node.get("short"):
         if not node["member"]["local"]:
             return "", "%s is on %s — attach to it there" % (node["label"], node["member"]["machine"])
@@ -355,8 +355,8 @@ def attach_target(node):
     return node["short"], ""
 
 
-def send_argv(node, text):
-    return [sminos.LAUNCHER, "send", node["ref"], text]
+def send_argv(node, text=None):
+    return [sminos.LAUNCHER, "say", "--to", "@" + node["ref"], "-"]
 
 
 def first_line(p):
@@ -364,9 +364,30 @@ def first_line(p):
     return out.splitlines()[0] if out else "rc=%d" % p.returncode
 
 
+def format_send_outcome(p):
+    """Format the TUI flash/action message from `sminos say --to`, surfacing the
+    recipient outcome line instead of only the leading `recorded ...` receipt, and
+    distinguishing recorded-but-failed sends from pre-write `nothing was sent` refusals."""
+    out_lines = [ln.strip() for ln in (p.stdout or "").splitlines() if ln.strip()]
+    err_lines = [ln.strip() for ln in (p.stderr or "").splitlines() if ln.strip()]
+    outcome_lines = [ln for ln in out_lines if not ln.startswith("recorded ") and ln != "nothing was sent"]
+    if p.returncode == 0:
+        if outcome_lines:
+            return outcome_lines[-1]
+        return out_lines[-1] if out_lines else (err_lines[-1] if err_lines else "sent")
+    if "nothing was sent" in out_lines:
+        reason = err_lines[-1] if err_lines else "nothing was sent"
+        return "not sent: %s" % reason
+    detail = (outcome_lines[-1] if outcome_lines
+              else err_lines[-1] if err_lines
+              else out_lines[-1] if out_lines
+              else "rc=%d" % p.returncode)
+    return "send failed (rc=%d): %s" % (p.returncode, detail)
+
+
 class HeadlessActions:
     """Records decisions instead of touching tmux; `send` still runs the real
-    `sminos send` so a socket stand-in can assert delivery."""
+    `sminos say --to` so a socket stand-in can assert delivery."""
 
     def __init__(self, state):
         self.state = state
@@ -385,8 +406,8 @@ class HeadlessActions:
 
     def send(self, node, text):
         try:
-            p = subprocess.run(send_argv(node, text), capture_output=True, text=True, timeout=60)
-            line, rc = first_line(p), p.returncode
+            p = subprocess.run(send_argv(node, text), input=text, capture_output=True, text=True, timeout=60)
+            line, rc = format_send_outcome(p), p.returncode
         except (OSError, subprocess.SubprocessError) as e:
             line, rc = str(e), -1
         self.state["actions"].append("send %s %s → rc=%d %s" % (node["label"], text, rc, line))
@@ -441,8 +462,8 @@ class RealActions:
 
         def go():
             try:
-                p = subprocess.run(argv, capture_output=True, text=True, timeout=60)
-                st["events"].put(("flash", first_line(p)))
+                p = subprocess.run(argv, input=text, capture_output=True, text=True, timeout=60)
+                st["events"].put(("flash", format_send_outcome(p)))
             except (OSError, subprocess.SubprocessError) as e:
                 st["events"].put(("flash", "send failed: %s" % e))
         threading.Thread(target=go, daemon=True).start()

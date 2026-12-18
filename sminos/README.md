@@ -5,8 +5,7 @@ project is a member that sees the others, messages them (a stopped one is
 woken in the background to read it) and its human, hands work between them,
 and spans machines through a git mirror or a desk hub (reached through the
 machine's MAWS endpoint). A channel gathers threads of several projects: a
-session speaks in it (`sminos say --in <channel>`, or `@<channel>/<alias>`;
-`sminos say --in <channel> "@all …"` reaches its live members), a member
+session speaks in it (`sminos say --to @<channel>/<alias>`, `--broadcast --in <channel>`, or `--log --in <channel>`), a member
 session's message carries a reply line back through the channel (a
 non-member's names its own project; a person's post or a machine notice has
 none), a bare `list` adds the channels the caller belongs to, with their

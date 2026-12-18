@@ -39,14 +39,31 @@ class SendSession(Rig):
         super().setUp()
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
 
+    def seed_seat(self, group, alias, sid, cwd=None):
+        cwd = cwd or self.root
+        seat_id = sid
+        sminos.meta_set(seat_id, {
+            "uuid": seat_id, "current": sid, "short": sid[:8], "name": alias, "alias": alias,
+            "group": group, "role": "", "brief": "", "now": "", "note": "", "task": "",
+            "cwd": cwd, "worktree": "", "model": "", "settings": "", "effort": "",
+            "status": "working", "host": sminos.host_name(), "boot_id": sminos.boot_id(),
+            "created": sminos.now(), "updated": sminos.now(), "turns": "1", "attempts": 1,
+            "history": [],
+        })
+        proj = sminos.seat_project({"cwd": cwd, "group": group})
+        sminos.threads_module().ensure(sid, seat=sminos.reload_seat(seat_id), project=proj)
+        sminos.lifecycle(proj, sid, "joined",
+                         **sminos.joined_fields(alias, "seat", cwd, "", "", seat_id, "", "seat", session=sid))
+        sminos.forget_caches()
+        return seat_id
+
     def seated(self):
         """A live seat with an inbox: (its session, its seat id)."""
         sid, _ = self.live(name="w", inbox=True)
         self.transcript(sid)
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        seat_id = self.seed_seat("g", "w", sid, self.root)
         self.reconcile()
-        return sid, next(s["seat_id"] for s in sminos.seats() if s["alias"] == "w")
+        return sid, seat_id
 
     def messages(self):
         """Every message event any log known here holds."""
@@ -105,7 +122,7 @@ class SendSession(Rig):
                                 "session_kind": "interactive"}) + "\n")
         sminos.forget_caches()
         self.assertTrue(any(m.session == gone and not m.local for m in sminos.view_of(self.p).members))
-        code, out = self.cli("send", gone, "unguarded")
+        code, out = self.cli("say", "--to", "@" + gone, "unguarded")
         self.assertEqual(code, 0, out)
         self.assertEqual(len(self.messages()), 1, "the unguarded send records it for that machine")
         before = self.messages()
@@ -136,13 +153,12 @@ class SendSession(Rig):
         sid, proc = self.opened(inbox=True)
         self.end(proc)
         self.reconcile()
-        said = {}
-        for argv in (("send", sid, "plain"), ("send", "--session", sid, sid, "bound")):
-            code, out = self.cli(*argv)
-            self.assertEqual((code, len(ID_LINE.findall(out))), (0, 1), out)
-            said[argv[1] == "--session"] = re.sub(r":\d+ for ", ":<seq> for ", ID_LINE.sub("", out).strip())
-        self.assertIn("recorded and held", said[True])
-        self.assertEqual(said[True], said[False], "the same held line")
+        code, out = self.cli("send", "--session", sid, sid, "bound")
+        self.assertEqual((code, len(ID_LINE.findall(out))), (0, 1), out)
+        self.assertIn("recorded and held", out)
+        code2, out2 = self.cli("say", "--to", "@" + sid, "via say")
+        self.assertEqual(code2, 0, out2)
+        self.assertIn("held", out2)
         self.assertEqual(len(self.owed_to(sid)), 2, "each owed to the session")
         self.assertEqual(self.inbox(sid), [])
 
@@ -158,12 +174,15 @@ class SendSession(Rig):
         self.assertEqual(code, 0, out)
         self.end(proc)
         self.reconcile()
-        for argv in (("send", "bee", "plain"), ("send", "--session", sid, "bee", "bound"),
+        for argv in (("send", "--session", sid, "bee", "bound"),
                      ("send", "--session", sid, sid, "by its id")):
             with self.subTest(argv=argv):
                 code, out = self.cli(*argv)
                 self.assertEqual(code, 0, out)
                 self.assertRegex(out, r"^recorded [^ ]+:\d+ for bee: %s\nid: [0-9a-f]{8}\n$" % re.escape(LANE_LINE))
+        code, out = self.cli("say", "--to", "@bee", "via say")
+        self.assertEqual(code, 0, out)
+        self.assertIn(LANE_LINE, out)
         self.assertEqual(len(self.owed_to(sid)), 3, "each owed to the session")
         self.assertEqual(self.inbox(sid), [])
 
@@ -171,7 +190,7 @@ class SendSession(Rig):
         """Another installation with a session of the same id is owed nothing of a guarded send, whatever machine
         name either holds: the recipient names this installation's instance id. A plain send names none."""
         sid, _ = self.opened(name="beta", inbox=True)
-        for argv in (("send", "--session", sid, sid, "bound"), ("send", sid, "plain")):
+        for argv in (("send", "--session", sid, sid, "bound"), ("say", "--to", "@" + sid, "plain")):
             code, out = self.cli(*argv)
             self.assertEqual(code, 0, out)
         sminos.forget_caches()
@@ -235,8 +254,7 @@ class SendSession(Rig):
         self.addCleanup(lambda: (server.kill(), server.wait()))
         wait_for(lambda: sminos.socket_ok(sock))
         self.peer_set(proc, nameSource="user", messagingSocketPath=sock)
-        code, out = self.cli("seat", "add", "g", "far", "--session", sid, cwd=other)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("g", "far", sid, other)
         self.reconcile(q)
         seat = next(x for x in sminos.seats() if x["alias"] == "far")
         self.assertEqual(sminos.seat_project(seat).id, q.id, "the seat is the other project's")
@@ -261,8 +279,7 @@ class SendSession(Rig):
         wait_for(lambda: sminos.socket_ok(sock))
         self.peer_set(proc, nameSource="user", messagingSocketPath=sock)
         if seat:
-            code, out = self.cli("seat", "add", "g", name, "--session", sid, cwd=other)
-            self.assertEqual(code, 0, out)
+            self.seed_seat("g", name, sid, other)
         self.reconcile(q)
         return sid, q
 
@@ -313,13 +330,12 @@ class SendSession(Rig):
                 self.assertEqual(code, 2, out)
         self.assertEqual(self.inbox(sid), [])
 
-    def test_a_plain_send_prints_its_id_too(self):
+    def test_a_plain_send_without_session_is_refused(self):
         sid, _ = self.opened(name="beta", inbox=True)
         code, out = self.cli("send", "beta", "hi")
-        self.assertEqual(code, 0, out)
-        got = ID_LINE.findall(out)
-        self.assertEqual(len(got), 1, out)
-        self.assertIn("id=%s]" % got[0], self.inbox(sid)[0])
+        self.assertEqual(code, 2, out)
+        self.assertIn("say --to", out)
+        self.assertEqual(self.inbox(sid), [])
 
 
 if __name__ == "__main__":

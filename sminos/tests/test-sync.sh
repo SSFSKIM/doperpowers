@@ -10,7 +10,7 @@
 # welcome, proves the one-machine cases: a live member that joined under a
 # former name joined again under the new one (also on a connection already
 # open, with the daemon saying once that its session still writes under the
-# former name), the seat, send and retirement after the rename; projects
+# former name), the seat, delivery and retirement after the rename; projects
 # leaving the hub; an arrival whose shape is refused never entering the log
 # and reported up as `rejected`, the positions the endpoint spent, and
 # delivery past them; hello and the machine's presence before any upload on
@@ -286,7 +286,8 @@ printf '{"pid":%s,"sessionId":"%s","name":"mb","nameSource":"derived","kind":"bg
 printf '{"pid":%s,"sessionId":"%s","name":"nb","nameSource":"derived","kind":"interactive","status":"idle","cwd":"%s"}\n' \
   "$RNB_PID" "$RNB" "$RR" > "$HOME/.claude/sessions/nb.json"
 printf '[{"id": "mbshort", "sessionId": "%s", "state": "idle"}]\n' "$RMB" > "$STUB_STATE/agents.json"
-"$SMINOS" seat add rlproj mb --session "$RMB" >/dev/null 2>&1
+python3 -B "$SCRIPT_DIR/seat_fixture.py" rlproj mb --session "$RMB" >/dev/null 2>&1
+"$SMINOS" meta set rlproj/mb short mbshort >/dev/null
 run "$SMINOS" list --json
 assert_contains "$OUT" '"machine": "betaold"' "RL10: the seat mb and the session nb join as betaold"
 assert_equals "$(find "$RLOG" -name 'betaold.*.jsonl' | wc -l | tr -d ' ')" 2 "RL10: beta's log holds its own two writers"
@@ -332,14 +333,14 @@ assert_equals "$(printf '%s\n' "$OUT" | python3 -c 'import json, sys
 print(sorted((r["alias"], r["machine"], r["local"]) for r in json.load(sys.stdin)))')" \
   "[('mb', 'beta', True), ('nb-renamed', 'beta', True)]" "RL10: beta keeps mb and nb-renamed its own"
 
-# ---- the seat, the session, send, retirement and new writers after the
+# ---- the seat, the session, delivery, retirement and new writers after the
 # endpoint's welcome renamed the machine. What reaches a session from this
 # machine's terminal goes on the endpoint's verdict (`words`); the seat's
 # retirement, and the session of a machine now named betaold, are at the end
 # of this file's RL10 cases, which deliver to mb until then.
 echo "RL10: after the rename:"
-run "$SMINOS" send mb "after the rename"
-assert_equals "$RC" 0 "RL10: send reaches the seat"
+run "$SMINOS" say --to @mb "after the rename"
+assert_equals "$RC" 0 "RL10: say --to reaches the seat"
 until_true 200 grep -q "after the rename" "$T/rmb.received" || true
 assert_contains "$(cat "$T/rmb.received")" "after the rename" "RL10: through its inbox"
 assert_equals "$(rq "[f['event']['text'] for c, f in F if f.get('t') == 'words?' and f['event'].get('text') == 'after the rename']")" \
@@ -803,7 +804,8 @@ printf '{"pid":%s,"sessionId":"%s","name":"mb","nameSource":"derived","kind":"bg
 printf '{"pid":%s,"sessionId":"%s","name":"nb","nameSource":"derived","kind":"interactive","status":"idle","cwd":"%s"}\n' \
   "$YNB_PID" "$YNB" "$YRB" > "$HOME/.claude/sessions/nb.json"
 printf '[{"id": "mbshort", "sessionId": "%s", "state": "idle"}]\n' "$YMB" > "$STUB_STATE/agents.json"
-"$SMINOS" seat add syncproj mb --session "$YMB" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" syncproj mb --session "$YMB" >/dev/null
+"$SMINOS" meta set syncproj/mb short mbshort >/dev/null
 run "$SMINOS" list --json
 assert_contains "$OUT" '"machine": "betaold"' "RL10: the seat mb and the session nb join as betaold"
 assert_equals "$(find "$YBLOG" -name '*.jsonl' | sed 's|.*/||; s|\..*||' | sort | uniq -c | awk '{print $2 "=" $1}' | tr '\n' ' ')" "betaold=2 " \

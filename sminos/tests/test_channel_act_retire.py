@@ -45,6 +45,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 
 from channel_act_rig import Door, Killed, door, sminos, threads  # noqa: E402
+from seat_fixture import seed_seat  # noqa: E402
 import sminos_records as records  # noqa: E402
 import test_threads as T  # noqa: E402
 
@@ -699,8 +700,7 @@ class Retire(Door):
         with open(smns, "w") as f:
             json.dump({"project": APP, "name": "app", "hub": {"org": HUB["org"]}}, f)
         sid, proc = self.session(root=tree)
-        code, out = self.cli("seat", "add", "g", "t", "--session", sid, cwd=tree)
-        self.assertEqual(code, 0, out)
+        seed_seat("g", "t", session=sid, cwd=tree, status="idle")
         tid = threads.thread_of(sid)["thread"]
         self.end(proc)
         self.reconcile(self.app)

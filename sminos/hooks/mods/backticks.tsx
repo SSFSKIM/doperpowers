@@ -41,9 +41,9 @@ import type { On } from 'claude-code'
 
 /** The CLI's verbs (its parser's), which mark a sminos word that is no command word as a call. */
 export const VERBS = new Set([
-  'spawn', 'seat', 'fill', 'wake', 'resume', 'send', 'say', 'chat', 'charge', 'join', 'derive', 'name-due', 'record',
+  'spawn', 'halt', 'send', 'say', 'chat', 'charge', 'join', 'derive', 'name-due', 'record',
   'guide', 'project', 'daemon', 'channel', 'hub', 'rpc-query', 'bridge', 'watch', 'steer', 'interrupt', 'stop', 'model',
-  'compact', 'command', 'read', 'decide', 'answer', 'reply', 'sync', 'status', 'retire', 'access', 'share', 'remove',
+  'compact', 'command', 'read', 'decide', 'answer', 'sync', 'status', 'retire', 'access', 'share', 'remove',
   'list', 'find', 'who', 'projects', 'machines', 'chart', 'tui', 'attach', 'migrate', 'meta', 'help',
 ])
 
@@ -600,7 +600,7 @@ export function refusal(span: string): string {
     '  @alias the fix is in `parse()`',
     '  EOF',
     '',
-    'send, spawn, steer, resume, fill and compact take - in the same place. If the substitution was meant, write it $(...).',
+    'spawn, steer and compact take - in the same place. If the substitution was meant, write it $(...).',
   ].join('\n')
 }
 

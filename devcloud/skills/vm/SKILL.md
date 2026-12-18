@@ -11,7 +11,7 @@ like the Macs: the person's home and configuration, credentials from
 Secret Manager, on the tailnet, the named projects cloned under
 `~/Developer/GitHub/`. It is at the desk too, enrolled in the org so that
 other machines see its sessions and they can reach you, only when it is
-made to enroll: by `sminos spawn --on new`, by `up --enroll`, or with
+made to enroll: by `devcloud vm up --enroll`, or with
 the MAWS project under a profile that provisions it. It runs on the Macs
 only; on a host it exits 6.
 
@@ -44,9 +44,7 @@ nobody downs it.
 ## What needs the person's yes
 
 Within the caps a session creates a VM on its own, kept or leased, with
-`devcloud vm up`, or with `sminos spawn --on new`, which also opens the
-session on it (below); there `--vm-confirmed` stands where `--confirmed`
-does, under the same rule. The
+`devcloud vm up`. The
 caps are the person's, in their profile; by default at most 3 VMs made
 without their yes alive at once (across every account and every
 session, kept and leased together), at most 8 vCPU, and no disk added
@@ -59,45 +57,35 @@ it cannot check, so the flag is honest only when they did. Get the
 specification and the hourly price from `--dry-run`, ask the person
 through the ask tool — type, vCPUs, lifetime, price per hour and in
 total — and pass `--confirmed` only on a request identical to what they
-approved. `--on new` always asks for an enrolled, kept VM, so its
-request is `devcloud vm up --dry-run --enroll --keep` with the same
-projects, in the same order and at the same ref. A refusal from the
+approved. A refusal from the
 cloud itself (a quota, a type unavailable) is exit 3: that is not a cap,
 and `--confirmed` does not lift it; choose a smaller type, or tell the
 person.
 
 ## Putting work on it
 
+Host provisioning and session spawning are separate steps: create and
+enroll the VM with `devcloud vm up --enroll` first, then spawn threads on
+it with `sminos spawn --on <name>`.
+
+    devcloud vm up --enroll --label <word> --project owner/repo[@branch]    # make & enroll the VM
     devcloud vm ssh <name> -- 'cd ~/Developer/GitHub/<repo> && make test'   # a command, as the user
-    sminos spawn <alias> - --on <name> [--cwd <path there>] <<'EOF'          # a session on it
-    <the task>
-    EOF
-    sminos spawn <alias> - --on new <<'EOF'                                  # a new VM, and a session on it
+    sminos spawn - --on <name> [--cwd <path there>] <<'EOF'                 # spawn a thread on it
     <the task>
     EOF
 
-`--on <name>` opens a seat on an enrolled VM, in its checkout of your
-repository unless `--cwd` names another directory. `--on new` makes the
-VM first: enrolled, kept, owned by your thread, with your worktree's
-branch, which must be pushed at its commit (or the projects
-`--vm-project` names). It takes no `--type`, `--account` or `--ttl`: for
-another size or lifetime, make the VM with `devcloud vm up --enroll
---keep --type …` (`--ttl <duration>` in place of `--keep` for a lease),
-then spawn with `--on <name>`. It takes minutes, so run it as a
-background command; devcloud's own lines come through. Only devcloud's
-cap line from `vm up` makes an exit 4 a question for the person. Once a
-VM exists, any refusal or unknown outcome ends with the line that it is
-kept: read the VM's own line above it. Where it reports the alias as
-taken, spawn on that VM under another alias with `--on <name>`; where
-the outcome is not known, look first as the line says, since trying
-again can open a second seat, and do not spawn again because a look
+`--on <name>` opens a thread on an existing, enrolled VM, in its checkout
+of your repository unless `--cwd` names another directory. (`--on new`,
+`--vm-project`, and `--vm-confirmed` were removed; use `devcloud vm up
+--enroll` with `--confirmed` after the person's approval when beyond caps.)
+Where the outcome is not known, look first as the line says, since trying
+again can open a second thread, and do not spawn again because a look
 found nothing: without `--channel` the line's listing reads one project
-and can miss the seat. However it is opened, the seat is a
-session on the VM that the person sees and steers from the desk like any
-other, and its first
-message names you and how to reach you: it reports back the way any seat
-does, with commits pushed, pull requests and `sminos say` to you. Work
-that is not pushed lives only on the VM.
+and can miss the thread. Once opened, the thread is a session on the VM
+that the person sees and steers from the desk like any other, and its first
+message names you and how to reach you: it reports back with commits
+pushed, pull requests, and `sminos say --to` to you. Work that is not
+pushed lives only on the VM.
 
 ## Its end
 

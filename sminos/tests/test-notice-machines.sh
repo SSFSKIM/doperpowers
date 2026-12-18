@@ -281,7 +281,7 @@ rl10_as mac mac
 R1=5b000001-0000-4000-8000-0000000000b1
 R2=5b000002-0000-4000-8000-0000000000b2
 transcript "$R1" "$P"
-run_in "$P" "$SMINOS" seat add team keeper --session "$R1"
+run_in "$P" python3 -B "$SCRIPT_DIR/seat_fixture.py" team keeper --session "$R1"
 assert_rc 0 "$RC" "a seat filled by R1"
 live_session keeper1 "$R1" "$P" bg
 run_in "$P" "$SMINOS" list
@@ -290,7 +290,7 @@ until_true relayed binds "$PP" "${R1:0:8}" "$R1" || true
 rl10_as mac mac
 ended keeper1
 transcript "$R2" "$P"
-run_in "$P" "$SMINOS" seat add team keeper --session "$R2"
+run_in "$P" python3 -B "$SCRIPT_DIR/seat_fixture.py" team keeper --session "$R2"
 assert_rc 0 "$RC" "refilled by R2"
 live_session keeper2 "$R2" "$P" bg
 run_in "$P" "$SMINOS" list

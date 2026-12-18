@@ -47,6 +47,7 @@ import test_threads as T1  # noqa: E402 — its fixtures by module: their own te
 import test_threads_ended as T1_ended  # noqa: E402
 import test_threads_stopped as T1_stopped  # noqa: E402
 from test_threads import Killed, ms_ago, records, sminos, threads  # noqa: E402
+from seat_fixture import seed_seat  # noqa: E402
 import sminos_channels as channels  # noqa: E402
 
 HUB = {"url": "http://127.0.0.1:9", "org": "org-1"}
@@ -187,8 +188,7 @@ class Kept(Life, T1.Sessions):
             sid, _, tid = self.member()
             return sid, tid
         sid, _ = self.session()
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        seed_seat("g", "w", session=sid, cwd=self.root, status="idle")
         return sid, threads.thread_of(sid)["thread"]
 
     def test_a_join_is_restated_in_the_project_moved_to_and_a_join_back_with_another_set(self):

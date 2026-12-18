@@ -666,7 +666,7 @@ assert_contains "$(cat "$SMINOS_HOME/daemon.log" 2>/dev/null)" "the bridge of se
 assert_contains "$(field_of "$L" text)" "[sminos chat ctldemo" "the text is the frame the inbox would carry"
 assert_contains "$(field_of "$L" text)" "read the plan" "with the message"
 assert_equals "$([ -s "$T/rover-inbox" ] && echo framed || echo none)" "none" "and nothing went to the inbox socket"
-set +e; OUT="$(cd "$R" && "$SMINOS" send rover "check the tests" 2>&1)"; RC=$?; set -e
+set +e; OUT="$(cd "$R" && "$SMINOS" send --session "$SID" rover "check the tests" 2>&1)"; RC=$?; set -e
 assert_rc 0 "$RC" "send to a bridged member exits 0"
 L="$(last_op "$T/lines-b" deliver)"
 assert_contains "$(field_of "$L" text)" "[sminos message from human id=" "send's own frame went through the bridge"
@@ -722,7 +722,7 @@ REPLY_LINE="$(tail -2 <<<"$CONTENT" | head -1)"
 assert_equals "$REPLY_LINE" "[To reply, run in Bash: $(cd "$(dirname "$SMINOS")" && pwd -P)/sminos say \"@$P1/5f000005 <your reply>\"]" \
   "its last line says how to answer the sending session: the CLI's path, the sender by project and short"
 assert_equals "$(tail -1 <<<"$CONTENT")" "</cross-session-message>" "closed"
-set +e; OUT="$(cd "$R" && CLAUDE_CODE_SESSION_ID="$PEER_SID" "$SMINOS" send rover "a peer's direct word" --from scout 2>&1)"; RC=$?; set -e
+set +e; OUT="$(cd "$R" && CLAUDE_CODE_SESSION_ID="$PEER_SID" "$SMINOS" send --session "$SID" rover "a peer's direct word" --from scout 2>&1)"; RC=$?; set -e
 assert_rc 0 "$RC" "a peer's send to a bridged member exits 0"
 assert_equals "$(count_op "$T/lines-b" deliver)" "$N" "and does not use the bridge either"
 until_true 100 grep -q "direct word" "$T/rover-inbox" || true

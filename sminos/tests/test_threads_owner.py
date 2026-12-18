@@ -339,8 +339,7 @@ class Owned(Owner):
         self.assertNotEqual(sminos.reload_seat(seat_id)["status"], "retired")
 
     def test_a_vacant_seat_is_retired_with_no_question_asked(self):
-        code, out = self.cli("seat", "add", "g", "v")
-        self.assertEqual(code, 0, out)
+        self.seed_seat("v")
         self.standin(exit=1, stderr="never asked")
         code, out = self.cli("retire", "g/v")
         self.assertEqual(code, 0, out)
@@ -350,8 +349,7 @@ class Owned(Owner):
 
 
     def test_a_seat_filled_while_devcloud_was_asked_is_not_retired(self):
-        code, out = self.cli("seat", "add", "g", "v")
-        self.assertEqual(code, 0, out)
+        self.seed_seat("v")
         seat_id = next(s["seat_id"] for s in sminos.seats() if s["alias"] == "v")
         sid, _ = self.session(name="v")
         real = sminos.owner_guard
