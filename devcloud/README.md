@@ -753,7 +753,7 @@ The host's owner is the session that runs `up` (`sminos who --session`), and
 its descriptor names that session's project by its id where `sminos who
 --thread` answers for that very session, a thread of this machine that has
 not ended (else by its name, as before; it never refuses an `up`). Two flags
-are what `sminos spawn --on new` asks for, each checked before the reaper's
+support automated enrollment, each checked before the reaper's
 run and any provider call, `--dry-run` too: `--enroll` makes a host that
 joins the org, the MAWS project added after those named when none of them
 provisions it, and is exit 3 under a profile whose `[desk]` names no

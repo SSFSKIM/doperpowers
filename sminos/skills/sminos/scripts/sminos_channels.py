@@ -2584,7 +2584,7 @@ def _sender_now(channel, session):
     return t["thread"], held
 
 
-def speak(channel, a, session, tags):
+def speak(channel, a, session, tags, on_append=None, held_out=None):
     """The door (§2): a say that names a channel, by `--in` or by a tag's
     qualifier, from a session or a person at a terminal (`session` ""). It
     decides, before anything is appended: the form (no selector beside it);
@@ -2665,8 +2665,9 @@ def speak(channel, a, session, tags):
                 recipients.append(r)
                 rows[r["thread"]] = (p, m)
     else:
+        body_only = bool(getattr(a, "body_only", False))
         au = sminos.audience_module()
-        run = au.leading_run(a.text)[0]
+        run = [] if body_only else au.leading_run(a.text)[0]
         outs, held, skipped = {}, [], False
         for i, t in enumerate(inside):
             where, p, m, _ = reach_in(channel, t["name"], t["short"], at="@", how=True,
@@ -2701,7 +2702,7 @@ def speak(channel, a, session, tags):
                        sminos.EXIT_UNKNOWN)
         if tags and not recipients and not outs:
             sminos.die(NONE_ADDRESSED % channel.name, sminos.EXIT_UNKNOWN)
-        if skipped:
+        if skipped and not body_only:
             # A row given no entry has no tag in the text either, on either route (in the channel, or directly to a
             # thread that left it): a stream splitter rebuilds the text only for several audiences, and one
             # audience's event would name the row it skipped.
@@ -2719,10 +2720,11 @@ def speak(channel, a, session, tags):
                     draws.append([])
                     at = len(direct) - 1
                 draws[at].append(place)
-            sminos.say_into(a, dest, home, session, sender, writer, kind, direct, False, draws, told=told)
+            sminos.say_into(a, dest, home, session, sender, writer, kind, direct, False,
+                            None if body_only else draws, told=told, on_append=on_append, held_out=held_out)
             return
-        raws = held
-    if not tags and not session and a.notice is None:
+        raws = None if body_only else held
+    if not tags and not session and a.notice is None and not getattr(a, "body_only", False):
         # An untagged post with no session and no --notice (a person's at a terminal of this machine, or a script's)
         # is addressed to the lead (CH2's M8, §5),
         # read here, where it is written; a session's, and a machine's notice, stay untagged.
@@ -2743,7 +2745,8 @@ def speak(channel, a, session, tags):
         fields["from_project"] = home.id   # the sender's own project, where a reply finds it (C5)
     said = Said(fields, outsider, NOT_A_MEMBER % (channel.name, home.name) + (SELF_ADD % channel.name if _may_self_add(session) else "")
                 if outsider else "", rows)
-    sminos.say_into(a, channel, home, session, sender, writer, kind, recipients, wake, raws, said=said)
+    sminos.say_into(a, channel, home, session, sender, writer, kind, recipients, wake, raws, said=said,
+                    on_append=on_append, held_out=held_out)
 
 
 def owing_for(channel, thread):
