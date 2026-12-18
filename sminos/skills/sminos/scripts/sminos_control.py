@@ -373,7 +373,8 @@ def agent_refusal(status, out):
 def deliver_agent(session, agent, text, project=None, event=None, thread=None):
     """Post peer-tell only after fencing the event in the locked log.
     True on delivery, a reason to fall back on definite non-delivery,
-    SendFailed('before') if unfenceable, 'after' on an ambiguous answer."""
+    SendFailed('before') if unfenceable, 'after' on an ambiguous answer.
+    An unreadable or existing fence defers the pass without counting a failure."""
     if project is None or event is None or not isinstance(event.get("writer"), str) or type(event.get("seq")) is not int:
         raise S.SendFailed("before", "cannot fence delivery to subagent %s without a project and log event" % agent)
     sock = B.endpoint(session)
@@ -384,6 +385,8 @@ def deliver_agent(session, agent, text, project=None, event=None, thread=None):
     dkey = "%s:%s:%d:%s:%s" % (project.id, writer, seq, session, agent)
     try:
         S.delivered_handoff(project, rec_key, writer, seq, "sent?")
+    except (S.PositionsUnread, S.DeliveryUnreadable):
+        raise
     except (OSError, ValueError) as e:
         raise S.SendFailed("before", "could not persist pre-handoff fence for subagent %s: %s" % (agent, e))
     body = {"op": "peer-tell", "agentId": agent, "text": text, "key": dkey}
@@ -406,6 +409,8 @@ def deliver_agent(session, agent, text, project=None, event=None, thread=None):
         reason = "its bridge refused it: %s" % why
     try:
         S.delivered_handoff_clear(project, rec_key, writer, seq)
+    except (S.PositionsUnread, S.DeliveryUnreadable):
+        raise
     except (OSError, ValueError) as e:
         raise S.SendFailed("before", "could not clear pre-handoff fence after refusal for subagent %s: %s" % (agent, e))
     return reason

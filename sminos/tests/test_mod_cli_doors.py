@@ -280,11 +280,33 @@ class ModCliDoorsTest(unittest.TestCase):
         self.assertEqual(rc, sminos.EXIT_UNKNOWN)
         self.assertEqual(json.loads(out)["outcome"], "refused")
 
-    def test_sweep_retries_missing_requester_and_push_without_duplicate_append(self):
+    def test_private_hub_caller_needs_an_outcome_stream_before_launch(self):
+        smns = os.path.join(self.proj_dir, ".smns")
+        sminos.write_json(smns, dict(sminos.json_at(smns), hub={"org": "org-1"}))
+        records = sminos.records_module()
+        records.establish(self.caller_sid, records.default_provenance("launch"))
+        records.set_policy(self.caller_sid, lambda *_: ("private", []))
+
+        rc, out, err = self.run_cli("env", "--json")
+        self.assertEqual(rc, 0, err)
+        [local] = json.loads(out)["hosts"]
+        self.assertFalse(local["start"])
+        self.assertIn("private", local["why"])
+        rc, out, err = self.run_cli("spawn", "--thread", "--alias", "worker", "--", "-", stdin_text="test")
+        self.assertEqual(rc, sminos.EXIT_UNKNOWN, err)
+        self.assertEqual(json.loads(out), {"outcome": "refused", "reason": local["why"]})
+        self.assertFalse(os.path.exists(os.path.join(self.sminos_home, sat.STORE)))
+        self.assertFalse(os.path.exists(os.path.join(self.mock_state, "last_launch.json")))
+
+    def pending_outcome(self, agent=""):
         rid = "1234567890abcdef"
-        sat.write({"id": rid, "session": self.caller_sid, "project": self.proj.id,
+        sat.write({"id": rid, "session": self.caller_sid, "project": self.proj.id, "agent": agent,
                    "answer": "message", "created": time.time(), "alias": "worker",
                    "outcome": {"outcome": "refused", "reason": "test"}})
+        return rid
+
+    def test_sweep_retries_missing_requester_and_push_without_duplicate_append(self):
+        rid = self.pending_outcome()
         with mock.patch.object(sat, "conversation_now", return_value=(None, "moving")):
             sat.duty()
         self.assertIn("moving", sat.read(rid)["tell_error"])
@@ -303,6 +325,7 @@ class ModCliDoorsTest(unittest.TestCase):
         def push(project, member, due):
             self.assertTrue(due)
             sminos.delivered_settle(project, member.session, event["writer"], event["seq"])
+            return {"outcomes": [(event, "sent")], "pending": 0, "delivered": 1}
 
         with mock.patch.object(sminos, "deliver_next", side_effect=push):
             sat.duty()
@@ -310,22 +333,25 @@ class ModCliDoorsTest(unittest.TestCase):
         self.assertNotIn("tell_error", sat.read(rid))
         self.assertEqual([e for e in sminos.log_read(self.proj) if e.get(sminos.SPAWN_MARK) == rid], [event])
 
+    def move_caller(self, project, name):
+        sid = self.caller_sid
+        dest = sminos.make_project("proj-" + name, name, "", self.proj_dir)
+        sminos.project_path(dest, "log")
+        sminos.write_override(sid, dest.id)
+        sminos.retire_moved(project, sid, dest)
+        sminos.lifecycle(dest, sid, "joined", **sminos.joined_fields(
+            self.caller_alias, "session", self.proj_dir, "", "", "", "", "human", session=sid))
+        sminos.forget_caches()
+        return dest
+
     def test_recovery_settles_in_original_log_after_requester_moves(self):
-        sid, rid = self.caller_sid, "1234567890abcdef"
-        sat.write({"id": rid, "session": sid, "project": self.proj.id,
-                   "answer": "message", "created": time.time(), "alias": "worker",
-                   "outcome": {"outcome": "refused", "reason": "test"}})
+        sid, rid = self.caller_sid, self.pending_outcome()
         writer = sminos.writer_id(sid)
         recipient = [{"session": sid, "alias": self.caller_alias}]
         event = sminos.log_append(self.proj, writer, "say", **{
             "from": self.caller_alias, "to": recipient, "text": "original outcome", sminos.SPAWN_MARK: rid})
         # The worker died before pushing; the same writer/seq in beta is unrelated.
-        beta = sminos.make_project("proj-beta", "beta", "", self.proj_dir)
-        sminos.project_path(beta, "log")
-        sminos.write_override(sid, beta.id)
-        sminos.retire_moved(self.proj, sid, beta)
-        sminos.lifecycle(beta, sid, "joined", **sminos.joined_fields(
-            self.caller_alias, "session", self.proj_dir, "", "", "", "", "human", session=sid))
+        beta = self.move_caller(self.proj, "beta")
         other = sminos.log_append(beta, writer, "say", **{
             "from": self.caller_alias, "to": recipient, "text": "unrelated", sminos.SPAWN_MARK: "aaaaaaaaaaaaaaaa"})
         self.assertEqual(event["seq"], other["seq"])
@@ -348,6 +374,144 @@ class ModCliDoorsTest(unittest.TestCase):
         self.assertEqual(sat.read(rid)["told"], {"event": sminos.event_ref(event)})
         self.assertFalse(any(e.get(sminos.SPAWN_MARK) == rid for e in sminos.log_read(beta)))
 
+    def interrupted_outcome(self, rid, project):
+        with mock.patch.object(sminos, "deliver_next", side_effect=SystemExit), self.assertRaises(SystemExit):
+            sat.sweep_one(rid)
+        [event] = [e for e in sminos.log_read(project) if e.get(sminos.SPAWN_MARK) == rid]
+        return event
+
+    def continue_caller(self):
+        successor = str(uuid.uuid4())
+        session_file = os.path.join(self.home, ".claude", "sessions", "%d.json" % os.getpid())
+        sminos.write_json(session_file, dict(sminos.json_at(session_file), sessionId=successor))
+        sminos.lifecycle(self.proj, self.caller_sid, "retired", reason="continued", to=successor)
+        sminos.lifecycle(self.proj, successor, "joined", **sminos.joined_fields(
+            self.caller_alias, "session", self.proj_dir, "", "", "", "", "human", session=successor))
+        sminos.forget_caches()
+        self.assertIn(self.caller_sid, sminos.member_row(self.proj, successor).former)
+        return successor
+
+    def test_outcome_follows_clear_and_retry_prefers_the_successor_event(self):
+        rid = self.pending_outcome()
+        self.interrupted_outcome(rid, self.proj)
+        successor = self.continue_caller()
+        with mock.patch.object(sminos, "socket_ok", return_value=True), \
+                mock.patch.object(sminos.control_module(), "push_live") as push:
+            # A second crash, this time after appending to the successor, must not cause a third append.
+            with mock.patch.object(sminos, "deliver_next", side_effect=SystemExit), self.assertRaises(SystemExit):
+                sat.sweep_one(rid)
+            sat.sweep_one(rid)
+        push.assert_called_once()
+        self.assertEqual(push.call_args.args[1], successor)
+        self.assertIn(rid, push.call_args.args[2])
+        events = [e for e in sminos.log_read(self.proj) if e.get(sminos.SPAWN_MARK) == rid]
+        self.assertEqual(len(events), 2)
+        self.assertEqual(sat.read(rid)["told"], {"event": sminos.event_ref(push.call_args.args[3])})
+
+    def test_recorded_during_clear_is_not_a_push(self):
+        rid = self.pending_outcome()
+        push_event = sminos.push_event
+
+        def race(*args, **kwargs):
+            self.continue_caller()
+            return push_event(*args, **kwargs)
+
+        with mock.patch.object(sminos, "socket_ok", return_value=True), \
+                mock.patch.object(sminos, "push_event", side_effect=race):
+            sat.sweep_one(rid)
+        self.assertNotIn("told", sat.read(rid))
+        with mock.patch.object(sminos, "socket_ok", return_value=True), \
+                mock.patch.object(sminos.control_module(), "push_live") as push:
+            sat.sweep_one(rid)
+        push.assert_called_once()
+        self.assertNotEqual(push.call_args.args[1], self.caller_sid)
+        self.assertIn(rid, push.call_args.args[2])
+        self.assertIn("told", sat.read(rid))
+
+    def test_outcome_already_landed_before_clear_is_not_repeated(self):
+        rid = self.pending_outcome()
+        event = self.interrupted_outcome(rid, self.proj)
+        sminos.delivered_settle(self.proj, self.caller_sid, event["writer"], event["seq"])
+        self.continue_caller()
+        with mock.patch.object(sminos, "frame_landed", return_value=True), \
+                mock.patch.object(sminos, "deliver_next") as deliver:
+            sat.sweep_one(rid)
+        deliver.assert_not_called()
+        self.assertEqual(sat.read(rid)["told"], {"event": sminos.event_ref(event)})
+        self.assertEqual([e for e in sminos.log_read(self.proj) if e.get(sminos.SPAWN_MARK) == rid], [event])
+
+    def test_subagent_outcome_never_follows_clear(self):
+        rid = self.pending_outcome(agent="sub001")
+        event = self.interrupted_outcome(rid, self.proj)
+        self.continue_caller()
+        with mock.patch.object(sminos, "deliver_next") as deliver:
+            sat.sweep_one(rid)
+        deliver.assert_not_called()
+        self.assertNotIn("told", sat.read(rid))
+        self.assertEqual([e for e in sminos.log_read(self.proj) if e.get(sminos.SPAWN_MARK) == rid], [event])
+
+    def test_recover_in_intermediate_log_even_if_append_never_returned(self):
+        rid = self.pending_outcome()
+        beta = self.move_caller(self.proj, "beta")
+        append = sminos.log_append
+
+        def crash(*args, **kwargs):
+            append(*args, **kwargs)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(sminos, "log_append", side_effect=crash), self.assertRaises(KeyboardInterrupt):
+            sat.sweep_one(rid)
+        [event] = [e for e in sminos.log_read(beta) if e.get(sminos.SPAWN_MARK) == rid]
+        gamma = self.move_caller(beta, "gamma")
+        with mock.patch.object(sminos, "socket_ok", return_value=True), \
+                mock.patch.object(sminos.control_module(), "push_live") as push:
+            sat.sweep_one(rid)
+        push.assert_called_once()
+        self.assertEqual(push.call_args.args[4].id, beta.id)
+        self.assertTrue(sminos.settled_already(beta, self.caller_sid, event["writer"], event["seq"]))
+        self.assertFalse(any(e.get(sminos.SPAWN_MARK) == rid for e in sminos.log_read(gamma)))
+        self.assertIn("told", sat.read(rid))
+
+    def test_missing_intermediate_log_defers_without_a_second_append(self):
+        rid = self.pending_outcome()
+        beta = self.move_caller(self.proj, "beta")
+        event = self.interrupted_outcome(rid, beta)
+        gamma = self.move_caller(beta, "gamma")
+        os.remove(os.path.join(beta.home, "project.json"))
+        sminos.forget_caches()
+        sat.sweep_one(rid)
+        rec = sat.read(rid)
+        self.assertNotIn("told", rec)
+        self.assertIn(beta.id, rec["tell_error"])
+        self.assertEqual(rec["tell_event"], {"project": beta.id, "writer": event["writer"], "seq": event["seq"]})
+        self.assertFalse(any(e.get(sminos.SPAWN_MARK) == rid for e in sminos.log_read(gamma)))
+
+    def test_unreadable_or_corrupt_writer_prevents_duplicate_outcome(self):
+        rid = self.pending_outcome()
+        event = self.interrupted_outcome(rid, self.proj)
+        beta = self.move_caller(self.proj, "beta")
+        path = sminos.writer_path(self.proj, event["writer"])
+        os.rename(path, path + ".saved")
+        os.mkdir(path)  # Opening a directory as a file fails even for root.
+        for failure in ("unreadable", "corrupt"):
+            with self.subTest(failure=failure):
+                if failure == "corrupt":
+                    os.rmdir(path)
+                    with open(path, "w") as f:
+                        f.write("{")
+                sminos.forget_caches()
+                sat.sweep_one(rid)
+                self.assertNotIn("told", sat.read(rid))
+                self.assertIn(os.path.basename(path), sat.read(rid)["tell_error"])
+                self.assertFalse(any(e.get(sminos.SPAWN_MARK) == rid for e in sminos.log_read(beta)))
+        os.replace(path + ".saved", path)
+        sminos.forget_caches()
+        with mock.patch.object(sminos, "socket_ok", return_value=True), \
+                mock.patch.object(sminos.control_module(), "push_live") as push:
+            sat.sweep_one(rid)
+        push.assert_called_once()
+        self.assertEqual(push.call_args.args[4].id, self.proj.id)
+
     def test_recovered_outcome_defers_if_delivery_record_is_unreadable(self):
         sid, rid = self.caller_sid, "1234567890abcdef"
         rec = {"id": rid, "session": sid, "project": self.proj.id}
@@ -360,20 +524,27 @@ class ModCliDoorsTest(unittest.TestCase):
             self.assertIn("error", sat.tell(rec))
         push.assert_not_called()
 
-    def test_recovered_unsequenced_or_remote_outcome_nudges_daemon(self):
-        rec = {"id": "1234567890abcdef", "session": self.caller_sid, "project": self.proj.id}
-        member = sminos.member_row(self.proj, self.caller_sid)
-        for seq, local in ((None, True), (1, False)):
-            event = {"seq": seq, "writer": sminos.writer_id(self.caller_sid), "kind": "say",
-                     "to": [{"session": self.caller_sid}], sminos.SPAWN_MARK: rec["id"]}
-            recipient = member._replace(local=local)
-            with self.subTest(seq=seq, local=local), \
-                    mock.patch.object(sat, "conversation_now", return_value=(self.proj, recipient)), \
-                    mock.patch.object(sminos, "member_row", return_value=recipient), \
-                    mock.patch.object(sat, "told_in_log", return_value=(self.proj, event)), \
-                    mock.patch.object(sminos, "nudge_daemon") as nudge:
-                self.assertEqual(sat.tell(rec), {"event": None, "owed": True})
-                nudge.assert_called_once()
+    def test_recovered_queued_outcome_nudges_daemon_without_requeueing(self):
+        rid = self.pending_outcome()
+        with mock.patch.object(sminos, "waits_for_head", return_value=True), \
+                mock.patch.object(sminos, "nudge_daemon", side_effect=SystemExit), self.assertRaises(SystemExit):
+            sat.sweep_one(rid)
+        with mock.patch.object(sminos, "nudge_daemon") as nudge:
+            sat.sweep_one(rid)
+        nudge.assert_called_once()
+        self.assertEqual(sat.read(rid)["told"], {"event": None, "owed": True})
+        self.assertFalse(any(e.get(sminos.SPAWN_MARK) == rid for e in sminos.log_read(self.proj)))
+
+    def test_recovered_remote_outcome_nudges_daemon(self):
+        rid = self.pending_outcome()
+        self.interrupted_outcome(rid, self.proj)
+        recipient = sminos.member_row(self.proj, self.caller_sid)._replace(local=False)
+        with mock.patch.object(sat, "conversation_now", return_value=(self.proj, recipient)), \
+                mock.patch.object(sminos, "member_row", return_value=recipient), \
+                mock.patch.object(sminos, "nudge_daemon") as nudge:
+            sat.sweep_one(rid)
+        nudge.assert_called_once()
+        self.assertEqual(sat.read(rid)["told"], {"event": None, "owed": True})
 
     def test_reaching_address_avoids_reserved_names_and_ambiguous_shorts(self):
         pid, sid = self.proj.id, self.caller_sid
@@ -659,6 +830,19 @@ exit 2
             with mock.patch.object(sreg, "run") as run:
                 sreg.answer("who", {"who": target}, self.caller_sid)
                 run.assert_called_once_with(["who", target])
+
+    def test_registry_exact_seat_and_group_lookup_do_not_reconcile_an_empty_log(self):
+        seat_id = str(uuid.uuid4())
+        sminos.meta_set(seat_id, {"group": "crew", "alias": self.caller_alias, "cwd": self.proj_dir,
+                                  "current": self.caller_sid, "status": "working"})
+        for target in (seat_id, "crew/" + self.caller_alias):
+            with self.subTest(target=target):
+                shutil.rmtree(os.path.join(self.proj.home, "log"), ignore_errors=True)
+                sminos.forget_caches()
+                rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps({"who": target}))
+                self.assertEqual(sminos.log_read(self.proj), [], out + err)
+                self.assertEqual(rc, sminos.EXIT_UNKNOWN, out + err)
+                self.assertIn(self.caller_sid, err)
 
     def test_discovery_does_not_join_an_unrecorded_live_session_or_migrate(self):
         fork = sminos.sibling_module("sminos_fork")

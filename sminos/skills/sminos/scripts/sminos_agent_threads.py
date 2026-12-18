@@ -320,8 +320,12 @@ def caller_spawn_refusal(sid, *, home=..., runs=None):
         return "SpawnThread requires a valid session (CLAUDE_CODE_SESSION_ID)"
     if home is ...:
         home = sminos.caller_project(sminos.caller_seat())
-    if home is None or sminos.member_row(home, sid) is None:
+    member = sminos.member_row(home, sid) if home is not None else None
+    if member is None:
         return "this session is not a member of a sminos project here, so spawn outcomes and replies could not reach it"
+    _, refusal = sminos.stream_choice(home, sid, [{"session": sid, "alias": member.alias}], "spawn outcome")
+    if refusal is not None:
+        return refusal[0]
     if not (daemon_runs() if runs is None else runs) and not interactive(sid):
         return ("this session runs in the background and no sminos daemon runs on this machine, so an async spawn "
                 "outcome could not be delivered: start the daemon (`sminos daemon install`), or spawn from an interactive session")
@@ -819,12 +823,80 @@ def conversation_now(rec):
     return got if got is not None else (None, "not listed in any local project")
 
 
-def told_in_log(rec, logs, sessions):
+def outcome_logs(rec, dest):
+    """Every possible append site, including a project the caller moved through between sweeps."""
+    logs = {}
+    event = rec.get("tell_event")
+    recorded = [event["project"]] if event else []
+    recorded.extend(rec.get("tell_logs", ()))
+    for pid in dict.fromkeys(recorded):
+        project = sminos.known_project(pid)
+        if project is None:
+            raise sminos.PositionsUnread("cannot check spawn outcome in project %s" % pid)
+        logs[pid] = project
+    home = sminos.known_project(rec["project"])
+    if home is not None:
+        logs[home.id] = home
+    logs[dest.id] = dest
+    return logs.values()
+
+
+def told_in_log_strict(rec, logs, sessions):
+    """An unread writer may hide an append. Unlike log_read, never infer absence from a partial read."""
+    matches = []
     for p in logs:
-        for e in sminos.log_read(p):
-            if e.get(SPAWN_MARK) == rec["id"] and sminos.writer_session(e["writer"]) in sessions:
-                return p, e
-    return None, None
+        directory = os.path.join(p.home, "log")
+        try:
+            names = os.listdir(directory)
+        except FileNotFoundError:
+            continue
+        except OSError as err:
+            raise sminos.PositionsUnread("cannot list %s: %s" % (directory, err)) from err
+        for name in sorted(names):
+            if name.startswith(".") or not name.endswith(".jsonl"):
+                continue
+            path = os.path.join(directory, name)
+            try:
+                with open(path, "rb") as f:
+                    for n, line in enumerate(f, 1):
+                        if not line.strip():
+                            continue
+                        e = sminos.parse_event(line)
+                        if e is None:
+                            raise sminos.PositionsUnread("invalid event in %s:%d" % (path, n))
+                        if e.get(SPAWN_MARK) == rec["id"] and sminos.writer_session(e["writer"]) in sessions:
+                            matches.append((p, e))
+            except OSError as err:
+                raise sminos.PositionsUnread("cannot read %s: %s" % (path, err)) from err
+    return sorted(matches, key=lambda pair: pair[1]["ts"])
+
+
+def append_outcome(rec, dest, member):
+    """Persist the log before the append: a worker can die before it learns the event's sequence."""
+    def save(**fields):
+        def note(r):
+            r.update(fields)
+            return True
+        if not update(rec["id"], note):
+            raise sminos.PositionsUnread("cannot update spawn request %s" % rec["id"])
+        rec.update(fields)
+
+    to = {"session": member.session, "alias": member.alias}
+    text = outcome_text(rec)
+    if rec.get("agent"):
+        to["agent"] = rec["agent"]
+        text = "%s\n%s" % (sminos.agent_label(rec["agent"]), text)
+    fields = {"from": member.alias, "to": [to], "text": text, SPAWN_MARK: rec["id"]}
+    save(tell_logs=list(dict.fromkeys([*rec.get("tell_logs", ()), dest.id])))
+    sminos.note_transcripts([member.session])
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            e = sminos.addressed_append(dest, member.session, [to], "say", fields, "spawn outcome")
+    except SystemExit as exc:
+        raise sminos.PositionsUnread(said(err.getvalue(), exc)) from exc
+    save(tell_event={"project": dest.id, "writer": e["writer"], "seq": e["seq"]})
+    return e
 
 
 def tell_if_owed(rid):
@@ -859,47 +931,63 @@ def tell(rec):
     if dest is None:
         return {"error": "the conversation of session %s is not currently in a local project (%s)"
                 % (rec["session"][:8], member)}
-    home = sminos.known_project(rec["project"])
-    sessions = {rec["session"], member.session, *member.former}
-    logs = list({p.id: p for p in (home, dest) if p is not None}.values())
-    found_proj, e = told_in_log(rec, logs, sessions)
-    if e is None:
-        found_proj = dest
-        to = {"session": member.session, "alias": member.alias}
-        text = outcome_text(rec)
-        if rec.get("agent"):
-            to["agent"] = rec["agent"]
-            text = "%s\n%s" % (sminos.agent_label(rec["agent"]), text)
-        try:
-            [(e, _)] = sminos.say_appends(dest, member.session, "say", [to], text, None, member.alias,
-                                          extra={SPAWN_MARK: rec["id"]})
-        except Exception as err:  # noqa: BLE001
-            return {"error": "not recorded: %s: %s" % (type(err).__name__, err)}
+    sid = member.session
+    sessions = {sid} if rec.get("agent") else {rec["session"], sid, *member.former}
+    try:
+        matches = told_in_log_strict(rec, outcome_logs(rec, dest), sessions)
+        saved = rec.get("tell_event")
+        if saved and not any(p.id == saved["project"] and e["writer"] == saved["writer"]
+                             and (saved["seq"] is None or e["seq"] == saved["seq"]) for p, e in matches):
+            if saved["seq"] is None:  # accepted into the writer's queue, not yet in the log
+                sminos.nudge_daemon()
+                return {"event": None, "owed": True}
+            return {"error": "cannot find recorded spawn outcome in project %s" % saved["project"]}
+
+        # Prefer the successor's own event if a previous sweep already transferred the outcome.
+        for project, event in matches:
+            if sminos.writer_session(event["writer"]) == sid:
+                return deliver_outcome(project, member, event)
+        for project, event in matches:
+            # A continuation can settle its predecessor's event as recorded without pushing it.
+            old = sminos.writer_session(event["writer"])
+            record = sminos.delivered_load_strict(project, old)
+            if not sminos._owed([event], old, record) and sminos.frame_landed(project, old, event):
+                return {"event": sminos.event_ref(event)}
+        event = append_outcome(rec, dest, member)
+    except sminos.PositionsUnread as err:
+        return {"error": str(err)}
+    except OSError as err:
+        return {"error": "cannot record spawn outcome: %s" % err}
+    return deliver_outcome(dest, member, event)
+
+
+def deliver_outcome(project, member, e):
+    """Writer sequences and their settlements belong to the append log even after the requester moves."""
     if e["seq"] is None:
         sminos.nudge_daemon()
         return {"event": None, "owed": True}
-
-    # A worker may die after appending and the requester may then move.
-    # Writer sequences and their settlements are local to the log of the append.
-    writer_sid = sminos.writer_session(e["writer"])
+    sid = member.session
 
     def owed():
-        record = sminos.delivered_load_strict(found_proj, writer_sid)
-        return sminos._owed([e], writer_sid, record)
+        return sminos._owed([e], sid, sminos.delivered_load_strict(project, sid))
 
     try:
-        if not owed():
-            return {"event": sminos.event_ref(e)}
-        recipient = sminos.member_row(found_proj, writer_sid)
-        if recipient is None and member.local:
-            recipient = member._replace(session=writer_sid)
-        if recipient is not None and recipient.local:
-            sminos.deliver_next(found_proj, recipient, due=True)
-            if not owed():
+        outcome = None
+        pending = owed()
+        if pending:
+            recipient = sminos.member_row(project, sid) or member
+            if not recipient.local:
+                sminos.nudge_daemon()
+                return {"event": None, "owed": True}
+            result = sminos.deliver_next(project, recipient, due=True)
+            outcome = next((status for event, status in result.get("outcomes", [])
+                            if (event["writer"], event["seq"]) == (e["writer"], e["seq"])), None)
+            pending = owed()
+        if not pending:
+            # Another pass can settle it first; a retirement, unlike a move, can discard it instead.
+            settled_elsewhere = outcome is None and not sminos.retired_for_push(project, sid, e)
+            if outcome in sminos.PUSHED or settled_elsewhere or sminos.frame_landed(project, sid, e):
                 return {"event": sminos.event_ref(e)}
-        elif not member.local:
-            sminos.nudge_daemon()
-            return {"event": None, "owed": True}
     except sminos.PositionsUnread as err:
         return {"error": str(err)}
     except Exception:  # noqa: BLE001

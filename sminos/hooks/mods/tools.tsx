@@ -278,19 +278,19 @@ function resolveLocalEndpoint(raw: string, agents: AgentInfo[], callerAgentId: s
     }
     return { to: 'main', key: 'local:main' }
   }
-  const byId = agents.find((a) => a.id === raw)
-  if (byId) {
-    return { to: byId.id, key: `local:agent:${byId.id}` }
+  // Match resume-agent's pin suffix for identity only. SendMessage needs the original spelling.
+  const base = raw.replace(/\s+\[[a-z0-9]+\]$/i, '').trim()
+  for (const address of base === raw ? [raw] : [raw, base]) {
+    const agent = agents.find((a) => a.id === address) ?? agents.find((a) => a.teammateId === address)
+    if (agent) {
+      return { to: raw, key: `local:agent:${agent.id}` }
+    }
+    const byName = agents.filter((a) => a.name === address)
+    if (byName.length === 1) {
+      return { to: raw, key: `local:agent:${byName[0]!.id}` }
+    }
   }
-  const byTeammate = agents.find((a) => a.teammateId === raw)
-  if (byTeammate) {
-    return { to: raw, key: `local:agent:${byTeammate.id}` }
-  }
-  const byName = agents.filter((a) => a.name === raw)
-  if (byName.length === 1) {
-    return { to: raw, key: `local:agent:${byName[0]!.id}` }
-  }
-  return { to: raw, key: `local:raw:${raw}` }
+  return { to: raw, key: `local:raw:${base}` }
 }
 
 async function sminosHintForBareName($: EngineInterface, session: string, bareName: string): Promise<string> {
@@ -671,17 +671,16 @@ export async function runSearchSessions($: EngineInterface, e: SearchSessionsInp
   if (e.here === true) {
     argv.push('--here')
   }
-  if (typeof e.project === 'string' && e.project.trim() !== '') {
-    argv.push('--project', e.project.trim())
-  }
-  if (typeof e.machine === 'string' && e.machine.trim() !== '') {
-    argv.push('--machine', e.machine.trim())
-  }
-  if (typeof e.state === 'string' && e.state.trim() !== '') {
-    argv.push('--state', e.state.trim())
-  }
-  if (typeof e.channel === 'string' && e.channel.trim() !== '') {
-    argv.push('--channel', e.channel.trim())
+  for (const key of ['project', 'machine', 'state', 'channel'] as const) {
+    const value = e[key]
+    if (value === undefined) continue
+    if (typeof value !== 'string' || !value.trim()) {
+      return { deny: `SearchSessions: ${key} must be a non-empty string.` }
+    }
+    if ((key === 'project' || key === 'machine') && !validSelector(value)) {
+      return { deny: `SearchSessions: ${key} cannot contain empty comma-separated items.` }
+    }
+    argv.push(`--${key}`, value.trim())
   }
   if (e.all === true) {
     argv.push('--all')
@@ -728,11 +727,11 @@ export async function runStopThread($: EngineInterface, e: StopThreadInput) {
   if (mode !== 'halt' && mode !== 'retire') {
     return { deny: 'StopThread: mode must be "halt" or "retire".' }
   }
-  if (mode === 'halt' && e.purge === true) {
-    return { deny: 'StopThread: purge is valid only with mode: "retire".' }
+  if (mode === 'halt' && e.purge !== undefined) {
+    return { deny: 'StopThread: purge is only valid with mode: "retire".' }
   }
-  if (mode === 'retire' && e.force === true) {
-    return { deny: 'StopThread: force is valid only with mode: "halt".' }
+  if (mode === 'retire' && e.force !== undefined) {
+    return { deny: 'StopThread: force is only valid with mode: "halt".' }
   }
   if (e.agentId !== undefined && target.toLowerCase() === 'self') {
     return { deny: 'StopThread from a subagent cannot stop or retire its parent main session; finish your turn or call mcp__doperpowers__end_run.' }

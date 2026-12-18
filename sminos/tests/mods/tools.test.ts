@@ -352,6 +352,24 @@ describe('Message', () => {
     expect(engMix.runs[0]!.argv).not.toContain(`@proj/${SESSION}.parent1`)
   })
 
+  test('deduplicates pinned and bare IDs even after the agent leaves the list', async () => {
+    const { $, calls, runs } = mockEngine()
+    const id = 'a1234567890abcdef'
+    const pinned = `${id} [246073]`
+    okOf(await runMessage($, { to: [pinned, id], message: 'hi' }))
+    expect(calls).toEqual([{ tool: 'SendMessage', input: { to: pinned, message: 'hi' } }])
+    expect(runs.length).toBe(0)
+  })
+
+  for (const address of ['parent1', `@p1/${SESSION}.parent1`]) {
+    test(`deduplicates pinned lead and ${address} while preserving the pin on SendMessage`, async () => {
+      const { $, calls, runs } = mockEngine({ agents: [makeAgent('parent1', { name: 'lead' })] })
+      okOf(await runMessage($, { to: ['lead [246073]', address], message: 'hi' }))
+      expect(calls).toEqual([{ tool: 'SendMessage', input: { to: 'lead [246073]', message: 'hi' } }])
+      expect(runs.length).toBe(0)
+    })
+  }
+
   for (const address of [`@p1/"${SESSION}.parent1"`, `@"p1/${SESSION}.parent1"`]) {
     test(`deduplicates local lead and ${address} without a second delivery via sminos`, async () => {
       const { $, calls, runs } = mockEngine({ agents: [makeAgent('parent1', { name: 'lead' })] })
@@ -518,6 +536,23 @@ describe('AgentRegistry, ListEnv, SearchSessions, StopThread', () => {
     expect(runs[0]!.argv.slice(1)).toEqual(['find', '--json', '--read-only', '--', 'auth'])
   })
 
+  test('SearchSessions refuses malformed filters before find can widen the search', async () => {
+    const { $, runs } = mockEngine({ proc: () => ({ exitCode: 0, stdout: '{"matches":[]}' }) })
+    for (const filter of [
+      ...['', ' ', ',', 'a,', ',b', 'a, ,b', null, 12].flatMap(value => [{ project: value }, { machine: value }]),
+      ...['', '  ', null, false].flatMap(value => [{ channel: value }, { state: value }]),
+    ]) {
+      denyOf(await runSearchSessions($, { query: 'auth', ...filter }))
+    }
+    expect(runs.length).toBe(0)
+  })
+
+  test('SearchSessions forwards each valid filter, including comma-separated selectors', async () => {
+    const { $, runs } = mockEngine({ proc: [{ exitCode: 0, stdout: '{"matches":[]}' }] })
+    okOf(await runSearchSessions($, { query: 'auth', project: ' a,b ', machine: ' m,n ', state: ' idle ', channel: ' ops ' }))
+    expect(runs[0]!.argv.slice(4)).toEqual(['--project', 'a,b', '--machine', 'm,n', '--state', 'idle', '--channel', 'ops', '--', 'auth'])
+  })
+
   test('SearchSessions distinguishes exit-4 empty JSON matches from exit-4 invalid scope errors', async () => {
     const eng = mockEngine({
       proc: [
@@ -530,6 +565,13 @@ describe('AgentRegistry, ListEnv, SearchSessions, StopThread', () => {
 
     const badScope = await runSearchSessions(eng.$, { query: 'auth', project: 'bogus' })
     expect(denyOf(badScope)).toContain('no project named bogus')
+  })
+
+  test('StopThread rejects flags for the wrong mode even when set to false', async () => {
+    const { $, runs } = mockEngine()
+    expect(denyOf(await runStopThread($, { target: '@a', mode: 'halt', purge: false }))).toContain('purge')
+    expect(denyOf(await runStopThread($, { target: '@a', mode: 'retire', force: false }))).toContain('force')
+    expect(runs.length).toBe(0)
   })
 
   test('StopThread defaults mode to halt, forwards --from-agent, and enforces safety validations', async () => {

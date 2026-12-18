@@ -1206,6 +1206,75 @@ describe('antigravity main-session Neon ACP', () => {
     expect('error' in missing).toBe(true)
   })
 
+  test('without sminos, Neon advertises and routes native agent messaging and discovery', () => {
+    const catalog = buildHarnessCatalog([
+      { name: 'SendMessage', description: 'Message an agent', mcp: false },
+      { name: 'ListAgents', description: 'List agents', mcp: false },
+    ])
+    const prompt = buildSystemPromptAppend({ catalog }).text
+    const names = catalog.tools.map(t => t.name)
+    for (const [name, toolName, input] of [
+      ['claude_send_message', 'SendMessage', { to: 'worker', message: 'hi' }],
+      ['claude_list_agents', 'ListAgents', {}],
+    ] as const) {
+      expect(names).toContain(name)
+      expect(prompt).toContain(`${toolName} -> ${name}`)
+      expect(mapMcpCallToClaudeTool({ callId: name, name, arguments: input }, catalog))
+        .toEqual({ toolName, input, isFinalToHumanMessage: false })
+    }
+    expect(names).not.toContain('claude_sminos_message')
+    expect(prompt).not.toContain('claude_agent_registry')
+  })
+
+  test('Neon advertises and routes sminos tools separately from the to-human message tool', () => {
+    const mappings = [
+      ['claude_sminos_message', 'Message', { to: ['worker', '@peer'], message: 'hi' }, ['message']],
+      ['claude_spawn_thread', 'SpawnThread', { prompt: 'work', worktree: true, channel: ['ops'] }, ['prompt']],
+      ['claude_agent_registry', 'AgentRegistry', { view: 'subagents', done: 2, states: ['idle'] }, undefined],
+      ['claude_list_env', 'ListEnv', { include_retired: true }, undefined],
+      ['claude_search_sessions', 'SearchSessions', { query: 'auth', project: 'p1' }, ['query']],
+      ['claude_stop_thread', 'StopThread', { target: '@peer', mode: 'retire', purge: true }, ['target']],
+    ] as const
+    const catalog = buildHarnessCatalog([
+      ...mappings.map(([, name]) => ({ name, description: `Host description for ${name}`, mcp: false })),
+      { name: 'mcp__to-human__message', description: 'Report to the human', mcp: true },
+    ])
+    const prompt = buildSystemPromptAppend({ catalog }).text
+    for (const [name, toolName, input, required] of mappings) {
+      const tool = catalog.tools.find(t => t.name === name)
+      expect(tool?.description).toBe(`Host description for ${toolName}`)
+      expect(tool!.inputSchema.required).toEqual(required)
+      const properties = tool!.inputSchema.properties as Record<string, unknown>
+      for (const key of Object.keys(input)) expect(properties[key]).toBeDefined()
+      expect(tool!._meta?.['antigravity/alwaysLoad'] === true).toBe(toolName === 'Message' || toolName === 'SpawnThread')
+      expect(prompt).toContain(`${toolName} -> ${name}`)
+      expect(mapMcpCallToClaudeTool({ callId: name, name, arguments: input }, catalog))
+        .toEqual({ toolName, input, isFinalToHumanMessage: false })
+    }
+    expect(catalog.tools.map(t => t.name)).toContain('claude_message')
+    const report = { text: 'done', final: true }
+    expect(mapMcpCallToClaudeTool({ callId: 'report', name: 'claude_message', arguments: report }, catalog))
+      .toEqual({ toolName: 'mcp__to-human__message', input: report, isFinalToHumanMessage: true })
+    for (const name of ['claude_send_message', 'claude_list_agents']) {
+      expect(catalog.tools.map(t => t.name)).not.toContain(name)
+      expect(prompt).not.toContain(name)
+      expect('error' in mapMcpCallToClaudeTool({ callId: name, name, arguments: {} }, catalog)).toBe(true)
+    }
+  })
+
+  test('the pool can still contain SendMessage when sminos hides it at tool.offer', () => {
+    const catalog = buildHarnessCatalog([
+      { name: 'SendMessage', description: 'Native agent messaging', mcp: false },
+      { name: 'Message', description: 'Message peers', mcp: false },
+    ])
+    expect(catalog.tools.map(t => t.name)).toEqual(['claude_sminos_message'])
+    expect('error' in mapMcpCallToClaudeTool({ callId: 'native', name: 'claude_send_message', arguments: {} }, catalog)).toBe(true)
+    const prompt = buildSystemPromptAppend({ catalog }).text
+    expect(prompt).toContain('Message -> claude_sminos_message')
+    expect(prompt).not.toContain('claude_send_message')
+    expect(prompt).not.toContain('claude_spawn_thread')
+  })
+
   test('synchronizes ACP permission mode via set_mode/mode_set before resuming after EnterPlanMode, and fails cleanly if mode sync fails', async () => {
     const h = makeMainHarness({
       engineMode: 'acceptEdits',
@@ -1437,8 +1506,7 @@ describe('antigravity main-session Neon ACP', () => {
 
     // Unit check: buildSystemPromptAppend deduplicates CLAUDE.md from prompt.context vs messages[0]
     const built = buildSystemPromptAppend({
-      hasToHumanMessage: true,
-      hasHarnessTools: true,
+      catalog: buildHarnessCatalog([{ name: 'mcp__to-human__message', description: 'Report to the human', mcp: true }]),
       promptContextBlocks: [
         { name: 'claudeMd', text: 'Codebase and user instructions are shown below.\n# Repo Rule: Golden Rule' },
         { name: 'currentDate', text: 'Today\'s date is 2026-12-10.' },
@@ -1718,8 +1786,7 @@ describe('antigravity main-session Neon ACP', () => {
       `Attribution for git commits and pull requests you create from here on (this replaces Claude Code's own earlier attribution guidance):\n- End git commit messages with:\n${line}`
     expect(classifySystemReminder(attr('Sminos-Session: a#1'))).toBe('bootstrap')
     const built = buildSystemPromptAppend({
-      hasToHumanMessage: false,
-      hasHarnessTools: false,
+      catalog: buildHarnessCatalog([]),
       messages: [{ role: 'user', content: [{ type: 'text', text: `<system-reminder>\n${attr('Sminos-Session: a#1')}\n</system-reminder>` }] }],
     })
     expect(built.text).toContain('Sminos-Session: a#1')
@@ -1783,10 +1850,10 @@ describe('antigravity main-session Neon ACP', () => {
     expect(noBash.tools.map(t => t.name)).not.toContain('claude_bash')
     expect('error' in mapMcpCallToClaudeTool({ callId: 'b2', name: 'claude_bash', arguments: { command: 'ls' } }, noBash)).toBe(true)
 
-    const withShell = buildSystemPromptAppend({ hasToHumanMessage: false, hasHarnessTools: true, hasBash: true })
+    const withShell = buildSystemPromptAppend({ catalog })
     expect(withShell.text).toContain('claude_bash')
     expect(withShell.text).not.toContain('run_command')
-    const withoutShell = buildSystemPromptAppend({ hasToHumanMessage: false, hasHarnessTools: true, hasBash: false })
+    const withoutShell = buildSystemPromptAppend({ catalog: noBash })
     expect(withoutShell.text).not.toContain('claude_bash')
   })
 

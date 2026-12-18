@@ -197,7 +197,7 @@ class SubagentMessagingTests(unittest.TestCase):
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def add_live_session(self, proj, sid, alias, kind="interactive"):
+    def add_live_session(self, proj, sid, alias, kind="interactive", joined=True):
         holder = subprocess.Popen(["sleep", "300"])
         self._procs.append(holder)
         sock = os.path.join(self.tmp, f"inbox-{sid[:8]}.sock")
@@ -215,7 +215,9 @@ class SubagentMessagingTests(unittest.TestCase):
         }
         with open(os.path.join(self.cfg, "sessions", f"{holder.pid}.json"), "w") as f:
             json.dump(rec, f)
-        sminos.lifecycle(proj, sid, "joined", **sminos.joined_fields(alias, kind, proj.root, "", "", "", "", "user", session=sid))
+        if joined:
+            fields = sminos.joined_fields(alias, kind, proj.root, "", "", "", "", "user", session=sid)
+            sminos.lifecycle(proj, sid, "joined", **fields)
         sminos.forget_caches()
         return ib
 
@@ -369,17 +371,21 @@ class SubagentMessagingTests(unittest.TestCase):
         self.assertEqual(len(ib_alice.frames), 0)
         self.assertEqual(res["outcomes"], [(ev, "sent?")])
 
-    def test_unreadable_handoff_blocks_daemon_and_send_without_rewriting(self):
+    def fenced_delivery(self):
         sid = "11111111-1111-4111-8111-111111111111"
         writer = sminos.writer_id("22222222-2222-4222-8222-222222222222")
         inbox = self.add_live_session(self.proj, sid, "alice")
-        fb = self.add_bridge(sid, lambda req: (200, {"ok": False, "code": "refused", "error": "stopped"}))
         member = sminos.member_row(self.proj, sid)
         event = sminos.log_append(self.proj, writer, "say", **{
             "from": "bob", "to": [{"session": sid, "alias": "alice", "agent": "a1"}],
             "text": f"{sminos.agent_label('a1')}\nnever replay"})
         sminos.delivered_handoff(self.proj, sid, writer, event["seq"])
-        path = os.path.join(self.proj.home, "delivered", sid + ".json")
+        return member, event, inbox, os.path.join(self.proj.home, "delivered", sid + ".json")
+
+    def test_unreadable_handoff_blocks_daemon_and_send_without_rewriting(self):
+        member, event, inbox, path = self.fenced_delivery()
+        sid, writer = member.session, event["writer"]
+        fb = self.add_bridge(sid, lambda req: (200, {"ok": False, "code": "refused", "error": "stopped"}))
         before = sminos.json_at(path)
         read = sminos.json_at
 
@@ -406,14 +412,111 @@ class SubagentMessagingTests(unittest.TestCase):
                 self.assertEqual(fb.received, [])
                 self.assertEqual(inbox.frames, [])
 
+    def test_endpoint_defers_transiently_unreadable_fence_with_or_without_bridge(self):
+        member, event, inbox, path = self.fenced_delivery()
+        read = sminos.json_at
+        before = read(path)
+
+        def read_once_bad(name):
+            nonlocal failure
+            if name == path and failure is not None:
+                err, failure = failure, None
+                raise err
+            return read(name)
+
+        fb = None
+        for bridged in (False, True):
+            if bridged:
+                fb = self.add_bridge(member.session, lambda req: (200, {"ok": True, "result": {"sent": True}}))
+            for deliver, word in ((sminos.deliver_verdict, "peer"), (sminos.deliver_reach, "deliver"),
+                                  (sminos.words_unanswered, "timeout")):
+                for failure in (OSError("lost access"), json.JSONDecodeError("torn", "{", 1)):
+                    with self.subTest(bridge=bridged, deliver=deliver.__name__, failure=type(failure).__name__):
+                        sminos.write_json(path, before)
+                        with mock.patch.object(sminos, "json_at", side_effect=read_once_bad), \
+                                mock.patch.object(sminos, "send_frame", wraps=sminos.send_frame) as send, \
+                                mock.patch.object(sminos, "_conclude", wraps=sminos._conclude) as conclude:
+                            result = deliver(self.proj, member, event, word)
+                        self.assertIsNone(failure, "the delivery record was not read")
+                        send.assert_not_called()
+                        conclude.assert_not_called()
+                        self.assertIsNone(result)
+                        self.assertEqual(read(path), before)
+                        self.assertEqual(inbox.frames, [])
+                        if fb:
+                            self.assertEqual(fb.received, [])
+
+    def test_unanswered_does_not_count_a_timeout_against_a_handoff(self):
+        member, event, _, path = self.fenced_delivery()
+        sid, writer = member.session, event["writer"]
+        for outcome in ("sent?", "sent"):
+            with self.subTest(outcome=outcome):
+                if outcome == "sent":
+                    sminos.delivered_pushed(self.proj, sid, writer, event["seq"], outcome)
+                with mock.patch.object(sminos, "_conclude", wraps=sminos._conclude) as conclude:
+                    result = sminos.words_unanswered(self.proj, member, event, "timeout")
+                conclude.assert_not_called()
+                self.assertIsNone(result)
+                self.assertEqual(sminos.json_at(path)[writer]["pushed"], [event["seq"], outcome])
+
+    def test_late_fence_defers_delivery_instead_of_counting_a_failure(self):
+        member, event, inbox, path = self.fenced_delivery()
+        fb = self.add_bridge(member.session, lambda req: (200, {"ok": True, "result": {"sent": True}}))
+        read = sminos.json_at
+        before = read(path)
+
+        def stale_first_read(name):
+            nonlocal first
+            if first and name == path:
+                first = False
+                return {}
+            return read(name)
+
+        for deliver, arg in ((sminos.deliver_next, ()), (sminos.deliver_verdict, (event, "peer")),
+                             (sminos.deliver_reach, (event, "deliver"))):
+            with self.subTest(deliver=deliver.__name__):
+                sminos.write_json(path, before)
+                first = True
+                with mock.patch.object(sminos, "json_at", side_effect=stale_first_read), \
+                        mock.patch.object(sminos, "delivered_fail", wraps=sminos.delivered_fail) as fail:
+                    result = deliver(self.proj, member, *arg)
+                fail.assert_not_called()
+                if deliver is sminos.deliver_next:
+                    self.assertEqual(result["pending"], 1)
+                    self.assertEqual(result["outcomes"], [])
+                else:
+                    self.assertIsNone(result)
+                self.assertEqual(read(path), before)
+                self.assertEqual(fb.received, [])
+                self.assertEqual(inbox.frames, [])
+
+    def test_refusal_cannot_fall_back_when_the_fence_is_unreadable(self):
+        sid = "11111111-1111-4111-8111-111111111111"
+        writer = sminos.writer_id("22222222-2222-4222-8222-222222222222")
+        fb = self.add_bridge(sid, lambda req: (200, {"ok": False, "code": "refused", "error": "stopped"}))
+        path = os.path.join(self.proj.home, "delivered", sid + ".json")
+        read = sminos.json_at
+
+        def unreadable_after_post(name):
+            if name == path and fb.received:
+                raise OSError("lost access")
+            return read(name)
+
+        with mock.patch.object(sminos, "json_at", side_effect=unreadable_after_post):
+            with self.assertRaises(sminos.DeliveryUnreadable):
+                control.deliver_agent(sid, "a1", "no fallback", self.proj, {"writer": writer, "seq": 1})
+        self.assertEqual(read(path)[writer]["pushed"], [1, "sent?"])
+
     def test_handoff_refuses_existing_or_unreadable_fence(self):
         sid = "11111111-1111-4111-8111-111111111111"
         writer = sminos.writer_id("22222222-2222-4222-8222-222222222222")
         for outcome in ("sent?", "sent"):
             sminos.delivered_handoff(self.proj, sid, writer, 1, outcome)
-            with self.subTest(outcome=outcome), self.assertRaises(ValueError):
-                sminos.delivered_handoff(self.proj, sid, writer, 1)
-            self.assertEqual(sminos.delivered_load(self.proj, sid)[writer]["pushed"], [1, outcome])
+            for attempt in (sminos.delivered_handoff, sminos.delivered_fail):
+                with self.subTest(outcome=outcome, attempt=attempt.__name__):
+                    with self.assertRaises(sminos.DeliveryFenced):
+                        attempt(self.proj, sid, writer, 1)
+                    self.assertEqual(sminos.delivered_load(self.proj, sid)[writer]["pushed"], [1, outcome])
         path = os.path.join(self.proj.home, "delivered", sid + ".json")
         for contents in ("{", "[]"):
             with open(path, "w") as f:
@@ -492,6 +595,40 @@ class SubagentMessagingTests(unittest.TestCase):
                 self.assertEqual(failure.exception.phase, "before")
         self.assertEqual(fb.received, [])
 
+    def test_failed_fence_sync_blocks_peer_tell(self):
+        sid = "11111111-1111-4111-8111-111111111111"
+        writer = sminos.writer_id("22222222-2222-4222-8222-222222222222")
+        fb = self.add_bridge(sid, lambda req: (200, {"ok": True, "result": {"sent": True}}))
+        for failure in ([OSError("file sync")], [None, OSError("directory sync")]):
+            with self.subTest(failure=failure), mock.patch.object(os, "fsync", side_effect=failure):
+                with self.assertRaises(sminos.SendFailed) as caught:
+                    control.deliver_agent(sid, "a1", "must sync", self.proj, {"writer": writer, "seq": 1})
+                self.assertEqual(caught.exception.phase, "before")
+                self.assertEqual(fb.received, [])
+
+    def test_discovery_never_reconciles_even_on_an_exact_seat_lookup(self):
+        sid = "11111111-1111-4111-8111-111111111111"
+        seat = seed_seat("team", "vacant", cwd=self.repo)
+        self.add_live_session(self.proj, sid, "alice", joined=False)
+        with sminos.no_reconcile():
+            self.assertEqual(sminos.reconcile(self.proj), 0)
+            self.assertEqual(sminos.find_target(seat)[0], "seat")
+            self.assertEqual(sminos._reconcile(self.proj, [], sminos._local_sessions(self.proj, []), {}), [])
+            self.assertEqual(sminos.log_read(self.proj), [])
+        self.assertGreater(sminos.reconcile(self.proj), 0)
+        self.assertEqual(sminos.latest_membership(sminos.log_read(self.proj)), "joined")
+
+    def test_discovery_never_repairs_an_older_channel_join(self):
+        sid = "11111111-1111-4111-8111-111111111111"
+        self.add_live_session(self.proj, sid, "alice")
+        ch = sminos.make_project("5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c", "ops-ch", "", "")
+        sminos.log_append(ch, sminos.writer_id(sid), "joined", session=sid, machine=sminos.host_name())
+        events = sminos.log_read(ch)
+        with sminos.no_reconcile():
+            self.assertEqual(sminos._reconcile_channel(ch, events, {}), [])
+            self.assertEqual(sminos.log_read(ch), events)
+        self.assertEqual([e["kind"] for e in sminos._reconcile_channel(ch, events, {})], ["retired"])
+
     def test_deliver_next_fences_with_the_log_even_when_registration_is_gone(self):
         alice = "11111111-1111-4111-8111-111111111111"
         writer = sminos.writer_id("22222222-2222-4222-8222-222222222222")
@@ -502,15 +639,19 @@ class SubagentMessagingTests(unittest.TestCase):
             "text": f"{sminos.agent_label('a1')}\nhello"})
         fences = []
 
+        path = os.path.join(self.proj.home, "delivered", alice + ".json")
+
         def answer(req):
-            fences.append(sminos.delivered_load(self.proj, alice).get(writer, {}).get("pushed"))
+            fences.append((sminos.delivered_load(self.proj, alice).get(writer, {}).get("pushed"),
+                           [c.kwargs.get("durable") for c in writes.call_args_list if c.args[0] == path]))
             return 200, {"ok": True, "result": {"sent": True}}
 
         fb = self.add_bridge(alice, answer)
-        with mock.patch.object(sminos, "known_project", return_value=None):
+        with mock.patch.object(sminos, "known_project", return_value=None), \
+                mock.patch.object(sminos, "write_json", wraps=sminos.write_json) as writes:
             result = sminos.deliver_next(self.proj, member, due=True)
         self.assertEqual(result["outcomes"], [(event, "sent")])
-        self.assertEqual(fences, [[event["seq"], "sent?"]])
+        self.assertEqual(fences, [([event["seq"], "sent?"], [True])])
         self.assertTrue(fb.received[0].get("key"))
 
     def test_mixed_subagents_and_main_batch_creates_independent_events(self):
