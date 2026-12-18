@@ -143,9 +143,9 @@ Architecture & Acceptance Spec (same shape as above, under `docs/doperpowers/spe
 or `docs/doperpowers/plans/`), opening with the composite's path and child id. It settles
 only the child's own internal architecture, invariants, and non-obvious pitfalls without
 restating the composite. Any binding contradiction or cross-child contract change is coordinated directly with
-affected peers (escalating purpose, taste, or material acceptance changes to your human
-partner), updated on the composite on the base branch rather than inside the child's feature
-PR, and noted in the PR.
+affected peers (escalating changes to purpose, material acceptance, or approved product,
+taste, or substantive design decisions to your human partner), updated on the composite on
+the base branch rather than inside the child's feature PR, and noted in the PR.
 
 ## Keeping the spec current
 

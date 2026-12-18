@@ -174,8 +174,9 @@ Design section:
   edges, cross-child contracts, and irreversible shared design decisions
   (marked `[binding — <joint-view reason>]`). A child never silently overrides
   a binding commitment: when its work contradicts one, coordinate with
-  affected peers (escalating purpose, taste, or material acceptance changes to
-  your human partner) and update the composite on the base branch so every
+  affected peers (escalating changes to purpose, material acceptance, or
+  approved product, taste, or substantive design decisions to your human
+  partner) and update the composite on the base branch so every
   sibling sees the change.
 - **Advisory (default)** — the parent's full-picture thinking on matters local
   to one child: the reasoning the design session produced about its approach,
@@ -200,8 +201,9 @@ noted in the PR): a discovery that contradicts a binding commitment,
 cross-child contract, or parent acceptance; a newly approved product or design
 ruling from a child's residue grill; or a hazard or environment lesson that
 siblings need before close and cannot read from the code. Coordinate those
-directly with affected peers (escalating purpose, taste, or material
-acceptance changes to your human partner), update the composite in place on
+directly with affected peers (escalating changes to purpose, material
+acceptance, or approved product, taste, or substantive design decisions to
+your human partner), update the composite in place on
 the base branch (a sibling's lesson goes into Risks & Mitigations), notify
 affected in-flight children, and check whether any already-landed child needs
 a corrective follow-up. When multiple parallel children extend one shared
