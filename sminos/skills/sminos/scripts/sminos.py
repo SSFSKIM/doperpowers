@@ -21961,7 +21961,9 @@ def _retire_worktree_note(s):
             stopped = readable and not held
         else:
             stopped = True
-        others, unread = seats_strictly()
+        all_seats, unread = seats_strictly()
+        others = [o for o in all_seats if o["seat_id"] != s["seat_id"]
+                  and o["status"] != "retired" and not o.get("ended")]
         threads, threads_unread = threads_strictly()
         return wt_mod.retired_note(s, stopped, others, unread, threads=threads, threads_unread=threads_unread)
     finally:

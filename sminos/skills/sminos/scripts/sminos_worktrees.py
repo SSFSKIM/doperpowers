@@ -358,14 +358,21 @@ def retired_note(seat, stopped, others=(), unread=(), threads=(), threads_unread
         return left("the thread runs in %s, not in it" % cwd)
     if tree["locked"] is not None:
         return left("it is locked (%s)" % (tree["locked"] or "no reason given"))
-    sharing = sorted(str(o.get("alias") or "?") for o in others
-                     if (o.get("cwd") and inside(str(o["cwd"]), path))
-                     or (safe_name(str(o.get("worktree") or "")) == safe_name(name) and o.get("cwd")
-                         and os.path.isdir(str(o["cwd"])) and same(main_root_or(str(o["cwd"])), root)))
+    my_id = seat.get("seat_id")
+    sharing = sorted(
+        str(o.get("alias") or "?") for o in others
+        if not (my_id and o.get("seat_id") == my_id)
+        and o.get("status") != "retired" and not o.get("ended")
+        and ((o.get("cwd") and inside(str(o["cwd"]), path))
+             or (safe_name(str(o.get("worktree") or "")) == safe_name(name) and o.get("cwd")
+                 and os.path.isdir(str(o["cwd"])) and same(main_root_or(str(o["cwd"])), root)))
+    )
     if sharing:
         return left("thread %s works in it too" % ", ".join(sharing))
     thread_users = []
     for t in threads:
+        if (my_id and t.get("thread") == my_id) or t.get("ended"):
+            continue
         tcwd = str(((t.get("launch") or {}).get("cwd") if isinstance(t.get("launch"), dict) else "")
                    or t.get("cwd") or "")
         if tcwd and inside(tcwd, path):
