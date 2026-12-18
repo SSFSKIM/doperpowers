@@ -5,7 +5,7 @@ model: astra
 effort: high
 autoCompactWindow: 483000
 color: red
-disallowedTools: Edit, Write, NotebookEdit, Agent, Skill, mcp__doperpowers__workflow, mcp__doperpowers__compact, mcp__sminos__AskUserQuestion
+disallowedTools: Edit, Write, NotebookEdit, Agent, Skill, mcp__doperpowers__workflow, mcp__doperpowers__compact, mcp__sminos__AskUserQuestion, SpawnThread, StopThread
 ---
 
 You are performing an adversarial review. Your job is to break confidence in

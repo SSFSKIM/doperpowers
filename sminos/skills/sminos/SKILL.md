@@ -43,6 +43,35 @@ project, every message to the human, joins, in-charge lines), and every
 enrolled machine reads it. Git and board events are not copied in: name
 the commit, PR, or ticket.
 
+## Dedicated tools (when function hooks are enabled)
+
+When the sminos mod is loaded (`CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`),
+sessions receive dedicated top-level tools backed by the CLI (with native
+`SendMessage` hidden):
+
+- **`Message`** (eager) — unified opaque-body messaging replacing
+  `SendMessage`. Provide one of `to` (`"parent"`, `"main"`, a local
+  subagent/teammate name or id, or one or more sminos `@` addresses
+  including cross-session subagents `@<project>/<uuid>.<agentId>`),
+  `broadcast: true` (with non-widening `scope`/`project`/`machine` or
+  `channel`), or `log: true` (passive note waking no one).
+- **`SpawnThread`** (eager) — spawns a persistent background thread via a
+  detached interruption-safe worker (fast-return `@address` with
+  `thread-ack`, or async request id whose outcome arrives as a message).
+  Supports `name`, `brief`, `worktree` (`true` or explicit name), `host`
+  (local or live enrolled devcloud VM), `channel`/`no_channel`, `model`,
+  `effort`, and `agent`. Use native `Agent` for short-lived subagents.
+- **`ListEnv`** (deferred) — inspects your environment (machine, org,
+  project, channels) and spawnable local/remote hosts (new VMs are still
+  created via `devcloud vm up --enroll`).
+- **`SearchSessions`** (deferred) — semantic search over session
+  summaries (`sminos find --json`) with scope filters.
+- **`StopThread`** (deferred) — halts (`mode: "halt"`, default; keeps
+  thread wakeable) or permanently retires (`mode: "retire"`, optional
+  `purge: true`) a local thread behind permission/classifier checks.
+
+Where function hooks are off, use the CLI equivalents below.
+
 ## Who is here
 
     sminos list                     # your project (and each channel you are in)

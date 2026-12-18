@@ -7,7 +7,7 @@ chat.
 
     sminos chat -n 30
 
-`sminos say` is the single messaging verb. Use `--to`, `--broadcast`, or
+When your session has the `Message` and `SpawnThread` tools, prefer them for messaging peers/channels and spawning threads; otherwise `sminos say` is the single CLI messaging verb. Use `--to`, `--broadcast`, or
 `--log` so your message body is never scanned for `@tags`:
 
     sminos say --log "merged #12"
