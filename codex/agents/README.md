@@ -2,8 +2,8 @@
 
 These TOML definitions port the review roles in `agents/*.md` to Codex's native
 subagent runtime. Their names remain `doperpowers:<role>`. Claude continues
-loading the Markdown definitions; its configuration is unchanged. The executors
-(`plan-executor`, `task-executor`) have no port: a spec is executed in Claude
+loading the Markdown definitions; its configuration is unchanged. The executor
+(`plan-executor`) has no port: a spec is executed in Claude
 Code.
 
 | Role | Model | Effort |
@@ -13,7 +13,6 @@ Code.
 | reviewer-high | gpt-6.3-astra | high |
 | adversarial-reviewer | gpt-6.3-astra | high |
 | critique | gpt-6.3-astra | high |
-| task-reviewer | gpt-6.3-astra | medium |
 
 The reviewer pins match Claude's GPT routes. The critic uses Astra for design
 judgment. Role files pin both model and effort, so changing the parent model
@@ -42,7 +41,6 @@ the installed roles.
 Reviews run through native dispatch: `agent_type =
 "doperpowers:reviewer-low"`, `reviewer-medium`, or `reviewer-high`, using the full `doperpowers:` prefix for each. Specs and plans
 use `doperpowers:adversarial-reviewer`; design debates use `doperpowers:critique`.
-A milestone's review uses `doperpowers:task-reviewer`.
 
 When a shared skill says `Agent`, use Codex's native spawn operation with the
 declared role and a fresh context. `SendMessage` means the native message or

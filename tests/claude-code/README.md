@@ -18,14 +18,9 @@ This test suite verifies that skills are loaded correctly and Claude follows the
 ./run-skill-tests.sh
 ```
 
-### Run integration tests (slow, 10-30 minutes):
-```bash
-./run-skill-tests.sh --integration
-```
-
 ### Run specific test:
 ```bash
-./run-skill-tests.sh --test test-subagent-driven-execution.sh
+./run-skill-tests.sh --test test-worktree-path-policy.sh
 ```
 
 ### Run with verbose output:
@@ -82,38 +77,9 @@ echo "=== All tests passed ==="
 
 ### Fast Tests (run by default)
 
-#### test-subagent-driven-execution.sh
-Tests skill content and requirements (~2 minutes):
-- Skill loading and accessibility
-- Workflow ordering (spec compliance before code quality)
-- Self-review requirements documented
-- Plan reading efficiency documented
-- Spec compliance reviewer skepticism documented
-- Review loops documented
-- Task context provision documented
-
-### Integration Tests (use --integration flag)
-
-#### test-subagent-driven-execution-integration.sh
-Full workflow execution test (~10-30 minutes):
-- Creates real test project with Node.js setup
-- Creates execution plan with 2 tasks
-- Executes plan using subagent-driven-execution
-- Verifies actual behaviors:
-  - Plan read once at start (not per task)
-  - Full task text provided in subagent prompts
-  - Subagents perform self-review before reporting
-  - Spec compliance review happens before code quality
-  - Spec reviewer reads code independently
-  - Working implementation is produced
-  - Tests pass
-  - Proper git commits created
-
-**What it tests:**
-- The workflow actually works end-to-end
-- Our improvements are actually applied
-- Subagents follow the skill correctly
-- Final code is functional and tested
+- `test-worktree-path-policy.sh` — verifies `skills/execspec/references/isolated-workspace.md` worktree path policy
+- `test-kairos-hook.sh` — hermetic test of the kairos SessionStart hook
+- `test-to-human-stream-hook.sh` — hermetic test of the to-human MessageDisplay hook
 
 ## Adding New Tests
 
@@ -134,7 +100,7 @@ Full workflow execution test (~10-30 minutes):
 
 With `--verbose`, you'll see full Claude output:
 ```bash
-./run-skill-tests.sh --verbose --test test-subagent-driven-execution.sh
+./run-skill-tests.sh --verbose --test test-worktree-path-policy.sh
 ```
 
 Without verbose, only failures show output.

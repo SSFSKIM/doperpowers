@@ -93,8 +93,8 @@ function main() {
     console.error('  --combine    Combine all diagrams into one SVG');
     console.error('');
     console.error('Example:');
-    console.error('  ./render-graphs.js ../subagent-driven-execution');
-    console.error('  ./render-graphs.js ../subagent-driven-execution --combine');
+    console.error('  ./render-graphs.js ../execspec');
+    console.error('  ./render-graphs.js ../execspec --combine');
     process.exit(1);
   }
 

@@ -57,10 +57,14 @@ with five parts every spec carries because downstream readers look for them:
    its letter that the code compiles and does nothing meaningful has missed. Define
    non-ordinary terms of art in plain language where they first appear, with repo-relative
    paths where useful.
-2. **`## Progress`** — right after Purpose: a coarse checkbox ledger recording events that
-   leave no diff (your human partner's approval commit and any condition on it, spec review
-   completed) and major phases or milestones done. Not commit-by-commit bookkeeping — but if
-   a unit stops partway (compaction, pause, or handoff), split its item into what is done and
+2. **`## Progress`** — right after Purpose: a coarse checkbox ledger, **one line per item**,
+   recording events that leave no diff (your human partner's approval commit and any
+   condition on it, spec review completed) and major phases or PRs landed (with PR number or
+   commit SHA). Not commit-by-commit bookkeeping, and never a timestamped log of cross-session
+   messages, review rounds, intermediate timings, or rulings — those belong in commit
+   messages, PR bodies, or `## Outcomes & Retrospective` (timestamped message logs in
+   `Progress` alone have grown past 100 KB on multi-day tracks). If a unit stops partway
+   (pause or handoff), split its item into one line for what is done and one for
    what remains so a recovering session sees the true state.
 
        - [x] (2026-12-06) Approved baseline (<sha7>); architectural spec review folded.
@@ -87,23 +91,25 @@ with five parts every spec carries because downstream readers look for them:
 5. **`## Outcomes & Retrospective`** — one line (`Pending`) until finish; after whole-branch
    review, summarize what was achieved against Purpose, what remains, and lessons learned.
 
-## Optional: coarse milestones (only when needed)
+## Optional: phasing and checkpoints (only when needed)
 
-Most specs execute directly in one continuous pass and omit `## Plan of Work`. Add coarse
-milestones (`### M1 — <title>`, `### M2 — …`, typically 2–3) **only** when the branch
-genuinely exceeds one executing context or requires auditing an irreversible foundation
-(such as a schema or protocol cutover) before downstream work builds on it.
+Most specs execute continuously without a phase split. Name optional coarse phases (`### Phase 1 — <title>`, `### M1 — <title>`, etc.) **only** when an irreversible foundation (such as a schema or protocol cutover) warrants an intermediate `doperpowers:review-code` checkpoint or separate landing before downstream work builds on it, or when disjoint parallel seams are worth calling out up front. Work too large for one accountable track belongs in `doperpowers:decomposing` as separate children.
 
-Each coarse milestone states only:
+Each named phase states only:
 - **Goal and observable result** (plus which acceptance items it proves),
-- **Shared interfaces** it exposes to or consumes from other milestones (if any),
+- **Shared interfaces** it exposes to or consumes from later phases (if any),
 - **Scope boundary** (what it does not touch) and any **binding constraints** specific to it.
 
-Fold setup, scaffolding, configuration, and docs into the milestone that needs them. Keep
+Fold setup, scaffolding, configuration, and docs into the phase that needs them. Keep
 parts together when splitting creates an invalid intermediate state or neither part is
 verifiable alone.
 
-**Spike milestones** (when an empirical unknown blocks design): deliverable is knowledge, not
+**Prune landed phases:** on a multi-PR track, once a phase merges to the base branch, its
+committed code and tests are the record. Collapse that phase's detailed bullets down to its
+checked `Progress` line (with PR/commit SHA) and keep only contracts or invariants that still
+govern remaining phases.
+
+**Spikes** (when an empirical unknown blocks design): deliverable is knowledge, not
 shipped code — state the question, minimal experiment, and promote-or-discard criteria; write
 the verdict back where the spec posed the question.
 
@@ -124,8 +130,9 @@ decide) for only two things:
 1. An uncovered product, taste, or substantive design decision, or
 2. A binding rule whose letter would defeat the spec's own purpose.
 
-When a spec has coarse milestones running under `doperpowers:plan-executor` and
-doperpowers:subagent-driven-execution, the controller is the spec's one writer.
+When `doperpowers:plan-executor` runs a standalone or child spec and delegates bounded
+sub-phases or parallel waves to workers, `doperpowers:plan-executor` applies spec updates
+itself so concurrent workers do not race on the spec file.
 
 ## A child spec (escalated composite child)
 
@@ -135,14 +142,15 @@ codebase with no standalone document (doperpowers:decomposing). Only a child exp
 Architecture & Acceptance Spec (same shape as above, under `docs/doperpowers/specs/`
 or `docs/doperpowers/plans/`), opening with the composite's path and child id. It settles
 only the child's own internal architecture, invariants, and non-obvious pitfalls without
-restating the composite. Any binding contradiction or cross-child contract change goes
-directly to the composite's writer (and is noted in the PR); the binding sentence stands
-until that writer rules.
+restating the composite. Any binding contradiction or cross-child contract change is coordinated directly with
+affected peers (escalating changes to purpose, material acceptance, or approved product,
+taste, or substantive design decisions to your human partner), updated on the composite on
+the base branch rather than inside the child's feature PR, and noted in the PR.
 
 ## Keeping the spec current
 
 **The code in git is the as-built record for implementation details.** Do not rewrite the spec
-between milestones or after review fixes to mirror helper names, internal interfaces, or unit
+between increments or after review fixes to mirror helper names, internal interfaces, or unit
 tests that already live in committed code.
 
 Update the spec **only** when:
@@ -171,6 +179,14 @@ stages — what holds between two releases, what a later milestone builds, what 
 branch still does — is design, not history, and stays. Do not append a Decision Log or
 Surprises section: measured across 65 historical specs in this repo, append-only logs grew to
 36% of the text and left overturned rulings asserted above the entries that replaced them.
+The same rule holds inside every section — do not accumulate chronological event, experiment,
+or withdrawal narratives ("proposed X, second run showed Y, withdrew X, ruled Z") under
+`Progress`, a decision entry, or an active phase's bullets. Keep only the rule that holds now
+and its reason in a line or two (including any rejected alternative and its measured cause as
+one clause so later sessions do not retry dead ends); put detailed benchmark tables and
+measurement protocols in `## Outcomes & Retrospective` or a spike ledger under
+`docs/doperpowers/ledgers/`, and leave the sequence of attempts and rulings to commit messages
+and the PR.
 Keep decision ids (`C5`, `X8`) stable across rewrites when code or other docs cite them; a
 withdrawn id is not reused.
 

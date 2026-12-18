@@ -1,6 +1,6 @@
 # CI gates for doperpowers, run by SSFSKIM/ci-kit (schema: its docs/adopting.md).
 # One gate per suite family that runs without model calls. Left out: suites that
-# spend model calls (test-subagent-driven-execution*, tests/mods/live-*, sminos/tests/mods/live-*,
+# spend model calls (tests/mods/live-*, sminos/tests/mods/live-*,
 # review-bench live runs, explicit-skill-requests), and anything that exercises
 # the installed plugin cache.
 version: 1
@@ -126,7 +126,7 @@ gates:
     # The hermetic tier of tests/claude-code; the rest of run-skill-tests.sh's
     # list calls a live model.
     run: |
-      for f in test-worktree-path-policy test-sde-workspace test-kairos-hook test-to-human-stream-hook; do
+      for f in test-worktree-path-policy test-kairos-hook test-to-human-stream-hook; do
         echo "== $f"; bash "tests/claude-code/$f.sh"
       done
     timeout: 10

@@ -36,10 +36,9 @@ One criterion decides division, at every altitude — two checks:
   create a `spike` child whose deliverable is findings when it needs empirical
   work.
 - **WELL-SCOPED** — one agent can reliably own it as one unit. "One agent"
-  means one accountable context (including an executing session or
-  `doperpowers:plan-executor` running a spec continuously, or escalating to
-  coarse milestones under doperpowers:subagent-driven-execution). Fails ⇒
-  divide into children.
+  means one accountable context (an executing session or a
+  `doperpowers:plan-executor` track owner, delegating bounded work in parallel
+  or for context shielding as needed). Fails ⇒ divide into children.
 
 A goal that passes the gate is a LEAF whatever its size — big-but-coherent
 work that one Opus-class context can carry cleanly is one leaf, not a
@@ -139,12 +138,12 @@ Each child section fixes:
     Opus) reads this composite's Design, its child section, and the live
     codebase, then runs a quick **residue check** against the code: read
     questions the approved composite already answers from it rather than
-    re-asking; take ambiguities in the composite or cross-child contracts to
-    this composite's writer; and grill, present as residue only, and get your
+    re-asking; resolve ambiguities in cross-child contracts directly with
+    affected peers (or the orchestrator when unit-wide); and grill, present as residue only, and get your
     human partner's approval on any uncovered product, taste, or substantive
     design decision (even inside this child alone) before building. Build
     directly in an isolated workspace
-    ([../subagent-driven-execution/isolated-workspace.md](../subagent-driven-execution/isolated-workspace.md)),
+    ([../execspec/references/isolated-workspace.md](../execspec/references/isolated-workspace.md)),
     using doperpowers:test-driven-development for testable logic, run the
     child's observable acceptance checks as written, and verify with
     doperpowers:review-code at PR time: pass this composite path and child id
@@ -173,9 +172,12 @@ Design section:
 
 - **Binding** — what only the joint view could settle: purpose, acceptance,
   edges, cross-child contracts, and irreversible shared design decisions
-  (marked `[binding — <joint-view reason>]`). A child never overrides a
-  binding commitment: one its work contradicts stands until this composite's
-  writer rules.
+  (marked `[binding — <joint-view reason>]`). A child never silently overrides
+  a binding commitment: when its work contradicts one, coordinate with
+  affected peers (escalating changes to purpose, material acceptance, or
+  approved product, taste, or substantive design decisions to your human
+  partner) and update the composite on the base branch so every
+  sibling sees the change.
 - **Advisory (default)** — the parent's full-picture thinking on matters local
   to one child: the reasoning the design session produced about its approach,
   and notes on non-obvious choices or pitfalls. Capture is not commitment: a
@@ -186,23 +188,27 @@ Design section:
 - **Omit** child-local implementation mechanics, helper shapes, error catalogs,
   and unit-test enumerations from the composite spec.
 
-**One writer and upward revision:** this composite has one writer (the session
-running this skill) so parallel siblings never collide editing one file. At
-dispatch, the writer records the composite's current commit SHA in the child's
-Tracking Map row (`Base SHA`); Recomposition's lineage check reads it from
-there, and the child carries nothing. Children revise advisory notes freely
-without reconciliation ceremony. Three things travel back to the composite's
-writer (and are noted in the PR): a discovery that contradicts a binding
-commitment, cross-child contract, or parent acceptance; a newly approved
-product or design ruling from the child's residue grill; or a hazard or
-environment lesson that siblings need before close and cannot read from the
-code. The writer judges materiality, updates the composite in place (escalating
-purpose or material acceptance changes to your human partner; a sibling's
-lesson goes into Risks & Mitigations), alerts affected in-flight children, and
-checks whether any already-landed child needs a corrective follow-up. When
-multiple parallel children extend one shared contract before landing, keep one
-lightweight interface ledger beside the composite so siblings code against one
-agreed contract.
+**Peer coordination and composite updates:** do not edit the shared composite
+inside parallel child feature PRs — parallel branches editing one file cause
+merge conflicts and overwrite sibling updates. Updates to the composite
+(Tracking Map rows, contract revisions, sibling lessons) land on the base
+branch cleanly, by whichever peer settled the change or the orchestrator. At
+dispatch, record the composite's current commit SHA in the child's Tracking
+Map row (`Base SHA`); Recomposition's lineage check reads it from there, and
+the child carries nothing. Children revise advisory notes freely without
+reconciliation ceremony. Three things trigger a composite update (and are
+noted in the PR): a discovery that contradicts a binding commitment,
+cross-child contract, or parent acceptance; a newly approved product or design
+ruling from a child's residue grill; or a hazard or environment lesson that
+siblings need before close and cannot read from the code. Coordinate those
+directly with affected peers (escalating changes to purpose, material
+acceptance, or approved product, taste, or substantive design decisions to
+your human partner), update the composite in place on
+the base branch (a sibling's lesson goes into Risks & Mitigations), notify
+affected in-flight children, and check whether any already-landed child needs
+a corrective follow-up. When multiple parallel children extend one shared
+contract before landing, keep one lightweight interface ledger beside the
+composite so siblings code against one agreed contract.
 
 ## The Pipeline
 

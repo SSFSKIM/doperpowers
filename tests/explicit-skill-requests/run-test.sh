@@ -15,7 +15,7 @@ MAX_TURNS="${3:-3}"
 
 if [ -z "$SKILL_NAME" ] || [ -z "$PROMPT_FILE" ]; then
     echo "Usage: $0 <skill-name> <prompt-file> [max-turns]"
-    echo "Example: $0 subagent-driven-execution ./prompts/subagent-driven-execution-please.txt"
+    echo "Example: $0 execspec ./prompts/execspec-please.txt"
     exit 1
 fi
 
