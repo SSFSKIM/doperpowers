@@ -8,13 +8,12 @@ Bare file names are this directory's; other paths are the repository's. `registe
 | `kairos.tsx` | The `[ kairos off ]` / `[ kairos on ]` footer button; reads the mode's state from the shell hooks, never writes it. |
 | `compact.tsx` | `mcp__doperpowers__compact`, the model compacting its own context, its turn-end offer, and the guidance it places in every loop's MCP server instructions. |
 | `appeal.tsx`, `appeal-judge.tsx` | Every auto-mode classifier block put to an independent judge as it happens, and `mcp__doperpowers__appeal`, the agent's one appeal of an upheld block. `appeal-judge.tsx` is the logic that takes no `$`. |
-| `interim.ts` | Keeps an agent's interim report (its run ended while its own background work still runs) from waking the main session or a subagent parent, and delivers what it wrote later. |
+| `interim.ts` | Keeps interim reports (an agent's run ended while its own background work still runs) from costing model calls without taking what an agent wrote: absorbs the content-free placeholder, and in an interactive session a loop rests through a parked text when it will be woken again (main: other agents run; a subagent: a shell of its own runs), the read it owes kept in `$.state` until a model request meets it or a nudge wakes the loop (`docs/doperpowers/specs/2026-12-14-interim-rest-design.md`, `2026-12-15-interim-subagent-rest-design.md`). |
 | `end-run.ts` | `mcp__doperpowers__end_run`: a subagent stops the background shells and monitors it started, so it ends when it reports instead of waiting on them. |
 | `bash-trim.ts` | Cuts a Bash output past the engine's inline limit, or a long one from a command marked `# trim`, to the lines a fork of the calling loop picks. |
 | `workflow-relay.ts` | `mcp__doperpowers__workflow`: a subagent's Workflow call, started by the main session's model and answered with the run's result. |
 | `resume-agent.ts` | `/resume-agent`: lists and resumes user-stopped subagents (in place when out of memory, else stream-cloned to a new ID with `session.send` and `agent.report` rerouting). |
 | `reload.tsx` | Applies a plugin update another process installed, by `/reload-plugins`, and empties the rows that run leaves. |
-| `advisor.ts` | The spawn of `doperpowers:advisor`: refused for a caller not on Opus or Sonnet, run in the foreground, its prompt given text copies of the caller's transcript. |
 
 `/secret KEY` is the `cua` plugin's; the secrets guard is devcloud's (`devcloud/`).
 

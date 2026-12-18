@@ -132,6 +132,11 @@ class Rig(tw.WordsRig):
         self.addCleanup(patcher.stop)
         return calls
 
+    def assert_left_to_the_endpoint(self, out, line="the endpoint decides its delivery"):
+        """The verb pushed nothing: it says the endpoint decides, or, when the uplink on the projection had the
+        event asked and settled before the verb looked again, that another delivery settled it."""
+        self.assertTrue(line in out or "settled by another delivery" in out, out)
+
     def corrupt(self, sid):
         """The session's record file made unreadable; restore() puts it back."""
         path = records.record_path(sid)
@@ -157,7 +162,7 @@ class Paths(Rig):
         self.uplink()
         ep.wait(lambda f: f["t"] == "member" and f["session"] == RECIP)
         out = self.cli("say", "@rover keep out")
-        self.assertIn("rover: %s" % sminos.WORDS_RECORDED, out, "the CLI pushes nothing, the uplink asks")
+        self.assert_left_to_the_endpoint(out, "rover: %s" % sminos.WORDS_RECORDED)   # the uplink asks
         tw.wait_for(lambda: self.settled_at("@rover keep out"), timeout=WAIT)
         seq = self.seq("@rover keep out")
         self.assertEqual(len(self.reach_asks(ep, seq)), 1)
@@ -182,7 +187,7 @@ class Paths(Rig):
         self.uplink()
         ep.wait(lambda f: f["t"] == "member" and f["session"] == RECIP)
         out = self.cli("send", "rover", "keep out")
-        self.assertIn("the endpoint decides its delivery", out)
+        self.assert_left_to_the_endpoint(out)
         tw.wait_for(lambda: self.settled_at("keep out"), timeout=WAIT)
         self.assertEqual(self.inbox(RECIP), [])
         self.assertIn(self.refused_line(SENDER[:8], self.seq("keep out")), tw.daemon_log())
@@ -200,7 +205,7 @@ class Paths(Rig):
         ep = self.endpoint(reach_verdict=self.verdict)
         self.uplink()
         out = self.cli("send", "crew/parked", "keep out")
-        self.assertIn("the endpoint decides its delivery", out)
+        self.assert_left_to_the_endpoint(out)
         tw.wait_for(lambda: self.settled_at("keep out", SEATED), timeout=WAIT)
         self.assertEqual(launched, [], "nothing resumed for a refused message")
         self.assertIn(self.refused_line(SENDER[:8], self.seq("keep out"), SEATED), tw.daemon_log())
@@ -217,8 +222,8 @@ class Paths(Rig):
         ep = self.endpoint(reach_verdict=self.verdict)
         self.uplink()
         out = self.cli("send", "rover", "keep out")
-        self.assertIn("recorded %s:%d for rover; the endpoint decides its delivery" % (
-            SENDER[:8], self.seq("keep out")), out)
+        self.assert_left_to_the_endpoint(out, "recorded %s:%d for rover; the endpoint decides its delivery" % (
+            SENDER[:8], self.seq("keep out")))
         tw.wait_for(lambda: self.settled_at("keep out"), timeout=WAIT)
         self.assertEqual(self.inbox(RECIP), [])
         self.cli("send", "rover", "come in")
@@ -442,7 +447,7 @@ class SameOwner(Rig):
         self.live(RECIP, "rover", owners=["m-other"])
         ep = self.endpoint(reach_verdict="deliver")
         self.uplink()
-        self.assertIn(sminos.WORDS_RECORDED, self.cli("say", "@rover yours"))
+        self.assert_left_to_the_endpoint(self.cli("say", "@rover yours"), sminos.WORDS_RECORDED)
         tw.wait_for(lambda: self.inbox(RECIP), timeout=WAIT)
         self.assertEqual(len(self.reach_asks(ep)), 1)
 

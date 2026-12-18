@@ -214,7 +214,10 @@ class Machine(unittest.TestCase):
         return ep
 
     def uplink(self):
-        """`sminos daemon uplink`'s RL10 loop, in this process, until the test ends."""
+        """`sminos daemon uplink`'s RL10 loop, in this process, until the test ends. With no `daemon run` it is
+        a standalone uplink, which reconciles nothing (the events spec's E1 and M4): what `daemon run` would
+        reconcile is reconciled first, as a one-shot tick before a standalone uplink does."""
+        self.reconciled()
         halt, box = threading.Event(), {}
         thread = threading.Thread(target=lambda: box.update(kept=uplink.run_rl10(halt.is_set, halt)), daemon=True)
         thread.start()
@@ -225,6 +228,15 @@ class Machine(unittest.TestCase):
             if box.get("kept") is not None:
                 box["kept"].close()
         self.addCleanup(stop)
+
+    @staticmethod
+    def reconciled():
+        """Every project known here reconciled once, as `daemon run` reconciles it (a session joined)."""
+        sminos.forget_caches()
+        for p in sminos.known_logs():
+            if not sminos.is_channel_id(p.id):
+                sminos.reconcile(p)
+        sminos.forget_caches()
 
     def link(self):
         """One RL10 Link, its lane keeping what it is sent."""
@@ -1214,7 +1226,10 @@ class Words(WordsRig):
         ep.wait(lambda f: f["t"] == "member")
         r = sminos_cli("say", "@rover hello there", cwd=self.hp.root)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("rover: recorded; the endpoint decides its delivery", r.stdout, "the fast path pushes nothing")
+        # The fast path pushes nothing: it says the endpoint decides, or, when the uplink on the projection was
+        # told of the append and had it asked and delivered before the verb looked again, that another settled it.
+        self.assertTrue("rover: recorded; the endpoint decides its delivery" in r.stdout
+                        or "rover: settled by another delivery" in r.stdout, r.stdout)
         ep.wait(lambda f: f["t"] == "words?")
         wait_for(lambda: self.bridge)
         received = ep.frames()

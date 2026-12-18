@@ -174,10 +174,15 @@ ENDED_KEPT = 1000              # ids of ops whose end was relayed, kept so an en
 MEDIA = "media"                # a desk upload's event: an attachment's state, the upload the RPC's nonce
 REFUSED_KEPT = 100             # deliveries the engine dropped after `submitted`, kept for the daemon to report
 REASON_MAX = 1000              # characters of a refusal's reason kept
-WATCHDOG_EVERY = 0.5
+PATH_EVERY = 60.0              # s: the lease on which the child looks whether its path is still its own (a newer
+#                                child says so at once: POST /superseded; one of an older version does not)
+PARENT_EVERY = 1.0             # s: its parent looked at this often only where no exit watch can be had
+STATUS_LEASE = 30.0            # s: a status line said again, at the mod's next heartbeat, once this old (E8)
+SUBSCRIBER_LEASE = 60.0        # s: a quiet subscription looks once this long whether its subscriber went away
 POLL_HOLD_MAX = 20000          # ms: the mod's poll is held this long at most, under its 30 s fetch bound
 SETTLED_KEPT = 100             # recent settlements a late subscriber still sees
-PRESENCE_EVERY = 0.25          # s: how often the session record is read while a dialog may be open
+PRESENCE_EVERY = 0.25          # s: the session record read this often while a dialog is drawn and no watch on it
+#                                can be had (SMINOS_BRIDGE_WATCH=0 says none is to be had)
 WINDOW_MARGIN_MS = 200         # a background window's decision must reach the mod before its deadline
 ANSWER_WAIT_MS = 5000          # an async question's answer or dismissal, relayed to the mod
 EXPORTS_QUEUED = 1000          # the mod's exports waiting for the log; past it, the Stop hook's export has them
@@ -212,6 +217,19 @@ def write_line(obj):
     with STDOUT:
         while data:
             data = data[os.write(1, data):]
+
+
+def _lease(name, default):
+    """A lease in seconds, or the environment's `name` where a test sets it."""
+    try:
+        v = float(os.environ.get(name) or default)
+        return v if v > 0 else default
+    except ValueError:
+        return default
+
+
+def _status_lease():
+    return _lease("SMINOS_BRIDGE_STATUS_LEASE", STATUS_LEASE)
 
 
 def _ready_wait():
@@ -840,7 +858,13 @@ class Bridge:
         self.lock = threading.Lock()
         self.changed = threading.Condition(self.lock)   # a request was decided, settled, or closed
         self.subscribers = set()
-        self.pending = {}        # request id → {"raised", "decided", "handed", "closed", "saw_waiting"}
+        self.pending = {}        # request id → {"raised", "decided", "handed", "closed", "saw_waiting", "drawn"}
+        # Each read of the session record is numbered as it begins (observe); a dialog keeps the number current
+        # when it was drawn (`drawn`), and a read applies to it only when it began later (E4's binding).
+        self.obs_gen = 0
+        self.waiter = None       # serve()'s: the child's one kernel queue (its socket, its parent, the dialogs' watch)
+        self.status_said = None  # the status line last said to status subscribers, and when (push_status)
+        self.status_at = 0.0
         self.settled = collections.OrderedDict()   # request id → its settlement, the last SETTLED_KEPT
         self.presence = None     # the session record's path, once serve() knows the session's process
         self.streaming = {}      # turnId|agentId|step → the message as streamed so far, by block
@@ -942,6 +966,8 @@ class Bridge:
                 if resolved is None:
                     continue
                 self.lane = resolved
+                with self.lock:
+                    self.push_status()
                 try:
                     self.emit({"op": "lane", "lane": resolved})
                 except OSError:
@@ -974,7 +1000,7 @@ class Bridge:
                     # subscription ends and takes a fresh snapshot: the stream
                     # ending is the one discontinuity a subscriber sees.
                     if self.ready:
-                        self._end_subscribers()
+                        self._end_subscribers(resync=True)
                     self.ready = True
                     self.changed.notify_all()
                     continue
@@ -985,6 +1011,35 @@ class Bridge:
             note = self._save()
             if note is not None:
                 self._fan_out(note)
+            beat = any(e.get("type") == "heartbeat" for e in events)
+            self.push_status(lease=beat)
+            dialogs = any(e.get("type") in ("raised", "settled", "resync") for e in events)
+            if dialogs:
+                self._mark_drawn(_now_ms())
+        if dialogs:
+            self.kick()
+
+    # -- the status line (E8: pushed on GET /events to the subscribers that ask for it)
+
+    def status_line(self):
+        """What the daemon's presence reads of this child (sminos_plane.Bridges): who serves, its launch and lane,
+        what its mod can do, the session's permission mode as the mod last reported it. Under the lock."""
+        return {"type": "status", "session": self.session, "pid": os.getpid(), "protocol": PROTOCOL,
+                **({"launch": self.launch} if self.launch is not None else {}),
+                **({"lane": self.lane} if self.lane is not None else {}),
+                **({"capabilities": self.capabilities} if self.capabilities is not None else {}),
+                **self.mode}
+
+    def push_status(self, lease=False):
+        """Under the lock: the status line said to its subscribers when it changed, and, with `lease` (a mod's
+        heartbeat came), again once STATUS_LEASE old, so a subscriber that hears nothing for longer knows the
+        stream is stale (the daemon's expiry)."""
+        line = self.status_line()
+        now = time.monotonic()
+        if line == self.status_said and not (lease and now - self.status_at >= _status_lease()):
+            return
+        self.status_said, self.status_at = line, now
+        self._fan_out(dict(line, t=_now_ms()))
 
     def _is_repeated_end(self, e):
         """An op's end the mod posted again (it could not tell this child, or
@@ -1003,8 +1058,10 @@ class Bridge:
             self.ended.popitem(last=False)
         return False
 
-    def _end_subscribers(self):
+    def _end_subscribers(self, resync=False):
         for sub in list(self.subscribers):
+            if resync and sub.only is not None and sub.only <= {"status"}:
+                continue   # it holds nothing a resync replaces: its line, if moved, is pushed (push_status)
             self.subscribers.discard(sub)
             sub.cut = True
             try:
@@ -1012,12 +1069,34 @@ class Bridge:
             except queue.Full:
                 pass                   # it drains the backlog, then ends on the cut
 
+    def kick(self):
+        """Wakes the child's waiter, which looks at the dialogs again (dialog_step)."""
+        w = self.waiter
+        if w is not None:
+            w.wake()
+
+    def close(self):
+        """The child ends: every thread waiting on its state let go."""
+        self.closing.set()
+        with self.lock:
+            self._end_subscribers()
+            self.changed.notify_all()
+        try:
+            self.exports.put_nowait(None)
+        except queue.Full:
+            pass   # its thread is busy and finds closing set before it waits again
+        self.kick()
+
     def wait_ready(self, seconds):
         with self.lock:
             return self.changed.wait_for(lambda: self.ready, seconds)
 
     def _fan_out(self, e):
         for sub in list(self.subscribers):
+            # A subscription that named the types it takes (GET /events?only=) gets those alone; one that named
+            # none gets every event but the status line, which is said only to those that ask (E8).
+            if (e.get("type") not in sub.only) if sub.only is not None else e.get("type") == "status":
+                continue
             try:
                 sub.put_nowait(e)
             except queue.Full:   # its writer drains the backlog, then ends it
@@ -1284,10 +1363,10 @@ class Bridge:
         the child that reads sminos's caches, which each export clears; so it
         also sends the inbox frames the mod asks for (_inbox)."""
         while not self.closing.is_set():
-            try:
-                work, *args = self.exports.get(timeout=0.5)
-            except queue.Empty:
-                continue
+            item = self.exports.get()   # no timeout: close() puts None
+            if item is None:
+                break
+            work, *args = item
             try:
                 work(*args)
             except (Exception, SystemExit) as err:  # noqa: BLE001 — the next one must still run
@@ -1308,7 +1387,8 @@ class Bridge:
     def _fresh_request():
         # decided: a client's decision, not yet handed to the mod's poll (or
         # handed: then the engine has it); closed: the terminal answered it.
-        return {"raised": {}, "decided": None, "handed": False, "closed": False, "saw_waiting": False}
+        # drawn: the read number current when its dialog was drawn (None: not drawn yet, a background window).
+        return {"raised": {}, "decided": None, "handed": False, "closed": False, "saw_waiting": False, "drawn": None}
 
     def _remember(self, rid, settlement):
         self.settled.pop(rid, None)
@@ -1396,28 +1476,47 @@ class Bridge:
                 return 410, {"error": "settled", "settled": self.settled[rid]}
         return 404, {"error": "no request %s is pending in this session" % rid}
 
-    def watch_presence(self):
-        """While a request's dialog may be open, reads the session record: a
-        record that was `waiting` while the dialog was drawn and is no longer
-        says the terminal answered it, which ends the mod's poll."""
-        while not self.closing.wait(PRESENCE_EVERY):
-            with self.lock:
-                watched = any(not p["closed"] and not p["raised"].get("async") for p in self.pending.values())
-            if not watched or self.presence is None:
+    def _watched(self, p):
+        """A dialog whose terminal answer is looked for: open, not an async question's, drawn."""
+        return not p["closed"] and not p["raised"].get("async") and p["drawn"] is not None
+
+    def _mark_drawn(self, now_ms):
+        """Under the lock: each dialog drawn by now takes the read number current (E4: a read that began before
+        never applies to it). The earliest background window still to start, or None."""
+        nxt = None
+        for p in self.pending.values():
+            if p["closed"] or p["raised"].get("async") or p["drawn"] is not None:
                 continue
-            status = presence_status(self.presence, self.session)
-            if status is None:
-                continue
-            now = _now_ms()
-            with self.lock:
-                for p in self.pending.values():
-                    if p["closed"] or p["raised"].get("async") or not self._dialog_drawn(p["raised"], now):
-                        continue
-                    if status == "waiting":
-                        p["saw_waiting"] = True
-                    elif p["saw_waiting"]:
-                        p["closed"] = True
-                        self.changed.notify_all()
+            if self._dialog_drawn(p["raised"], now_ms):
+                p["drawn"] = self.obs_gen
+            elif nxt is None or p["raised"]["deadline"] < nxt:
+                nxt = p["raised"]["deadline"]
+        return nxt
+
+    def observe(self):
+        """One read of the session record, numbered as it begins, applied to each dialog drawn before it began:
+        `waiting` seen during a dialog is kept across gaps (an unreadable read, a torn one, another state), and a
+        later read that is not `waiting` is the terminal's answer, which ends the mod's poll. A read from before
+        a dialog was drawn never applies to it, so an earlier dialog's waiting never closes a later one. A
+        record that does not read as this session's (gone, torn, a spare's, another session's after a /clear)
+        is no observation."""
+        with self.lock:
+            self.obs_gen += 1
+            gen = self.obs_gen
+        status = presence_status(self.presence, self.session) if self.presence else None
+        if status is None:
+            return
+        with self.lock:
+            for p in self.pending.values():
+                if not self._watched(p) or p["drawn"] >= gen:
+                    continue
+                if status == "waiting":
+                    p["saw_waiting"] = True
+                elif p["saw_waiting"]:
+                    # Closed here only: the mod's poll ends (410) and a client's decision is refused (409). No
+                    # decision of any kind goes to the engine for it; its dialog stays the terminal's.
+                    p["closed"] = True
+                    self.changed.notify_all()
 
     def wait_decision(self, rid, ms):
         """The mod's poll: a client's decision once there is one (handed out
@@ -1439,7 +1538,7 @@ class Bridge:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or self.closing.is_set():
                     return 204, None
-                self.changed.wait(min(remaining, 1.0))
+                self.changed.wait(remaining)   # notified on a decision, a settlement, a close, the child's end
 
     def decide(self, rid, body):
         """A client's decision: (status, answer). Taken once, while the
@@ -1453,8 +1552,13 @@ class Bridge:
         # decision, whatever the mod raised.
         if self.observing():
             return 409, {"error": OBSERVER_REASON, "code": LANE_B}
-        # The record is read before the lock: a dialog the terminal closed
-        # since the last look is the terminal's.
+        # The record is read before the lock, numbered as observe numbers
+        # its reads: a dialog the terminal closed since the last look is the
+        # terminal's, and a read that began before the dialog was drawn says
+        # nothing of it.
+        with self.lock:
+            self.obs_gen += 1
+            gen = self.obs_gen
         status = presence_status(self.presence, self.session) if self.presence else None
         with self.lock:
             p = self.pending.get(rid)
@@ -1474,7 +1578,7 @@ class Bridge:
                 if _now_ms() >= deadline - WINDOW_MARGIN_MS:
                     return 409, {"error": "the window for answering it from outside closed; the terminal answers it",
                                  "terminalOnly": True}
-            elif not raised.get("async") and status is not None:
+            elif not raised.get("async") and status is not None and p["drawn"] is not None and p["drawn"] < gen:
                 # Its dialog is drawn: a record seen waiting since the request
                 # was raised, and waiting no more, is the terminal's answer.
                 if status == "waiting":
@@ -1512,11 +1616,16 @@ class Bridge:
                 "dismissal" if dismissed else "answer")}
         return code, out
 
-    def subscribe(self):
+    def subscribe(self, only=None):
+        """A subscriber's snapshot and queue. `only`: the event types it takes (GET /events?only=a,b), its
+        snapshot carrying the status line when `status` is one; None, every event but the status line."""
         q = queue.Queue(SUBSCRIBER_BACKLOG)
         q.cut = False
+        q.only = frozenset(only) if only is not None else None
         with self.lock:
             snap = self.snapshot()
+            if q.only is not None and "status" in q.only:
+                snap["status"] = dict(self.status_line(), t=_now_ms())
             self.subscribers.add(q)
         return snap, q
 
@@ -1534,6 +1643,17 @@ class Bridge:
                     **({"capabilities": self.capabilities} if self.capabilities is not None else {}),
                     **({"holder": self.holder.status()} if self.holder is not None else {}),
                     **self.mode}
+
+    def superseded(self):
+        """POST /superseded: a newer child says it moved its socket onto the path. Believed only as the path
+        says it now (its inode no longer this child's), and then this child ends, its path left to that one."""
+        try:
+            ours = os.lstat(self.socket).st_ino == self.child[0]
+        except OSError:
+            ours = False
+        if not ours:
+            self.close()
+        return 200, {"ended": not ours}
 
     def agents_now(self):
         """GET /agents: the session's subagents as this child keeps them —
@@ -1619,7 +1739,8 @@ class _Handler(BaseHTTPRequestHandler):
         if route == "/status":
             return self._send(200, bridge.status())
         if route == "/events":
-            return self._stream(bridge)
+            only = parse_qs(url.query).get("only")
+            return self._stream(bridge, None if only is None else {t for o in only for t in o.split(",") if t})
         if route == "/requests":
             return self._send(200, bridge.requests())
         if route == "/agents":
@@ -1661,6 +1782,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": "each event is an object with a type"})
             bridge.ingest(events)
             return self._send(204)
+        if url.path == "/superseded":
+            return self._send(*bridge.superseded())
         if url.path == "/command":
             if not isinstance(body, dict) or not isinstance(body.get("op"), str) or not body["op"] \
                     or body["op"] in CHILD_LINES:
@@ -1680,7 +1803,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(*bridge.decide(unquote(parts[2]), body))
         return self._send(404, {"error": "no route %s" % url.path})
 
-    def _stream(self, bridge):
+    def _stream(self, bridge, only=None):
         """Close-delimited NDJSON: the snapshot line, then each event with its
         n. Held until the mod's first resync is applied (503 past the wait).
         A subscriber that falls SUBSCRIBER_BACKLOG events behind is cut off,
@@ -1688,7 +1811,7 @@ class _Handler(BaseHTTPRequestHandler):
         it subscribes again for a fresh snapshot (DX4's rule on a gap)."""
         if not bridge.wait_ready(_ready_wait()):
             return self._send(503, {"error": "the session's state has not reached its bridge yet"})
-        snap, q = bridge.subscribe()
+        snap, q = bridge.subscribe(only)
         try:
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson")
@@ -1698,11 +1821,17 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write((json.dumps(snap) + "\n").encode())
             self.wfile.flush()
             n = 0
+            # The stream's end is a None put by the cut of a resync or the
+            # child's end (close); a subscriber cut for its backlog (queue
+            # full) drains it and ends. A subscriber that went away while
+            # nothing was said (the daemon expiring a stream a session with
+            # no heartbeat leaves silent) is found once SUBSCRIBER_LEASE
+            # passes with nothing to say: a lease, not a poll.
             while not bridge.closing.is_set():
                 try:
-                    e = q.get(timeout=1)
+                    e = q.get(timeout=_lease("SMINOS_BRIDGE_SUBSCRIBER_LEASE", SUBSCRIBER_LEASE))
                 except queue.Empty:
-                    if q.cut:
+                    if _peer_gone(self.connection):
                         return
                     continue
                 if e is None:
@@ -1710,11 +1839,23 @@ class _Handler(BaseHTTPRequestHandler):
                 n += 1
                 self.wfile.write((json.dumps({"n": n, **e}) + "\n").encode())
                 self.wfile.flush()
+                if q.cut and q.empty():
+                    return
         except OSError:
             pass
         finally:
             bridge.unsubscribe(q)
             self.close_connection = True
+
+
+def _peer_gone(conn):
+    """Whether a subscriber's end of its connection is closed (an EOF waiting, or the socket in error)."""
+    try:
+        return conn.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
 
 
 class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -1723,6 +1864,14 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     # Every subscriber reconnects at once when a resync ends the streams; a
     # full backlog refuses a connect as a dead socket would (remove_stale).
     request_queue_size = 128
+
+    def get_request(self):
+        # The listening socket is non-blocking (Idle accepts on its readiness),
+        # and on macOS an accepted socket inherits that: each connection is
+        # made blocking again for its handler.
+        conn, addr = self.socket.accept()
+        conn.setblocking(True)
+        return conn, addr
 
     def handle_error(self, request, client_address):
         # A client that hung up mid-answer (a watcher closed, a session that
@@ -1779,7 +1928,12 @@ def serve(session, lane=None, launch=None):
     # pass for this one, which would then take its path at exit.
     mine = os.lstat(tmp).st_ino
     S.write_json(parent_path(session), {"record": presence_path(parent), "child": os.getpid()})
+    # The child whose path this takes is told once the move is made, on a
+    # connection made to it before (after the move the path is this one's).
+    older = _connected(path)
     os.replace(tmp, path)
+    if older is not None:
+        threading.Thread(target=_tell_superseded, args=(older,), daemon=True).start()
     bridge = server.bridge = Bridge(session, path)
     bridge.child = [mine, os.getpid()]
     bridge.presence = presence_path(parent)
@@ -1790,16 +1944,6 @@ def serve(session, lane=None, launch=None):
         # engine re-parented, and its own check would say mismatch.
         bridge.lane = verdict.first()
     bridge.holder = holder
-
-    def watchdog():
-        while not bridge.closing.wait(WATCHDOG_EVERY):
-            try:
-                ours = os.lstat(path).st_ino == mine
-            except OSError:
-                ours = False
-            if os.getppid() != parent or not ours:
-                bridge.closing.set()
-        server.shutdown()
 
     def on_signal(_signum, _frame):
         raise SystemExit(0)
@@ -1816,15 +1960,13 @@ def serve(session, lane=None, launch=None):
                      "presence": bridge.presence,
                      **({"lane": bridge.lane} if bridge.lane is not None else {}),
                      **({"launch": bridge.launch} if bridge.launch is not None else {})})
-        threading.Thread(target=watchdog, daemon=True).start()
         threading.Thread(target=bridge.settle_lane, args=(verdict,), daemon=True).start()
-        threading.Thread(target=bridge.watch_presence, daemon=True).start()
         threading.Thread(target=bridge.run_exports, daemon=True).start()
-        server.serve_forever(poll_interval=0.25)
+        Idle(bridge, server, parent, path, mine).run()
     except (OSError, KeyboardInterrupt):
         pass
     finally:
-        bridge.closing.set()
+        bridge.close()
         stop.set()
         if holder is not None:
             holder.close()
@@ -1836,6 +1978,163 @@ def serve(session, lane=None, launch=None):
         except (OSError, ValueError, AttributeError):
             pass
         server.server_close()
+
+
+def _connected(path):
+    """A connection to the child serving `path` now, or None (none there, or none answering at once)."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(0.5)
+    try:
+        s.connect(path)
+        return s
+    except OSError:
+        s.close()
+        return None
+
+
+def _tell_superseded(s):
+    """POST /superseded to the child this one replaced, on the connection made to it before the move: it
+    looks at the path itself, and ends. One of an older version answers 404 and finds it at its own look."""
+    try:
+        s.settimeout(2.0)
+        s.sendall(b"POST /superseded HTTP/1.1\r\nHost: bridge\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        while s.recv(4096):
+            pass
+    except OSError:
+        pass
+    finally:
+        s.close()
+
+
+def _watch_wanted():
+    """Whether a dialog's watch on the session record may be had: SMINOS_BRIDGE_WATCH=0 says none is, and the
+    record is read every PRESENCE_EVERY while a dialog is drawn (the rollback, and what a failed watch falls to)."""
+    return os.environ.get("SMINOS_BRIDGE_WATCH", "1") != "0"
+
+
+class Idle:
+    """The child's main thread, on one kernel queue (sminos_waiter, its inotify instance taken only while a
+    dialog's watch stands; E4 of docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md): it accepts on the
+    listening socket, ends with its parent's exit (EVFILT_PROC, a pidfd), looks whether its path is still its own
+    every PATH_EVERY (a newer child says so at once), and keeps the dialogs' observation. Nothing else wakes it:
+    no timer runs while no dialog is drawn.
+
+    The observation (Bridge.observe) is armed only while a dialog is drawn: a watch on the session's own record,
+    armed before the read it is armed for, the record read at once when a dialog is drawn (a raise, or a
+    background window's start, a deadline here) and again at each hint the watch gives; a record replaced (its
+    watch gone) is watched again by path and read. Where no watch can be had (an error, SMINOS_BRIDGE_WATCH=0)
+    it is read every PRESENCE_EVERY, for as long as a dialog is drawn, trying the watch again each time."""
+
+    def __init__(self, bridge, server, parent, path, mine):
+        self.b, self.server, self.parent, self.path, self.mine = bridge, server, parent, path, mine
+        # Imported here, by the child alone: the modules that import this one for its helpers (the manager,
+        # the uplink) never load the waiter's platform half (ctypes, libc) for it.
+        import sminos_waiter as W
+        self.w = W.Waiter(lazy_inotify=True)
+        self.armed = False       # the watch on the record stands
+        self.polling = False     # its PRESENCE_EVERY read is due instead
+        self.window = None       # the earliest background window still to start (epoch ms)
+        self.parent_watched = False
+
+    def run(self):
+        b, w = self.b, self.w
+        try:
+            self.server.socket.setblocking(False)
+            w.add_reader(self.server.fileno(), "accept")
+            try:
+                self.parent_watched = w.watch_pid(self.parent)
+                if not self.parent_watched:
+                    b.closing.set()   # gone already
+            except OSError:
+                w.call_at(time.monotonic() + PARENT_EVERY, "parent")   # no exit watch: looked at instead
+            if os.getppid() != self.parent:
+                b.closing.set()
+            w.call_at(time.monotonic() + PATH_EVERY, "path")
+            b.waiter = w
+            self.timer("path")   # once at the start: a child that moved its socket over this one's meanwhile
+            self.step()
+            while not b.closing.is_set():
+                for kind, token, _ in w.wait(None):
+                    if kind == "read" and token == "accept":
+                        self.server._handle_request_noblock()
+                    elif kind == "pid":
+                        b.closing.set()
+                    elif kind == "timer":
+                        self.timer(token)
+                    elif kind == "file" and token == b.presence:
+                        b.observe()
+                    elif kind == "gone" and token == b.presence:
+                        self.armed = False   # replaced or removed: watched again by path (step), and read
+                    elif kind == "overflow":
+                        b.observe()
+                self.step()
+        finally:
+            b.waiter = None
+            w.close()
+
+    def timer(self, token):
+        b, w = self.b, self.w
+        if token == "parent":
+            if os.getppid() != self.parent:
+                b.closing.set()
+            else:
+                w.call_at(time.monotonic() + PARENT_EVERY, "parent")
+        elif token == "path":
+            try:
+                ours = os.lstat(self.path).st_ino == self.mine
+            except OSError:
+                ours = False
+            if not ours:
+                b.closing.set()
+            else:
+                w.call_at(time.monotonic() + PATH_EVERY, "path")
+        elif token == "poll":
+            self.polling = False
+            b.observe()
+        elif token == "window":
+            self.window = None   # a background window's start: step marks it drawn, or sets the timer again
+
+    def step(self):
+        """The dialogs looked at again: each newly drawn takes its read number, the watch armed or let go,
+        the background window's start and the fallback read set as they stand."""
+        b, w = self.b, self.w
+        if b.presence is None:
+            return
+        with b.lock:
+            nxt = b._mark_drawn(_now_ms())
+            drawn = [p for p in b.pending.values() if b._watched(p)]
+            fresh = [p for p in drawn if p.get("seen") is None]
+            for p in fresh:
+                p["seen"] = True
+        if nxt != self.window:
+            self.window = nxt
+            w.cancel("window")
+            if nxt is not None:
+                w.call_at(time.monotonic() + max(0.0, (nxt - _now_ms()) / 1000.0), "window")
+        if not drawn:
+            if self.armed:
+                w.unwatch(b.presence)
+                self.armed = False
+            if self.polling:
+                w.cancel("poll")
+                self.polling = False
+            return
+        read = bool(fresh)
+        if not self.armed and _watch_wanted():
+            try:
+                w.watch_own_file(b.presence)   # armed before the read it is armed for (E6)
+                self.armed = True
+                read = True
+                if self.polling:
+                    w.cancel("poll")
+                    self.polling = False
+            except OSError:
+                pass
+        if not self.armed and not self.polling:
+            self.polling = True
+            w.call_at(time.monotonic() + PRESENCE_EVERY, "poll")
+        if read:
+            b.observe()
 
 
 def cmd_bridge(a):

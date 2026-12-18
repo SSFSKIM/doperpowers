@@ -48,7 +48,7 @@ Registered as `doperpowers:<name>` and dispatched by the skills above, or by the
 | [`adversarial-reviewer`](../agents/adversarial-reviewer.md) | astra, high | Tries to break confidence in a design, spec or change along a named focus |
 | [`critique`](../agents/critique.md) | astra, high | Attacks a matured design and its reasoning, then debates the session until the disagreement converges |
 | [`plan-executor`](../agents/plan-executor.md) | opus, high | Autonomous track owner that runs a settled execspec spec (or composite child) on behalf of the design session, building directly and delegating bounded parallel or context-shielded workers as needed |
-| [`advisor`](../agents/advisor.md) | fable, high | Consulted by an Opus or Sonnet session or subagent at a key moment: reads the repository and a copy of the caller's transcript, and answers with a judgment backed by what it checked |
+| [`advisor`](../agents/advisor.md) | astra, high (or fable) | Independent frontier advisor consulted mid-work (after orientation before an approach crystallizes, before a costly or hard-to-reverse decision, when stuck, or when weighing a change of approach): reads the repository and primary sources directly and returns a clear recommendation |
 
 `sol` and `astra` are another model family, served to its maintainer through a local gateway; elsewhere, change the `model:` lines in the agent definitions and the `LADDER` in [`review-code`'s panel workflow](../skills/review-code/workflows/code-review.js), which pins them itself (its `deriverModel`, `finderModel` and `verifierModel` arguments override a lane per call). Reviewers are read-only and cannot start a review of their own.
 
@@ -62,14 +62,13 @@ Shell hooks run everywhere. The function hooks (mods) load only under `CLAUDE_CO
 | compaction note | Every compaction's summary is written as the note a reset self resumes from |
 | kairos | The proactive mode's switch, kept across compaction and resume, with a button in the prompt footer |
 | appeal | In auto mode, puts every block to an independent judge as it happens; the agent may contest an upheld one once more |
-| interim filter | Holds the reports a subagent sends while its own background work still runs, so they wake neither the main session nor a parent subagent; what the agent wrote arrives with the next prompt or its next report |
+| interim filter | Absorbs the engine's content-free "not reported yet" notices a subagent sends while its own background work still runs, so they wake neither the main session nor a parent subagent; when an agent parks with its own text and its parent will be woken again anyway (the main session: other agents still run; a parent subagent: a shell of its own runs), the parent takes no model turn for it and reads it at its next wake; past 10 minutes the parent is nudged, and past 20 minutes, or once a parent subagent has ended, the main session reads it in that subagent's place |
 | end_run tool | `mcp__doperpowers__end_run`: a finished subagent stops the background shells and monitors it started, so it ends when it reports instead of waiting on them |
 | bash-trim | A Bash output past the size limit, or a long one from a command marked with a first-line `# trim` comment, comes back as the lines relevant to the work, verbatim, with each cut noted and the full output in a file |
 | workflow relay | `mcp__doperpowers__workflow`: a background subagent's Workflow call, which the main session runs for it, with the run's result returned to the subagent |
 | resume-agent | `/resume-agent`: lists and resumes user-stopped subagents from their intact transcripts, keeping `SendMessage` and child-agent report routing working |
 | reload | Applies a plugin update another process installed to the running session once it is idle |
 | fork guard | Keeps the read-only question forks the session manager asks through read-only |
-| advisor spawn | Lets only Opus and Sonnet loops consult `doperpowers:advisor`, makes the caller wait for the answer, and hands the advisor text copies of the caller's transcript and, for a subagent, the main conversation's |
 
 ## doperpowers: output style
 

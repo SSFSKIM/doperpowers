@@ -638,7 +638,8 @@ PY
 RFY=0f0f0f0f-3333-4222-8333-444455556666
 RGHP="$(rl10_mp ghost)"
 rl10_serve "\"org\": $(r_dir)"
-"$SMINOS" daemon run --interval 1 >> "$SMINOS_HOME/run.out" 2>&1 & PIDS+=("$!")
+# A .smns removed is no file event (the spec's E6, T1): alpha's daemon resolves checkouts again every 3 s here.
+SMINOS_SWEEP_EVERY=3 "$SMINOS" daemon run --interval 1 >> "$SMINOS_HOME/run.out" 2>&1 & PIDS+=("$!")
 rl10_as rb beta
 rl10_cut_over
 EPB=$EP

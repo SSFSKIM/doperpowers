@@ -574,111 +574,116 @@ parent turn spent on "still running, nothing to do": in two sessions read on
 2026-10-17 they were 597 of the turns, about 190M tokens of cached context
 re-read. Nested agents multiply it: a grandchild's park wakes its parent,
 whose relay ("the executor is still waiting") wakes the next one up, and so
-on to the main session (a 2026-12-11 session, three turns per park). The mod
-keeps an interim report from waking anyone, and holds on to what the agent
-wrote: most of it is "Waiting.", but outside the hand-back contract an agent
-can write its real report as text and then park on a stray shell.
+on to the main session (a 2026-12-11 session, three turns per park).
 
-What the engine shows, read on 2.1.346 with `agent.report`,
-`prompt.submit`, `turn.start` and a status poll (live, both modes):
+Nothing an agent wrote is ever taken or held: no legitimate report may be
+lost (the owner's bar, 2026-12-14), and a parked text can be the agent's
+real report ("Status: DONE", written while a keepalive `sleep` or a `tail -f`
+monitor still runs, with no later report to follow). From 7.246.0 to 7.253.2
+the mod held such texts itself, and two reviews found ways to lose them (a
+plugin reload, a send that was only queued, `/clear`, an agent that never
+reported again). The design that replaced holding, and why:
+`docs/doperpowers/specs/2026-12-14-interim-rest-design.md`; its extension to
+subagent loops: `docs/doperpowers/specs/2026-12-15-interim-subagent-rest-design.md`.
 
-- Under the hand-back contract (auto mode) an interim report's text, at
-  `agent.report` and in the notification, is the engine's placeholder ("This
-  agent has not reported yet: ... through SubagentHandback when that
-  finishes."), written only for a run that ended with its own background work
-  still running, so it marks an interim report wherever it is read. The
-  final report comes through SubagentHandback; its review is `cleared` or
-  another verdict.
+What the engine shows, read on 2.1.346 and 2.1.347 (live, both modes):
+
+- Under the hand-back contract (auto mode, every agent but a fork) an
+  interim report's text, at `agent.report` and in the notification, is the
+  engine's placeholder ("This agent has not reported yet: ... through
+  SubagentHandback when that finishes."), written only for a run that ended
+  with its own background work still running, so it marks an interim report
+  wherever it is read. The final report comes through SubagentHandback; its
+  review is `cleared` or another verdict.
 - Outside the contract (bypassPermissions, default) the text is the agent's
-  own, the review `off`, and at `agent.report` nothing tells interim from
-  final: `$.agent.list()` shows the agent `running` for both while the hook
-  runs, and only 100 to 300 ms after it returns `waiting` (interim) or
-  `completed` (final). The notification's `<note>` ("This agent stopped
-  with background work of its own still running") is the first place the
-  engine says which, and only a main-session notification passes a hook
-  (`prompt.submit`); a subagent parent's is queued with none.
+  own, the review `off`. A fork is outside it in every mode: it never hands
+  back, so in auto mode too its interim is its own words. At `agent.report`
+  nothing tells interim from final: `$.agent.list()` shows the agent
+  `running` for both while the hook runs, and only 100 to 300 ms after it
+  returns `waiting` (interim) or `completed` (final). The notification's
+  `<note>` ("This agent stopped with background work of its own still
+  running") is the first place the engine says which.
 - `{ consumed }` at `agent.report` leaves the parent unwoken and the agent's
-  later report and notification intact, for a main-session parent and a
-  subagent parent alike.
-- Where a report lands is the engine's: in bypass, a child's reports went to
-  the main session while its parent waited on a shell of its own; in auto,
-  the same child's interim woke that parent.
+  later report and notification intact.
+- Where a report lands, `agent.report`'s `parentAgentId` does not say: it
+  names the spawner. A background subagent that ends its turn with only
+  agents of its own running completes, and their reports go to main. One
+  parked on work of its own (a shell or a monitor) gets its children's
+  reports in an interactive session only; headless, they go to main (16
+  probe sessions, 2.1.346 and .347, 2026-12-15).
+- A rested turn of a subagent parked on a shell of its own leaves it
+  `waiting`; its children's reports and its shell's end still wake it, and
+  its next model turn reads the rested row. Parked on a Monitor only, an
+  auto-mode subagent's empty turn draws the engine's hand-back enforcement,
+  which runs the model at the same turn's next step. `$.session.send` to a
+  parked subagent wakes it; to a finished one, resumes it.
+- On the main loop, `turn.start`'s `text` is the notification as built; in a
+  subagent's loop it, and its row on disk, carry the engine's frame
+  ("[SYSTEM NOTIFICATION - NOT USER INPUT]" and three more lines) first. The
+  same row as `$.session.messages({ agentId })` gives it was read without the
+  frame (a parse that required it found nothing, twice; 2.1.347).
+  A `turn.step` hook that answers an empty `end_turn` without `next` sends
+  no request and stores nothing: the notification row stays, and the next
+  turn's model reads it with what woke that turn.
+- A hot reload of the module raises `session.start` in the new copy (the
+  debug log's "session.start: raised for doperpowers (loaded later)"), and
+  `$.state` stands across it: a nudge due a minute after a park came on
+  that deadline with a reload in between (interactive, 2.1.347). A headless
+  run neither reloads on a module file's change nor takes `/reload-plugins`
+  ("isn't available over a remote connection").
 
-So the mod works in three places.
+So the mod works in these places (the header of `interim.ts` says each rule
+exactly):
 
-- `agent.report`, every loop's: the placeholder is consumed, before the
-  review (it carries nothing). Agent text going to a subagent parent is
-  consumed when the review is `off`, no one else gets a copy, the parent
-  has not ended, and the agent's own shell or monitor may still run: one it
-  started (its Bash or Monitor call's record, as `end_run` reads it) whose
-  end its conversation was not told of (`$.session.messages({ agentId })`, a
-  notification of that task with a terminal status, as a turn of its own or
-  folded into a tool result). A consumed text then settles on a 500 ms clock
-  started at `session.start`: `waiting`, or running again since (its loop
-  started a turn), is interim, and the text is held for its next report;
-  ended, or still unsettled after 30 s, goes to its parent with
-  `$.session.send` (to the main session with `$.prompt.submit` when the
-  parent has ended or refuses it), under a line saying the filter held it.
-  It leaves the pending list only once a delivery took: a refused or failed
-  one is tried again each tick, 20 times. Then one bound for the main session
-  (refused while a Stop stands, until the person types) is held to ride in
-  with the next prompt that enters; one whose send to a living parent kept
-  failing is given up in a transcript line that carries it whole. One settle runs at a time, and a report passing
-  meanwhile leaves the one being delivered alone.
-  Any other report passes, a failed or stopped run's included, headed by what
-  the agent wrote while parked ("While parked on its own background work,
-  this agent also wrote ..."), texts still settling among them: a later
-  report shows the agent ran again, so they were interim.
-- `prompt.submit` in the main session: an interim notification (the envelope
-  alone, with that note) that would start a turn (no `turnId`) is held,
-  whatever its result; one delivered into a running turn passes, since it
-  wakes no one. Its text and worktree read beside the next prompt that
-  enters, of any origin, as context ("Held back so they would not wake
-  you"), with the agent's transcript (`<output-file>`), the agent's final
-  notification at the latest; a slash command carries none, and a prompt
-  dropped beneath puts them back.
-- Held texts keep each agent's newest three distinct ones. One bound for the
-  main session's context is kept up to 20,000 characters (outside the
-  contract it can be the agent's real report) and clipped past that with a
-  note naming the transcript where it is whole, when the notification gave
-  it; one bound for a subagent parent's report, which carries no transcript
-  path, is kept whole, as is a report given up into the main session.
-- What passes as it came: the pointer ("This agent's report was delivered to
-  you as a message ...", which can be the session's only sign of a report
-  sent to an agent that has since ended), the turn-limit note ("NOTE: this
-  agent stopped at its ..."), a failed or stopped run, and a text the
-  envelope does not match (an element beside the result, such as a review's
-  warning).
+- `agent.report`, every loop's: the placeholder is consumed while another
+  agent of the session runs, or while main owes itself no read; else it
+  passes and wakes main, so the last runner's park cannot leave a parked
+  text unread with nothing to wake main.
+- The main loop of an interactive session: a turn whose prompt is one
+  interim notification carrying the agent's text rests (no model call)
+  while another agent runs, once the read it owes is recorded in the
+  session's state (`interimUnread`, kept with the transcript). A request the
+  model answers clears it. A sminos delivery receipt riding the request, a
+  read that fails, a headless run: the model runs.
+- A subagent's loop, interactive: a turn begun by one park of an agent it
+  started rests the same way while a background shell of its own runs (seen
+  started by its Bash call; ended by a notice in its rows, a turn it starts,
+  or the rows a compaction folds, or by its TaskStop), and no park it owes is
+  past the wait. A full window of its rows (4096) rests nothing, since a
+  shell's end may lie beyond it. A turn's text counts framed there and bare
+  in main, and a row read back counts either way. What it owes is kept per agent
+  (`interimUnreadAgents`) and cleared by its own model request.
+- A tick from `session.start`, each job apart so none waits on another: a
+  read main has owed for 10 minutes wakes it with a prompt naming the parked
+  agents, repeated a whole wait later if it leads to no read; one that finds
+  the read done meanwhile is dropped. A waiting subagent that owes a read is
+  sent the like by message, once a wait. One whose run is over, or that has
+  owed a read twice the wait, has main read the parked texts in its place,
+  copied from its rows: the prompt enters main's running turn (`wait:
+  false`), is dropped if the subagent read them meanwhile, and once in, its
+  parks become main's own to read (`interimUnread`), so main's nudge covers a
+  turn cut short before its model answered.
+- `session.compact`, every loop: owed notification rows are kept whole.
+- `prompt.submit`, main: a placeholder notification the `agent.report` hook
+  missed is dropped by the same rule, its worktree read beside the next
+  prompt.
 
-Every lookup that errs lets the report through, and so does a module loaded
-after its session started: nothing is consumed for settling until the clock
-runs, which a reload into a running session (no `session.start`) never
-starts.
+What it gives up: a subagent parked on a Monitor alone, or on a shell the
+module did not see start (before a reload), runs its model for every park
+that wakes it; a park with no other agent running wakes main at once;
+what rides a rested request (attachments, a plugin's row waiting for main's
+next request) is read up to 10 minutes later, and a park a subagent rested
+through up to 20 minutes and a tick later, by main if not by the subagent;
+and each placeholder dropped
+at `prompt.submit` leaves "Prompt dropped by a hook: interim agent
+notification held: its work still runs" in the transcript, the engine's
+notice for a prompt that ends without entering, drawn where no render hook
+reaches.
 
-What it gives up, and where it can be wrong:
-
-- An agent that parks on its work and asks its parent something in the same
-  text ("waiting for the dispatcher's word") is not answered until something
-  else wakes the parent, or the agent reports again when its work ends.
-- Held text is in memory: a plugin reload loses what it held, and an agent
-  killed while parked never reports again, so its held text reaches the
-  main session only with whatever prompt comes next, and a subagent parent
-  never.
-- A final report consumed because a task looked live (its end came only
-  after a compaction of the agent's conversation, or the engine ended it
-  without telling the agent) reaches its parent about 1.5 s late, as a
-  message rather than a notification, and to the parent even where the
-  engine would have sent it to the main session.
-- Outside the contract, a subagent parent's interim from an agent whose
-  shell or monitor the mod never saw start (started before a reload) still
-  wakes it.
-- Each held prompt leaves a line in the main transcript, "Prompt dropped by
-  a hook: interim agent notification held: its work still runs": the engine
-  writes a `system` notice for every `prompt.submit` that ends without
-  entering, drawn where no render hook reaches.
-
-`tests/mods/live-interim-check.py` runs the engine facts above against a live
-session, both modes.
+`tests/mods/live-interim-check.py` runs the engine facts and the rest
+against live sessions, both modes, the reload in an interactive one under
+tmux; its knob `DOPERPOWERS_INTERIM_TEST` lets a headless run rest and
+shortens the nudge's wait.
 
 ## end_run (`end-run.ts`)
 
@@ -1100,46 +1105,6 @@ changed waits for a person.
 `DOPERPOWERS_AUTORELOAD=off` (or `0`, `false`) leaves a launch on the
 versions it loaded and fetches nothing. Headless runs (`-p`, the SDK, MAWS)
 are left out: the engine refuses a plugin's `/reload-plugins` there.
-
-## advisor (`advisor.ts`)
-
-`doperpowers:advisor` (`agents/advisor.md`, Fable at high effort, read-only)
-is the agent an Opus or Sonnet loop consults at a key moment, with the
-Agent tool: its prompt is the caller's brief. This mod's `agent.spawn` hook,
-matched on that type, shapes each consultation; the measurements behind the
-design are in `docs/doperpowers/specs/2026-12-13-advisor-design.md`.
-
-- **Only Opus and Sonnet callers.** `agent.offer` carries no loop or model
-  (2.1.346), so the type cannot be kept out of a Fable or astra loop's
-  listing; the spawn carries `parentModel`, and a caller on any other model
-  is refused there with its model named. The listing's description says who
-  it is for.
-- **The caller waits, on Fable.** The spawn is rewritten to
-  `background: false`, so the advice returns as the Agent call's result, and
-  to `model: 'fable'`: the Agent tool's `model` parameter outranks the
-  definition's, so a caller naming another model would otherwise get it.
-- **Copies of the transcript.** The prompt ends with the paths of text
-  copies, rendered from `$.session.messages()` (the newest 4096 messages):
-  the caller's own and, when the caller is a subagent, the main
-  conversation's, where your human partner's own words are. User rows
-  also carry what the engine delivers in that role (a compaction summary, an
-  agent's report, a notification, another session's message); the prompt and
-  the definition tell the advisor so, and that only the human's own words are
-  the ground truth of intent. They are written
-  under `$TMPDIR/doperpowers-advisor/<session>/`, one file per loop,
-  rewritten at each consultation; user rows lose the harness's reminders,
-  tool calls and results are clipped, and a copy past 3.5 MB of UTF-8 loses
-  its oldest part, cut on a character boundary (`$.fs.write` refuses 4 MiB,
-  and CJK text is three bytes a character). Each copy is written on its own:
-  one that cannot be (a subagent's transcript the engine will not read, a
-  refused write) is named in the prompt with why, beside the other's path,
-  and the advisor still runs.
-- A follow-up by SendMessage resumes the same advisor (`resume`) and passes
-  untouched.
-
-Known limits: a Fable or astra loop still sees the type in its listing and
-learns it is not for it only when it calls; the copies are left for the
-system's temporary-file sweep.
 
 ## secrets
 

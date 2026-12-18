@@ -1,9 +1,12 @@
-# The advisor: a Fable agent that Opus and Sonnet loops consult
+# The advisor: an independent frontier agent for mid-work consulting
 
-Status: shipped with `agents/advisor.md` and `hooks/mods/advisor.ts`
-(2026-12-13). The owner set the shape: a registered agent type, pinned to
-Fable at high effort, for Opus and Sonnet loops only, main sessions and
-subagents both, replacing Claude Code's built-in advisor.
+Status: shipped as a declared agent alone (`agents/advisor.md`, 2026-12-13).
+It first shipped with a spawn hook (`hooks/mods/advisor.ts`) that pinned Fable,
+refused callers not on Opus or Sonnet, forced foreground, and handed the
+advisor text copies of the caller's transcript. The owner simplified it the
+same day to a plain declared agent: Astra by default at high effort (with
+`model: "fable"` override), open to any caller, background by default, and
+brief-only with no transcript handoff.
 
 ## Why not the built-in advisor
 
@@ -29,27 +32,42 @@ bound a Fable 5.2 advisor, which scores 93.5% alone.
 
 ## The design
 
-- **Agent, not tool.** The caller writes the brief as the Agent call's
-  prompt. The definition pins the model, effort and read-only tool set.
-  SendMessage continues the same advisor, with what it has read, for a
-  dispute or a follow-up.
-- **Context.** The brief is primary, plus text copies of the caller's
-  transcript and, for a subagent, the main conversation's (the owner's own
-  words). Both are files the advisor searches; they are not inlined.
-- **Gate.** The refusal happens at spawn, by the caller's model, because
-  `agent.offer` names no loop.
-- **Foreground.** The caller waits for the advice.
-- **The description says when it helps, not when to call it** (the owner's
-  rule for agent-facing text, 2026-11-27): once oriented and before an
-  approach sets, before a long task is called done, when an approach is not
-  converging. Anthropic's measured consult-timing prompt is the reference if
-  under-calling is observed.
+- **Plain declared agent, no hook.** `agents/advisor.md` sets `model: astra`,
+  `effort: high`, `autoCompactWindow: 500000`, and a read-only tool set.
+  Because the `Agent` tool's `model` enum accepts `fable` (and overrides
+  frontmatter) but cannot express `astra`, pinning `model: astra` lets one
+  agent serve both frontier models: omit `model` for Astra (technical,
+  analytic, visual, and 3D engineering), or pass `model: "fable"` for
+  taste-heavy, open-ended, or creative-direction advising.
+- **Open to all callers.** Fable and Astra loops are not blocked: cross-model
+  perspective (Fable consulting Astra or vice versa) and fresh eyes on a stuck
+  thread are both useful.
+- **Background by default.** Waiting on one background subagent is trivial
+  (`hooks/mods/interim.ts` already holds subagent parents until background
+  children finish), and background allows parallel consults or non-committing
+  reads while waiting.
+- **Brief-only, no transcript copy.** The caller supplies a detailed brief of
+  the goal, surrounding context, what it has found, its current thinking, and
+  what it is unsure about (avoiding an emphasis on "constraints" so neither
+  side over-attaches to soft assumptions). The advisor reads the repository
+  and primary sources directly rather than inheriting the caller's transcript,
+  which avoids anchoring into the caller's reasoning chain and eliminates the
+  mod and temp-file machinery.
+- **Mid-work consulting triggers, distinct from reviewers.** The description
+  mirrors Claude Code's built-in Advisor tool triggers — after orientation
+  before committing to an approach, interpretation, or assumption ("the
+  advisor adds most of its value on the first call, before the approach
+  crystallizes"), when stuck, or when weighing a change of approach, plus
+  `SendMessage` to follow up or reconcile conflicting evidence — while
+  deliberately omitting "before declaring done", which `review-code`,
+  `adversarial-reviewer`, and `critique` already cover.
 
-## The replay that chose it
+## The replay that informed the brief-and-tools model
 
-Seven real built-in consult points were replayed: four in manim subagents on
-Dec 1, one in Palladion and two in this session on Dec 13. Each point got two
-arms with the same agent definition and read-only tools:
+Seven real built-in consult points were replayed before the initial build:
+four in manim subagents on Dec 1, one in Palladion and two in this session on
+Dec 13. Each point got two arms with the same agent definition and read-only
+tools:
 
 - **Brief:** the advisee's brief, reconstructed by resuming Opus at the cut,
   plus a transcript copy to search.
@@ -66,16 +84,12 @@ Data: `~/.local/share/advisor-design/replay/` on the owner's Mac.
 Both arms returned findings checked against the code at every point. For
 example, a gate that still holds a run after narration, a deploy script aimed
 at the wrong app copy, a storage change that would disable every effort rule,
-and a host plan wrongly assuming narration needs no GCP. The arms found
-different things, and neither dominated:
-
-- **Brief arm:** pursued the advisee's stated doubts and found more concrete
-  defects.
-- **Transcript arm:** more often caught gaps between what the advisee claimed
-  and its evidence.
-
-At one point the brief arm caught a false premise that the built-in advisor
-had endorsed at the same moment: the Fable 5.1 capability gap above.
+and a host plan wrongly assuming narration needs no GCP. Almost every
+concrete defect came from reading the repository and primary sources directly,
+not from the transcript (the transcript caught intent drift against the
+owner's wording in `p7` and an unsupported claim in `p1`, at the cost of
+pulling the advisor into the caller's reasoning chain and maintaining a spawn
+hook).
 
 **Where the replay was not faithful:**
 - Some runs read files as they are now rather than at the consult, and two
@@ -87,8 +101,8 @@ Spend: $36.83 Fable, $8.65 Opus.
 
 ## Open
 
-- **Effort.** High is the owner's pin. Medium may cut the 18–30 tool calls
-  without losing the findings; that is unmeasured.
+- **Effort.** High is the owner's pin. Medium may cut tool calls without
+  losing findings; that is unmeasured.
 - **Consult rate.** Anthropic saw Sonnet 5.5 consult on no GPQA question.
   Watch whether Opus and Sonnet loops call the advisor where it would help
   before adding any steering.

@@ -87,7 +87,7 @@
 | 75 | T3 | Question sheet (C9's Track H, §S8's row 5): a sminos from before version 5 of the set (1.91.0 or earlier) that revises a question whose options mark their preview html writes the revised question from the four option members it knows, so the marker is gone and the human sees each mockup as its text. X1 accepts the loss, and it is the revised question's alone: the question stays answerable and the record's other questions keep their markers. Fixed only by the plugin updating, which the marketplace does by its number | A revised question seen to lose its marker on a machine whose plugin is current |
 | 76 | T3 | Question sheet, C1's stub (`tests/output-styles/question_sheet.py`): `null` on an entry's optional members (`header`, `context`, `multiSelect`, `options`, `references`, `lines`) and on `ask`/`withdraw` passes the stub's `validate`, where the module's schema denies the whole call. C9's Track H made the option's members strict (`description`, `preview`, `recommended`); the rest predates it. Only an eval that scores a call with such a null is misled | A C1 eval seen to score a call the module would deny |
 | 78 | T2 | Question sheet, a video (C9's Track V, V1; the owner's ruling of 2026-12-06, "Accept, state the limit"): a settings PreToolUse hook on Read guards no video. On 2.1.337 Read refuses an MP4, a QuickTime and a WebM file by its name in its own input validation, before the settings' PreToolUse hooks, so the engine runs such a hook for no Read of a recording and nothing a plugin raises asks it. A recording is copied under the permission check (the other plugins' `tool.check` hooks, the settings' rules) and the other plugins' `tool.call` links; a hook that denies every Read still lets a recording onto the sheet. A guard that scrubs secrets out of what Read returns has no say over a video either: it scrubs text, and a recording carries none. Stated in `sminos help` and the mods' README | An engine that runs the settings' PreToolUse hooks for a Read it refuses by the name (the probe's rerun reports it), or a guard a person relies on that exists only as such a hook |
-| 79 | T2 | Question sheet, a video (C9's Track V, V18; the owner's ruling, "Off until reprobed"): the route is on only for the engine builds `VIDEO_ROUTE_BUILDS` names (`sminos/hooks/mods/sheet-model.tsx`; 2.1.337), so each engine update refuses every recording until M0's probe is run on the new build (`QC9_ENGINE=… QC9_FEATURES=… node spikes/protocol-probe/qsheet-c9-reprobe.mjs` in MAWS, the second Mac's weekly round) and a patch release adds it | Recordings refused in use on a build the round has not reached; or a rerun whose facts differ (then the composite's holder rules, and nothing is added) |
+| 79 | T2 | Question sheet, a video (C9's Track V, V18; the owner's ruling, "Off until reprobed"): the route is on only for the engine builds `VIDEO_ROUTE_BUILDS` names (`sminos/hooks/mods/sheet-model.tsx`; 2.1.337, and 2.1.346 from 2026-12-14), so each engine update refuses every recording until M0's probe is run on the new build (`QC9_ENGINE=… QC9_FEATURES=… node spikes/protocol-probe/qsheet-c9-reprobe.mjs` in MAWS, the second Mac's weekly round) and a patch release adds it | Recordings refused in use on a build the round has not reached; or a rerun whose facts differ (then the composite's holder rules, and nothing is added) |
 | 80 | T3 | Question sheet, a video (C9's Track V, V3): a recording under a directory added while the session runs (a terminal's `/add-dir`, the host's addition over the wire) is refused though the check allows it: a module hears no addition over the wire and has missed a `/add-dir` made before it loaded, so only the launch folder and the settings' `additionalDirectories` (written absolute) count; a directory given at launch with `--add-dir` counts only if the settings' read names it, which nothing has observed yet. The refusal tells the agent to copy the recording into the project | A MAWS-run session whose recordings live in a directory the host added; or the live case or the rerun recording that `--add-dir` is named |
 | 81 | T3 | Question sheet, a video (C9's Track V, §S8's row 13): a sminos from before version 6 of the set (1.93.0 or earlier) that answers, dismisses or revises away a question with a video leaves the recording's file under the record's `videos/`, named by no open question, until a writer of version 6 or later steps on the record (its reclaim removes it) or the record is removed | A record seen to keep orphaned recordings on a machine whose plugin is current |
 | 82 | T3 | Question sheet, a video (C9's Track V, V7): the record's bound on its videos together (256 MiB) is judged before the step copies, so two things are counted that judging after the copy would not: a revise that drops a large recording and names another is judged with both, and near the bound is refused (saying how much the sheet holds); and a recording the step copied counts until the step ends even where its entry is then refused for a reason only `apply` sees (a revise of a question no longer open, the open questions' cap), so at a full sheet it can take the room of a sound entry later in the same call, which is refused and asked again | A refusal at the bound seen in use that a later call did not clear |
@@ -473,19 +473,15 @@ the spec's Decision Log entry "the branch review round"
   fold or hide it. Fix belongs in the engine: a render hook for system
   notices, a silent consume at `prompt.submit`, or the drop row at level
   `info`. Trigger: an engine release that adds any of those.
-- **A queued notice is missed when its agent has already left the agent
-  list.** If main reaches a queued interim notice after the agent finished
-  (main in one long tool call meanwhile), `$.agent.list()` no longer names it
-  and the notice passes as an unknown agent's (live round 2, R6r). Costs one
-  stale notice beside the report, never a report. Trigger: stale notices
-  showing up often enough to matter.
-- **Collision residual.** The filter cannot tell an agent whose whole answer
-  is byte for byte the engine's waiting sentence from the engine's
-  placeholder in two cases: a fork that inherits its parent's hand-back
-  reminder with its own contract off, and a queued notice checked against a
-  later run's reminder after a permission-mode change. Only that exact
-  sentence can be lost. Trigger: any observed agent-authored answer equal to
-  the placeholder.
+- ~~**A queued notice is missed when its agent has already left the agent
+  list.**~~ **Moot since 7.246.0**: no check reads the agent list any more.
+- **Collision residual.** An agent whose whole answer is byte for byte the
+  engine's waiting sentence is taken for the placeholder and lost, outside
+  the hand-back contract (bypass mode, and a queued notice at main's
+  backstop); a fork's never is (7.254.0 at `agent.report`, 7.255.0 at the
+  backstop, which keeps a notice whose agent is a fork or no longer listed). Only that exact sentence can be
+  lost. Trigger: any observed agent-authored answer equal to the
+  placeholder.
 - ~~**A first notice that entered mid-turn is not seen.** The engine folds a
   notice that arrives during a tool call into that call's `tool_result`
   (under its system-notification frame), and the conversation check reads
@@ -497,24 +493,38 @@ the spec's Decision Log entry "the branch review round"
   had let 4 of the 50 interim notices through in MAWS `37052769`. The
   residual, a tool output forging that exact fold for a live agent's task id
   and worktree, costs one placeholder and is stated in the mods README.
-- **A quoted notice counts as delivered.** The worktree and orphan rules ask
-  the conversation (`$.session.messages({ as: 'api' })`) for an earlier
-  notice of the task, and that view keeps only role and text, so a user-role
-  text quoting a notice with the same task id and worktree (a fenced example,
-  a pasted transcript, a peer's relay) satisfies it and the first real
-  notice drops (review round 3). A relay carries the same text the notice
-  would; only a fabricated quote of a live agent's exact id and worktree
-  loses anything, and then only the worktree path or the orphan's first
-  notice, which the agent's report and final notice carry again. Cheap
-  hardening if it ever matters: anchor the match to a text block that opens
-  with the notice or the engine's notification frame. Trigger: a dropped
-  first notice traced to a quote.
+- ~~**A quoted notice counts as delivered.**~~ **Moot since 7.246.0**: the
+  worktree and orphan rules that read the conversation are gone.
 - **Engine loss, with or without the filter.** An auto-mode subagent that
   writes its report as plain text while its own background shell runs, and
   is then killed while parked, loses the report: the engine withholds the
   text behind the placeholder, and the kill sends no notice because the
   interim notice already claimed `notified` (live S8, both arms). Trigger:
   report upstream, or an engine release that changes `dT`'s `notified` guard.
+- ~~**A bypass-mode final report taken by mistake can end a parent that
+  waited on it alone**~~ **Moot since 7.254.0**: the filter no longer takes
+  an agent's text (holding it again without loss is #885).
+- ~~**Subagent loops are not rested (7.255.0, #885).**~~ **Resolved in
+  7.256.0 (#887)** for a subagent parked on a shell of its own, in an
+  interactive session. Still not rested: one parked on a Monitor alone (the
+  engine's hand-back enforcement runs its model anyway), and one whose shell
+  the module did not see start (before a reload). Trigger: Monitor-parked
+  subagents seen among the woken loops (`~/.local/share/interim-audit/subcost.py`).
+- **A subagent's shell ending in the instant of its rest ends its run
+  (7.256.0).** If S's last shell ends between the rest's decision and the
+  empty turn's end, the empty turn completes S. Main then reads the parked
+  texts in S's place at the next tick, but S's own work stops there. The gap
+  is a turn with no request: milliseconds against a shell's lifetime.
+  Trigger: a subagent seen completing right after a rest.
+- **The compaction keep is unit-tested only.** A live check cannot compact
+  a headless main while it rests. When the obligation cannot be read at a
+  compaction and a plugin-built answer row follows the park, the park falls
+  before the kept span and is summarized; two faults at once. Trigger: a
+  parked text found summarized rather than whole after a compaction.
+- **What rides a rested request waits for the next read**, up to the
+  nudge's 10 minutes: attachments, hook context, a plugin's user row waiting
+  for main's next request (a sminos delivery receipt never rides one).
+  Trigger: a delivery seen to need reading sooner.
 - **`ask.tsx` type errors against the 2.1.302 typings** (lines 1462, 1504),
   seen by `tsc` during this work; the mods tests pass. Trigger: next
   `ask.tsx` change.

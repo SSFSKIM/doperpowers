@@ -163,7 +163,17 @@ uplink's POLL and the plane's PRESENCE_EVERY. --measures-out FILE keeps
 every figure as JSON. The hook is a sitecustomize on the PYTHONPATH of every
 process the bench starts; none of it is in the scripts measured.
 
---idle-gate judges the run by its --pycalls counts and not by B2's gate:
+--idle-gate, with the uplink on the projection (the events spec's M4; its
+daemon/uplink-status.json says so), judges item 12: the quiet uplink's
+Python-function calls a second under EVENTS_GATE_PYTHON (far below the
+polling uplink's, so a poll brought back fails), LIVE_CHANGES synthetic own
+events each at the stand-in within LIVE_MAX and their p95 under LIVE_P95
+(item 4's leg), `daemon run` and the uplink each under EVENTS_GATE_CPU of a
+core in the quiet window, no reconciliation in the uplink, and no "failed"
+in daemon.log. On the polling uplink (SMINOS_UPLINK_LOOP=poll) it is the
+count gate below.
+
+On the polling uplink, --idle-gate judges the run by its --pycalls counts and not by B2's gate:
 the idle uplink's Python-function calls and file calls a second, each under
 its limit (IDLE_GATE_PYTHON, IDLE_GATE_FILE) and at least IDLE_GATE_FLOOR of
 it (less is an uplink that stopped doing its work), the uplink's ticks a
@@ -246,7 +256,7 @@ KNOBS = {"sminos": [("TCC", "BENCH_TCC", lambda v: v == "1")],
 # The passes timed in the profile's window, each call's CPU time on its own thread (inclusive of what it
 # calls): (class or None for a module function, name). Absent ones (another version's) are passed by.
 PASSES = {"sminos_uplink": [("Link", n) for n in (
-              "tick", "members", "publish_members", "upload_pass", "upload", "deliveries", "host_pass",
+              "tick", "react", "members", "publish_members", "upload_pass", "upload", "deliveries", "host_pass",
               "machine_presence", "leave_pass", "sync_policy", "words_pass", "ask_words", "relay_requests",
               "relay_rpcs", "deliver_imports", "post_session")] + [(None, "hub_projects")],
           "sminos_plane": [("Plane", n) for n in ("tick", "presence", "stale", "reread", "refresh")]
@@ -451,6 +461,19 @@ if os.environ.get("BENCH_PROFILE") and sys.argv[1:3] == ["daemon", "uplink"]:
         os.replace(out + ".tmp", out)
     signal.signal(signal.SIGUSR1, begin)
     signal.signal(signal.SIGUSR2, end)
+
+
+if os.environ.get("BENCH_BRIDGE_PROFILE") and "bridge" in sys.argv and "--session" in sys.argv:
+    # A bridge child profiled whole, its pstats written at its end (bench_fleet's --bridge-profile).
+    import atexit
+    import cProfile
+    _bridge_prof = cProfile.Profile()
+    _bridge_prof.enable()
+
+    def _bridge_dump():
+        _bridge_prof.disable()
+        _bridge_prof.dump_stats(os.path.join(os.environ["BENCH_BRIDGE_PROFILE"], "bridge-%d.prof" % os.getpid()))
+    atexit.register(_bridge_dump)
 '''
 
 
@@ -632,7 +655,7 @@ class Env:
         self.live_sessions = []
         large = getattr(a, "large", 0)
         for i in range(a.live):
-            sid, cwd = self.uid(), cwds[i % len(cwds)]
+            sid, cwd = self.uid(), self.live_cwd(i, cwds)
             if large and cwd in project_of:
                 large -= 1
                 import bench_rig
@@ -642,12 +665,11 @@ class Env:
             else:
                 self.transcript(cwd, sid, "live work %d" % i)
                 size = "small"
-            p = spawn(["sleep", "86399"], start_new_session=True, stdin=subprocess.DEVNULL,
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            p, more = self.live_process(i, sid, cwd)
             self.sleepers.append(p)
             rec = {"pid": p.pid, "sessionId": sid, "cwd": cwd, "kind": "interactive", "entrypoint": "cli",
                    "status": "idle", "name": "live%d" % i, "nameSource": "derived",
-                   "updatedAt": int(time.time() * 1000)}
+                   "updatedAt": int(time.time() * 1000), **more}
             path = os.path.join(self.home, ".claude", "sessions", "%d.json" % p.pid)
             write(path, rec)
             self.live_sessions.append({"sid": sid, "cwd": cwd, "size": size, "project": project_of.get(cwd, own),
@@ -749,6 +771,18 @@ class Env:
         if a.working:
             threading.Thread(target=self.working, args=(a.working,), daemon=True).start()
 
+    def live_cwd(self, i, cwds):
+        """The i-th live session's directory: the checkouts in turn (hub checkouts first)."""
+        return cwds[i % len(cwds)]
+
+    def live_process(self, i, sid, cwd):
+        """A live session's process and what its engine record says beyond
+        the fields every one carries: a `sleep` here, which no sminos part
+        runs beside; bench_fleet.py's is a stand-in engine with its bridge
+        child and mods."""
+        return spawn(["sleep", "86399"], start_new_session=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), {}
+
     def session_records(self, a):
         """RECORDS session records (what the hooks write for each session): the
         live sessions' and the member seats' first, then those of sessions long
@@ -810,7 +844,8 @@ class Env:
         first ANSWERING of them answering from a thread of this process
         `GET /status` (DX5) and `GET /events`, the requests' stream, held
         open after its snapshot of nothing pending, as a quiet session's
-        bridge holds it; the rest a socket nothing listens on (a child gone)."""
+        bridge holds it, and `GET /events?only=status` (M5) the same way; the
+        rest a socket nothing listens on (a child gone)."""
         import http.server
         import socketserver
         d = os.path.join(self.sh, "bridge")
@@ -836,13 +871,19 @@ class Env:
                     "turns": [], "streaming": [], "agents": [], "usage": None, "override": None,
                     "capabilities": {"send": True, "interrupt": True, "ask": True}, "cut": {},
                     "namedBlocks": True, "pending": [], "settled": []}) + "\n").encode()
+                status_snapshot = (json.dumps({
+                    "type": "snapshot", "session": s["sid"], "protocol": 1, "pid": s["pid"],
+                    "status": dict(json.loads(body), type="status", protocol=1)}) + "\n").encode()
 
                 def do_GET(self):
-                    if self.path == "/events":
+                    if self.path in ("/events", "/events?only=status"):
+                        # The requests' stream, or (M5) the status line's, as a bridge of this version answers
+                        # it: the line in its snapshot, then nothing while nothing moves.
+                        snap = self.snapshot if self.path == "/events" else self.status_snapshot
                         self.send_response(200)
                         self.send_header("content-type", "application/x-ndjson")
                         self.end_headers()
-                        self.wfile.write(self.snapshot)
+                        self.wfile.write(snap)
                         self.wfile.flush()
                         self.stopping.wait()
                         self.close_connection = True
@@ -1234,6 +1275,19 @@ GATE_P95, GATE_CPU = 1.0, 5.0         # O14 B2 step 2: p95 per pass under 1 s, t
 # exception and goes on), as has one whose daemon.log says "failed".
 IDLE_GATE_PYTHON, IDLE_GATE_FILE = 33570, 2970
 IDLE_GATE_TICKS, IDLE_GATE_FLOOR = (3.0, 4.0), 0.6
+# The idle gate on the projection (the events spec's M4, item 12): the uplink waits for facts, so it is judged by what
+# quiet costs and by a synthetic change reaching the stand-in, not by calls in a band of ticks. Its quiet calls a second
+# stay far below the polling uplink's (33.6 k at the gate's shape, above): a 0.25 s loop brought back fails the limit.
+# The limit is the gate runner's figure with headroom (EVENTS_GATE_PYTHON's comment has the readings). Liveness is
+# LIVE_CHANGES own events, each written and poked as this version's writer does, at the stand-in within item 4's leg
+# (p95 under LIVE_P95) and each within LIVE_MAX; the uplink's status file says it reconciled nothing. Quiet cost is
+# both processes' measured CPU too (EVENTS_GATE_CPU each), the calls a second its diagnostic: a loop in native code
+# or a poll moved into `daemon run` costs CPU without Python calls in the uplink.
+# Readings on the gate's runner (ubuntu-latest, 2026-12-14, f442e64cd): the quiet uplink 3,586 Python-function calls a
+# second, `daemon run` and the uplink 0.9 % of a core each over the 10 s window, live p50 4.4 ms, max 6.3 ms.
+EVENTS_GATE_PYTHON = 8000
+EVENTS_GATE_CPU = 4.0       # % of a core, each of `daemon run` and the uplink (the polling uplink's was 14.6 %, M0)
+LIVE_CHANGES, LIVE_P95, LIVE_MAX = 20, 0.05, 0.5
 IDLE_FILE_CALLS = ("posix.stat>", "posix.lstat>", "posix.fstat>", "'stat' of 'posix.DirEntry'", "posix.scandir>",
                    "posix.listdir>", "_io.open>", "posix.open>", "posix.readlink>", "posix.getcwd>")
 
@@ -1375,7 +1429,35 @@ def cmd_run(a, env):
                   ("a words pass at least every %g s" % WORDS_EVERY, gap <= WORDS_EVERY + POLL_SLACK,
                    "longest gap %.2f s, %g s allowed past the period for the tick loop" % (gap, POLL_SLACK))]
         gate = "O14 B2 step 2"
-        if a.idle_gate:
+        status = uplink_status(env)
+        if a.idle_gate and status.get("mode") in ("provider", "standalone"):
+            gate, pc = "idle on the projection", measures.get("pycalls") or {}
+            live = measures["live"] = live_changes(env, ep, LIVE_CHANGES)
+            measures["uplink status"] = status
+            took = sorted(live["took"])
+            p50 = took[len(took) // 2] if took else None
+            p95 = percentile(took, 95) if took else None
+            print("live: %d of %d synthetic own events at the stand-in; p50 %s, p95 %s, max %s" % (
+                len(took), LIVE_CHANGES, "-" if p50 is None else "%.1f ms" % (1000 * p50),
+                "-" if p95 is None else "%.1f ms" % (1000 * p95), "-" if not took else "%.1f ms" % (1000 * took[-1])))
+            run_share = 100 * (r1 - r0) / dt
+            reacts = (pc.get("reacts") or 0) / pc["seconds"] if pc.get("seconds") else None
+            print("uplink on the projection (%s): %s reacts a second in the calls' window; reconciles %s" % (
+                status.get("mode"), "-" if reacts is None else "%.2f" % reacts, status.get("reconciles")))
+            checks = [("the quiet uplink's Python-function calls under %d a second (the polling uplink's were 33.6 k)"
+                       % EVENTS_GATE_PYTHON, bool(pc) and pc.get("python", 0) < EVENTS_GATE_PYTHON,
+                       "no profile" if not pc else "%.0f" % pc.get("python", 0)),
+                      ("every synthetic change at the stand-in within %g s, p95 under %g s" % (LIVE_MAX, LIVE_P95),
+                       len(took) == LIVE_CHANGES and took[-1] < LIVE_MAX and p95 < LIVE_P95,
+                       "%d of %d; p95 %s; max %s" % (len(took), LIVE_CHANGES, p95, took[-1] if took else None)),
+                      ("quiet: daemon run and the uplink each under %g%% of a core" % EVENTS_GATE_CPU,
+                       run_share < EVENTS_GATE_CPU and uplink_share < EVENTS_GATE_CPU,
+                       "daemon run %.1f%%, uplink %.1f%%" % (run_share, uplink_share)),
+                      ("the uplink reconciled nothing", status.get("reconciles") == 0,
+                       "reconciles %s" % status.get("reconciles")),
+                      ("daemon.log without a failure", not failed,
+                       "%d, the first: %s" % (len(failed), failed[0].strip()) if failed else "none")]
+        elif a.idle_gate:
             gate, pc = "idle counts", measures.get("pycalls") or {}
             files = sum(n for k, n in (pc.get("file") or {}).items() if any(x in k for x in IDLE_FILE_CALLS))
             lo, hi = IDLE_GATE_TICKS
@@ -1740,6 +1822,63 @@ FILE_BUILTIN = re.compile(r"posix\.\w+>|io\.open>|DirEntry")
 WAITS = re.compile(r"acquire|select|poll|sleep|recv|accept|'wait'|\.wait>|connect|sendall|send'|readinto")
 
 
+def uplink_status(env):
+    """The uplink's daemon/uplink-status.json (the uplink on the projection, M4), or {}."""
+    try:
+        with open(os.path.join(env.sh, "daemon", "uplink-status.json")) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def live_changes(env, ep, n):
+    """`n` own events, one at a time, each appended to a live session's writer
+    in a hub checkout and poked as this version's writer pokes (sminos_poke's
+    datagram to every listener under daemon/poke/): how long each took to be
+    accepted at the stand-in ({took: [s], missed})."""
+    s = senders(env)[0]
+    writer = "%s/%s" % (MACHINE, s["sid"])
+    rel = "projects/%s/log/%s.jsonl" % (s["project"], writer.replace("/", "."))
+    path = os.path.join(env.sh, *rel.split("/"))
+    body = json.dumps({"v": 1, "kind": "log", "path": rel, "project": s["project"], "store": "log",
+                       "writer": writer}).encode()
+    d = os.path.join(env.sh, "daemon", "poke")
+    out = {"took": [], "missed": 0}
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        for i in range(n):
+            try:
+                with open(path) as f:
+                    seq = sum(1 for line in f if line.strip()) + 1
+            except OSError:
+                seq = 1
+            mark = "live-%s" % uuid.uuid4().hex
+            now = datetime.datetime.now(datetime.timezone.utc)
+            e = {"ts": now.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (now.microsecond // 1000), "writer": writer,
+                 "seq": seq, "kind": "say", "session": s["sid"], "to": [], "text": mark}
+            t0 = time.monotonic()
+            with open(path, "a") as f:
+                f.write(json.dumps(e) + "\n")
+            for name in (x for x in os.listdir(d) if x.endswith(".sock")) if os.path.isdir(d) else ():
+                try:
+                    sock.sendto(body, os.path.join(d, name))
+                except OSError:
+                    pass
+            deadline = t0 + 5
+            while time.monotonic() < deadline:
+                if any(x["event"].get("text") == mark
+                       for x in ep.ctl("accepted", {"project": s["project"]}).get("events", ())):
+                    out["took"].append(time.monotonic() - t0)
+                    break
+                time.sleep(0.002)
+            else:
+                out["missed"] += 1
+            time.sleep(0.2)
+    finally:
+        sock.close()
+    return out
+
+
 def pycalls_window(env, pid, seconds, keep=None):
     """The uplink's Python-level calls for `seconds`: cProfile begun and
     ended in it by signal (the hook's BENCH_PROFILE), every thread's calls
@@ -1772,7 +1911,8 @@ def pycalls_window(env, pid, seconds, keep=None):
         shutil.copy(out, keep)
         shutil.copy(out + ".window", keep + ".window")
     ticks = (w.get("passes") or {}).get("Link.tick", {}).get("calls")
-    return {"seconds": dt, "calls": total / dt, "python": python / dt,
+    reacts = (w.get("passes") or {}).get("Link.react", {}).get("calls")
+    return {"seconds": dt, "calls": total / dt, "python": python / dt, "reacts": reacts,
             "file": {k: n / dt for k, n in sorted(files.items(), key=lambda kv: -kv[1])},
             "ticks": ticks, "ticks_a_second": None if ticks is None else ticks / dt, "debt_reads": debt_reads,
             "from": w["from"], "to": w["to"]}
@@ -1785,7 +1925,9 @@ def print_pycalls(s):
     print("python calls (%.0f s, cProfile): %.0f calls a second, %.0f of them Python functions; file calls a second: %s"
           % (s["seconds"], s["calls"], s["python"], ", ".join("%s %.0f" % (re.sub(r"<built-in method |>", "", k), n)
                                                           for k, n in s["file"].items() if n >= 1)))
-    if s.get("ticks") is None:
+    if s.get("reacts") is not None and not s.get("ticks"):
+        print("uplink on the projection: Link.react ran %d times in the %.0f s" % (s["reacts"], s["seconds"]))
+    elif s.get("ticks") is None:
         print("uplink ticks: Link.tick not timed in the window")
     else:
         print("uplink ticks: Link.tick ran %d times in the %.0f s, %.2f a second" % (

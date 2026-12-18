@@ -22,7 +22,6 @@ uplink's answer to the endpoint's `legacy-key?` (sminos_uplink.legacy_key_path).
 """
 
 import contextlib
-import fcntl
 import glob
 import json
 import os
@@ -46,7 +45,7 @@ def credential_lock():
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        sminos.flock_until(fd, None, waits=False)
         yield
     finally:
         os.close(fd)

@@ -4107,7 +4107,7 @@ def normalize(o):
         sminos._delivered_write(o.channel, o.thread, record)
 
 
-def deliver(channel):
+def deliver(channel, left=None, paced=None, failed=None):
     """The channel's delivery pass, (events delivered, the aliases reached):
     the daemon's channel pass, last, after the view and carry_due (a request
     honoured in the tick has set its boundary first). For each thread of this
@@ -4122,7 +4122,14 @@ def deliver(channel):
     of a full pass while nothing it read has changed (the daemon's
     _HELD_PASSES, the projects' memory, keyed by the channel and the thread).
     A machine that holds no member of the channel reads nothing of its log,
-    and forgets what it remembered of the channel's passes."""
+    and forgets what it remembered of the channel's passes. `left` (a
+    list), when given, gets each thread whose pass left something owed (a
+    failed push, a pending one, a record that could not be read), for a
+    caller that asks again at its pace. `paced(thread, writer, entry,
+    event)`: deliver_next's, per thread (daemon run's retry deadline of a
+    failed head). `failed` (a list), when given, gets (thread, writer, seq)
+    of each push that failed, and (thread, None, None) for a thread whose
+    only work left was a head not due again (paced)."""
     threads = sminos.threads_module()
     holders = [t for t in threads.set_holders().values() if channel.id in threads.held_set(t)]
     daemon = sminos.daemon_module()
@@ -4152,10 +4159,22 @@ def deliver(channel):
         if o is None:
             continue
         try:
-            result = sminos.deliver_next(channel, o.member, owing=o)
+            pace = {} if paced is None else {   # passed only when set: a wrapper of deliver_next need not take it
+                "paced": lambda w, entry, e, tid=t["thread"]: paced(tid, w, entry, e)}
+            result = sminos.deliver_next(channel, o.member, owing=o, **pace)
         except sminos.DeliveryUnreadable as e:
             sminos.daemon_log("delivery: %s" % e)
+            if left is not None:
+                left.append(t["thread"])
             continue
+        heads = [(t["thread"], e["writer"], e["seq"]) for e, x in result.get("outcomes", ())
+                 if isinstance(x, str) and x.startswith("failed")]
+        if failed is not None:
+            failed.extend(heads)
+            if result.get("paced") and not heads:
+                failed.append((t["thread"], None, None))
+        if left is not None and (result.get("pending") or heads):
+            left.append(t["thread"])
         if held and daemon.all_held(result, chosen):
             # The delivery record as the pass left it: its own write is the hold it decided.
             daemon.held_pass_keep(key, reads, daemon.channel_held_reads(channel, events, t["thread"], session))

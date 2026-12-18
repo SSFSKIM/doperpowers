@@ -406,13 +406,14 @@ held_mark() {   # <delivered record> <writer> <seq>: "<attempts> <whether seq is
 # SMINOS_PART picks one, for a CI gate each: `core` is this file's own cases,
 # `suites` the files it runs beside them (run_suites), `channels` the declared
 # channels' suites (run_channels, CH1); unset runs all three. The parts are
-# disjoint: no suite runs in two. The suites' files are cut into three lists
-# of about equal duration, `suites-a`, `suites-b` and `suites-c`, one CI gate
-# each (about 8 min each on 2026-11-21, when the one list took 24); a new file
-# goes at the end of c, and moving a cut line rebalances them.
+# disjoint: no suite runs in two. The suites' files are cut into four lists,
+# `suites-a` to `suites-d`, one CI gate each (a, b and c about 8 min each on
+# 2026-11-21, when the one list took 24; c, grown to its 20-minute timeout, cut
+# again at the question sheet on 2026-12-16); a new file goes at the end of d,
+# and moving a cut line rebalances them.
 SMINOS_PART="${SMINOS_PART:-all}"
-case "$SMINOS_PART" in all | core | suites | suites-a | suites-b | suites-c | channels) ;; *)
-  echo "SMINOS_PART is all, core, suites, suites-a, suites-b, suites-c or channels" >&2; exit 2 ;; esac
+case "$SMINOS_PART" in all | core | suites | suites-a | suites-b | suites-c | suites-d | channels) ;; *)
+  echo "SMINOS_PART is all, core, suites, suites-a, suites-b, suites-c, suites-d or channels" >&2; exit 2 ;; esac
 run_suites_a() {
   if python3 "$SCRIPT_DIR/test_tui_pending_send.py"; then pass "pending TUI sends survive stopped folding (test_tui_pending_send.py)"; else
     fail "pending TUI sends survive stopped folding (test_tui_pending_send.py)"; fi
@@ -468,6 +469,8 @@ run_suites_a() {
   echo
   if "$SCRIPT_DIR/test-bridge-order.sh"; then pass "the bridge's row order and snapshot cut (test-bridge-order.sh)"; else
     fail "the bridge's row order and snapshot cut (test-bridge-order.sh)"; fi
+  if python3 -B "$SCRIPT_DIR/test_bridge_events.py"; then pass "the bridge child on events: no idle wakeups, the dialog's observation bound to its dialog, the pushed status line (test_bridge_events.py)"; else
+    fail "the bridge child on events: no idle wakeups, the dialog's observation bound to its dialog, the pushed status line (test_bridge_events.py)"; fi
 }
 run_suites_b() {
   # The child's gate client on MAWS's holder socket and its relay to the mod (O12 M4a), O16's fixture replayed at the
@@ -569,6 +572,9 @@ run_suites_c() {
   if python3 "$SCRIPT_DIR/test_scale.py"; then
     pass "a machine that follows its whole org: no walk per session, no stale re-join, the directory first (test_scale.py)"
   else fail "a machine that follows its whole org: no walk per session, no stale re-join, the directory first (test_scale.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_bench_fleet.py"; then
+    pass "the fleet benchmark's figures, launches, stand-in session and sweep (test_bench_fleet.py)"
+  else fail "the fleet benchmark's figures, launches, stand-in session and sweep (test_bench_fleet.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_protected.py"; then
     pass "macOS's protected folders: a session there told from what is recorded, no member moved on a directory not read, no derive fork in or above one (test_protected.py)"
   else fail "macOS's protected folders: a session there told from what is recorded, no member moved on a directory not read, no derive fork in or above one (test_protected.py)"; fi
@@ -625,6 +631,8 @@ run_suites_c() {
     fail "a session's summary: asked with its line at every derive and compaction, read from a marked answer, shown by who @<session> and who <commit>, never a withdrawn session's, and who wrote it in list --json (test_summary.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_find.py"; then pass "find as the org's search: one internal call on the first-party login, list --org's corpus capped, the shorts checked, the gate (test_find.py)"; else
     fail "find as the org's search: one internal call on the first-party login, list --org's corpus capped, the shorts checked, the gate (test_find.py)"; fi
+}
+run_suites_d() {
   # The question sheet's C2, M1 (docs/doperpowers/plans/2026-11-23-question-sheet-c2-sminos.md): the published set
   # (sminos/types/sheet/), the door and the reader.
   if python3 -B "$SCRIPT_DIR/test_sheet_contract.py"; then
@@ -709,8 +717,56 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_send_session.py"; then
     pass "send --session: only to the session that fills the target, nothing recorded otherwise; every send's id line (test_send_session.py)"
   else fail "send --session: only to the session that fills the target, nothing recorded otherwise; every send's id line (test_send_session.py)"; fi
+  # The events spec's M1 (docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md): the waiter, pokes, recovery, presence.
+  if python3 -B "$SCRIPT_DIR/test_waiter.py"; then
+    pass "the waiter's kernel queue and the poke datagram: each write's hint, an exit not ours, deadlines, the hooks; the shape, a reader's rules, a writer never blocked (test_waiter.py)"
+  else fail "the waiter's kernel queue and the poke datagram: each write's hint, an exit not ours, deadlines, the hooks; the shape, a reader's rules, a writer never blocked (test_waiter.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_projection.py"; then
+    pass "the projection's coverage and sessions: item 5's recoveries, presence against today's reader, daemon status's coverage (test_projection.py)"
+  else fail "the projection's coverage and sessions: item 5's recoveries, presence against today's reader, daemon status's coverage (test_projection.py)"; fi
+  # M2: the member layer from per-writer cursors, and item 8's golden comparison with view_of.
+  if python3 -B "$SCRIPT_DIR/test_members.py"; then
+    pass "the member layer's rows from per-writer cursors equal today's projection after every kind of change, reading only what moved (test_members.py)"
+  else fail "the member layer's rows from per-writer cursors equal today's projection after every kind of change, reading only what moved (test_members.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_members_golden.py"; then
+    pass "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; daemon run's member shadow agrees (test_members_golden.py)"
+  else fail "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; daemon run's member shadow agrees (test_members_golden.py)"; fi
+  # M7: the delivery path's read of a recipient's own membership, keyed by offset.
+  if python3 -B "$SCRIPT_DIR/test_own_membership.py"; then
+    pass "a seat-less recipient's membership read on the delivery path equals today's whole read after every kind of change, reading only what was appended (test_own_membership.py)"
+  else fail "a seat-less recipient's membership read on the delivery path equals today's whole read after every kind of change, reading only what was appended (test_own_membership.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_upload_read.py"; then
+    pass "the upload pass's read of a writer past what was sent equals today's whole read after every kind of change and for any sent, reading only what was appended (test_upload_read.py)"
+  else fail "the upload pass's read of a writer past what was sent equals today's whole read after every kind of change and for any sent, reading only what was appended (test_upload_read.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_migrate_reads.py"; then
+    pass "migrate leaves the same files with its seat-record reads kept by stat key as with every record parsed, and parses none that held still (test_migrate_reads.py)"
+  else fail "migrate leaves the same files with its seat-record reads kept by stat key as with every record parsed, and parses none that held still (test_migrate_reads.py)"; fi
+  # M3: daemon run's loop on the projection, its obligations and deadlines (sminos_loop).
+  if python3 -B "$SCRIPT_DIR/test_loop.py"; then
+    pass "daemon run on the projection: local delivery's latency, every obligation's reason to run again, hints never counted, durations, no durable effect without current absence, a restart's reconstruction (test_loop.py)"
+  else fail "daemon run on the projection: local delivery's latency, every obligation's reason to run again, hints never counted, durations, no durable effect without current absence, a restart's reconstruction (test_loop.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_loop_refused.py"; then
+    pass "daemon run on the projection: a refusal the bridge keeps after delivery is reported by its own fact (test_loop_refused.py)"
+  else fail "daemon run on the projection: a refusal the bridge keeps after delivery is reported by its own fact (test_loop_refused.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_daemon_children.py"; then
+    pass "daemon run reaps the children an image before a restart in place left, in both loops, and never a pid that is no longer the one found (test_daemon_children.py)"
+  else fail "daemon run reaps the children an image before a restart in place left, in both loops, and never a pid that is no longer the one found (test_daemon_children.py)"; fi
+  # M4: the uplink on the projection's baseline and deltas (sminos_feed).
+  if python3 -B "$SCRIPT_DIR/test_feed.py"; then
+    pass "the projection's feed: a baseline and gap-free deltas, a gap, an epoch and a fallen-behind subscriber each rebaselined, a sync after its rows, the owner's socket alone (test_feed.py)"
+  else fail "the projection's feed: a baseline and gap-free deltas, a gap, an epoch and a fallen-behind subscriber each rebaselined, a sync after its rows, the owner's socket alone (test_feed.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_uplink_events.py"; then
+    pass "the uplink on the feed: item 4's endpoint legs, an older copy's nudge, a feed gap's rebaseline, no reconciliation, the upload window across a restart (test_uplink_events.py)"
+  else fail "the uplink on the feed: item 4's endpoint legs, an older copy's nudge, a feed gap's rebaseline, no reconciliation, the upload window across a restart (test_uplink_events.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_task_status.py"; then
+    pass "the Task Board's status kept by daemon run: task status's answer through the store, the board, a hand-off, sessions, a restart in place, a stopped producer (test_task_status.py)"
+  else fail "the Task Board's status kept by daemon run: task status's answer through the store, the board, a hand-off, sessions, a restart in place, a stopped producer (test_task_status.py)"; fi
+  # M6: the thin CLI (sminos_thin, sminos_executor).
+  if python3 -B "$SCRIPT_DIR/test_thin.py"; then
+    pass "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)"
+  else fail "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)"; fi
 }
-run_suites() { run_suites_a; run_suites_b; run_suites_c; }
+run_suites() { run_suites_a; run_suites_b; run_suites_c; run_suites_d; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a
 # gate of their own (sminos-channels).
 run_channels() {
@@ -798,6 +854,7 @@ case "$SMINOS_PART" in
   suites-a) run_suites_a; summary ;;
   suites-b) run_suites_b; summary ;;
   suites-c) run_suites_c; summary ;;
+  suites-d) run_suites_d; summary ;;
   channels) run_channels; summary ;;
 esac
 
@@ -5233,9 +5290,9 @@ fi
 # The idle reads (sminos 1.46.1): what an idle uplink reads again, counted in calls and never in time, so a machine's
 # load cannot fail it. Written with 1.46.1 and named by no gate until 2026-11-12.
 if python3 -B "$SCRIPT_DIR/test_idle_reads.py" > "$TEST_ROOT/idle-reads.out" 2>&1; then
-  pass "idle reads: an unchanged uplink.json never opened, one listing of a log a generation, no getcwd outside a protected folder, one addressee index over a still log (test_idle_reads.py)"
+  pass "idle reads: an unchanged uplink.json never opened, a log listed again only once its directory moved, no getcwd outside a protected folder, one addressee index over a still log (test_idle_reads.py)"
 else
-  fail "idle reads: an unchanged uplink.json never opened, one listing of a log a generation, no getcwd outside a protected folder, one addressee index over a still log (test_idle_reads.py)"
+  fail "idle reads: an unchanged uplink.json never opened, a log listed again only once its directory moved, no getcwd outside a protected folder, one addressee index over a still log (test_idle_reads.py)"
   sed 's/^/    /' "$TEST_ROOT/idle-reads.out"
 fi
 # The org frame's `locations` (§D, §E.3): kept with the directory in one write, a frame without them keeping the

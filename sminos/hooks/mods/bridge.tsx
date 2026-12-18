@@ -152,6 +152,19 @@ export { FOLLOW_REASON, PANEL_REASON, SELF_REASON, UNKNOWN_REASON, UNMEASURED_RE
 type TurnStepStream = HookStream<TurnStepChunk, TurnStepResult>
 
 export const HEARTBEAT_MS = 5_000
+/**
+ * A heartbeat whose state is the one the last carried is posted at most this
+ * often (the events spec's M8: at 300 sessions the posts were most of the
+ * bridges' cost); one whose state moved goes at the beat that sees it, and a
+ * mode switch at once (observeMode). The child says its status line again at
+ * a heartbeat once STATUS_LEASE (30 s) old, so a subscriber hears from a
+ * quiet session at least every 55 s, inside the uplink's 75 s expiry. The
+ * beat itself keeps HEARTBEAT_MS: it also catches a missed session switch,
+ * an unknown turn, and refreshes agents and the catalog.
+ * SMINOS_BRIDGE_BEAT=every, in the session's environment, posts every beat
+ * (the rollback, until M9).
+ */
+export const HEARTBEAT_POST_MS = 25_000
 const RESPAWN_MAX_MS = 60_000
 /** A child that lived this long ended for a reason of its own: start again quickly. */
 const STABLE_MS = 30_000
@@ -299,7 +312,7 @@ function observeMode($: EngineInterface, mode: unknown, from: string) {
       state.permissionMode = { mode, at, from }
       if (isChange) {
         $.state.set(MODE, state.permissionMode).catch((error: unknown) => $.ui.log(`bridge: the permission mode is not kept for a reload: ${message(error)}`, { to: 'debug' }))
-        emit({ type: 'heartbeat', state: turnState() })
+        postBeat(at)
       }
     },
     (error: unknown) => $.ui.log(`bridge: a report of the permission mode was not read: ${message(error)}`, { to: 'debug' }),
@@ -1764,6 +1777,7 @@ function startChild($: EngineInterface, session: string) {
   if (state.place === 'off') {
     return
   }
+  state.beatSaid = undefined   // a new child hears the next beat, whatever the last one carried
   const generation = ++state.generation
   state.socket = undefined
   state.nonce = undefined
@@ -1872,6 +1886,14 @@ function awaitNextSession(tries = 0) {
 }
 
 /** The heartbeat; and the session's id read again, the fallback for a change of session missed. */
+/** A heartbeat posted now, carrying the turn's state (HEARTBEAT_POST_MS says when one goes). */
+function postBeat(at: number) {
+  const shown = turnState()
+  state.beatSaid = JSON.stringify(shown)
+  state.beatAt = at
+  emit({ type: 'heartbeat', state: shown })
+}
+
 async function beat($: EngineInterface) {
   try {
     const session = await $.session.id()
@@ -1882,7 +1904,11 @@ async function beat($: EngineInterface) {
     $.ui.log(`bridge: the session id could not be read: ${message(error)}`, { to: 'debug' })
   }
   await isTurnStillUnknown()
-  emit({ type: 'heartbeat', state: turnState() })
+  const at = await $.clock.now()
+  if (JSON.stringify(turnState()) !== state.beatSaid || at - state.beatAt >= HEARTBEAT_POST_MS ||
+      (await $.env.get('SMINOS_BRIDGE_BEAT').catch(() => undefined)) === 'every') {
+    postBeat(at)
+  }
   // Gone from this process (bridge-moved.tsx): no read here can work any more.
   if (state.moved !== undefined) {
     return

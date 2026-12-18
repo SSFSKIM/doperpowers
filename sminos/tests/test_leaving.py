@@ -451,8 +451,11 @@ class Wire(unittest.TestCase):
     def setUp(self):
         machine("wire-%d" % time.monotonic_ns())
         self.clock = Clock()
+        # The uplink on the projection counts leaving at its scans, which the backstop runs at least every
+        # LEAVE_STEP_MAX of real time; this clock jumps a day at a time, so the backstop runs often here.
         for patch in (mock.patch.object(uplink, "leave_clock", self.clock),
-                      mock.patch.object(uplink, "LEAVE_STEP_MAX", 10.0 * DAY)):
+                      mock.patch.object(uplink, "LEAVE_STEP_MAX", 10.0 * DAY),
+                      mock.patch.object(uplink, "backstop_every", lambda: 0.25)):
             patch.start()
             self.addCleanup(patch.stop)
         self.ep = endpoint_standin.Endpoint(os.path.join(os.environ["MAWS_USER_DATA"], "mawsd", "endpoint"))
