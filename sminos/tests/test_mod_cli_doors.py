@@ -3,6 +3,11 @@
 AgentRegistry (registry -), ListEnv (env), StopThread (stop-thread), and SearchSessions
 (find --json exit-4 error distinction)."""
 
+import os.path, runpy  # noqa: E401
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -13,6 +18,8 @@ import tempfile
 import time
 import unittest
 import uuid
+from types import SimpleNamespace
+from unittest import mock
 
 SCRIPTS = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "skills", "sminos", "scripts"))
 if SCRIPTS not in sys.path:
@@ -96,6 +103,7 @@ class ModCliDoorsTest(unittest.TestCase):
         self.caller_alias = "parent-lead"
         self.orig_env = dict(os.environ)
         self.orig_cwd = os.getcwd()
+        os.chdir(self.proj_dir)
         self.env = {
             **os.environ,
             "HOME": self.home,
@@ -130,6 +138,7 @@ class ModCliDoorsTest(unittest.TestCase):
         os.chdir(self.orig_cwd)
         os.environ.clear()
         os.environ.update(self.orig_env)
+        sminos._ADDRESS_HOME.clear()
         sminos.forget_caches()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -271,6 +280,86 @@ class ModCliDoorsTest(unittest.TestCase):
         self.assertEqual(rc, sminos.EXIT_UNKNOWN)
         self.assertEqual(json.loads(out)["outcome"], "refused")
 
+    def test_sweep_retries_missing_requester_and_push_without_duplicate_append(self):
+        rid = "1234567890abcdef"
+        sat.write({"id": rid, "session": self.caller_sid, "project": self.proj.id,
+                   "answer": "message", "created": time.time(), "alias": "worker",
+                   "outcome": {"outcome": "refused", "reason": "test"}})
+        with mock.patch.object(sat, "conversation_now", return_value=(None, "moving")):
+            sat.duty()
+        self.assertIn("moving", sat.read(rid)["tell_error"])
+        self.assertNotIn("told", sat.read(rid))
+
+        # First push fails after the append; a second sweep can't yet settle it either.
+        with mock.patch.object(sminos, "deliver_next", side_effect=[OSError("busy"), {}]), \
+                mock.patch.object(sminos, "nudge_daemon") as nudge:
+            for _ in range(2):
+                sat.duty()
+                self.assertNotIn("told", sat.read(rid))
+                self.assertIn("pending", sat.read(rid)["tell_error"])
+            self.assertEqual(nudge.call_count, 2)
+        [event] = [e for e in sminos.log_read(self.proj) if e.get(sminos.SPAWN_MARK) == rid]
+
+        def push(project, member, due):
+            self.assertTrue(due)
+            sminos.delivered_settle(project, member.session, event["writer"], event["seq"])
+
+        with mock.patch.object(sminos, "deliver_next", side_effect=push):
+            sat.duty()
+        self.assertEqual(sat.read(rid)["told"], {"event": sminos.event_ref(event)})
+        self.assertNotIn("tell_error", sat.read(rid))
+        self.assertEqual([e for e in sminos.log_read(self.proj) if e.get(sminos.SPAWN_MARK) == rid], [event])
+
+    def test_recovered_unsequenced_or_remote_outcome_nudges_daemon(self):
+        rec = {"id": "1234567890abcdef", "session": self.caller_sid, "project": self.proj.id}
+        member = sminos.member_row(self.proj, self.caller_sid)
+        for seq, local in ((None, True), (1, False)):
+            with self.subTest(seq=seq, local=local), \
+                    mock.patch.object(sat, "conversation_now", return_value=(self.proj, member._replace(local=local))), \
+                    mock.patch.object(sat, "told_in_log", return_value={"seq": seq, "writer": "w"}), \
+                    mock.patch.object(sminos, "nudge_daemon") as nudge:
+                self.assertEqual(sat.tell(rec), {"event": None, "owed": True})
+                nudge.assert_called_once()
+
+    def test_reaching_address_avoids_reserved_names_and_ambiguous_shorts(self):
+        pid, sid = self.proj.id, self.caller_sid
+        with mock.patch.object(sminos, "addresses_session", return_value=True):
+            for alias in ("org", "here", "all", "log", "self", "parent", "MAIN"):
+                self.assertEqual(sat.reaching_address(pid, pid, alias, sid, "job"), "@%s/%s" % (pid, alias))
+        with mock.patch.object(sminos, "addresses_session", side_effect=[False, True]):
+            self.assertEqual(sat.reaching_address(pid, pid, "worker", sid, "job"), "@%s/%s" % (pid, sid[:8]))
+        with mock.patch.object(sminos, "addresses_session", return_value=False):
+            self.assertEqual(sat.reaching_address(pid, pid, "worker", sid, "job"), "@%s/%s" % (pid, sid))
+
+    def test_spawn_results_report_partial_placement_and_older_remote(self):
+        rec = {"alias": "worker", "session": self.caller_sid, "project": self.proj.id, "task": "test",
+               "cwd": self.proj_dir, "channel": ["desk", "room", "lobby"], "report_to": "@" + self.caller_sid[:8]}
+        placements = [{"id": "desk", "state": "applied", "why": ""},
+                      {"id": "room", "state": "refused", "why": "limit"},
+                      {"id": "lobby", "state": "failed", "why": "identity"}]
+        sid = str(uuid.uuid4())
+        done = {"alias": "worker", "session": sid, "short": sid[:8], "cwd": self.proj_dir,
+                "project": self.proj, "channels": placements, "note": "previous note"}
+        with mock.patch.object(sminos, "spawn_here", return_value=done):
+            local = sat.launch(rec)
+        self.assertIn("previous note", local["note"])
+        remote = {**done, "project": {"id": self.proj.id, "name": "alpha"}, "machine": "vm"}
+
+        def spawn_on(a, track, thread):
+            track["spawned"] = remote
+
+        with mock.patch.object(sminos_on, "spawn_on", side_effect=spawn_on):
+            there = sat.launch_on({**rec, "on": "vm"})
+            del remote["channels"]
+            old = sat.launch_on({**rec, "on": "vm"})
+        for result in (local, there):
+            with self.subTest(result=result):
+                self.assertEqual(result["channels"], ["desk"])
+                for entry in placements[1:]:
+                    self.assertIn(entry["id"], result["note"])
+                    self.assertIn(sminos.channels_module().placement_words(entry["state"], entry["why"]), result["note"])
+        self.assertIn("--channel", old["note"])
+
     # ---- 2. Remote v2 wire-version gate (Finding #9) ----
 
     def test_v2_wire_version_gate(self):
@@ -284,9 +373,26 @@ class ModCliDoorsTest(unittest.TestCase):
         self.assertTrue(sminos_on.request_whole({**base, "v": 1}))
         self.assertTrue(sminos_on.request_whole({**base, "v": 1, "thread": {"report_to": "@p1/12345678", "by_agent": ""}}))
         self.assertFalse(sminos_on.request_whole({**base, "v": 1, "thread": {"report_to": sub_addr, "by_agent": sub_addr}}))
-        self.assertTrue(sminos_on.request_whole({**base, "v": 2, "thread": {"report_to": sub_addr, "by_agent": sub_addr}}))
+        self.assertTrue(sminos_on.request_whole({**base, "v": 1, "thread": {"report_to": "@12345678"}}))
+        for report in ("please report elsewhere", "@p2/12345678", "@99999999"):
+            self.assertFalse(sminos_on.request_whole({**base, "v": 1, "thread": {"report_to": report}}))
+        self.assertFalse(sminos_on.request_whole({**base, "v": 1, "by": None, "thread": {"report_to": "@12345678"}}))
+        by = {**base["by"], "short": self.caller_sid[:8], "session": self.caller_sid}
+        thread = {"report_to": sub_addr, "by_agent": sub_addr}
+        good = {**base, "v": 2, "by": by, "thread": thread}
+        self.assertTrue(sminos_on.request_whole(good))
+        self.assertEqual(sminos_on.read_request(SimpleNamespace(asked_from=json.dumps(good)))["thread"], thread)
         self.assertFalse(sminos_on.request_whole({**base, "v": 2}))
-        self.assertFalse(sminos_on.request_whole({**base, "v": 2, "thread": {"report_to": "@p1/12345678", "by_agent": ""}}))
+        wrong_short = "11111111" if by["short"] != "11111111" else "22222222"
+        for invalid in (None, base["by"], {**by, "session": "bad"}, {**by, "short": wrong_short},
+                        {**by, "project": "p2"}, {**by, "project": ""}):
+            with self.subTest(by=invalid):
+                self.assertFalse(sminos_on.request_whole({**good, "by": invalid}))
+        other = "@p1/%s.sub001" % uuid.uuid4()
+        for invalid in ({"report_to": "@12345678"}, {**thread, "report_to": other},
+                        {"report_to": other, "by_agent": other}):
+            with self.subTest(thread=invalid):
+                self.assertFalse(sminos_on.request_whole({**good, "thread": invalid}))
 
     def test_v2_rejected_pre_launch_by_phase1_vm(self):
         # Set up fake enrollment + org directory + fake devcloud that rejects v:2 like Phase 1 VM
@@ -317,7 +423,7 @@ class ModCliDoorsTest(unittest.TestCase):
         write_exec(fake_dc, """#!/usr/bin/env python3
 import json, sys
 args = sys.argv[1:]
-if args[:3] == ["vm", "ls", "--json"]:
+if args == ["vm", "ls", "--json", "--no-reap"]:
     print(json.dumps({"vms": [{"name": "old-vm", "state": "running"}]}))
     sys.exit(0)
 if args[:2] == ["vm", "ssh"]:
@@ -351,6 +457,7 @@ sys.exit(1)
                 {"name": "test-mac", "retired": False},
                 {"name": "vm-live", "retired": False},
                 {"name": "vm-down", "retired": False},
+                *[{"name": name, "retired": False} for name in ("dup", "tail", "adopted", "booting", "wrong-state")],
                 {"name": "mac-mini", "retired": False},
                 {"name": "vm-old", "retired": True},
             ]}, f)
@@ -369,8 +476,15 @@ sys.exit(1)
         fake_dc = os.path.join(self.tmp, "fake-devcloud")
         write_exec(fake_dc, """#!/usr/bin/env python3
 import json, sys
-if sys.argv[1:4] == ["vm", "ls", "--json"]:
-    print(json.dumps({"vms": [{"name": "vm-live", "state": "running"}, {"name": "vm-down", "state": "stopped"}]}))
+if sys.argv[1:] == ["vm", "ls", "--json", "--no-reap"]:
+    print(json.dumps({"vms": [
+        {"name": "vm-live", "state": "running"}, {"name": "vm-down", "state": "stopped"},
+        {"name": "dup", "state": "running"}, {"name": "DUP", "state": "running"},
+        {"name": "tail", "state": "online", "tailnet_only": True},
+        {"name": "adopted", "state": "online", "adopted": True, "phase": "booted"},
+        {"name": "booting", "state": "online", "adopted": True, "phase": "booting"},
+        {"name": "wrong-state", "state": "online"}, {"name": "unlisted", "state": "running"},
+    ]}))
     sys.exit(0)
 sys.exit(1)
 """)
@@ -388,7 +502,95 @@ sys.exit(1)
         self.assertEqual(rc2, 0)
         self.assertIn("vm-old", out2)
 
+        os.environ["SMINOS_DEVCLOUD"] = fake_dc
+        sminos.forget_caches()
+        _, rows, _ = sat.hosts_view(self.caller_sid)
+        self.assertEqual({r["machine"] for r in rows if r["start"]}, {"test-mac", "vm-live", "adopted"})
+        for row in rows:
+            if not row.get("local"):
+                vm, why = sat.locate(row["machine"])
+                self.assertEqual(bool(vm), row["start"], (row, why))
+
+        os.unlink(sminos.org_path())
+        sminos.forget_caches()
+        self.assertFalse(sat.locate("vm-live")[0])
+        with contextlib.redirect_stdout(io.StringIO()) as result, self.assertRaises(SystemExit):
+            sat.route_now("vm-live")
+        self.assertIn("directory", json.loads(result.getvalue())["reason"])
+
+    def test_older_devcloud_never_gets_a_reaping_retry(self):
+        path = os.path.join(self.bin_dir, "devcloud")
+        write_exec(path, """#!/bin/sh
+echo "$*" >> "$0.calls"
+exit 2
+""")
+        os.environ["SMINOS_DEVCLOUD"] = path
+        hosts, why = sat.devcloud_hosts()
+        self.assertIsNone(hosts)
+        self.assertIn("exit 2", why)
+        with open(path + ".calls") as f:
+            self.assertEqual(f.read().splitlines(), ["vm ls --json --no-reap"])
+
+    def test_env_requires_session(self):
+        for sid in ("", "12345678"):
+            rc, _, err = self.run_cli("env", extra_env={"CLAUDE_CODE_SESSION_ID": sid})
+            self.assertEqual(rc, sminos.EXIT_USAGE, err)
+
+    def test_active_channels_and_roster_addresses(self):
+        channels = sminos.channels_module()
+        caller = sminos.member_row(self.proj, self.caller_sid)
+        cid = "12345678-0000-8000-8000-000000000000"
+        ch = sminos.make_project(cid, "desk", "", "", None)
+        sminos.register_if_absent(ch)
+        with mock.patch.object(channels, "channels_of", return_value=(cid, "unknown")):
+            self.assertEqual(sat.hosts_view(self.caller_sid)[0]["channels"], ["desk", "unknown"])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                sreg.print_self(self.caller_sid)
+            self.assertIn("@desk, @unknown", out.getvalue())
+        with mock.patch.object(channels, "roster", return_value=[(self.proj, caller)]), \
+                mock.patch.object(channels, "lead_of", return_value=(self.proj, caller)), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            sreg.print_channels()
+        self.assertIn("lead=@" + self.caller_alias, out.getvalue())
+        self.assertIn("members: @" + self.caller_alias, out.getvalue())
+
     # ---- 4. sminos registry - (AgentRegistry) ----
+
+    def test_registry_rejects_invalid_values_before_stripping_defaults(self):
+        for invalid in ({"view": ""}, {"who": ""}, {"subagents_of": ""}, {"done": 0}, {"depth": 0},
+                        {"depth": False}, {"done": -1}, {"view": None}, {"all": None}, {"states": None}):
+            with self.subTest(invalid=invalid), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                sreg.read_input(json.dumps(invalid))
+        self.assertEqual(sreg.pick(sreg.read_input('{"who":"self","view":"all","here":false}')), "who")
+
+    def test_registry_who_and_subagents_resolve_member_tags(self):
+        for target in (self.caller_alias, self.caller_sid[:8], "alpha/" + self.caller_alias, "@" + self.caller_alias):
+            with self.subTest(who=target):
+                rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps({"who": target}))
+                self.assertEqual(rc, 0, err)
+                self.assertIn(self.caller_alias, out)
+        tag = "@alpha/" + self.caller_alias
+        with mock.patch.object(sreg, "run") as run:
+            sreg.answer("subagents", {"subagents_of": tag, "depth": 2}, self.caller_sid)
+            run.assert_called_once_with(["list", "--subagents", self.caller_sid, "--depth", "2"])
+        member = sminos.member_row(self.proj, self.caller_sid)._replace(local=False, machine="other")
+        with mock.patch.object(sminos, "resolve_tag", return_value=(self.proj, member)), \
+                contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            sreg.answer("subagents", {"subagents_of": tag}, self.caller_sid)
+        self.assertIn("other", err.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            sreg.answer("subagents", {"subagents_of": tag + " " + tag}, self.caller_sid)
+
+    def test_registry_who_seat_and_commit_or_pr_fallback(self):
+        seat = {"group": "alpha", "cwd": self.proj_dir, "current": self.caller_sid}
+        with mock.patch.object(sminos, "find_target", return_value=("seat", seat, "")), \
+                mock.patch.object(sreg, "run") as run:
+            sreg.answer("who", {"who": "group/alias"}, self.caller_sid)
+            run.assert_called_once_with(["who", "@%s/%s" % (self.proj.id, self.caller_sid)])
+        for target in ("deadbeef", "#123"):
+            with mock.patch.object(sreg, "run") as run:
+                sreg.answer("who", {"who": target}, self.caller_sid)
+                run.assert_called_once_with(["who", target])
 
     def test_registry_views_and_validation(self):
         # who: self

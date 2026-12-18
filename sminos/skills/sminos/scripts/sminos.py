@@ -9626,7 +9626,7 @@ def holder_carry(plan, project, member, session, e, events, cursor, peer, owing=
         else holder_wake(project, e, plan.words)
     try:
         # The receipt's verdict rides along: the reach gate tells a peer's push from a person's words by it.
-        control_module().push_live(peer, session, text, e, project.id, words=plan.words,
+        control_module().push_live(peer, session, text, e, project, words=plan.words,
                                    marker=holder_module().marker(plan.receipt, plan.attempt, plan.body))
     except PushHeld as err:
         return err.outcome()   # its receipt stays prepared: its next step is a push (HOLDER_RETRY)
@@ -10806,7 +10806,7 @@ def push_event(project, member, session, e, events, cursor, words=None, owing=No
     verdict = {} if words is None else {"words": words}   # a machine not cut over calls as it always has
     return push_member(member, frame_of(project, e, events, session, cursor, **_th(owing), words=words),
                        not e.get("wake"),
-                       session=session, event=e, project=project.id, **verdict, **_th(owing),
+                       session=session, event=e, project=project, **verdict, **_th(owing),
                        **({} if looked is None else {"looked": looked}))
 
 
@@ -11939,7 +11939,7 @@ def verb_delivered(project, session, alias, delivery, msg_id, verb="", wait=Fals
 def push_member(member, text, tagged, session=None, event=None, project=None, words=None, thread=None, looked=None):
     """Push one frame to a member that runs: to the live session (push_live:
     an owner's event through its bridge, keyed by `event`, the log event the
-    frame carries, and `project`, the id of the project whose log holds it,
+    frame carries, and `project`, the project whose log holds it,
     or its supervisor; a peer's, and whatever those do not take, through its
     inbox socket). A session no process holds is pushed nothing here: an
     addressed event wakes its thread before this push (holder_push,
@@ -12604,7 +12604,7 @@ def cmd_say_to(a, sid):
     if selector_given(a) or given & {"projects", "machine"}:
         die("say --to names individual sessions: drop selector flags, or use --broadcast")
     tags = parse_to_tags(a.to)
-    in_ch_name = getattr(a, "in_channel", "") or ""
+    in_ch_name = getattr(a, "channel_only", "") or ""
     in_ch = None
     if in_ch_name:
         in_ch = names_channel(in_ch_name)
@@ -12835,6 +12835,8 @@ def cmd_say(a):
         say_into(a, home, home, sid, sender, writer, kind, [], False, None)
         return
     if getattr(a, "broadcast", False):
+        if getattr(a, "blank_selector", False) or any(not getattr(a, key) for key in given & {"projects", "machine"}):
+            die("say --broadcast: --project and --machine require nonempty comma-separated names", EXIT_USAGE)
         a.body_only = True
         spoken = names_channel(a.in_) if a.in_ else None
         if spoken is not None:
@@ -20618,7 +20620,7 @@ def _resolve_halt_target(raw_target):
     die("no thread matching '%s'" % target, EXIT_UNKNOWN)
 
 
-def _halt_pinned(seat, resolved_sid, force=False):
+def _halt_pinned(seat, resolved_sid, force=False, expected_thread=None):
     """Stop a local background thread pinned to `(seat, resolved_sid)` under
     its wake lock (`launch_hold`), verifying wake eligibility (unless `force`)
     and confirming fresh readable absence afterward."""
@@ -20631,7 +20633,8 @@ def _halt_pinned(seat, resolved_sid, force=False):
         die("halt stops a background thread spawned by sminos; %s is a human-opened session" % ref, EXIT_UNKNOWN)
     threads = threads_module()
     rec = threads.current_record(resolved_sid, fresh=True)
-    if rec is None or rec["current"] != resolved_sid:
+    if (rec is None or rec["current"] != resolved_sid or rec["opened"] != "spawned"
+            or (expected_thread is not None and (rec["thread"] != expected_thread or seat["seat_id"] != expected_thread))):
         die("thread %s has no canonical live record for session %s; nothing was stopped"
             % (ref, resolved_sid[:8]), EXIT_UNKNOWN)
     if threads.record_ended(rec) or seat["status"] == "retired":
@@ -20644,9 +20647,11 @@ def _halt_pinned(seat, resolved_sid, force=False):
         die("halt %s: %s; nothing was stopped" % (ref, wake_words(why)), 1)
     try:
         fresh_t = threads.get(rec["thread"])
+        cur_t = threads.current_record(resolved_sid, fresh=True)
         fresh_s = reload_seat(seat["seat_id"])
-        if (fresh_t is None or fresh_s is None or fresh_s["current"] != resolved_sid
+        if (fresh_t is None or cur_t is None or cur_t["thread"] != rec["thread"]
                 or fresh_t["current"] != resolved_sid or threads.record_ended(fresh_t)
+                or fresh_t["opened"] != "spawned" or fresh_s is None or fresh_s["current"] != resolved_sid
                 or fresh_s["status"] == "retired"):
             die("thread %s changed before it could be stopped; nothing was stopped" % ref, EXIT_UNKNOWN)
         held, readable = process_holds(resolved_sid)
@@ -20691,6 +20696,43 @@ def cmd_halt(a):
     _halt_pinned(seat, resolved_sid, force=a.force)
 
 
+def _canonical_thread_id(sid, seat=None, member=None):
+    """Keep an explicitly bound thread; otherwise pin the session's record now, not at the stop."""
+    bound = resolved_thread(member) or resolved_thread(seat)
+    if bound:
+        return bound
+    if sid:
+        threads = threads_module()
+        record = threads.current_record(sid, fresh=True) or threads.thread_of(sid, fresh=True)
+        if record is not None:
+            return record["thread"]
+    return seat.get("seat_id") if seat else None
+
+
+def _stop_self(caller, mode):
+    # A full UUID in find_target can name a seat or a former session. "self"
+    # means only the calling process's session, never its successor.
+    seat = next((s for s in seats() if s["current"] == caller), None)
+    if seat is not None:
+        return "seat", seat, caller
+    if mode == "retire":
+        project = member_project_now(caller)
+        if project is not None:
+            m = next((m for m in members(project) if m.local and m.session == caller), None)
+            if m is not None:
+                return "member", project, m
+    die("no current local thread found for this session (%s)" % caller[:8], EXIT_UNKNOWN)
+
+
+def _caller_threads(caller):
+    """Include a parent that went on in another session, even if its old session has a new record now."""
+    threads = threads_module()
+    ids = {r["thread"] for r in (threads.current_record(caller, fresh=True), threads.thread_of(caller, fresh=True)) if r}
+    ids.update(s["seat_id"] for s in seats() if caller in (s["current"], s["seat_id"])
+               or caller in (s.get("sessions") or ()))
+    return ids
+
+
 def cmd_stop_thread(a):
     """Unified mod door backing `StopThread` (`sminos stop-thread --mode halt|retire ...`):
     - Strict `@`-tag resolution via `resolve_tag` alone (never strips `@` into `find_target`,
@@ -20699,20 +20741,16 @@ def cmd_stop_thread(a):
       session UUID and canonical thread id regardless of how the target was spelled).
     - Pinned `(session, thread)` recheck under lifecycle locks for both `halt` and `retire`.
     - Never accepts `--owner-unknown`."""
+    caller = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not UUID_RE.fullmatch(caller):
+        die("stop-thread: invalid CLAUDE_CODE_SESSION_ID", EXIT_USAGE)
     mode = a.mode
     if mode == "halt" and a.purge:
         die('stop-thread: --purge applies only to mode "retire"', EXIT_USAGE)
     if mode == "retire" and a.force:
         die('stop-thread: --force applies only to mode "halt"', EXIT_USAGE)
-    caller = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-    if caller and not UUID_RE.fullmatch(caller):
-        die("stop-thread: invalid CLAUDE_CODE_SESSION_ID", EXIT_USAGE)
-    from_agent = (a.from_agent or "").strip()
-    if from_agent:
-        if not UUID_RE.fullmatch(caller):
-            die("stop-thread: --from-agent requires a valid CLAUDE_CODE_SESSION_ID", EXIT_USAGE)
-        if not AGENT_ID_RE.fullmatch(from_agent):
-            die("stop-thread: invalid --from-agent %r" % from_agent, EXIT_USAGE)
+    if a.from_agent is not None and not AGENT_ID_RE.fullmatch(a.from_agent):
+        die("stop-thread: invalid --from-agent %r" % a.from_agent, EXIT_USAGE)
 
     raw_target = str(a.target or "").strip()
     if not raw_target or any(ch.isspace() for ch in raw_target):
@@ -20723,59 +20761,15 @@ def cmd_stop_thread(a):
     if SUBAGENT_ADDR_RE.fullmatch(raw_target):
         die("stop-thread stops a thread, not a subagent (%s); stop a subagent with TaskStop" % raw_target, EXIT_USAGE)
 
-    def check_not_caller_self(resolved_sid, resolved_tid):
-        if not from_agent:
-            return
-        threads = threads_module()
-        caller_rec = threads.current_record(caller, fresh=True)
-        caller_tid = (caller_rec["thread"] if caller_rec else "") or (caller_seat() or {}).get("seat_id") or ""
-        target_tid = resolved_tid or ""
-        if not target_tid and resolved_sid:
-            trec = threads.current_record(resolved_sid, fresh=True)
-            target_tid = trec["thread"] if trec else ""
-        if (resolved_sid and resolved_sid == caller) or (caller_tid and target_tid and target_tid == caller_tid):
-            die("a subagent cannot %s its own parent session; ask the parent session or stop yourself instead"
-                % mode, EXIT_USAGE)
-
-    def bind_member_halt(project, m):
-        if not m.local:
-            die("thread %s/%s runs on %s — StopThread reaches local threads only; run `devcloud vm ssh %s -- sminos halt @%s`"
-                % (project.name, m.alias, m.machine, m.machine, m.session), EXIT_UNKNOWN)
-        if m.seat is None or opened_by_human(m.session):
-            die("halt stops a background thread spawned by sminos; %s/%s is not one"
-                % (project.name, m.alias), EXIT_UNKNOWN)
-        seat = reload_seat(m.seat["seat_id"])
-        if seat is None:
-            die("thread %s/%s no longer has a local record" % (project.name, m.alias), EXIT_UNKNOWN)
-        if seat["current"] != m.session:
-            die("thread %s/%s changed before it could be stopped; nothing was stopped"
-                % (project.name, m.alias), EXIT_UNKNOWN)
-        return seat, m.session, resolved_thread(m)
-
+    parent_refusal = ("a subagent cannot %s its own parent session; ask the parent session or stop yourself instead"
+                      % mode)
+    purging = {s["seat_id"]: s for s in seats() if (s.get("pending") or {}).get("last") == "purge"} if a.purge else {}
+    bound = None
     if low == "self":
-        if not UUID_RE.fullmatch(caller):
-            die('stop-thread "self" requires a valid CLAUDE_CODE_SESSION_ID', EXIT_USAGE)
-        if from_agent:
-            die("a subagent cannot %s its own parent session; ask the parent session or stop yourself instead"
-                % mode, EXIT_USAGE)
-        if mode == "halt":
-            seat, resolved_sid = _resolve_halt_target(caller)
-            _halt_pinned(seat, resolved_sid, force=a.force)
-            return
-        res = find_target(caller)
-        if res[0] == "none":
-            die("no local thread record found for this session (%s)" % caller[:8], EXIT_UNKNOWN)
-        release_refused(res, "self")
-        how = OwnerAsk("self", "purge" if a.purge else "retire", owner_unknown=False)
-        if res[0] == "seat":
-            ended = _retire_one(res[1], a.purge, caller, how, thread_id=resolved_thread(res[1]))
-        else:
-            project, m = res[1], res[2]
-            ended = retire_member(project, m, a.purge, how=how, thread_id=resolved_thread(m))
-        board_after_end(ended, "purged" if a.purge else "retired")
-        return
-
-    if raw_target.startswith("@"):
+        if a.from_agent:
+            die(parent_refusal, EXIT_USAGE)
+        target = _stop_self(caller, mode)
+    elif raw_target.startswith("@"):
         tags = parse_to_tags([raw_target])
         if len(tags) != 1:
             die("stop-thread takes one thread target", EXIT_USAGE)
@@ -20784,69 +20778,50 @@ def cmd_stop_thread(a):
             die("stop-thread stops a thread, not a subagent (%s); stop a subagent with TaskStop" % raw_target, EXIT_USAGE)
         if t["project"] and names_channel(t["project"]) is not None:
             die("stop-thread takes a single thread addressed in its project, not a channel (%s)" % raw_target, EXIT_UNKNOWN)
-        home = caller_project(caller_seat()) if caller else caller_project()
-        project, m = resolve_tag(home, t)
-        if mode == "halt":
-            seat, resolved_sid, resolved_tid = bind_member_halt(project, m)
-            check_not_caller_self(resolved_sid, resolved_tid)
-            _halt_pinned(seat, resolved_sid, force=a.force)
-            return
-        if not m.local:
-            die("thread %s/%s runs on %s — StopThread reaches local threads only; run `devcloud vm ssh %s -- sminos retire %s`"
-                % (project.name, m.alias, m.machine, m.machine, m.session), EXIT_UNKNOWN)
-        resolved_sid, resolved_tid = m.session, resolved_thread(m)
-        check_not_caller_self(resolved_sid, resolved_tid)
-        purging = {x["seat_id"]: x for x in seats() if (x.get("pending") or {}).get("last") == "purge"}
-        how = OwnerAsk(raw_target, "purge" if a.purge else "retire", owner_unknown=False)
-        if m.seat is not None:
-            seat = reload_seat(m.seat["seat_id"])
-            if seat is None or seat["current"] != resolved_sid:
-                die("thread %s/%s changed before it could be retired; nothing was written"
-                    % (project.name, m.alias), EXIT_UNKNOWN)
-            release_refused(("seat", seat, resolved_sid), raw_target)
-            if a.purge and replayed_purge(purging, seat, "purged"):
-                return
-            ended = _retire_one(seat, a.purge, resolved_sid, how, thread_id=resolved_tid)
-        else:
-            release_refused(("member", project, m), raw_target)
-            ended = retire_member(project, m, a.purge, how=how, thread_id=resolved_tid)
-        board_after_end(ended, "purged" if a.purge else "retired")
-        return
+        target = ("member", *resolve_tag(caller_project(caller_seat()), t))
+    else:
+        if names_channel(raw_target) is not None:
+            die("stop-thread takes a single thread, not a channel (%s)" % raw_target, EXIT_UNKNOWN)
+        target = find_target(raw_target)
+        if target[0] == "none" and mode == "retire" and (ended := ended_target(raw_target)) is not None:
+            target, bound = ended, ended[2].thread
+        if target[0] == "none":
+            die("no thread matching '%s'" % raw_target, EXIT_UNKNOWN)
 
-    # Non-@ target (alias, group/alias, short, or UUID)
-    if names_channel(raw_target) is not None:
-        die("stop-thread takes a single thread, not a channel (%s)" % raw_target, EXIT_UNKNOWN)
-    if mode == "halt":
-        seat, resolved_sid = _resolve_halt_target(raw_target)
-        check_not_caller_self(resolved_sid, resolved_thread(seat))
-        _halt_pinned(seat, resolved_sid, force=a.force)
-        return
-    purging = {x["seat_id"]: x for x in seats() if (x.get("pending") or {}).get("last") == "purge"}
-    target, bound = find_target(raw_target), None
-    if target[0] == "none" and (ended_hit := ended_target(raw_target)) is not None:
-        target, bound = ended_hit, ended_hit[2].thread
-    if target[0] == "none":
-        die("no thread matching '%s'" % raw_target, EXIT_UNKNOWN)
+    # Every spelling goes through one identity check and carries that exact
+    # pair to the lifecycle lock, even where only the seat's alias was named.
     if target[0] == "seat":
-        seat = target[1]
-        resolved_sid = target[2] or seat["current"]
-        resolved_tid = resolved_thread(seat)
-        check_not_caller_self(resolved_sid, resolved_tid)
-        release_refused(target, raw_target)
-        if a.purge and replayed_purge(purging, seat, "purged"):
-            return
-        how = OwnerAsk(raw_target, "purge" if a.purge else "retire", owner_unknown=False)
-        ended = _retire_one(seat, a.purge, resolved_sid, how, thread_id=resolved_tid)
+        seat, m = target[1], None
+        sid = target[2] or seat["current"]
     else:
         project, m = target[1], target[2]
         if not m.local:
-            die("thread %s/%s runs on %s — StopThread reaches local threads only; run `devcloud vm ssh %s -- sminos retire %s`"
-                % (project.name, m.alias, m.machine, m.machine, m.session), EXIT_UNKNOWN)
-        resolved_tid = bound or resolved_thread(m)
-        check_not_caller_self(m.session, resolved_tid)
-        release_refused(target, raw_target)
-        how = OwnerAsk(raw_target, "purge" if a.purge else "retire", owner_unknown=False)
-        ended = retire_member(project, m, a.purge, how=how, thread_id=resolved_tid)
+            die("thread %s/%s runs on %s — StopThread reaches local threads only; run `devcloud vm ssh %s -- sminos %s %s`"
+                % (project.name, m.alias, m.machine, m.machine, mode, m.session), EXIT_UNKNOWN)
+        seat, sid = m.seat, m.session
+    tid = bound or _canonical_thread_id(sid, seat, m)
+    if a.from_agent and (sid == caller or tid in _caller_threads(caller)):
+        die(parent_refusal, EXIT_USAGE)
+    if not tid:
+        die("no local thread record found for %s" % raw_target, EXIT_UNKNOWN)
+    if seat is not None:
+        seat = reload_seat(seat["seat_id"])
+        if seat is None or seat["current"] != sid:
+            die("thread %s changed before it could be stopped; nothing was stopped" % raw_target, EXIT_UNKNOWN)
+    if mode == "halt":
+        if seat is None or opened_by_human(sid):
+            die("halt stops a background thread spawned by sminos; %s is not one" % raw_target, EXIT_UNKNOWN)
+        _halt_pinned(seat, sid, force=a.force, expected_thread=tid)
+        return
+
+    release_refused(target, raw_target)
+    how = OwnerAsk(raw_target, "purge" if a.purge else "retire", owner_unknown=False)
+    if seat is not None:
+        if a.purge and replayed_purge(purging, seat, "purged"):
+            return
+        ended = _retire_one(seat, a.purge, sid, how, thread_id=tid)
+    else:
+        ended = retire_member(project, m, a.purge, how=how, thread_id=tid)
     board_after_end(ended, "purged" if a.purge else "retired")
 
 
@@ -20905,6 +20880,22 @@ class SendDelivery:
         record = delivered_load(project, session)
         self.queue = [e for e in _owed(self.events, session, record)
                       if e["writer"] == writer and e["seq"] <= event["seq"]]
+        # A send shares deliver_next's lock. Honor its writer's handoff
+        # before routing anything, even if the agent's bridge has since gone.
+        noted = _delivery(record, writer).get("pushed")
+        if noted:
+            for i, pushed in enumerate(self.queue):
+                if pushed["seq"] != noted[0]:
+                    continue
+                # A send carries its own local writer: no outside outcome to publish.
+                _conclude(project, None, session, pushed, noted[1], outside=False)
+                # Older sends could fence a run before settling the broadcasts
+                # and stale holds it skipped. Its mark covers that prefix too.
+                for passed in self.queue[:i]:
+                    notice_receipt(project, session, passed, "recorded")
+                holder_module().settled(project.id, session, pushed)
+                self.queue = self.queue[i + 1:]
+                break
         self.stale = [e for e in self.queue if stale_hold(record, session, e)]
         unknown = next((e for e in self.queue if e not in self.stale and held_unreadable(record, e)), None)
         self.cursor = cursor_load(project, session)
@@ -20986,7 +20977,11 @@ class SendDelivery:
         self.word = "sent" if live else "woken"
         for text, route, carried in self.runs(live):
             self.pushing, self.run = route, carried
-            control_module().push_live(peer, session, text, route, self.project.id, carried=carried)
+            # An agent run is a singleton. Settle the skipped prefix first:
+            # its pre-handoff fence makes only the fenced seq settleable.
+            if agent_of(route, session) and self.queue[0] != route:
+                self.landed(self.queue[self.queue.index(route) - 1], "recorded")
+            control_module().push_live(peer, session, text, route, self.project, carried=carried)
             self.landed(route)
         self.pushing, self.run = None, []
 
@@ -22211,6 +22206,14 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
     locks, s = locked_fresh(s0, "retire", session, keyed=keyed is not None)
     try:
         threads_mod = threads_module()
+        # Only a human-opened thread can legitimately have a different
+        # seat over it (seat_over). A spawned thread is its own seat.
+        if session and thread_id is not None and (
+                _canonical_thread_id(session) != thread_id or
+                (s["seat_id"] != thread_id and (threads_mod.get(thread_id) or {}).get("opened") != "human")):
+            if keyed is not None:
+                raise SessionMoved()
+            die("session %s changed threads before the retire; nothing was written" % session[:8], EXIT_UNKNOWN)
         pre_thread = threads_mod.get(s["seat_id"]) or (
             threads_mod.current_record(s["current"], fresh=True) if s.get("current") else None)
         ended = end_and_stop(s, purge, asked, thread_id=thread_id, keyed=keyed)
@@ -25146,6 +25149,12 @@ class Given(argparse.Action):
     what `say --pools` refuses by presence, not by truth."""
 
     def __call__(self, parser, namespace, values, option_string=None):
+        if self.dest in ("projects", "machine"):
+            # Only an explicit broadcast rejects empty segments. Remember
+            # them before comma_list drops them, even across repeated flags.
+            if any(not x.strip() for x in values.split(",")):
+                namespace.blank_selector = True
+            values = comma_list(values)
         setattr(namespace, self.dest, values)
         namespace.given = getattr(namespace, "given", frozenset()) | {self.dest}
 
@@ -25252,9 +25261,9 @@ def build_parser():
     s.set_defaults(fn=cmd_send)
 
     def scope_flags(sp, given=False):
-        noted = {"action": Given} if given else {}
-        sp.add_argument("--project", dest="projects", type=comma_list, default=[], **noted)
-        sp.add_argument("--machine", type=comma_list, default=[], **noted)
+        parsed = {"action": Given} if given else {"type": comma_list}
+        sp.add_argument("--project", dest="projects", default=[], **parsed)
+        sp.add_argument("--machine", default=[], **parsed)
         sp.add_argument("--state", type=state_words, default=[])
         sp.add_argument("--org", action="store_true")
         sp.add_argument("--here", action="store_true")
@@ -25266,7 +25275,7 @@ def build_parser():
     say.add_argument("--log", action="store_true")
     say.add_argument("--require-session", dest="require_session", action="store_true")
     say.add_argument("--from-agent", dest="from_agent", default="")
-    say.add_argument("--in-channel", dest="in_channel", default="")
+    say.add_argument("--channel-only", dest="channel_only", default="")
     say.add_argument("--this-project", dest="this_project", action="store_true")
     say.add_argument("--in", dest="in_", default="", action=Given)
     say.add_argument("--notice", default=None)
@@ -25643,7 +25652,7 @@ def build_parser():
     st.add_argument("--mode", required=True, choices=("halt", "retire"))
     st.add_argument("--force", action="store_true")
     st.add_argument("--purge", action="store_true")
-    st.add_argument("--from-agent", dest="from_agent", default="")
+    st.add_argument("--from-agent", dest="from_agent")
     st.add_argument("target")
     st.set_defaults(fn=cmd_stop_thread)
     return p

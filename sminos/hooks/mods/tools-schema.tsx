@@ -230,6 +230,40 @@ export function hasUnquotedWhitespace(raw: string): boolean {
   return false
 }
 
+export const SCOPE_TOKENS = new Set(['@org', '@here', '@all', '@log'])
+
+/** Validate one atomic --to recipient before any local member of a mixed batch gets the message. */
+export function validateSminosTarget(raw: string): string | null {
+  const invalid = `Message: invalid recipient "${raw}"; expected @alias, @short, @project/alias, or @channel/alias.`
+  if (!raw.startsWith('@') || raw.length === 1) {
+    return invalid
+  }
+  if (hasUnquotedWhitespace(raw)) {
+    return `Message: "${raw}" contains whitespace; pass multiple recipients as an array, e.g. to: ["@a", "@b"].`
+  }
+  let name = raw.slice(1)
+  if (hasQualifier(raw)) {
+    const slash = name.indexOf('/')
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name.slice(0, slash))) {
+      return invalid
+    }
+    name = name.slice(slash + 1)
+  }
+  if (name.startsWith('"')) {
+    if (!/^"(?:[^"\\\n]|\\[^\n])+"$/.test(name)) {
+      return invalid
+    }
+    name = name.slice(1, -1)
+  } else if (!/^[\p{L}\p{N}_.-]+(?:#[0-9a-f]{1,8})?$/u.test(name)) {
+    // TAG_RE uses Python's Unicode \w and an optional #short suffix.
+    return invalid
+  }
+  if (SCOPE_TOKENS.has(raw.toLowerCase()) || name === 'all' || name.endsWith('/all')) {
+    return `Message: "${raw}" is a scope token, not a recipient; use broadcast: true (with scope/channel) or log: true.`
+  }
+  return null
+}
+
 /** Check whether an @-prefixed target already carries a project/channel qualifier (`@proj/name`). */
 export function hasQualifier(raw: string): boolean {
   if (!raw.startsWith('@')) {
@@ -277,15 +311,22 @@ export function formatSearchResult(parsed: Record<string, unknown>): string {
       lines.push(`  why: ${why}`)
     }
     const summary = typeof m.summary === 'object' && m.summary !== null ? (m.summary as Record<string, unknown>) : null
-    if (summary) {
-      if (typeof summary.summary === 'string' && summary.summary) {
-        lines.push(`  summary: ${summary.summary}`)
-      }
-      if (typeof summary.topic === 'string' && summary.topic) {
-        lines.push(`  topic: ${summary.topic}`)
+    if (typeof summary?.doing === 'string' && summary.doing) {
+      lines.push(`  doing: ${summary.doing}`)
+    } else if (typeof m.charge === 'string' && m.charge) {
+      lines.push(`  charge: ${m.charge}`)
+    }
+    for (const key of ['made', 'next']) {
+      const text = summary?.[key]
+      if (typeof text === 'string' && text) {
+        lines.push(`  ${key}: ${text}`)
       }
     }
-    lines.push(`  reach: Message({ to: "${addr}", message: "..." })`)
+    if (m.end || ['retired', 'gone', 'vacant'].includes(state)) {
+      lines.push(`  status: ended/unreachable (${state || 'ended'})`)
+    } else {
+      lines.push(`  reach: Message({ to: "${addr}", message: "..." })`)
+    }
   }
   if (note) {
     lines.push(`note: ${note}`)

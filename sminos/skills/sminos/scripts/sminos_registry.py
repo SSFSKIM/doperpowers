@@ -62,19 +62,17 @@ def read_input(text):
         want = INPUT_KEYS.get(k)
         if want is None:
             refuse("%s is not an input of AgentRegistry (accepted: %s)" % (k, ", ".join(INPUT_KEYS)))
-        if v is None:
-            continue
-        if want is int and (isinstance(v, bool) or not isinstance(v, int)) or want is not int and not isinstance(v, want):
+        if type(v) is not want:
             refuse("%s must be a %s" % (k, {str: "string", list: "list of strings", bool: "boolean", int: "integer"}[want]))
+        if want is str and not v.strip():
+            refuse("%s must be a non-empty string" % k)
+        if k == "view" and v not in VIEWS:
+            refuse("view must be one of: %s" % ", ".join(VIEWS))
+        if want is int and v < 1:
+            refuse("%s must be >= 1" % k)
         if want is list and not all(isinstance(x, str) and x.strip() for x in v):
             refuse("%s must be a list of non-empty strings" % k)
-    got = {k: v for k, v in got.items() if v not in (None, "", [], False)}
-    if got.get("view", "all") not in VIEWS:
-        refuse("view must be one of: %s" % ", ".join(VIEWS))
-    for k in ("done", "depth"):
-        if k in got and got[k] < 0:
-            refuse("%s must be >= 0" % k)
-    return got
+    return {k: v for k, v in got.items() if v is not False and v != []}
 
 
 def pick(got):
@@ -85,8 +83,8 @@ def pick(got):
     has_thr = any(k in got for k in THREAD_FILTERS)
 
     if has_who:
-        if view is not None or has_sub or has_thr or got.get("all"):
-            refuse("who cannot be combined with view or filter parameters")
+        if view not in (None, "all") or has_sub or has_thr or got.get("all"):
+            refuse("who cannot be combined with a non-default view or filters")
         return "who"
     if view == "channels":
         if has_sub or has_thr:
@@ -135,15 +133,20 @@ def run(argv):
     a.fn(a)
 
 
+def channel_name(cid):
+    channel = sminos.known_project(cid)
+    return channel.name if channel else cid
+
+
+def active_channels(sid):
+    return [channel_name(cid) for cid in sminos.channels_module().channels_of(sid)]
+
+
 def print_self(sid):
     named = sminos.address_of(sid, os.getcwd())
     host = sminos.host_name()
     commit_line = sminos.session_address(sid, os.getcwd())
-    chans = []
-    try:
-        chans = [c.name for c in sminos.channels_module().channels_of(sid)]
-    except Exception:
-        chans = []
+    chans = active_channels(sid)
     if named is not None:
         alias, proj = named
         addr = "@%s/%s" % (proj.name, alias or sid[:8])
@@ -176,10 +179,10 @@ def print_channels(include_retired=False):
         lead_s = ""
         if leader is not None:
             lp, lm = leader
-            lead_s = "  lead=%s" % sminos.row_address(lp, lm)
+            lead_s = "  lead=%s" % sminos.row_address(lm, lp)
         print("%s%s  [%s]  %d/%d live%s" % (tag, retired, ch.id, len(live), len(rows), lead_s))
         if rows:
-            members_s = ", ".join("%s (%s)" % (sminos.row_address(p, m), m.state) for p, m in rows)
+            members_s = ", ".join("%s (%s)" % (sminos.row_address(m, p), m.state) for p, m in rows)
             print("  members: %s" % members_s)
         else:
             print("  members: (none)")
@@ -208,11 +211,29 @@ def answer(view, got, sid):
         if target.lower() == "self":
             print_self(sid)
             return
+        if not target.startswith("@") and not (target.startswith("#") and target[1:].isdigit()):
+            found = sminos.find_target(target)
+            if found[0] == "member":
+                target = "@%s/%s" % (found[1].id, found[2].session)
+            elif found[0] == "seat" and found[1].get("current"):
+                project = sminos.seat_project(found[1])
+                if project is not None:
+                    target = "@%s/%s" % (project.id, found[1]["current"])
         run(["who", target])
     elif view == "channels":
         print_channels(include_retired=bool(got.get("all")))
     elif view == "subagents":
-        run(subagents_argv(got, got.get("subagents_of", "")))
+        target = got.get("subagents_of", "").strip()
+        if target.startswith("@"):
+            tags = sminos.parse_to_tags([target])
+            if len(tags) != 1 or tags[0].get("agent"):
+                refuse("subagents_of names one thread, not subagents or multiple recipients")
+            _, member = sminos.resolve_tag(sminos.caller_scope(), tags[0])
+            if not member.local:
+                sminos.die("%s runs on %s: its subagents can only be listed there"
+                           % (target, member.machine or "another machine"), sminos.EXIT_UNKNOWN)
+            target = member.session
+        run(subagents_argv(got, target))
     elif view == "threads":
         run(list_argv(got))
     else:

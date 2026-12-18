@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Tests for Phase 2 C2/C3/C9: cross-session subagent addressing, crash-safe peer-tell,
 session-bound channel routing, SendDelivery isolation, non-widening broadcast scope,
-strict --in-channel, sminos_members self-owed parity, and mod-aware guide_text."""
+strict --channel-only, sminos_members self-owed parity, and mod-aware guide_text."""
+import os.path, runpy  # noqa: E401
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+
 import http.server
 import io
 import json
@@ -27,6 +30,7 @@ import sminos_channels as channels  # noqa: E402
 import sminos_control as control  # noqa: E402
 import sminos_members as members_mod  # noqa: E402
 import test_words_reply as twr  # noqa: E402
+from seat_fixture import seed_seat  # noqa: E402
 
 
 class FakeInbox:
@@ -157,6 +161,8 @@ class SubagentMessagingTests(unittest.TestCase):
             SMINOS_HOME=self.smh,
             SMINOS_HOST="testhost",
             SMINOS_THIN="0",
+            SMINOS_CLAUDE_BIN="/usr/bin/false",
+            SMINOS_TASK=os.path.join(HERE, "task_standin.py"),
         )
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
         sminos.forget_caches()
@@ -220,9 +226,9 @@ class SubagentMessagingTests(unittest.TestCase):
         self._bridges.append(fb)
         return fb
 
-    def run_cli(self, *args, sid="", cwd=None):
+    def run_cli(self, *args, sid=None, cwd=None):
         old_cwd = os.getcwd()
-        if sid:
+        if sid is not None:
             os.environ["CLAUDE_CODE_SESSION_ID"] = sid
         else:
             os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
@@ -331,6 +337,93 @@ class SubagentMessagingTests(unittest.TestCase):
         self.assertEqual(len(ib_alice.frames), 0)
         self.assertEqual(res["outcomes"], [(ev, "sent?")])
 
+    def test_send_delivery_settles_persisted_agent_handoff_before_next_send(self):
+        alice = "11111111-1111-4111-8111-111111111111"
+        bob = "22222222-2222-4222-8222-222222222222"
+        inbox = self.add_live_session(self.proj, alice, "alice")
+        fb = self.add_bridge(alice, lambda req: (200, {"ok": False, "code": "refused", "error": "stopped"}))
+        writer = sminos.writer_id(bob)
+        for outcome in ("sent?", "sent"):
+            with self.subTest(outcome=outcome):
+                if outcome == "sent":
+                    # An older send skipped this broadcast on wake before
+                    # fencing the next run, then died before settling either.
+                    sminos.log_append(self.proj, writer, "say", **{
+                        "from": "bob", "to": [{"session": alice, "alias": "alice"}],
+                        "text": "never replay", "wake": True})
+                old = sminos.log_append(self.proj, writer, "say", **{
+                    "from": "bob", "to": [{"session": alice, "alias": "alice", "agent": "a_crash"}],
+                    "text": f"{sminos.agent_label('a_crash')}\nnever replay"})
+                sminos.delivered_handoff(self.proj, alice, writer, old["seq"], outcome)
+                new = sminos.log_append(self.proj, writer, "say", **{
+                    "from": "bob", "to": [{"session": alice, "alias": "alice"}], "text": "next send"})
+                delivery = sminos.SendDelivery(self.proj, alice, writer, new)
+                try:
+                    delivery.push(sminos.peer_for_session(alice), alice, live=True)
+                    delivery.settle()
+                finally:
+                    delivery.release()
+                self.assertEqual(fb.received, [])
+                self.assertEqual(len(inbox.frames), 1)
+                body = inbox.frames.pop()["message"]["content"]
+                self.assertIn("next send", body)
+                self.assertNotIn("never replay", body)
+                record = sminos.delivered_load(self.proj, alice)[writer]
+                self.assertEqual(record["settled"], new["seq"])
+                self.assertNotIn("pushed", record)
+
+    def test_woken_send_settles_skipped_broadcast_before_fencing_agent(self):
+        alice = "11111111-1111-4111-8111-111111111111"
+        writer = sminos.writer_id("22222222-2222-4222-8222-222222222222")
+        inbox = self.add_live_session(self.proj, alice, "alice")
+        fb = self.add_bridge(alice, lambda req: (200, {"ok": True, "result": {"sent": True}}))
+        sminos.log_append(self.proj, writer, "say", **{
+            "from": "bob", "to": [{"session": alice, "alias": "alice"}], "text": "live only", "wake": True})
+        agent = sminos.log_append(self.proj, writer, "say", **{
+            "from": "bob", "to": [{"session": alice, "alias": "alice", "agent": "a1"}],
+            "text": f"{sminos.agent_label('a1')}\nhello"})
+        delivery = sminos.SendDelivery(self.proj, alice, writer, agent)
+        try:
+            delivery.push(sminos.peer_for_session(alice), alice, live=False)
+            delivery.settle()
+        finally:
+            delivery.release()
+        self.assertEqual(len(fb.received), 1)
+        self.assertEqual(inbox.frames, [])
+        self.assertTrue(sminos.settled_already(self.proj, alice, writer, agent["seq"]))
+
+    def test_peer_tell_requires_a_durable_handoff(self):
+        alice = "11111111-1111-4111-8111-111111111111"
+        writer = sminos.writer_id("22222222-2222-4222-8222-222222222222")
+        fb = self.add_bridge(alice, lambda req: (200, {"ok": True, "result": {"sent": True}}))
+        for project, seq in ((None, 1), (self.proj, None)):
+            with self.subTest(project=project, seq=seq):
+                with self.assertRaises(sminos.SendFailed) as failure:
+                    control.deliver_agent(alice, "a1", "no fence", project, {"writer": writer, "seq": seq})
+                self.assertEqual(failure.exception.phase, "before")
+        self.assertEqual(fb.received, [])
+
+    def test_deliver_next_fences_with_the_log_even_when_registration_is_gone(self):
+        alice = "11111111-1111-4111-8111-111111111111"
+        writer = sminos.writer_id("22222222-2222-4222-8222-222222222222")
+        self.add_live_session(self.proj, alice, "alice")
+        member = next(m for m in sminos.members(self.proj) if m.session == alice)
+        event = sminos.log_append(self.proj, writer, "say", **{
+            "from": "bob", "to": [{"session": alice, "alias": "alice", "agent": "a1"}],
+            "text": f"{sminos.agent_label('a1')}\nhello"})
+        fences = []
+
+        def answer(req):
+            fences.append(sminos.delivered_load(self.proj, alice).get(writer, {}).get("pushed"))
+            return 200, {"ok": True, "result": {"sent": True}}
+
+        fb = self.add_bridge(alice, answer)
+        with mock.patch.object(sminos, "known_project", return_value=None):
+            result = sminos.deliver_next(self.proj, member, due=True)
+        self.assertEqual(result["outcomes"], [(event, "sent")])
+        self.assertEqual(fences, [[event["seq"], "sent?"]])
+        self.assertTrue(fb.received[0].get("key"))
+
     def test_mixed_subagents_and_main_batch_creates_independent_events(self):
         s_alice = "11111111-1111-4111-8111-111111111114"
         s_bob = "22222222-2222-4222-8222-222222222225"
@@ -398,8 +491,8 @@ class SubagentMessagingTests(unittest.TestCase):
         ib_alice = self.add_live_session(self.proj, s_alice, "alice")
         self.add_live_session(self.proj, s_bob, "bob")
 
-        # 'alpha' is a PROJECT, not a declared channel -> --in-channel alpha MUST refuse!
-        rc, out, err = self.run_cli("say", "--to", "@alice", "--in-channel", "alpha", "--require-session",
+        # 'alpha' is a PROJECT, not a declared channel -> --channel-only alpha MUST refuse!
+        rc, out, err = self.run_cli("say", "--to", "@alice", "--channel-only", "alpha", "--require-session",
                                     "must refuse", sid=s_bob)
         self.assertNotEqual(rc, 0)
         self.assertIn("nothing was sent", out)
@@ -419,6 +512,101 @@ class SubagentMessagingTests(unittest.TestCase):
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(len(ib_alice.frames), 1)
         self.assertEqual(len(ib_carol.frames), 0)
+
+    def test_broadcast_rejects_empty_selector_segments_before_writing(self):
+        alice = "11111111-1111-4111-8111-111111111111"
+        bob = "22222222-2222-4222-8222-222222222222"
+        inbox = self.add_live_session(self.proj2, alice, "alice")
+        self.add_live_session(self.proj, bob, "bob")
+        for project, machine in ((",", "testhost"), ("alpha,", "testhost"), ("", "testhost"),
+                                 ("beta", "testhost, "), ("beta", ""), ("beta", " ,testhost")):
+            with self.subTest(project=project, machine=machine):
+                rc, out, err = self.run_cli("say", "--broadcast", "--project", project,
+                                            "--machine", machine, "hi", sid=bob)
+                self.assertEqual(rc, sminos.EXIT_USAGE, out + err)
+        self.assertEqual(inbox.frames, [])
+        for project in (self.proj, self.proj2):
+            self.assertFalse(any(e["kind"] == "say" for e in sminos.log_read(project)))
+
+    def test_stop_thread_requires_caller_even_for_ordinary_targets(self):
+        seed_seat("alpha", "child", "22222222-2222-4222-8222-222222222222", cwd=self.repo)
+        with mock.patch.object(sminos, "_halt_pinned") as halt:
+            for sid in (None, ""):
+                with self.subTest(sid=sid):
+                    rc, out, err = self.run_cli("stop-thread", "--mode", "halt", "--", "@child", sid=sid)
+                    self.assertEqual(rc, sminos.EXIT_USAGE, out + err)
+            halt.assert_not_called()
+
+    def test_stop_thread_self_does_not_follow_a_replacement(self):
+        caller = "11111111-1111-4111-8111-111111111111"
+        successor = "22222222-2222-4222-8222-222222222222"
+        seed_seat("alpha", "parent", caller, cwd=self.repo)
+        seed_seat("alpha", "parent", successor, cwd=self.repo)
+        with mock.patch.object(sminos, "_halt_pinned") as halt, mock.patch.object(sminos, "_retire_one") as retire, \
+                mock.patch.object(sminos, "board_after_end"):
+            for mode in ("halt", "retire"):
+                with self.subTest(mode=mode):
+                    rc, out, err = self.run_cli("stop-thread", "--mode", mode, "--", "self", sid=caller)
+                    self.assertNotEqual(rc, 0, out + err)
+            halt.assert_not_called()
+            retire.assert_not_called()
+
+    def test_subagent_cannot_stop_parent_thread_after_replacement(self):
+        caller = "11111111-1111-4111-8111-111111111111"
+        seed_seat("alpha", "parent", "33333333-3333-4333-8333-333333333333", cwd=self.repo)
+        seed_seat("alpha", "parent", caller, cwd=self.repo)
+        seed_seat("alpha", "parent", "22222222-2222-4222-8222-222222222222", cwd=self.repo)
+        with mock.patch.object(sminos, "_halt_pinned") as halt, mock.patch.object(sminos, "_retire_one") as retire, \
+                mock.patch.object(sminos, "board_after_end"):
+            for mode in ("halt", "retire"):
+                with self.subTest(mode=mode):
+                    rc, out, err = self.run_cli("stop-thread", "--mode", mode, "--from-agent", "a1",
+                                                "--", "@parent", sid=caller)
+                    self.assertEqual(rc, sminos.EXIT_USAGE, out + err)
+                    self.assertIn("subagent", err)
+            halt.assert_not_called()
+            retire.assert_not_called()
+
+    def test_retire_refuses_a_different_spawned_seat_claiming_the_same_session(self):
+        sid = "22222222-2222-4222-8222-222222222222"
+        original = seed_seat("alpha", "child", sid, cwd=self.repo)
+        duplicate = seed_seat("alpha", "shadow", "33333333-3333-4333-8333-333333333333", cwd=self.repo)
+        sminos.meta_set(duplicate, {"current": sid, "sessions": [sid]})
+        self.assertEqual(sminos.threads_module().current_record(sid, fresh=True)["thread"], original)
+        with mock.patch.object(sminos, "seat_owner_guard"), mock.patch.object(sminos, "end_and_stop") as end, \
+                redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as refused:
+            sminos._retire_one(sminos.reload_seat(duplicate), False, sid, thread_id=original)
+        self.assertEqual(refused.exception.code, sminos.EXIT_UNKNOWN)
+        end.assert_not_called()
+
+    def test_stop_thread_pins_canonical_thread_across_lock_acquisition(self):
+        caller = "11111111-1111-4111-8111-111111111111"
+        child = "22222222-2222-4222-8222-222222222222"
+        tid = seed_seat("alpha", "child", child, cwd=self.repo)
+        threads = sminos.threads_module()
+        # A human-opened record takes priority over an older seat still claiming the same session.
+        other = threads.ensure("33333333-3333-4333-8333-333333333333")
+        path = threads._human_path(other["thread"])
+        for mode, lock_name in (("retire", "lock_seat"), ("halt", "launch_hold")):
+            lock = getattr(sminos, lock_name)
+
+            def moved(*args, **kwargs):
+                held = lock(*args, **kwargs)
+                sminos.write_json(path, dict(other, current=child, sessions=[child]))
+                return held
+
+            with self.subTest(mode=mode), mock.patch.object(sminos, lock_name, side_effect=moved), \
+                    mock.patch.object(sminos, "seat_owner_guard") as guard, \
+                    mock.patch.object(sminos, "end_and_stop", return_value=None) as end, \
+                    mock.patch.object(sminos, "process_holds", return_value=(False, True)) as holds:
+                sminos.write_json(path, other)
+                rc, out, err = self.run_cli("stop-thread", "--mode", mode, "--", "@child", sid=caller)
+                if mode == "retire":
+                    self.assertEqual(guard.call_args.kwargs["thread_id"], tid)
+                self.assertEqual(threads.current_record(child, fresh=True)["thread"], other["thread"])
+                self.assertEqual(rc, sminos.EXIT_UNKNOWN, out + err)
+                end.assert_not_called()
+                holds.assert_not_called()
 
     def test_send_delivery_does_not_swallow_queued_agent_or_from_agent_events(self):
         s_alice = "11111111-1111-4111-8111-111111111118"

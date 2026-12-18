@@ -50,7 +50,7 @@ STARTED, ACCEPTED, REFUSED, UNKNOWN = "started", "accepted", "refused", "unknown
 LOOK = ("before trying again, look: AgentRegistry (or `sminos list`) shows whether %(alias)s runs; nothing retries it")
 LOOK_ON = ("before trying again, look: devcloud vm ssh %(vm)s -- sminos list shows whether %(alias)s runs there; "
            "nothing retries it")
-VM_LIVE = ("running", "online")
+RESERVED_ADDRESS_NAMES = frozenset({"org", "here", "all", "log", "self", "parent", "main"})
 LS_TIMEOUT = 60
 
 
@@ -184,30 +184,32 @@ def loop_address(home, sid, agent):
     return "@%s/%s" % (home.id, sid[:8])
 
 
-def thread_address(home_id, project_id, alias):
-    return "@%s" % alias if home_id and home_id == project_id else "@%s/%s" % (project_id or "", alias)
-
-
 def reaching_address(home_id, project_id, alias, session, short):
-    """Use `@alias` (or `@project/alias`) when unambiguous, else `@project/short`."""
-    first = thread_address(home_id, project_id, alias)
-    if not (project_id and short):
-        return first
+    """Use an alias when it reaches just this session, never a launcher's job id."""
+    prefix = "@%s/" % project_id if project_id else "@"
+    reserved = alias.lower() in RESERVED_ADDRESS_NAMES
     sminos.forget_caches()
-    return first if sminos.addresses_session(first, session) else "@%s/%s" % (project_id, short)
+    if project_id or not reserved:
+        first = "@" + alias if home_id == project_id and not reserved else prefix + alias
+        if sminos.addresses_session(first, session):
+            return first
+    brief = prefix + session[:8]
+    return brief if sminos.addresses_session(brief, session) else prefix + session
 
 
 # ------------------------------------------------------------ host routing & ListEnv
 
 
 def devcloud_hosts():
-    """Return ({lower_name: row}, "") from `devcloud vm ls --json`, or (None, why)."""
+    """Group rows by lower-case name: even across providers, a duplicate is not a route.
+    Never fall back to a plain ls: older drivers run destructive maintenance there."""
     where, path = sminos.threads_module().find_devcloud()
     if where is None:
         return None, "no devcloud CLI was found here (looked at: %s)" % path
     try:
-        done = subprocess.run([path, "vm", "ls", "--json"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                              timeout=LS_TIMEOUT, env=sminos.sibling_module("sminos_on").child_env())
+        done = subprocess.run([path, "vm", "ls", "--json", "--no-reap"], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=LS_TIMEOUT,
+                              env=sminos.sibling_module("sminos_on").child_env())
     except subprocess.TimeoutExpired:
         return None, "devcloud vm ls gave no answer within %d s" % LS_TIMEOUT
     except OSError as e:
@@ -216,10 +218,14 @@ def devcloud_hosts():
         rows = json.loads(done.stdout).get("vms")
     except (ValueError, AttributeError):
         rows = None
-    if not isinstance(rows, list):
+    if done.returncode or not isinstance(rows, list):
         last = (done.stderr.strip().splitlines() or [""])[-1]
         return None, "devcloud vm ls answered no list (exit %d%s)" % (done.returncode, ": " + last if last else "")
-    return {str(r["name"]).lower(): r for r in rows if isinstance(r, dict) and isinstance(r.get("name"), str)}, ""
+    hosts = {}
+    for row in rows:
+        if isinstance(row, dict) and isinstance(row.get("name"), str):
+            hosts.setdefault(row["name"].lower(), []).append(row)
+    return hosts, ""
 
 
 def org_names():
@@ -250,35 +256,53 @@ def route_now(host):
                "call ListEnv to see available hosts" % host)
     if sminos.enrollment() is None:
         refuse("this machine is not enrolled in an org, so threads can only start locally: drop host \"%s\"" % host)
-    names, _ = org_names()
-    if names is not None and host.lower() not in names:
+    names, unread = org_names()
+    if names is None:
+        refuse(unread)
+    if host.lower() not in names:
         refuse("no machine in the org is named %s: no thread was started; call ListEnv to see available hosts" % host)
-    return names[host.lower()] if names is not None else host
+    return names[host.lower()]
+
+
+def _vm_route_status(row):
+    if row.get("tailnet_only"):
+        return "not-routable", "tailnet-only node, not managed/adopted by devcloud"
+    state = str(row.get("state") or "")
+    if row.get("adopted"):
+        if row.get("phase") != "booted" or state != "online":
+            return "not-live", "adopted host, not live (%s, %s)" % (row.get("phase") or "no phase", state or "no state")
+    elif state != "running":
+        return "not-live", "devcloud VM, not live (%s)" % (state or "no state")
+    return "live", ""
+
+
+def _vm_for(name, hosts, why):
+    """The same route for ListEnv and the detached launch worker."""
+    if hosts is None:
+        return None, "unknown whether devcloud VM (%s); if it is a Mac, %s" % (why, by_hand(name))
+    matches = hosts.get(name.lower(), [])
+    if not matches:
+        return None, "another Mac in the org (remote spawn to Macs not yet available; %s)" % by_hand(name)
+    if len(matches) > 1:
+        return None, "ambiguous name: %d devcloud hosts share it" % len(matches)
+    row = matches[0]
+    status, reason = _vm_route_status(row)
+    return (row, "") if status == "live" else (None, reason)
 
 
 def locate(host):
-    """Worker-side host lookup via `devcloud vm ls --json`.
-    Returns (vm_name, "") for a live VM, or ("", reason)."""
-    hosts, why = devcloud_hosts()
-    row = (hosts or {}).get(host.lower())
-    if row is not None:
-        state = str(row.get("state") or "")
-        if state in VM_LIVE:
-            return row["name"], ""
-        return "", ("%s is a devcloud VM that is not live (devcloud vm ls: %s), so no thread was started there; "
-                    "wait until devcloud vm ls shows it %s" % (row["name"], state or "no state", " or ".join(VM_LIVE)))
+    """Recheck org eligibility in the worker before selecting a live VM."""
     names, unread = org_names()
-    if names is not None and host.lower() in names:
-        machine = names[host.lower()]
-        if hosts is None:
-            return "", ("%s is a machine of the org, and whether it is a devcloud VM could not be checked (%s), so no "
-                        "thread was started. If it is a Mac: remote spawn to Macs is not yet available; %s"
-                        % (machine, why, by_hand(machine)))
-        return "", ("%s is another Mac in the org (devcloud has no VM for it): remote spawn to Macs is not yet "
-                    "available; %s" % (machine, by_hand(machine)))
-    return "", ("no devcloud VM is named %s%s, and %s: no thread was started"
-                % (host, "" if hosts is not None else " (or devcloud could not say: %s)" % why,
-                   unread or "the org's directory does not list it"))
+    if names is None:
+        return "", unread
+    if host.lower() not in names:
+        return "", "the org's directory does not list %s" % host
+    if sminos.machine_retired(host):
+        return "", "%s is retired in the org's directory" % host
+    row, why = _vm_for(host, *devcloud_hosts())
+    if why:
+        return "", "%s: %s; no thread was started" % (host, why)
+    return row["name"], ""
 
 
 def driver_words(why):
@@ -295,10 +319,7 @@ def hosts_view(session="", include_retired=False):
     proj = sminos.caller_project(sminos.caller_seat()) if session else sminos.caller_project()
     chans = []
     if session and sminos.UUID_RE.fullmatch(session):
-        try:
-            chans = [c.name for c in sminos.channels_module().channels_of(session)]
-        except Exception:
-            chans = []
+        chans = sminos.sibling_module("sminos_registry").active_channels(session)
     caller_info = {
         "machine": me,
         "org": e["org"] if e else "",
@@ -314,10 +335,10 @@ def hosts_view(session="", include_retired=False):
     if e is None:
         return caller_info, rows, ["this machine is not enrolled in an org: threads can only start locally"]
     names, unread = org_names()
-    where, _ = sminos.threads_module().find_devcloud()
-    hosts, why = devcloud_hosts() if where is not None else (None, "devcloud is not installed here")
-    notes = [] if names is not None else [unread]
-    for low, name in sorted((names or {}).items()):
+    if names is None:
+        return caller_info, rows, [unread]
+    hosts, why = devcloud_hosts()
+    for low, name in sorted(names.items()):
         if sminos.is_self(name) or low == me.lower():
             continue
         if sminos.machine_retired(name):
@@ -325,29 +346,21 @@ def hosts_view(session="", include_retired=False):
                 rows.append({"machine": name, "start": False, "retired": True,
                              "why": "retired in the org's directory"})
             continue
-        row = (hosts or {}).get(low)
-        if row is not None and str(row.get("state") or "") in VM_LIVE and barred:
+        row, reason = _vm_for(name, hosts, why)
+        if reason:
+            rows.append({"machine": name, "start": False, "why": reason})
+        elif barred:
             rows.append({"machine": name, "start": False,
                          "why": "devcloud VM (%s), but remote spawn is refused for this session: %s"
-                         % (row.get("state"), barred)})
-        elif row is not None and str(row.get("state") or "") in VM_LIVE:
-            rows.append({"machine": name, "start": True,
-                         "how": 'devcloud VM (%s): SpawnThread with host: "%s"' % (row.get("state"), name)})
-        elif row is not None:
-            rows.append({"machine": name, "start": False,
-                         "why": "devcloud VM, not live (%s)" % (row.get("state") or "no state")})
-        elif hosts is None:
-            rows.append({"machine": name, "start": False,
-                         "why": "unknown whether devcloud VM (%s); if it is a Mac, %s" % (why, by_hand(name))})
+                         % (row["state"], barred)})
         else:
-            rows.append({"machine": name, "start": False,
-                         "why": "another Mac in the org (remote spawn to Macs not yet available; %s)"
-                         % by_hand(name)})
-    for low, row in sorted((hosts or {}).items()):
-        if names is not None and low not in names:
-            rows.append({"machine": row["name"], "start": False,
-                         "why": "devcloud VM not enrolled in the org (%s)" % (row.get("state") or "?")})
-    return caller_info, rows, notes
+            rows.append({"machine": name, "start": True,
+                         "how": 'devcloud VM (%s): SpawnThread with host: "%s"' % (row["state"], name)})
+    for low, matches in sorted((hosts or {}).items()):
+        if low not in names:
+            rows.append({"machine": matches[0]["name"], "start": False,
+                         "why": "not enrolled in the org"})
+    return caller_info, rows, []
 
 
 def env_text(session="", include_retired=False):
@@ -382,7 +395,7 @@ def env_text(session="", include_retired=False):
 def cmd_env(a):
     """`sminos env [--include-retired] [--json]`: environment and host availability for ListEnv."""
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-    if sid and not sminos.UUID_RE.fullmatch(sid):
+    if not sminos.UUID_RE.fullmatch(sid):
         sminos.die("env: invalid CLAUDE_CODE_SESSION_ID", sminos.EXIT_USAGE)
     include_retired = bool(getattr(a, "include_retired", False))
     if getattr(a, "json", False):
@@ -598,6 +611,19 @@ def report_for(project_id, session, agent):
             else "@%s/%s" % (project_id, session[:8])}
 
 
+def placement_summary(placements, notes):
+    names = []
+    for placement in placements or ():
+        name = sminos.sibling_module("sminos_registry").channel_name(placement["id"])
+        state = placement["state"]
+        if state == "applied":
+            names.append(name)
+        else:
+            why = sminos.channels_module().placement_words(state, placement["why"])
+            notes.append("channel placement in @%s %s: %s" % (name, state, why))
+    return names
+
+
 def launch(rec):
     if rec.get("host"):
         vm, why = locate(rec["host"])
@@ -630,9 +656,8 @@ def launch(rec):
                 % (type(e).__name__, e)}
     sys.stderr.write(out.getvalue() + err.getvalue())
     pid = done["project"].id if done["project"] is not None else ""
-    placed = done.get("channels") or []
-    placed_names = [sminos.known_project(p["id"]).name if sminos.known_project(p["id"]) else p["id"]
-                    for p in placed if p.get("state") == "applied"]
+    notes = [done["note"]] if done.get("note") else []
+    placed_names = placement_summary(done.get("channels"), notes)
     return {
         "outcome": STARTED,
         "alias": done["alias"],
@@ -643,7 +668,7 @@ def launch(rec):
         "cwd": done["cwd"],
         "worktree": rec.get("worktree") or "",
         **({"channels": placed_names} if placed_names else {}),
-        **({"note": done["note"]} if done.get("note") else {}),
+        **({"note": "; ".join(notes)} if notes else {}),
     }
 
 
@@ -692,6 +717,9 @@ def launch_on(rec):
         d = track["spawned"]
         pid, short, machine = d["project"]["id"], d["session"][:8], d["machine"]
         notes, out = [], {}
+        placed_names = placement_summary(d.get("channels"), notes)
+        if rec.get("channel") and d.get("channels") is None:
+            notes.append("%s's sminos predates --channel placement; the requested channels were not applied" % machine)
         why = d.get("not_carried")
         if why is not None and why != sminos.channels_module().CARRIAGE_UNREAD:
             out["unreachable"] = ("%s filed it in its project %s, which %s's enrollment does not carry%s: it is not "
@@ -714,6 +742,7 @@ def launch_on(rec):
             "cwd": d["cwd"],
             "worktree": rec.get("worktree") or "",
             "machine": machine,
+            **({"channels": placed_names} if placed_names else {}),
             **({"unreachable": out["unreachable"]} if "unreachable" in out else {}),
             **({"note": "; ".join(notes)} if notes else {}),
         }
@@ -812,32 +841,42 @@ def tell_if_owed(rid):
 
 def tell(rec):
     dest, member = conversation_now(rec)
+    if dest is None:
+        return {"error": "the conversation of session %s is not currently in a local project (%s)"
+                % (rec["session"][:8], member)}
     home = sminos.known_project(rec["project"])
-    sessions = {rec["session"]} | ({member.session, *member.former} if dest is not None else set())
+    sessions = {rec["session"], member.session, *member.former}
     logs = list({p.id: p for p in (home, dest) if p is not None}.values())
     e = told_in_log(rec, logs, sessions)
-    if e is not None:
-        return {"event": sminos.event_ref(e)}
-    if dest is None:
-        return {"refused": "the conversation of session %s is no member of any project here now (%s)"
-                % (rec["session"][:8], member)}
-    to = {"session": member.session, "alias": member.alias}
-    text = outcome_text(rec)
-    if rec.get("agent"):
-        to["agent"] = rec["agent"]
-        text = "%s\n%s" % (sminos.agent_label(rec["agent"]), text)
-    try:
-        [(e, _)] = sminos.say_appends(dest, member.session, "say", [to], text, None, member.alias,
-                                      extra={SPAWN_MARK: rec["id"]})
-    except Exception as err:  # noqa: BLE001
-        return {"error": "not recorded: %s: %s" % (type(err).__name__, err)}
+    if e is None:
+        to = {"session": member.session, "alias": member.alias}
+        text = outcome_text(rec)
+        if rec.get("agent"):
+            to["agent"] = rec["agent"]
+            text = "%s\n%s" % (sminos.agent_label(rec["agent"]), text)
+        try:
+            [(e, _)] = sminos.say_appends(dest, member.session, "say", [to], text, None, member.alias,
+                                          extra={SPAWN_MARK: rec["id"]})
+        except Exception as err:  # noqa: BLE001
+            return {"error": "not recorded: %s: %s" % (type(err).__name__, err)}
     if e["seq"] is None or not member.local:
         sminos.nudge_daemon()
         return {"event": None, "owed": True}
-    try:
-        sminos.deliver_next(dest, member, due=True)
-    except Exception:  # noqa: BLE001
-        sminos.nudge_daemon()
+
+    # An earlier worker may have died after appending but before pushing. The log
+    # prevents a duplicate append; only the delivery record proves settlement.
+    def owed():
+        return sminos._owed([e], member.session, sminos.delivered_load(dest, member.session))
+
+    if owed():
+        try:
+            sminos.deliver_next(dest, member, due=True)
+            pending = owed()
+        except Exception:  # noqa: BLE001
+            pending = True
+        if pending:
+            sminos.nudge_daemon()
+            return {"error": "outcome recorded as %s but delivery still pending" % sminos.event_ref(e)}
     return {"event": sminos.event_ref(e)}
 
 

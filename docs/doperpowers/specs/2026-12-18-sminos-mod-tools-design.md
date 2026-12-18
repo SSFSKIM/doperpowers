@@ -64,7 +64,7 @@ Schema (`inputSchema`):
   - `broadcast`: `boolean` — send to every live session in scope (excluding sender).
   - `log`: `boolean` — record an untagged note in the project log (or channel log with `channel`), waking no one.
 - Optional modifiers:
-  - `channel`: `string` — explicit channel name/id. Valid with `log` (`--in <channel>`), `broadcast` (`--in <channel>`), or `@` targets in `to` (validated strictly as a declared channel via `--in-channel` before any send — **never** falling back to a project of the same name — and refusing any target that already includes a `/` qualifier). Refused if passed with local non-`@` targets or alongside `scope`/`project`/`machine`.
+  - `channel`: `string` — explicit channel name/id. Valid with `log` (`--in <channel>`), `broadcast` (`--in <channel>`), or `@` targets in `to` (validated strictly as a declared channel via `--channel-only` before any send — **never** falling back to a project of the same name — and refusing any target that already includes a `/` qualifier). Refused if passed with local non-`@` targets or alongside `scope`/`project`/`machine`.
   - `scope`: `'project' | 'here' | 'org'` — valid only with `broadcast: true` (mutually exclusive with `channel`).
   - `project`: `string` — valid only with `broadcast: true` (mutually exclusive with `channel` and `scope: 'org'`).
   - `machine`: `string` — valid only with `broadcast: true` (mutually exclusive with `channel` and `scope: 'here'`).

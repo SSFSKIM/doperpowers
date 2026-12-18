@@ -193,8 +193,9 @@ def supervisor_reply(short, text, session=""):
 def push_live(peer, session, text, event=None, project=None, words=None, marker=None, carried=None, thread=None):
     """A delivery's last hop to a live session, `event` the last log event the
     text carries (None for a frame no log holds; every event of one push is
-    one writer's, so one side's) and `project` the id of the project whose
-    log holds it. Only a person's words take the bridge or the supervisor,
+    one writer's, so one side's) and `project` the project whose log holds it
+    (its id alone suffices for routes without a peer-tell fence).
+    Only a person's words take the owner's bridge route or the supervisor,
     the human's channels; a peer's is the inbox frame, named by its sender
     and closed by how to answer it (S.reply_line). What is a person's words
     is `words`, the endpoint's verdict (O12 M6: True its words, False a
@@ -237,7 +238,7 @@ def push_live(peer, session, text, event=None, project=None, words=None, marker=
     push no delivery marks): under a receipt; `words` through the bridge
     alone, a decline or no bridge raising SendFailed("before"); `peer` as the
     inbox frame. With no verdict, on any machine, nothing is pushed."""
-    S.reach_hold(project, session, [event] if carried is None else carried, words)
+    S.reach_hold(getattr(project, "id", project), session, [event] if carried is None else carried, words)
     peer = S.bound_peer(peer, session)
     # The first push after a wake carries sminos's line (T2's §2, §4), put in before a route is chosen as the text's
     # last paragraph, one empty line after its last frame: a frame's header stays the text's first line (a receipt's
@@ -266,6 +267,9 @@ def _routes(peer, session, text, event, project, words, marker, thread=None):
     verdict of `words`, which the VM's own endpoint gives for the VM's own
     line, never puts it before a session as its human's prompt. A reply's
     event goes by G13's routes alone (push_live's last paragraph)."""
+    log_project = project if isinstance(project, S.Project) else None
+    if log_project is not None:
+        project = log_project.id
     reply = event is not None and S.reply_event(event)
     if marker is not None:
         if reply:
@@ -331,7 +335,7 @@ def _routes(peer, session, text, event, project, words, marker, thread=None):
             into = "%s\n%s" % (S.agent_body(text, agent), S.OWN_MAIN_REPLY)
         else:
             into = "%s\n%s" % (S.agent_body(text, agent), S.subagent_reply_line(writer, str(reply_log or ""), from_agent))
-        took = deliver_agent(session, agent, into, project_id=project, event=event, thread=thread)
+        took = deliver_agent(session, agent, into, project=log_project, event=event, thread=thread)
         if took is True:
             S.agent_path(event, session, "")
             return
@@ -366,54 +370,45 @@ def agent_refusal(status, out):
     return None
 
 
-def deliver_agent(session, agent, text, project_id="", event=None, thread=None):
-    """Last hop into subagent `agent` of `session` via bridge `peer-tell` with durable pre-handoff fence.
-    Returns True on delivery, a refusal reason string on definite non-delivery (main-loop fallback),
-    or raises SendFailed('after') on ambiguous/timed-out answer (settles sent?, never double-delivers)."""
+def deliver_agent(session, agent, text, project=None, event=None, thread=None):
+    """Post peer-tell only after fencing the event in the locked log.
+    True on delivery, a reason to fall back on definite non-delivery,
+    SendFailed('before') if unfenceable, 'after' on an ambiguous answer."""
+    if project is None or event is None or not isinstance(event.get("writer"), str) or type(event.get("seq")) is not int:
+        raise S.SendFailed("before", "cannot fence delivery to subagent %s without a project and log event" % agent)
     sock = B.endpoint(session)
     if not os.path.exists(sock):
         return "the session has no bridge (its sminos mod is not loaded)"
-    proj_obj = S.known_project(project_id) if project_id else None
-    rec_key = thread if thread else session
-    dkey = None
-    fenced = False
-    if proj_obj is not None and event is not None and isinstance(event.get("writer"), str) and isinstance(event.get("seq"), int):
-        dkey = "%s:%s:%d:%s:%s" % (proj_obj.id, event["writer"], event["seq"], session, agent)
-        try:
-            S.delivered_handoff(proj_obj, rec_key, event["writer"], event["seq"], "sent?")
-            fenced = True
-        except (OSError, ValueError) as e:
-            raise S.SendFailed("before", "could not persist pre-handoff fence for subagent %s: %s" % (agent, e))
-    body = {"op": "peer-tell", "agentId": agent, "text": text}
-    if dkey is not None:
-        body["key"] = dkey
+    writer, seq = event["writer"], event["seq"]
+    rec_key = thread or session
+    dkey = "%s:%s:%d:%s:%s" % (project.id, writer, seq, session, agent)
+    try:
+        S.delivered_handoff(project, rec_key, writer, seq, "sent?")
+    except (OSError, ValueError) as e:
+        raise S.SendFailed("before", "could not persist pre-handoff fence for subagent %s: %s" % (agent, e))
+    body = {"op": "peer-tell", "agentId": agent, "text": text, "key": dkey}
     try:
         r = post_command(sock, body, AGENT_WAIT_MS)
     except Unanswered as e:
         raise S.SendFailed("after", "the bridge gave no answer about subagent %s: %s" % (agent, e))
     if r is None:
-        if fenced:
-            try:
-                S.delivered_handoff_clear(proj_obj, rec_key, event["writer"], event["seq"])
-            except (OSError, ValueError):
-                pass
-        return "the session has no bridge (its sminos mod is not loaded)"
-    status, out = r
-    if status == 200 and isinstance(out, dict) and out.get("ok"):
-        if fenced:
-            S.delivered_pushed(proj_obj, rec_key, event["writer"], event["seq"], "sent")
-        return True
-    why = agent_refusal(status, out)
-    if why is None:
-        raise S.SendFailed("after", "the bridge's answer about subagent %s says nothing of whether it was sent "
-                           "(status %d%s)" % (agent, status, ": %s" % out["error"] if isinstance(out, dict)
-                                              and isinstance(out.get("error"), str) else ""))
-    if fenced:
-        try:
-            S.delivered_handoff_clear(proj_obj, rec_key, event["writer"], event["seq"])
-        except (OSError, ValueError) as e:
-            raise S.SendFailed("before", "could not clear pre-handoff fence after refusal for subagent %s: %s" % (agent, e))
-    return "its bridge refused it: %s" % why
+        reason = "the session has no bridge (its sminos mod is not loaded)"
+    else:
+        status, out = r
+        if status == 200 and isinstance(out, dict) and out.get("ok"):
+            S.delivered_pushed(project, rec_key, writer, seq, "sent")
+            return True
+        why = agent_refusal(status, out)
+        if why is None:
+            raise S.SendFailed("after", "the bridge's answer about subagent %s says nothing of whether it was sent "
+                               "(status %d%s)" % (agent, status, ": %s" % out["error"] if isinstance(out, dict)
+                                                  and isinstance(out.get("error"), str) else ""))
+        reason = "its bridge refused it: %s" % why
+    try:
+        S.delivered_handoff_clear(project, rec_key, writer, seq)
+    except (OSError, ValueError) as e:
+        raise S.SendFailed("before", "could not clear pre-handoff fence after refusal for subagent %s: %s" % (agent, e))
+    return reason
 
 
 # ------------------------------------------------------------------ the verbs

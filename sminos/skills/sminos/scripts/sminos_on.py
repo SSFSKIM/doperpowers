@@ -213,19 +213,25 @@ def request_whole(d):
     if not isinstance(d, dict) or type(d.get("v")) is not int or d["v"] not in (1, 2):
         return False
     by = d.get("by")
-    if d["v"] == 2:
-        if "thread" not in d or not thread_whole(d["thread"]) or not d["thread"].get("by_agent"):
-            return False
-    elif "thread" in d:
-        if not thread_whole(d["thread"]) or bool(d["thread"].get("by_agent")):
-            return False
-    return bool(isinstance(d.get("nonce"), str)
-                and NONCE_RE.fullmatch(d["nonce"]) and _text(d.get("org"))
-                and "origin" in d and (d["origin"] is None or isinstance(d["origin"], str))
-                and "by" in d and (by is None or isinstance(by, dict)
-                                   and all(isinstance(by.get(k), str) for k in BY_KEYS)
-                                   and SHORT_RE.fullmatch(by["short"]))
-                and ("channels" not in d or channels_whole(d["channels"])))
+    if not (isinstance(d.get("nonce"), str) and NONCE_RE.fullmatch(d["nonce"]) and _text(d.get("org"))
+            and "origin" in d and (d["origin"] is None or isinstance(d["origin"], str))
+            and "by" in d and (by is None or isinstance(by, dict)
+                               and all(isinstance(by.get(k), str) for k in BY_KEYS)
+                               and SHORT_RE.fullmatch(by["short"]))
+            and ("channels" not in d or channels_whole(d["channels"]))):
+        return False
+    if "thread" not in d:
+        return d["v"] == 1
+    thread = d["thread"]
+    if by is None or not thread_whole(thread):
+        return False
+    agent = thread.get("by_agent", "")
+    if d["v"] == 1:
+        return not agent and thread["report_to"] in (spawner_tag(by, True), spawner_tag(by, False))
+    session = by.get("session")
+    return bool(isinstance(session, str) and sminos.UUID_RE.fullmatch(session) and session[:8] == by["short"]
+                and by["project"] and agent.startswith("@%s/%s." % (by["project"], session))
+                and thread["report_to"] == agent)
 
 
 def channels_whole(v):
@@ -256,7 +262,8 @@ def read_request(a):
     if "channels" in d:
         req["channels"] = [{"id": c["id"], "name": c["name"]} for c in d["channels"]]
     if "thread" in d:
-        req["thread"] = {"report_to": d["thread"]["report_to"], "by_agent": d["thread"].get("by_agent", "")}
+        agent = d["thread"].get("by_agent", "")
+        req["thread"] = {"report_to": agent if d["v"] == 2 else d["thread"]["report_to"], "by_agent": agent}
     return req
 
 

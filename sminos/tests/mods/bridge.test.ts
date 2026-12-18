@@ -1627,6 +1627,34 @@ describe('peer-tell', () => {
     expect(h.calls.filter((c) => c.op === 'send')).toHaveLength(1)
   })
 
+  for (const refused of [false, true]) {
+    test(`shares a pending peer-tell and ${refused ? 'releases a refusal' : 'remembers delivery'}`, async () => {
+      const options = { agents: [BG], sendRefuses: refused ? 'stopped' : undefined }
+      const h = harness(options)
+      await h.ready()
+      let release!: () => void
+      const pending = new Promise<void>((resolve) => (release = resolve))
+      const send = h.engine.session.send
+      let attempts = 0
+      h.engine.session.send = async (args) => {
+        attempts++
+        await pending
+        return send(args)
+      }
+      const request = { op: 'peer-tell', agentId: BG.id, text: 'once', key: 'proj:w:1:sid:a1' }
+      const both = Promise.all([h.command(request), h.command(request)])
+      await h.settle()
+      release()
+      for (const answer of await both) {
+        expect(answer).toMatchObject(refused ? { ok: false, code: 'refused' } : { ok: true, result: { sent: true } })
+      }
+      expect(attempts).toBe(1)
+      options.sendRefuses = undefined
+      expect(await h.command(request)).toMatchObject({ ok: true })
+      expect(attempts).toBe(refused ? 2 : 1)
+    })
+  }
+
   test('returns code refused on engine refusal and bad-request on invalid id or blank text', async () => {
     const h = harness({ agents: [BG], sendRefuses: 'Agent was stopped by user' })
     await h.ready()

@@ -6,6 +6,7 @@ import {
   AGENT_REGISTRY_TOOL,
   LIST_ENV_TOOL,
   MESSAGE_TOOL,
+  SCOPE_TOKENS,
   SEARCH_SESSIONS_TOOL,
   SEND_MESSAGE_TOOL,
   SPAWN_THREAD_TOOL,
@@ -13,8 +14,8 @@ import {
   TOOLS_MARK,
   formatSearchResult,
   hasQualifier,
-  hasUnquotedWhitespace,
   parseSubagentAddress,
+  validateSminosTarget,
   withSminosTools,
 } from './tools-schema'
 
@@ -258,7 +259,9 @@ type MessageInput = {
   agentId?: string
 }
 
-const SCOPE_TOKENS = new Set(['@org', '@here', '@all', '@log'])
+function validSelector(raw: unknown): raw is string {
+  return typeof raw === 'string' && raw.split(',').every((part) => part.trim() !== '')
+}
 
 function resolveLocalEndpoint(raw: string, agents: AgentInfo[], callerAgentId: string | undefined): { to: string; key: string } | { error: string } {
   if (raw === 'parent') {
@@ -349,21 +352,28 @@ export async function runMessage($: EngineInterface, e: MessageInput) {
   if (e.channel !== undefined && (typeof e.channel !== 'string' || channelRaw === '' || /\s/.test(channelRaw))) {
     return { deny: 'Message: channel must be a single non-empty declared channel name or id.' }
   }
-  const scope = typeof e.scope === 'string' ? e.scope.trim() : ''
-  const project = typeof e.project === 'string' ? e.project.trim() : ''
-  const machine = typeof e.machine === 'string' ? e.machine.trim() : ''
+  const hasSelector = e.scope !== undefined || e.project !== undefined || e.machine !== undefined
   const summary = typeof e.summary === 'string' && e.summary.trim() !== '' ? e.summary.trim() : undefined
 
-  if (!isBroadcast && (scope !== '' || project !== '' || machine !== '')) {
+  if (hasSelector && !isBroadcast) {
     return { deny: 'Message: scope, project, and machine modifiers are valid only with broadcast: true.' }
   }
-  if (channelRaw !== '' && (scope !== '' || project !== '' || machine !== '')) {
+  if (hasSelector && e.channel !== undefined) {
     return { deny: 'Message: channel cannot be combined with scope, project, or machine.' }
   }
   if (isBroadcast) {
-    if (scope !== '' && scope !== 'project' && scope !== 'here' && scope !== 'org') {
+    const scope = e.scope
+    if (scope !== undefined && scope !== 'project' && scope !== 'here' && scope !== 'org') {
       return { deny: 'Message: scope must be one of "project", "here", or "org".' }
     }
+    if (e.project !== undefined && !validSelector(e.project)) {
+      return { deny: 'Message: project must contain one or more non-empty comma-separated project names or ids.' }
+    }
+    if (e.machine !== undefined && !validSelector(e.machine)) {
+      return { deny: 'Message: machine must contain one or more non-empty comma-separated machine names.' }
+    }
+    const project = e.project?.trim() ?? ''
+    const machine = e.machine?.trim() ?? ''
     if (scope === 'here' && machine !== '') {
       return { deny: 'Message: scope "here" cannot be combined with machine (drop machine, or use scope "org" or "project").' }
     }
@@ -450,16 +460,18 @@ export async function runMessage($: EngineInterface, e: MessageInput) {
   const sminosRaw: string[] = []
   for (const r of normalized) {
     if (r.startsWith('@')) {
-      if (hasUnquotedWhitespace(r)) {
-        return { deny: `Message: "${r}" contains whitespace; pass multiple recipients as an array, e.g. to: ["@a", "@b"].` }
-      }
-      if (SCOPE_TOKENS.has(r.toLowerCase())) {
-        return { deny: `Message: "${r}" is a scope token, not a recipient; use broadcast: true (with scope/channel) or log: true.` }
+      const error = validateSminosTarget(r)
+      if (error) {
+        return { deny: error }
       }
       if (channelRaw !== '' && hasQualifier(r)) {
         return { deny: `Message: recipient "${r}" already includes a qualifier and cannot be combined with channel: "${channelRaw}".` }
       }
-      sminosRaw.push(r)
+      // TAG_RE quotes the whole tag, not just the qualified alias, and has no literal quote escape.
+      if (r.slice(0, -1).includes('\\"')) {
+        return { deny: 'Message: sminos cannot address names containing a literal double quote.' }
+      }
+      sminosRaw.push(r.replace(/^@([A-Za-z0-9_.-]+\/)"/, '@"$1'))
     } else {
       if (channelRaw !== '') {
         return { deny: `Message: channel "${channelRaw}" applies only to sminos @ targets, not local recipient "${r}".` }
@@ -516,11 +528,19 @@ export async function runMessage($: EngineInterface, e: MessageInput) {
     if (summary !== undefined) {
       input.summary = summary
     }
-    const call = await $.agent.call({
-      tool: SEND_MESSAGE_TOOL,
-      input,
-      ...(e.agentId !== undefined ? { agentId: e.agentId } : {}),
-    })
+    let call
+    try {
+      call = await $.agent.call({
+        tool: SEND_MESSAGE_TOOL,
+        input,
+        ...(e.agentId !== undefined ? { agentId: e.agentId } : {}),
+      })
+    } catch (err) {
+      uncertain = true
+      const msg = err instanceof Error ? err.message : String(err)
+      errLines.push(`${item.raw}: ${msg}`)
+      continue
+    }
     if (call.deny !== undefined) {
       let msg = call.deny
       if (item.raw !== 'parent' && item.raw !== 'main' && /No agent named/i.test(msg)) {
@@ -546,32 +566,37 @@ export async function runMessage($: EngineInterface, e: MessageInput) {
       argv.push('--from-agent', e.agentId)
     }
     if (channelRaw !== '') {
-      argv.push('--in-channel', channelRaw)
+      argv.push('--channel-only', channelRaw)
     }
     for (const t of sminosTargets) {
       argv.push('--to', t)
     }
     argv.push('--', '-')
-    const r = await $.process.run(argv, {
-      stdin: body,
-      env: { CLAUDE_CODE_SESSION_ID: session },
-      timeoutMs: SAY_TIMEOUT_MS,
-    })
-    const res = sayResult(r)
-    if (res.kind === 'ok') {
-      okLines.push(res.text)
-    } else if (res.kind === 'partial') {
+    try {
+      const r = await $.process.run(argv, {
+        stdin: body,
+        env: { CLAUDE_CODE_SESSION_ID: session },
+        timeoutMs: SAY_TIMEOUT_MS,
+      })
+      const res = sayResult(r)
+      if (res.kind === 'deny') {
+        errLines.push(res.text)
+      } else {
+        uncertain ||= res.kind === 'partial'
+        okLines.push(res.text)
+      }
+    } catch (err) {
       uncertain = true
-      okLines.push(res.text)
-    } else {
-      errLines.push(res.text)
+      const msg = err instanceof Error ? err.message : String(err)
+      errLines.push(`sminos: ${msg}`)
     }
   }
 
   if (okLines.length === 0 && !uncertain) {
     return { deny: errLines.join('\n') || 'Message failed: nothing was sent.' }
   }
-  const all = [...okLines, ...errLines.map((l) => `failed: ${l}`)]
+  const label = uncertain ? 'failed or uncertain' : 'failed'
+  const all = [...okLines, ...errLines.map((l) => `${label}: ${l}`)]
   return { result: all.join('\n') }
 }
 
