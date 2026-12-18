@@ -540,6 +540,7 @@ class Call:
         self.devcloud = ""
         self.reaching = None      # the VM a run of the VM side was started on whose outcome is not yet read
         self.channels = None      # --channel's channels, [{"id", "name"}] with this machine's names (EN.G2's §1)
+        self.channels_implicit = False
 
     def look(self, vm):
         """Where to look after a call to `vm` whose outcome is not known:
@@ -592,7 +593,19 @@ def checked_and_run(c):
     if a.on.lower() == sminos.host_name().lower():
         c.refuse("spawn --on: %s is this machine: drop --on" % a.on, sminos.EXIT_USAGE)
     by = route_back(c, enrolled) if c.session else None
-    c.channels = channels_asked(c, enrolled, by)
+    if c.a.channel:
+        c.channels = channels_asked(c, enrolled, by)
+    elif getattr(c.a, "implicit_channel", None):
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(buf):
+                c.channels = channels_asked(c, enrolled, by, wanted=c.a.implicit_channel)
+            c.channels_implicit = bool(c.channels)
+        except SystemExit:
+            _, why = said_last(buf.getvalue())
+            sminos.note("not inheriting channel (%s) for --on %s: %s; spawning unplaced"
+                        % (", ".join(c.a.implicit_channel), a.on, why or "cannot place"))
+            c.channels = None
     devcloud(c)
     cwd = os.getcwd()
     directory, origin = where(c, cwd)
@@ -601,7 +614,7 @@ def checked_and_run(c):
         request["channels"] = c.channels   # the same on every try (remote)
     remote(c, a.on, request, directory, enrolled)
 
-def channels_asked(c, enrolled, by):
+def channels_asked(c, enrolled, by, wanted=None):
     """--channel on the Mac (EN.G2's §1), after this machine is known to be
     enrolled and the spawner's route back is read, before devcloud is looked
     for: the names resolved and folded here, refused as a spawn here refuses
@@ -610,9 +623,10 @@ def channels_asked(c, enrolled, by):
     since the thread could be given no address a channel-mate's name cannot
     take; and the request it will send held to the VM side's own test. None
     without --channel."""
-    if not c.a.channel:
+    wanted = c.a.channel if wanted is None else wanted
+    if not wanted:
         return None
-    asked = sminos.channels_module().for_spawn(c.a.channel, here=False)
+    asked = sminos.channels_module().for_spawn(wanted, here=False)
     if by is not None and not sminos.valid_name(by["project"]):
         c.refuse("spawn --on: this session's project id is not one a tag's qualifier takes, so the thread placed in "
                  "channels could be given no address for its spawner that a channel-mate's name cannot take: nothing "
@@ -837,6 +851,24 @@ def carried(a, directory):
         out.append("--stamp=%s" % stamp)
     return out
 
+
+def _implicit_channel_refused(d, err):
+    """Whether a definite pre-launch VM refusal (verdict == 'refused') came from
+    hold_to_channels, so implicit single-channel inheritance may fall back once
+    to an unplaced spawn without retrying any launch or non-channel refusal."""
+    why = d.get("why")
+    if why == "welcome-unknown":
+        return True
+    if why == "other":
+        low = str(err or "")
+        return any(m in low for m in (
+            "endpoint serves no channels",
+            "has retired channel ",
+            "does not carry the log of channel ",
+        ))
+    return False
+
+
 def remote(c, vm, request, directory, enrolled):
     """(i): the VM side, each run preceded by the spawner's route back
     read afresh, the reach rule with it (route_back, after
@@ -904,6 +936,14 @@ def remote(c, vm, request, directory, enrolled):
             unknown(c, vm, d, code, err)
         if verdict == "ok":
             break
+        if c.channels and c.channels_implicit and _implicit_channel_refused(d, err):
+            names = ", ".join(ch["name"] for ch in c.channels)
+            sminos.note("%s could not place inherited channel (%s); spawning unplaced instead" % (vm, names))
+            c.channels = None
+            c.channels_implicit = False
+            c.reaching = None
+            request = {k: v for k, v in request.items() if k != "channels"}
+            continue
         if d["why"] not in WAITED_ON:
             c.refuse("spawn --on: %s's sminos answered exit %d; its line above says why, and what, if anything, exists "
                      "there" % (vm, d["exit"]), d["exit"])

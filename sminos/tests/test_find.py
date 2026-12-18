@@ -678,6 +678,23 @@ class ScopeFilters(Finding):
         self.assertIn("[%s] in-chan" % in_ch[:8], prompts[0])
         self.assertNotIn("[%s]" % out_ch[:8], prompts[0])
 
+    def test_find_state_gone_includes_retired_machine_members(self):
+        gone_sid = self.remote(machine="old-box", alias="from-old-box", state="idle")
+        live_sid = self.remote(machine="beta", alias="from-beta", state="idle")
+        orig_retired = sminos.machine_retired
+        with mock.patch.object(sminos, "machine_retired",
+                               side_effect=lambda name: True if name == "old-box" else orig_retired(name)):
+            # Default unfiltered find excludes retired-machine gone members
+            code_def, _, err_def, p_def = self.answered(NONE, "q?")
+            self.assertEqual(code_def, 4, err_def)
+            self.assertIn("[%s] from-beta" % live_sid[:8], p_def[0])
+            self.assertNotIn("[%s]" % gone_sid[:8], p_def[0])
+            # Explicit --state gone includes retired-machine gone members, matching `list --state gone`
+            code_g, _, err_g, p_g = self.answered(NONE, "q?", "--state", "gone")
+            self.assertEqual(code_g, 4, err_g)
+            self.assertIn("[%s] from-old-box" % gone_sid[:8], p_g[0])
+            self.assertNotIn("[%s]" % live_sid[:8], p_g[0])
+
 
 if __name__ == "__main__":
     try:

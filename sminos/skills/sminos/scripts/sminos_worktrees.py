@@ -55,6 +55,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 
@@ -218,6 +219,55 @@ def create_hook(cwd, settings_file=""):
                for d in found)
 
 
+TOKEN_FILE = "sminos-managed-token"
+INIT_FILE = "sminos-initializing"
+
+
+def git_dir_of(path):
+    """Absolute git-dir of the checkout at `path`, or "" if git cannot read it."""
+    if not path or not os.path.isdir(path):
+        return ""
+    p = git(path, "rev-parse", "--absolute-git-dir")
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def read_token(path):
+    """The creation token written inside a sminos-created worktree's private gitdir, else ""."""
+    gd = git_dir_of(path)
+    if not gd:
+        return ""
+    try:
+        with open(os.path.join(gd, TOKEN_FILE), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def is_initializing(path):
+    """Whether `path` still holds the incomplete-setup sentinel in its private gitdir."""
+    gd = git_dir_of(path)
+    return bool(gd and os.path.lexists(os.path.join(gd, INIT_FILE)))
+
+
+def managed_checkout_of(cwd, refused_fn=None):
+    """If `cwd` lies inside a `.claude/worktrees/<name>` checkout registered by git,
+    return `(main_root, name)` so ordinary spawns inside it acquire the same per-worktree
+    lock as `--worktree` and `retire`; otherwise return `("", "")`."""
+    if not cwd or (refused_fn is not None and refused_fn(cwd)):
+        return "", ""
+    mroot = main_root_or(cwd)
+    if not mroot:
+        return "", ""
+    wt_base = os.path.realpath(os.path.join(mroot, ".claude", "worktrees"))
+    for e in worktrees(mroot) or []:
+        ep = os.path.realpath(e["path"])
+        if ep.startswith(wt_base + os.sep) and inside(cwd, ep):
+            rel = os.path.relpath(ep, wt_base)
+            if rel and rel not in (".", "..") and not rel.startswith(".." + os.sep):
+                return mroot, rel
+    return "", ""
+
+
 def base_commit(cwd, settings_file=""):
     """The commit a new worktree branch is cut from (the module's header), resolved in `cwd`; Refused when the
     mainline is not known there."""
@@ -244,11 +294,17 @@ def make(cwd, name, settings_file=""):
     """The worktree `name` for a thread launched from `cwd`: `(path, managed)`,
     where `managed` is True only when sminos freshly created the checkout
     (False when reusing a pre-existing directory on its branch); Refused,
-    nothing made, for what is not the thread's."""
+    nothing made, for what is not the thread's. Marks new checkouts with an
+    incomplete sentinel in their private gitdir during setup (rolling back on
+    failure and refusing interrupted checkouts on retry) and writes a unique
+    creation token on completion."""
     root = main_root(cwd)
     path, branch = path_of(root, name), branch_of(name)
     e = entry(root, path)
     if e is not None and os.path.isdir(path):
+        if is_initializing(path):
+            raise Refused("%s is an incomplete worktree left by an interrupted setup: remove it with "
+                          "`git worktree remove --force %s` and retry" % (path, path))
         if e["branch"] != branch:
             raise Refused("%s is a worktree on %s, not %s: it is not this thread's to reuse; give another --worktree, or "
                           "move it" % (path, e["branch"] or "a detached HEAD", branch))
@@ -272,7 +328,26 @@ def make(cwd, name, settings_file=""):
         p = git(root, "worktree", "add", "--no-checkout", "--no-track", "-b", branch, path, base)
     if p.returncode != 0:
         raise Refused("the worktree %s was not made: git worktree add: %s" % (path, said(p)))
-    set_up(root, path, cwd, settings_file, base)
+    gd = git_dir_of(path)
+    init_sentinel = os.path.join(gd, INIT_FILE) if gd else ""
+    try:
+        if init_sentinel:
+            with open(init_sentinel, "w", encoding="utf-8") as f:
+                f.write("initializing\n")
+        set_up(root, path, cwd, settings_file, base)
+        if gd:
+            tok_path = os.path.join(gd, TOKEN_FILE)
+            with open(tok_path, "w", encoding="utf-8") as f:
+                f.write(secrets.token_hex(16) + "\n")
+        if init_sentinel and os.path.lexists(init_sentinel):
+            os.unlink(init_sentinel)
+    except BaseException:
+        # Roll back the newly created empty checkout so retries never launch into a half-set-up directory.
+        # If removal itself fails (or the process was killed), INIT_FILE stays so retries refuse with recovery guidance.
+        rm = git(root, "worktree", "remove", "--force", path)
+        if rm.returncode == 0 and base:
+            git(root, "branch", "-D", branch)
+        raise
     return path, True
 
 
@@ -316,18 +391,24 @@ def inside(child, parent):
     return c == p or c.startswith(p.rstrip(os.sep) + os.sep)
 
 
-def retired_note(seat, stopped, others=(), unread=(), threads=(), threads_unread=()):
+def retired_note(seat, stopped, others=(), unread=(), threads=(), threads_unread=(),
+                 locked_root="", require_token=False, refused_fn=None, extra_cwds=None, removed_out=None):
     """Retire's line for a thread's worktree (C2.5), its leading two spaces
     included; "" for a thread with none. Removes the directory ONLY when:
     - `seat.get("worktree_managed") is True` (positive provenance that sminos
       freshly created this checkout; a reused pre-existing checkout or older
       record without the flag is always kept);
-    - the checkout is registered on its expected branch, matches `seat["cwd"]`,
-      and is unlocked;
+    - when `require_token` is True (or `seat["worktree_token"]` is set), the
+      creation token inside the checkout's private gitdir matches the seat's
+      token (binding ownership to the exact checkout this spawn created);
+    - the checkout is registered on its expected branch, matches `seat["cwd"]`
+      and the locked root, and is unlocked;
     - strict scans of BOTH seats (`others`, `unread`) and non-ended thread
       records (`threads`, `threads_unread`, including stopped human-opened
-      threads) show zero unreadable records and zero other users inside `path`;
-    - `stopped is True` (process confirmed down);
+      threads, `launch.cwd`, and effective/relocated wake directories from
+      `extra_cwds`) show zero unreadable or protected-folder records and zero
+      other users inside `path`;
+    - `stopped is True` (process confirmed down with positive readable evidence);
     - `git status --porcelain --untracked-files=all --ignored=matching` is empty.
     Never deletes the branch."""
     name = str(seat.get("worktree") or "")
@@ -335,22 +416,37 @@ def retired_note(seat, stopped, others=(), unread=(), threads=(), threads_unread
         return ""
     branch = branch_of(name)
     kept = "  NOTE: work is on branch %s — merge or remove its worktree yourself." % branch
-
-    def left(why):
-        return "  NOTE: its worktree %s is left in place: %s; its branch %s is kept." % (path, why, branch)
     cwd = str(seat.get("cwd") or "")
-    try:
-        root = main_root(cwd) if cwd and os.path.isdir(cwd) else ""
-    except Refused:
-        root = ""
+    if refused_fn is not None and cwd and refused_fn(cwd):
+        return ("  NOTE: its worktree %s is left in place: %s is in a protected folder this process may not read; "
+                "its branch %s is kept." % (cwd, cwd, branch))
+    if locked_root:
+        root = locked_root
+    elif require_token:
+        return ("  NOTE: its worktree %s is left in place: its repository root could not be locked safely; "
+                "its branch %s is kept." % (cwd or name, branch))
+    else:
+        try:
+            root = main_root(cwd) if cwd and os.path.isdir(cwd) else ""
+        except Refused:
+            root = ""
     if not root:
         return kept
     path = path_of(root, name)
+
+    def left(why):
+        return "  NOTE: its worktree %s is left in place: %s; its branch %s is kept." % (path, why, branch)
+
     tree = entry(root, path)
     if tree is None or not os.path.isdir(path):
         return kept
     if seat.get("worktree_managed") is not True:
         return left("it was not created by sminos (pre-existing or legacy checkout)")
+    expected_tok = str(seat.get("worktree_token") or "")
+    if require_token or expected_tok:
+        actual_tok = read_token(path)
+        if not expected_tok or not actual_tok or actual_tok != expected_tok:
+            return left("its creation token does not match this thread (the checkout was replaced or recreated)")
     if tree["branch"] != branch:
         return left("it is on %s, not %s, so it is not provably this thread's" % (tree["branch"] or "a detached HEAD",
                                                                                   branch))
@@ -358,34 +454,77 @@ def retired_note(seat, stopped, others=(), unread=(), threads=(), threads_unread
         return left("the thread runs in %s, not in it" % cwd)
     if tree["locked"] is not None:
         return left("it is locked (%s)" % (tree["locked"] or "no reason given"))
+
     my_id = seat.get("seat_id")
-    sharing = sorted(
-        str(o.get("alias") or "?") for o in others
-        if not (my_id and o.get("seat_id") == my_id)
-        and o.get("status") != "retired" and not o.get("ended")
-        and ((o.get("cwd") and inside(str(o["cwd"]), path))
-             or (safe_name(str(o.get("worktree") or "")) == safe_name(name) and o.get("cwd")
-                 and os.path.isdir(str(o["cwd"])) and same(main_root_or(str(o["cwd"])), root)))
-    )
+    sharing, thread_users, protected_users = [], [], []
+    extra_seat_unread, extra_thread_unread = list(unread), list(threads_unread)
+
+    def _collect_paths(kind, rec, base_paths):
+        paths = [str(p) for p in base_paths if p]
+        if extra_cwds is not None:
+            more, bad = extra_cwds(kind, rec)
+            if bad:
+                (extra_seat_unread if kind == "seat" else extra_thread_unread).append(bad)
+            for p in more or ():
+                if p and str(p) not in paths:
+                    paths.append(str(p))
+        return paths
+
+    for o in others:
+        if (my_id and o.get("seat_id") == my_id) or o.get("status") == "retired" or o.get("ended"):
+            continue
+        label = str(o.get("alias") or "?")
+        base = [o.get("cwd")]
+        if isinstance(o.get("launch"), dict):
+            base.append(o["launch"].get("cwd"))
+        paths = _collect_paths("seat", o, base)
+        matched = False
+        for p in paths:
+            if refused_fn is not None and refused_fn(p):
+                protected_users.append(label)
+                continue
+            if inside(p, path):
+                matched = True
+        if not matched and safe_name(str(o.get("worktree") or "")) == safe_name(name) and o.get("cwd"):
+            ocwd = str(o["cwd"])
+            if refused_fn is not None and refused_fn(ocwd):
+                protected_users.append(label)
+            elif os.path.isdir(ocwd) and same(main_root_or(ocwd), root):
+                matched = True
+        if matched:
+            sharing.append(label)
     if sharing:
-        return left("thread %s works in it too" % ", ".join(sharing))
-    thread_users = []
+        return left("thread %s works in it too" % ", ".join(sorted(set(sharing))))
+
     for t in threads:
         if (my_id and t.get("thread") == my_id) or t.get("ended"):
             continue
-        tcwd = str(((t.get("launch") or {}).get("cwd") if isinstance(t.get("launch"), dict) else "")
-                   or t.get("cwd") or "")
-        if tcwd and inside(tcwd, path):
-            thread_users.append(str(t.get("alias") or t.get("thread") or "?")[:12])
+        label = str(t.get("alias") or t.get("thread") or "?")[:12]
+        base = []
+        if isinstance(t.get("launch"), dict):
+            base.append(t["launch"].get("cwd"))
+        base.append(t.get("cwd"))
+        paths = _collect_paths("thread", t, base)
+        for p in paths:
+            if refused_fn is not None and refused_fn(p):
+                protected_users.append(label)
+                continue
+            if inside(p, path):
+                thread_users.append(label)
+                break
     if thread_users:
-        return left("stopped or active thread %s uses it too" % ", ".join(sorted(thread_users)))
-    if unread:
+        return left("stopped or active thread %s uses it too" % ", ".join(sorted(set(thread_users))))
+    if protected_users:
+        return left("another thread's directory (%s) is in a protected folder and cannot be verified"
+                    % ", ".join(sorted(set(protected_users))))
+    if extra_seat_unread:
         return left("%d seat record%s could not be read (%s), so whether another thread works in it is not known"
-                    % (len(unread), "" if len(unread) == 1 else "s", ", ".join(map(str, unread[:3]))))
-    if threads_unread:
+                    % (len(extra_seat_unread), "" if len(extra_seat_unread) == 1 else "s",
+                       ", ".join(map(str, extra_seat_unread[:3]))))
+    if extra_thread_unread:
         return left("%d thread record%s could not be read (%s), so whether another thread uses it is not known"
-                    % (len(threads_unread), "" if len(threads_unread) == 1 else "s",
-                       ", ".join(map(str, threads_unread[:3]))))
+                    % (len(extra_thread_unread), "" if len(extra_thread_unread) == 1 else "s",
+                       ", ".join(map(str, extra_thread_unread[:3]))))
     if stopped is not True:
         return left(stopped if isinstance(stopped, str) and stopped else "the thread's process is not confirmed stopped")
     st = git(path, "status", "--porcelain", "--untracked-files=all", "--ignored=matching")
@@ -398,7 +537,10 @@ def retired_note(seat, stopped, others=(), unread=(), threads=(), threads_unread
     rm = git(root, "worktree", "remove", path)
     if rm.returncode != 0:
         return left("it was clean, but git worktree remove refused (%s)" % said(rm))
+    if removed_out is not None:
+        removed_out.append(True)
     return "  NOTE: its worktree %s was clean and is removed; its branch %s is kept." % (path, branch)
+
 
 def main_root_or(cwd):
     try:

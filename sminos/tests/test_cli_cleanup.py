@@ -142,6 +142,17 @@ class BaseRig(unittest.TestCase):
             f.write("{}\n")
         return proc
 
+    def seed_member(self, alias, cwd=None):
+        sid = str(uuidlib.uuid4())
+        cwd = cwd or self.repo
+        self.make_live_peer(sid, alias, cwd=cwd, kind="bg", status="idle")
+        seat_fixture.seed_seat(sminos.derive_group(cwd), alias, session=sid, cwd=cwd)
+        return sid
+
+    def log_events(self, project=None):
+        p = project or self.proj
+        return [e for e in sminos.log_read(p) if e["kind"] in ("say", "human")]
+
     def mock_spawn(self, *argv, cwd=None, session=None, stdin_data=None):
         launched = {}
         def start(args, launch_cwd, settings):
@@ -422,17 +433,6 @@ class HaltCommand(BaseRig):
 class UnifiedSay(BaseRig):
     """C4: `say --to`, `--broadcast`, `--log`, opaque bodies, literal `@org`/`@log`, `seq=None`."""
 
-    def seed_member(self, alias, cwd=None):
-        sid = str(uuidlib.uuid4())
-        cwd = cwd or self.repo
-        self.make_live_peer(sid, alias, cwd=cwd, kind="bg", status="idle")
-        seat_fixture.seed_seat(sminos.derive_group(cwd), alias, session=sid, cwd=cwd)
-        return sid
-
-    def log_events(self, project=None):
-        p = project or self.proj
-        return [e for e in sminos.log_read(p) if e["kind"] in ("say", "human")]
-
     def test_to_opaque_body_and_literal_org_log_aliases(self):
         s_alice = self.seed_member("alice")
         s_org = self.seed_member("org")
@@ -570,6 +570,181 @@ class UnifiedSay(BaseRig):
         self.assertEqual(evs_b[0]["text"], "@all cross-project literal")
         self.assertEqual([r["session"] for r in evs_a[0]["to"]], [s_a])
         self.assertEqual([r["session"] for r in evs_b[0]["to"]], [s_b])
+
+
+
+
+class ReviewHardening(BaseRig):
+    """End-to-end regressions for review findings across worktrees, spawn, halt, and say --to."""
+
+    def test_retire_keeps_worktree_without_session_id_and_ignores_manual_recheckout(self):
+        # 1. Seat with pending_short (current="") must NOT remove its managed worktree
+        wt_path, managed = wt.make(self.repo, "pending-wt")
+        self.assertTrue(managed)
+        tok = wt.read_token(wt_path)
+        sid = str(uuidlib.uuid4())
+        sminos.meta_set(sid, {
+            "uuid": sid, "seat_id": sid, "current": "", "short": "11223344", "pending_short": "11223344",
+            "name": "pending-a", "alias": "pending-a", "group": "alpha", "role": "", "brief": "",
+            "cwd": wt_path, "worktree": "pending-wt", "worktree_managed": True, "worktree_token": tok,
+            "status": "error", "host": sminos.host_name(), "boot_id": sminos.boot_id(), "updated": sminos.now(),
+        })
+        note = sminos._retire_worktree_note(sminos.reload_seat(sid))
+        self.assertIn("no session id was recorded", note)
+        self.assertTrue(os.path.isdir(wt_path))
+
+        # 2. Clean managed worktree removed on first retire; manual re-checkout at same path survives second retire
+        rc, out, err, l = self.mock_spawn("wt-once", "work", "--worktree", "feat-once")
+        self.assertEqual(rc, 0, out + err)
+        wt_once = os.path.join(self.repo, ".claude", "worktrees", "feat-once")
+        self.assertTrue(os.path.isdir(wt_once))
+        with mock.patch.object(sminos, "process_holds", return_value=(False, True)):
+            rc1, out1, err1 = self.run_cli("retire", "wt-once")
+        self.assertEqual(rc1, 0, out1 + err1)
+        self.assertFalse(os.path.exists(wt_once))
+        seat_after = sminos.reload_seat(l["sid"])
+        self.assertFalse(seat_after.get("worktree_managed"))
+        self.assertEqual(seat_after.get("worktree_token"), "")
+
+        # Manually re-check out the preserved branch at the exact same path
+        _git(self.repo, "worktree", "add", "-q", wt_once, "worktree-feat-once")
+        self.assertTrue(os.path.isdir(wt_once))
+        with mock.patch.object(sminos, "process_holds", return_value=(False, True)):
+            rc2, out2, err2 = self.run_cli("retire", "wt-once")
+        self.assertEqual(rc2, 0, out2 + err2)
+        self.assertTrue(os.path.isdir(wt_once), "manual re-checkout must not be deleted by a second retire")
+
+    def test_ordinary_spawn_inside_managed_checkout_takes_worktree_lock(self):
+        rc, out, err, _ = self.mock_spawn("wt-owner", "work", "--worktree", "feat-lock")
+        self.assertEqual(rc, 0, out + err)
+        wt_path = os.path.join(self.repo, ".claude", "worktrees", "feat-lock")
+        locked_calls = []
+        real_lock = wt.worktree_lock
+
+        def spy_lock(locks_dir, main_root, name):
+            locked_calls.append((os.path.realpath(main_root), name))
+            return real_lock(locks_dir, main_root, name)
+
+        with mock.patch.object(wt, "worktree_lock", side_effect=spy_lock):
+            rc2, out2, err2, _ = self.mock_spawn("child-in-wt", "work inside", "--cwd", wt_path)
+        self.assertEqual(rc2, 0, out2 + err2)
+        self.assertEqual(locked_calls, [(os.path.realpath(self.repo), "feat-lock")])
+
+    def test_spawn_accepts_intermixed_flags_between_alias_and_task(self):
+        rc, out, err, l = self.mock_spawn("worker", "--brief", "my brief", "-", stdin_data=b"stdin body")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("seat spawned: repo/worker", out)
+        seat = sminos.reload_seat(l["sid"])
+        self.assertEqual(seat["brief"], "my brief")
+        self.assertIn("stdin body", seat["task"])
+
+        rc2, out2, err2, _ = self.mock_spawn("worker2", "--cwd", self.repo, "direct task")
+        self.assertEqual(rc2, 0, out2 + err2)
+        self.assertIn("seat spawned: repo/worker2", out2)
+
+    def test_halt_pins_resolved_session_across_handoff_and_handles_force_starting_grace(self):
+        rc, out, err, l = self.mock_spawn("pin-me", "work")
+        self.assertEqual(rc, 0, out + err)
+        old_sid = l["sid"]
+        new_sid = str(uuidlib.uuid4())
+        real_reload = sminos.reload_seat
+        calls = {"n": 0}
+
+        def handoff_reload(seat_id):
+            s = real_reload(seat_id)
+            if s and seat_id == old_sid:
+                calls["n"] += 1
+                if calls["n"] >= 3:   # mutate after initial resolution (under lock)
+                    return {**s, "current": new_sid}
+            return s
+
+        stopped_sids = []
+        with mock.patch.object(sminos, "reload_seat", side_effect=handoff_reload), \
+                mock.patch.object(sminos, "process_holds", return_value=(True, True)), \
+                mock.patch.object(sminos, "running_now", return_value={"kind": "bg"}), \
+                mock.patch.object(sminos, "stop_background_turn", side_effect=lambda sid, *a: stopped_sids.append(sid)):
+            rc_h, out_h, err_h = self.run_cli("halt", "@%s" % old_sid[:8], "--force")
+        self.assertEqual(rc_h, 4, out_h + err_h)
+        self.assertEqual(stopped_sids, [], "must never stop successor session after handoff")
+
+        # starting grace + held=False -> refused even with --force (never claims already stopped)
+        with mock.patch.object(sminos, "process_holds", return_value=(False, True)), \
+                mock.patch.object(sminos.wake_module(), "starting", return_value={"short": "abc"}):
+            rc_s0, out_s0, err_s0 = self.run_cli("halt", "@pin-me", "--force")
+        self.assertEqual(rc_s0, 4, out_s0 + err_s0)
+        self.assertNotIn("stopped already", out_s0)
+
+        # starting grace + held=True -> refused without --force, allowed WITH --force
+        with mock.patch.object(sminos, "process_holds", return_value=(True, True)), \
+                mock.patch.object(sminos, "running_now", return_value={"kind": "bg"}), \
+                mock.patch.object(sminos.wake_module(), "starting", return_value={"short": "abc"}):
+            rc_s1, out_s1, err_s1 = self.run_cli("halt", "@pin-me")
+        self.assertEqual(rc_s1, 4, out_s1 + err_s1)
+        self.assertIn("--force", err_s1)
+
+        seq = iter([(True, True), (False, True)])
+        with mock.patch.object(sminos, "process_holds", side_effect=lambda _sid: next(seq)), \
+                mock.patch.object(sminos, "running_now", return_value={"kind": "bg"}), \
+                mock.patch.object(sminos.wake_module(), "starting", return_value={"short": "abc"}), \
+                mock.patch.object(sminos, "stop_background_turn") as stop_fn:
+            rc_s2, out_s2, err_s2 = self.run_cli("halt", "@pin-me", "--force")
+        self.assertEqual(rc_s2, 0, out_s2 + err_s2)
+        stop_fn.assert_called_once()
+
+    def test_say_to_uncertain_delivery_exit_5_queued_names_and_independent_channel_targets(self):
+        s_a = self.seed_member("alice")
+        s_b = self.seed_member("bob")
+
+        # 1. One sent, one uncertain (sent?) -> exit 5 (EXIT_PARTIAL), NOT 0!
+        def fake_deliver(dest, member, due=True, owing=None):
+            evs = sminos.log_read(dest)
+            last = evs[-1]
+            return {"outcomes": [(last, "sent" if member.session == s_a else "sent?")]}
+
+        with mock.patch.object(sminos, "deliver_next", side_effect=fake_deliver):
+            rc, out, err = self.run_cli("say", "--to", "@alice @bob", "check outcome")
+        self.assertEqual(rc, sminos.EXIT_PARTIAL, out + err)
+        self.assertNotIn("nothing was sent", out)
+
+        # 2. Queued seq=None reports each recipient individually
+        def queued_append(dest, writer, kind, **fields):
+            return {"writer": writer, "seq": None, "kind": kind, **fields}
+
+        with mock.patch.object(sminos, "log_append", side_effect=queued_append):
+            rc_q, out_q, err_q = self.run_cli("say", "--to", "@alice @bob", "queued body")
+        self.assertEqual(rc_q, 0, out_q + err_q)
+        self.assertIn("alice: queued (alpha)", out_q)
+        self.assertIn("bob: queued (alpha)", out_q)
+
+        # 3. Independent channel resolution: @team-c/alice succeeds even when @team-c/missing fails -> exit 5
+        cid = "6d3b0f21-8c4e-8a52-9b7d-3e5f7a9b1c2d"
+        ch = sminos.make_project(cid, "team-c", "", "")
+        os.makedirs(os.path.join(sminos.projects_root(), cid), exist_ok=True)
+        sminos.write_json(os.path.join(sminos.projects_root(), cid, "project.json"), {
+            "project": cid, "name": "team-c", "remote": "", "root": "",
+            "hub": {"url": "http://127.0.0.1:9", "org": "org-1"},
+        })
+        os.makedirs(os.path.join(self.shome, "daemon"), exist_ok=True)
+        sminos.write_json(os.path.join(self.shome, "daemon", "identity.json"), {
+            "org": "org-1", "name": "testhost", "hub": "http://127.0.0.1:9", "former": {},
+        })
+        alice_m = next(m for m in sminos.members(self.proj) if m.session == s_a)
+        entry = {"thread": s_a, "alias": "alice", "session": s_a}
+
+        def fake_resolve(channel, tag, sid):
+            if tag["name"] == "alice":
+                return ("in", channel, entry, (self.proj, alice_m))
+            sminos.die("no member %s in %s" % (tag["raw"], channel.name), sminos.EXIT_UNKNOWN)
+
+        with mock.patch.object(channels, "resolve_to_target", side_effect=fake_resolve), \
+                mock.patch.object(channels, "owing_for", return_value=(None, "")), \
+                mock.patch.object(sminos, "deliver_say", return_value=[]), \
+                mock.patch.object(sminos, "streams_here", return_value=False):
+            rc_c, out_c, err_c = self.run_cli("say", "--to", "@team-c/alice @team-c/missing", "channel msg")
+        self.assertEqual(rc_c, sminos.EXIT_PARTIAL, out_c + err_c)
+        self.assertNotIn("nothing was sent", out_c)
+        ch_evs = [e for e in sminos.log_read(ch) if e.get("text") == "channel msg"]
+        self.assertEqual(len(ch_evs), 1, "valid channel recipient still received its write")
 
 
 if __name__ == "__main__":

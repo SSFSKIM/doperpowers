@@ -298,6 +298,9 @@ def first_flags(record, turn, ceiling, accepted_bypass):
     effort = _option(opts, "--effort")
     if effort:
         flags += ["--effort", effort]
+    agent = _option(opts, "--agent")
+    if agent and record.get("opened") == "spawned" and sminos.valid_agent_name(agent):
+        flags += ["--agent", agent]
     settings = _option(opts, "--settings")
     cwd = str(launch.get("cwd") or "")
     if settings and (os.path.isabs(os.path.expanduser(settings)) or cwd):

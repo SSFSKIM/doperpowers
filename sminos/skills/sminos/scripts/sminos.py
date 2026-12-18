@@ -274,6 +274,10 @@ EXIT_UNKNOWN = 4
 EXIT_PARTIAL = 5   # say --to: some recipients succeeded, others failed or were refused
 AGENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
+
+def valid_agent_name(name):
+    return bool(isinstance(name, str) and AGENT_NAME_RE.fullmatch(name))
+
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 # A real session uuid, 8-4-4-4-12 hex — used to decide whether a --session value
 # names a seat's on-disk identity (and transcript filename) or is junk.
@@ -12127,7 +12131,7 @@ def record_copy(home, delivered):
     return c
 
 
-def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=None):
+def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=None, failures_out=None):
     """Deliver a recorded say (`e`, in `dest`'s log) to its recipients, a
     line each, the recipient as `name` gives it: one of this machine's now
     (deliver_next); another machine's by that machine's daemon, which this
@@ -12173,8 +12177,11 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             o, why = chans.owing_for(dest, r.get("thread"))
             if why:
                 print("%s: %s" % (name(r), why))
+                if failures_out is not None:
+                    failures_out.append((name(r), why))
                 continue
             member = o.member if o is not None else None
+        unreadable_delivery = False
         try:
             result = None
             if served is not None and member and o is None:
@@ -12184,6 +12191,7 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             if result is None:
                 result = deliver_next(dest, member, due=True, owing=o) if member else {"outcomes": []}
         except DeliveryUnreadable:
+            unreadable_delivery = True
             result = {"outcomes": []}   # the thread's delivery record cannot be read: the daemon's pass defers too
         session = o.session if o is not None else member.session if member else ""
 
@@ -12209,6 +12217,9 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
         if mine:
             woken = {"woken": "sent (woken)", "woken?": "sent? (woken)"}   # §5: a live push's words, woken
             print("%s: %s" % (name(r), woken.get(mine[0], mine[0])))
+            if failures_out is not None and mine[0] not in ("sent", "woken", "recorded", "delivered", HOLDER_AWAITING) \
+                    and not str(mine[0]).startswith("held:"):
+                failures_out.append((name(r), str(mine[0])))
             continue
         if any(ev["writer"] == writer and ev["seq"] == e["seq"] for ev in result.get("gated", ())):
             # This very event left to the endpoint by its pass, before the settlement's look: the endpoint's verdict
@@ -12220,6 +12231,8 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
                        else e["seq"] <= _delivery(record(), writer)["settled"]):
             pushed, said = settled_words(dest, session, e, name(r))
             print("%s: %s" % (name(r), "sent (%s)" % said if pushed else said))
+            if failures_out is not None and not pushed:
+                failures_out.append((name(r), said))
             continue
         if any(ev["writer"] == writer for ev in result.get("gated", ())):
             print("%s: %s" % (name(r), WORDS_RECORDED))
@@ -12227,6 +12240,11 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             continue
         held = next((o_ for ev, o_ in result["outcomes"] if ev["writer"] == writer), "")
         print("%s: pending%s" % (name(r), " behind an earlier undelivered message (%s)" % held if held else ""))
+        if failures_out is not None and (
+            unreadable_delivery or member is None
+            or (held and (held.startswith(("failed", "refused")) or held.endswith("?") or "read-only" in held))
+        ):
+            failures_out.append((name(r), held or ("delivery record unreadable" if unreadable_delivery else "not found")))
     return held_for
 
 
@@ -12402,10 +12420,12 @@ def parse_to_tags(values):
 
 def cmd_say_to(a, sid):
     """Deliver an opaque body (`a.text`) to one or more individual session tags from `--to`.
-    Supports both project and channel targets, multi-project targets, and retry-safe partial outcomes:
+    Resolves every project and channel target independently, supports multi-project and mixed
+    channel/former-member destinations, and enforces retry-safe partial outcomes:
     any accepted `log_append` (including durably queued `seq=None`) increments `appended`; exit 5
-    (`EXIT_PARTIAL`) when at least one write succeeded and another failed; emit `nothing was sent` as the
-    last stdout line only when zero writes were accepted."""
+    (`EXIT_PARTIAL`) when at least one write succeeded and another target failed, was refused, or
+    had a failed/uncertain delivery outcome; emit `nothing was sent` as the last stdout line only
+    when zero writes were accepted."""
     chans = channels_module()
     given = getattr(a, "given", frozenset())
     if a.in_ or "in_" in given:
@@ -12423,19 +12443,48 @@ def cmd_say_to(a, sid):
         home = caller_project()
         sender, writer, kind = "human", writer_id(), "human"
 
-    proj_groups = {}      # project.id -> (Project, [recipient_dict])
+    proj_groups = {}      # project.id -> (Project, [recipient_dict], [(session, told_line)])
     proj_order = []
-    chan_groups = {}      # channel.id -> (Channel, [tag])
+    chan_groups = {}      # channel.id -> (Channel, [entry_dict], {thread: (Project, Member)})
     chan_order = []
     failures = []
 
+    def add_proj(dest, m, told_line=None):
+        if dest.id not in proj_groups:
+            proj_groups[dest.id] = (dest, [], [])
+            proj_order.append(dest.id)
+        recs, told_lines = proj_groups[dest.id][1], proj_groups[dest.id][2]
+        if all(r["session"] != m.session for r in recs):
+            recs.append({"session": m.session, "alias": m.alias})
+        if told_line:
+            told_lines.append((m.session, told_line))
+
     for t in tags:
-        ch = names_channel(t["project"]) if t["project"] else None
+        ch = None
+        if t["project"]:
+            try:
+                ch = names_channel(t["project"])
+            except SystemExit as ex:
+                failures.append(ex.code if isinstance(ex.code, int) and ex.code else 1)
+                continue
         if ch is not None:
-            if ch.id not in chan_groups:
-                chan_groups[ch.id] = (ch, [])
-                chan_order.append(ch.id)
-            chan_groups[ch.id][1].append(t)
+            try:
+                resolved = chans.resolve_to_target(ch, t, sid)
+            except SystemExit as ex:
+                failures.append(ex.code if isinstance(ex.code, int) and ex.code else 1)
+                continue
+            if resolved[0] == "out":
+                _, dest, m, told_line = resolved
+                add_proj(dest, m, told_line=told_line)
+            else:
+                _, ch_proj, entry_r, row_pair = resolved
+                if ch_proj.id not in chan_groups:
+                    chan_groups[ch_proj.id] = (ch_proj, [], {})
+                    chan_order.append(ch_proj.id)
+                recs, rows = chan_groups[ch_proj.id][1], chan_groups[ch_proj.id][2]
+                if entry_r["thread"] not in rows:
+                    recs.append(entry_r)
+                    rows[entry_r["thread"]] = row_pair
             continue
         try:
             dest, m = resolve_tag(home, t)
@@ -12450,34 +12499,39 @@ def cmd_say_to(a, sid):
             warn(chans.NO_DIRECTORYS % (dest.name, dest.name))
             failures.append(1)
             continue
-        if dest.id not in proj_groups:
-            proj_groups[dest.id] = (dest, [])
-            proj_order.append(dest.id)
-        recs = proj_groups[dest.id][1]
-        if all(r["session"] != m.session for r in recs):
-            recs.append({"session": m.session, "alias": m.alias})
+        add_proj(dest, m)
 
     counter = {"appended": 0}
     held_all = []
+    delivery_failures = []
 
     def mark_append(_e, _rs):
         counter["appended"] += 1
 
     for pid in proj_order:
-        dest, recs = proj_groups[pid]
+        dest, recs, told_lines = proj_groups[pid]
         try:
             say_into(a, dest, home, sid, sender, writer, kind, recs, False, None,
-                     on_append=mark_append, held_out=held_all)
+                     told=told_lines, on_append=mark_append, held_out=held_all, failures_out=delivery_failures)
         except SystemExit as ex:
             failures.append(ex.code if isinstance(ex.code, int) and ex.code else 1)
+        except OSError as ex:
+            warn("say delivery error in %s: %s" % (dest.name, ex))
+            failures.append(1)
 
     for cid in chan_order:
-        ch, ch_tags = chan_groups[cid]
+        ch, ch_recs, ch_rows = chan_groups[cid]
         try:
-            chans.speak(ch, a, sid, ch_tags, on_append=mark_append, held_out=held_all)
+            chans.speak_resolved(ch, a, sid, ch_recs, ch_rows, on_append=mark_append, held_out=held_all,
+                                 failures_out=delivery_failures)
         except SystemExit as ex:
             failures.append(ex.code if isinstance(ex.code, int) and ex.code else 1)
+        except OSError as ex:
+            warn("say delivery error in %s: %s" % (ch.name, ex))
+            failures.append(1)
 
+    if delivery_failures:
+        failures.append(1)
     if failures:
         if counter["appended"] > 0:
             sys.exit(EXIT_PARTIAL)
@@ -12672,7 +12726,7 @@ def say_appends(dest, sid, kind, recipients, text, raws, sender, wake=False, not
 
 
 def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, said=None, told=(),
-             on_append=None, held_out=None):
+             on_append=None, held_out=None, failures_out=None):
     """A tagged or untagged say's appends and deliveries, its destination
     and recipients resolved: one event per audience its recipients give
     (streams_for), a copy in the sender's own project where the message
@@ -12704,6 +12758,9 @@ def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, s
             print(line)
         if e["seq"] is None:
             print(waits_line(dest, e["writer"]))
+            if getattr(a, "body_only", False) and rs:
+                for r in rs:
+                    print("%s: queued (%s)" % (r["alias"], dest.name))
             return
         print("recorded %s in %s" % (event_ref(e), dest.name))
         recorded.append((e, rs))
@@ -12723,7 +12780,8 @@ def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, s
         record_copy(home, [(dest, e) for e, _ in recorded])
     held_for = []
     for e, rs in recorded:
-        held_for += deliver_say(dest, e, e["writer"], rs, rows=said.rows if said is not None else None)
+        held_for += deliver_say(dest, e, e["writer"], rs, rows=said.rows if said is not None else None,
+                                failures_out=failures_out)
     if recorded and copied and said is not None:
         # A channel's copy after the delivery pass (CH2's M4): its warning, when it cannot be written, follows
         # what was delivered, and changes none of it.
@@ -18268,22 +18326,20 @@ def resolve_default_channels(a, sid, here):
 
 
 def normalize_spawn_args(a):
-    """Normalize `spawn`'s flexible positionals ([task] or [alias, task]) plus
-    `--alias`, `--no-channel`, and `--agent` before stdin_body runs."""
-    pos = list(getattr(a, "args", None) or [])
-    if len(pos) == 1:
+    """Normalize `spawn`'s flexible positionals (<task> or <alias> <task>, allowing
+    options between them) plus `--alias`, `--no-channel`, and `--agent` before
+    stdin_body runs."""
+    if getattr(a, "arg2", None) is None:
         a.alias = a.alias_flag or ""
-        a.task = pos[0]
-    elif len(pos) == 2:
-        if a.alias_flag:
-            die("spawn: pass either a positional <alias> or --alias <name>, not both")
-        a.alias, a.task = pos[0], pos[1]
+        a.task = a.arg1
     else:
-        die("usage: sminos spawn [<alias>] <task|-> [flags]")
+        if a.alias_flag is not None:
+            die("spawn: pass either a positional <alias> or --alias <name>, not both")
+        a.alias, a.task = a.arg1, a.arg2
     if a.no_channel and a.channel:
         die("spawn: --channel and --no-channel cannot be combined")
     if a.agent is not None:
-        if not AGENT_NAME_RE.fullmatch(a.agent):
+        if not valid_agent_name(a.agent):
             die("spawn: invalid --agent %r (must start with a letter or digit; no spaces or leading '-')" % a.agent)
 
 
@@ -18297,8 +18353,8 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
     if project is None:   # its repository is in a protected folder this process may not read (read_refused)
         die("spawn: the project of %s is not read from here: its repository is in a folder macOS asks the person "
             "about; run sminos spawn from inside that folder" % cwd, EXIT_USAGE)
-    wt_mod = sibling_module("sminos_worktrees") if worktree else None
-    engine_worktree, launch_cwd, wt_managed, wt_cm = "", cwd, False, None
+    wt_mod = sibling_module("sminos_worktrees")
+    engine_worktree, launch_cwd, wt_managed, wt_token, wt_cm = "", cwd, False, "", None
     wt_safe = wt_mod.safe_name(worktree) if worktree else ""
     if worktree:
         if wt_mod.create_hook(cwd, settings):
@@ -18311,6 +18367,7 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
                     wt_cm = wt_mod.worktree_lock(os.path.join(root(), "locks"), mroot, worktree)
                     wt_cm.__enter__()
                 launch_cwd, wt_managed = wt_mod.make(cwd, worktree, settings)
+                wt_token = wt_mod.read_token(launch_cwd) if wt_managed else ""
             except wt_mod.Refused as e:
                 if wt_cm is not None:
                     wt_cm.__exit__(None, None, None)
@@ -18320,6 +18377,16 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
                 if wt_cm is not None:
                     wt_cm.__exit__(*sys.exc_info())
                 raise
+    else:
+        # Serialize ordinary spawns inside a managed checkout with `retire` on that same checkout.
+        mroot, wt_in = wt_mod.managed_checkout_of(cwd, refused_fn=lambda p: read_refused(p) or git_refused(p))
+        if mroot and wt_in:
+            wt_cm = wt_mod.worktree_lock(os.path.join(root(), "locks"), mroot, wt_in)
+            wt_cm.__enter__()
+            if not os.path.isdir(cwd):
+                wt_cm.__exit__(None, None, None)
+                unlock(locks)
+                die("spawn: working directory %s no longer exists" % cwd, EXIT_USAGE)
     try:
         if asked is not None:
             spawner = asked.get("by")
@@ -18358,7 +18425,7 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
             "current": "", "short": short, "name": alias, "alias": alias, "group": group,
             "role": "", "brief": brief or "",
             "task": task_text, "cwd": launch_cwd, "worktree": worktree or "",
-            "worktree_managed": bool(wt_managed), "model": model or "",
+            "worktree_managed": bool(wt_managed), "worktree_token": wt_token, "model": model or "",
             "settings": settings, "effort": effort, "status": "working", "host": host_name(),
             "boot_id": boot_id(), "updated": now(), "turns": "1", "preamble": "1",
         }
@@ -18566,7 +18633,7 @@ def cmd_spawn(a):
         if not a.alias:
             a.alias = auto_alias(a.brief)
         if not a.channel and not a.no_channel:
-            a.channel = resolve_default_channels(a, os.environ.get("CLAUDE_CODE_SESSION_ID", ""), here=False)
+            a.implicit_channel = resolve_default_channels(a, os.environ.get("CLAUDE_CODE_SESSION_ID", ""), here=False)
         on.spawn_on(a)
         return
     if a.asked_from is None:
@@ -20178,11 +20245,29 @@ def report_codex_queued(tid, qid):
 
 
 def _resolve_halt_target(raw_target):
-    """Resolve `halt`'s single target to a local spawned thread seat, refusing
-    multi-target inputs, channels, remote threads, and human-opened/non-seat sessions."""
+    """Resolve `halt`'s single target to `(seat, resolved_session_id)`, refusing
+    multi-target inputs, channels, remote threads, and human-opened/non-seat sessions.
+    Pins the originally resolved session id so a concurrent hand-off cannot redirect `halt`
+    (even with `--force`) onto a successor session."""
     target = str(raw_target or "").strip()
     if not target:
         die("usage: sminos halt <target> [--force]")
+
+    def bind_member(project, m):
+        if not m.local:
+            die("thread %s/%s runs on %s — run `sminos halt` on that machine"
+                % (project.name, m.alias, m.machine), EXIT_UNKNOWN)
+        if m.seat is None or opened_by_human(m.session):
+            die("halt stops a background thread spawned by sminos; %s/%s is not one"
+                % (project.name, m.alias), EXIT_UNKNOWN)
+        seat = reload_seat(m.seat["seat_id"])
+        if seat is None:
+            die("thread %s/%s no longer has a local record" % (project.name, m.alias), EXIT_UNKNOWN)
+        if seat["current"] != m.session:
+            die("thread %s/%s changed before it could be stopped; nothing was stopped"
+                % (project.name, m.alias), EXIT_UNKNOWN)
+        return seat, m.session
+
     if target.startswith("@"):
         tags = parse_to_tags([target])
         if len(tags) != 1:
@@ -20192,56 +20277,41 @@ def _resolve_halt_target(raw_target):
             die("halt takes a single thread, not a channel", EXIT_UNKNOWN)
         home = caller_project(caller_seat()) if os.environ.get("CLAUDE_CODE_SESSION_ID") else caller_project()
         project, m = resolve_tag(home, t)
-        if not m.local:
-            die("thread %s/%s runs on %s — run `sminos halt` on that machine"
-                % (project.name, m.alias, m.machine), EXIT_UNKNOWN)
-        if m.seat is None or opened_by_human(m.session):
-            die("halt stops a background thread spawned by sminos; %s/%s is not one"
-                % (project.name, m.alias), EXIT_UNKNOWN)
-        seat = reload_seat(m.seat["seat_id"])
-        if seat is None:
-            die("thread %s/%s no longer has a local record" % (project.name, m.alias), EXIT_UNKNOWN)
-        return seat
+        return bind_member(project, m)
     if len(target.split()) > 1 and "@" in target:
         die("halt takes one thread at a time")
     if names_channel(target) is not None:
         die("halt takes a single thread, not a channel", EXIT_UNKNOWN)
     res = find_target(target)
     if res[0] == "seat":
-        return res[1]
+        return res[1], res[1]["current"]
     if res[0] == "member":
-        project, m = res[1], res[2]
-        if not m.local:
-            die("thread %s/%s runs on %s — run `sminos halt` on that machine"
-                % (project.name, m.alias, m.machine), EXIT_UNKNOWN)
-        if m.seat is None or opened_by_human(m.session):
-            die("halt stops a background thread spawned by sminos; %s/%s is not one"
-                % (project.name, m.alias), EXIT_UNKNOWN)
-        seat = reload_seat(m.seat["seat_id"])
-        if seat is None:
-            die("thread %s/%s no longer has a local record" % (project.name, m.alias), EXIT_UNKNOWN)
-        return seat
+        return bind_member(res[1], res[2])
     die("no thread matching '%s'" % target, EXIT_UNKNOWN)
 
 
 def cmd_halt(a):
     """Stop a local background thread's running process while keeping the thread
-    `stopped` so its next message wakes it (C3). Verifies wake eligibility via
-    `wake_refusal` before stopping unless `--force` is given, and confirms
+    `stopped` so its next message wakes it (C3). Binds strictly to the originally
+    resolved session and canonical thread record (even under `--force`), checks
+    wake eligibility via `wake_refusal` unless `--force` is given, and confirms
     fresh readable absence (`process_holds == (False, True)`) after stopping."""
-    seat = _resolve_halt_target(a.target)
+    seat, resolved_sid = _resolve_halt_target(a.target)
     ref = "%s/%s" % (seat["group"], seat["alias"])
     if seat["engine"] == "codex":
         die(legacy_codex_refusal(seat), EXIT_UNKNOWN)
-    if not seat["current"]:
+    if not resolved_sid:
         die("thread %s has no session to halt" % ref, EXIT_UNKNOWN)
-    if opened_by_human(seat["current"]):
+    if opened_by_human(resolved_sid):
         die("halt stops a background thread spawned by sminos; %s is a human-opened session" % ref, EXIT_UNKNOWN)
     threads = threads_module()
-    rec = threads.current_record(seat["current"], fresh=True) or threads.get(seat["seat_id"])
-    if rec is None or threads.record_ended(rec) or seat["status"] == "retired":
+    rec = threads.current_record(resolved_sid, fresh=True)
+    if rec is None or rec["current"] != resolved_sid:
+        die("thread %s has no canonical live record for session %s; nothing was stopped"
+            % (ref, resolved_sid[:8]), EXIT_UNKNOWN)
+    if threads.record_ended(rec) or seat["status"] == "retired":
         die("thread %s has ended" % ref, EXIT_UNKNOWN)
-    peer = running_now(seat["current"])
+    peer = running_now(resolved_sid)
     if peer is not None and peer.get("kind") and str(peer.get("kind")) != "bg":
         die("halt stops a background thread only; %s is interactive" % ref, EXIT_UNKNOWN)
     lock, why = launch_hold(rec["thread"])
@@ -20250,31 +20320,36 @@ def cmd_halt(a):
     try:
         fresh_t = threads.get(rec["thread"])
         fresh_s = reload_seat(seat["seat_id"])
-        if (fresh_t is None or fresh_s is None or fresh_s["current"] != seat["current"]
-                or fresh_t["current"] != seat["current"] or threads.record_ended(fresh_t)
+        if (fresh_t is None or fresh_s is None or fresh_s["current"] != resolved_sid
+                or fresh_t["current"] != resolved_sid or threads.record_ended(fresh_t)
                 or fresh_s["status"] == "retired"):
             die("thread %s changed before it could be stopped; nothing was stopped" % ref, EXIT_UNKNOWN)
-        if wake_module().starting(fresh_t, seat["current"]) is not None:
-            die("halt %s: %s; nothing was stopped" % (ref, wake_words("starting")), EXIT_UNKNOWN)
-        held, readable = process_holds(seat["current"])
+        held, readable = process_holds(resolved_sid)
         if not readable:
             die("halt %s: running jobs could not be read; nothing was stopped" % ref, 1)
+        starting = wake_module().starting(fresh_t, resolved_sid) is not None
         if not held:
+            if starting:
+                # Never misreport "stopped already" when a wake is still starting and has not registered a job yet.
+                die("halt %s: %s; nothing was stopped" % (ref, wake_words("starting")), EXIT_UNKNOWN)
             print("%s is stopped already: its next message wakes it" % ref)
             return
-        peer = running_now(seat["current"])
+        peer = running_now(resolved_sid)
         if peer is not None and peer.get("kind") and str(peer.get("kind")) != "bg":
             die("halt stops a background thread only; %s is interactive" % ref, EXIT_UNKNOWN)
         if not a.force:
-            refusal = wake_refusal(rec["thread"], seat["current"])
+            if starting:
+                die("halt %s: refusing to stop while a wake is still starting (%s) — "
+                    "pass --force to stop it anyway" % (ref, wake_words("starting")), EXIT_UNKNOWN)
+            refusal = wake_refusal(rec["thread"], resolved_sid)
             if refusal:
                 die("halt %s: refusing to stop because the next message could not wake it (%s) — "
                     "pass --force to stop it anyway" % (ref, wake_words(refusal)), EXIT_UNKNOWN)
         try:
-            stop_background_turn(seat["current"], fresh_s["short"], ref)
+            stop_background_turn(resolved_sid, fresh_s["short"], ref)
         except ResumeRefused as e:
             die(e.message, e.code)
-        held_after, readable_after = process_holds(seat["current"])
+        held_after, readable_after = process_holds(resolved_sid)
         if not readable_after:
             die("halt %s: asked to stop, but running jobs could not be read afterward to confirm it stopped" % ref, 1)
         if held_after:
@@ -21534,28 +21609,85 @@ def seat_owner_guard(s0, purge, how, thread_id=None, keyed=False):
 
 def _retire_worktree_note(s):
     """Clean up a sminos-managed worktree under its per-worktree lock once the
-    thread has ended, checking both seats and human-opened threads strictly."""
-    if not s.get("worktree"):
+    thread has ended, checking creation-token provenance, protected-folder guards,
+    positive process-stop evidence, and both seats and human-opened threads
+    (including fresh relocated wake directories) strictly."""
+    name = str(s.get("worktree") or "")
+    if not name:
         return ""
     wt_mod = sibling_module("sminos_worktrees")
-    mroot = wt_mod.main_root_or(s["cwd"]) if s.get("cwd") else ""
-    wt_cm = wt_mod.worktree_lock(os.path.join(root(), "locks"), mroot, s["worktree"]) if mroot else None
-    if wt_cm is not None:
-        wt_cm.__enter__()
-    try:
-        if s.get("current"):
-            held, readable = process_holds(s["current"])
-            stopped = readable and not held
+    branch = wt_mod.branch_of(name)
+    if s.get("worktree_managed") is not True:
+        if s.get("worktree_removed"):
+            return ""
+        return ("  NOTE: its worktree %s is left in place: it was not created by sminos "
+                "(pre-existing or legacy checkout); its branch %s is kept."
+                % (s.get("cwd") or name, branch))
+    if not s.get("worktree_token"):
+        return ("  NOTE: its worktree %s is left in place: its creation token is missing on the seat record; "
+                "its branch %s is kept." % (s.get("cwd") or name, branch))
+    cwd = str(s.get("cwd") or "")
+    if not cwd:
+        return "  NOTE: work is on branch %s — merge or remove its worktree yourself." % branch
+    refused_fn = lambda path: read_refused(path) or git_refused(path)  # noqa: E731
+    if refused_fn(cwd):
+        return ("  NOTE: its worktree %s is left in place: %s is in a protected folder this process may not read; "
+                "its branch %s is kept." % (cwd, cwd, branch))
+    mroot = wt_mod.main_root_or(cwd)
+    if not mroot:
+        return ("  NOTE: its worktree %s is left in place: its repository root could not be determined to lock it "
+                "safely; its branch %s is kept." % (cwd, branch))
+    with wt_mod.worktree_lock(os.path.join(root(), "locks"), mroot, name):
+        fresh = reload_seat(s["seat_id"]) or s
+        if fresh.get("worktree_managed") is not True or not fresh.get("worktree_token"):
+            return "" if fresh.get("worktree_removed") else (
+                "  NOTE: its worktree %s is left in place: it was not created by sminos "
+                "(pre-existing or legacy checkout); its branch %s is kept." % (cwd, branch))
+        cur = str(fresh.get("current") or "")
+        if not cur:
+            stopped = "no session id was recorded for this launch, so whether its process still runs is not known"
         else:
-            stopped = True
+            held, readable = process_holds(cur)
+            if not readable:
+                stopped = "running jobs could not be read, so whether its process still runs is not known"
+            elif held:
+                stopped = "the thread's process still runs"
+            else:
+                stopped = True
         all_seats, unread = seats_strictly()
-        others = [o for o in all_seats if o["seat_id"] != s["seat_id"]
+        others = [o for o in all_seats if o["seat_id"] != fresh["seat_id"]
                   and o["status"] != "retired" and not o.get("ended")]
-        threads, threads_unread = threads_strictly()
-        return wt_mod.retired_note(s, stopped, others, unread, threads=threads, threads_unread=threads_unread)
-    finally:
-        if wt_cm is not None:
-            wt_cm.__exit__(None, None, None)
+        threads_list, threads_unread = threads_strictly()
+        threads_by_id = {t.get("thread"): t for t in threads_list if t.get("thread")}
+
+        def extra_cwds(kind, rec):
+            paths = []
+            sid = str(rec.get("current") or "")
+            label = str(rec.get("alias") or rec.get("seat_id") or rec.get("thread") or "?")[:16]
+            if kind == "seat":
+                trec = threads_by_id.get(rec.get("seat_id"))
+                if isinstance(trec, dict) and isinstance(trec.get("launch"), dict) and trec["launch"].get("cwd"):
+                    paths.append(str(trec["launch"]["cwd"]))
+            if sid:
+                try:
+                    with reads_whole() as bad_reads:
+                        before = len(bad_reads)
+                        eff = launch_cwd(sid, fallback="", fresh=True)
+                        if len(bad_reads) > before:
+                            return paths, label
+                    if eff:
+                        paths.append(eff)
+                except OSError:
+                    return paths, label
+            return paths, ""
+
+        removed_out = []
+        note = wt_mod.retired_note(fresh, stopped, others, unread, threads=threads_list, threads_unread=threads_unread,
+                                   locked_root=mroot, require_token=True, refused_fn=refused_fn,
+                                   extra_cwds=extra_cwds, removed_out=removed_out)
+        if removed_out:
+            meta_set(fresh["seat_id"], {"worktree_managed": False, "worktree_token": "", "worktree_removed": True})
+        return note
 
 
 def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
@@ -22542,7 +22674,7 @@ def find_corpus(caller_session, include_ended, a=None):
             if not (m.session and m.short) or m.state == "vacant":
                 continue
             if states:
-                if (not ended and m.end) or not row_matches(m, p, a, []):
+                if not row_matches(m, p, a, []):
                     continue
             else:
                 if not ((m.state in FILLED + HELD_STATES and not m.end) or ended):
@@ -24427,6 +24559,38 @@ _PARSER = []
 SERVED = []
 
 
+class _SpawnParser(argparse.ArgumentParser):
+    """Accept options before, between, or after `spawn`'s 1-or-2 positionals
+    (`<task>` or `<alias> <task>`), while preserving strict `--` handling for
+    values starting with `-` (e.g. `-- -alias -` from `sminos_on`)."""
+
+    def parse_known_args(self, args=None, namespace=None):
+        args = list(args) if args is not None else []
+        if "--" in args:
+            cut = args.index("--")
+            head, tail = args[:cut], args[cut + 1:]
+        else:
+            head, tail = args, []
+        ns, extras = super().parse_known_args(head, namespace)
+        pos = [v for v in (ns.arg1, ns.arg2) if v is not None]
+        rem = []
+        for tok in extras:
+            if (tok == "-" or not tok.startswith("-")) and len(pos) < 2:
+                pos.append(tok)
+            else:
+                rem.append(tok)
+        for tok in tail:
+            if len(pos) < 2:
+                pos.append(tok)
+            else:
+                rem.append(tok)
+        if not pos:
+            self.error("the following arguments are required: task")
+        ns.arg1 = pos[0]
+        ns.arg2 = pos[1] if len(pos) > 1 else None
+        return ns, rem
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="sminos", add_help=False)
     sub = p.add_subparsers(dest="cmd")
@@ -24435,7 +24599,9 @@ def build_parser():
     sub.choices = sub._name_parser_map = _PublicChoices(("send",))
 
     sp = sub.add_parser("spawn", add_help=False)
-    sp.add_argument("args", nargs="+")
+    sp.__class__ = _SpawnParser
+    sp.add_argument("arg1", nargs="?", default=None)
+    sp.add_argument("arg2", nargs="?", default=None)
     sp.add_argument("--alias", dest="alias_flag", default=None)
     sp.add_argument("--brief", default=None)
     sp.add_argument("--cwd", default="")

@@ -549,6 +549,132 @@ class NamedVmWait(On):
         ssh_call = [c for c in self.calls() if c[1] == "ssh"][0]
         self.assertEqual(vm_side(ssh_call).alias, "thread-abcdef")
 
+    def test_a_spawner_named_as_someone_else_is_never_waited_on(self):
+        shadowed = (1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "spawner-shadowed"})], False)
+        code, err, tries = self.waited(shadowed, (0, [self.spawned()], False), on_="vm1")
+        self.assertEqual((code, len(tries)), (1, 1), err)
+        self.assertIn("sminos answered exit 1; its line above says why", err)
+        self.assertNotIn("waiting", err)
+
+    def test_an_enrollment_gone_or_changed_between_tries_refuses_on_named_vm(self):
+        identity = os.path.join(os.environ["SMINOS_HOME"], "daemon", "identity.json")
+        for change, words in ((lambda: os.unlink(identity), "spawn --on: this machine is no longer enrolled in the org"),
+                              (lambda: self.enroll(org="org-2"), "spawn --on: this machine is now enrolled in "
+                                                                  "another org than when the VM was asked for")):
+            with self.subTest(words=words[:40]):
+                self.enroll()
+                sent = []
+
+                def run(c, args, stdin=None, timeout=None, keep_err=False, **kw):
+                    sent.append(json.loads(vm_side(args).asked_from))
+                    change()
+                    return 1, self.NOT_READ[1], "", False, True
+
+                with mock.patch.object(on, "run_devcloud", side_effect=run), \
+                        mock.patch.dict(os.environ, {"SMINOS_ON_ENROLL_POLL": "0.01"}):
+                    code, out, err = self.spawn("--on", "vm1")
+                self.assertEqual(code, 1, err)
+                self.assertIn(words, err)
+                self.assertEqual([r["org"] for r in sent], ["org-1"], "no second try")
+
+    def test_each_try_is_given_what_the_one_read_of_the_clock_left(self):
+        clock, given = [1000.0], []
+
+        def monotonic():
+            clock[0] += 0.4
+            return clock[0]
+
+        def run(c, args, stdin=None, timeout=None, keep_err=False, **kw):
+            given.append(timeout)
+            return 1, self.NOT_READ[1], "", False, True
+
+        fake = mock.Mock(monotonic=monotonic, sleep=lambda s: clock.__setitem__(0, clock[0] + 0.9 * s))
+        env = {"SMINOS_ON_ENROLL_WAIT": "60", "SMINOS_ON_ENROLL_POLL": "1"}
+        with mock.patch.object(on, "run_devcloud", side_effect=run), mock.patch.object(on, "time", fake), \
+                mock.patch.dict(os.environ, env):
+            code, out, err = self.spawn("--on", "vm1")
+        self.assertEqual(code, on.EXIT_LATER, err)
+        self.assertGreater(len(given), 20)
+        self.assertTrue(all(t > 0 for t in given), "a try given %r" % min(given))
+
+    def test_the_wait_s_end_is_read_before_the_route_back(self):
+        clock, left = [1000.0], [self.NOT_READ, self.NOT_READ, (0, [self.spawned()], False)]
+        reach = on.reach
+
+        def late_reach(c):
+            if clock[0] >= 1060:
+                c.refuse("the route back, read past the wait")
+            reach(c)
+
+        def run(c, args, stdin=None, timeout=None, keep_err=False, **kw):
+            code, lines, timed_out = left.pop(0)
+            return code, lines, "", timed_out, True
+
+        fake = mock.Mock(monotonic=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + s))
+        env = {"SMINOS_ON_ENROLL_WAIT": "60", "SMINOS_ON_ENROLL_POLL": "30"}
+        with mock.patch.object(on, "run_devcloud", side_effect=run), mock.patch.object(on, "time", fake), \
+                mock.patch.object(on, "reach", late_reach), mock.patch.dict(os.environ, env):
+            code, out, err = self.spawn("--on", "vm1")
+        self.assertEqual(code, on.EXIT_LATER, err)
+        self.assertIn("had not read this session from the project's log within 1 minutes", err)
+        self.assertNotIn("the route back, read past the wait", err)
+
+    def test_stopped_while_the_vm_side_runs_says_where_to_look(self):
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, lambda *_: None))
+        marker = os.path.join(self.home, "said-vm1")
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(marker)
+        self.forget_calls()
+        self.cfg = {"ssh_hosts": {"vm1": {"stdout": "", "exit": 0, "hold": os.path.join(self.home, "never"),
+                                          "said": marker}}}
+        self.save()
+        t = stop_soon(lambda: os.path.exists(marker))
+        code, out, err = self.spawn("--on", "vm1")
+        t.join()
+        self.assertEqual(code, 1, err)
+        self.assertNotIn("seat spawned on", out)
+        self.assertIn("a session may or may not have started there, and devcloud vm ssh vm1 -- sminos list shows", err)
+        self.assertNotIn("nothing was spawned", err)
+
+    def test_implicit_remote_channel_degrades_to_unplaced_while_explicit_stays_strict(self):
+        register(DESK, "desk")
+        # 1. Implicit inherited channel refused by VM (`endpoint serves no channels`) -> degrades once to unplaced!
+        sent_requests = []
+
+        def run_implicit(c, args, stdin=None, timeout=None, keep_err=False, **kw):
+            req = json.loads(vm_side(args).asked_from)
+            sent_requests.append(req)
+            if req.get("channels"):
+                return (1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "other"})],
+                        "sminos: spawn: this machine's endpoint serves no channels (its welcome listed none)",
+                        False, True)
+            return 0, [self.spawned(machine="vm1")], "", False, True
+
+        with mock.patch.object(on, "run_devcloud", side_effect=run_implicit), \
+                mock.patch.object(sminos, "resolve_default_channels", return_value=["desk"]):
+            code, out, err = self.spawn("--on", "vm1")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("seat spawned on vm1", out)
+        self.assertIn("spawning unplaced instead", err)
+        self.assertEqual(len(sent_requests), 2)
+        self.assertTrue(sent_requests[0].get("channels"))
+        self.assertNotIn("channels", sent_requests[1])
+
+        # 2. Explicit --channel with the exact same VM refusal stays STRICT (exits 1, never retries unplaced)!
+        sent_explicit = []
+
+        def run_explicit(c, args, stdin=None, timeout=None, keep_err=False, **kw):
+            req = json.loads(vm_side(args).asked_from)
+            sent_explicit.append(req)
+            return (1, [on.outcome_line(NONCE, {"ok": False, "exit": 1, "why": "other"})],
+                    "sminos: spawn: this machine's endpoint serves no channels (its welcome listed none)",
+                    False, True)
+
+        with mock.patch.object(on, "run_devcloud", side_effect=run_explicit):
+            code2, out2, err2 = self.spawn("--on", "vm1", "--channel", "desk")
+        self.assertEqual(code2, 1, out2 + err2)
+        self.assertEqual(len(sent_explicit), 1, "explicit --channel never degrades to unplaced")
+
 
 class Bound(On):
     """One deadline for the run and the reading of its output: a descendant of devcloud that keeps the output open

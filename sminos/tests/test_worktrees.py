@@ -439,6 +439,83 @@ class Retired(Repo):
         with wt.worktree_lock(locks, self.work, "lk"):
             self.assertTrue(os.path.isdir(locks))
 
+    def test_failed_setup_rolls_back_and_incomplete_sentinel_refuses_retry(self):
+        # Force sparsePaths setup failure -> rollback removes half-set-up checkout
+        bad_settings = os.path.join(self.tmp, "bad_sparse.json")
+        write(bad_settings, json.dumps({"worktree": {"baseRef": "head", "sparsePaths": ["../escape"]}}))
+        with self.assertRaises(wt.Refused):
+            wt.make(self.work, "broken", bad_settings)
+        self.assertFalse(os.path.exists(self.path("broken")), "failed setup rolled back empty directory")
+
+        # Simulate SIGKILL mid-setup by planting INIT_FILE inside a registered worktree's gitdir
+        got, managed = wt.make(self.work, "half")
+        self.assertTrue(managed)
+        gd = wt.git_dir_of(got)
+        write(os.path.join(gd, wt.INIT_FILE), "initializing\n")
+        with self.assertRaises(wt.Refused) as cm:
+            wt.make(self.work, "half")
+        self.assertIn("incomplete worktree", str(cm.exception))
+        self.assertIn("git worktree remove --force", str(cm.exception))
+
+    def test_creation_token_and_locked_root_prevent_removing_replaced_checkout(self):
+        path, managed = wt.make(self.work, "tok")
+        self.assertTrue(managed)
+        tok = wt.read_token(path)
+        self.assertTrue(tok)
+        seat = {"worktree": "tok", "cwd": path, "alias": "tok", "worktree_managed": True, "worktree_token": tok}
+
+        # Missing locked_root with require_token=True refuses unlocked removal
+        note_no_lock = wt.retired_note(seat, True, locked_root="", require_token=True)
+        self.assertIn("could not be locked safely", note_no_lock)
+        self.assertTrue(os.path.isdir(path))
+
+        # Wrong token (simulating manual re-checkout at same path) refuses removal
+        wrong = {**seat, "worktree_token": "0" * 32}
+        note_bad_tok = wt.retired_note(wrong, True, locked_root=self.work, require_token=True)
+        self.assertIn("creation token does not match", note_bad_tok)
+        self.assertTrue(os.path.isdir(path))
+
+        # Matching token + locked_root removes cleanly and reports removed_out
+        removed = []
+        note_ok = wt.retired_note(seat, True, locked_root=self.work, require_token=True, removed_out=removed)
+        self.assertIn("was clean and is removed", note_ok)
+        self.assertEqual(removed, [True])
+        self.assertFalse(os.path.exists(path))
+
+    def test_managed_checkout_of_and_relocated_or_protected_cwds(self):
+        path, managed = wt.make(self.work, "chk")
+        self.assertTrue(managed)
+        tok = wt.read_token(path)
+        sub = os.path.join(path, "sub")
+        os.makedirs(sub)
+        self.assertEqual(wt.managed_checkout_of(path), (os.path.realpath(self.work), "chk"))
+        self.assertEqual(wt.managed_checkout_of(sub), (os.path.realpath(self.work), "chk"))
+        self.assertEqual(wt.managed_checkout_of(self.work), ("", ""))
+        self.assertEqual(wt.managed_checkout_of(path, refused_fn=lambda _: True), ("", ""))
+        os.rmdir(sub)
+
+        seat = {"seat_id": "s1", "worktree": "chk", "cwd": path, "alias": "chk",
+                "worktree_managed": True, "worktree_token": tok}
+        other = {"seat_id": "s2", "alias": "reloc", "cwd": self.work, "worktree": ""}
+
+        # Another seat whose effective/relocated wake cwd is inside `path` blocks removal
+        note_rel = wt.retired_note(seat, True, [other], locked_root=self.work, require_token=True,
+                                   extra_cwds=lambda kind, rec: ([path], "") if rec.get("seat_id") == "s2" else ([], ""))
+        self.assertIn("thread reloc works in it too", note_rel)
+        self.assertTrue(os.path.isdir(path))
+
+        # Unreadable transcript location fails closed
+        note_un = wt.retired_note(seat, True, [other], locked_root=self.work, require_token=True,
+                                  extra_cwds=lambda kind, rec: ([], "reloc") if rec.get("seat_id") == "s2" else ([], ""))
+        self.assertIn("could not be read", note_un)
+        self.assertTrue(os.path.isdir(path))
+
+        # Protected folder guard on target or another seat keeps checkout without running git
+        note_prot = wt.retired_note(seat, True, locked_root=self.work, require_token=True,
+                                    refused_fn=lambda p: p == path)
+        self.assertIn("protected folder", note_prot)
+        self.assertTrue(os.path.isdir(path))
+
 
 if __name__ == "__main__":
     unittest.main()

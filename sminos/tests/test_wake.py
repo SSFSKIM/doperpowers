@@ -381,6 +381,22 @@ class Flags(Wakes):
         self.assertEqual(wake.first_flags(rec, {"mode": "auto", "model": ""}, "auto", False),
                          (["--permission-mode", "auto", "--model", "m"], ["--settings", "--mcp-config", "--agent"]))
 
+    def test_spawned_thread_first_flags_carries_agent_while_human_keeps_it_missing(self):
+        argv = ["claude", "--bg", "--permission-mode", "auto", "--model", "opus", "--agent", "reviewer", "task"]
+        opts, drop = threads.launch_options(argv), threads.launch_dropped(argv)
+        spawned = {**self.human(options=opts, dropped=drop), "opened": "spawned"}
+        flags, missing = wake.first_flags(spawned, {"mode": "", "model": ""}, "auto", False)
+        self.assertEqual(flags, ["--permission-mode", "auto", "--model", "opus", "--agent", "reviewer"])
+        self.assertEqual(missing, [])
+        argv_out = wake.wake_argv(spawned["current"], flags)
+        self.assertIn("--agent", argv_out)
+        self.assertEqual(argv_out[argv_out.index("--agent") + 1], "reviewer")
+        # Human-opened thread still omits --agent from first_flags
+        human = self.human(options=opts, dropped=drop)
+        h_flags, h_missing = wake.first_flags(human, {"mode": "", "model": ""}, "auto", False)
+        self.assertNotIn("--agent", h_flags)
+        self.assertIn("--agent", h_missing)
+
 
 class Noted(Wakes):
     def test_the_hook_notes_what_it_dropped_and_an_unreadable_vector_neither(self):
