@@ -25219,6 +25219,7 @@ def build_parser():
     sp.add_argument("--brief", default=None)
     sp.add_argument("--cwd", default="")
     sp.add_argument("--worktree", default="")
+    sp.add_argument("--worktree-auto", dest="worktree_auto", action="store_true")
     sp.add_argument("--agent", default=None)
     sp.add_argument("--model", default=None)
     sp.add_argument("--settings", default=None)

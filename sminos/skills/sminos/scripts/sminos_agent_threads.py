@@ -446,7 +446,7 @@ def cmd_thread(a):
         "brief": a.brief or "",
         "model": a.model or "",
         "effort": a.effort,
-        "worktree": a.worktree or "",
+        "worktree": (alias if getattr(a, "worktree_auto", False) else (a.worktree or "")),
         "agent_type": a.agent or "",
         "channel": list(a.channel) if a.channel else None,
         "no_channel": bool(getattr(a, "no_channel", False)),

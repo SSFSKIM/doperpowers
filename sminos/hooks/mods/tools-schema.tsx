@@ -1,0 +1,258 @@
+import type { ToolInfo } from 'claude-code'
+
+/**
+ * Pure schemas, descriptions, pool transform, and formatters for the sminos
+ * mod tools (docs/doperpowers/specs/2026-12-18-sminos-mod-tools-design.md).
+ * No `$` references here so unit tests import directly.
+ */
+
+export const SPAWN_THREAD_TOOL = 'SpawnThread'
+export const MESSAGE_TOOL = 'Message'
+export const LIST_ENV_TOOL = 'ListEnv'
+export const SEARCH_SESSIONS_TOOL = 'SearchSessions'
+export const STOP_THREAD_TOOL = 'StopThread'
+export const SEND_MESSAGE_TOOL = 'SendMessage'
+
+/** SessionStart payload mark telling `sminos guide` that these mod tools are active. */
+export const TOOLS_MARK = 'sminos_tools'
+
+/** One-sentence pointer appended to native `Agent` description via `tool.describe`. */
+export const AGENT_POINTER =
+  'For a persistent cross-session thread that survives this task, can be woken later by message, and lets your human partner converse with it directly in MAWS, use SpawnThread instead.'
+
+export const SPAWN_THREAD_SCHEMA = {
+  type: 'object',
+  properties: {
+    prompt: { type: 'string', description: 'Initial task prompt for the new persistent thread.' },
+    name: { type: 'string', description: 'Optional alias (letters, digits, - and _). Omitted: derived from brief or opaque thread-<hex>.' },
+    brief: { type: 'string', description: 'Optional short human-readable summary / in-charge line.' },
+    host: { type: 'string', description: 'Optional target machine name (omitted or local machine -> local; live enrolled devcloud VM -> remote). Use ListEnv to inspect available hosts.' },
+    cwd: { type: 'string', description: 'Optional working directory (for remote hosts, an absolute path or ~/... on that host).' },
+    worktree: {
+      anyOf: [{ type: 'boolean' }, { type: 'string' }],
+      description: 'true creates a sminos-managed git worktree named after the thread alias; a string names the worktree explicitly.',
+    },
+    channel: {
+      anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+      description: 'Optional explicit declared channel(s) to place the new thread in. Mutually exclusive with no_channel.',
+    },
+    no_channel: { type: 'boolean', description: 'Opt out of inheriting your single active channel. Mutually exclusive with channel.' },
+    model: { type: 'string', description: 'Optional Claude model id or alias.' },
+    effort: { type: 'string', description: 'Optional reasoning effort level (low, medium, high, xhigh, max).' },
+    agent: { type: 'string', description: 'Optional registered agent definition name (e.g. doperpowers:plan-executor).' },
+  },
+  required: ['prompt'],
+  additionalProperties: false,
+} as const
+
+export const MESSAGE_SCHEMA = {
+  type: 'object',
+  properties: {
+    message: { type: 'string', description: 'Opaque message body (never scanned for @tags; safe for markdown, code, or leading @mentions).' },
+    to: {
+      anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+      description: 'One or more recipients: "parent", "main", a local subagent name/id or teammate name, or a sminos @ address (@alias, @project/alias, @short, @channel/alias, @project/<uuid>.<agentId>). Mutually exclusive with broadcast and log.',
+    },
+    broadcast: { type: 'boolean', description: 'Wake every live session in scope (excluding yourself). Mutually exclusive with to and log.' },
+    log: { type: 'boolean', description: 'Record an untagged status note in the project log (or channel log with channel), waking no one. Mutually exclusive with to and broadcast.' },
+    channel: { type: 'string', description: 'Explicit declared channel name/id. Valid with log, broadcast, or unqualified @alias targets in to.' },
+    scope: { type: 'string', enum: ['project', 'here', 'org'], description: 'Broadcast scope (valid only with broadcast: true; mutually exclusive with channel).' },
+    project: { type: 'string', description: 'Project name/id filter for broadcast: true (mutually exclusive with channel and scope: "org").' },
+    machine: { type: 'string', description: 'Machine name filter for broadcast: true (mutually exclusive with channel and scope: "here").' },
+    summary: { type: 'string', description: 'Optional short one-line preview forwarded to local subagent/teammate deliveries.' },
+  },
+  required: ['message'],
+  additionalProperties: false,
+} as const
+
+export const LIST_ENV_SCHEMA = {
+  type: 'object',
+  properties: {
+    include_retired: { type: 'boolean', description: 'Include retired machines from the org directory (default false).' },
+  },
+  additionalProperties: false,
+} as const
+
+export const SEARCH_SESSIONS_SCHEMA = {
+  type: 'object',
+  properties: {
+    query: { type: 'string', description: 'Natural-language search query over session summaries and work.' },
+    org: { type: 'boolean', description: 'Search across the entire org (default when no scope narrows it).' },
+    here: { type: 'boolean', description: 'Restrict to sessions on this machine.' },
+    project: { type: 'string', description: 'Restrict to one project (name or id).' },
+    machine: { type: 'string', description: 'Restrict to one machine (name prefix).' },
+    state: { type: 'string', description: 'Restrict to one state (e.g. busy, idle, stopped).' },
+    channel: { type: 'string', description: 'Restrict to members of one declared channel.' },
+    all: { type: 'boolean', description: 'Include ended/retired sessions.' },
+  },
+  required: ['query'],
+  additionalProperties: false,
+} as const
+
+export const STOP_THREAD_SCHEMA = {
+  type: 'object',
+  properties: {
+    target: { type: 'string', description: 'Target local thread (@address, alias, short id, or "self" from the main loop).' },
+    mode: { type: 'string', enum: ['halt', 'retire'], description: '"halt" (default): stop process, keep thread wakeable by message. "retire": permanently end thread.' },
+    force: { type: 'boolean', description: 'Valid only with mode: "halt". Stop even if wake eligibility cannot be confirmed.' },
+    purge: { type: 'boolean', description: 'Valid only with mode: "retire". Delete the retired thread record from the registry.' },
+  },
+  required: ['target'],
+  additionalProperties: false,
+} as const
+
+export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
+  {
+    name: SPAWN_THREAD_TOOL,
+    description:
+      'Spawn a persistent background Claude session (sminos thread) rather than a short-lived subagent. ' +
+      'Use when work needs ongoing back-and-forth with your human partner in MAWS, spans multiple turns/tasks, or should remain wakeable by message after its turn ends. ' +
+      'Returns an @address (or an accepted request id whose outcome arrives as a message); no completion notice is sent automatically. Reach the thread with Message({ to: "<@address>" }), and stop or retire local threads with StopThread.',
+    mcp: false,
+    inputSchema: SPAWN_THREAD_SCHEMA as unknown as Record<string, unknown>,
+    isConcurrencySafe: true,
+    isDeferred: false,
+    title: 'Spawn thread',
+  },
+  {
+    name: MESSAGE_TOOL,
+    description:
+      'Send an opaque message to local subagents/teammates or cross-session sminos threads and subagents (replaces SendMessage). ' +
+      'Provide exactly one destination mode: `to` (one recipient or an array), `broadcast: true` (wake all live peers in scope), or `log: true` (passive status note waking no one). ' +
+      'Local targets have no leading "@": "parent" (your immediate parent subagent, or "main" from depth 1), "main", or a local subagent name/id or teammate name. ' +
+      'Cross-session targets start with "@": @alias, @project/alias, @short, @channel/alias, or @project/<uuid>.<agentId>.',
+    mcp: false,
+    inputSchema: MESSAGE_SCHEMA as unknown as Record<string, unknown>,
+    isConcurrencySafe: true,
+    isDeferred: false,
+    title: 'Message',
+  },
+  {
+    name: LIST_ENV_TOOL,
+    description:
+      'Inspect your current environment (machine, org enrollment, project, active channels) and list available machines/VMs where SpawnThread can start threads, with availability and refusal reasons.',
+    mcp: false,
+    inputSchema: LIST_ENV_SCHEMA as unknown as Record<string, unknown>,
+    isReadOnly: true,
+    isConcurrencySafe: true,
+    isDeferred: true,
+    searchHint: 'list hosts machines environments devcloud vm spawnable remote',
+    whenToUse: 'Check which local/remote hosts SpawnThread can target, or inspect your machine, org, project, and channels.',
+    title: 'List environments',
+  },
+  {
+    name: SEARCH_SESSIONS_TOOL,
+    description:
+      'Semantic natural-language search across sminos session summaries and work (backed by `sminos find --json`), with optional project/machine/here/channel/state/all scope filters.',
+    mcp: false,
+    inputSchema: SEARCH_SESSIONS_SCHEMA as unknown as Record<string, unknown>,
+    isReadOnly: true,
+    isConcurrencySafe: true,
+    isDeferred: true,
+    searchHint: 'find search sessions threads semantic query who worked on',
+    whenToUse: 'Find which persistent sminos session knows about or worked on a topic when you do not know its alias.',
+    title: 'Search sessions',
+  },
+  {
+    name: STOP_THREAD_TOOL,
+    description:
+      'Halt or permanently retire a local sminos thread. ' +
+      '`mode: "halt"` (default) stops the running process while keeping the thread wakeable by its next message. ' +
+      '`mode: "retire"` permanently ends the thread (add `purge: true` to delete its registry record). ' +
+      'For local subagents use TaskStop instead; subagents cannot halt or retire their own parent session.',
+    mcp: false,
+    inputSchema: STOP_THREAD_SCHEMA as unknown as Record<string, unknown>,
+    isDestructive: true,
+    isDeferred: true,
+    searchHint: 'stop halt retire purge kill thread session sminos',
+    whenToUse: 'Halt a running local sminos thread (leaving it wakeable) or permanently retire a finished thread.',
+    title: 'Stop thread',
+  },
+]
+
+const MANAGED_NAMES = new Set<string>(SMINOS_TOOL_ENTRIES.map((t) => t.name))
+
+/** Add the managed sminos tools once into the tool pool. */
+export function withSminosTools(tools: ToolInfo[]): ToolInfo[] {
+  return [...tools.filter((t) => !MANAGED_NAMES.has(t.name)), ...SMINOS_TOOL_ENTRIES]
+}
+
+/** Check whether an @-prefixed target contains unquoted whitespace (e.g. `"@a @b"`). */
+export function hasUnquotedWhitespace(raw: string): boolean {
+  let inQuote = false
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!
+    if (ch === '"' && raw[i - 1] !== '\\') {
+      inQuote = !inQuote
+    } else if (!inQuote && /\s/.test(ch)) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Check whether an @-prefixed target already carries a project/channel qualifier (`@proj/name`). */
+export function hasQualifier(raw: string): boolean {
+  if (!raw.startsWith('@')) {
+    return false
+  }
+  const rest = raw.slice(1)
+  if (rest.startsWith('"')) {
+    return false
+  }
+  return rest.includes('/')
+}
+
+/** Parse `@<log>/<uuid>.<agentId>` or `@<uuid>.<agentId>` into `{ session, agent }` if it matches. */
+const SUBAGENT_TARGET_RE = /^@(?:[^/\s"]+\/)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([A-Za-z0-9_-]{1,64})$/
+
+export function parseSubagentAddress(raw: string): { session: string; agent: string } | null {
+  const m = SUBAGENT_TARGET_RE.exec(raw)
+  return m ? { session: m[1]!, agent: m[2]! } : null
+}
+
+/** Format `sminos find --json` output into model-readable matches with copyable @addresses. */
+export function formatSearchResult(parsed: Record<string, unknown>): string {
+  const matches = Array.isArray(parsed.matches) ? parsed.matches : []
+  const note = typeof parsed.note === 'string' ? parsed.note.trim() : ''
+  const dropped = typeof parsed.dropped === 'number' ? parsed.dropped : 0
+  if (matches.length === 0) {
+    return note ? `No matching sessions found: ${note}` : 'No matching sessions found.'
+  }
+  const lines: string[] = []
+  for (const item of matches) {
+    if (typeof item !== 'object' || item === null) {
+      continue
+    }
+    const m = item as Record<string, unknown>
+    const projId = typeof m.project_id === 'string' ? m.project_id : ''
+    const projName = typeof m.project === 'string' ? m.project : projId
+    const alias = typeof m.alias === 'string' ? m.alias : ''
+    const short = typeof m.short === 'string' ? m.short : ''
+    const addr = projId && short ? `@${projId}/${short}` : alias ? `@${alias}` : short ? `@${short}` : '(unknown)'
+    const machine = typeof m.machine === 'string' ? m.machine : ''
+    const state = typeof m.state === 'string' ? m.state : ''
+    const why = typeof m.why === 'string' ? m.why : ''
+    lines.push(`${addr}  ${alias || short}  (${projName}${machine ? ` on ${machine}` : ''}, ${state})`)
+    if (why) {
+      lines.push(`  why: ${why}`)
+    }
+    const summary = typeof m.summary === 'object' && m.summary !== null ? (m.summary as Record<string, unknown>) : null
+    if (summary) {
+      if (typeof summary.summary === 'string' && summary.summary) {
+        lines.push(`  summary: ${summary.summary}`)
+      }
+      if (typeof summary.topic === 'string' && summary.topic) {
+        lines.push(`  topic: ${summary.topic}`)
+      }
+    }
+    lines.push(`  reach: Message({ to: "${addr}", message: "..." })`)
+  }
+  if (note) {
+    lines.push(`note: ${note}`)
+  }
+  if (dropped > 0) {
+    lines.push(`(dropped ${dropped} unlisted ${dropped === 1 ? 'reference' : 'references'})`)
+  }
+  return lines.join('\n')
+}

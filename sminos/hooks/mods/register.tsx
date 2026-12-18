@@ -7,6 +7,7 @@ import { registerBridge } from './bridge'
 import { registerName } from './name'
 import { registerSheet, registerSheetBand } from './sheet'
 import { registerTaskAttribution, registerTaskBand, registerTasks } from './tasks'
+import { registerTools } from './tools'
 
 /**
  * The plugin's one hooks module: each mod registers its own hooks. The engine
@@ -28,6 +29,8 @@ export function register(on: On) {
   registerBridge(on)
   // Inside the bridge, so the bridge reports a refused call as the session saw it.
   registerBackticks(on)
+  // Dedicated sminos mod tools (SpawnThread, Message, ListEnv, SearchSessions, StopThread).
+  registerTools(on)
   // The sheet's line above the prompt, outside today's (which yields under the sheet).
   registerSheetBand(on)
   // The tasks' line, beneath the sheet's.

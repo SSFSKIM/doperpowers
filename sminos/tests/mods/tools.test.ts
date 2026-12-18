@@ -1,0 +1,404 @@
+import { describe, expect, test, tier } from 'claude-code/testing'
+import type { AgentInfo, EngineInterface, On, ToolInfo } from 'claude-code'
+
+import {
+  AGENT_POINTER,
+  LIST_ENV_TOOL,
+  MESSAGE_TOOL,
+  SEARCH_SESSIONS_TOOL,
+  SEND_MESSAGE_TOOL,
+  SPAWN_THREAD_TOOL,
+  STOP_THREAD_TOOL,
+  TOOLS_MARK,
+  formatSearchResult,
+  hasQualifier,
+  hasUnquotedWhitespace,
+  parseSubagentAddress,
+  withSminosTools,
+} from '../../hooks/mods/tools-schema'
+import { registerTools, runListEnv, runMessage, runSearchSessions, runSpawnThread, runStopThread } from '../../hooks/mods/tools'
+
+tier('user')
+
+const SESSION = '1a000001-0000-4000-8000-000000000001'
+
+type ProcAnswer = { exitCode: number; stdout?: string; stderr?: string } | Error
+type CallAnswer = { result?: unknown; text?: string; deny?: string; isError?: boolean }
+
+function mockEngine(options: {
+  session?: string
+  mode?: string
+  agents?: AgentInfo[]
+  proc?: ProcAnswer[] | ((argv: string[], opts?: { stdin?: string; env?: Record<string, string> }) => ProcAnswer)
+  agentCall?: CallAnswer[] | ((args: { tool: string; input: Record<string, unknown>; agentId?: string }) => CallAnswer)
+} = {}) {
+  const runs: Array<{ argv: string[]; stdin?: string; env?: Record<string, string> }> = []
+  const calls: Array<{ tool: string; input: Record<string, unknown>; agentId?: string }> = []
+  const procQueue = Array.isArray(options.proc) ? [...options.proc] : null
+  const callQueue = Array.isArray(options.agentCall) ? [...options.agentCall] : null
+
+  const $ = {
+    plugin: { root: '/plugin' },
+    session: { id: async () => options.session ?? SESSION },
+    state: {
+      get: async (ref: { plugin: string; key: string }) => {
+        if (ref.plugin === 'engine' && ref.key === 'mode') {
+          return { value: options.mode ?? 'default', version: 1 }
+        }
+        return { value: undefined, version: 0 }
+      },
+    },
+    agent: {
+      list: async () => options.agents ?? [],
+      call: async (args: { tool: string; input: Record<string, unknown>; agentId?: string }) => {
+        calls.push(args)
+        const ans = typeof options.agentCall === 'function' ? options.agentCall(args) : (callQueue?.shift() ?? { text: `Sent to ${args.input.to}` })
+        return ans
+      },
+    },
+    process: {
+      run: async (argv: string[], opts?: { stdin?: string; env?: Record<string, string> }) => {
+        runs.push({ argv, stdin: opts?.stdin, env: opts?.env })
+        const ans = typeof options.proc === 'function' ? options.proc(argv, opts) : (procQueue?.shift() ?? { exitCode: 0, stdout: '', stderr: '' })
+        if (ans instanceof Error) {
+          throw ans
+        }
+        return {
+          exitCode: ans.exitCode,
+          stdout: ans.stdout ?? '',
+          stderr: ans.stderr ?? '',
+          isStdoutTruncated: false,
+          isStderrTruncated: false,
+        }
+      },
+    },
+  }
+  return { $: $ as unknown as EngineInterface, runs, calls }
+}
+
+function makeAgent(id: string, extra: Partial<AgentInfo> = {}): AgentInfo {
+  return {
+    id,
+    description: extra.description ?? 'worker',
+    type: extra.type ?? 'general-purpose',
+    status: extra.status ?? 'running',
+    kind: extra.kind ?? 'local_agent',
+    taskStatus: extra.taskStatus ?? 'running',
+    label: extra.label ?? 'working',
+    startTime: extra.startTime ?? 0,
+    ...extra,
+  } as AgentInfo
+}
+
+function okOf(r: { result?: string; deny?: string }): string {
+  expect('result' in r).toBe(true)
+  return r.result ?? ''
+}
+function denyOf(r: { result?: string; deny?: string }): string {
+  expect('deny' in r).toBe(true)
+  return r.deny ?? ''
+}
+
+describe('tools-schema helpers', () => {
+  test('withSminosTools adds eager SpawnThread/Message and deferred ListEnv/SearchSessions/StopThread without duplicates', () => {
+    const base: ToolInfo[] = [{ name: 'Bash', description: 'Run bash', mcp: false }]
+    const first = withSminosTools(base)
+    const second = withSminosTools(first)
+    expect(second.map((t) => t.name)).toEqual([
+      'Bash',
+      SPAWN_THREAD_TOOL,
+      MESSAGE_TOOL,
+      LIST_ENV_TOOL,
+      SEARCH_SESSIONS_TOOL,
+      STOP_THREAD_TOOL,
+    ])
+    expect(first.find((t) => t.name === SPAWN_THREAD_TOOL)?.isDeferred).toBe(false)
+    expect(first.find((t) => t.name === MESSAGE_TOOL)?.isDeferred).toBe(false)
+    expect(first.find((t) => t.name === LIST_ENV_TOOL)?.isDeferred).toBe(true)
+    expect(first.find((t) => t.name === SEARCH_SESSIONS_TOOL)?.isDeferred).toBe(true)
+    expect(first.find((t) => t.name === STOP_THREAD_TOOL)?.isDeferred).toBe(true)
+    expect(first.find((t) => t.name === STOP_THREAD_TOOL)?.isDestructive).toBe(true)
+  })
+
+  test('hasUnquotedWhitespace, hasQualifier, and parseSubagentAddress', () => {
+    expect(hasUnquotedWhitespace('@a @b')).toBe(true)
+    expect(hasUnquotedWhitespace('@"my session"')).toBe(false)
+    expect(hasQualifier('@proj/peer')).toBe(true)
+    expect(hasQualifier('@peer')).toBe(false)
+    expect(parseSubagentAddress(`@proj/${SESSION}.sub_1`)).toEqual({ session: SESSION, agent: 'sub_1' })
+    expect(parseSubagentAddress('@proj/peer')).toBeNull()
+  })
+
+  test('formatSearchResult formats matches and empty note cleanly', () => {
+    expect(formatSearchResult({ matches: [], note: 'only checked local' })).toContain('No matching sessions found: only checked local')
+    const formatted = formatSearchResult({
+      matches: [{ project_id: 'p1', project: 'alpha', alias: 'auth-fix', short: '12345678', machine: 'mac', state: 'idle', why: 'touched oauth' }],
+      dropped: 1,
+    })
+    expect(formatted).toContain('@p1/12345678')
+    expect(formatted).toContain('touched oauth')
+    expect(formatted).toContain('Message({ to: "@p1/12345678"')
+    expect(formatted).toContain('dropped 1 unlisted reference')
+  })
+})
+
+describe('registerTools hooks', () => {
+  test('registers classic.SessionStart TOOLS_MARK, tool.offer hides SendMessage & Explore/Plan Spawn/Stop, tool.describe appends AGENT_POINTER', async () => {
+    type HookRec = { event: string; matcher?: Record<string, unknown>; fn: (...args: unknown[]) => unknown; onCatch?: (...args: unknown[]) => unknown }
+    const hooks: HookRec[] = []
+    const on = ((event: string, a: unknown, b?: unknown) => {
+      const rec: HookRec = typeof a === 'function'
+        ? { event, fn: a as (...args: unknown[]) => unknown }
+        : { event, matcher: a as Record<string, unknown>, fn: b as (...args: unknown[]) => unknown }
+      hooks.push(rec)
+      return {
+        catch: (handler: (...args: unknown[]) => unknown) => {
+          rec.onCatch = handler
+        },
+      }
+    }) as unknown as On
+    registerTools(on)
+
+    const { $ } = mockEngine()
+
+    // classic.SessionStart attaches sminos_tools: true
+    const ss = hooks.find((h) => h.event === 'classic.SessionStart')!
+    let passed: Record<string, unknown> = {}
+    await ss.fn($, { session_id: SESSION }, async (e: Record<string, unknown>) => {
+      passed = e
+      return {}
+    })
+    expect(passed[TOOLS_MARK]).toBe(true)
+
+    // tool.offer hides SendMessage everywhere
+    const offerSend = hooks.find((h) => h.event === 'tool.offer' && h.matcher?.tool === SEND_MESSAGE_TOOL)!
+    expect(await offerSend.fn($, { tool: SEND_MESSAGE_TOOL, for: 'list' }, async () => ({ isOffered: true }))).toEqual({ isOffered: false })
+
+    // tool.offer hides SpawnThread and StopThread for Explore/Plan, passes through for main/general-purpose
+    const offerWrite = hooks.find((h) => h.event === 'tool.offer' && h.matcher?.tool instanceof RegExp)!
+    expect(await offerWrite.fn($, { tool: SPAWN_THREAD_TOOL, subagentType: 'Explore' }, async () => ({ isOffered: true }))).toEqual({ isOffered: false })
+    expect(await offerWrite.fn($, { tool: STOP_THREAD_TOOL, subagentType: 'Plan' }, async () => ({ isOffered: true }))).toEqual({ isOffered: false })
+    expect(await offerWrite.fn($, { tool: SPAWN_THREAD_TOOL, subagentType: 'general-purpose' }, async () => ({ isOffered: true }))).toEqual({ isOffered: true })
+
+    // tool.describe appends AGENT_POINTER once
+    const descAgent = hooks.find((h) => h.event === 'tool.describe' && h.matcher?.tool === 'Agent')!
+    const d1 = (await descAgent.fn($, { tool: 'Agent' }, async () => ({ description: 'Spawn subagent.' }))) as { description: string }
+    expect(d1.description).toContain(AGENT_POINTER)
+    const d2 = (await descAgent.fn($, { tool: 'Agent' }, async () => d1)) as { description: string }
+    expect(d2.description).toBe(d1.description)
+
+    // every tool.run hook carries a fail-closed .catch
+    const runHooks = hooks.filter((h) => h.event === 'tool.run')
+    expect(runHooks.length).toBe(5)
+    for (const rh of runHooks) {
+      expect(typeof rh.onCatch).toBe('function')
+      const denied = rh.onCatch!($, {}, { error: { message: 'boom' } }) as { deny?: string }
+      expect(denied.deny).toContain('boom')
+    }
+  })
+})
+
+describe('SpawnThread', () => {
+  test('fast-return started sends thread-ack and returns formatted address', async () => {
+    const { $, runs } = mockEngine({
+      proc: [
+        {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            outcome: 'started',
+            request: '0123456789abcdef',
+            alias: 'worker-x',
+            address: '@worker-x',
+            session: '2b000002-0000-4000-8000-000000000002',
+            short: '2b000002',
+            worktree: 'worker-x',
+            channels: ['ops'],
+          }) + '\n',
+        },
+        { exitCode: 0, stdout: '' },
+      ],
+    })
+    const res = await runSpawnThread($, {
+      prompt: 'Fix tests',
+      name: 'worker-x',
+      worktree: true,
+      channel: ['ops'],
+      agent: 'doperpowers:plan-executor',
+    })
+    expect(okOf(res)).toContain('@worker-x')
+    expect(okOf(res)).toContain('StopThread')
+    expect(runs.length).toBe(2)
+    expect(runs[0]!.argv).toContain('--worktree-auto')
+    expect(runs[0]!.argv).toContain('--channel')
+    expect(runs[0]!.argv).toContain('ops')
+    expect(runs[0]!.argv).toContain('--agent')
+    expect(runs[0]!.stdin).toBe('Fix tests')
+    expect(runs[1]!.argv).toEqual(['/plugin/skills/sminos/scripts/sminos', 'thread-ack', '0123456789abcdef'])
+  })
+
+  test('aborted signal skips thread-ack so worker/duty delivers fallback once', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const { $, runs } = mockEngine({
+      proc: [
+        {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            outcome: 'started',
+            request: '0123456789abcdef',
+            alias: 'worker-y',
+            address: '@worker-y',
+            short: '2b000002',
+          }) + '\n',
+        },
+      ],
+    })
+    const res = await runSpawnThread($, { prompt: 'Work' }, controller.signal)
+    expect('deny' in res).toBe(true)
+    expect(runs.length).toBe(1) // no thread-ack called!
+  })
+
+  test('refuses plan mode, unaddressable subagent, host: "new", and channel+no_channel', async () => {
+    const planEng = mockEngine({ mode: 'plan' })
+    expect(denyOf(await runSpawnThread(planEng.$, { prompt: 'hi' }))).toContain('plan mode')
+
+    const unaddr = mockEngine({ agents: [makeAgent('other')] })
+    expect(denyOf(await runSpawnThread(unaddr.$, { prompt: 'hi', agentId: 'ghost' }))).toContain('unaddressable')
+
+    const normal = mockEngine()
+    expect(denyOf(await runSpawnThread(normal.$, { prompt: 'hi', host: 'new' }))).toContain('devcloud vm up --enroll')
+    expect(denyOf(await runSpawnThread(normal.$, { prompt: 'hi', channel: 'ops', no_channel: true }))).toContain('cannot be combined')
+  })
+})
+
+describe('Message', () => {
+  test('routes depth-1 and depth-2 parent/main and deduplicates local + own cross-session subagent address', async () => {
+    const agents = [
+      makeAgent('parent1', { name: 'lead' }),
+      makeAgent('child2', { parentId: 'parent1', name: 'helper' }),
+    ]
+    // Depth-2 subagent messaging "parent" reaches parent1 (not main) with agentId: 'child2'
+    const eng1 = mockEngine({ agents })
+    const r1 = await runMessage(eng1.$, { to: 'parent', message: 'done', agentId: 'child2', summary: 'child update' })
+    expect('result' in r1).toBe(true)
+    expect(eng1.calls).toEqual([{ tool: 'SendMessage', input: { to: 'parent1', message: 'done', summary: 'child update' }, agentId: 'child2' }])
+
+    // Depth-1 subagent messaging "parent" reaches "main"
+    const eng2 = mockEngine({ agents })
+    await runMessage(eng2.$, { to: ['parent', 'main'], message: 'all set', agentId: 'parent1' })
+    expect(eng2.calls.length).toBe(1) // deduplicated!
+    expect(eng2.calls[0]).toEqual({ tool: 'SendMessage', input: { to: 'main', message: 'all set' }, agentId: 'parent1' })
+
+    // Main loop messaging "parent" or "main" is refused
+    const engMain = mockEngine({ agents })
+    expect(denyOf(await runMessage(engMain.$, { to: 'parent', message: 'hi' }))).toContain('main session')
+    expect(denyOf(await runMessage(engMain.$, { to: 'main', message: 'hi' }))).toContain('main session')
+
+    // Mixed batch naming same local subagent by name, id, and @proj/<own-session>.<agentId> deduplicates cleanly
+    const engMix = mockEngine({
+      agents,
+      proc: [{ exitCode: 0, stdout: 'sent to @peer\n' }],
+    })
+    const rMix = await runMessage(engMix.$, {
+      to: ['lead', 'parent1', `@proj/${SESSION}.parent1`, '@peer'],
+      message: 'sync up',
+    })
+    expect('result' in rMix).toBe(true)
+    expect(engMix.calls.length).toBe(1) // only once locally!
+    expect(engMix.runs.length).toBe(1)
+    expect(engMix.runs[0]!.argv).toContain('--to')
+    expect(engMix.runs[0]!.argv).toContain('@peer')
+    expect(engMix.runs[0]!.argv).not.toContain(`@proj/${SESSION}.parent1`)
+  })
+
+  test('appends sminos @name hint when native SendMessage refuses unknown bare name matching a sminos member', async () => {
+    const eng = mockEngine({
+      agentCall: [{ deny: "No agent named 'ops-peer' is reachable" }],
+      proc: [{ exitCode: 0, stdout: '@ops-peer ...\n' }],
+    })
+    const r = await runMessage(eng.$, { to: 'ops-peer', message: 'ping' })
+    expect(denyOf(r)).toContain('to: "@ops-peer"')
+  })
+
+  test('enforces non-widening broadcast scopes, strict channel validation, log mode, and partial vs zero-write exits', async () => {
+    const eng = mockEngine({ proc: [{ exitCode: 0, stdout: 'broadcast ok\n' }] })
+    // scope: project + machine pins --this-project
+    await runMessage(eng.$, { broadcast: true, scope: 'project', machine: 'mac', message: 'heads up' })
+    expect(eng.runs[0]!.argv).toContain('--this-project')
+    expect(eng.runs[0]!.argv).toContain('--machine')
+    expect(eng.runs[0]!.argv).toContain('mac')
+
+    // Invalid scope combos refused before spawning CLI
+    expect(denyOf(await runMessage(eng.$, { broadcast: true, scope: 'here', machine: 'mac', message: 'x' }))).toContain('here')
+    expect(denyOf(await runMessage(eng.$, { broadcast: true, scope: 'org', project: 'p', message: 'x' }))).toContain('org')
+    expect(denyOf(await runMessage(eng.$, { to: '@proj/peer', channel: 'ops', message: 'x' }))).toContain('qualifier')
+    expect(denyOf(await runMessage(eng.$, { to: '@a @b', message: 'x' }))).toContain('array')
+    expect(denyOf(await runMessage(eng.$, { to: '@peer', broadcast: true, message: 'x' }))).toContain('only one delivery mode')
+
+    // Partial failure (exit 5, no "nothing was sent") returns non-denying result; "nothing was sent" returns deny
+    const engPart = mockEngine({
+      proc: [
+        { exitCode: 5, stdout: 'sent to @a\nfailed: @b not found\n' },
+        { exitCode: 4, stdout: 'nothing was sent\n', stderr: 'sminos: unknown @ghost\n' },
+      ],
+    })
+    const partial = await runMessage(engPart.$, { to: ['@a', '@b'], message: 'hi' })
+    expect(okOf(partial)).toContain('sent to @a')
+
+    const denied = await runMessage(engPart.$, { to: '@ghost', message: 'hi' })
+    expect(denyOf(denied)).toContain('nothing was sent')
+
+    // log: true with channel passes --log --in <channel>
+    const engLog = mockEngine({ proc: [{ exitCode: 0, stdout: 'recorded\n' }] })
+    await runMessage(engLog.$, { log: true, channel: 'ops', message: '@all passive note' })
+    expect(engLog.runs[0]!.argv).toContain('--log')
+    expect(engLog.runs[0]!.argv).toContain('--in')
+    expect(engLog.runs[0]!.argv).toContain('ops')
+  })
+})
+
+describe('ListEnv, SearchSessions, StopThread', () => {
+  test('ListEnv passes --include-retired when requested', async () => {
+    const eng = mockEngine({ proc: [{ exitCode: 0, stdout: 'Environment: machine: mac\n' }] })
+    const r = await runListEnv(eng.$, { include_retired: true })
+    expect('result' in r).toBe(true)
+    expect(eng.runs[0]!.argv).toContain('--include-retired')
+  })
+
+  test('SearchSessions distinguishes exit-4 empty JSON matches from exit-4 invalid scope errors', async () => {
+    const eng = mockEngine({
+      proc: [
+        { exitCode: 4, stdout: JSON.stringify({ question: 'auth', matches: [], note: 'none', dropped: 0 }) },
+        { exitCode: 4, stdout: '', stderr: 'sminos: no project named bogus\n' },
+      ],
+    })
+    const empty = await runSearchSessions(eng.$, { query: 'auth' })
+    expect(okOf(empty)).toContain('No matching sessions found')
+
+    const badScope = await runSearchSessions(eng.$, { query: 'auth', project: 'bogus' })
+    expect(denyOf(badScope)).toContain('no project named bogus')
+  })
+
+  test('StopThread defaults mode to halt, forwards --from-agent, and enforces safety validations', async () => {
+    const eng = mockEngine({ proc: [{ exitCode: 0, stdout: 'halted alpha/w1\n' }] })
+    const ok = await runStopThread(eng.$, { target: '@w1', force: true, agentId: 'sub1' })
+    expect('result' in ok).toBe(true)
+    expect(eng.runs[0]!.argv).toEqual([
+      '/plugin/skills/sminos/scripts/sminos',
+      'stop-thread',
+      '--mode',
+      'halt',
+      '--force',
+      '--from-agent',
+      'sub1',
+      '--',
+      '@w1',
+    ])
+
+    expect(denyOf(await runStopThread(eng.$, { target: 'self', agentId: 'sub1' }))).toContain('subagent')
+    expect(denyOf(await runStopThread(eng.$, { target: '@w1', mode: 'halt', purge: true }))).toContain('purge')
+    expect(denyOf(await runStopThread(eng.$, { target: '@w1', mode: 'retire', force: true }))).toContain('force')
+    expect(denyOf(await runStopThread(eng.$, { target: `@proj/${SESSION}.sub1` }))).toContain('TaskStop')
+    expect(denyOf(await runStopThread(eng.$, { target: '@all' }))).toContain('scope')
+  })
+})
