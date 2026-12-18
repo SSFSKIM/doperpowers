@@ -64,7 +64,7 @@ with five parts every spec carries because downstream readers look for them:
    messages, review rounds, intermediate timings, or rulings — those belong in commit
    messages, PR bodies, or `## Outcomes & Retrospective` (timestamped message logs in
    `Progress` alone have grown past 100 KB on multi-day tracks). If a unit stops partway
-   (compaction, pause, or handoff), split its item into one line for what is done and one for
+   (pause or handoff), split its item into one line for what is done and one for
    what remains so a recovering session sees the true state.
 
        - [x] (2026-12-06) Approved baseline (<sha7>); architectural spec review folded.
@@ -130,8 +130,9 @@ decide) for only two things:
 1. An uncovered product, taste, or substantive design decision, or
 2. A binding rule whose letter would defeat the spec's own purpose.
 
-When `doperpowers:plan-executor` runs a spec and delegates bounded sub-phases or parallel
-waves to workers, `doperpowers:plan-executor` remains the spec's one writer on the branch.
+When `doperpowers:plan-executor` runs a standalone or child spec and delegates bounded
+sub-phases or parallel waves to workers, `doperpowers:plan-executor` applies spec updates
+itself so concurrent workers do not race on the spec file.
 
 ## A child spec (escalated composite child)
 
@@ -141,9 +142,10 @@ codebase with no standalone document (doperpowers:decomposing). Only a child exp
 Architecture & Acceptance Spec (same shape as above, under `docs/doperpowers/specs/`
 or `docs/doperpowers/plans/`), opening with the composite's path and child id. It settles
 only the child's own internal architecture, invariants, and non-obvious pitfalls without
-restating the composite. Any binding contradiction or cross-child contract change goes
-directly to the composite's writer (and is noted in the PR); the binding sentence stands
-until that writer rules.
+restating the composite. Any binding contradiction or cross-child contract change is coordinated directly with
+affected peers (escalating purpose, taste, or material acceptance changes to your human
+partner), updated on the composite on the base branch rather than inside the child's feature
+PR, and noted in the PR.
 
 ## Keeping the spec current
 

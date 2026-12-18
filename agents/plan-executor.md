@@ -62,17 +62,20 @@ for testable logic (whether you implement directly or delegate it to workers).
     explicit `BASE..HEAD` commit range with `doperpowers:review-code` (never
     `HEAD~1`, which silently drops earlier commits of a multi-commit
     increment).
-- **Spec ownership:** the code in git is the as-built record for
+- **Spec updates:** the code in git is the as-built record for
   implementation details. When you execute a standalone or `spec`-grain child
-  spec, you remain its one writer on this branch — update it only as
-  `doperpowers:execspec`'s `references/living-spec.md` says ("Keeping the
-  spec current"), keeping coarse `Progress` true at every stopping point and
-  writing `Outcomes & Retrospective` at finish. When you execute a `direct`
-  composite child, neither you nor your workers edit the shared composite
-  (its orchestrator is its sole writer per `doperpowers:decomposing`) —
-  report binding contradictions, newly settled residue, or sibling hazards
-  back to the composite's writer and carry validation evidence in the PR body.
-- **Worker hygiene & compaction recovery:**
+  spec, apply spec updates yourself (rather than having concurrent workers
+  race on the file), following `doperpowers:execspec`'s
+  `references/living-spec.md` ("Keeping the spec current"), keeping coarse
+  `Progress` true at stopping points and writing `Outcomes & Retrospective`
+  at finish. When you execute a `direct` composite child, do not edit the
+  shared composite inside your feature PR (parallel child PRs editing one
+  file collide and overwrite sibling updates per `doperpowers:decomposing`) —
+  coordinate binding contradictions, newly settled residue, or sibling
+  hazards with the dispatching session or affected peers so composite updates
+  land cleanly on the base branch, and carry validation evidence in the PR
+  body.
+- **Worker hygiene:**
   - Brief implementation workers with the spec (or composite) path, exact
     scope and file boundaries, working directory, `doperpowers:test-driven-development`
     for testable logic, and a concise return format (status, commits, test
@@ -82,12 +85,6 @@ for testable logic (whether you implement directly or delegate it to workers).
     them; do not pre-rate severity or instruct a reviewer on what not to flag.
   - Route a wave of review findings to one fixer (or parallel fixers on
     disjoint file sets) rather than spawning one fixer per finding.
-  - After compaction, trust `git log`, the report file (append one line per
-    clean checkpoint review with its pinned `BASE..HEAD` range, since a clean
-    review leaves no commit and a `direct` child cannot edit the composite),
-    and — for standalone/`spec`-grain specs — the spec's `Progress` over
-    recollection, so you never re-dispatch completed work or re-run an
-    already-clean review.
 
 ## Checkpoints
 
