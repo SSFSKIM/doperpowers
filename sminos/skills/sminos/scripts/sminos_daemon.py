@@ -1454,6 +1454,7 @@ def tick_all(quiet=False, nudge=None):
     derive_duty()
     bridge_duty()
     override_duty()
+    spawn_duty()
     sminos.rotate_daemon_log()
     mark_tick()
 
@@ -2630,6 +2631,14 @@ def override_duty():
     sweep_holder_deliveries()
     sweep_cleared()
     sweep_tasks()
+
+
+def spawn_duty():
+    """Sweep detached SpawnThread workers, expired fast-return pending-acks,
+    owed outcome messages, and expired spawn records (no-op when no spawns dir exists)."""
+    if not os.path.isdir(os.path.join(sminos.root(), "spawns")):
+        return
+    sminos.sibling_module("sminos_agent_threads").duty()
 
 
 def sweep_tasks():

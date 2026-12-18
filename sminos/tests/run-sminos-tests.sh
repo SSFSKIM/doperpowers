@@ -541,6 +541,10 @@ run_suites_c() {
     fail "managed worktrees (test_worktrees.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_cli_cleanup.py"; then pass "thread CLI contracts (test_cli_cleanup.py)"; else
     fail "thread CLI contracts (test_cli_cleanup.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_subagent_messaging.py"; then pass "subagent messaging contracts (test_subagent_messaging.py)"; else
+    fail "subagent messaging contracts (test_subagent_messaging.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_mod_cli_doors.py"; then pass "mod CLI doors (test_mod_cli_doors.py)"; else
+    fail "mod CLI doors (test_mod_cli_doors.py)"; fi
   if "$SCRIPT_DIR/test-sync.sh"; then pass "sync through the endpoint, two machines (test-sync.sh)"; else
     fail "sync through the endpoint, two machines (test-sync.sh)"; fi
   if "$SCRIPT_DIR/test-archive.sh"; then pass "the archive of a hub project (test-archive.sh)"; else fail "the archive of a hub project (test-archive.sh)"; fi

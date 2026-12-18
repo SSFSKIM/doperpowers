@@ -324,7 +324,7 @@ def public_seat(s):
     model-facing surface (list, list --json, chart). A member's row carries
     its `thread` and `opened`."""
     hidden = threads_module().SEAT_KEYS
-    return {k: v for k, v in s.items() if k != "task" and k not in hidden and not SECRET_RE.search(k)}
+    return {k: v for k, v in s.items() if k not in ("task", "spawner_agent") and k not in hidden and not SECRET_RE.search(k)}
 
 
 def home_dir():
@@ -5379,6 +5379,9 @@ def member_json(m, project=None, private=True):
             d["origin"] = {**d["origin"], "spawnerSession": None}
     if not isinstance((d["origin"] or {}).get("spawnerSession"), str):
         d["by_machine"] = None
+    spawner_agent = (m.seat or {}).get("spawner_agent") or ""
+    if spawner_agent and (private or isinstance((d["origin"] or {}).get("spawnerSession"), str)):
+        d["by_agent"] = spawner_agent
     if m.local and private:
         rec = m.record or {}
         d.update(ownersProof=rec.get("ownersProof"), principal=rec.get("principal"), inference=rec.get("inference"),
@@ -18636,6 +18639,8 @@ def normalize_spawn_args(a):
         if a.alias_flag is not None:
             die("spawn: pass either a positional <alias> or --alias <name>, not both")
         a.alias, a.task = a.arg1, a.arg2
+    if getattr(a, "thread", False):
+        return
     if a.no_channel and a.channel:
         die("spawn: --channel and --no-channel cannot be combined")
     if a.agent is not None:
@@ -18643,8 +18648,13 @@ def normalize_spawn_args(a):
             die("spawn: invalid --agent %r (must start with a letter or digit; no spaces or leading '-')" % a.agent)
 
 
+THREAD_REPORT = ("Report back to the requester by messaging %(report_to)s "
+                 '(Message with to: "%(report_to)s", or sminos say --to %(report_to)s "...").')
+
+
 def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effort, locks, verb,
-                stamp=None, permission_mode="auto", asked=None, placing=None, agent=""):
+                stamp=None, permission_mode="auto", asked=None, placing=None, agent="",
+                track=None, thread=None):
     """Launch a fresh background thread and register it (always brand-new, never refills).
 
     Prints the frozen `seat spawned: <group>/<alias>  [<short> / <uuid>]  status=...` banner
@@ -18705,12 +18715,16 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
             by = caller_alias()
             named = "" if desk_member() else by
         preamble = render_preamble(project.name, alias, named, placing_names(placing["channels"]) if placing else ())
+        if thread and thread.get("report_to"):
+            preamble = preamble.rstrip("\n") + "\n\n" + (THREAD_REPORT % {"report_to": thread["report_to"]})
         task_text = compose_task(task, brief or "", preamble)
         records = records_module()
         launch_id = records.new_launch()
         merged = launch_settings(settings, launch_id)
         records.write_pending(launch_id, spawn_provenance(settings, merged, terminal=asked is not None,
                                                           spawner=(asked or {}).get("by")))
+        if track is not None:
+            track["launching"] = True
         short, banner = run_claude_bg(claude_args(alias, model, merged, effort, engine_worktree,
                                                   permission_mode, agent=agent) + [task_text], launch_cwd, settings)
         if not short:
@@ -18727,6 +18741,8 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
             sys.exit(1)
         if asked is not None:
             asked["launched"] = short   # from here a failure is no refusal (sminos_on.Answering)
+        if track is not None:
+            track["launched"] = short
         launch = {
             "current": "", "short": short, "name": alias, "alias": alias, "group": group,
             "role": "", "brief": brief or "",
@@ -18737,6 +18753,8 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
         }
         if agent:
             launch["agent"] = agent
+        if thread and thread.get("by_agent"):
+            launch["spawner_agent"] = thread["by_agent"]
         launch.update(stamp or {})
         log_failed = []
 
@@ -18931,6 +18949,9 @@ def cmd_spawn(a):
     project (or --cwd's). With --on <vm>, on an existing devcloud VM
     (sminos_on.spawn_on); --on new is refused. With --asked-from, the spawn
     another machine's --on asked for."""
+    if getattr(a, "thread", False):
+        sibling_module("sminos_agent_threads").cmd_thread(a)
+        return
     if a.on is not None:
         on = sibling_module("sminos_on")
         if a.on == on.NEW:
@@ -18957,10 +18978,10 @@ def cmd_spawn(a):
         on.hold_to_spawner(req, cwd, a.alias, answer)
         on.hold_to_channels(req, answer)
         a.cwd = cwd
-        answer.ok(spawn_here(a, asked=req))
+        answer.ok(spawn_here(a, asked=req, thread=req.get("thread")))
 
 
-def spawn_here(a, asked=None):
+def spawn_here(a, asked=None, track=None, thread=None):
     """`spawn` on this machine (cmd_spawn): always creates a fresh thread
     (never implicitly refills a stopped, gone, or retired seat)."""
     cwd = cwd_or_die(a.cwd, "spawn")
@@ -19006,7 +19027,8 @@ def spawn_here(a, asked=None):
     effort = env_default(a.effort, "DAEMON_CLAUDE_EFFORT")
     return spawn_fresh(alias, group, a.brief or "", a.task, cwd, a.worktree or "", a.model or "",
                        settings, effort, locks, "spawned", stamp=parse_stamps(a.stamp),
-                       permission_mode=a.permission_mode, asked=asked, placing=placing, agent=a.agent or "")
+                       permission_mode=a.permission_mode, asked=asked, placing=placing, agent=a.agent or "",
+                       track=track, thread=thread)
 
 
 def refill_seat(project, seat, old, new, by, edit=None):
@@ -20596,13 +20618,10 @@ def _resolve_halt_target(raw_target):
     die("no thread matching '%s'" % target, EXIT_UNKNOWN)
 
 
-def cmd_halt(a):
-    """Stop a local background thread's running process while keeping the thread
-    `stopped` so its next message wakes it (C3). Binds strictly to the originally
-    resolved session and canonical thread record (even under `--force`), checks
-    wake eligibility via `wake_refusal` unless `--force` is given, and confirms
-    fresh readable absence (`process_holds == (False, True)`) after stopping."""
-    seat, resolved_sid = _resolve_halt_target(a.target)
+def _halt_pinned(seat, resolved_sid, force=False):
+    """Stop a local background thread pinned to `(seat, resolved_sid)` under
+    its wake lock (`launch_hold`), verifying wake eligibility (unless `force`)
+    and confirming fresh readable absence afterward."""
     ref = "%s/%s" % (seat["group"], seat["alias"])
     if seat["engine"] == "codex":
         die(legacy_codex_refusal(seat), EXIT_UNKNOWN)
@@ -20643,7 +20662,7 @@ def cmd_halt(a):
         peer = running_now(resolved_sid)
         if peer is not None and peer.get("kind") and str(peer.get("kind")) != "bg":
             die("halt stops a background thread only; %s is interactive" % ref, EXIT_UNKNOWN)
-        if not a.force:
+        if not force:
             if starting:
                 die("halt %s: refusing to stop while a wake is still starting (%s) — "
                     "pass --force to stop it anyway" % (ref, wake_words("starting")), EXIT_UNKNOWN)
@@ -20663,6 +20682,172 @@ def cmd_halt(a):
     finally:
         lock.release()
     print("halted %s: its process is down; its next message wakes it" % ref)
+
+
+def cmd_halt(a):
+    """Stop a local background thread's running process while keeping the thread
+    `stopped` so its next message wakes it (C3)."""
+    seat, resolved_sid = _resolve_halt_target(a.target)
+    _halt_pinned(seat, resolved_sid, force=a.force)
+
+
+def cmd_stop_thread(a):
+    """Unified mod door backing `StopThread` (`sminos stop-thread --mode halt|retire ...`):
+    - Strict `@`-tag resolution via `resolve_tag` alone (never strips `@` into `find_target`,
+      so `@unknown-proj/alias` never falls back to a seat `group`).
+    - Resolved-identity caller-self exclusion when `--from-agent` is set (checks both resolved
+      session UUID and canonical thread id regardless of how the target was spelled).
+    - Pinned `(session, thread)` recheck under lifecycle locks for both `halt` and `retire`.
+    - Never accepts `--owner-unknown`."""
+    mode = a.mode
+    if mode == "halt" and a.purge:
+        die('stop-thread: --purge applies only to mode "retire"', EXIT_USAGE)
+    if mode == "retire" and a.force:
+        die('stop-thread: --force applies only to mode "halt"', EXIT_USAGE)
+    caller = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if caller and not UUID_RE.fullmatch(caller):
+        die("stop-thread: invalid CLAUDE_CODE_SESSION_ID", EXIT_USAGE)
+    from_agent = (a.from_agent or "").strip()
+    if from_agent:
+        if not UUID_RE.fullmatch(caller):
+            die("stop-thread: --from-agent requires a valid CLAUDE_CODE_SESSION_ID", EXIT_USAGE)
+        if not AGENT_ID_RE.fullmatch(from_agent):
+            die("stop-thread: invalid --from-agent %r" % from_agent, EXIT_USAGE)
+
+    raw_target = str(a.target or "").strip()
+    if not raw_target or any(ch.isspace() for ch in raw_target):
+        die("stop-thread takes one thread target (no spaces or multiple targets)", EXIT_USAGE)
+    low = raw_target.lower()
+    if low in ("@org", "@here", "@all", "@log", "org", "here", "all", "log"):
+        die("stop-thread stops one thread, not a scope (%s)" % raw_target, EXIT_USAGE)
+    if SUBAGENT_ADDR_RE.fullmatch(raw_target):
+        die("stop-thread stops a thread, not a subagent (%s); stop a subagent with TaskStop" % raw_target, EXIT_USAGE)
+
+    def check_not_caller_self(resolved_sid, resolved_tid):
+        if not from_agent:
+            return
+        threads = threads_module()
+        caller_rec = threads.current_record(caller, fresh=True)
+        caller_tid = (caller_rec["thread"] if caller_rec else "") or (caller_seat() or {}).get("seat_id") or ""
+        target_tid = resolved_tid or ""
+        if not target_tid and resolved_sid:
+            trec = threads.current_record(resolved_sid, fresh=True)
+            target_tid = trec["thread"] if trec else ""
+        if (resolved_sid and resolved_sid == caller) or (caller_tid and target_tid and target_tid == caller_tid):
+            die("a subagent cannot %s its own parent session; ask the parent session or stop yourself instead"
+                % mode, EXIT_USAGE)
+
+    def bind_member_halt(project, m):
+        if not m.local:
+            die("thread %s/%s runs on %s — StopThread reaches local threads only; run `devcloud vm ssh %s -- sminos halt @%s`"
+                % (project.name, m.alias, m.machine, m.machine, m.session), EXIT_UNKNOWN)
+        if m.seat is None or opened_by_human(m.session):
+            die("halt stops a background thread spawned by sminos; %s/%s is not one"
+                % (project.name, m.alias), EXIT_UNKNOWN)
+        seat = reload_seat(m.seat["seat_id"])
+        if seat is None:
+            die("thread %s/%s no longer has a local record" % (project.name, m.alias), EXIT_UNKNOWN)
+        if seat["current"] != m.session:
+            die("thread %s/%s changed before it could be stopped; nothing was stopped"
+                % (project.name, m.alias), EXIT_UNKNOWN)
+        return seat, m.session, resolved_thread(m)
+
+    if low == "self":
+        if not UUID_RE.fullmatch(caller):
+            die('stop-thread "self" requires a valid CLAUDE_CODE_SESSION_ID', EXIT_USAGE)
+        if from_agent:
+            die("a subagent cannot %s its own parent session; ask the parent session or stop yourself instead"
+                % mode, EXIT_USAGE)
+        if mode == "halt":
+            seat, resolved_sid = _resolve_halt_target(caller)
+            _halt_pinned(seat, resolved_sid, force=a.force)
+            return
+        res = find_target(caller)
+        if res[0] == "none":
+            die("no local thread record found for this session (%s)" % caller[:8], EXIT_UNKNOWN)
+        release_refused(res, "self")
+        how = OwnerAsk("self", "purge" if a.purge else "retire", owner_unknown=False)
+        if res[0] == "seat":
+            ended = _retire_one(res[1], a.purge, caller, how, thread_id=resolved_thread(res[1]))
+        else:
+            project, m = res[1], res[2]
+            ended = retire_member(project, m, a.purge, how=how, thread_id=resolved_thread(m))
+        board_after_end(ended, "purged" if a.purge else "retired")
+        return
+
+    if raw_target.startswith("@"):
+        tags = parse_to_tags([raw_target])
+        if len(tags) != 1:
+            die("stop-thread takes one thread target", EXIT_USAGE)
+        t = tags[0]
+        if t.get("agent"):
+            die("stop-thread stops a thread, not a subagent (%s); stop a subagent with TaskStop" % raw_target, EXIT_USAGE)
+        if t["project"] and names_channel(t["project"]) is not None:
+            die("stop-thread takes a single thread addressed in its project, not a channel (%s)" % raw_target, EXIT_UNKNOWN)
+        home = caller_project(caller_seat()) if caller else caller_project()
+        project, m = resolve_tag(home, t)
+        if mode == "halt":
+            seat, resolved_sid, resolved_tid = bind_member_halt(project, m)
+            check_not_caller_self(resolved_sid, resolved_tid)
+            _halt_pinned(seat, resolved_sid, force=a.force)
+            return
+        if not m.local:
+            die("thread %s/%s runs on %s — StopThread reaches local threads only; run `devcloud vm ssh %s -- sminos retire %s`"
+                % (project.name, m.alias, m.machine, m.machine, m.session), EXIT_UNKNOWN)
+        resolved_sid, resolved_tid = m.session, resolved_thread(m)
+        check_not_caller_self(resolved_sid, resolved_tid)
+        purging = {x["seat_id"]: x for x in seats() if (x.get("pending") or {}).get("last") == "purge"}
+        how = OwnerAsk(raw_target, "purge" if a.purge else "retire", owner_unknown=False)
+        if m.seat is not None:
+            seat = reload_seat(m.seat["seat_id"])
+            if seat is None or seat["current"] != resolved_sid:
+                die("thread %s/%s changed before it could be retired; nothing was written"
+                    % (project.name, m.alias), EXIT_UNKNOWN)
+            release_refused(("seat", seat, resolved_sid), raw_target)
+            if a.purge and replayed_purge(purging, seat, "purged"):
+                return
+            ended = _retire_one(seat, a.purge, resolved_sid, how, thread_id=resolved_tid)
+        else:
+            release_refused(("member", project, m), raw_target)
+            ended = retire_member(project, m, a.purge, how=how, thread_id=resolved_tid)
+        board_after_end(ended, "purged" if a.purge else "retired")
+        return
+
+    # Non-@ target (alias, group/alias, short, or UUID)
+    if names_channel(raw_target) is not None:
+        die("stop-thread takes a single thread, not a channel (%s)" % raw_target, EXIT_UNKNOWN)
+    if mode == "halt":
+        seat, resolved_sid = _resolve_halt_target(raw_target)
+        check_not_caller_self(resolved_sid, resolved_thread(seat))
+        _halt_pinned(seat, resolved_sid, force=a.force)
+        return
+    purging = {x["seat_id"]: x for x in seats() if (x.get("pending") or {}).get("last") == "purge"}
+    target, bound = find_target(raw_target), None
+    if target[0] == "none" and (ended_hit := ended_target(raw_target)) is not None:
+        target, bound = ended_hit, ended_hit[2].thread
+    if target[0] == "none":
+        die("no thread matching '%s'" % raw_target, EXIT_UNKNOWN)
+    if target[0] == "seat":
+        seat = target[1]
+        resolved_sid = target[2] or seat["current"]
+        resolved_tid = resolved_thread(seat)
+        check_not_caller_self(resolved_sid, resolved_tid)
+        release_refused(target, raw_target)
+        if a.purge and replayed_purge(purging, seat, "purged"):
+            return
+        how = OwnerAsk(raw_target, "purge" if a.purge else "retire", owner_unknown=False)
+        ended = _retire_one(seat, a.purge, resolved_sid, how, thread_id=resolved_tid)
+    else:
+        project, m = target[1], target[2]
+        if not m.local:
+            die("thread %s/%s runs on %s — StopThread reaches local threads only; run `devcloud vm ssh %s -- sminos retire %s`"
+                % (project.name, m.alias, m.machine, m.machine, m.session), EXIT_UNKNOWN)
+        resolved_tid = bound or resolved_thread(m)
+        check_not_caller_self(m.session, resolved_tid)
+        release_refused(target, raw_target)
+        how = OwnerAsk(raw_target, "purge" if a.purge else "retire", owner_unknown=False)
+        ended = retire_member(project, m, a.purge, how=how, thread_id=resolved_tid)
+    board_after_end(ended, "purged" if a.purge else "retired")
 
 
 def cmd_send(a):
@@ -25024,7 +25209,7 @@ def build_parser():
     sub = p.add_subparsers(dest="cmd")
     # Hidden compatibility verb: `send` stays parseable for MAWS's `send --session <uuid>` and `codex:` only,
     # omitted from public subcommand choices, usage, and help.
-    sub.choices = sub._name_parser_map = _PublicChoices(("send",))
+    sub.choices = sub._name_parser_map = _PublicChoices(("send", "thread-worker", "thread-ack", "registry", "env", "stop-thread"))
 
     sp = sub.add_parser("spawn", add_help=False)
     sp.__class__ = _SpawnParser
@@ -25047,6 +25232,10 @@ def build_parser():
     sp.add_argument("--asked-from", default=None, metavar="JSON")
     sp.add_argument("--channel", action="append", default=None, metavar="CHANNEL")
     sp.add_argument("--no-channel", dest="no_channel", action="store_true")
+    sp.add_argument("--thread", action="store_true")
+    sp.add_argument("--subagent", default=None)
+    sp.add_argument("--within", type=float, default=None)
+    sp.add_argument("--host", default=None)
     sp.set_defaults(fn=cmd_spawn)
 
     hl = sub.add_parser("halt", add_help=False)
@@ -25431,6 +25620,31 @@ def build_parser():
     me.add_argument("field", nargs="?", default="")
     me.add_argument("values", nargs="*")
     me.set_defaults(fn=cmd_meta)
+
+    tw = sub.add_parser("thread-worker", add_help=False)
+    tw.add_argument("request")
+    tw.set_defaults(fn=lambda a: sibling_module("sminos_agent_threads").cmd_thread_worker(a))
+
+    ta = sub.add_parser("thread-ack", add_help=False)
+    ta.add_argument("request")
+    ta.set_defaults(fn=lambda a: sibling_module("sminos_agent_threads").cmd_thread_ack(a))
+
+    rg = sub.add_parser("registry", add_help=False)
+    rg.add_argument("input")
+    rg.set_defaults(fn=lambda a: sibling_module("sminos_registry").cmd_registry(a))
+
+    ev = sub.add_parser("env", add_help=False)
+    ev.add_argument("--include-retired", dest="include_retired", action="store_true")
+    ev.add_argument("--json", action="store_true")
+    ev.set_defaults(fn=lambda a: sibling_module("sminos_agent_threads").cmd_env(a))
+
+    st = sub.add_parser("stop-thread", add_help=False)
+    st.add_argument("--mode", required=True, choices=("halt", "retire"))
+    st.add_argument("--force", action="store_true")
+    st.add_argument("--purge", action="store_true")
+    st.add_argument("--from-agent", dest="from_agent", default="")
+    st.add_argument("target")
+    st.set_defaults(fn=cmd_stop_thread)
     return p
 
 
@@ -25461,6 +25675,9 @@ def stdin_body(a):
     text = raw.decode("utf-8", "replace")
     text = text[:-2] if text.endswith("\r\n") else text[:-1] if text.endswith("\n") else text
     if not text.strip():
+        if a.cmd == "spawn" and getattr(a, "thread", False):
+            setattr(a, field, "")
+            return
         die("%s -: no text on standard input" % a.cmd)
     setattr(a, field, text)
 
@@ -25514,6 +25731,10 @@ def main(argv=None):
         # A SessionStart hook's: the record hook beside it migrates, bounded;
         # a session's start never waits here on the registry's lock.
         cmd_guide(a)
+        return
+    if a.cmd == "thread-ack":
+        # Fast-return acknowledgment from SpawnThread mod: only touches spawns/.lock.
+        a.fn(a)
         return
     if a.cmd == "rpc-query":
         # A diagnostic: it reads the RPC ledger's file and changes nothing,

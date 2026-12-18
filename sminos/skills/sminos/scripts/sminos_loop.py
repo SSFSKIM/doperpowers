@@ -2181,6 +2181,7 @@ class Loop:
                     D.derive_duty()
                     D.bridge_duty()
                     D.override_duty()
+                    D.spawn_duty()
                     sminos.rotate_daemon_log()
                 elif isinstance(job, tuple) and job[0] in ("mirror", "archive"):
                     p = projects.get(job[1])
