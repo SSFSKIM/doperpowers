@@ -162,6 +162,20 @@ describe('tools-schema helpers', () => {
     expect(formatted).not.toContain('Message({ to: "@p1/87654321"')
   })
 
+  test('formatSearchResult uses the verified address, otherwise the full session instead of a colliding short', () => {
+    const row = { project: 'p1', session: SESSION, short: '1a000001', alias: 'lead', state: 'idle' }
+    const verified = formatSearchResult({ matches: [{ ...row, address: ' @p1/lead ' }] })
+    const quoted = formatSearchResult({ matches: [{ ...row, address: '@"p1/build lead"' }] })
+    expect(quoted).toContain('reach: Message({ to: "@\\"p1/build lead\\""')
+    expect(verified).toContain('reach: Message({ to: "@p1/lead"')
+    for (const match of [row, { ...row, address: ' ' }, { ...row, project_id: 'p1', project: 'Alpha' }]) {
+      const fallback = formatSearchResult({ matches: [match] })
+      expect(fallback).toContain(`reach: Message({ to: "@p1/${SESSION}"`)
+      expect(fallback).not.toContain('@p1/1a000001"')
+    }
+    expect(formatSearchResult({ matches: [{ ...row, project: undefined }] })).toContain(`reach: Message({ to: "@${SESSION}"`)
+  })
+
   test('formatSearchResult checks end independently of state, keeping stopped threads wakeable', () => {
     const row = { project_id: 'p1', short: '12345678', state: 'stopped' }
     expect(formatSearchResult({ matches: [row] })).toContain('reach: Message(')
@@ -299,6 +313,20 @@ describe('SpawnThread', () => {
     expect(runs.length).toBe(1) // no thread-ack called!
   })
 
+  test('refuses explicit blank or malformed launch options before invoking the CLI', async () => {
+    const { $, runs } = mockEngine()
+    for (const key of ['name', 'brief', 'host', 'cwd', 'model', 'effort', 'agent']) {
+      for (const value of ['  ', 42]) {
+        expect(denyOf(await runSpawnThread($, { prompt: 'Work', [key]: value }))).toContain(key)
+      }
+    }
+    expect(denyOf(await runSpawnThread($, { prompt: 'Work', worktree: '  ' }))).toContain('worktree')
+    for (const channel of [' ', [], ['ops', '  '], ['ops', 42]]) {
+      expect(denyOf(await runSpawnThread($, { prompt: 'Work', channel }))).toContain('channel')
+    }
+    expect(runs).toHaveLength(0)
+  })
+
   test('refuses plan mode, unaddressable subagent, host: "new", and channel+no_channel', async () => {
     const planEng = mockEngine({ mode: 'plan' })
     expect(denyOf(await runSpawnThread(planEng.$, { prompt: 'hi' }))).toContain('plan mode')
@@ -360,6 +388,17 @@ describe('Message', () => {
     expect(calls).toEqual([{ tool: 'SendMessage', input: { to: pinned, message: 'hi' } }])
     expect(runs.length).toBe(0)
   })
+
+  for (const pin of ['', ' [123456]']) {
+    test(`deduplicates ended agent${pin} and its own-session address without a second delivery via sminos`, async () => {
+      const { $, calls, runs } = mockEngine({ agents: [] })
+      const id = 'a1234567890abcdef'
+      const local = id + pin
+      okOf(await runMessage($, { to: [local, `@p1/${SESSION}.${id}`], message: 'hi' }))
+      expect(calls).toEqual([{ tool: 'SendMessage', input: { to: local, message: 'hi' } }])
+      expect(runs).toHaveLength(0)
+    })
+  }
 
   for (const address of ['parent1', `@p1/${SESSION}.parent1`]) {
     test(`deduplicates pinned lead and ${address} while preserving the pin on SendMessage`, async () => {

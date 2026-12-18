@@ -468,7 +468,7 @@ def cmd_thread(a):
         # Validate explicit channel names up front so typos fail cleanly before accepting.
         checked(sminos.channels_module().for_spawn, list(a.channel), route is None)
     if not runs:
-        duty(session=sid)
+        duty()
     rid = os.urandom(8).hex()
     rec = {
         "id": rid,
@@ -811,16 +811,39 @@ def vm_stop(o):
             "devcloud vm ssh %(m)s -- sminos retire %(s)s. " % {"m": o["machine"], "s": o["session"]})
 
 
-def conversation_now(rec):
+def conversation_now(rec, chain=None):
+    """Resolve the requester and collect continuation ids for outcome recovery.
+
+    A move can strand a continuation in the old project's log: the new
+    project's member has no former ids from before the move. Follow only
+    projected hand-offs (a session's own, unless it rejoined), never a
+    thread replacement, and never follow one for a subagent.
+    """
     home = sminos.known_project(rec["project"])
     tiers = ([home] if home is not None else []) + [p for p in sminos.org_scope() if home is None or p.id != home.id]
-    err = io.StringIO()
-    try:
-        with contextlib.redirect_stderr(err):
-            got = sminos.agent_member(tiers, rec["session"], follow_former=not rec.get("agent"))
-    except SystemExit as e:
-        return None, said(err.getvalue(), e)
-    return got if got is not None else (None, "not listed in any local project")
+    follow = not rec.get("agent")
+    if chain is None:
+        chain = set()
+    chain.add(rec["session"])
+    pending = [rec["session"]]
+    reason = "not listed in any local project"
+    for sid in pending:
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                got = sminos.agent_member(tiers, sid, follow_former=follow)
+        except SystemExit as e:
+            reason = said(err.getvalue(), e)
+        else:
+            if got is not None:
+                return got
+        if follow:
+            for p in tiers:
+                successor = sminos.view_of(p).info.get(sid, {}).get("to")
+                if successor and successor not in chain:
+                    chain.add(successor)
+                    pending.append(successor)
+    return None, reason
 
 
 def outcome_logs(rec, dest):
@@ -844,6 +867,7 @@ def outcome_logs(rec, dest):
 def told_in_log_strict(rec, logs, sessions):
     """An unread writer may hide an append. Unlike log_read, never infer absence from a partial read."""
     matches = []
+    saved_writer = (rec.get("tell_event") or {}).get("writer", "").replace("/", ".") + ".jsonl"
     for p in logs:
         directory = os.path.join(p.home, "log")
         try:
@@ -854,6 +878,11 @@ def told_in_log_strict(rec, logs, sessions):
             raise sminos.PositionsUnread("cannot list %s: %s" % (directory, err)) from err
         for name in sorted(names):
             if name.startswith(".") or not name.endswith(".jsonl"):
+                continue
+            # Reverse store_path's last separator; writer_session also recognizes
+            # private audience streams (session~digest) before tell_event was saved.
+            writer = "/".join(name[:-len(".jsonl")].rsplit(".", 1))
+            if name != saved_writer and sminos.writer_session(writer) not in sessions:
                 continue
             path = os.path.join(directory, name)
             try:
@@ -927,15 +956,21 @@ def tell_if_owed(rid):
 
 
 def tell(rec):
-    dest, member = conversation_now(rec)
+    sessions = set()
+    dest, member = conversation_now(rec, sessions)
     if dest is None:
         return {"error": "the conversation of session %s is not currently in a local project (%s)"
                 % (rec["session"][:8], member)}
     sid = member.session
-    sessions = {sid} if rec.get("agent") else {rec["session"], sid, *member.former}
+    sessions.add(sid)
+    if not rec.get("agent"):
+        sessions.update(member.former)
     try:
-        matches = told_in_log_strict(rec, outcome_logs(rec, dest), sessions)
         saved = rec.get("tell_event")
+        # append_outcome always persists its log before writing a message.
+        matches = []
+        if saved or rec.get("tell_logs"):
+            matches = told_in_log_strict(rec, outcome_logs(rec, dest), sessions)
         if saved and not any(p.id == saved["project"] and e["writer"] == saved["writer"]
                              and (saved["seq"] is None or e["seq"] == saved["seq"]) for p, e in matches):
             if saved["seq"] is None:  # accepted into the writer's queue, not yet in the log
@@ -948,10 +983,16 @@ def tell(rec):
             if sminos.writer_session(event["writer"]) == sid:
                 return deliver_outcome(project, member, event)
         for project, event in matches:
-            # A continuation can settle its predecessor's event as recorded without pushing it.
+            # A continuation can settle without pushing; a crash can leave a push
+            # unsettled. The transcript, not the old delivery prefix, proves arrival.
             old = sminos.writer_session(event["writer"])
-            record = sminos.delivered_load_strict(project, old)
-            if not sminos._owed([event], old, record) and sminos.frame_landed(project, old, event):
+            if sminos.frame_landed(project, old, event):
+                with contextlib.suppress(OSError, ValueError, sminos.PositionsUnread):
+                    with sminos.flocked(sminos.project_path(project, "delivered", sminos.reader_key(old) + ".lock")):
+                        record = sminos.delivered_load_strict(project, old)
+                        first = sminos._first_owed(old, event["writer"], sminos.log_read(project), record)
+                        if first and first["seq"] == event["seq"]:
+                            sminos.delivered_settle(project, old, event["writer"], event["seq"])
                 return {"event": sminos.event_ref(event)}
         event = append_outcome(rec, dest, member)
     except sminos.PositionsUnread as err:

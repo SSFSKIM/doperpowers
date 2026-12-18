@@ -280,6 +280,7 @@ class SubagentMessagingTests(unittest.TestCase):
         self.assertEqual(len(fb.received), 1)
         self.assertEqual(fb.received[0]["op"], "peer-tell")
         self.assertEqual(fb.received[0]["agentId"], "a1_sub")
+        self.assertEqual(fb.received[0]["session"], s_alice)
         self.assertTrue(fb.received[0].get("key", "").startswith(f"{self.proj.id}:"))
         # Fallback label stripped from subagent delivery, closed with Message reply hint
         self.assertNotIn("this message is for your subagent", fb.received[0]["text"])
@@ -319,6 +320,33 @@ class SubagentMessagingTests(unittest.TestCase):
         event = {"writer": sminos.writer_id(sender), "seq": 1,
                  "to": [{"thread": thread, "session": former, "agent": "a1"}]}
         self.assertTrue(channels.agent_stale(owing, event))
+
+    def test_channel_verdicts_settle_stale_agent_without_pushing_to_replacement(self):
+        former = "11111111-1111-4111-8111-111111111111"
+        successor = "22222222-2222-4222-8222-222222222222"
+        sender = "33333333-3333-4333-8333-333333333333"
+        inbox = self.add_live_session(self.proj, successor, "alice")
+        fb = self.add_bridge(successor, lambda req: (200, {"ok": True, "result": {"sent": True}}))
+        member = sminos.member_row(self.proj, successor)
+        owing = channels.Owing(self.proj2, former, successor, {}, self.proj, member, None)
+        for deliver, verdict in ((sminos.deliver_reach, "deliver"), (sminos.deliver_verdict, "peer")):
+            with self.subTest(verdict=verdict), mock.patch.object(channels, "still_owed", return_value=True):
+                event = sminos.log_append(self.proj2, sminos.writer_id(sender), "say", thread=sender,
+                                          to=[{"thread": former, "session": former, "agent": "a1"}], text="private")
+                self.assertEqual(deliver(self.proj2, member, event, verdict, owing=owing), "recorded")
+                self.assertTrue(sminos.settled_already(self.proj2, former, event["writer"], event["seq"]))
+        self.assertEqual(fb.received, [])
+        self.assertEqual(inbox.frames, [])
+
+    def test_routes_never_infer_an_agent_from_a_thread_alone(self):
+        former = "11111111-1111-4111-8111-111111111111"
+        successor = "22222222-2222-4222-8222-222222222222"
+        event = {"kind": "say", "writer": sminos.writer_id(former), "seq": 1,
+                 "to": [{"thread": former, "session": former, "agent": "a1"}]}
+        with mock.patch.object(control, "deliver_agent", return_value=True) as tell, \
+                mock.patch.object(sminos, "send_frame"):
+            control._routes({}, successor, "test", event, self.proj, False, None, thread=former)
+        tell.assert_not_called()
 
     def test_definite_refusal_falls_back_to_main_and_ambiguous_never_double_delivers(self):
         s_alice = "11111111-1111-4111-8111-111111111112"
@@ -678,6 +706,36 @@ class SubagentMessagingTests(unittest.TestCase):
         self.assertEqual(len(ib_alice.frames), 1)
         self.assertNotIn("this message is for your subagent", ib_alice.frames[0]["message"]["content"])
         self.assertIn("hello all three", ib_alice.frames[0]["message"]["content"])
+
+    def test_mixed_failure_reports_distinguish_both_agents_and_main(self):
+        alice = "11111111-1111-4111-8111-111111111114"
+        bob = "22222222-2222-4222-8222-222222222225"
+        self.add_live_session(self.proj, alice, "alice")
+        self.add_live_session(self.proj, bob, "bob")
+        for fault in ("deliver_next", "log_append", "say_into"):
+            with self.subTest(fault=fault), mock.patch.object(sminos, fault, side_effect=OSError("busy")):
+                rc, out, err = self.run_cli(
+                    "say", "--to", f"@{alice}.a", "--to", f"@{alice}.b", "--to", "@alice",
+                    "--require-session", "hello all three", sid=bob)
+                self.assertNotEqual(rc, 0, out + err)
+                self.assertCountEqual(re.findall(r"^(alice[^:]*):", out, re.M), ["alice.a", "alice.b", "alice"], out)
+
+    def test_find_json_address_reaches_the_match_despite_a_short_alias_collision(self):
+        alice = "11111111-1111-4111-8111-111111111114"
+        bob = "22222222-2222-4222-8222-222222222225"
+        self.add_live_session(self.proj, alice, "alice")
+        self.add_live_session(self.proj, bob, alice[:8])
+        answer = mock.Mock(text=json.dumps({"matches": [{"short": alice[:8], "why": "expert"}]}))
+        with mock.patch.object(sminos.sibling_module("sminos_fork"), "ask_model", return_value=answer):
+            rc, out, err = self.run_cli("find", "--json", "who is the expert?", sid=bob)
+        self.assertEqual(rc, 0, out + err)
+        [match] = json.loads(out)["matches"]
+
+        def target(tag):
+            return sminos.resolve_tag(self.proj, sminos.parse_to_tags([tag])[0])[1].session
+
+        self.assertEqual(target("@" + alice[:8]), bob)
+        self.assertEqual(target(match["address"]), alice)
 
     def test_channel_agent_address_routes_via_session_bound_project_log(self):
         s_alice = "11111111-1111-4111-8111-111111111115"

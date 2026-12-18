@@ -50,7 +50,7 @@ import {
 import { ROUTE_TABLES } from '../../hooks/mods/bridge-routes'
 import { BTW_FRAME, BTW_REFUSAL_WAIT_MS, NOTHING_TO_FORK } from '../../hooks/mods/bridge-btw'
 import { CONTROL_KEYS, OBSERVER_REASON, controlsOf } from '../../hooks/mods/bridge-controls'
-import { AGENT_REF_MAX, TELL_LINE, agentStopNote } from '../../hooks/mods/bridge-agent-ops'
+import { AGENT_REF_MAX, TELL_LINE, agentStopNote, peerTellAgent } from '../../hooks/mods/bridge-agent-ops'
 import { MEDIA_MOVED_REASON, MEDIA_RELOAD_REASON, MEDIA_WAKE_MS, mediaPrelude, mediaWakeText } from '../../hooks/mods/bridge-media'
 import { ENGINE_BODY_MAX, LIVE_MARKER, MESSAGE, NONCE, NOTE, SID, SOCK, STORED_MARKER, beneath, childArgv, harness, hello, line } from './bridge-harness'
 import { MOVED_RETRY_MS, MOVED_SOCKET_MS } from '../../hooks/mods/bridge-moved'
@@ -1613,6 +1613,30 @@ describe('peer-tell', () => {
     ])
   })
 
+  test('refuses a stale session before sending or acknowledging a cached delivery', async () => {
+    const h = harness()
+    await h.ready()
+    const request = { op: 'peer-tell', agentId: BG.id, text: 'once', key: 'proj:w:1:sid:a1', session: SID }
+    const successor = '6c000002-0000-4000-8000-00000000006c'
+    h.setSession(successor)
+    expect(await h.command(request)).toMatchObject({ ok: false, code: 'refused', error: 'session changed' })
+    expect(h.calls.filter((c) => c.op === 'send')).toHaveLength(0)
+    h.setSession(SID)
+    expect(await h.command(request)).toMatchObject({ ok: true, result: { sent: true } })
+    h.setSession(successor)
+    expect(await h.command(request)).toMatchObject({ ok: false, code: 'refused' })
+    expect(h.calls.filter((c) => c.op === 'send')).toHaveLength(1)
+  })
+
+  test('refuses peer-tell during /clear even while the engine still reports the old session', async () => {
+    const h = harness()
+    await h.ready()
+    await h.hook('session.end', {})(h.engine, { reason: 'clear', sessionId: SID }, async () => ({}))
+    // The bridge sends no more events after session.end; check the answer directly.
+    expect(await peerTellAgent(h.engine, BG.id, 'late', 'proj:w:1:sid:a1', SID)).toMatchObject({ ok: false, code: 'refused' })
+    expect(h.calls.filter((c) => c.op === 'send')).toHaveLength(0)
+  })
+
   test('deduplicates repeated peer-tell calls carrying the same delivery key', async () => {
     const h = harness({ agents: [BG] })
     await h.ready()
@@ -1670,6 +1694,8 @@ describe('peer-tell', () => {
       { agentId: BG.id, text: '' },
       { agentId: BG.id, text: '  \n' },
       { agentId: 123, text: 'hi' },
+      { agentId: BG.id, text: 'hi', session: '  ' },
+      { agentId: BG.id, text: 'hi', session: 42 },
     ]) {
       expect(await h.command({ op: 'peer-tell', ...bad })).toMatchObject({ ok: false, code: 'bad-request' })
     }

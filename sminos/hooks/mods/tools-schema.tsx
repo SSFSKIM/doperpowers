@@ -286,6 +286,8 @@ export function parseSubagentAddress(raw: string): { session: string; agent: str
   return m ? { session: m[1]!, agent: m[2]! } : null
 }
 
+type FindMatch = Record<string, unknown> & { address?: string; session?: string }
+
 /** Format `sminos find --json` output into model-readable matches with copyable @addresses. */
 export function formatSearchResult(parsed: Record<string, unknown>): string {
   const matches = Array.isArray(parsed.matches) ? parsed.matches : []
@@ -299,12 +301,18 @@ export function formatSearchResult(parsed: Record<string, unknown>): string {
     if (typeof item !== 'object' || item === null) {
       continue
     }
-    const m = item as Record<string, unknown>
+    const m = item as FindMatch
     const projId = typeof m.project_id === 'string' ? m.project_id : ''
     const projName = typeof m.project === 'string' ? m.project : projId
     const alias = typeof m.alias === 'string' ? m.alias : ''
     const short = typeof m.short === 'string' ? m.short : ''
-    const addr = projId && short ? `@${projId}/${short}` : alias ? `@${alias}` : short ? `@${short}` : '(unknown)'
+    const verified = typeof m.address === 'string' ? m.address.trim() : ''
+    const session = typeof m.session === 'string' ? m.session.trim() : ''
+    // Older CLIs don't verify short addresses. Prefer the project ID and the full session UUID.
+    const project = projId || projName
+    const qualified = project && (session || short) ? `@${project}/${session || short}` : ''
+    const bare = session || alias || short
+    const addr = verified || qualified || (bare ? `@${bare}` : '(unknown)')
     const machine = typeof m.machine === 'string' ? m.machine : ''
     const state = typeof m.state === 'string' ? m.state : ''
     const why = typeof m.why === 'string' ? m.why : ''
@@ -327,7 +335,7 @@ export function formatSearchResult(parsed: Record<string, unknown>): string {
     if (m.end || ['retired', 'gone', 'vacant'].includes(state)) {
       lines.push(`  status: ended/unreachable (${state || 'ended'})`)
     } else {
-      lines.push(`  reach: Message({ to: "${addr}", message: "..." })`)
+      lines.push(`  reach: Message({ to: ${JSON.stringify(addr)}, message: "..." })`)
     }
   }
   if (note) {

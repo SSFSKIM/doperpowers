@@ -10124,6 +10124,8 @@ def deliver_verdict(project, member, event, verdict, owing=None, word=None, log=
                     outcome = outcomes.REFUSED_WORDS
                     daemon_log(WORDS_REFUSED_SAID % (event_ref(e), project.name, session,
                                                      refused_key(project, session, e)))
+                elif o is not None and channels_module().agent_stale(o, e):
+                    outcome = "recorded"
                 elif o is None and stale_hold(record, session, e):
                     outcome = "recorded"   # held for a thread this session no longer fills: pushed to none
                 elif o is None and (unknown := held_unreadable(record, e)):
@@ -10803,6 +10805,8 @@ def deliver_reach(project, member, event, verdict, reason=None, owing=None, word
                     outcome = outcomes.REFUSED_REACH
                     daemon_log(REACH_REFUSED_SAID % (event_ref(e), project.name, session[:8],
                                                      reason or "no reason given", refused_key(project, session, e)))
+                elif o is not None and channels_module().agent_stale(o, e):
+                    outcome = "recorded"
                 elif o is None and stale_hold(record, session, e):
                     outcome = "recorded"   # held for a thread this session no longer fills: pushed to none
                 elif o is None and (unknown := held_unreadable(record, e)):
@@ -12348,6 +12352,12 @@ def record_copy(home, delivered):
     return c
 
 
+def recipient_name(r, label=None):
+    """Keep each loop's delivery report distinct even when several share a session."""
+    label = r["alias"] if label is None else label
+    return "%s.%s" % (label, r["agent"]) if r.get("agent") else label
+
+
 def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=None, failures_out=None):
     """Deliver a recorded say (`e`, in `dest`'s log) to its recipients, a
     line each, the recipient as `name` gives it: one of this machine's now
@@ -12376,7 +12386,7 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
         by_session = {m.session: m for m in members(dest)} if chans is None else {}
     held_for = []
 
-    def _deliver_one(r):
+    def _deliver_one(r, label):
         o = None
         if chans is None:
             member = by_session.get(r["session"])
@@ -12387,19 +12397,19 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             # once this machine's daemon has pushed it: ask for that now. A
             # stopped session its machine says it holds (X3) is said so.
             rline = remote_line(member)
-            print("%s: %s" % (name(r), rline or "recorded (on %s)" % member.machine))
+            print("%s: %s" % (label, rline or "recorded (on %s)" % member.machine))
             if remote_held(member):
                 held_for.append(r)
                 if failures_out is not None and why_of(member) == "read-only":
-                    failures_out.append((name(r), rline or "read-only"))
+                    failures_out.append((label, rline or "read-only"))
             nudge_daemon()
             return
         if chans is not None:
             o, why = chans.owing_for(dest, r.get("thread"))
             if why:
-                print("%s: %s" % (name(r), why))
+                print("%s: %s" % (label, why))
                 if failures_out is not None:
-                    failures_out.append((name(r), why))
+                    failures_out.append((label, why))
                 return
             member = o.member if o is not None else None
         unreadable_delivery = False
@@ -12429,7 +12439,7 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
                 and (not mine or mine[0].startswith("held:")):
             # This very event decided held, and still owed: why, as its writer's pass found it (T2's §5).
             why = hold_why(mine[0] if mine else first) or hold_now(session) or "starting"
-            print("%s: %s" % (name(r), held_line(why, session=session)))
+            print("%s: %s" % (label, held_line(why, session=session)))
             if why in HOLD_WORDS:
                 held_for.append(r)
             if why == "lane":
@@ -12440,45 +12450,46 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             said = woken.get(mine[0], mine[0])
             if r.get("agent"):
                 said = agent_line(e, session, r["agent"], mine[0], said, paths=result.get("agent_paths"))
-            print("%s: %s" % (name(r), said))
+            print("%s: %s" % (label, said))
             if failures_out is not None and mine[0] not in ("sent", "woken", "recorded", "delivered", HOLDER_AWAITING) \
                     and not str(mine[0]).startswith("held:"):
-                failures_out.append((name(r), str(mine[0])))
+                failures_out.append((label, str(mine[0])))
             return
         if any(ev["writer"] == writer and ev["seq"] == e["seq"] for ev in result.get("gated", ())):
             # This very event left to the endpoint by its pass, before the settlement's look: the endpoint's verdict
             # may have settled it by then (at once when daemon run's pass made it, sminos_executor).
-            print("%s: %s" % (name(r), WORDS_RECORDED))
+            print("%s: %s" % (label, WORDS_RECORDED))
             nudge_daemon()
             return
         if member and (settled_already(dest, session, writer, e["seq"]) if o is None
                        else e["seq"] <= _delivery(record(), writer)["settled"]):
-            pushed, said = settled_words(dest, session, e, name(r))
-            print("%s: %s" % (name(r), "sent (%s)" % said if pushed else said))
+            pushed, said = settled_words(dest, session, e, label)
+            print("%s: %s" % (label, "sent (%s)" % said if pushed else said))
             return
         if any(ev["writer"] == writer for ev in result.get("gated", ())):
-            print("%s: %s" % (name(r), WORDS_RECORDED))
+            print("%s: %s" % (label, WORDS_RECORDED))
             nudge_daemon()
             return
         # Use the LAST outcome for this writer: deliver_next processes ascending seqs and stops at the blocker.
         held = next((o_ for ev, o_ in reversed(result["outcomes"]) if ev["writer"] == writer), "")
-        print("%s: pending%s" % (name(r), " behind an earlier undelivered message (%s)" % held if held else ""))
+        print("%s: pending%s" % (label, " behind an earlier undelivered message (%s)" % held if held else ""))
         if failures_out is not None and (
             unreadable_delivery or member is None
             or (held and (held.startswith(("failed", "refused")) or held.endswith("?") or "read-only" in held))
         ):
-            failures_out.append((name(r), held or ("delivery record unreadable" if unreadable_delivery else "not found")))
+            failures_out.append((label, held or ("delivery record unreadable" if unreadable_delivery else "not found")))
 
     for r in recipients:
+        label = recipient_name(r, name(r))
         if failures_out is not None:
             try:
-                _deliver_one(r)
+                _deliver_one(r, label)
             except OSError as err:
                 print("%s: delivery uncertain (%s); recorded in %s — check before retrying"
-                      % (name(r), err, dest.name))
-                failures_out.append((name(r), str(err)))
+                      % (label, err, dest.name))
+                failures_out.append((label, str(err)))
         else:
-            _deliver_one(r)
+            _deliver_one(r, label)
     return held_for
 
 
@@ -12832,7 +12843,8 @@ def cmd_say_to(a, sid):
             failures.append(ex.code if isinstance(ex.code, int) and ex.code else 1)
         except OSError as ex:
             warn("say delivery error in %s: %s" % (dest.name, ex))
-            print("%s: delivery uncertain (%s) in %s — check before retrying" % (rec_ag["alias"], ex, dest.name))
+            print("%s: delivery uncertain (%s) in %s — check before retrying"
+                  % (recipient_name(rec_ag), ex, dest.name))
             failures.append(1)
 
     for cid in chan_order:
@@ -13110,11 +13122,11 @@ def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, s
                     m = _queued_member(r)
                     if m is not None and not m.local and remote_held(m) and why_of(m) == "read-only":
                         rline = remote_line(m) or "recorded: %s admits nothing from another machine, and refuses it there" % m.machine
-                        print("%s: %s" % (r["alias"], rline))
+                        print("%s: %s" % (recipient_name(r), rline))
                         if failures_out is not None:
-                            failures_out.append((r["alias"], rline))
+                            failures_out.append((recipient_name(r), rline))
                     else:
-                        print("%s: queued (%s)" % (r["alias"], dest.name))
+                        print("%s: queued (%s)" % (recipient_name(r), dest.name))
             return
         print("recorded %s in %s" % (event_ref(e), dest.name))
         recorded.append((e, rs))
@@ -13141,8 +13153,8 @@ def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, s
             except OSError as err:
                 warn("say could not be recorded in %s: %s" % (dest.name, err))
                 for r in rs:
-                    print("%s: not recorded (%s)" % (r["alias"], err))
-                    failures_out.append((r["alias"], str(err)))
+                    print("%s: not recorded (%s)" % (recipient_name(r), err))
+                    failures_out.append((recipient_name(r), str(err)))
                 continue
             appended(e, rs)
     else:
@@ -23505,7 +23517,8 @@ def _find_answers(a, question, timeout):
     found = found[:FIND_MATCHES_MAX]
     if a.json:
         print(json.dumps({"question": question, "corpus": entries,
-                          "matches": [{**member_json(m, p, private=False), "why": why} for p, m, why in found],
+                          "matches": [{**member_json(m, p, private=False), "address": row_address(m, p), "why": why}
+                                      for p, m, why in found],
                           "note": note, "dropped": dropped}, indent=2))
     else:
         for p, m, why in found:

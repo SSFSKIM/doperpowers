@@ -322,8 +322,7 @@ def _routes(peer, session, text, event, project, words, marker, thread=None):
     # A SpawnThread outcome event (SPAWN_MARK) is the session's own, told to its own loop: nobody to reply to.
     told = event is not None and bool(event.get(S.SPAWN_MARK))
     member_reply = origin is None and event is not None and S.is_channel_id(project)
-    agent = "" if event is None or reply or S.notice_of(event) else \
-        S.agent_of(event, session) or (S.agent_target(event, thread) or {}).get("agent", "")
+    agent = "" if event is None or reply or S.notice_of(event) else S.agent_of(event, session)
     if agent and marker is None and not (words if words is not None else S.owner_event(event)):
         # A peer's message for a subagent of this session (Phase 2 C3): into that subagent's queue through
         # the bridge's `peer-tell` with durable pre-handoff crash fence; definite non-delivery clears the
@@ -389,7 +388,7 @@ def deliver_agent(session, agent, text, project=None, event=None, thread=None):
         raise
     except (OSError, ValueError) as e:
         raise S.SendFailed("before", "could not persist pre-handoff fence for subagent %s: %s" % (agent, e))
-    body = {"op": "peer-tell", "agentId": agent, "text": text, "key": dkey}
+    body = {"op": "peer-tell", "session": session, "agentId": agent, "text": text, "key": dkey}
     try:
         r = post_command(sock, body, AGENT_WAIT_MS)
     except Unanswered as e:

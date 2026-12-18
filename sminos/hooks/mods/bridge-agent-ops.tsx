@@ -219,12 +219,20 @@ const PEER_AGENT_ID = /^[A-Za-z0-9_-]{1,64}$/
 const PEER_KEY_MAX = 256
 const PEER_KEY_RE = /^[^\u0000-\u001f\u007f]{1,256}$/
 
-export async function peerTellAgent($: EngineInterface, agentId: unknown, text: unknown, key?: unknown): Promise<Answer> {
+export async function peerTellAgent($: EngineInterface, agentId: unknown, text: unknown, key?: unknown, expectedSession?: unknown): Promise<Answer> {
   if (typeof agentId !== 'string' || !PEER_AGENT_ID.test(agentId) || typeof text !== 'string' || text.trim() === '') {
     return { ok: false, error: 'peer-tell needs an agent id and the text', code: 'bad-request' }
   }
   if (key !== undefined && (typeof key !== 'string' || !PEER_KEY_RE.test(key))) {
     return { ok: false, error: 'peer-tell key must be a printable string (1..256 chars)', code: 'bad-request' }
+  }
+  if (expectedSession !== undefined && (typeof expectedSession !== 'string' || expectedSession.trim() === '')) {
+    return { ok: false, error: 'peer-tell session must be a non-empty string', code: 'bad-request' }
+  }
+  // /clear can leave the old child alive while the engine already serves the successor.
+  // Check isEnding after the id read; don't yield again before deduplication and send.
+  if ((expectedSession !== undefined && (await $.session.id()) !== expectedSession) || state.isEnding) {
+    return { ok: false, error: 'session changed', code: 'refused' }
   }
   const { peerKeys, peerInFlight } = state
   if (key !== undefined && peerKeys.has(key)) {

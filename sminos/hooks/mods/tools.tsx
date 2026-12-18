@@ -159,56 +159,39 @@ export async function runSpawnThread($: EngineInterface, e: SpawnThreadInput, si
   if (typeof e.prompt !== 'string' || e.prompt.trim() === '') {
     return { deny: 'SpawnThread requires a non-empty prompt.' }
   }
-  const hasChannel =
-    (typeof e.channel === 'string' && e.channel.trim() !== '') ||
-    (Array.isArray(e.channel) && e.channel.some((c) => typeof c === 'string' && c.trim() !== ''))
-  if (e.no_channel === true && hasChannel) {
-    return { deny: 'SpawnThread: channel and no_channel cannot be combined.' }
-  }
-  const host = typeof e.host === 'string' ? e.host.trim() : ''
-  if (host.toLowerCase() === 'new') {
-    return { deny: 'SpawnThread does not create VMs: run `devcloud vm up --enroll` in Bash, then pass the new VM name as `host`.' }
-  }
-
   const argv: string[] = [cli($), 'spawn', '--thread', '--within', String(THREAD_WITHIN_S)]
-  if (typeof e.name === 'string' && e.name.trim() !== '') {
-    argv.push('--alias', e.name.trim())
-  }
-  if (typeof e.brief === 'string' && e.brief.trim() !== '') {
-    argv.push('--brief', e.brief.trim())
-  }
-  if (host !== '') {
-    argv.push('--host', host)
-  }
-  if (typeof e.cwd === 'string' && e.cwd.trim() !== '') {
-    argv.push('--cwd', e.cwd.trim())
+  for (const key of ['name', 'brief', 'host', 'cwd', 'model', 'effort', 'agent'] as const) {
+    const value = e[key]
+    if (value === undefined) continue
+    if (typeof value !== 'string' || !value.trim()) {
+      return { deny: `SpawnThread: ${key} cannot be blank.` }
+    }
+    if (key === 'host' && value.trim().toLowerCase() === 'new') {
+      return { deny: 'SpawnThread does not create VMs: run `devcloud vm up --enroll` in Bash, then pass the new VM name as `host`.' }
+    }
+    argv.push(key === 'name' ? '--alias' : `--${key}`, value.trim())
   }
   if (e.worktree === true) {
     argv.push('--worktree-auto')
-  } else if (typeof e.worktree === 'string' && e.worktree.trim() !== '') {
+  } else if (typeof e.worktree === 'string') {
+    if (!e.worktree.trim()) return { deny: 'SpawnThread: worktree name cannot be blank.' }
     argv.push('--worktree', e.worktree.trim())
   }
-  if (typeof e.channel === 'string' && e.channel.trim() !== '') {
-    argv.push('--channel', e.channel.trim())
-  } else if (Array.isArray(e.channel)) {
-    for (const c of e.channel) {
-      if (typeof c !== 'string' || c.trim() === '') {
-        return { deny: 'SpawnThread: channel array entries must be non-empty strings.' }
+  if (e.channel !== undefined) {
+    if (e.no_channel === true) {
+      return { deny: 'SpawnThread: channel and no_channel cannot be combined.' }
+    }
+    const channels = Array.isArray(e.channel) ? e.channel : [e.channel]
+    if (!channels.length) return { deny: 'SpawnThread: channel cannot be empty.' }
+    for (const channel of channels) {
+      if (typeof channel !== 'string' || !channel.trim()) {
+        return { deny: 'SpawnThread: channel entries must be non-empty strings.' }
       }
-      argv.push('--channel', c.trim())
+      argv.push('--channel', channel.trim())
     }
   }
   if (e.no_channel === true) {
     argv.push('--no-channel')
-  }
-  if (typeof e.model === 'string' && e.model.trim() !== '') {
-    argv.push('--model', e.model.trim())
-  }
-  if (typeof e.effort === 'string' && e.effort.trim() !== '') {
-    argv.push('--effort', e.effort.trim())
-  }
-  if (typeof e.agent === 'string' && e.agent.trim() !== '') {
-    argv.push('--agent', e.agent.trim())
   }
   if (e.agentId !== undefined) {
     argv.push('--subagent', e.agentId)
@@ -263,34 +246,35 @@ function validSelector(raw: unknown): raw is string {
   return typeof raw === 'string' && raw.split(',').every((part) => part.trim() !== '')
 }
 
-function resolveLocalEndpoint(raw: string, agents: AgentInfo[], callerAgentId: string | undefined): { to: string; key: string } | { error: string } {
+function resolveLocalEndpoint(raw: string, agents: AgentInfo[], callerAgentId: string | undefined): { to: string; agentId: string | null } | { error: string } {
   if (raw === 'parent') {
     if (callerAgentId === undefined) {
       return { error: 'Cannot message "parent" from the main session (there is no parent loop).' }
     }
     const self = agents.find((a) => a.id === callerAgentId)
     const target = self?.parentId ?? 'main'
-    return { to: target, key: target === 'main' ? 'local:main' : `local:agent:${target}` }
+    return { to: target, agentId: target === 'main' ? null : target }
   }
   if (raw === 'main') {
     if (callerAgentId === undefined) {
       return { error: 'Cannot message "main" from the main session.' }
     }
-    return { to: 'main', key: 'local:main' }
+    return { to: 'main', agentId: null }
   }
   // Match resume-agent's pin suffix for identity only. SendMessage needs the original spelling.
   const base = raw.replace(/\s+\[[a-z0-9]+\]$/i, '').trim()
   for (const address of base === raw ? [raw] : [raw, base]) {
     const agent = agents.find((a) => a.id === address) ?? agents.find((a) => a.teammateId === address)
     if (agent) {
-      return { to: raw, key: `local:agent:${agent.id}` }
+      return { to: raw, agentId: agent.id }
     }
     const byName = agents.filter((a) => a.name === address)
     if (byName.length === 1) {
-      return { to: raw, key: `local:agent:${byName[0]!.id}` }
+      return { to: raw, agentId: byName[0]!.id }
     }
   }
-  return { to: raw, key: `local:raw:${base}` }
+  // An ended agent may be absent from the list but still revivable by ID from disk.
+  return { to: raw, agentId: base }
 }
 
 async function sminosHintForBareName($: EngineInterface, session: string, bareName: string): Promise<string> {
@@ -491,20 +475,16 @@ export async function runMessage($: EngineInterface, e: MessageInput) {
 
   // Resolve and deduplicate local recipients up front.
   const agents = localRaw.length > 0 ? await $.agent.list() : []
-  const localPlan: Array<{ raw: string; to: string; key: string }> = []
-  const seenLocalKeys = new Set<string>()
-  const localAgentIds = new Set<string>()
+  const localPlan: Array<{ raw: string; to: string }> = []
+  const localAgentIds = new Set<string | null>() // null is the main loop
   for (const raw of localRaw) {
     const resolved = resolveLocalEndpoint(raw, agents, e.agentId)
     if ('error' in resolved) {
       return { deny: resolved.error }
     }
-    if (!seenLocalKeys.has(resolved.key)) {
-      seenLocalKeys.add(resolved.key)
-      localPlan.push({ raw, to: resolved.to, key: resolved.key })
-      if (resolved.key.startsWith('local:agent:')) {
-        localAgentIds.add(resolved.key.slice('local:agent:'.length))
-      }
+    if (!localAgentIds.has(resolved.agentId)) {
+      localAgentIds.add(resolved.agentId)
+      localPlan.push({ raw, to: resolved.to })
     }
   }
 
