@@ -18429,7 +18429,7 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
                 if mroot:
                     wt_cm = wt_mod.worktree_lock(os.path.join(root(), "locks"), mroot, worktree)
                     wt_cm.__enter__()
-                launch_cwd, wt_managed = wt_mod.make(cwd, worktree, settings, refused_fn=lambda p: read_refused(p) or git_refused(p))
+                launch_cwd, wt_managed = wt_mod.make(cwd, worktree, settings, refused_fn=read_refused)
                 wt_token = wt_mod.read_token(launch_cwd) if wt_managed else ""
             except wt_mod.Refused as e:
                 if wt_cm is not None:
@@ -18442,7 +18442,7 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
                 raise
     else:
         # Serialize ordinary spawns inside a managed checkout with `retire` on that same checkout.
-        mroot, wt_in = wt_mod.managed_checkout_of(cwd, refused_fn=lambda p: read_refused(p) or git_refused(p))
+        mroot, wt_in = wt_mod.managed_checkout_of(cwd, refused_fn=read_refused)
         if mroot and wt_in:
             wt_cm = wt_mod.worktree_lock(os.path.join(root(), "locks"), mroot, wt_in)
             wt_cm.__enter__()
@@ -21700,8 +21700,8 @@ def _retire_worktree_note(s, pre_thread=None):
     cwd = str(s.get("cwd") or "")
     if not cwd:
         return "  NOTE: work is on branch %s — merge or remove its worktree yourself." % branch
-    refused_fn = lambda path: read_refused(path) or git_refused(path)  # noqa: E731
-    if refused_fn(cwd):
+    refused_fn = read_refused
+    if read_refused(cwd) or git_refused(cwd):
         return ("  NOTE: its worktree %s is left in place: %s is in a protected folder this process may not read; "
                 "its branch %s is kept." % (cwd, cwd, branch))
     mroot = wt_mod.main_root_or(cwd)

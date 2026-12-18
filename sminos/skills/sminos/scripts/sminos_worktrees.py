@@ -99,9 +99,57 @@ def _read_text(path):
 
 
 def _parse_head_branch(head_text):
-    if head_text.startswith("ref: refs/heads/"):
-        return head_text[len("ref: refs/heads/"):]
+    text = str(head_text or "").strip()
+    if text.startswith("ref: "):
+        text = text[len("ref: "):].strip()
+    if text.startswith("refs/heads/"):
+        return text[len("refs/heads/"):]
     return ""
+
+
+def _gitdir_branch(gdir):
+    """Current branch name of the checkout whose private gitdir is `gdir`,
+    read via `git --git-dir <gdir> symbolic-ref -q HEAD` (works in both `files`
+    and `reftable` ref formats without running global `git worktree list`, and
+    compares full `refs/heads/...` so a tag with the branch name never collides)."""
+    if not gdir or not os.path.isdir(gdir):
+        return ""
+    p = git(gdir, "--git-dir", gdir, "symbolic-ref", "-q", "HEAD")
+    if p.returncode == 0:
+        return _parse_head_branch(p.stdout.strip())
+    return ""
+
+
+def _path_refused(path, refused_fn):
+    """Lexically check `path` and every symlink target along its ancestors with
+    `refused_fn` BEFORE descending into or statting a protected target."""
+    if refused_fn is None or not path:
+        return False
+    if refused_fn(path):
+        return True
+    cur = os.path.abspath(path)
+    parts = []
+    while True:
+        head, tail = os.path.split(cur)
+        if not tail:
+            break
+        parts.append(tail)
+        cur = head
+    built = cur
+    for part in reversed(parts):
+        built = os.path.join(built, part)
+        if refused_fn(built):
+            return True
+        if os.path.islink(built):
+            try:
+                target = os.readlink(built)
+            except OSError:
+                return True
+            resolved = target if os.path.isabs(target) else os.path.normpath(os.path.join(os.path.dirname(built), target))
+            if refused_fn(resolved):
+                return True
+            built = resolved
+    return False
 
 
 def common_git_dir_of(cwd):
@@ -135,15 +183,18 @@ def main_root(cwd):
     # Standard repository: <main_root>/.git
     if os.path.basename(cgd) == ".git":
         return os.path.dirname(cgd)
-    # Separate git dir / submodule: check core.worktree, else show-toplevel when inside main checkout
+    # Separate git dir / submodule: check core.worktree, else only trust --show-toplevel when cwd IS the main checkout
     wt_cfg = git(cgd, "--git-dir", cgd, "config", "--get", "core.worktree")
     if wt_cfg.returncode == 0 and wt_cfg.stdout.strip():
         raw = wt_cfg.stdout.strip()
         return raw if os.path.isabs(raw) else os.path.abspath(os.path.join(cgd, raw))
-    top = git(cwd, "rev-parse", "--show-toplevel")
-    if top.returncode == 0 and top.stdout.strip():
-        return top.stdout.strip()
-    raise Refused("%s is in a bare repository, which has no main checkout to put .claude/worktrees under" % cwd)
+    gd = git_dir_of(cwd)
+    if gd and same(gd, cgd):
+        top = git(cwd, "rev-parse", "--show-toplevel")
+        if top.returncode == 0 and top.stdout.strip():
+            return top.stdout.strip()
+    raise Refused("%s is a linked worktree of a separate git directory whose main checkout cannot be determined "
+                  "(core.worktree is unset)" % cwd)
 
 
 def registered_worktrees(root, refused_fn=None):
@@ -171,12 +222,11 @@ def registered_worktrees(root, refused_fn=None):
             continue
         gd_path = raw_gd if os.path.isabs(raw_gd) else os.path.abspath(os.path.join(gdir, raw_gd))
         wt_path = os.path.dirname(gd_path) if os.path.basename(gd_path) == ".git" else gd_path
-        if refused_fn is not None and refused_fn(wt_path):
+        if _path_refused(wt_path, refused_fn):
             continue
-        head = _read_text(os.path.join(gdir, "HEAD"))
         lock_file = os.path.join(gdir, "locked")
         locked = _read_text(lock_file) if os.path.lexists(lock_file) else None
-        out.append({"path": wt_path, "branch": _parse_head_branch(head), "locked": locked,
+        out.append({"path": wt_path, "branch": _gitdir_branch(gdir), "locked": locked,
                     "gitdir": gdir, "bare": False, "prunable": False})
     return out
 
@@ -193,8 +243,7 @@ def worktrees(cwd):
         mroot = cgd if bare else main_root(cwd)
     except Refused:
         return None
-    head = _read_text(os.path.join(cgd, "HEAD"))
-    main_entry = {"path": mroot, "branch": _parse_head_branch(head), "locked": None,
+    main_entry = {"path": mroot, "branch": _gitdir_branch(cgd), "locked": None,
                   "gitdir": cgd, "bare": bare, "prunable": False}
     return [main_entry] + registered_worktrees(mroot)
 
@@ -248,9 +297,9 @@ def entry(root, path, refused_fn=None):
     for t in registered_worktrees(root, refused_fn=refused_fn):
         if same(t["path"], path):
             return t
-    if not (refused_fn is not None and refused_fn(root)) and same(root, path):
+    if not _path_refused(root, refused_fn) and same(root, path):
         cgd = common_git_dir_of(root)
-        return {"path": root, "branch": _parse_head_branch(_read_text(os.path.join(cgd, "HEAD"))) if cgd else "",
+        return {"path": root, "branch": _gitdir_branch(cgd) if cgd else "",
                 "locked": None, "gitdir": cgd, "bare": False, "prunable": False}
     return None
 
@@ -384,31 +433,53 @@ def _rel_under(child, parent):
     return ""
 
 
+def _lexical_worktree_ancestor(cwd):
+    """Scan lexical path components of `cwd` for `<repo>/.claude/worktrees/<name>(/.*)?`
+    so an interrupted checkout whose `.git` pointer is missing or broken still resolves
+    to its parent repository and worktree name without relying on git inside `cwd`."""
+    parts = os.path.normpath(os.path.abspath(cwd)).split(os.sep)
+    for i in range(len(parts) - 2):
+        if parts[i] == ".claude" and parts[i + 1] == "worktrees" and parts[i + 2]:
+            parent = os.sep.join(parts[:i]) or os.sep
+            return parent, parts[i + 2]
+    return "", ""
+
+
 def managed_checkout_of(cwd, refused_fn=None):
     """If `cwd` lies inside a managed checkout under `<main_root>/.claude/worktrees/`
-    (even when `.claude/worktrees` is a symlink to another directory), return
-    `(main_root, name)` using targeted git queries on `cwd` alone — never running
-    `git worktree list` or probing unrelated linked worktrees."""
-    if not cwd or (refused_fn is not None and refused_fn(cwd)):
+    (even when `.claude/worktrees` is a symlink or the checkout's `.git` pointer is
+    broken from an interrupted setup), return `(main_root, name)` using targeted git
+    queries and lexical protected-path checks — never running `git worktree list` or
+    descending into symlink targets that `refused_fn` rejects."""
+    if not cwd or _path_refused(cwd, refused_fn):
         return "", ""
     mroot = main_root_or(cwd)
-    if not mroot or (refused_fn is not None and refused_fn(mroot)):
+    if not mroot:
+        # Broken `.git` pointer or pre-git interrupted checkout: recover from lexical ancestry.
+        cand_repo, cand_name = _lexical_worktree_ancestor(cwd)
+        if cand_repo and cand_name and not _path_refused(cand_repo, refused_fn):
+            mroot = main_root_or(cand_repo)
+            if mroot and not _path_refused(mroot, refused_fn):
+                wt_base = os.path.join(mroot, SUFFIX)
+                if not _path_refused(wt_base, refused_fn):
+                    return os.path.realpath(mroot), cand_name
+        return "", ""
+    if _path_refused(mroot, refused_fn):
         return "", ""
     wt_base = os.path.join(mroot, SUFFIX)
-    if refused_fn is not None and refused_fn(wt_base):
+    if _path_refused(wt_base, refused_fn):
         return "", ""
     if not os.path.isdir(wt_base):
         return "", ""
     wt_base_real = os.path.realpath(wt_base)
-    if refused_fn is not None and refused_fn(wt_base_real):
+    if _path_refused(wt_base_real, refused_fn):
         return "", ""
     top_p = git(cwd, "rev-parse", "--show-toplevel")
     top = top_p.stdout.strip() if top_p.returncode == 0 else ""
-    if top and not (refused_fn is not None and refused_fn(top)) and inside(top, wt_base_real) and not same(top, wt_base_real):
+    if top and not _path_refused(top, refused_fn) and inside(top, wt_base_real) and not same(top, wt_base_real):
         rel = _rel_under(top, wt_base_real)
         if rel and rel not in (".", "..") and not rel.startswith(".." + os.sep):
             return os.path.realpath(mroot), rel
-    # Also catch directories inside `.claude/worktrees/<name>` whose `.git` pointer is missing/broken
     if inside(cwd, wt_base_real) and not same(cwd, wt_base_real):
         rel = _rel_under(cwd, wt_base_real)
         first = rel.split(os.sep, 1)[0] if rel else ""
@@ -448,28 +519,36 @@ def make(cwd, name, settings_file="", refused_fn=None):
     clears it only after setup and creation-token write succeed, rolls back on
     failure, and refuses interrupted/unreadable checkouts on retry."""
     root = main_root(cwd)
+    wt_base = os.path.join(root, SUFFIX)
     path, branch = path_of(root, name), branch_of(name)
+    if _path_refused(wt_base, refused_fn) or _path_refused(path, refused_fn):
+        raise Refused("%s is in a protected folder this process may not access" % path)
     e = entry(root, path, refused_fn=refused_fn)
     if e is not None and os.path.isdir(e["path"]):
         ep = e["path"]
+        if _path_refused(ep, refused_fn):
+            raise Refused("%s is in a protected folder this process may not access" % ep)
         if is_initializing(ep, root=root, name=name):
             raise Refused("%s is an incomplete worktree left by an interrupted setup: remove it with "
                           "`git worktree remove --force %s` and retry" % (ep, ep))
         if e["branch"] != branch:
             raise Refused("%s is a worktree on %s, not %s: it is not this thread's to reuse; give another --worktree, or "
                           "move it" % (ep, e["branch"] or "a detached HEAD", branch))
-        # Verify the directory on disk is genuinely this intact checkout (not missing .git / prunable / corrupted).
+        # Verify the directory on disk is genuinely this intact checkout with a valid commit and readable index.
         if not os.path.lexists(os.path.join(ep, ".git")):
-            raise Refused("%s is registered as a worktree, but its .git pointer is missing: remove it with "
-                          "`git worktree remove --force %s` and retry" % (ep, ep))
+            raise Refused("%s is registered as a worktree, but its .git pointer is missing: inspect it (or remove it "
+                          "once verified) before retrying" % ep)
         top_p = git(ep, "rev-parse", "--show-toplevel")
         actual_gd = git_dir_of(ep)
-        head_p = git(ep, "symbolic-ref", "--short", "-q", "HEAD")
+        head_p = git(ep, "symbolic-ref", "-q", "HEAD")
+        commit_p = git(ep, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+        index_p = git(ep, "status", "--porcelain", "--untracked-files=no")
         if (top_p.returncode != 0 or not same(top_p.stdout.strip(), ep)
                 or not actual_gd or (e.get("gitdir") and not same(actual_gd, e["gitdir"]))
-                or head_p.returncode != 0 or head_p.stdout.strip() != branch):
-            raise Refused("%s is registered for %s, but its checkout is corrupted or unreadable: remove it with "
-                          "`git worktree remove --force %s` and retry" % (ep, branch, ep))
+                or head_p.returncode != 0 or head_p.stdout.strip() != "refs/heads/%s" % branch
+                or commit_p.returncode != 0 or index_p.returncode != 0):
+            raise Refused("%s is registered for %s, but its checkout, branch commit, or git index is unreadable: "
+                          "inspect it before retrying" % (ep, branch))
         return ep, False
     if os.path.lexists(path):
         raise Refused("%s is there and is no worktree of %s: move it, or give another --worktree" % (path, root))
@@ -620,7 +699,7 @@ def retired_note(seat, stopped, others=(), unread=(), threads=(), threads_unread
     branch = branch_of(name)
     kept = "  NOTE: work is on branch %s — merge or remove its worktree yourself." % branch
     cwd = str(seat.get("cwd") or "")
-    if refused_fn is not None and cwd and refused_fn(cwd):
+    if cwd and _path_refused(cwd, refused_fn):
         return ("  NOTE: its worktree %s is left in place: %s is in a protected folder this process may not read; "
                 "its branch %s is kept." % (cwd, cwd, branch))
     if locked_root:
@@ -684,14 +763,14 @@ def retired_note(seat, stopped, others=(), unread=(), threads=(), threads_unread
         paths = _collect_paths("seat", o, base)
         matched = False
         for p in paths:
-            if refused_fn is not None and refused_fn(p):
+            if _path_refused(p, refused_fn):
                 protected_users.append(label)
                 continue
             if inside(p, path):
                 matched = True
         if not matched and safe_name(str(o.get("worktree") or "")) == safe_name(name) and o.get("cwd"):
             ocwd = str(o["cwd"])
-            if refused_fn is not None and refused_fn(ocwd):
+            if _path_refused(ocwd, refused_fn):
                 protected_users.append(label)
             elif os.path.isdir(ocwd) and same(main_root_or(ocwd), root):
                 matched = True
@@ -710,7 +789,7 @@ def retired_note(seat, stopped, others=(), unread=(), threads=(), threads_unread
         base.append(t.get("cwd"))
         paths = _collect_paths("thread", t, base)
         for p in paths:
-            if refused_fn is not None and refused_fn(p):
+            if _path_refused(p, refused_fn):
                 protected_users.append(label)
                 continue
             if inside(p, path):

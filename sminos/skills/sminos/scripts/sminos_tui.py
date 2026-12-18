@@ -364,6 +364,27 @@ def first_line(p):
     return out.splitlines()[0] if out else "rc=%d" % p.returncode
 
 
+def format_send_outcome(p):
+    """Format the TUI flash/action message from `sminos say --to`, surfacing the
+    recipient outcome line instead of only the leading `recorded ...` receipt, and
+    distinguishing recorded-but-failed sends from pre-write `nothing was sent` refusals."""
+    out_lines = [ln.strip() for ln in (p.stdout or "").splitlines() if ln.strip()]
+    err_lines = [ln.strip() for ln in (p.stderr or "").splitlines() if ln.strip()]
+    outcome_lines = [ln for ln in out_lines if not ln.startswith("recorded ") and ln != "nothing was sent"]
+    if p.returncode == 0:
+        if outcome_lines:
+            return outcome_lines[-1]
+        return out_lines[-1] if out_lines else (err_lines[-1] if err_lines else "sent")
+    if "nothing was sent" in out_lines:
+        reason = err_lines[-1] if err_lines else "nothing was sent"
+        return "not sent: %s" % reason
+    detail = (outcome_lines[-1] if outcome_lines
+              else err_lines[-1] if err_lines
+              else out_lines[-1] if out_lines
+              else "rc=%d" % p.returncode)
+    return "send failed (rc=%d): %s" % (p.returncode, detail)
+
+
 class HeadlessActions:
     """Records decisions instead of touching tmux; `send` still runs the real
     `sminos say --to` so a socket stand-in can assert delivery."""
@@ -386,7 +407,7 @@ class HeadlessActions:
     def send(self, node, text):
         try:
             p = subprocess.run(send_argv(node, text), input=text, capture_output=True, text=True, timeout=60)
-            line, rc = first_line(p), p.returncode
+            line, rc = format_send_outcome(p), p.returncode
         except (OSError, subprocess.SubprocessError) as e:
             line, rc = str(e), -1
         self.state["actions"].append("send %s %s → rc=%d %s" % (node["label"], text, rc, line))
@@ -442,7 +463,7 @@ class RealActions:
         def go():
             try:
                 p = subprocess.run(argv, input=text, capture_output=True, text=True, timeout=60)
-                st["events"].put(("flash", first_line(p)))
+                st["events"].put(("flash", format_send_outcome(p)))
             except (OSError, subprocess.SubprocessError) as e:
                 st["events"].put(("flash", "send failed: %s" % e))
         threading.Thread(target=go, daemon=True).start()

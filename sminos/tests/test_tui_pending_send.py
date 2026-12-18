@@ -116,5 +116,24 @@ class PendingSend(unittest.TestCase):
                 self.assert_not_sent()
 
 
+
+    def test_format_send_outcome_surfaces_recipient_outcome_and_failures(self):
+        ok = subprocess.CompletedProcess([], 0, "recorded host/human:1 in alpha\nalice: sent\n", "")
+        self.assertEqual(tui.format_send_outcome(ok), "alice: sent")
+
+        ro = subprocess.CompletedProcess(
+            [], 5,
+            "recorded host/human:1 in alpha\nrem: recorded: other admits nothing from another machine, and refuses it there\n",
+            "",
+        )
+        self.assertEqual(
+            tui.format_send_outcome(ro),
+            "send failed (rc=5): rem: recorded: other admits nothing from another machine, and refuses it there",
+        )
+
+        refused = subprocess.CompletedProcess([], 4, "nothing was sent\n", "sminos: no member @ghost\n")
+        self.assertEqual(tui.format_send_outcome(refused), "not sent: sminos: no member @ghost")
+
+
 if __name__ == "__main__":
     unittest.main()

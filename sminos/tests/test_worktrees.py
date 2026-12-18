@@ -614,5 +614,62 @@ class Retired(Repo):
         self.assertEqual(wt.managed_checkout_of(sym_wt), (os.path.realpath(ext_repo), "sym1"))
 
 
+    def test_round4_protected_symlink_tag_collision_separate_gitdir_corrupt_index_and_broken_ptr(self):
+        # 1. Symlinked .claude/worktrees -> protected folder is rejected by both make() and managed_checkout_of()
+        prot_repo = os.path.join(self.tmp, "prot-repo")
+        os.makedirs(prot_repo)
+        git(prot_repo, "init", "-q")
+        commit(prot_repo, "init")
+        prot_pool = os.path.join(self.tmp, "Documents", "wt-pool")
+        os.makedirs(prot_pool)
+        os.makedirs(os.path.join(prot_repo, ".claude"), exist_ok=True)
+        os.symlink(prot_pool, os.path.join(prot_repo, ".claude", "worktrees"))
+        refused = lambda p: "Documents" in p  # noqa: E731
+        with self.assertRaises(wt.Refused) as cm:
+            wt.make(prot_repo, "secret", refused_fn=refused)
+        self.assertIn("protected folder", str(cm.exception))
+        self.assertFalse(os.path.exists(os.path.join(prot_pool, "secret")))
+        self.assertEqual(wt.managed_checkout_of(prot_repo, refused_fn=refused), ("", ""))
+
+        # 2. Tag sharing the branch name (`worktree-tagtest`) does not break reuse (full refs/heads/ check)
+        tag_wt, _ = wt.make(self.work, "tagtest")
+        git(self.work, "tag", "worktree-tagtest", "HEAD")
+        self.assertEqual(wt.make(self.work, "tagtest"), (tag_wt, False))
+
+        # 3. Corrupted private git index refuses reuse cleanly without recommending --force
+        idx_wt, _ = wt.make(self.work, "badidx")
+        idx_gd = wt.git_dir_of(idx_wt)
+        idx_file = os.path.join(idx_gd, "index")
+        with open(idx_file, "rb") as f:
+            orig_idx = f.read()
+        with open(idx_file, "wb") as f:
+            f.write(b"NOT_A_VALID_GIT_INDEX")
+        try:
+            with self.assertRaises(wt.Refused) as cm_idx:
+                wt.make(self.work, "badidx")
+            self.assertIn("unreadable", str(cm_idx.exception))
+            self.assertNotIn("--force", str(cm_idx.exception))
+        finally:
+            with open(idx_file, "wb") as f:
+                f.write(orig_idx)
+
+        # 4. Separate git dir without core.worktree: linked worktree is NOT treated as main_root
+        sep_main = os.path.join(self.tmp, "sep-main")
+        sep_gd = os.path.join(self.tmp, "sep-gitdir")
+        os.makedirs(sep_main)
+        git(sep_main, "init", "-q", "--separate-git-dir", sep_gd)
+        commit(sep_main, "init")
+        sep_wt, _ = wt.make(sep_main, "sep1")
+        with self.assertRaises(wt.Refused) as cm_sep:
+            wt.main_root(sep_wt)
+        self.assertIn("core.worktree", str(cm_sep.exception))
+
+        # 5. Broken .git pointer inside .claude/worktrees/<name> still resolves via lexical ancestry
+        broken_dir = self.path("broken-ptr")
+        os.makedirs(broken_dir, exist_ok=True)
+        write(os.path.join(broken_dir, ".git"), "gitdir: /nonexistent/private/gitdir\n")
+        self.assertEqual(wt.managed_checkout_of(broken_dir), (os.path.realpath(self.work), "broken-ptr"))
+
+
 if __name__ == "__main__":
     unittest.main()
