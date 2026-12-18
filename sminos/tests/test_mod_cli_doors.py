@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for Phase 2 CLI doors: SpawnThread (--thread, thread-ack, duty, v2 wire gate),
-AgentRegistry (registry -), ListEnv (env), StopThread (stop-thread), and SearchSessions
+AgentRegistry (registry -), ListEnv (env), StopThread (stop-thread), and SearchThreads
 (find --json exit-4 error distinction)."""
 
 import os.path, runpy  # noqa: E401

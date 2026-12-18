@@ -7,7 +7,7 @@ import {
   LIST_ENV_TOOL,
   MESSAGE_TOOL,
   SCOPE_TOKENS,
-  SEARCH_SESSIONS_TOOL,
+  SEARCH_THREADS_TOOL,
   SEND_MESSAGE_TOOL,
   SPAWN_THREAD_TOOL,
   STOP_THREAD_TOOL,
@@ -22,7 +22,7 @@ import {
 /**
  * Dedicated sminos mod tools (docs/doperpowers/specs/2026-12-18-sminos-mod-tools-design.md):
  *   Eager:    SpawnThread, Message (native SendMessage hidden via tool.offer)
- *   Deferred: AgentRegistry (replaces ListAgents), ListEnv, SearchSessions, StopThread
+ *   Deferred: AgentRegistry (replaces ListAgents), ListEnv, SearchThreads, StopThread
  *
  * Registration & engine-verified behaviors (Claude Code 2.1.352):
  * - One `tool.list` hook atomically removes `ListAgents` and adds all six tools.
@@ -623,9 +623,9 @@ export async function runListEnv($: EngineInterface, e: { include_retired?: unkn
   return { deny: combinedOutput(r, `ListEnv failed (exit ${r.exitCode})`) }
 }
 
-// ------------------------------------------------------------------ SearchSessions (C7)
+// ------------------------------------------------------------------ SearchThreads (C7)
 
-type SearchSessionsInput = {
+type SearchThreadsInput = {
   query?: unknown
   org?: unknown
   here?: unknown
@@ -636,13 +636,13 @@ type SearchSessionsInput = {
   all?: unknown
 }
 
-export async function runSearchSessions($: EngineInterface, e: SearchSessionsInput) {
+export async function runSearchThreads($: EngineInterface, e: SearchThreadsInput) {
   const session = await validSessionId($)
   if (!session) {
-    return { deny: 'SearchSessions requires a valid sminos session UUID.' }
+    return { deny: 'SearchThreads requires a valid sminos session UUID.' }
   }
   if (typeof e.query !== 'string' || e.query.trim() === '') {
-    return { deny: 'SearchSessions requires a non-empty query.' }
+    return { deny: 'SearchThreads requires a non-empty query.' }
   }
   const argv = [cli($), 'find', '--json', '--read-only']
   if (e.org === true) {
@@ -655,10 +655,10 @@ export async function runSearchSessions($: EngineInterface, e: SearchSessionsInp
     const value = e[key]
     if (value === undefined) continue
     if (typeof value !== 'string' || !value.trim()) {
-      return { deny: `SearchSessions: ${key} must be a non-empty string.` }
+      return { deny: `SearchThreads: ${key} must be a non-empty string.` }
     }
     if ((key === 'project' || key === 'machine') && !validSelector(value)) {
-      return { deny: `SearchSessions: ${key} cannot contain empty comma-separated items.` }
+      return { deny: `SearchThreads: ${key} cannot contain empty comma-separated items.` }
     }
     argv.push(`--${key}`, value.trim())
   }
@@ -681,7 +681,7 @@ export async function runSearchSessions($: EngineInterface, e: SearchSessionsInp
       // Exit 4 without a valid find JSON payload means an invalid scope (e.g. unknown --project / --channel): deny!
     }
   }
-  return { deny: combinedOutput(r, `SearchSessions failed (exit ${r.exitCode})`) }
+  return { deny: combinedOutput(r, `SearchThreads failed (exit ${r.exitCode})`) }
 }
 
 // ------------------------------------------------------------------ StopThread (C8)
@@ -796,8 +796,8 @@ export function registerTools(on: On) {
   on('tool.run', { tool: new RegExp(`^${LIST_ENV_TOOL}$`) }, ($, e) => runListEnv($, e as { include_retired?: unknown })).catch((_$, _e, next) =>
     failClosedResult(LIST_ENV_TOOL, next.error),
   )
-  on('tool.run', { tool: new RegExp(`^${SEARCH_SESSIONS_TOOL}$`) }, ($, e) => runSearchSessions($, e as SearchSessionsInput)).catch((_$, _e, next) =>
-    failClosedResult(SEARCH_SESSIONS_TOOL, next.error),
+  on('tool.run', { tool: new RegExp(`^${SEARCH_THREADS_TOOL}$`) }, ($, e) => runSearchThreads($, e as SearchThreadsInput)).catch((_$, _e, next) =>
+    failClosedResult(SEARCH_THREADS_TOOL, next.error),
   )
   on('tool.run', { tool: new RegExp(`^${STOP_THREAD_TOOL}$`) }, ($, e) => runStopThread($, e as StopThreadInput)).catch((_$, _e, next) =>
     failClosedResult(STOP_THREAD_TOOL, next.error),

@@ -819,8 +819,8 @@ const SMINOS_TOOLS: Record<string, McpToolDef> = {
       additionalProperties: true,
     },
   },
-  SearchSessions: {
-    name: 'claude_search_sessions',
+  SearchThreads: {
+    name: 'claude_search_threads',
     description: 'Search sminos session summaries and work.',
     inputSchema: {
       type: 'object',

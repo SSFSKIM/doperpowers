@@ -22906,7 +22906,7 @@ def row_cells(m, project=None, of=None):
     `· not woken:` why this machine holds a stopped thread of it, of either
     kind (hold_for, the cached hold: T2's §5 words, the ceiling named when
     it is the cause), `· active` the age of its last activity.
-    Under LISTING (`AgentRegistry` / `SearchSessions`), opens with `row_address`
+    Under LISTING (`AgentRegistry` / `SearchThreads`), opens with `row_address`
     and uses `on <machine>` so no `@` names a machine."""
     label = "%s [%s]" % (m.alias, m.short) if m.short else m.alias
     machine = "@" + m.machine
@@ -24095,7 +24095,7 @@ def guide_text(session, launch, source="", title="", tools=False):
         "  AgentRegistry   (deferred, replaces ListAgents) lists threads, subagents, channels, and `who` lookups"
         " with copyable @ addresses.",
         "  ListEnv         (deferred) lists spawnable machines and environments.",
-        "  SearchSessions  (deferred) semantic search across threads with scope filters.",
+        "  SearchThreads  (deferred) semantic search across threads with scope filters.",
         "  StopThread      (deferred) wake-safe `halt` or permanent `retire` of a persistent thread (TaskStop stays for subagents/shells).",
         "  CLI-only in Bash: `%s chat` (read log history), `%s watch`, `%s channel create|add|...`%s."
         % (cli, cli, cli, ("; " + make.strip()) if make else ""),

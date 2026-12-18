@@ -69,7 +69,7 @@ sessions receive dedicated top-level tools backed by the CLI (with native
 - **`ListEnv`** (deferred) — inspects your environment (machine, org,
   project, channels) and spawnable local/remote hosts (new VMs are still
   created via `devcloud vm up --enroll`).
-- **`SearchSessions`** (deferred) — semantic search over session
+- **`SearchThreads`** (deferred) — semantic search over session
   summaries (`sminos find --json`) with scope filters.
 - **`StopThread`** (deferred) — halts (`mode: "halt"`, default; keeps
   thread wakeable) or permanently retires (`mode: "retire"`, optional

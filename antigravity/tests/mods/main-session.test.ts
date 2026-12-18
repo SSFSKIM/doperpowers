@@ -1232,7 +1232,7 @@ describe('antigravity main-session Neon ACP', () => {
       ['claude_spawn_thread', 'SpawnThread', { prompt: 'work', worktree: true, channel: ['ops'] }, ['prompt']],
       ['claude_agent_registry', 'AgentRegistry', { view: 'subagents', done: 2, states: ['idle'] }, undefined],
       ['claude_list_env', 'ListEnv', { include_retired: true }, undefined],
-      ['claude_search_sessions', 'SearchSessions', { query: 'auth', project: 'p1' }, ['query']],
+      ['claude_search_threads', 'SearchThreads', { query: 'auth', project: 'p1' }, ['query']],
       ['claude_stop_thread', 'StopThread', { target: '@peer', mode: 'retire', purge: true }, ['target']],
     ] as const
     const catalog = buildHarnessCatalog([

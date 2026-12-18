@@ -10,7 +10,7 @@ export const SPAWN_THREAD_TOOL = 'SpawnThread'
 export const MESSAGE_TOOL = 'Message'
 export const AGENT_REGISTRY_TOOL = 'AgentRegistry'
 export const LIST_ENV_TOOL = 'ListEnv'
-export const SEARCH_SESSIONS_TOOL = 'SearchSessions'
+export const SEARCH_THREADS_TOOL = 'SearchThreads'
 export const STOP_THREAD_TOOL = 'StopThread'
 export const LIST_AGENTS_TOOL = 'ListAgents'
 export const SEND_MESSAGE_TOOL = 'SendMessage'
@@ -97,7 +97,7 @@ export const LIST_ENV_SCHEMA = {
   additionalProperties: false,
 } as const
 
-export const SEARCH_SESSIONS_SCHEMA = {
+export const SEARCH_THREADS_SCHEMA = {
   type: 'object',
   properties: {
     query: { type: 'string', description: 'Natural-language search query over session summaries and work.' },
@@ -180,11 +180,11 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
     title: 'List environments',
   },
   {
-    name: SEARCH_SESSIONS_TOOL,
+    name: SEARCH_THREADS_TOOL,
     description:
       'Semantic natural-language search across sminos session summaries and work (backed by `sminos find --json`), with optional project/machine/here/channel/state/all scope filters.',
     mcp: false,
-    inputSchema: SEARCH_SESSIONS_SCHEMA as unknown as Record<string, unknown>,
+    inputSchema: SEARCH_THREADS_SCHEMA as unknown as Record<string, unknown>,
     isReadOnly: true,
     isConcurrencySafe: true,
     isDeferred: true,

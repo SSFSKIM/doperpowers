@@ -962,7 +962,7 @@ class SubagentMessagingTests(unittest.TestCase):
         sminos.forget_caches()
         g_tools = sminos.guide_text(s_alice, self.repo, tools=True)
         g_cli = sminos.guide_text(s_alice, self.repo, tools=False)
-        for name in ("Message", "SpawnThread", "AgentRegistry", "ListEnv", "SearchSessions", "StopThread"):
+        for name in ("Message", "SpawnThread", "AgentRegistry", "ListEnv", "SearchThreads", "StopThread"):
             self.assertIn(name, g_tools)
         self.assertIn("sminos say --to", g_cli)
         self.assertNotIn("SpawnThread", g_cli)

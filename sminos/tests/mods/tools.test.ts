@@ -7,7 +7,7 @@ import {
   LIST_AGENTS_TOOL,
   LIST_ENV_TOOL,
   MESSAGE_TOOL,
-  SEARCH_SESSIONS_TOOL,
+  SEARCH_THREADS_TOOL,
   SEND_MESSAGE_TOOL,
   SPAWN_THREAD_TOOL,
   STOP_THREAD_TOOL,
@@ -18,7 +18,7 @@ import {
   parseSubagentAddress,
   withSminosTools,
 } from '../../hooks/mods/tools-schema'
-import { registerTools, runAgentRegistry, runListEnv, runMessage, runSearchSessions, runSpawnThread, runStopThread } from '../../hooks/mods/tools'
+import { registerTools, runAgentRegistry, runListEnv, runMessage, runSearchThreads, runSpawnThread, runStopThread } from '../../hooks/mods/tools'
 
 tier('user')
 
@@ -115,7 +115,7 @@ describe('tools-schema helpers', () => {
       MESSAGE_TOOL,
       AGENT_REGISTRY_TOOL,
       LIST_ENV_TOOL,
-      SEARCH_SESSIONS_TOOL,
+      SEARCH_THREADS_TOOL,
       STOP_THREAD_TOOL,
     ])
     expect(first.find((t) => t.name === SPAWN_THREAD_TOOL)?.isDeferred).toBe(false)
@@ -123,7 +123,7 @@ describe('tools-schema helpers', () => {
     expect(first.find((t) => t.name === AGENT_REGISTRY_TOOL)?.isDeferred).toBe(true)
     expect(first.find((t) => t.name === AGENT_REGISTRY_TOOL)?.isReadOnly).toBe(true)
     expect(first.find((t) => t.name === LIST_ENV_TOOL)?.isDeferred).toBe(true)
-    expect(first.find((t) => t.name === SEARCH_SESSIONS_TOOL)?.isDeferred).toBe(true)
+    expect(first.find((t) => t.name === SEARCH_THREADS_TOOL)?.isDeferred).toBe(true)
     expect(first.find((t) => t.name === STOP_THREAD_TOOL)?.isDeferred).toBe(true)
     expect(first.find((t) => t.name === STOP_THREAD_TOOL)?.isDestructive).toBe(true)
   })
@@ -545,7 +545,7 @@ describe('Message', () => {
   })
 })
 
-describe('AgentRegistry, ListEnv, SearchSessions, StopThread', () => {
+describe('AgentRegistry, ListEnv, SearchThreads, StopThread', () => {
   test('AgentRegistry pipes filtered JSON args to sminos registry - and denies on error', async () => {
     const eng = mockEngine({
       proc: [
@@ -569,40 +569,40 @@ describe('AgentRegistry, ListEnv, SearchSessions, StopThread', () => {
     expect(eng.runs[0]!.argv).toContain('--include-retired')
   })
 
-  test('SearchSessions invokes find in read-only mode before the query separator', async () => {
+  test('SearchThreads invokes find in read-only mode before the query separator', async () => {
     const { $, runs } = mockEngine({ proc: [{ exitCode: 0, stdout: '{"matches":[]}' }] })
-    okOf(await runSearchSessions($, { query: 'auth' }))
+    okOf(await runSearchThreads($, { query: 'auth' }))
     expect(runs[0]!.argv.slice(1)).toEqual(['find', '--json', '--read-only', '--', 'auth'])
   })
 
-  test('SearchSessions refuses malformed filters before find can widen the search', async () => {
+  test('SearchThreads refuses malformed filters before find can widen the search', async () => {
     const { $, runs } = mockEngine({ proc: () => ({ exitCode: 0, stdout: '{"matches":[]}' }) })
     for (const filter of [
       ...['', ' ', ',', 'a,', ',b', 'a, ,b', null, 12].flatMap(value => [{ project: value }, { machine: value }]),
       ...['', '  ', null, false].flatMap(value => [{ channel: value }, { state: value }]),
     ]) {
-      denyOf(await runSearchSessions($, { query: 'auth', ...filter }))
+      denyOf(await runSearchThreads($, { query: 'auth', ...filter }))
     }
     expect(runs.length).toBe(0)
   })
 
-  test('SearchSessions forwards each valid filter, including comma-separated selectors', async () => {
+  test('SearchThreads forwards each valid filter, including comma-separated selectors', async () => {
     const { $, runs } = mockEngine({ proc: [{ exitCode: 0, stdout: '{"matches":[]}' }] })
-    okOf(await runSearchSessions($, { query: 'auth', project: ' a,b ', machine: ' m,n ', state: ' idle ', channel: ' ops ' }))
+    okOf(await runSearchThreads($, { query: 'auth', project: ' a,b ', machine: ' m,n ', state: ' idle ', channel: ' ops ' }))
     expect(runs[0]!.argv.slice(4)).toEqual(['--project', 'a,b', '--machine', 'm,n', '--state', 'idle', '--channel', 'ops', '--', 'auth'])
   })
 
-  test('SearchSessions distinguishes exit-4 empty JSON matches from exit-4 invalid scope errors', async () => {
+  test('SearchThreads distinguishes exit-4 empty JSON matches from exit-4 invalid scope errors', async () => {
     const eng = mockEngine({
       proc: [
         { exitCode: 4, stdout: JSON.stringify({ question: 'auth', matches: [], note: 'none', dropped: 0 }) },
         { exitCode: 4, stdout: '', stderr: 'sminos: no project named bogus\n' },
       ],
     })
-    const empty = await runSearchSessions(eng.$, { query: 'auth' })
+    const empty = await runSearchThreads(eng.$, { query: 'auth' })
     expect(okOf(empty)).toContain('No matching sessions found')
 
-    const badScope = await runSearchSessions(eng.$, { query: 'auth', project: 'bogus' })
+    const badScope = await runSearchThreads(eng.$, { query: 'auth', project: 'bogus' })
     expect(denyOf(badScope)).toContain('no project named bogus')
   })
 

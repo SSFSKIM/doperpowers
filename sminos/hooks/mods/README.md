@@ -1062,7 +1062,7 @@ tool is known once a session has loaded the plugin.
 ## tools (`tools.tsx`, `tools-schema.tsx`)
 
 Adds six top-level non-MCP tools in `tool.list` (`SpawnThread` and `Message`
-eager; `AgentRegistry`, `ListEnv`, `SearchSessions`, and `StopThread` deferred,
+eager; `AgentRegistry`, `ListEnv`, `SearchThreads`, and `StopThread` deferred,
 removing built-in `ListAgents` atomically), hides native
 `SendMessage` via `tool.offer` while delegating local subagent/teammate
 deliveries through `$.agent.call({ tool: 'SendMessage' })` to preserve

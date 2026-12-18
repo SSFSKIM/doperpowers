@@ -1,4 +1,4 @@
-# Phase 2: Dedicated sminos Mod Tools (`SpawnThread`, `Message`, `AgentRegistry`, `ListEnv`, `SearchSessions`, `StopThread`)
+# Phase 2: Dedicated sminos Mod Tools (`SpawnThread`, `Message`, `AgentRegistry`, `ListEnv`, `SearchThreads`, `StopThread`)
 
 ## Purpose
 
@@ -10,7 +10,7 @@ After this change lands, in any session where the `sminos` mod loads:
 - **Discovery & search (deferred behind `ToolSearch`):**
   - `AgentRegistry` replaces `ListAgents` (removed via `tool.list`): lists live threads/sessions, subagents (self or another thread's), channels, and `who` lookups, with every row carrying an address `Message` accepts directly.
   - `ListEnv` lists this machine, enrolled org machines, and live/non-live devcloud VMs with spawn eligibility and refusal reasons (ready for Phase 3's live hub/MAWS host presence).
-  - `SearchSessions` wraps Phase 1's filtered `sminos find` (`query` + `list`-matching scope filters), distinguishing valid empty searches from invalid scope/resolution errors.
+  - `SearchThreads` wraps Phase 1's filtered `sminos find` (`query` + `list`-matching scope filters), distinguishing valid empty searches from invalid scope/resolution errors.
 - **Stopping (`StopThread`, deferred):** One destructive tool running at `tool.run` behind PreToolUse and the auto-mode classifier exposes both wake-safe `mode: "halt"` (optional `force`) and permanent `mode: "retire"` (optional `purge`), resolving targets strictly with pinned-session lock verification and rejecting any caller-self resolution from subagents regardless of spelling.
 
 **Context in the 3-phase redesign (advisory, captured for continuity):**
@@ -42,7 +42,7 @@ All six tools are added as **non-MCP top-level tools** (`mcp: false`) in a singl
 | `Message` | Eager (`isDeferred: false`) | *(writes)* | Runs at `tool.run` (behind PreToolUse + permission check + auto-mode classifier). Replaces native `SendMessage`, which `tool.offer` hides (`{ isOffered: false }`) across all loops (`list` and `call`). |
 | `AgentRegistry` | Deferred (`isDeferred: true`) | `isReadOnly: true`, `isConcurrencySafe: true` | Runs at `tool.run`. Replaces `ListAgents` (removed in `tool.list`). |
 | `ListEnv` | Deferred (`isDeferred: true`) | `isReadOnly: true`, `isConcurrencySafe: true` | Runs at `tool.run`. |
-| `SearchSessions` | Deferred (`isDeferred: true`) | `isReadOnly: true`, `isConcurrencySafe: true` | Runs at `tool.run`. |
+| `SearchThreads` | Deferred (`isDeferred: true`) | `isReadOnly: true`, `isConcurrencySafe: true` | Runs at `tool.run`. |
 | `StopThread` | Deferred (`isDeferred: true`) | `isDestructive: true` | Runs at `tool.run` (behind PreToolUse + permission check + auto-mode classifier). Hidden by `tool.offer` for `Explore` and `Plan`; withheld by `disallowedTools` in `doperpowers` read-only agent definitions. |
 
 **Why `tool.list` over `$.tool.register`:** `tool.list` gives clean top-level names (no `mcp__sminos__` prefix), honors `isReadOnly` in `tool.check` (unlike `$.tool.register`, where `isReadOnly` is display-only), respects `disallowedTools` and `tool.offer`, and removes `ListAgents` atomically in the same hook so loops never see both or neither.
@@ -180,7 +180,7 @@ Output contract:
 - No `(a new VM)` row; footer states plainly that new VMs are created via `devcloud vm up --enroll` before spawning onto them.
 - Schema and text layout stay forward-compatible with Phase 3 swapping in live hub/MAWS host presence.
 
-### C7. `SearchSessions` Tool (Deferred)
+### C7. `SearchThreads` Tool (Deferred)
 
 Backed directly by Phase 1's filtered `sminos find --json`.
 
@@ -220,7 +220,7 @@ Safety & pinned-identity invariants:
 ### C9. Docs, Skills, Guide, Agent Definitions, and Scope Boundaries
 
 - **`sminos` plugin (`1.110.0` → `1.111.0`):**
-  - `guide_text()` teaches the 6 dedicated tools (`Message`, `SpawnThread`, `AgentRegistry`, `ListEnv`, `SearchSessions`, `StopThread`) + CLI-only verbs (`chat`, `join`, `channel`, `watch`, `who <commit>`) when `sminos_tools` is truthy, and preserves the Phase 1 CLI guide otherwise.
+  - `guide_text()` teaches the 6 dedicated tools (`Message`, `SpawnThread`, `AgentRegistry`, `ListEnv`, `SearchThreads`, `StopThread`) + CLI-only verbs (`chat`, `join`, `channel`, `watch`, `who <commit>`) when `sminos_tools` is truthy, and preserves the Phase 1 CLI guide otherwise.
   - Update `sminos/skills/sminos/SKILL.md`, `sminos/skills/sminos/references/spawn-preamble.md`, `sminos/README.md`, `sminos/hooks/mods/README.md`, `sminos/hooks/mods/CLAUDE.md`, `sminos/hooks/hooks.json`, `sminos/skills/sminos/scripts/CLAUDE.md`, and `docs/whats-inside.md`.
 - **`doperpowers` plugin (minor bump via `scripts/bump-version.sh`):**
   - Read-only / non-spawning agent definitions (`agents/adversarial-reviewer.md`, `agents/advisor.md`, `agents/reviewer-high.md`, `agents/reviewer-medium.md`, `agents/reviewer-low.md`, `agents/task-reviewer.md`) add `SpawnThread, StopThread` to `disallowedTools`.
@@ -244,7 +244,7 @@ Safety & pinned-identity invariants:
 Every check below is run against the finished branch before PR creation (hermetic unit/integration suites + localhost-stub real-engine integration checks on Claude Code 2.1.352 + `ci-gate`). Checks requiring live cloud billing (live GCP VM spawn) are explicitly named if not run.
 
 - **A1. Tool pool & offering (real engine via localhost stub + mod tests):**
-  - With the sminos mod loaded: `SpawnThread` and `Message` appear in active `/v1/messages` tools; `AgentRegistry`, `ListEnv`, `SearchSessions`, `StopThread` appear in deferred tools; `ListAgents` is absent; `SendMessage` is absent from active tools, deferred tools, and `ToolSearch`; `Agent` description ends with the `SpawnThread` pointer; `Explore` / `Plan` subagents are not offered `SpawnThread` or `StopThread`.
+  - With the sminos mod loaded: `SpawnThread` and `Message` appear in active `/v1/messages` tools; `AgentRegistry`, `ListEnv`, `SearchThreads`, `StopThread` appear in deferred tools; `ListAgents` is absent; `SendMessage` is absent from active tools, deferred tools, and `ToolSearch`; `Agent` description ends with the `SpawnThread` pointer; `Explore` / `Plan` subagents are not offered `SpawnThread` or `StopThread`.
   - Without the mod loaded: native tools and Phase 1 CLI guide are unchanged.
 - **A2. `Message` local routing (real engine via localhost stub + mod tests):**
   - Depth-1 subagent `Message(to: "parent", ...)` and `Message(to: "main", ...)` deliver to main with `<agent-message from="...">`.
@@ -270,10 +270,10 @@ Every check below is run against the finished branch before PR creation (hermeti
   - Slow/remote spawn returns `accepted` within `--within`, worker survives hook abort (`setsid=True`), and worker or `duty()` (in both `sminos_daemon.py` and `sminos_loop.py`) delivers one idempotent `SPAWN_MARK` outcome (or `unknown` with inspection hints on dead worker, never auto-retrying).
   - Subagent spawn sets thread `report_to` to the subagent's agent address, withholds `by_agent` wherever `spawnerSession` is withheld, and uses `sminos_on.py` `v: 2` on remote VM spawns (verified that a Phase 1 `v: 1`-only VM parser rejects `v: 2` before launch instead of silently dropping agent provenance).
   - `host: "new"` is refused pointing to `devcloud vm up --enroll`; another Mac / retired / unknown host, `plan` mode, workflow agents, and callers with no project log are refused up front.
-- **A6. `AgentRegistry`, `ListEnv`, `SearchSessions` (hermetic + mod tests):**
+- **A6. `AgentRegistry`, `ListEnv`, `SearchThreads` (hermetic + mod tests):**
   - `AgentRegistry` returns project threads + caller's subagents by default, supports all `view`s (`all`, `threads`, `subagents`, `channels`), scope filters, `subagents_of`, `done`, `depth`, and `who` (`"self"` and address/commit/PR lookup); rejects unknown keys/conflicting views (exit 2).
   - `ListEnv` lists local machine, enrolled org machines, live/non-live devcloud VMs (with `route_refusal` explanations), other Macs (not-yet-spawnable), omits retired by default (`include_retired: true` shows them), and never lists `(a new VM)`.
-  - `SearchSessions` passes scope filters to `sminos find --json`, returns valid empty search cleanly, and refuses invalid/unknown `--project` or `--channel` scopes as `{ deny }` (never disguising exit-4 scope errors as empty results).
+  - `SearchThreads` passes scope filters to `sminos find --json`, returns valid empty search cleanly, and refuses invalid/unknown `--project` or `--channel` scopes as `{ deny }` (never disguising exit-4 scope errors as empty results).
 - **A7. `StopThread` (hermetic + mod tests):**
   - `mode: "halt"` (default) stops a running local background thread while keeping its seat wakeable (with optional `force` for starting-grace/wake-eligibility); refuses human-opened, interactive, remote, agent-address, and multi-target inputs.
   - `mode: "retire"` permanently retires the thread via strict tag resolution and pinned-session lock verification (never falling back from a qualified `@unknown-proj/alias` to a seat `group`), supporting optional `purge: true`, refusing `force: true`, and never passing `--owner-unknown`.
@@ -288,7 +288,7 @@ Every check below is run against the finished branch before PR creation (hermeti
 ## Outcomes & Retrospective
 
 **Shipped:**
-- **Six top-level sminos mod tools** (`sminos/hooks/mods/tools.tsx`, `tools-schema.tsx`, `register.tsx`): eager `SpawnThread` and `Message`, deferred read-only `AgentRegistry` (atomically replacing removed `ListAgents`), `ListEnv`, `SearchSessions`, and deferred destructive `StopThread` (`mode: "halt" | "retire"`), plus `tool.offer` hiding native `SendMessage` across all loops while preserving internal `$.agent.call({ tool: 'SendMessage' })` delivery/attribution/revival, `Explore`/`Plan` offering gates, one-sentence `Agent` `tool.describe` pointer, and `classic.SessionStart` `sminos_tools` payload mark.
+- **Six top-level sminos mod tools** (`sminos/hooks/mods/tools.tsx`, `tools-schema.tsx`, `register.tsx`): eager `SpawnThread` and `Message`, deferred read-only `AgentRegistry` (atomically replacing removed `ListAgents`), `ListEnv`, `SearchThreads`, and deferred destructive `StopThread` (`mode: "halt" | "retire"`), plus `tool.offer` hiding native `SendMessage` across all loops while preserving internal `$.agent.call({ tool: 'SendMessage' })` delivery/attribution/revival, `Explore`/`Plan` offering gates, one-sentence `Agent` `tool.describe` pointer, and `classic.SessionStart` `sminos_tools` payload mark.
 - **Cross-session subagent addressing & crash-safe `peer-tell`** (`sminos.py`, `sminos_control.py`, `sminos_channels.py`, `sminos_members.py`, `sminos_executor.py`, `sminos_subagents.py`, `bridge-agent-ops.tsx`, `bridge-state.tsx`): `@<log>/<uuid>.<agentId>` exact-session pinning (routing channel-addressed subagent messages into the target's session-bound project log), durable fsync'd pre-handoff fence (`delivered_handoff` + strict reads across `deliver_next`, `SendDelivery`, `_verdict_choice`, `deliver_verdict`, `deliver_reach`, `words_unanswered`, and `delivered_fail`), session-bound `peer-tell` dispatch with in-flight + ring dedup, single-line MAWS `SMINOS_REPLY_LINE` preservation, and event-driven daemon / thin-executor parity.
 - **Interruption-safe `SpawnThread`, read-only discovery, & strict `StopThread`** (`sminos_agent_threads.py`, `sminos_registry.py`, `sminos_on.py`, `sminos_daemon.py`, `sminos_loop.py`, `devcloud/driver/{cli,ops}.py`): detached `setsid` worker with `LOCK_FD` inheritance, two-phase `pending-ack`/`thread-ack` fast-return recovery, persisted `tell_logs`/`tell_event` + writer-scoped strict recovery scan + cross-project continuation recovery, `v: 2` subagent remote wire-version gate, `no_reconcile()` + pre-`migrate()` dispatch + `devcloud vm ls --json --no-reap`, and pinned `(session, thread)` `stop-thread` lifecycle locks with resolved-identity subagent self-exclusion.
 - **Cross-plugin compatibility & docs:** Updated `antigravity/hooks/mods/main-session.tsx` so Gemini 4 Neon main sessions expose and route all six sminos tools cleanly (avoiding collision with `to-human`'s `claude_message`) while keeping native `SendMessage`/`ListAgents` when sminos is absent; updated `doperpowers` read-only agent `disallowedTools` (`SpawnThread, StopThread`), executor escalation notes, skills, `sminos` guide/docs, and bumped all four affected plugins (`sminos` `1.111.0`, `devcloud` `0.20.5`, `antigravity` `0.7.0`, `doperpowers` `7.258.0`).
@@ -296,7 +296,7 @@ Every check below is run against the finished branch before PR creation (hermeti
 **Verification:**
 - **Real-engine localhost-stub checks (Claude Code 2.1.352):** Verified A1 (all 6 tools active/deferred placement, `ListAgents` and `SendMessage` absent, `Agent` pointer, `Explore` hiding) and A2 (depth-2 `to: "parent"` direct to depth-1 without leaking to main, depth-1 to main, ended sibling revival, `<agent-message from="...">` attribution).
 - **Hermetic suites:** `test_subagent_messaging.py` (34/34), `test_mod_cli_doors.py` (42/42), `test_cli_cleanup.py` (21/21), `test_channels_pools.py` (13/13), `test_words_reply.py` (35/35), `test_members.py` (18/18), `test_thin.py` (41/41, 1 APFS skip), `devcloud/tests/unit/test_driver_*.py` (488/488), `sminos` mod suite (1,385/1,385 across 24 files + `claude plugin validate sminos`), `antigravity` mod suite (61/61 + 28/28 driver tests), `tests/mods/typecheck.sh` (6/6 plugins), `tests/skill-links/test-cross-doc-refs.sh`, `tests/codex/test-native-agents.py`, `scripts/lint-shell.sh`, and full GitHub Actions `ci-gate` (all 19 gates green).
-- **Independent review (`doperpowers:reviewer-high`):** Four rounds caught and fixed real bugs across delivery fencing (`_verdict_choice`, `delivered_fail`, `durable=True` fsync), read-only discovery (`--no-reap`, `no_reconcile()` inside `reconcile()`), cross-session continuation & move recovery, `bridge-agent-ops` `/clear` session binding, `SearchSessions`/`SpawnThread`/`Message` input validation and ended-agent deduplication, and Antigravity Neon main-session integration. Two narrow edge boundaries were accepted and logged in `docs/doperpowers/TECH-DEBT.md`.
+- **Independent review (`doperpowers:reviewer-high`):** Four rounds caught and fixed real bugs across delivery fencing (`_verdict_choice`, `delivered_fail`, `durable=True` fsync), read-only discovery (`--no-reap`, `no_reconcile()` inside `reconcile()`), cross-session continuation & move recovery, `bridge-agent-ops` `/clear` session binding, `SearchThreads`/`SpawnThread`/`Message` input validation and ended-agent deduplication, and Antigravity Neon main-session integration. Two narrow edge boundaries were accepted and logged in `docs/doperpowers/TECH-DEBT.md`.
 - **Not run:** Live billed GCP devcloud VM spawn (remote `v: 1`/`v: 2` wire protocol and `sminos_on.py` behavior verified hermetically; live hub/MAWS remote transport is Phase 3).
 
 **Retrospective:**
