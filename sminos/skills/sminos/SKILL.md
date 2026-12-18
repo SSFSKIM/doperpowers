@@ -1,6 +1,6 @@
 ---
 name: sminos
-description: Deep sminos reference for what the dedicated tools do not cover — channels management, watching/steering/interrupting sessions, question sheets, chat/report history, project join, reach/access policy, thread-vs-subagent judgment, and .smns/daemon/hub setup. Use Message, SpawnThread, AgentRegistry, ListEnv, SearchThreads, and StopThread directly for routine coordination.
+description: Deep sminos reference for what the dedicated tools do not cover — channels management, watching/steering/interrupting sessions, question sheets, chat/report history, project join, reach/access policy, and .smns/daemon/hub setup. Use Message, SpawnThread, AgentRegistry, ListEnv, SearchThreads, and StopThread directly for routine coordination.
 ---
 
 # Sminos — the project family
@@ -144,9 +144,11 @@ Use `steer` (or `interrupt`, then `Message`) to redirect a busy thread
 mid-turn; `Message` waits for the next tool round or turn. These
 controls run through the session's bridge mod (`steer` falls back to a
 `--bg` supervisor or inbox frame; the rest require the bridge and say
-so). `decide` and `answer` race the terminal dialog — whichever lands
-first settles it once. These verbs act on this machine's processes only;
-`attach` is in `sminos help`.
+so). If a thread goes `waiting` on an escalated permission or question
+prompt, `Message` reaches it without unblocking it — inspect with
+`sminos watch` and settle with `decide` / `answer` (which race the
+terminal dialog; whichever lands first settles it once). These verbs act
+on this machine's processes only; `attach` is in `sminos help`.
 
 **Question sheets** (where a session queues questions for your human
 partner) can also be inspected or answered from a shell, even while the
@@ -162,30 +164,6 @@ Always use the current handle from `show` (e.g. `q7@2` after a revision;
 stale handles are refused). A conversation moved via `/background` or
 `←` keeps one sheet; once it moves on and releases held questions, `put`
 exits 5. Answer a sheet only when your human partner asked you to.
-
-## When to spawn a thread
-
-- **Thread vs subagent vs backlog:** Use `SpawnThread` when work should
-  outlive this turn or needs ongoing interaction with your human partner
-  or peers. Use native `Agent` for bounded, self-contained tasks that
-  report back to you. Put deferred work on the repository's ticket
-  backlog rather than spawning an idle thread to hold it. Peers are
-  equals: dividing areas keeps context focused, never grants veto power.
-- **Worktree isolation:** Parallel threads editing the same repository
-  clobber each other; pass `worktree: true` (or a name) to `SpawnThread`
-  so sminos owns `<repo>/.claude/worktrees/<name>` on `worktree-<name>`,
-  keeps wakes inside it, and cleans up the directory on retire when
-  clean, unlocked, and unshared (always preserving the branch).
-- **Permissions:** Spawned threads run `--permission-mode auto`. Never
-  add `--dangerously-skip-permissions`; when a spawned thread goes
-  `waiting` on an escalated prompt, inspect it with `sminos watch` and
-  settle it with `decide` / `answer` (`Message` reaches it but leaves it
-  blocked).
-- **Remote VMs & uncertain spawns:** Provision VMs separately via the
-  `devcloud:vm` skill (`devcloud vm up --enroll`), then pass `host:
-  "<vm>"` to `SpawnThread` (use `ListEnv` to check eligibility). If a
-  spawn reports an `unknown` outcome, inspect with the commands it names
-  before retrying so you do not start a duplicate thread.
 
 ## Setup
 

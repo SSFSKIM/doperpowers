@@ -130,8 +130,9 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
     name: SPAWN_THREAD_TOOL,
     description:
       'Spawn a persistent background Claude session (sminos thread) rather than a short-lived subagent. ' +
-      'Use when work needs ongoing back-and-forth with your human partner in MAWS, spans multiple turns/tasks, or should remain wakeable by message after its turn ends. ' +
-      'Returns an @address (or an accepted request id whose outcome arrives as a message); no completion notice is sent automatically. Reach the thread with Message({ to: "<@address>" }), and stop or retire local threads with StopThread.',
+      'Use when work should outlive this turn, needs ongoing interaction with your human partner in MAWS or peers, or should stay wakeable by message after its turn ends; use Agent for bounded tasks that report back to you, and the repository backlog for deferred work rather than an idle thread. ' +
+      'Pass `worktree: true` (or a name) for parallel code threads editing the same repository so they do not clobber each other (sminos owns `.claude/worktrees/<name>` on `worktree-<name>` and removes it cleanly on retire, keeping the branch). ' +
+      'Returns an @address (or an accepted request id whose outcome arrives as a message); if an outcome is `unknown`, inspect with the commands it names before retrying so you do not start a duplicate thread. Reach the thread with Message({ to: "<@address>" }), and stop or retire local threads with StopThread.',
     mcp: false,
     inputSchema: SPAWN_THREAD_SCHEMA as unknown as Record<string, unknown>,
     isConcurrencySafe: true,
