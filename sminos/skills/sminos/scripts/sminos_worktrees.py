@@ -124,12 +124,27 @@ def main_root(cwd):
 
 
 def same(a, b):
-    return os.path.realpath(a) == os.path.realpath(b)
+    ra, rb = os.path.realpath(a), os.path.realpath(b)
+    if ra == rb:
+        return True
+    try:
+        return os.path.samefile(ra, rb)
+    except OSError:
+        return False
 
 
 def path_of(root, name):
     return os.path.join(root, SUFFIX, safe_name(name))
 
+
+def _root_identity(root):
+    """Stable filesystem identity for `root` across symlinks and case-insensitive spellings."""
+    real = os.path.realpath(root)
+    try:
+        st = os.stat(real)
+        return "%d:%d" % (st.st_dev, st.st_ino)
+    except OSError:
+        return real.lower() if sys.platform == "darwin" else real
 
 
 @contextlib.contextmanager
@@ -137,7 +152,7 @@ def worktree_lock(locks_dir, root, name):
     """Exclusive per-worktree lock held across spawn creation/reuse and retire
     ownership check + removal, preventing another alias from landing in the
     same checkout between the scan and git worktree remove."""
-    key = hashlib.sha256(("%s:%s" % (os.path.realpath(root), safe_name(name))).encode()).hexdigest()[:24]
+    key = hashlib.sha256(("%s:%s" % (_root_identity(root), safe_name(name).lower())).encode()).hexdigest()[:24]
     os.makedirs(locks_dir, mode=0o700, exist_ok=True)
     lpath = os.path.join(locks_dir, "worktree-%s.lock" % key)
     fd = os.open(lpath, os.O_CREAT | os.O_RDWR, 0o600)
@@ -151,8 +166,9 @@ def worktree_lock(locks_dir, root, name):
             os.close(fd)
 
 
-def entry(root, path):
-    return next((t for t in worktrees(root) or [] if same(t["path"], path)), None)
+def entry(root, path, refused_fn=None):
+    return next((t for t in worktrees(root) or []
+                 if not (refused_fn is not None and refused_fn(t["path"])) and same(t["path"], path)), None)
 
 
 def launch_object(settings):
@@ -231,6 +247,28 @@ def git_dir_of(path):
     return p.stdout.strip() if p.returncode == 0 else ""
 
 
+def common_git_dir_of(root):
+    """Absolute common git directory for `root`, or "" if git cannot read it."""
+    if not root or not os.path.isdir(root):
+        return ""
+    p = git(root, "rev-parse", "--git-common-dir")
+    if p.returncode != 0 or not p.stdout.strip():
+        return ""
+    raw = p.stdout.strip()
+    return raw if os.path.isabs(raw) else os.path.abspath(os.path.join(root, raw))
+
+
+def _pre_init_path(root, name):
+    """Pre-registration setup sentinel under the main repo's common git dir,
+    written before `git worktree add --no-checkout` and cleared only after
+    setup and creation-token write succeed."""
+    cgd = common_git_dir_of(root)
+    if not cgd or not os.path.isdir(cgd):
+        return ""
+    key = hashlib.sha256(("%s:%s" % (_root_identity(root), safe_name(name).lower())).encode()).hexdigest()[:24]
+    return os.path.join(cgd, "sminos-wt-init-%s" % key)
+
+
 def read_token(path):
     """The creation token written inside a sminos-created worktree's private gitdir, else ""."""
     gd = git_dir_of(path)
@@ -243,26 +281,62 @@ def read_token(path):
         return ""
 
 
-def is_initializing(path):
-    """Whether `path` still holds the incomplete-setup sentinel in its private gitdir."""
+def is_initializing(path, root="", name=""):
+    """Whether `path` holds an incomplete-setup sentinel (either inside its
+    private gitdir or the pre-registration sentinel under the common gitdir)."""
     gd = git_dir_of(path)
-    return bool(gd and os.path.lexists(os.path.join(gd, INIT_FILE)))
+    if gd and os.path.lexists(os.path.join(gd, INIT_FILE)):
+        return True
+    if root and name:
+        pre = _pre_init_path(root, name)
+        if pre and os.path.lexists(pre):
+            return True
+    return False
+
+
+def _rel_under(child, parent):
+    """Relative path of `child` under `parent` using samefile ancestor matching
+    (safe under case-insensitive spellings where os.path.relpath would emit `..`)."""
+    cur = os.path.realpath(child)
+    parts, seen = [], set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        if same(cur, parent):
+            return os.path.join(*reversed(parts)) if parts else ""
+        head, tail = os.path.split(cur)
+        if head == cur:
+            break
+        parts.append(tail)
+        cur = head
+    return ""
 
 
 def managed_checkout_of(cwd, refused_fn=None):
     """If `cwd` lies inside a `.claude/worktrees/<name>` checkout registered by git,
     return `(main_root, name)` so ordinary spawns inside it acquire the same per-worktree
-    lock as `--worktree` and `retire`; otherwise return `("", "")`."""
+    lock as `--worktree` and `retire`; otherwise return `("", "")`. Never probes
+    unrelated or protected-folder worktree entries."""
     if not cwd or (refused_fn is not None and refused_fn(cwd)):
         return "", ""
     mroot = main_root_or(cwd)
     if not mroot:
         return "", ""
-    wt_base = os.path.realpath(os.path.join(mroot, ".claude", "worktrees"))
+    wt_base = os.path.join(mroot, SUFFIX)
+    if not os.path.isdir(wt_base):
+        return "", ""
+    wt_base_real = os.path.realpath(wt_base)
+    marker = SUFFIX.lower()
     for e in worktrees(mroot) or []:
-        ep = os.path.realpath(e["path"])
-        if ep.startswith(wt_base + os.sep) and inside(cwd, ep):
-            rel = os.path.relpath(ep, wt_base)
+        raw_ep = e["path"]
+        if refused_fn is not None and refused_fn(raw_ep):
+            continue
+        # Filter without touching unrelated linked worktrees outside .claude/worktrees
+        if marker not in os.path.normpath(raw_ep).lower():
+            continue
+        if not inside(raw_ep, wt_base_real) or same(raw_ep, wt_base_real):
+            continue
+        if inside(cwd, raw_ep):
+            rel = _rel_under(raw_ep, wt_base_real)
             if rel and rel not in (".", "..") and not rel.startswith(".." + os.sep):
                 return mroot, rel
     return "", ""
@@ -290,27 +364,31 @@ def base_commit(cwd, settings_file=""):
     return found
 
 
-def make(cwd, name, settings_file=""):
+def make(cwd, name, settings_file="", refused_fn=None):
     """The worktree `name` for a thread launched from `cwd`: `(path, managed)`,
     where `managed` is True only when sminos freshly created the checkout
     (False when reusing a pre-existing directory on its branch); Refused,
-    nothing made, for what is not the thread's. Marks new checkouts with an
-    incomplete sentinel in their private gitdir during setup (rolling back on
-    failure and refusing interrupted checkouts on retry) and writes a unique
-    creation token on completion."""
+    nothing made, for what is not the thread's. Writes a pre-registration
+    sentinel under the repo's common gitdir BEFORE `git worktree add --no-checkout`,
+    clears it only after setup and creation-token write succeed, rolls back on
+    failure, and refuses interrupted/unreadable checkouts on retry."""
     root = main_root(cwd)
     path, branch = path_of(root, name), branch_of(name)
-    e = entry(root, path)
-    if e is not None and os.path.isdir(path):
-        if is_initializing(path):
+    e = entry(root, path, refused_fn=refused_fn)
+    if e is not None and os.path.isdir(e["path"]):
+        ep = e["path"]
+        if is_initializing(ep, root=root, name=name):
             raise Refused("%s is an incomplete worktree left by an interrupted setup: remove it with "
-                          "`git worktree remove --force %s` and retry" % (path, path))
+                          "`git worktree remove --force %s` and retry" % (ep, ep))
         if e["branch"] != branch:
             raise Refused("%s is a worktree on %s, not %s: it is not this thread's to reuse; give another --worktree, or "
-                          "move it" % (path, e["branch"] or "a detached HEAD", branch))
-        return path, False
+                          "move it" % (ep, e["branch"] or "a detached HEAD", branch))
+        return ep, False
     if os.path.lexists(path):
         raise Refused("%s is there and is no worktree of %s: move it, or give another --worktree" % (path, root))
+    pre_init = _pre_init_path(root, name)
+    if not pre_init:
+        raise Refused("could not locate common git directory for %s" % root)
     base = ""
     if e is not None:
         # Registered, its directory gone: that registration alone is repaired, never the repository's others.
@@ -320,33 +398,52 @@ def make(cwd, name, settings_file=""):
         if e["branch"] != branch:
             raise Refused("%s is registered for %s, its directory gone: not this thread's to repair"
                           % (path, e["branch"] or "a detached HEAD"))
-        p = git(root, "worktree", "add", "-f", "--no-checkout", path, branch)
+        cmd = ("worktree", "add", "-f", "--no-checkout", path, branch)
     elif git(root, "show-ref", "--verify", "--quiet", "refs/heads/%s" % branch).returncode == 0:
-        p = git(root, "worktree", "add", "--no-checkout", path, branch)
+        cmd = ("worktree", "add", "--no-checkout", path, branch)
     else:
         base = base_commit(cwd, settings_file)
-        p = git(root, "worktree", "add", "--no-checkout", "--no-track", "-b", branch, path, base)
-    if p.returncode != 0:
-        raise Refused("the worktree %s was not made: git worktree add: %s" % (path, said(p)))
-    gd = git_dir_of(path)
-    init_sentinel = os.path.join(gd, INIT_FILE) if gd else ""
+        cmd = ("worktree", "add", "--no-checkout", "--no-track", "-b", branch, path, base)
+    # Record initialization BEFORE git registers the --no-checkout tree so a kill at any point
+    # leaves an unmistakable incomplete marker rather than a bare checkout accepted on retry.
+    with open(pre_init, "w", encoding="utf-8") as f:
+        f.write("initializing\n")
+        f.flush()
+    registered = False
     try:
-        if init_sentinel:
-            with open(init_sentinel, "w", encoding="utf-8") as f:
-                f.write("initializing\n")
+        p = git(root, *cmd)
+        if p.returncode != 0:
+            raise Refused("the worktree %s was not made: git worktree add: %s" % (path, said(p)))
+        registered = True
+        gd = git_dir_of(path)
+        if not gd or not os.path.isdir(gd):
+            raise Refused("the worktree %s was made, but its private git directory could not be read" % path)
+        init_sentinel = os.path.join(gd, INIT_FILE)
+        with open(init_sentinel, "w", encoding="utf-8") as f:
+            f.write("initializing\n")
         set_up(root, path, cwd, settings_file, base)
-        if gd:
-            tok_path = os.path.join(gd, TOKEN_FILE)
-            with open(tok_path, "w", encoding="utf-8") as f:
-                f.write(secrets.token_hex(16) + "\n")
-        if init_sentinel and os.path.lexists(init_sentinel):
+        tok = secrets.token_hex(16)
+        tok_path = os.path.join(gd, TOKEN_FILE)
+        with open(tok_path, "w", encoding="utf-8") as f:
+            f.write(tok + "\n")
+            f.flush()
+        if read_token(path) != tok:
+            raise Refused("the worktree %s was made, but its creation token could not be verified" % path)
+        if os.path.lexists(init_sentinel):
             os.unlink(init_sentinel)
+        if os.path.lexists(pre_init):
+            os.unlink(pre_init)
     except BaseException:
-        # Roll back the newly created empty checkout so retries never launch into a half-set-up directory.
-        # If removal itself fails (or the process was killed), INIT_FILE stays so retries refuse with recovery guidance.
-        rm = git(root, "worktree", "remove", "--force", path)
-        if rm.returncode == 0 and base:
-            git(root, "branch", "-D", branch)
+        if registered:
+            rm = git(root, "worktree", "remove", "--force", path)
+            if rm.returncode == 0:
+                if base:
+                    git(root, "branch", "-D", branch)
+                if os.path.lexists(pre_init):
+                    os.unlink(pre_init)
+        elif not os.path.lexists(path) and entry(root, path, refused_fn=refused_fn) is None:
+            if os.path.lexists(pre_init):
+                os.unlink(pre_init)
         raise
     return path, True
 
@@ -386,13 +483,32 @@ def links_asked(cwd, settings_file):
 
 
 def inside(child, parent):
-    """Whether `child` is `parent` or beneath it, both canonical."""
+    """Whether `child` is `parent` or beneath it, resolving symlinks and
+    comparing filesystem identity (os.path.samefile) along ancestors so
+    case-insensitive filesystems (macOS APFS) match alternate case spellings."""
     c, p = os.path.realpath(child), os.path.realpath(parent)
-    return c == p or c.startswith(p.rstrip(os.sep) + os.sep)
+    if c == p or c.startswith(p.rstrip(os.sep) + os.sep):
+        return True
+    if not os.path.exists(p):
+        return False
+    cur, seen = c, set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        try:
+            if os.path.samefile(cur, p):
+                return True
+        except OSError:
+            pass
+        nxt = os.path.dirname(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return False
 
 
 def retired_note(seat, stopped, others=(), unread=(), threads=(), threads_unread=(),
-                 locked_root="", require_token=False, refused_fn=None, extra_cwds=None, removed_out=None):
+                 locked_root="", require_token=False, refused_fn=None, extra_cwds=None, removed_out=None,
+                 recheck_stopped=None):
     """Retire's line for a thread's worktree (C2.5), its leading two spaces
     included; "" for a thread with none. Removes the directory ONLY when:
     - `seat.get("worktree_managed") is True` (positive provenance that sminos
@@ -437,9 +553,10 @@ def retired_note(seat, stopped, others=(), unread=(), threads=(), threads_unread
     def left(why):
         return "  NOTE: its worktree %s is left in place: %s; its branch %s is kept." % (path, why, branch)
 
-    tree = entry(root, path)
-    if tree is None or not os.path.isdir(path):
+    tree = entry(root, path, refused_fn=refused_fn)
+    if tree is None or not os.path.isdir(tree["path"]):
         return kept
+    path = tree["path"]
     if seat.get("worktree_managed") is not True:
         return left("it was not created by sminos (pre-existing or legacy checkout)")
     expected_tok = str(seat.get("worktree_token") or "")
@@ -534,6 +651,10 @@ def retired_note(seat, stopped, others=(), unread=(), threads=(), threads_unread
         return ("  NOTE: its worktree %s is not clean (changed, untracked or ignored files, the links "
                 "worktree.symlinkDirectories made among them), so it is left in place; its work is on branch %s — "
                 "merge or remove it yourself." % (path, branch))
+    if recheck_stopped is not None:
+        again = recheck_stopped()
+        if again is not True:
+            return left(again if isinstance(again, str) and again else "the thread's process is not confirmed stopped")
     rm = git(root, "worktree", "remove", path)
     if rm.returncode != 0:
         return left("it was clean, but git worktree remove refused (%s)" % said(rm))

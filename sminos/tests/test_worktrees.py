@@ -517,5 +517,59 @@ class Retired(Repo):
         self.assertTrue(os.path.isdir(path))
 
 
+    def test_case_insensitive_samefile_containment_and_protected_worktree_skip(self):
+        path, managed = wt.make(self.work, "FeatureA")
+        self.assertTrue(managed)
+        tok = wt.read_token(path)
+        alt = os.path.join(os.path.dirname(path), "featurea")
+        if os.path.exists(alt) and os.path.samefile(path, alt):
+            # Case-insensitive filesystem (macOS APFS): alternate case matches same/inside/managed_checkout_of/retire
+            self.assertTrue(wt.same(path, alt))
+            self.assertTrue(wt.inside(alt, path))
+            self.assertEqual(wt.managed_checkout_of(alt)[1].lower(), "featurea")
+            seat = {"seat_id": "s1", "worktree": "FeatureA", "cwd": path, "alias": "a",
+                    "worktree_managed": True, "worktree_token": tok}
+            other = {"seat_id": "s2", "alias": "b", "cwd": alt, "worktree": ""}
+            note = wt.retired_note(seat, True, [other], locked_root=self.work, require_token=True)
+            self.assertIn("thread b works in it too", note)
+            self.assertTrue(os.path.isdir(path))
+        # Protected linked worktree outside .claude/worktrees is never probed by realpath
+        protected = os.path.join(self.tmp, "Documents", "secret-wt")
+        probed = []
+        real_realpath = os.path.realpath
+
+        def spy_realpath(x):
+            probed.append(x)
+            return real_realpath(x)
+
+        fake_trees = [{"path": self.work, "branch": "main", "locked": None, "bare": False, "prunable": False},
+                      {"path": protected, "branch": "other", "locked": None, "bare": False, "prunable": False},
+                      {"path": path, "branch": "worktree-FeatureA", "locked": None, "bare": False, "prunable": False}]
+        with mock.patch.object(wt, "worktrees", return_value=fake_trees), \
+                mock.patch("os.path.realpath", side_effect=spy_realpath):
+            got = wt.managed_checkout_of(path, refused_fn=lambda x: "Documents" in x)
+        self.assertEqual(got[1], "FeatureA")
+        self.assertNotIn(protected, probed, "protected worktree must never reach os.path.realpath")
+
+    def test_pre_registration_sentinel_and_unreadable_gitdir_fail_closed(self):
+        # 1. Pre-registration sentinel blocks reusing a bare --no-checkout tree even with no INIT_FILE inside it
+        bare_path = self.path("precrash")
+        git(self.work, "worktree", "add", "--no-checkout", "-b", "worktree-precrash", bare_path, "HEAD")
+        pre = wt._pre_init_path(self.work, "precrash")
+        write(pre, "initializing\n")
+        with self.assertRaises(wt.Refused) as cm:
+            wt.make(self.work, "precrash")
+        self.assertIn("incomplete worktree", str(cm.exception))
+        os.unlink(pre)
+        git(self.work, "worktree", "remove", "--force", bare_path)
+
+        # 2. Unreadable private gitdir during make() fails closed and rolls back (never returns managed=True)
+        with mock.patch.object(wt, "git_dir_of", return_value=""):
+            with self.assertRaises(wt.Refused) as cm2:
+                wt.make(self.work, "nogd")
+        self.assertIn("private git directory", str(cm2.exception))
+        self.assertFalse(os.path.exists(self.path("nogd")))
+
+
 if __name__ == "__main__":
     unittest.main()

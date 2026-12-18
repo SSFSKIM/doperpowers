@@ -747,5 +747,94 @@ class ReviewHardening(BaseRig):
         self.assertEqual(len(ch_evs), 1, "valid channel recipient still received its write")
 
 
+    def test_retire_purge_removes_worktree_without_resurrecting_seat_file(self):
+        rc, out, err, l = self.mock_spawn("wt-purge", "work", "--worktree", "feat-purge")
+        self.assertEqual(rc, 0, out + err)
+        wt_path = os.path.join(self.repo, ".claude", "worktrees", "feat-purge")
+        self.assertTrue(os.path.isdir(wt_path))
+        with mock.patch.object(sminos, "process_holds", return_value=(False, True)):
+            rc_p, out_p, err_p = self.run_cli("retire", "--purge", "wt-purge")
+        self.assertEqual(rc_p, 0, out_p + err_p)
+        self.assertIn("purged", out_p)
+        self.assertFalse(os.path.exists(wt_path))
+        self.assertFalse(os.path.exists(sminos.meta_path(l["sid"])), "purged seat file must never be recreated")
+        self.assertIsNone(sminos.reload_seat(l["sid"]))
+
+    def test_retire_keeps_worktree_during_starting_grace_and_unreadable_transcript_dir(self):
+        rc, out, err, l = self.mock_spawn("wt-grace", "work", "--worktree", "feat-grace")
+        self.assertEqual(rc, 0, out + err)
+        wt_path = os.path.join(self.repo, ".claude", "worktrees", "feat-grace")
+        seat = sminos.reload_seat(l["sid"])
+
+        # 1. Accepted wake still within starting grace -> keeps checkout even when process_holds is (False, True)
+        with mock.patch.object(sminos, "process_holds", return_value=(False, True)), \
+                mock.patch.object(sminos.wake_module(), "starting", return_value={"short": "12345678"}), \
+                mock.patch.object(sminos, "job_of", return_value=(True, {"state": "working"})):
+            note = sminos._retire_worktree_note(seat)
+        self.assertIn("starting grace", note)
+        self.assertTrue(os.path.isdir(wt_path))
+
+        # 2. Unreadable transcript directory for another live seat -> fails closed and keeps checkout
+        other_sid = self.seed_member("other-live")
+        projects_dir = os.path.join(sminos.session_config_dir(other_sid), "projects")
+        os.makedirs(projects_dir, exist_ok=True)
+        os.chmod(projects_dir, 0o000)
+        try:
+            with mock.patch.object(sminos, "process_holds", return_value=(False, True)):
+                note2 = sminos._retire_worktree_note(seat)
+        finally:
+            os.chmod(projects_dir, 0o700)
+        self.assertIn("could not be read", note2)
+        self.assertTrue(os.path.isdir(wt_path))
+
+    def test_say_to_remote_readonly_writer_blocker_and_per_recipient_oserror_isolation(self):
+        s_a = self.seed_member("alice")
+        s_b = self.seed_member("bob")
+
+        # 1. Local sent + remote published read-only refusal -> EXIT_PARTIAL (5)
+        r_sid = str(uuidlib.uuid4())
+        rw = "other-mac/%s" % r_sid
+        sminos.log_append(self.proj, rw, "joined", session=r_sid, alias="rem", name_source="user",
+                          machine="other-mac", cwd="/w", worktree="", role="", seat="", by="",
+                          session_kind="seat", repo="repo", branch="main", thread=r_sid)
+        sminos.log_append(self.proj, rw, "state", session=r_sid, state="stopped",
+                          machine="other-mac", wake="held", why="read-only")
+        sminos.forget_caches()
+        def ok_local(dest, member, due=True, owing=None):
+            return {"outcomes": [(sminos.log_read(dest)[-1], "sent")]}
+
+        with mock.patch.object(sminos, "deliver_next", side_effect=ok_local), \
+                mock.patch.object(sminos, "nudge_daemon"):
+            rc_ro, out_ro, err_ro = self.run_cli("say", "--to", "@alice @rem", "hello both")
+        self.assertEqual(rc_ro, sminos.EXIT_PARTIAL, out_ro + err_ro)
+        self.assertIn("refuses it there", out_ro)
+
+        # 2. Earlier sent followed by failed: inbox on same writer -> reports blocker & exits 5
+        def blocked_deliver(dest, member, due=True, owing=None):
+            last = sminos.log_read(dest)[-1]
+            earlier_ok = {"writer": last["writer"], "seq": last["seq"] - 2}
+            earlier_bad = {"writer": last["writer"], "seq": last["seq"] - 1}
+            if member.session == s_a:
+                return {"outcomes": [(earlier_ok, "sent"), (earlier_bad, "failed: inbox")]}
+            return {"outcomes": [(last, "sent")]}
+
+        with mock.patch.object(sminos, "deliver_next", side_effect=blocked_deliver):
+            rc_blk, out_blk, err_blk = self.run_cli("say", "--to", "@alice @bob", "behind blocker")
+        self.assertEqual(rc_blk, sminos.EXIT_PARTIAL, out_blk + err_blk)
+        self.assertIn("pending behind an earlier undelivered message (failed: inbox)", out_blk)
+
+        # 3. Per-recipient OSError isolation: alice raises OSError, bob STILL delivered, exits 5
+        def failing_first(dest, member, due=True, owing=None):
+            if member.session == s_a:
+                raise OSError("disk hiccup")
+            return {"outcomes": [(sminos.log_read(dest)[-1], "sent")]}
+
+        with mock.patch.object(sminos, "deliver_next", side_effect=failing_first):
+            rc_iso, out_iso, err_iso = self.run_cli("say", "--to", "@alice @bob", "isolated error")
+        self.assertEqual(rc_iso, sminos.EXIT_PARTIAL, out_iso + err_iso)
+        self.assertIn("alice: delivery uncertain", out_iso)
+        self.assertIn("bob: sent", out_iso)
+
+
 if __name__ == "__main__":
     unittest.main()

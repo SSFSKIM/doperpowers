@@ -12158,7 +12158,8 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
     else:
         by_session = {m.session: m for m in members(dest)} if chans is None else {}
     held_for = []
-    for r in recipients:
+
+    def _deliver_one(r):
         o = None
         if chans is None:
             member = by_session.get(r["session"])
@@ -12168,18 +12169,21 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             # Owed to it in the log; its own machine's daemon delivers it,
             # once this machine's daemon has pushed it: ask for that now. A
             # stopped session its machine says it holds (X3) is said so.
-            print("%s: %s" % (name(r), remote_line(member) or "recorded (on %s)" % member.machine))
+            rline = remote_line(member)
+            print("%s: %s" % (name(r), rline or "recorded (on %s)" % member.machine))
             if remote_held(member):
                 held_for.append(r)
+                if failures_out is not None and why_of(member) == "read-only":
+                    failures_out.append((name(r), rline or "read-only"))
             nudge_daemon()
-            continue
+            return
         if chans is not None:
             o, why = chans.owing_for(dest, r.get("thread"))
             if why:
                 print("%s: %s" % (name(r), why))
                 if failures_out is not None:
                     failures_out.append((name(r), why))
-                continue
+                return
             member = o.member if o is not None else None
         unreadable_delivery = False
         try:
@@ -12213,38 +12217,50 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
                 held_for.append(r)
             if why == "lane":
                 nudge_daemon()   # the daemon lists it for MAWS (sminos_release)
-            continue
+            return
         if mine:
             woken = {"woken": "sent (woken)", "woken?": "sent? (woken)"}   # §5: a live push's words, woken
             print("%s: %s" % (name(r), woken.get(mine[0], mine[0])))
             if failures_out is not None and mine[0] not in ("sent", "woken", "recorded", "delivered", HOLDER_AWAITING) \
                     and not str(mine[0]).startswith("held:"):
                 failures_out.append((name(r), str(mine[0])))
-            continue
+            return
         if any(ev["writer"] == writer and ev["seq"] == e["seq"] for ev in result.get("gated", ())):
             # This very event left to the endpoint by its pass, before the settlement's look: the endpoint's verdict
             # may have settled it by then (at once when daemon run's pass made it, sminos_executor).
             print("%s: %s" % (name(r), WORDS_RECORDED))
             nudge_daemon()
-            continue
+            return
         if member and (settled_already(dest, session, writer, e["seq"]) if o is None
                        else e["seq"] <= _delivery(record(), writer)["settled"]):
             pushed, said = settled_words(dest, session, e, name(r))
             print("%s: %s" % (name(r), "sent (%s)" % said if pushed else said))
             if failures_out is not None and not pushed:
                 failures_out.append((name(r), said))
-            continue
+            return
         if any(ev["writer"] == writer for ev in result.get("gated", ())):
             print("%s: %s" % (name(r), WORDS_RECORDED))
             nudge_daemon()
-            continue
-        held = next((o_ for ev, o_ in result["outcomes"] if ev["writer"] == writer), "")
+            return
+        # Use the LAST outcome for this writer: deliver_next processes ascending seqs and stops at the blocker.
+        held = next((o_ for ev, o_ in reversed(result["outcomes"]) if ev["writer"] == writer), "")
         print("%s: pending%s" % (name(r), " behind an earlier undelivered message (%s)" % held if held else ""))
         if failures_out is not None and (
             unreadable_delivery or member is None
             or (held and (held.startswith(("failed", "refused")) or held.endswith("?") or "read-only" in held))
         ):
             failures_out.append((name(r), held or ("delivery record unreadable" if unreadable_delivery else "not found")))
+
+    for r in recipients:
+        if failures_out is not None:
+            try:
+                _deliver_one(r)
+            except OSError as err:
+                print("%s: delivery uncertain (%s); recorded in %s — check before retrying"
+                      % (name(r), err, dest.name))
+                failures_out.append((name(r), str(err)))
+        else:
+            _deliver_one(r)
     return held_for
 
 
@@ -12517,6 +12533,8 @@ def cmd_say_to(a, sid):
             failures.append(ex.code if isinstance(ex.code, int) and ex.code else 1)
         except OSError as ex:
             warn("say delivery error in %s: %s" % (dest.name, ex))
+            for r in recs:
+                print("%s: delivery uncertain (%s) in %s — check before retrying" % (r["alias"], ex, dest.name))
             failures.append(1)
 
     for cid in chan_order:
@@ -12528,6 +12546,8 @@ def cmd_say_to(a, sid):
             failures.append(ex.code if isinstance(ex.code, int) and ex.code else 1)
         except OSError as ex:
             warn("say delivery error in %s: %s" % (ch.name, ex))
+            for r in ch_recs:
+                print("%s: delivery uncertain (%s) in %s — check before retrying" % (r["alias"], ex, ch.name))
             failures.append(1)
 
     if delivery_failures:
@@ -18366,7 +18386,7 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
                 if mroot:
                     wt_cm = wt_mod.worktree_lock(os.path.join(root(), "locks"), mroot, worktree)
                     wt_cm.__enter__()
-                launch_cwd, wt_managed = wt_mod.make(cwd, worktree, settings)
+                launch_cwd, wt_managed = wt_mod.make(cwd, worktree, settings, refused_fn=lambda p: read_refused(p) or git_refused(p))
                 wt_token = wt_mod.read_token(launch_cwd) if wt_managed else ""
             except wt_mod.Refused as e:
                 if wt_cm is not None:
@@ -21610,8 +21630,10 @@ def seat_owner_guard(s0, purge, how, thread_id=None, keyed=False):
 def _retire_worktree_note(s):
     """Clean up a sminos-managed worktree under its per-worktree lock once the
     thread has ended, checking creation-token provenance, protected-folder guards,
-    positive process-stop evidence, and both seats and human-opened threads
-    (including fresh relocated wake directories) strictly."""
+    positive process-stop evidence (including wake starting grace and a removal-
+    boundary recheck), and both seats and human-opened threads (including strict
+    relocated transcript discovery) before removing. Invalidates provenance with
+    create=False so `retire --purge` never resurrects a deleted seat record."""
     name = str(s.get("worktree") or "")
     if not name:
         return ""
@@ -21638,22 +21660,33 @@ def _retire_worktree_note(s):
         return ("  NOTE: its worktree %s is left in place: its repository root could not be determined to lock it "
                 "safely; its branch %s is kept." % (cwd, branch))
     with wt_mod.worktree_lock(os.path.join(root(), "locks"), mroot, name):
-        fresh = reload_seat(s["seat_id"]) or s
+        reloaded = reload_seat(s["seat_id"])
+        fresh = reloaded if reloaded is not None else s
         if fresh.get("worktree_managed") is not True or not fresh.get("worktree_token"):
             return "" if fresh.get("worktree_removed") else (
                 "  NOTE: its worktree %s is left in place: it was not created by sminos "
                 "(pre-existing or legacy checkout); its branch %s is kept." % (cwd, branch))
-        cur = str(fresh.get("current") or "")
-        if not cur:
-            stopped = "no session id was recorded for this launch, so whether its process still runs is not known"
-        else:
+
+        def check_stopped():
+            cur = str(fresh.get("current") or "")
+            if not cur:
+                return "no session id was recorded for this launch, so whether its process still runs is not known"
             held, readable = process_holds(cur)
             if not readable:
-                stopped = "running jobs could not be read, so whether its process still runs is not known"
-            elif held:
-                stopped = "the thread's process still runs"
-            else:
-                stopped = True
+                return "running jobs could not be read, so whether its process still runs is not known"
+            if held:
+                return "the thread's process still runs"
+            threads_mod, wm = threads_module(), wake_module()
+            trec = threads_mod.get(fresh["seat_id"]) or threads_mod.current_record(cur, fresh=True)
+            if trec is not None and wm.starting(trec, cur) is not None:
+                job = threads_mod.waking(trec, cur).get("job") or {}
+                jshort = str(job.get("short") or "")
+                readable_j, entry_j = job_of(jshort) if jshort else (False, None)
+                if not readable_j or entry_j is None or normalize_state(entry_j) in ("working", "blocked"):
+                    return "an accepted wake of this thread is still within its starting grace"
+            return True
+
+        stopped = check_stopped()
         all_seats, unread = seats_strictly()
         others = [o for o in all_seats if o["seat_id"] != fresh["seat_id"]
                   and o["status"] != "retired" and not o.get("ended")]
@@ -21670,13 +21703,18 @@ def _retire_worktree_note(s):
                     paths.append(str(trec["launch"]["cwd"]))
             if sid:
                 try:
-                    with reads_whole() as bad_reads:
-                        before = len(bad_reads)
-                        eff = launch_cwd(sid, fallback="", fresh=True)
-                        if len(bad_reads) > before:
-                            return paths, label
-                    if eff:
-                        paths.append(eff)
+                    # Strict transcript discovery: fail closed if any project dir or stat is unreadable
+                    # (TranscriptIndex.refresh() silently skips unreadable directories).
+                    listed = _transcripts_listed(sid)
+                    tpath = max(listed, key=listed.get) if listed else ""
+                    if tpath:
+                        with reads_whole() as bad_reads:
+                            before = len(bad_reads)
+                            eff = launch_cwd(sid, transcript=tpath, fallback="", fresh=True)
+                            if len(bad_reads) > before:
+                                return paths, label
+                        if eff:
+                            paths.append(eff)
                 except OSError:
                     return paths, label
             return paths, ""
@@ -21684,9 +21722,10 @@ def _retire_worktree_note(s):
         removed_out = []
         note = wt_mod.retired_note(fresh, stopped, others, unread, threads=threads_list, threads_unread=threads_unread,
                                    locked_root=mroot, require_token=True, refused_fn=refused_fn,
-                                   extra_cwds=extra_cwds, removed_out=removed_out)
-        if removed_out:
-            meta_set(fresh["seat_id"], {"worktree_managed": False, "worktree_token": "", "worktree_removed": True})
+                                   extra_cwds=extra_cwds, removed_out=removed_out, recheck_stopped=check_stopped)
+        if removed_out and reloaded is not None:
+            meta_set(fresh["seat_id"], {"worktree_managed": False, "worktree_token": "", "worktree_removed": True},
+                     create=False)
         return note
 
 
