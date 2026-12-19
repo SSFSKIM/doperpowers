@@ -2,34 +2,22 @@
  "about": "the events spec's M8, macOS at 30 sessions on the macOS runner after the owner's ruling of 2026-12-19 (no 300 on macOS); --max-load 1000 as round 2: the VM's idle load reads 90-136",
  "runs": [
   {
-   "name": "mac-30-a",
-   "os": "mac",
-   "scripts": "head",
-   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 1000 --load-wait 0 --live 30 --scenarios quiet,active --measures-out \"$OUT/fleet.json\""
-  },
-  {
-   "name": "mac-30-b",
-   "os": "mac",
-   "scripts": "head",
-   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 1000 --load-wait 0 --live 30 --scenarios longlog,churn,blocked,saturation,overflow --window 30 --measures-out \"$OUT/fleet.json\""
-  },
-  {
-   "name": "mac-deliver-30-1000",
+   "name": "mac-deliver-30-1000-r2",
    "os": "mac",
    "scripts": "head",
    "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 1000 --load-wait 0 --live 30 --projects 1000 --scenarios deliver --window 60 --measures-out \"$OUT/fleet.json\""
   },
   {
-   "name": "mac-upload-30-100",
+   "name": "mac-deliver-30-1000-r3",
    "os": "mac",
    "scripts": "head",
-   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 1000 --load-wait 0 --live 30 --projects 100 --scenarios upload --window 60 --measures-out \"$OUT/fleet.json\""
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 1000 --load-wait 0 --live 30 --projects 1000 --scenarios deliver --window 60 --measures-out \"$OUT/fleet.json\""
   },
   {
-   "name": "mac-upload-30-1000",
+   "name": "mac-overflow-30-p90",
    "os": "mac",
    "scripts": "head",
-   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 1000 --load-wait 0 --live 30 --projects 1000 --scenarios upload --window 60 --measures-out \"$OUT/fleet.json\""
+   "run": "python3 -B sminos/tests/bench_fleet.py \"$SCRIPTS\" --max-load 1000 --load-wait 0 --live 30 --scenarios overflow --window 30 --probe-timeout 90 --measures-out \"$OUT/fleet.json\""
   }
  ]
 }
