@@ -663,4 +663,124 @@ describe('antigravity:neon unified bridged subagent', () => {
     await h.fire('session.end', {})
     expect(pipe.closed).toBe(true)
   })
+
+  test('distinct tool_use_id namespaces across main and concurrent/resumed children, preserves hidden tool offers, refuses workflow Neon spawns, and protects follow-ups/overrides/post-compact cleanup', async () => {
+    const h = makeUnifiedHarness({
+      agents: [
+        { id: 'c1', type: 'antigravity:neon', name: 'worker-a' },
+        { id: 'c2', type: 'antigravity:neon', name: 'worker-b' },
+        { id: 'c-claude', type: 'antigravity:neon', name: 'override-sonnet' },
+      ],
+      messagesByAgent: {
+        main: [{ role: 'user', content: [{ type: 'text', text: 'Main task' }] }],
+        c1: [{ role: 'user', content: [{ type: 'text', text: 'Child 1 task' }] }],
+        c2: [{ role: 'user', content: [{ type: 'text', text: 'Child 2 task' }] }],
+        'c-claude': [{ role: 'user', content: [{ type: 'text', text: 'Sonnet task' }] }],
+      },
+    })
+    await h.fire('session.start', { isInteractive: true })
+
+    // 1. Workflow agent() targeting antigravity:neon is refused explicitly, while non-Neon / Claude override pass through
+    const wfNeon = await h.fire('agent.spawn', {
+      subagentType: 'antigravity:neon',
+      workflow: { runId: 'wf_123' },
+      prompt: 'Review',
+    })
+    expect((wfNeon.result as { deny?: string }).deny).toContain('Workflow agent()')
+    const wfOverride = await h.fire('agent.spawn', {
+      subagentType: 'antigravity:neon',
+      model: 'sonnet',
+      workflow: { runId: 'wf_123' },
+      prompt: 'Review',
+    })
+    expect(wfOverride.passedThrough).toBe(true)
+
+    // 2. Withhold Monitor for c1; must persist across SendMessage resume AND idle compaction
+    await h.fire('tool.offer', { tool: 'Monitor', for: 'list', agentId: 'c1' }, undefined, { isOffered: false })
+
+    let pipeIdx = 0
+    h.setPipeHandler((pipe, cmd) => {
+      if (cmd.type === 'init') {
+        pipeIdx += 1
+        h.pushEvent(pipe, {
+          type: 'ready',
+          sessionId: String(cmd.resumeSessionId ?? `acp-ns-${pipeIdx}`),
+          resumed: Boolean(cmd.resumeSessionId),
+        })
+      } else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushEvent(pipe, { type: 'prompt_active', turnSeq })
+        if (JSON.stringify(cmd.prompt).includes('Emit tool')) {
+          h.pushEvent(pipe, {
+            type: 'mcp_tool_calls',
+            turnSeq,
+            calls: [{ callId: 'mcp_1', name: 'claude_bash', arguments: { command: 'echo ok' } }],
+          })
+        } else {
+          h.pushEvent(pipe, { type: 'text', turnSeq, text: 'Done' })
+          h.pushEvent(pipe, { type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+        }
+      } else if (cmd.type === 'compact') {
+        h.pushEvent(pipe, { type: 'compact_done', reqId: cmd.reqId, ok: true, text: 'Idle child summary' })
+      } else if (cmd.type === 'reset_session') {
+        h.pushEvent(pipe, { type: 'ready', sessionId: 'acp-c1-post-compact', resumed: false })
+      }
+    })
+
+    // 3. Concurrent main + c1 + c2 emit tool_use with the same driver callId ("mcp_1"): tool_use_ids must all be distinct
+    h.messagesByAgent.set('main', [{ role: 'user', content: [{ type: 'text', text: 'Emit tool main' }] }])
+    h.messagesByAgent.set('c1', [{ role: 'user', content: [{ type: 'text', text: 'Emit tool c1' }] }])
+    h.messagesByAgent.set('c2', [{ role: 'user', content: [{ type: 'text', text: 'Emit tool c2' }] }])
+    const mStep = await h.runTurnStep({ turnId: 'm1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    const c1Step = await h.runTurnStep({ turnId: 'c1-t1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1, agentId: 'c1' })
+    const c2Step = await h.runTurnStep({ turnId: 'c2-t1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1, agentId: 'c2' })
+    const idOf = (chunks: TurnStepChunk[]) => {
+      const c = chunks.find(x => x.kind === 'tool')
+      return c && c.kind === 'tool' ? c.id : ''
+    }
+    const ids = new Set([idOf(mStep.chunks), idOf(c1Step.chunks), idOf(c2Step.chunks)])
+    expect(ids.size).toBe(3)
+
+    // 4. Child c1 compacts mid-turn (clearing activeTurn), then stops before next step: turn.complete still retires driver
+    const c1Pipe = h.openedPipes[1]!
+    const midCompact = await h.fire('session.compact', { trigger: 'auto', agentId: 'c1', messages: [] })
+    expect((midCompact.result as { skip?: string }).skip).toBeUndefined()
+    expect(c1Pipe.closed).toBe(false)
+    await h.fire('turn.complete', { turnId: 'c1-t1', agentId: 'c1', reason: 'aborted' })
+    expect(c1Pipe.closed).toBe(true)
+
+    // 5. After idle/post-compact retirement, a new SendMessage turn arrives via turn.start.text while
+    //    transcript still holds only the compaction summary: must deliver the new text (NOT AUTO_COMPACT_CONTINUATION_PROMPT)
+    //    AND keep Monitor withheld from tool.offer
+    h.messagesByAgent.set('c1', [
+      { role: 'user', content: [{ type: 'text', text: (midCompact.result as { messages: Array<{ text: string }> }).messages[0]!.text }] },
+    ])
+    await h.fire('turn.start', { turnId: 'c1-t2', agentId: 'c1', text: 'Brand new follow-up request' })
+    const c1Resume = await h.runTurnStep({ turnId: 'c1-t2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1, agentId: 'c1' })
+    expect(c1Resume.result.answer).toBe('Done')
+    const c1ResumePipe = h.openedPipes[h.openedPipes.length - 1]!
+    const resumedInit = c1ResumePipe.sent.find(c => c.type === 'init')!
+    expect((resumedInit.tools as Array<{ name: string }>).map(t => t.name)).not.toContain('claude_monitor')
+    const resumedPrompt = c1ResumePipe.sent.find(c => c.type === 'prompt')!
+    expect(JSON.stringify(resumedPrompt.prompt)).toContain('Brand new follow-up request')
+
+    // 6. Late turn.complete for completed-answer turn c1-t2 after follow-up c1-t3 has started must NOT close c1-t3's driver
+    h.messagesByAgent.set('c1', [
+      { role: 'user', content: [{ type: 'text', text: 'Brand new follow-up request' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Done' }] },
+      { role: 'user', content: [{ type: 'text', text: 'Emit tool follow-up' }] },
+    ])
+    const c1Follow = await h.runTurnStep({ turnId: 'c1-t3', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 3, agentId: 'c1' })
+    expect(c1Follow.result.stopReason).toBe('tool_use')
+    await h.fire('turn.complete', { turnId: 'c1-t2', agentId: 'c1', reason: 'answer' })
+    expect(c1ResumePipe.closed).toBe(false)
+
+    // 7. An antigravity:neon child explicitly overridden to Sonnet passes compaction through to Claude (never starts ACP)
+    const pipesBeforeOverride = h.openedPipes.length
+    const sonStep = await h.runTurnStep({ turnId: 'son-1', index: 0, model: 'claude-sonnet-5-5', messageCount: 1, agentId: 'c-claude' })
+    expect(sonStep.redirectedModel).toBe('claude-sonnet-5-5')
+    const sonCompact = await h.fire('session.compact', { trigger: 'manual', agentId: 'c-claude', messages: [] })
+    expect(sonCompact.passedThrough).toBe(true)
+    expect(h.openedPipes.length).toBe(pipesBeforeOverride)
+  })
 })

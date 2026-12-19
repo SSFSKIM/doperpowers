@@ -109,6 +109,14 @@ export const INTENTIONALLY_OMITTED_TOOL_PARAMS: Readonly<Record<string, readonly
   AskUserQuestion: ['answers', 'annotations', 'metadata'],
 }
 
+/**
+ * Optional Claude Code built-in parameters intentionally marked required on `claude_harness`
+ * (e.g. `TaskStop.task_id` because its deprecated `shell_id` alias is omitted).
+ */
+export const INTENTIONALLY_REQUIRED_TOOL_PARAMS: Readonly<Record<string, readonly string[]>> = {
+  TaskStop: ['task_id'],
+}
+
 const TO_HUMAN_TOOLS = new Set(['mcp__to-human__message', 'mcp__maws__message'])
 
 /**
@@ -135,6 +143,7 @@ export const SUBAGENT_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
 const MAX_STORE_KEYS = 2048
 const PRUNE_CHILD_STORE_BATCH = 128
 const MAX_TURN_START_TEXTS = 128
+const MAX_TRACKED_LOOPS = 256
 
 type McpToolDef = {
   name: string
@@ -360,6 +369,14 @@ export type MainSessionState = {
   childLabels: Map<string, string>
   /** Latest effort seen per `antigravity:neon` child, preserved across idle driver retirement. */
   childEfforts: Map<string, unknown>
+  /** Latest effective model observed on each child loop's `turn.step` (Neon or Claude override). */
+  childObservedModels: Map<string, string>
+  /** Turn ID currently owning this loop (set before awaits; protects follow-ups and post-compact cleanup). */
+  owningTurnId: string | null
+  /** Turn ID whose paused ACP prompt was just compacted mid-turn, awaiting its next-step continuation. */
+  compactedMidTurnId: string | null
+  /** Pending tool calls from a paused turn whose mid-turn compaction failed, so the next step continues with their results instead of replaying the original prompt. */
+  failedMidTurnDispatchedCalls: DispatchedMcpCall[] | null
   /** Registered subagent name (`antigravity:neon`). */
   registeredAgentName: string
   /** Prompt text captured at `turn.start`, keyed by turnId (fallback when child step 0 lacks messages). */
@@ -416,6 +433,10 @@ export function createMainSessionState(): MainSessionState {
     childStates: new Map(),
     childLabels: new Map(),
     childEfforts: new Map(),
+    childObservedModels: new Map(),
+    owningTurnId: null,
+    compactedMidTurnId: null,
+    failedMidTurnDispatchedCalls: null,
     registeredAgentName: 'antigravity:neon',
     turnStartTexts: new Map(),
     hiddenToolsByLoop: new Map(),
@@ -436,7 +457,6 @@ function createChildLoopState(
   child.agentId = agentId
   child.agentLabel = label
   child.isInteractive = mainState.isInteractive
-  child.loadNonce = mainState.loadNonce
   child.capturedPromptContext = mainState.capturedPromptContext
   child.addedDirectories = mainState.addedDirectories
   child.lastComposedSections = mainState.lastComposedSections
@@ -2417,6 +2437,9 @@ export async function shutdownMainSession(
   state: MainSessionState,
 ): Promise<void> {
   state.activeTurn = null
+  state.owningTurnId = null
+  state.compactedMidTurnId = null
+  state.failedMidTurnDispatchedCalls = null
   state.requeueOutbox.length = 0
   state.lastSeenEffort = undefined
   state.addedDirectories.clear()
@@ -2426,12 +2449,16 @@ export async function shutdownMainSession(
   state.neonChildAgents.clear()
   state.childLabels.clear()
   state.childEfforts.clear()
+  state.childObservedModels.clear()
   const children = [...state.childStates.values()]
   state.childStates.clear()
   await Promise.allSettled([
     closeMainDriver($, state),
     ...children.map(child => {
       child.activeTurn = null
+      child.owningTurnId = null
+      child.compactedMidTurnId = null
+      child.failedMidTurnDispatchedCalls = null
       return closeMainDriver($, child)
     }),
   ])
@@ -3321,16 +3348,9 @@ async function compactMainNeonSession(
   if (state.activeTurn && !state.activeTurn.done && state.activeTurn.inStep) {
     return { skip: 'A Gemini 4 Neon (ACP) turn is currently streaming; compaction waits for this step to finish.' }
   }
-  // Mid-turn auto-compact fires between tool_use steps while state.activeTurn is paused
-  // (inStep === false) waiting for mcp_tool_result. Retire the paused turn before forking so
-  // the driver cancels the paused ACP prompt cleanly and the next turn.step starts fresh on
-  // the compacted session instead of trying to resume a cancelled MCP pause.
-  if (state.activeTurn && !state.activeTurn.done) {
-    requeuePendingSteers(state, state.activeTurn)
-    state.activeTurn.done = true
-    state.activeTurn = null
-    $.ui.invalidate('ui.render')
-  }
+  const pausedTurn = state.activeTurn && !state.activeTurn.done ? state.activeTurn : null
+  const pausedTurnId = pausedTurn?.turnId ?? null
+  const pausedDispatched = pausedTurn ? [...pausedTurn.dispatchedCalls] : []
 
   const messages = await readApiMessages($, state.agentId)
   const rawTools = await $.tool.list()
@@ -3344,6 +3364,24 @@ async function compactMainNeonSession(
     await ensureMainDriverReady($, state, modelId, acpMode, catalog, messages)
   } catch (err) {
     return { skip: `Gemini 4 Neon (ACP) could not start to write the summary: ${err instanceof Error ? err.message : String(err)}` }
+  }
+
+  // Mid-turn auto-compact fires between tool_use steps while state.activeTurn is paused
+  // (inStep === false) waiting for mcp_tool_result. Retire the paused turn right before sending
+  // the compact command so the driver cancels the paused ACP prompt cleanly; if the fork fails,
+  // stash `pausedDispatched` so the next step continues with their results rather than replaying
+  // the original prompt.
+  if (pausedTurn && state.activeTurn === pausedTurn) {
+    requeuePendingSteers(state, pausedTurn)
+    pausedTurn.done = true
+    state.activeTurn = null
+    $.ui.invalidate('ui.render')
+  }
+  const failCompact = (skip: string): SessionCompactResult => {
+    if (pausedDispatched.length > 0) {
+      state.failedMidTurnDispatchedCalls = pausedDispatched
+    }
+    return { skip }
   }
 
   const tokensBefore = state.lastContextUsed ?? undefined
@@ -3364,12 +3402,12 @@ async function compactMainNeonSession(
     while (true) {
       if (signal?.aborted) {
         await cancelDriverCompaction($, state, reqId)
-        return { skip: 'Compaction was interrupted before Gemini 4 Neon (ACP) finished the summary.' }
+        return failCompact('Compaction was interrupted before Gemini 4 Neon (ACP) finished the summary.')
       }
       const ev = await readNextDriverEvent($, state)
       if (ev.type === 'compact_done' && ev.reqId === reqId) {
         if (!ev.ok || !ev.text || !ev.text.trim()) {
-          return { skip: `Gemini 4 Neon (ACP) could not write the summary: ${ev.message || 'no summary text'}` }
+          return failCompact(`Gemini 4 Neon (ACP) could not write the summary: ${ev.message || 'no summary text'}`)
         }
         summary = ev.text.trim()
         break
@@ -3377,16 +3415,18 @@ async function compactMainNeonSession(
       if (ev.type === 'driver_exit' || ev.type === 'error') {
         const msg = ev.type === 'error' ? ev.message : `driver exited (${ev.detail})`
         await closeMainDriver($, state)
-        return { skip: `Gemini 4 Neon (ACP) could not write the summary: ${msg}` }
+        return failCompact(`Gemini 4 Neon (ACP) could not write the summary: ${msg}`)
       }
     }
   } catch (err) {
     // An interrupted read leaves the fork running in the driver: stop it so it cannot hold the
     // driver's command chain and block the next turn.
     await cancelDriverCompaction($, state, reqId)
-    return { skip: `Gemini 4 Neon (ACP) could not write the summary: ${err instanceof Error ? err.message : String(err)}` }
+    return failCompact(`Gemini 4 Neon (ACP) could not write the summary: ${err instanceof Error ? err.message : String(err)}`)
   }
 
+  state.failedMidTurnDispatchedCalls = null
+  state.compactedMidTurnId = pausedTurnId
   await reseedMainSessionWithSummary($, state, catalog, acpMode, modelId, messages, summary)
 
   return {
@@ -3613,33 +3653,64 @@ async function* runMainNeonTurnStep(
 
     state.lastSyncedMsgCount = resolveSyncedMsgCount(state.lastSyncedMsgCount, messages)
     const trimmedStart = startText?.trim() ?? ''
-    // A subagent's initial assignment (or SendMessage follow-up) arrives in turn.start.text and
-    // may not yet sit at the tail of $.session.messages({ as: 'api', agentId }) on step 0.
-    // Skip when the transcript ends in a compaction summary (mid-turn auto-compact continuation).
-    const endsWithCompactionSummary = isCompactionSummaryMessage(messages[messages.length - 1])
-    const promptMessages: readonly ApiMessage[] =
-      isFirstStepForTurn &&
-      isSubagent &&
-      trimmedStart &&
-      !endsWithCompactionSummary &&
-      (messages.length === 0 ||
-        messages[messages.length - 1]?.role !== 'user' ||
-        messages.length <= state.lastSyncedMsgCount)
-        ? [...messages, { role: 'user', content: [{ type: 'text', text: trimmedStart }] }]
-        : messages
-    const rawPromptBlocks = isFirstStepForTurn
-      ? extractLatestUserPromptBlocks(
-          promptMessages,
-          state.lastSyncedMsgCount,
-          true,
-          getInjectedBootstrap(),
-          newlyForwardedBootstrap,
-          state.hasCompactionSummaryInSystemPrompt,
-          nestedReminderCandidates,
-        )
-      : trailingSteerBlocks
-    if (isFirstStepForTurn && rawPromptBlocks.length === 0 && trimmedStart) {
-      rawPromptBlocks.push({ type: 'text', text: trimmedStart })
+    const isMidTurnCompactResume =
+      state.compactedMidTurnId !== null && state.compactedMidTurnId === e.turnId
+    state.compactedMidTurnId = null
+
+    const recoveredDispatched = state.failedMidTurnDispatchedCalls
+    state.failedMidTurnDispatchedCalls = null
+    let rawPromptBlocks: AcpPromptBlock[]
+    if (isFirstStepForTurn && recoveredDispatched && recoveredDispatched.length > 0) {
+      // Mid-turn auto-compact failed after cancelling the paused ACP prompt: continue directly
+      // from the completed host tool results without walking back and replaying the original prompt.
+      const idSet = new Set(recoveredDispatched.map(d => d.toolUseId))
+      const found = extractToolResultsFromMessages(messages, idSet)
+      rawPromptBlocks = [
+        {
+          type: 'text',
+          text: '[Context auto-compaction did not complete; continuing with the results of the host tool call(s) that just finished:]',
+        },
+      ]
+      for (const item of recoveredDispatched) {
+        const recorded = found.get(item.toolUseId)
+        const parts = recorded?.content ?? [{ type: 'text' as const, text: 'Tool executed (no result recorded)' }]
+        for (const p of parts) {
+          if (p.type === 'text') {
+            rawPromptBlocks.push({ type: 'text', text: `[${item.mcpName}${recorded?.isError ? ' error' : ' result'}]: ${p.text}` })
+          } else if (p.type === 'image') {
+            rawPromptBlocks.push({ type: 'image', data: p.data, mimeType: p.mimeType })
+          }
+        }
+      }
+    } else {
+      // A subagent's initial assignment (or SendMessage follow-up) arrives in turn.start.text and
+      // may not yet sit at the tail of $.session.messages({ as: 'api', agentId }) on step 0.
+      // Only suppress trimmedStart on a summary-ending transcript when continuing the SAME turn
+      // that just compacted mid-turn (never on a fresh SendMessage follow-up after idle compaction).
+      const promptMessages: readonly ApiMessage[] =
+        isFirstStepForTurn &&
+        isSubagent &&
+        trimmedStart &&
+        !isMidTurnCompactResume &&
+        (messages.length === 0 ||
+          messages[messages.length - 1]?.role !== 'user' ||
+          messages.length <= state.lastSyncedMsgCount)
+          ? [...messages, { role: 'user', content: [{ type: 'text', text: trimmedStart }] }]
+          : messages
+      rawPromptBlocks = isFirstStepForTurn
+        ? extractLatestUserPromptBlocks(
+            promptMessages,
+            state.lastSyncedMsgCount,
+            true,
+            getInjectedBootstrap(),
+            newlyForwardedBootstrap,
+            state.hasCompactionSummaryInSystemPrompt,
+            nestedReminderCandidates,
+          )
+        : trailingSteerBlocks
+      if (isFirstStepForTurn && rawPromptBlocks.length === 0 && trimmedStart && !isMidTurnCompactResume) {
+        rawPromptBlocks.push({ type: 'text', text: trimmedStart })
+      }
     }
     state.resumedOnInit = false
     // Nested instruction files an earlier turn found but could not hand over open this prompt.
@@ -4873,8 +4944,26 @@ export function registerMainSession(
       if (res.isOffered) hidden.delete(e.tool)
       else hidden.add(e.tool)
       mainState.hiddenToolsByLoop.set(key, hidden)
+      while (mainState.hiddenToolsByLoop.size > MAX_TRACKED_LOOPS) {
+        const oldest = mainState.hiddenToolsByLoop.keys().next().value
+        if (oldest === undefined || oldest === 'main') break
+        mainState.hiddenToolsByLoop.delete(oldest)
+      }
     }
     return res
+  }).catch(($, e, next) => next(e))
+
+  on('agent.spawn', ($, e, next) => {
+    // Claude Code does not include workflow agents in $.agent.list() or allow
+    // $.session.messages({ agentId }) to read their transcripts, so a workflow agent()
+    // targeting antigravity:neon cannot use the ACP bridge. Refuse explicitly instead of
+    // silently redirecting it to a Claude model.
+    if (e.workflow && isNeonSubagentType(e.subagentType, mainState.registeredAgentName) && (!e.model || isMainNeonModel(e.model))) {
+      return {
+        deny: 'antigravity:neon cannot run inside a Workflow agent() call because Claude Code does not expose workflow agent transcripts to function hooks; spawn antigravity:neon with the Agent tool instead.',
+      }
+    }
+    return next(e)
   }).catch(($, e, next) => next(e))
 
   on('turn.start', ($, e, next) => {
@@ -4891,8 +4980,20 @@ export function registerMainSession(
 
   on('turn.step', { turnId: /^/ }, async function* ($, e, next) {
     if (e.agentId !== undefined) {
+      mainState.childObservedModels.set(e.agentId, e.model)
+      while (mainState.childObservedModels.size > MAX_TRACKED_LOOPS) {
+        const oldest = mainState.childObservedModels.keys().next().value
+        if (oldest === undefined) break
+        mainState.childObservedModels.delete(oldest)
+      }
       if (!isMainNeonModel(e.model)) {
         return yield* next(e)
+      }
+      // Reserve turn ownership synchronously on any existing child state before awaiting
+      // resolveNeonChildInfo so a late turn.complete for a prior turn cannot close or delete it.
+      const preExisting = mainState.childStates.get(e.agentId)
+      if (preExisting && (!preExisting.activeTurn || preExisting.activeTurn.done || preExisting.activeTurn.turnId === e.turnId)) {
+        preExisting.owningTurnId = e.turnId
       }
       const { isNeonChild, label } = await resolveNeonChildInfo($, mainState, e.agentId)
       if (!isNeonChild) {
@@ -4908,10 +5009,12 @@ export function registerMainSession(
         // Claude started a queued follow-up turn before the prior turn.complete ran: detach the
         // old loop first so its late cleanup cannot close the new turn's driver.
         childState = createChildLoopState(mainState, e.agentId, label)
+        childState.owningTurnId = e.turnId
         mainState.childStates.set(e.agentId, childState)
         await closeMainDriver($, existing)
       } else {
         childState = existing ?? createChildLoopState(mainState, e.agentId, label)
+        childState.owningTurnId = e.turnId
         childState.capturedPromptContext = mainState.capturedPromptContext
         childState.lastComposedSections = mainState.lastComposedSections
         mainState.childStates.set(e.agentId, childState)
@@ -4952,18 +5055,29 @@ export function registerMainSession(
     const res = await next(e)
     mainState.turnStartTexts.delete(e.turnId)
     if (e.agentId === undefined) {
+      if (mainState.compactedMidTurnId === e.turnId) mainState.compactedMidTurnId = null
+      mainState.failedMidTurnDispatchedCalls = null
       if (mainState.activeTurn) {
         await handleMainTurnComplete($, mainState, e.turnId, e.reason)
       }
     } else {
       const childState = mainState.childStates.get(e.agentId)
-      if (childState && childState.activeTurn?.turnId === e.turnId) {
-        await handleMainTurnComplete($, childState, e.turnId, e.reason)
-        // Retire idle child driver once its checkpoint is saved; a later SendMessage resumes the
-        // stored ACP session via session/resume without keeping idle agy processes open.
-        if (mainState.childStates.get(e.agentId) === childState && childState.activeTurn === null) {
+      if (childState && (childState.activeTurn?.turnId === e.turnId || childState.owningTurnId === e.turnId)) {
+        if (childState.compactedMidTurnId === e.turnId) childState.compactedMidTurnId = null
+        childState.failedMidTurnDispatchedCalls = null
+        if (childState.activeTurn?.turnId === e.turnId) {
+          await handleMainTurnComplete($, childState, e.turnId, e.reason)
+        }
+        // Retire idle child driver once its turn finishes (including when mid-turn compaction
+        // cleared activeTurn before the child was stopped); keep hiddenToolsByLoop because Claude
+        // caches tool.offer decisions across SendMessage resumes.
+        if (
+          mainState.childStates.get(e.agentId) === childState &&
+          childState.activeTurn === null &&
+          childState.owningTurnId === e.turnId
+        ) {
+          childState.owningTurnId = null
           mainState.childStates.delete(e.agentId)
-          mainState.hiddenToolsByLoop.delete(loopKey(e.agentId))
           await closeMainDriver($, childState)
           $.ui.invalidate('ui.render')
         }
@@ -4990,6 +5104,11 @@ export function registerMainSession(
 
   on('session.compact', async ($, e, next) => {
     if (e.agentId !== undefined) {
+      const observedModel = mainState.childObservedModels.get(e.agentId)
+      const redirected = mainState.redirectedAgentModels.get(e.agentId)
+      if (observedModel !== undefined && !isMainNeonModel(observedModel)) {
+        return redirected ? compactRedirectedAgent($, e, redirected) : next(e)
+      }
       const { isNeonChild, label } = await resolveNeonChildInfo($, mainState, e.agentId)
       if (isNeonChild) {
         const existing = mainState.childStates.get(e.agentId)
@@ -5006,13 +5125,16 @@ export function registerMainSession(
           next.signal,
           mainState.hiddenToolsByLoop.get(loopKey(e.agentId)),
         )
-        // Close temporary driver if the child was idle when compaction ran.
-        if (!existing && childState.activeTurn === null) {
+        // Close temporary driver if the child was idle when compaction ran, or if turn.complete
+        // retired it while the compaction fork was in flight.
+        if (
+          childState.activeTurn === null &&
+          (!existing || mainState.childStates.get(e.agentId) !== childState)
+        ) {
           await closeMainDriver($, childState)
         }
         return res
       }
-      const redirected = mainState.redirectedAgentModels.get(e.agentId)
       return redirected ? compactRedirectedAgent($, e, redirected) : next(e)
     }
     let mainModel: string | undefined

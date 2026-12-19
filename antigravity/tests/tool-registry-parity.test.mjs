@@ -168,6 +168,7 @@ import {
   ANTIGRAVITY_OWN_TOOLS,
   HOST_TOOL_MAP,
   INTENTIONALLY_OMITTED_TOOL_PARAMS,
+  INTENTIONALLY_REQUIRED_TOOL_PARAMS,
   INTENTIONALLY_UNBRIDGED_CLAUDE_TOOLS,
   SUBAGENT_EXCLUDED_TOOLS,
   buildHarnessCatalog,
@@ -220,6 +221,7 @@ test('dump bridge catalog for parity check', () => {
         antigravityOwnTools: [...ANTIGRAVITY_OWN_TOOLS],
         intentionallyUnbridged: INTENTIONALLY_UNBRIDGED_CLAUDE_TOOLS,
         intentionallyOmittedParams: INTENTIONALLY_OMITTED_TOOL_PARAMS,
+        intentionallyRequiredParams: INTENTIONALLY_REQUIRED_TOOL_PARAMS,
         subagentExcludedTools: [...SUBAGENT_EXCLUDED_TOOLS],
         subagentDisallowedTools: [...NEON_DISALLOWED_TOOLS],
         liveCatalogTools: liveCatalog.tools,
@@ -314,14 +316,23 @@ function findRegistryDeviations({ liveTools, builtinSchemas, bridge }) {
     const bridgeProps = new Set(Object.keys(bridgeDef.inputSchema?.properties ?? {}))
     const bridgeRequired = new Set(bridgeDef.inputSchema?.required ?? [])
     const claudeAll = new Set(claudeSchema.all)
+    const claudeRequired = new Set(claudeSchema.required)
     const deprecated = new Set(claudeSchema.deprecatedOrUnavailable)
     const omitted = new Set(bridge.intentionallyOmittedParams[claudeName] ?? [])
+    const intentionalRequired = new Set(bridge.intentionallyRequiredParams?.[claudeName] ?? [])
 
     for (const reqField of claudeSchema.required) {
       if (!bridgeProps.has(reqField)) {
         deviations.push(`Missing required param "${claudeName}.${reqField}" in ${bridgeDef.name} inputSchema.`)
       } else if (!bridgeRequired.has(reqField)) {
         deviations.push(`Param "${claudeName}.${reqField}" is required in Claude Code but optional in ${bridgeDef.name}.`)
+      }
+    }
+    for (const bridgeReqField of bridgeRequired) {
+      if (!claudeRequired.has(bridgeReqField) && !intentionalRequired.has(bridgeReqField)) {
+        deviations.push(
+          `Param "${claudeName}.${bridgeReqField}" is optional in Claude Code but required in ${bridgeDef.name} (relax it or document in INTENTIONALLY_REQUIRED_TOOL_PARAMS).`,
+        )
       }
     }
     for (const optField of claudeSchema.optional) {
@@ -342,6 +353,13 @@ function findRegistryDeviations({ liveTools, builtinSchemas, bridge }) {
       if (!claudeAll.has(omittedField)) {
         deviations.push(
           `Stale INTENTIONALLY_OMITTED_TOOL_PARAMS entry "${claudeName}.${omittedField}" (no longer in Claude Code BuiltinToolInputs).`,
+        )
+      }
+    }
+    for (const reqOverride of intentionalRequired) {
+      if (!claudeAll.has(reqOverride) || claudeRequired.has(reqOverride)) {
+        deviations.push(
+          `Stale INTENTIONALLY_REQUIRED_TOOL_PARAMS entry "${claudeName}.${reqOverride}".`,
         )
       }
     }
@@ -436,6 +454,24 @@ test('agy claude_harness bridge matches installed Claude Code native tool regist
     assert.ok(
       removedToolDrift.some((d) => d.includes('Stale bridged tool "ScheduleWakeup"')),
       'Parity check must flag a bridged tool removed or renamed in Claude Code',
+    )
+
+    const tightenedBridge = {
+      ...bridge,
+      fullCatalogTools: bridge.fullCatalogTools.map((t) =>
+        t.name === 'claude_bash'
+          ? { ...t, inputSchema: { ...t.inputSchema, required: [...(t.inputSchema.required ?? []), 'timeout'] } }
+          : t,
+      ),
+    }
+    const reverseRequiredDrift = findRegistryDeviations({
+      liveTools,
+      builtinSchemas,
+      bridge: tightenedBridge,
+    })
+    assert.ok(
+      reverseRequiredDrift.some((d) => d.includes('Bash.timeout') && d.includes('optional in Claude Code')),
+      'Parity check must flag an optional Claude parameter marked required in the bridge',
     )
   } finally {
     rmSync(tmpDir, { recursive: true, force: true })

@@ -3339,4 +3339,59 @@ describe('antigravity main-session Neon ACP', () => {
     const s0 = await stepPromise
     expect(s0.result.answer).toBe('Streamed done.')
   })
+
+  test('failed or interrupted mid-turn auto-compact recovers completed tool results on the next step without replaying the original prompt', async () => {
+    const h = makeMainHarness({
+      initialModel: MAIN_NEON_MODEL_ID,
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'Deploy database migration ONCE' }] }],
+    })
+    await h.fire('session.start', { isInteractive: true })
+
+    let promptCount = 0
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-rec-1', resumed: false })
+      } else if (cmd.type === 'prompt') {
+        promptCount += 1
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'prompt_active', turnSeq })
+        if (promptCount === 1) {
+          h.pushDriverEvent({ type: 'context_usage', turnSeq, used: 470_000, size: 512_000 })
+          h.pushDriverEvent({
+            type: 'mcp_tool_calls',
+            turnSeq,
+            calls: [{ callId: 'b1', name: 'claude_bash', arguments: { command: 'migrate up' } }],
+          })
+        } else {
+          h.pushDriverEvent({ type: 'text', turnSeq, text: 'Verified migration output.' })
+          h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+        }
+      } else if (cmd.type === 'compact') {
+        h.pushDriverEvent({ type: 'compact_done', reqId: cmd.reqId, ok: false, message: 'fork failed transiently' })
+      }
+    })
+
+    const s0 = await h.runTurnStep({ turnId: 'rec-t1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    expect(s0.result.stopReason).toBe('tool_use')
+    const toolChunk = s0.chunks.find(c => c.kind === 'tool')
+    const toolUseId = toolChunk && toolChunk.kind === 'tool' ? toolChunk.id : ''
+
+    h.currentMessages.push(
+      { role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: 'Bash', input: { command: 'migrate up' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'MIGRATION_APPLIED_V42', is_error: false }] },
+    )
+
+    // Mid-turn auto-compact fails after cancelling the paused prompt
+    const compactRes = await h.fire('session.compact', { trigger: 'auto', messages: [] })
+    expect((compactRes.result as { skip?: string }).skip).toContain('fork failed transiently')
+
+    // Next step continues directly with MIGRATION_APPLIED_V42 and does NOT replay "Deploy database migration ONCE"
+    const s1 = await h.runTurnStep({ turnId: 'rec-t1', index: 1, model: MAIN_NEON_MODEL_ID, messageCount: 3 })
+    expect(s1.result.answer).toBe('Verified migration output.')
+    const prompts = h.sentToDriver.filter(c => c.type === 'prompt')
+    expect(prompts.length).toBe(2)
+    const secondPromptText = JSON.stringify(prompts[1]!.prompt)
+    expect(secondPromptText).toContain('MIGRATION_APPLIED_V42')
+    expect(secondPromptText).not.toContain('Deploy database migration ONCE')
+  })
 })
