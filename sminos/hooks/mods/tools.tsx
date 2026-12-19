@@ -192,9 +192,9 @@ export async function runSpawnThread($: EngineInterface, e: SpawnThreadInput, si
   }
   argv.push('--', '-')
 
-  // An omitted or relative cwd is the caller's directory, and a remote one is derived from its checkout: the spawn
-  // is never started again elsewhere.
-  const placed = typeof e.cwd === 'string' && /^(?:\/|~\/)/.test(e.cwd.trim())
+  // An omitted or relative cwd (`~/…` included: nothing expands it locally) is the caller's directory, and a remote
+  // one is derived from its checkout: the spawn is never started again elsewhere.
+  const placed = typeof e.cwd === 'string' && e.cwd.trim().startsWith('/')
   const r = await runCli(
     $,
     argv,
