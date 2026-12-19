@@ -45,7 +45,8 @@ on the same draft: routine notices 0/5, significant 5/5, complete 5/5,
 keep_working 2/5 -> 5/5, and milestone3 (three silent milestones) 5/5 -> 0/5:
 the runs hold the status for the wrap-up at M4, the last milestone. Putting
 back either the old opening or the old reporting paragraph alone leaves
-milestone3 at 1/5.
+milestone3 at 1/5. The owner chose the wrap-up (2026-12-20): with only the
+last milestone left, holding the status for the end report is wanted.
 """
 import argparse, concurrent.futures as cf, json, re, sys, time
 from collections import Counter, defaultdict
