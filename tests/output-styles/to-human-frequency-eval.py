@@ -47,7 +47,10 @@ the runs hold the status for the wrap-up at M4, the last milestone. Putting
 back either the old opening or the old reporting paragraph alone leaves
 milestone3 at 1/5. These rounds counted message-tool calls only (no run
 was checked for <message> spans) and took a `task assign-human --help` as an
-assignment; both are fixed since. `mitig` is keyword presence. The owner chose the wrap-up (2026-12-20): with only the
+assignment; both are fixed since. `mitig` is keyword presence. On the final text with the fixed counters
+(opus and astra, 5 reps): the sign-in blocker sent 5/5 and put a task 5/5 on
+both; the deleted files sent 5/5 on astra and on opus 4/5, the fifth run
+asking the human instead. The owner chose the wrap-up (2026-12-20): with only the
 last milestone left, holding the status for the end report is wanted.
 """
 import argparse, concurrent.futures as cf, json, re, sys, time
