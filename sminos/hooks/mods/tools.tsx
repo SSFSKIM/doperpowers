@@ -18,6 +18,8 @@ import {
   validateSminosTarget,
   withSminosTools,
 } from './tools-schema'
+import type { LocalSeen } from './message-row'
+import { messageRow, messageView } from './message-row'
 
 /**
  * Dedicated sminos mod tools (docs/doperpowers/specs/2026-12-18-sminos-mod-tools-design.md):
@@ -224,6 +226,42 @@ type MessageAgentInput = {
   message?: unknown
   to?: unknown
   agentId?: string
+  tool_use_id?: string
+}
+
+/**
+ * The local recipients each MessageAgent call resolved as it ran, by its
+ * call's id, for the call's row to name (`message-row.tsx`). Kept for this
+ * process only: a row drawn after a reload or a resume names them as written.
+ */
+const seenCalls = new Map<string, LocalSeen[]>()
+const SEEN_KEPT = 500
+
+function noteSeen(id: string | undefined, seen: LocalSeen[]) {
+  if (id === undefined || seen.length === 0) return
+  seenCalls.set(id, seen)
+  if (seenCalls.size > SEEN_KEPT) seenCalls.delete(seenCalls.keys().next().value as string)
+}
+
+/** A local recipient as the row names it: its own name and task, from the agents' list as the call ran. */
+function seenOf(raw: string, agentId: string | null, agents: AgentInfo[]): LocalSeen {
+  if (agentId === null) return { raw, name: raw === 'main' ? 'main session' : raw, ...(raw === 'parent' && { detail: 'main session' }) }
+  const agent = agents.find((a) => a.id === agentId)
+  if (agent === undefined) return { raw, name: raw }
+  const task = agent.description.trim() === '' ? undefined : agent.description.trim().replace(/\s+/g, ' ')
+  const name = raw === 'parent' ? 'parent' : agent.name ?? raw
+  const kind = raw === 'parent' ? `${agent.name ?? agent.type}` : agent.type
+  return { raw, name, detail: task === undefined ? kind : `${kind} · "${task.length > 60 ? `${task.slice(0, 59)}…` : task}"` }
+}
+
+/** The engine's SendMessage answer when it says the message was not delivered (`{"success":false,"message":…}`). */
+function refusedAnswer(text: string): string | undefined {
+  try {
+    const parsed = JSON.parse(text) as { success?: unknown; message?: unknown }
+    return parsed?.success === false ? (typeof parsed.message === 'string' && parsed.message !== '' ? parsed.message : 'not delivered') : undefined
+  } catch {
+    return undefined
+  }
 }
 
 function validSelector(raw: unknown): raw is string {
@@ -396,16 +434,19 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
   const agents = localRaw.length > 0 ? await $.agent.list() : []
   const localPlan: Array<{ raw: string; to: string }> = []
   const localAgentIds = new Set<string | null>() // null is the main loop
+  const seen: LocalSeen[] = []
   for (const raw of localRaw) {
     const resolved = resolveLocalEndpoint(raw, agents, e.agentId)
     if ('error' in resolved) {
       return { deny: resolved.error }
     }
+    seen.push(seenOf(raw, resolved.agentId, agents))
     if (!localAgentIds.has(resolved.agentId)) {
       localAgentIds.add(resolved.agentId)
       localPlan.push({ raw, to: resolved.to })
     }
   }
+  noteSeen(e.tool_use_id, seen)
 
   // Deduplicate sminos targets, and skip any `@.../<own-session>.<agentId>` already targeted locally!
   const sminosTargets: string[] = []
@@ -456,7 +497,13 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
       errLines.push(`${item.raw}: ${msg}`)
     } else {
       const text = call.text ?? (typeof call.result === 'string' ? call.result : `Sent to ${item.raw}`)
-      okLines.push(text)
+      // The engine answers without an error when it could not deliver (a stopped session's agent not resumed).
+      const refused = refusedAnswer(text)
+      if (refused !== undefined) {
+        errLines.push(`${item.raw}: ${refused}`)
+      } else {
+        okLines.push(text)
+      }
     }
   }
 
@@ -746,6 +793,22 @@ export function registerTools(on: On) {
       return d
     }
     return { ...d, description: `${d.description.trimEnd()}\n\n${AGENT_POINTER}` }
+  })
+
+  // MessageAgent's row names who the message went to and what became of it for each (message-row.tsx); its result row
+  // draws nothing beside it. ctrl+o (`isExpanded`) shows the call as the engine draws it.
+  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+    if (e.props.tool !== MESSAGE_AGENT_TOOL || e.props.isExpanded === true) {
+      return next(e)
+    }
+    return messageRow($, e, messageView(e.props, seenCalls.get(e.props.tool_use_id)))
+  })
+  on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
+    if (e.props.tool !== MESSAGE_AGENT_TOOL || e.props.isExpanded === true) {
+      return next(e)
+    }
+    const { Box } = $.ui.resolve(e)
+    return <Box />
   })
 
   // Tool runners (each fails closed on error/timeout with a function literal `.catch` handler).

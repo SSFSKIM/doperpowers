@@ -1059,7 +1059,7 @@ installed engine lay every plugin's headless in a throwaway HOME, as the
 Their MCP tools are those connected at that load, so a mod's own registered
 tool is known once a session has loaded the plugin.
 
-## tools (`tools.tsx`, `tools-schema.tsx`)
+## tools (`tools.tsx`, `tools-schema.tsx`, `message-row.tsx`)
 
 Adds six top-level non-MCP tools in `tool.list` (`SpawnThread` and `MessageAgent`
 eager; `AgentRegistry`, `ListEnv`, `SearchThreads`, and `StopThread` deferred,
@@ -1070,3 +1070,13 @@ sender attribution and ended-subagent revival, hides `SpawnThread` and
 `StopThread` from `Explore`/`Plan`, appends a one-sentence `SpawnThread`
 pointer to `Agent` via `tool.describe`, and sets `sminos_tools: true` on
 `classic.SessionStart` for `sminos guide`.
+
+`MessageAgent`'s call draws its own row (`message-row.tsx`): `Message → <who>`
+with what each recipient is (a thread and its project or channel, a
+subagent by its own name and task, a broadcast, a log note), each one's
+outcome from the result, and the body's first line; its result row draws
+nothing beside it, and ctrl+o draws the call as the engine does. A local
+subagent's name and task are what the call resolved as it ran, kept for this
+process only: after a reload or a resume the row names it as written.
+Known limits: two addresses that reach one recipient (a name and its id)
+draw as two lines, the second with no outcome.

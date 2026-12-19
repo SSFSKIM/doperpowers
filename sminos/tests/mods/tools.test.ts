@@ -393,6 +393,36 @@ describe('MessageAgent', () => {
     expect(engMix.runs[0]!.argv).not.toContain(`@proj/${SESSION}.parent1`)
   })
 
+  test('an engine answer that it could not deliver is a failure, not a delivery', async () => {
+    const notResumed = { text: '{"success":false,"message":"Agent \\"lead\\" was not resumed: the session was stopped and nobody has sent input since."}' }
+    const alone = mockEngine({ agents: [makeAgent('a1', { name: 'lead' })], agentCall: [notResumed] })
+    expect(denyOf(await runMessageAgent(alone.$, { to: 'lead', message: 'hi' }))).toBe('lead: Agent "lead" was not resumed: the session was stopped and nobody has sent input since.')
+    const mixed = mockEngine({ agents: [makeAgent('a1', { name: 'lead' })], agentCall: [notResumed], proc: [{ exitCode: 0, stdout: 'peer: sent\n' }] })
+    expect(okOf(await runMessageAgent(mixed.$, { to: ['lead', '@peer'], message: 'hi' }))).toBe('peer: sent\nfailed: lead: Agent "lead" was not resumed: the session was stopped and nobody has sent input since.')
+  })
+
+  test('the call\'s row names a local subagent by its own name and task, as the call resolved it', async () => {
+    type Hook = { event: string; matcher?: Record<string, unknown>; fn: (...args: unknown[]) => unknown }
+    const hooks: Hook[] = []
+    const on = ((event: string, a: unknown, b?: unknown) => {
+      hooks.push(typeof a === 'function' ? { event, fn: a as Hook['fn'] } : { event, matcher: a as Record<string, unknown>, fn: b as Hook['fn'] })
+      return { catch: () => {} }
+    }) as unknown as On
+    registerTools(on)
+    const eng = mockEngine({ agents: [makeAgent('a5d804ff68753fdeb', { name: 'reviewer', type: 'doperpowers:reviewer-high', description: 'Review the diff' })] })
+    const input = { to: 'a5d804ff68753fdeb', message: 'look at L42' }
+    const run = hooks.find((h) => h.event === 'tool.run' && String(h.matcher?.tool) === String(new RegExp(`^${MESSAGE_AGENT_TOOL}$`)))!
+    await run.fn(eng.$, { tool: MESSAGE_AGENT_TOOL, ...input, tool_use_id: 'toolu_seen' }, async () => ({}))
+    const draw = hooks.find((h) => h.event === 'ui.render' && h.matcher?.component === 'ToolUse')!
+    const $ = { ...(eng.$ as object), ui: { resolve: () => ({ Box: 'Box', Text: 'Text' }) } }
+    const output = '{"success":true,"message":"Message queued for delivery to a5d804ff68753fdeb at its next tool round."}'
+    const props = { tool_use_id: 'toolu_seen', tool: MESSAGE_AGENT_TOOL, input, isRunning: false, isErrored: false, isInterrupted: false, output }
+    const drawn = JSON.stringify(await draw.fn($, { component: 'ToolUse', surface: 'terminal', props }, async () => null))
+    expect(drawn).toContain('" → reviewer"')
+    expect(drawn).toContain('" (doperpowers:reviewer-high · \\"Review the diff\\")"')
+    expect(drawn).toContain('"queued for its next tool round"')
+  })
+
   test('deduplicates pinned and bare IDs even after the agent leaves the list', async () => {
     const { $, calls, runs } = mockEngine()
     const id = 'a1234567890abcdef'
