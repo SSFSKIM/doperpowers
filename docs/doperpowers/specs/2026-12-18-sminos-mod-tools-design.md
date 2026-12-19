@@ -39,7 +39,7 @@ All six tools are added as **non-MCP top-level tools** (`mcp: false`) in a singl
 | Tool | Placement | Traits | Permission / Offering Gate |
 |---|---|---|---|
 | `SpawnThread` | Eager (`isDeferred: false`) | *(writes)* | Runs at `tool.run` (behind PreToolUse + permission check + auto-mode classifier). Hidden by `tool.offer` for `Explore` and `Plan`; withheld by `disallowedTools` in `doperpowers` read-only agent definitions. Refused at runtime in `plan` mode, from unaddressable loops (e.g. workflow agents), or without a valid session UUID / project membership. |
-| `MessageAgent` | Eager (`isDeferred: false`) | *(writes)* | Runs at `tool.run` (behind PreToolUse + permission check + auto-mode classifier). Replaces native `SendMessage`, which `tool.offer` hides (`{ isOffered: false }`) across all loops (`list` and `call`). |
+| `MessageAgent` | Eager (`isDeferred: false`) | *(writes)* | Runs at `tool.run` (behind PreToolUse + permission check + auto-mode classifier). Replaces native `SendMessage`, which `tool.offer` lists in no loop (`{ isOffered: false }` for `list`) and still runs when a model calls it (`call`): a loop whose list predates the hiding keeps listing it and the engine's `Agent` text names it, and refusing those calls stranded a nested subagent (tool-history review, 2026-12-20). |
 | `AgentRegistry` | Deferred (`isDeferred: true`) | `isReadOnly: true`, `isConcurrencySafe: true` | Runs at `tool.run`. Replaces `ListAgents` (removed in `tool.list`). |
 | `ListEnv` | Deferred (`isDeferred: true`) | `isReadOnly: true`, `isConcurrencySafe: true` | Runs at `tool.run`. |
 | `SearchThreads` | Deferred (`isDeferred: true`) | `isReadOnly: true`, `isConcurrencySafe: true` | Runs at `tool.run`. |
