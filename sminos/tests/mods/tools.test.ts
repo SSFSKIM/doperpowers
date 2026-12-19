@@ -118,9 +118,9 @@ describe('tools-schema helpers', () => {
       SEARCH_THREADS_TOOL,
       STOP_THREAD_TOOL,
     ])
-    expect(first.find((t) => t.name === SPAWN_THREAD_TOOL)?.isDeferred).toBe(false)
+    expect(first.find((t) => t.name === SPAWN_THREAD_TOOL)?.isDeferred).toBe(true)
     expect(first.find((t) => t.name === MESSAGE_AGENT_TOOL)?.isDeferred).toBe(false)
-    expect(first.find((t) => t.name === AGENT_REGISTRY_TOOL)?.isDeferred).toBe(true)
+    expect(first.find((t) => t.name === AGENT_REGISTRY_TOOL)?.isDeferred).toBe(false)
     expect(first.find((t) => t.name === AGENT_REGISTRY_TOOL)?.isReadOnly).toBe(true)
     expect(first.find((t) => t.name === LIST_ENV_TOOL)?.isDeferred).toBe(true)
     expect(first.find((t) => t.name === SEARCH_THREADS_TOOL)?.isDeferred).toBe(true)

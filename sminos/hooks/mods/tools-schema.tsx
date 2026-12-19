@@ -128,7 +128,7 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
     mcp: false,
     inputSchema: SPAWN_THREAD_SCHEMA as unknown as Record<string, unknown>,
     isConcurrencySafe: true,
-    isDeferred: false,
+    isDeferred: true,
     title: 'Spawn thread',
   },
   {
@@ -150,7 +150,7 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
     inputSchema: AGENT_REGISTRY_SCHEMA as unknown as Record<string, unknown>,
     isReadOnly: true,
     isConcurrencySafe: true,
-    isDeferred: true,
+    isDeferred: false,
     searchHint: 'list agents subagents threads sessions peers channels who self registry (replaces ListAgents)',
     whenToUse: 'List reachable threads, your subagents, declared channels, or inspect @<tag>/self addresses for MessageAgent and StopThread.',
     title: 'Agent registry',

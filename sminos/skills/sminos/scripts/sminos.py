@@ -24190,9 +24190,9 @@ def guide_text(session, launch, source="", title="", tools=False):
         ' cross-session ("@alias", "@project/short", "@channel/alias", "@project/<uuid>.<agent>", or array),'
         ' broadcast ("@all", "@<channel-or-project>/all", "@here", "@org"), or passive log ("@log", "@<channel>/log").'
         ' Reply to incoming peer frames with MessageAgent({ to: "<@tag>", message: "..." }).',
-        "  SpawnThread     starts a fresh persistent peer thread (local or another enrolled machine, optional name,"
-        " host, cwd, channel, model, effort); use Agent for short-lived subagents.",
-        "  AgentRegistry   (deferred, replaces ListAgents) lists threads, subagents, channels, or inspects"
+        "  SpawnThread     (deferred) starts a fresh persistent peer thread (local or another enrolled machine,"
+        " optional name, host, cwd, channel, model, effort); use Agent for short-lived subagents.",
+        "  AgentRegistry   (replaces ListAgents) lists threads, subagents, channels, or inspects"
         " `@<tag>`/`self` with copyable @ addresses.",
         "  ListEnv         (deferred) lists spawnable machines and environments.",
         "  SearchThreads   (deferred) semantic search across threads with scope/host filters.",
