@@ -452,7 +452,7 @@ describe('MessageAgent', () => {
     const { $, calls, runs } = mockEngine()
     for (const target of [
       '@', '@proj/', '@"unterminated', '@/foo', '@""', '@a"b', '@"a"b"', '@proj/""', '@proj/"open',
-      '@proj/a/b', '@-proj/a', '@bad#/peer', '@proj/pe"er', '@a @b', '@org', '@here', '@all', '@log',
+      '@proj/a/b', '@./a', '@../a', '@bad#/peer', '@proj/pe"er', '@a @b', '@org', '@here', '@all', '@log',
       '@proj/all', '@ops/log', '@"all"', '@proj/"all"', '@"proj/all"', '@project:foo', '@a@b', '@"my\\"session"',
     ]) {
       denyOf(await runMessageAgent($, { to: ['lead', target], message: 'hi' }))
@@ -518,9 +518,14 @@ describe('MessageAgent', () => {
       ['@all', ['say', '--require-session', '--broadcast', '--', '-']],
       ['@here', ['say', '--require-session', '--broadcast', '--here', '--', '-']],
       ['@org', ['say', '--require-session', '--broadcast', '--org', '--', '-']],
-      ['@ops/all', ['say', '--require-session', '--broadcast', '--broadcast-in', 'ops', '--', '-']],
+      ['@ops/all', ['say', '--require-session', '--broadcast', '--broadcast-in=ops', '--', '-']],
+      ['@_ops/all', ['say', '--require-session', '--broadcast', '--broadcast-in=_ops', '--', '-']],
+      ['@.release/all', ['say', '--require-session', '--broadcast', '--broadcast-in=.release', '--', '-']],
+      ['@-ops/all', ['say', '--require-session', '--broadcast', '--broadcast-in=-ops', '--', '-']],
       ['@log', ['say', '--require-session', '--log', '--', '-']],
-      ['@ops/log', ['say', '--require-session', '--log', '--in', 'ops', '--', '-']],
+      ['@ops/log', ['say', '--require-session', '--log', '--in=ops', '--', '-']],
+      ['@_ops/log', ['say', '--require-session', '--log', '--in=_ops', '--', '-']],
+      ['@.release/log', ['say', '--require-session', '--log', '--in=.release', '--', '-']],
     ]
     for (const [to, expectedArgs] of cases) {
       const eng = mockEngine({ proc: [{ exitCode: 0, stdout: 'ok\n' }] })
@@ -532,13 +537,22 @@ describe('MessageAgent', () => {
     // Subagent caller forwards --from-agent on broadcasts and logs
     const engSub = mockEngine({ proc: [{ exitCode: 0, stdout: 'ok\n' }] })
     okOf(await runMessageAgent(engSub.$, { to: '@ops/log', message: 'note', agentId: 'sub1' }))
-    expect(engSub.runs[0]!.argv.slice(1)).toEqual(['say', '--require-session', '--log', '--from-agent', 'sub1', '--in', 'ops', '--', '-'])
+    expect(engSub.runs[0]!.argv.slice(1)).toEqual(['say', '--require-session', '--log', '--from-agent', 'sub1', '--in=ops', '--', '-'])
 
-    // Whitespace / missing to refused before spawning CLI
+    // Singleton arrays with special destinations are refused (never silently broadcast/log)
+    const engArr = mockEngine()
+    for (const special of ['@all', '@here', '@org', '@log', '@ops/all', '@ops/log', '@_ops/log', '@.release/all']) {
+      expect(denyOf(await runMessageAgent(engArr.$, { to: [special], message: 'x' }))).toContain('single')
+    }
+    expect(engArr.runs.length).toBe(0)
+
+    // Whitespace / dot-segment qualifiers / missing to refused before spawning CLI
     const engBad = mockEngine()
     expect(denyOf(await runMessageAgent(engBad.$, { to: '@a @b', message: 'x' }))).toContain('array')
     expect(denyOf(await runMessageAgent(engBad.$, { message: 'x' }))).toContain('`to`')
     expect(denyOf(await runMessageAgent(engBad.$, { to: '@"all"', message: 'x' }))).toContain('broadcast')
+    expect(denyOf(await runMessageAgent(engBad.$, { to: '@./all', message: 'x' }))).toContain('invalid')
+    expect(denyOf(await runMessageAgent(engBad.$, { to: '@../log', message: 'x' }))).toContain('invalid')
     expect(engBad.runs.length).toBe(0)
 
     // Partial failure (exit 5, no "nothing was sent") returns non-denying result; "nothing was sent" returns deny
@@ -609,7 +623,7 @@ describe('AgentRegistry, ListEnv, SearchThreads, StopThread', () => {
     expect(runs[0]!.argv.slice(4)).toEqual(['--org', '--here', '--all', '--', 'auth'])
 
     okOf(await runSearchThreads($, { query: 'auth', scope: ['alpha', 'beta'], host: ['local', 'mini, devbox'] }))
-    expect(runs[1]!.argv.slice(4)).toEqual(['--scope', 'alpha', '--scope', 'beta', '--here', '--machine', 'mini,devbox', '--', 'auth'])
+    expect(runs[1]!.argv.slice(4)).toEqual(['--scope=alpha', '--scope=beta', '--here', '--machine', 'mini,devbox', '--', 'auth'])
   })
 
   test('SearchThreads distinguishes exit-4 empty JSON matches from exit-4 invalid scope errors', async () => {
@@ -631,6 +645,17 @@ describe('AgentRegistry, ListEnv, SearchThreads, StopThread', () => {
     expect(denyOf(await runStopThread($, { target: '@a', mode: 'halt', purge: false }))).toContain('purge')
     expect(denyOf(await runStopThread($, { target: '@a', mode: 'retire', force: false }))).toContain('force')
     expect(runs.length).toBe(0)
+  })
+
+  test('StopThread rejects bare and qualified broadcast/log destinations while allowing pinned individual addresses', async () => {
+    const { $, runs } = mockEngine({ proc: () => ({ exitCode: 0, stdout: 'halted\n' }) })
+    for (const bad of ['@all', '@org', '@here', '@log', '@ops/all', '@ops/ALL', '@ops/log', '@ops/LOG', '@_ops/all', '@.release/log']) {
+      denyOf(await runStopThread($, { target: bad }))
+    }
+    expect(runs.length).toBe(0)
+    okOf(await runStopThread($, { target: '@ops/all#12345678' }))
+    okOf(await runStopThread($, { target: '@"ops/log"' }))
+    expect(runs.length).toBe(2)
   })
 
   test('StopThread defaults mode to halt, forwards --from-agent, and enforces safety validations', async () => {

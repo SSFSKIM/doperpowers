@@ -221,7 +221,11 @@ export function hasUnquotedWhitespace(raw: string): boolean {
 
 export const SCOPE_TOKENS = new Set(['@org', '@here', '@all', '@log'])
 
-const QUALIFIER_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
+const QUALIFIER_RE = /^[A-Za-z0-9_.-]{1,64}$/
+
+function isValidQualifier(s: string): boolean {
+  return s !== '.' && s !== '..' && QUALIFIER_RE.test(s)
+}
 
 export type SpecialDestination =
   | { kind: 'broadcast'; mode: 'project' | 'here' | 'org' }
@@ -251,7 +255,7 @@ export function parseSpecialDestination(raw: string): SpecialDestination | null 
   if (slash > 0 && body.indexOf('/', slash + 1) === -1) {
     const qual = body.slice(0, slash)
     const tail = body.slice(slash + 1).toLowerCase()
-    if (QUALIFIER_RE.test(qual)) {
+    if (isValidQualifier(qual)) {
       if (tail === 'all') {
         return { kind: 'broadcast', mode: 'named', target: qual }
       }
@@ -273,12 +277,12 @@ export function validateSminosTarget(raw: string): string | null {
     return `MessageAgent: "${raw}" contains whitespace; pass multiple recipients as an array, e.g. to: ["@a", "@b"].`
   }
   if (parseSpecialDestination(raw) !== null) {
-    return `MessageAgent: broadcast/log destination "${raw}" must be passed alone as a single \`to\` string, not combined with other recipients.`
+    return `MessageAgent: broadcast/log destination "${raw}" must be passed as a single \`to\` string, not inside a recipient array.`
   }
   let name = raw.slice(1)
   if (hasQualifier(raw)) {
     const slash = name.indexOf('/')
-    if (!QUALIFIER_RE.test(name.slice(0, slash))) {
+    if (!isValidQualifier(name.slice(0, slash))) {
       return invalid
     }
     name = name.slice(slash + 1)

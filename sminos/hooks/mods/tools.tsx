@@ -325,7 +325,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
   }
 
   // Single-string broadcast / passive-log destinations (`@all`, `@<ch-or-proj>/all`, `@here`, `@org`, `@log`, `@<ch>/log`).
-  if (normalized.length === 1) {
+  if (typeof e.to === 'string') {
     const special = parseSpecialDestination(normalized[0]!)
     if (special !== null) {
       const session = await validSessionId($)
@@ -340,7 +340,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
           argv.push('--from-agent', e.agentId)
         }
         if (special.channel !== '') {
-          argv.push('--in', special.channel)
+          argv.push(`--in=${special.channel}`)
         }
       } else {
         argv.push('--broadcast')
@@ -352,7 +352,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
         } else if (special.mode === 'here') {
           argv.push('--here')
         } else if (special.mode === 'named') {
-          argv.push('--broadcast-in', special.target)
+          argv.push(`--broadcast-in=${special.target}`)
         }
       }
       argv.push('--', '-')
@@ -589,7 +589,7 @@ export async function runSearchThreads($: EngineInterface, e: SearchThreadsInput
       argv.push('--org')
     } else {
       for (const item of parsed.items) {
-        argv.push('--scope', item)
+        argv.push(`--scope=${item}`)
       }
     }
   }
@@ -681,8 +681,12 @@ export async function runStopThread($: EngineInterface, e: StopThreadInput) {
   if (/\s/.test(target)) {
     return { deny: 'StopThread takes one thread target at a time (no spaces).' }
   }
-  if (SCOPE_TOKENS.has(target.toLowerCase()) || ['org', 'here', 'all', 'log'].includes(target.toLowerCase())) {
-    return { deny: `StopThread stops one thread, not a scope (${target}).` }
+  if (
+    SCOPE_TOKENS.has(target.toLowerCase()) ||
+    ['org', 'here', 'all', 'log'].includes(target.toLowerCase()) ||
+    parseSpecialDestination(target) !== null
+  ) {
+    return { deny: `StopThread stops one thread, not a scope or broadcast/log destination (${target}).` }
   }
   if (parseSubagentAddress(target) !== null) {
     return { deny: `StopThread stops threads, not subagents (${target}); use TaskStop for local subagents.` }

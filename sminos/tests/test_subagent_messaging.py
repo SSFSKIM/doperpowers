@@ -799,32 +799,54 @@ class SubagentMessagingTests(unittest.TestCase):
         self.assertEqual(len(ib_carol.frames), 1)
         self.assertEqual(len(ib_alice.frames), 0)
 
-        # Broadcast to a declared channel via --broadcast-in routes through channels.speak with @all
-        cid = "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1d"
-        os.makedirs(os.path.join(sminos.projects_root(), cid, "log"), exist_ok=True)
-        sminos.write_json(os.path.join(sminos.projects_root(), cid, "project.json"), {
-            "project": cid, "name": "ops", "remote": "", "root": "", "kind": "channel",
+        # Broadcast to a declared channel via --broadcast-in exercises the real channels.speak path end-to-end
+        os.makedirs(os.path.join(self.smh, "daemon"), exist_ok=True)
+        sminos.write_json(os.path.join(self.smh, "daemon", "identity.json"), {
+            "org": "org-1", "name": "testhost", "hub": "http://127.0.0.1:9", "former": {},
         })
+        sminos.audience_module().keep_capabilities(["channels"])
         sminos.forget_caches()
-        with mock.patch.object(channels, "speak") as speak:
-            rc, out, err = self.run_cli("say", "--broadcast", "--broadcast-in", "ops",
-                                        "--require-session", "ops only", sid=s_bob, cwd=self.repo)
+        cid = "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1d"
+        ch = channels.register(cid, "ops")
+        # Put alice and bob in channel ops via real `channel add` so real channels.speak delivers to alice (not bob)
+        for target_sid in (s_alice, s_bob):
+            rc_add, out_add, err_add = self.run_cli("channel", "add", "ops", target_sid[:8],
+                                                    sid=target_sid, cwd=self.repo)
+            self.assertEqual(rc_add, 0, out_add + err_add)
+        sminos.forget_caches()
+        rc, out, err = self.run_cli("say", "--broadcast", "--broadcast-in=ops",
+                                    "--require-session", "ops only", sid=s_bob, cwd=self.repo)
         self.assertEqual(rc, 0, out + err)
-        speak.assert_called_once()
-        self.assertEqual(speak.call_args.args[0].id, cid)
-        self.assertEqual(speak.call_args.args[3][0]["name"], "all")
+        ch_events = [e for e in sminos.log_read(ch) if e.get("kind") == "say"]
+        self.assertEqual(len(ch_events), 1, out + err)
+        self.assertEqual(ch_events[0].get("text"), "ops only")
+        self.assertEqual(len(ib_alice.frames), 1)
+        self.assertEqual(len(ib_carol.frames), 1)  # carol not in ops (still only beta frame)
 
-        # Ambiguous name shared by a channel and project refuses cleanly with nothing was sent
+        # Unregistered channel-shaped UUID refuses cleanly with nothing was sent for both --broadcast-in and --log --in
+        unreg_cid = "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b99"
+        for argv in (
+            ("say", "--broadcast", "--broadcast-in=" + unreg_cid, "--require-session", "x"),
+            ("say", "--log", "--in=" + unreg_cid, "--require-session", "x"),
+        ):
+            rc, out, err = self.run_cli(*argv, sid=s_bob, cwd=self.repo)
+            self.assertEqual(rc, sminos.EXIT_UNKNOWN, out + err)
+            self.assertEqual(out.strip().splitlines()[-1], "nothing was sent", out + err)
+
+        # Ambiguous name shared by a channel and project refuses cleanly with nothing was sent for both modes
         cid_clash = "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1e"
         os.makedirs(os.path.join(sminos.projects_root(), cid_clash, "log"), exist_ok=True)
         sminos.write_json(os.path.join(sminos.projects_root(), cid_clash, "project.json"), {
             "project": cid_clash, "name": "beta", "remote": "", "root": "", "kind": "channel",
         })
         sminos.forget_caches()
-        rc, out, err = self.run_cli("say", "--broadcast", "--broadcast-in", "beta",
-                                    "--require-session", "ambiguous", sid=s_bob, cwd=self.repo)
-        self.assertNotEqual(rc, 0)
-        self.assertIn("nothing was sent", out)
+        for argv in (
+            ("say", "--broadcast", "--broadcast-in=beta", "--require-session", "ambiguous"),
+            ("say", "--log", "--in=beta", "--require-session", "ambiguous"),
+        ):
+            rc, out, err = self.run_cli(*argv, sid=s_bob, cwd=self.repo)
+            self.assertEqual(rc, sminos.EXIT_UNKNOWN, out + err)
+            self.assertEqual(out.strip().splitlines()[-1], "nothing was sent", out + err)
 
         # Unknown target prints nothing was sent and exits non-zero
         rc, out, err = self.run_cli("say", "--broadcast", "--broadcast-in", "ghost",
@@ -839,6 +861,22 @@ class SubagentMessagingTests(unittest.TestCase):
         rc, out, err = self.run_cli("say", "--log", "--broadcast-in", "beta",
                                     "--require-session", "wrong mode", sid=s_bob, cwd=self.repo)
         self.assertEqual(rc, sminos.EXIT_USAGE)
+
+    def test_roster_tag_never_emits_broadcast_or_log_reserved_aliases(self):
+        sid = "11111111-1111-4111-8111-111111111199"
+        self.add_live_session(self.proj, sid, "org")
+        m_base = next(m for m in sminos.members(self.proj) if m.session == sid)
+        info = {}
+        # Same project: bare reserved aliases (org, here) MUST qualify with project
+        for alias in ("org", "here", "ORG", "Here"):
+            tag = sminos._roster_tag(self.proj, m_base._replace(alias=alias), self.proj, info)
+            self.assertNotEqual(tag.lower(), "@" + alias.lower())
+            self.assertEqual(tag, "@%s/%s" % (sminos.tag_project(self.proj), alias))
+        # Both same project and other project: all/log MUST include #short so they never broadcast or log
+        for alias in ("all", "ALL", "log", "Log"):
+            for here in (self.proj, self.proj2):
+                tag = sminos._roster_tag(self.proj, m_base._replace(alias=alias), here, info)
+                self.assertEqual(tag, "@%s/%s#%s" % (sminos.tag_project(self.proj), alias, m_base.short))
 
     def test_broadcast_rejects_empty_selector_segments_before_writing(self):
         alice = "11111111-1111-4111-8111-111111111111"

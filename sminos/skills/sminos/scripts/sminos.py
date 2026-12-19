@@ -12920,17 +12920,33 @@ def cmd_say(a):
         return
     chans = channels_module()
     given = getattr(a, "given", frozenset())
+    def _resolve_channel_prewrite(q, mark_nothing):
+        try:
+            got = names_channel(q)
+            if got is None:
+                return None
+            found = known_project(got.id)
+            if found is None:
+                die("no channel '%s' is known on this machine" % got.name, EXIT_UNKNOWN)
+            chans._refuse_uncarried(found, "say into")
+            return found
+        except SystemExit:
+            if mark_nothing:
+                print("nothing was sent", flush=True)
+            raise
+
     if getattr(a, "log", False):
         if selector_given(a) or given & {"projects", "machine"}:
             die("say --log records an untagged note: drop selector flags")
         a.body_only = True
-        spoken = names_channel(a.in_) if a.in_ else None
+        mark_nothing = bool(getattr(a, "require_session", False))
+        spoken = _resolve_channel_prewrite(a.in_, mark_nothing) if a.in_ else None
         if spoken is not None:
             chans.speak(spoken, a, sid, [])
             return
         if sid:
             if a.in_:
-                if getattr(a, "require_session", False):
+                if mark_nothing:
                     print("nothing was sent", flush=True)
                     die("no channel '%s' is known on this machine (--log with --in names a declared channel)" % a.in_,
                         EXIT_UNKNOWN)
@@ -12959,12 +12975,9 @@ def cmd_say(a):
                     EXIT_USAGE)
             if not bcast_in or not valid_name(bcast_in) or "," in bcast_in:
                 die("say --broadcast --broadcast-in requires a single channel or project name", EXIT_USAGE)
-            try:
-                spoken = names_channel(bcast_in)
-            except SystemExit:
-                print("nothing was sent", flush=True)
-                raise
+            spoken = _resolve_channel_prewrite(bcast_in, True)
             if spoken is not None:
+                a.in_ = spoken.id
                 chans.speak(spoken, a, sid, [{"kind": "tag", "raw": "@all", "project": "", "name": "all", "short": ""}])
                 return
             try:
@@ -20890,6 +20903,12 @@ def cmd_stop_thread(a):
     low = raw_target.lower()
     if low in ("@org", "@here", "@all", "@log", "org", "here", "all", "log"):
         die("stop-thread stops one thread, not a scope (%s)" % raw_target, EXIT_USAGE)
+    if raw_target.startswith("@") and '"' not in raw_target and "#" not in raw_target:
+        body = raw_target[1:]
+        if body.count("/") == 1:
+            qual, tail = body.split("/", 1)
+            if valid_name(qual) and tail.lower() in QUALIFIED_RESERVED_MOD_ALIASES:
+                die("stop-thread stops one thread, not a broadcast/log destination (%s)" % raw_target, EXIT_USAGE)
     if SUBAGENT_ADDR_RE.fullmatch(raw_target):
         die("stop-thread stops a thread, not a subagent (%s); stop a subagent with TaskStop" % raw_target, EXIT_USAGE)
 
@@ -24471,21 +24490,28 @@ def _roster_tag(p, m, here, info, qualify=False):
     `@alias` in its own project, `@<project>/<alias>` from another (§5), with
     `#short` when another member there holds the alias too; quoted when the
     bare form would not parse back whole (leading_tags), and `@<short>` when
-    neither form does. `qualify`: the project is named in its own project
-    too, for a reader in a channel, whose bare alias resolve_tag also matches
-    in the rosters of the channels it shares (_with_shared, CH2's M1)."""
+    neither form does. Reserved `MessageAgent` keywords (`RESERVED_MOD_ALIASES`)
+    always qualify with the project, and `QUALIFIED_RESERVED_MOD_ALIASES` (`all`,
+    `log`) also pin `#short` so a roster tag never broadcasts or logs. `qualify`:
+    the project is named in its own project too, for a reader in a channel, whose
+    bare alias resolve_tag also matches in the rosters of the channels it shares
+    (_with_shared, CH2's M1)."""
     alias = m.alias
     if not alias or alias == m.short:
         return "@" + m.short
-    project = "" if here is not None and p.id == here.id and not qualify else tag_project(p)
+    low = alias.lower()
+    reserved = low in RESERVED_MOD_ALIASES
+    qual_reserved = low in QUALIFIED_RESERVED_MOD_ALIASES
+    project = "" if here is not None and p.id == here.id and not qualify and not reserved else tag_project(p)
     body = (project + "/" if project else "") + alias
     shared = any(s != m.session and r["latest"] and r["latest"]["kind"] == "joined"
                  and logged_alias(s, info)[0] == alias for s, r in info.items())
-    short = m.short if shared else ""
-    for tag in ("@" + body, '@"%s"' % body):
-        tag += "#" + short if short else ""
-        if [(t["raw"], t["project"], t["name"], t["short"]) for t in leading_tags(tag)] == [(tag, project, alias, short)]:
-            return tag
+    short = m.short if (shared or qual_reserved) else ""
+    if not (reserved and not project and not short) and not (qual_reserved and not short):
+        for tag in ("@" + body, '@"%s"' % body):
+            tag += "#" + short if short else ""
+            if [(t["raw"], t["project"], t["name"], t["short"]) for t in leading_tags(tag)] == [(tag, project, alias, short)]:
+                return tag
     return "@" + m.short
 
 

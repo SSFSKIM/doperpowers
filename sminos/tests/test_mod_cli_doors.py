@@ -1096,8 +1096,9 @@ exit 2
         self.assertEqual(rc, sminos.EXIT_USAGE)
         rc, _, _ = self.run_cli("stop-thread", "--mode", "retire", "--force", "--", "@child-1")
         self.assertEqual(rc, sminos.EXIT_USAGE)
-        rc, _, _ = self.run_cli("stop-thread", "--mode", "halt", "--", "@all")
-        self.assertEqual(rc, sminos.EXIT_USAGE)
+        for bad_target in ("@all", "@alpha/all", "@alpha/ALL", "@alpha/log", "@alpha/LOG", "@_ops/all", "@.release/log"):
+            rc, _, _ = self.run_cli("stop-thread", "--mode", "halt", "--", bad_target)
+            self.assertEqual(rc, sminos.EXIT_USAGE, msg=f"stop-thread must refuse {bad_target}")
         rc, _, _ = self.run_cli("stop-thread", "--mode", "halt", "--",
                                 sminos.agent_address(self.proj.id, child_sid, "sub001"))
         self.assertEqual(rc, sminos.EXIT_USAGE)
