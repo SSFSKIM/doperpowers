@@ -588,15 +588,26 @@ _ID_SHAPE = re.compile(TASK_ID)
 
 
 def _lines_naming(mm, pattern, wanted):
-    """{value: {(start, end)}}: the lines of `mm` where `pattern`'s group names a value in `wanted`."""
-    out = {}
-    for m in pattern.finditer(mm):
+    """{value: {(start, end)}}: the lines of `mm` where `pattern`'s group names a value in `wanted`, the engine's
+    request records left out (no row: task_rows reads none) and passed over at their first such match, since one
+    repeats the conversation so far and names every task in it. A line's bounds are found once for all it names."""
+    out, at, line = {}, 0, (-1, -1)
+    while True:
+        m = pattern.search(mm, at)
+        if m is None:
+            return out
+        at = m.end()
         value = m.group(1).decode()
-        if value in wanted:
-            i = m.start()
+        if value not in wanted:
+            continue
+        i = m.start()
+        if not line[0] <= i < line[1]:
             end = mm.find(b"\n", i)
-            out.setdefault(value, set()).add((mm.rfind(b"\n", 0, i) + 1, len(mm) if end < 0 else end))
-    return out
+            line = (mm.rfind(b"\n", 0, i) + 1, len(mm) if end < 0 else end)
+            if mm[line[0]:line[0] + len(REQUEST_RECORD)] == REQUEST_RECORD:
+                at = line[1] + 1
+                continue
+        out.setdefault(value, set()).add(line)
 
 
 def task_rows_by(path, tasks):

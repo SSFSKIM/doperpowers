@@ -192,11 +192,19 @@ export async function runSpawnThread($: EngineInterface, e: SpawnThreadInput, si
   }
   argv.push('--', '-')
 
-  const r = await runCli($, argv, {
-    stdin: e.prompt,
-    env: { CLAUDE_CODE_SESSION_ID: session },
-    timeoutMs: THREAD_TIMEOUT_MS,
-  })
+  // An omitted or relative cwd is the caller's directory, and a remote one is derived from its checkout: the spawn
+  // is never started again elsewhere.
+  const placed = typeof e.cwd === 'string' && /^(?:\/|~\/)/.test(e.cwd.trim())
+  const r = await runCli(
+    $,
+    argv,
+    {
+      stdin: e.prompt,
+      env: { CLAUDE_CODE_SESSION_ID: session },
+      timeoutMs: THREAD_TIMEOUT_MS,
+    },
+    { stays: !placed || e.host !== undefined },
+  )
   const line = r.stdout.trimEnd().split('\n').at(-1) ?? ''
   let outcome: SpawnOutcome
   try {

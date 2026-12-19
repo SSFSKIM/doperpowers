@@ -36,6 +36,12 @@ describe('runCli', () => {
     expect(runs[1]!.init).toEqual({ cwd: '/plugin' })
   })
 
+  test('a run whose outcome is its directory\'s is refused in words, not started elsewhere', async () => {
+    const { $, runs } = engine({ fail: (init) => (init?.cwd === undefined ? ENOENT : undefined), cwd: '/repo/.claude/worktrees/gone', root: '/repo', exists: ['/repo'] })
+    await expect(runCli($, ['/p/sminos', 'spawn'], {}, { stays: true })).rejects.toThrow("this session's directory (/repo/.claude/worktrees/gone) no longer exists")
+    expect(runs.length).toBe(1)
+  })
+
   test('no second start where the directory is there, the caller named one, or the failure is another', async () => {
     for (const [fail, cwd, init] of [
       [() => ENOENT, '/repo', {}],
