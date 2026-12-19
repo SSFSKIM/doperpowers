@@ -1443,10 +1443,13 @@ function recordNestedReminderCandidate(
   if (!candidates) return
   const inner = unwrapSingleSystemReminder(text)
   if (!inner || !isNestedMemoryReminderInner(inner)) return
-  const paths = extractNestedMemoryPathsFromText(inner)
+  // Match ONLY the opening instruction header so quoted `Contents of ...` lines in the body
+  // are never mistaken for a second delivered instruction file.
+  const m = inner.match(/^Contents of ([^\n:]+?)(?: \([^)\n]+\))?:/)
+  const p = m?.[1]?.trim()
   const full = text.trim()
-  for (const p of paths) {
-    if (full) candidates.set(p, full)
+  if (p && full) {
+    candidates.set(p, full)
   }
 }
 
@@ -1502,7 +1505,7 @@ function extractHandoffMessageText(
       ) {
         continue
       }
-      if (reminderInner !== null && isNestedMemoryReminderInner(reminderInner)) {
+      if (msg.role === 'user' && reminderInner !== null && isNestedMemoryReminderInner(reminderInner)) {
         recordNestedReminderCandidate(block.text, nestedCandidatesOut)
       }
       const trimmed = block.text.trim()
@@ -2886,15 +2889,7 @@ async function handleMainTurnComplete(
             }
             break
           }
-          if (ev.type === 'turn_done') {
-            if (ev.turnSeq !== undefined && ev.turnSeq !== turn.turnSeq) continue
-            if (ev.lastMessageId) {
-              turn.done = true
-              turn.lastMessageId = ev.lastMessageId
-            }
-            break
-          }
-          if (ev.type === 'turn_error' || ev.type === 'error' || ev.type === 'driver_exit') {
+          if (ev.type === 'turn_done' || ev.type === 'turn_error' || ev.type === 'error' || ev.type === 'driver_exit') {
             break
           }
         }

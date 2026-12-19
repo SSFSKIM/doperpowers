@@ -1829,15 +1829,16 @@ async function handleCommand(cmd) {
             agyCurrentMode = 'plan'
           } catch {
             agyCurrentMode = null
-            resolveMcpCall(String(cmd.callId || ''), cmd.content, Boolean(cmd.isError))
+            // Cancel BEFORE resolving MCP (abortClosingFinal sends session/cancel and fails pending MCP calls).
             abortClosingFinal('Could not enter plan mode before settling final message')
             return
           }
         }
         if (closingFinal !== cf || cf.aborted || cf.settled || !agyChild || !agySessionId || activePromptRpcId === null || cancelling) {
-          resolveMcpCall(String(cmd.callId || ''), cmd.content, Boolean(cmd.isError))
           if (closingFinal === cf && !cf.settled) {
             abortClosingFinal('Final message settle interrupted')
+          } else {
+            resolveMcpCall(String(cmd.callId || ''), [{ type: 'text', text: 'Final message settle interrupted' }], true)
           }
           return
         }

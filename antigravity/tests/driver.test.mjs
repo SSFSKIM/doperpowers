@@ -1763,8 +1763,8 @@ test('closingFinal switches to plan mode before releasing final MCP result, requ
           // Introductory text BEFORE HTTP claude_message (no ACP tool_call notification) -> must NOT leak step-intro
           send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'main-cf-1', update: { sessionUpdate: 'agent_message_chunk', messageId: 'step-intro', content: { type: 'text', text: 'Intro' } } } });
         }
-        callMcp('tools/call', { name: 'claude_message', arguments: { text: 'Report ' + n, final: true } }, () => {
-          log({ ev: 'mcp_resolved', promptNum: n });
+        callMcp('tools/call', { name: 'claude_message', arguments: { text: 'Report ' + n, final: true } }, (mcpResp) => {
+          log({ ev: 'mcp_resolved', promptNum: n, isError: Boolean(mcpResp?.result?.isError) });
           if (n === 1) {
             send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'main-cf-1', update: { sessionUpdate: 'agent_message_chunk', messageId: 'step-final-1', content: { type: 'text', text: '.' } } } });
             send({ jsonrpc: '2.0', id: activePromptId, result: { stopReason: 'end_turn' } });
@@ -1859,13 +1859,30 @@ test('closingFinal switches to plan mode before releasing final MCP result, requ
     const settled4 = await drv.waitFor((e) => e.type === 'final_settled' && e.turnSeq === 4)
     assert.equal(settled4.ok, false)
 
-    // Verify Turn 1 switched to plan BEFORE resolving the MCP tool call, and Turn 2 restored auto
-    const trace = readFileSync(cfLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    // Wait deterministically for the fake agy subprocess to finish processing Turn 4's cancel + MCP error
+    const readTrace = () =>
+      readFileSync(cfLog, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => JSON.parse(l))
+    const deadline = Date.now() + 2000
+    let trace = readTrace()
+    while (
+      Date.now() < deadline &&
+      (!trace.some((e) => e.ev === 'cancel' && e.promptNum === 4) ||
+        !trace.some((e) => e.ev === 'mcp_resolved' && e.promptNum === 4))
+    ) {
+      await new Promise((r) => setTimeout(r, 15))
+      trace = readTrace()
+    }
     const planIdx = trace.findIndex((e) => e.ev === 'set_mode' && e.modeId === 'plan' && e.promptNum === 1)
     const mcpIdx = trace.findIndex((e) => e.ev === 'mcp_resolved' && e.promptNum === 1)
     assert.ok(planIdx >= 0 && mcpIdx > planIdx, 'expected set_mode(plan) before resolving final MCP call')
     assert.ok(trace.some((e) => e.ev === 'set_mode' && e.modeId === 'auto' && e.promptNum === 1), 'expected next prompt to restore auto mode')
     assert.ok(trace.some((e) => e.ev === 'cancel' && e.promptNum === 4), 'expected immediate cancel when set_mode(plan) fails')
+    const turn4Mcp = trace.find((e) => e.ev === 'mcp_resolved' && e.promptNum === 4)
+    assert.equal(turn4Mcp?.isError, true, 'expected Turn 4 MCP call to fail as error instead of releasing successful result')
   } finally {
     drv.close()
     rmSync(dir, { recursive: true, force: true })

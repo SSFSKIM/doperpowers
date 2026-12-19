@@ -2830,10 +2830,17 @@ describe('antigravity main-session Neon ACP', () => {
     await hTrunc.fire('turn.complete', { turnId: 'tr2', reason: 'answer' })
     expect(truncPrompts[1]!.map(b => b.text ?? '').join('\n')).toContain('Contents of /repo/old/CLAUDE.md:\n\nOLD RULE')
     expect(isInstructionFileInContext('/repo/old/CLAUDE.md', null, new Set())).toBe(false)
-    // Part C: quoted `Contents of <path>:` in ordinary user prose must NOT suppress collectNestedMemory
+    // Part C: quoted `Contents of <path>:` in user prose OR assistant <system-reminder> example
+    // OR inside another nested reminder's body must NOT suppress collectNestedMemory
     const hQuoted = makeMainHarness({
       initialModel: MAIN_NEON_MODEL_ID,
-      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'I saw this line in logs:\nContents of /repo/quoted/CLAUDE.md:\nplease inspect /repo/quoted/a.ts' }] }],
+      apiMessages: [
+        { role: 'user', content: [{ type: 'text', text: 'Show an example reminder' }] },
+        { role: 'assistant', content: [{ type: 'text', text: '<system-reminder>\nContents of /repo/quoted/CLAUDE.md:\n\nfake example\n</system-reminder>' }] },
+        { role: 'user', content: [{ type: 'text', text: '<system-reminder>\nContents of /repo/other/CLAUDE.md:\n\nSee example:\nContents of /repo/quoted/CLAUDE.md:\n</system-reminder>' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Noted.' }] },
+        { role: 'user', content: [{ type: 'text', text: 'please inspect /repo/quoted/a.ts' }] },
+      ],
       ancestors: req =>
         req.of?.startsWith('/repo/quoted/')
           ? [{ dir: '/repo/quoted', name: 'CLAUDE.md', content: 'QUOTED RULE', parts: [{ path: '/repo/quoted/CLAUDE.md', content: 'QUOTED RULE' }] }]
@@ -2855,11 +2862,11 @@ describe('antigravity main-session Neon ACP', () => {
         hQuoted.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
       }
     })
-    await hQuoted.runTurnStep({ turnId: 'q1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    await hQuoted.runTurnStep({ turnId: 'q1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 5 })
     await hQuoted.fire('turn.complete', { turnId: 'q1', reason: 'answer' })
     hQuoted.currentMessages.push({ role: 'assistant', content: [{ type: 'text', text: 'Ok' }] })
     hQuoted.currentMessages.push({ role: 'user', content: [{ type: 'text', text: 'Next' }] })
-    await hQuoted.runTurnStep({ turnId: 'q2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 3 })
+    await hQuoted.runTurnStep({ turnId: 'q2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 7 })
     await hQuoted.fire('turn.complete', { turnId: 'q2', reason: 'answer' })
     expect(quotedPrompts[1]!.map(b => b.text ?? '').join('\n')).toContain('Contents of /repo/quoted/CLAUDE.md:\n\nQUOTED RULE')
   })
