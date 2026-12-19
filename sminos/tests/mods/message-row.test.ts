@@ -67,9 +67,11 @@ describe('messageView', () => {
 
   test('running, refused and interrupted calls', () => {
     expect(messageView({ input: { to: '@a', message: 'x' }, isRunning: true, isErrored: false }).state).toBe('running')
-    const refused = messageView(done({ to: '@nobody', message: 'x' }, 'no thread matches "@nobody" in this project\nnothing was sent', true))
+    // As the engine hands the row a refused call: its `Error: `, then sminos' stdout before the reason on its stderr.
+    const refused = messageView(done({ to: '@nobody-zzz', message: 'x' }, 'Error: nothing was sent\nsminos: no member @nobody-zzz in project livemsg', true))
     expect(refused.state).toBe('failed')
-    expect(refused.error).toBe('no thread matches "@nobody" in this project')
+    expect(refused.error).toBe('no member @nobody-zzz in project livemsg')
+    expect(messageView(done({ to: '@a', message: 'x' }, 'Error: nothing was sent', true)).error).toBe('nothing was sent')
     expect(messageView({ input: { to: '@a', message: 'x' }, output: 'Interrupted', isRunning: false, isErrored: true, isInterrupted: true }).state).toBe('interrupted')
   })
 })

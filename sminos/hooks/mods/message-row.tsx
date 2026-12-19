@@ -96,6 +96,19 @@ const textOf = (output: unknown): string => {
 }
 
 /**
+ * Why a refused call sent nothing, in one line: its first line that says why,
+ * past the engine's `Error: ` and sminos' `nothing was sent` (its stdout,
+ * which comes before the reason on its stderr) and `sminos: ` before it.
+ */
+function refusalOf(text: string): string {
+  const why = text
+    .split('\n')
+    .map((line) => line.trim().replace(/^(?:<tool_use_error>)?Error: /, '').replace(/<\/tool_use_error>$/, '').replace(/^sminos: /, '').trim())
+    .find((line) => line !== '' && line !== 'nothing was sent')
+  return cut(why ?? 'nothing was sent', 300)
+}
+
+/**
  * What a MessageAgent row draws, from the call as the row has it: its input,
  * its result (`output`, the text the model read), whether it is running,
  * errored or cut, and the local recipients as the run resolved them.
@@ -169,7 +182,7 @@ export function messageView(
   const headline = recipients.length === 1 ? recipients[0]!.name : recipients.length === 0 ? '(no recipient)' : `${recipients.length} recipients`
   if (props.isInterrupted === true) return { state: 'interrupted', headline, recipients, preview }
   if (props.isRunning || props.output === undefined) return { state: 'running', headline, recipients, preview }
-  if (props.isErrored) return { state: 'failed', headline, recipients, preview, error: cut(text.split('\n').find((line) => line.trim() !== '') ?? 'not sent', 300) }
+  if (props.isErrored) return { state: 'failed', headline, recipients, preview, error: refusalOf(text) }
   const isPartial = failures.size > 0 || recipients.some((r) => r.isFailed === true)
   return { state: isPartial ? 'partial' : 'sent', headline, recipients, preview }
 }
