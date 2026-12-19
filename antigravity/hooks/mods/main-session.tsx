@@ -52,6 +52,8 @@ export const SYNCED_THROUGH_SUMMARY = -1
 const COMPACTION_SUMMARY_RE = /^This session is being continued from a previous conversation\b/
 export const NEON_COMPACT_SUMMARY_PREAMBLE =
   'This session is being continued from a previous conversation that ran out of context. Gemini 4 Neon (Antigravity ACP) wrote the summary below from its full working context.'
+export const AUTO_COMPACT_CONTINUATION_PROMPT =
+  'Context was automatically compacted mid-turn. The full conversation summary is in your system prompt under "# Conversation so far (compacted)". Continue the task directly from where you left off without asking the user any further questions.'
 
 /**
  * Instruction files Claude Code loads for a directory its Read/Edit/Write touch below the
@@ -70,7 +72,7 @@ const KEEP_SESSION_COMPOSE_IDS = new Set([
  * search_web): never proxied. Shell is the exception, by the owner's decision: the managed agent
  * has no run_command, and Claude Code's Bash is exposed as `claude_bash`.
  */
-const ANTIGRAVITY_OWN_TOOLS = new Set([
+export const ANTIGRAVITY_OWN_TOOLS: ReadonlySet<string> = new Set([
   'Read',
   'Edit',
   'Write',
@@ -82,7 +84,66 @@ const ANTIGRAVITY_OWN_TOOLS = new Set([
   'WebSearch',
 ])
 
+/**
+ * Built-in Claude Code CLI tools intentionally NOT proxied over `claude_harness` (with reasons):
+ * - `EnterWorktree` / `ExitWorktree`: cannot switch git checkouts mid-turn while an ACP prompt is
+ *   rooted in an existing workspace (use `Agent` with `isolation: "worktree"` instead).
+ * - `ToolSearch`: Claude-native deferred tool loader; agy discovers lazy MCP tools natively via
+ *   `call_mcp_tool` and `_meta["antigravity/alwaysLoad"]`.
+ */
+export const INTENTIONALLY_UNBRIDGED_CLAUDE_TOOLS: Readonly<Record<string, string>> = {
+  EnterWorktree: 'Mid-turn checkout switch cannot safely move an active ACP session cwd.',
+  ExitWorktree: 'Mid-turn checkout switch cannot safely move an active ACP session cwd.',
+  ToolSearch: 'Claude-native deferred tool loader; agy uses lazy MCP discovery natively.',
+}
+
+/**
+ * Optional or deprecated Claude Code built-in tool parameters intentionally omitted from the
+ * `claude_harness` MCP input schemas (verified against Claude Code's `BuiltinToolInputs`).
+ */
+export const INTENTIONALLY_OMITTED_TOOL_PARAMS: Readonly<Record<string, readonly string[]>> = {
+  Agent: ['team_name', 'mode'],
+  TaskStop: ['shell_id'],
+  ListAgents: ['channel', 'q'],
+  ExitPlanMode: ['allowedPrompts'],
+  AskUserQuestion: ['answers', 'annotations', 'metadata'],
+}
+
+/**
+ * Optional Claude Code built-in parameters intentionally marked required on `claude_harness`
+ * (e.g. `TaskStop.task_id` because its deprecated `shell_id` alias is omitted).
+ */
+export const INTENTIONALLY_REQUIRED_TOOL_PARAMS: Readonly<Record<string, readonly string[]>> = {
+  TaskStop: ['task_id'],
+}
+
 const TO_HUMAN_TOOLS = new Set(['mcp__to-human__message', 'mcp__maws__message'])
+
+/**
+ * Session-only host tools withheld from bridged `antigravity:neon` subagents even if still listed
+ * by `$.tool.list()` — subagents return their answer directly to the parent loop and cannot prompt
+ * the human, compact the main session, or switch main Plan mode.
+ */
+export const SUBAGENT_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
+  'mcp__to-human__message',
+  'mcp__maws__message',
+  'mcp__sminos__AskUserQuestion',
+  'mcp__doperpowers__AskUserQuestion',
+  'AskUserQuestion',
+  'mcp__doperpowers__compact',
+  'EnterPlanMode',
+  'ExitPlanMode',
+  'CronCreate',
+  'CronDelete',
+  'CronList',
+  'ScheduleWakeup',
+  'PushNotification',
+])
+
+const MAX_STORE_KEYS = 2048
+const PRUNE_CHILD_STORE_BATCH = 128
+const MAX_TURN_START_TEXTS = 128
+const MAX_TRACKED_LOOPS = 2048
 
 type McpToolDef = {
   name: string
@@ -155,6 +216,7 @@ type DriverEvent =
     }
   | { type: 'mcp_tool_calls'; turnSeq?: number; calls: DriverMcpCall[] }
   | { type: 'turn_done'; turnSeq?: number; stopReason: string; usage: DriverUsage | null; lastMessageId?: string }
+  | { type: 'final_settled'; turnSeq?: number; ok: boolean; lastMessageId?: string }
   | { type: 'turn_error'; turnSeq?: number; message: string }
   | { type: 'context_usage'; turnSeq?: number; used: number; size: number | null }
   | {
@@ -203,6 +265,8 @@ type ActiveMainTurn = {
   finalMessageSent: boolean
   synthesizedFinalMessage: boolean
   acpAccepted: boolean
+  /** True only while a `turn.step` generator is actively running (between steps this is false). */
+  inStep: boolean
   done: boolean
   aborted: boolean
 }
@@ -253,11 +317,23 @@ export type InjectedBootstrapState = {
 }
 
 export type MainSessionState = {
+  /** Subagent id when this state drives an `antigravity:neon` child loop; undefined for main. */
+  agentId?: string
+  /** Display label for AbovePrompt when driving an `antigravity:neon` child loop. */
+  agentLabel?: string
   isInteractive: boolean
   loadNonce: string
   driverToken: Child | null
   driverBuffer: string
   driverCwd: string | null
+  driverAdditionalDirs: string[]
+  driverAdditionalDirsKey: string
+  /** Directories added at runtime via /add-dir (classic.DirectoryAdded). */
+  addedDirectories: Set<string>
+  /** Cached session prompt.compose sections from the latest driver init/reset. */
+  lastComposedSections: readonly PromptComposeSection[] | null
+  /** Latest effort seen on a Neon turn.step, reused by /compact and cold side forks. */
+  lastSeenEffort: unknown
   acpSessionId: string | null
   resumedOnInit: boolean
   turnSeq: number
@@ -281,10 +357,36 @@ export type MainSessionState = {
   steerSeq: number
   modeReqSeq: number
   compactReqSeq: number
-  /** Real ACP context fill (`usage_update.used`) of the live main session, as agy last reported it. */
+  /** Real ACP context fill (`usage_update.used`) of the live session, as agy last reported it. */
   lastContextUsed: number | null
   /** Subagents/forks whose inherited Neon model `turn.step` redirected to a Claude model, by agentId. */
   redirectedAgentModels: Map<string, string>
+  /** Confirmed `antigravity:neon` child agentIds that run on the unified ACP bridge. */
+  neonChildAgents: Set<string>
+  /** Live per-child bridge states keyed by agentId (closed when idle, resumed on SendMessage). */
+  childStates: Map<string, MainSessionState>
+  /** Human-readable labels for `antigravity:neon` children (name or description) for AbovePrompt. */
+  childLabels: Map<string, string>
+  /** Latest effort seen per `antigravity:neon` child, preserved across idle driver retirement. */
+  childEfforts: Map<string, unknown>
+  /** Latest effective model observed on each child loop's `turn.step` (Neon or Claude override). */
+  childObservedModels: Map<string, string>
+  /** Turn ID currently owning this loop (set before awaits; protects follow-ups and post-compact cleanup). */
+  owningTurnId: string | null
+  /** Turn ID whose paused ACP prompt was just compacted mid-turn, awaiting its next-step continuation. */
+  compactedMidTurnId: string | null
+  /** Pending tool calls from a paused turn whose mid-turn compaction failed, scoped to its turnId and ACP sessionId. */
+  failedMidTurnDispatchedCalls: {
+    turnId: string
+    acpSessionId: string | null
+    calls: DispatchedMcpCall[]
+  } | null
+  /** Registered subagent name (`antigravity:neon`). */
+  registeredAgentName: string
+  /** Prompt text captured at `turn.start`, keyed by turnId (fallback when child step 0 lacks messages). */
+  turnStartTexts: Map<string, string>
+  /** Tools withheld by `tool.offer` (`for: 'list'`), keyed by `agentId ?? 'main'`. */
+  hiddenToolsByLoop: Map<string, Set<string>>
   /** The live driver's control channel, from its `ready` event. */
   driverControl: DriverControl | null
   /** Recent failures of Neon-answered engine requests, by request key, so the engine's retries don't fork again. */
@@ -304,6 +406,11 @@ export function createMainSessionState(): MainSessionState {
     driverToken: null,
     driverBuffer: '',
     driverCwd: null,
+    driverAdditionalDirs: [],
+    driverAdditionalDirsKey: '',
+    addedDirectories: new Set(),
+    lastComposedSections: null,
+    lastSeenEffort: undefined,
     acpSessionId: null,
     resumedOnInit: false,
     turnSeq: 0,
@@ -326,12 +433,50 @@ export function createMainSessionState(): MainSessionState {
     compactReqSeq: 0,
     lastContextUsed: null,
     redirectedAgentModels: new Map(),
+    neonChildAgents: new Set(),
+    childStates: new Map(),
+    childLabels: new Map(),
+    childEfforts: new Map(),
+    childObservedModels: new Map(),
+    owningTurnId: null,
+    compactedMidTurnId: null,
+    failedMidTurnDispatchedCalls: null,
+    registeredAgentName: 'antigravity:neon',
+    turnStartTexts: new Map(),
+    hiddenToolsByLoop: new Map(),
     driverControl: null,
     engineRequestFailures: new Map(),
     turnCheckpoints: [],
     hasCompactionSummaryInSystemPrompt: false,
     compactedAtBySession: new Map(),
   }
+}
+
+function createChildLoopState(
+  mainState: MainSessionState,
+  agentId: string,
+  label: string,
+): MainSessionState {
+  const child = createMainSessionState()
+  child.agentId = agentId
+  child.agentLabel = label
+  child.isInteractive = mainState.isInteractive
+  child.capturedPromptContext = mainState.capturedPromptContext
+  child.addedDirectories = mainState.addedDirectories
+  child.lastComposedSections = mainState.lastComposedSections
+  return child
+}
+
+function loopKey(agentId?: string): string {
+  return agentId ?? 'main'
+}
+
+export function isNeonSubagentType(
+  agentType: string | undefined,
+  registeredName = 'antigravity:neon',
+): boolean {
+  if (!agentType) return false
+  return agentType === registeredName || agentType === 'antigravity:neon' || agentType === 'neon'
 }
 
 export function isMainNeonModel(model: string | undefined): boolean {
@@ -380,7 +525,19 @@ export function formatMainTurnStatus(state: MainSessionState): string | null {
   if (turn.agyToolCount > 0) {
     parts.push(`${turn.agyToolCount} ${turn.agyToolCount === 1 ? 'tool' : 'tools'}`)
   }
-  return `main (${parts.join(' · ')})`
+  const label = state.agentLabel ? state.agentLabel.slice(0, 28) : 'main'
+  return `${label} (${parts.join(' · ')})`
+}
+
+export function formatActiveNeonTurns(mainState: MainSessionState): string[] {
+  const parts: string[] = []
+  const mainStatus = formatMainTurnStatus(mainState)
+  if (mainStatus) parts.push(mainStatus)
+  for (const child of mainState.childStates.values()) {
+    const childStatus = formatMainTurnStatus(child)
+    if (childStatus) parts.push(childStatus)
+  }
+  return parts
 }
 
 export function unwrapSingleSystemReminder(text: string): string | null {
@@ -404,6 +561,109 @@ function isClaudeMdReminderInner(inner: string): boolean {
 
 function isCurrentDateReminderInner(inner: string): boolean {
   return /^Today's date is \d{4}-\d{2}-\d{2}\./i.test(inner)
+}
+
+function isNestedMemoryReminderInner(inner: string): boolean {
+  return /^Contents of /i.test(inner)
+}
+
+/**
+ * Extracts file paths from Claude Code's `Contents of <path>:` / `Contents of <path> (…):`
+ * instruction blocks so `injectedNestedMemory` tracks only files actually delivered to Neon.
+ */
+export function extractNestedMemoryPathsFromText(text: string): string[] {
+  const out: string[] = []
+  const re = /^Contents of ([^\n:]+?)(?: \([^)\n]+\))?:/gm
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text)) !== null) {
+    const p = m[1]?.trim()
+    if (p && !out.includes(p)) out.push(p)
+  }
+  return out
+}
+
+function normalizeDirPath(dir: string): string {
+  const trimmed = dir.trim()
+  if (trimmed.length > 1) return trimmed.replace(/[\\/]+$/, '')
+  return trimmed
+}
+
+function parseAdditionalDirsFromText(text: string): string[] {
+  const out: string[] = []
+  const lines = text.split('\n')
+  let headerIndent: number | null = null
+  for (const line of lines) {
+    const header = line.match(/^(\s*)-\s+Additional working directories:\s*$/i)
+    if (header) {
+      headerIndent = header[1]!.length
+      continue
+    }
+    if (headerIndent !== null) {
+      if (!line.trim()) {
+        headerIndent = null
+        continue
+      }
+      const item = line.match(/^(\s*)-\s+(.+?)\s*$/)
+      if (item && item[1]!.length > headerIndent) {
+        const candidate = normalizeDirPath(item[2]!)
+        if (candidate && (candidate.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(candidate))) {
+          out.push(candidate)
+        }
+      } else {
+        headerIndent = null
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * Collects Claude Code's additional working directories (`--add-dir` / `/add-dir`) from the
+ * engine's `env_info_simple` section (falling back to only the latest `# Environment` bootstrap
+ * reminder when `env_info_simple` is absent), plus runtime `DirectoryAdded` hooks. Excludes
+ * `cwd`, deduplicates, and sorts deterministically.
+ */
+export function extractAdditionalDirectories(
+  composedSections: readonly PromptComposeSection[] | null | undefined,
+  messages: readonly ApiMessage[],
+  cwd: string,
+  extraDirs?: ReadonlySet<string>,
+): string[] {
+  const normCwd = normalizeDirPath(cwd)
+  const found = new Set<string>()
+  const add = (dir: string): void => {
+    const norm = normalizeDirPath(dir)
+    if (norm && norm !== normCwd) found.add(norm)
+  }
+  let sawEnvSection = false
+  for (const s of composedSections ?? []) {
+    if (!s || s.id !== 'env_info_simple' || typeof s.text !== 'string') continue
+    sawEnvSection = true
+    for (const d of parseAdditionalDirsFromText(s.text)) add(d)
+  }
+  if (!sawEnvSection) {
+    // Fallback when prompt.compose did not supply env_info_simple: use ONLY the latest
+    // # Environment bootstrap reminder so historical reminders from resumed turns never leak.
+    let latestEnvInner: string | null = null
+    for (let i = messages.length - 1; i >= 0 && latestEnvInner === null; i--) {
+      const msg = messages[i]
+      if (!msg || msg.role !== 'user') continue
+      for (let j = msg.content.length - 1; j >= 0; j--) {
+        const block = msg.content[j]
+        if (!block || block.type !== 'text' || typeof block.text !== 'string') continue
+        const inner = unwrapSingleSystemReminder(block.text)
+        if (inner && /^# Environment\b/i.test(inner)) {
+          latestEnvInner = inner
+          break
+        }
+      }
+    }
+    if (latestEnvInner) {
+      for (const d of parseAdditionalDirsFromText(latestEnvInner)) add(d)
+    }
+  }
+  for (const d of extraDirs ?? []) add(d)
+  return [...found].sort()
 }
 
 export function classifySystemReminder(inner: string): 'bootstrap' | 'per_turn' | 'drop' {
@@ -487,6 +747,8 @@ function collectBootstrapRemindersFromMessages(messages: readonly ApiMessage[]):
 
 export function buildSystemPromptAppend(opts: {
   catalog: HarnessCatalog
+  /** True when driving a delegated `antigravity:neon` subagent instead of the main session. */
+  isSubagent?: boolean
   promptContextBlocks?: readonly PromptContextBlock[] | null
   composedSections?: readonly PromptComposeSection[] | null
   messages?: readonly ApiMessage[]
@@ -500,11 +762,17 @@ export function buildSystemPromptAppend(opts: {
   includedDateFromContext: boolean
 } {
   const maxBytes = opts.maxBytes ?? SYSTEM_PROMPT_APPEND_MAX_BYTES
-  const preambleLines = [
-    'You are running inside Claude Code via Agent Client Protocol (ACP).',
-    'Follow the Claude Code user/project instructions (CLAUDE.md), output style, and session context appended below, using this tool mapping:',
-    '- Built-in file/web operations (Read, Edit, Write, WebSearch mentioned in instructions): use your own built-in Antigravity tools (read_file, edit_file, write_file, search_web).',
-  ]
+  const preambleLines = opts.isSubagent
+    ? [
+        'You are running as a Claude Code subagent (antigravity:neon) via Agent Client Protocol (ACP). Complete your delegated task and return your final result directly to the caller.',
+        'Follow the Claude Code user/project instructions (CLAUDE.md) and session context appended below, using this tool mapping:',
+        '- Built-in file/web operations (Read, Edit, Write, WebSearch mentioned in instructions): use your own built-in Antigravity tools (read_file, edit_file, write_file, search_web).',
+      ]
+    : [
+        'You are running inside Claude Code via Agent Client Protocol (ACP).',
+        'Follow the Claude Code user/project instructions (CLAUDE.md), output style, and session context appended below, using this tool mapping:',
+        '- Built-in file/web operations (Read, Edit, Write, WebSearch mentioned in instructions): use your own built-in Antigravity tools (read_file, edit_file, write_file, search_web).',
+      ]
   if (opts.catalog.enabledHostTools.has('Bash')) {
     preambleLines.push(
       '- Shell (Bash, and Grep/Glob via rg/find): call claude_bash on claude_harness; you have no shell of your own. It is Claude Code\'s Bash, so Claude\'s permission rules and hooks apply and secrets come back as [secret:KEY] handles (write a handle where its value belongs and Bash restores it). run_in_background: true starts a background shell whose completion arrives as a <task-notification>; watch one with claude_monitor, stop one with claude_task_stop.',
@@ -516,7 +784,7 @@ export function buildSystemPromptAppend(opts: {
       .map(([alias, host]) => `${host} -> ${alias}, `)
       .join('')
     preambleLines.push(
-      `- Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): Agent -> claude_agent (supports model opus/fable/sonnet/haiku and subagent_type antigravity:neon or fork), ${coordination}TaskStop -> claude_task_stop, Skill -> claude_skill, Workflow -> claude_workflow, Monitor -> claude_monitor, CronCreate/Delete/List -> claude_cron_create/delete/list, EnterPlanMode/ExitPlanMode -> claude_enter_plan_mode/claude_exit_plan_mode, AskUserQuestion / mcp__sminos__AskUserQuestion -> claude_ask_user, other mcp__* tools (each exposed as its own lazy tool on claude_harness with its full description, or via claude_mcp_call({ tool, input })), and MCP resources -> claude_list_mcp_resources / claude_read_mcp_resource.`,
+      `- Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): Agent -> claude_agent (supports model opus/fable/sonnet/haiku and subagent_type antigravity:neon or fork), ${coordination}TaskStop -> claude_task_stop, Skill -> claude_skill, Workflow -> claude_workflow, Monitor -> claude_monitor, CronCreate/Delete/List -> claude_cron_create/delete/list, ScheduleWakeup -> claude_schedule_wakeup, PushNotification -> claude_push_notification, ReportFindings -> claude_report_findings, EnterPlanMode/ExitPlanMode -> claude_enter_plan_mode/claude_exit_plan_mode, AskUserQuestion / mcp__sminos__AskUserQuestion -> claude_ask_user, other mcp__* tools (each exposed as its own lazy tool on claude_harness with its full description, or via claude_mcp_call({ tool, input })), and MCP resources -> claude_list_mcp_resources / claude_read_mcp_resource.`,
     )
   }
   if (opts.catalog.hasToHumanMessage) {
@@ -590,11 +858,11 @@ export function buildSystemPromptAppend(opts: {
   }
 }
 
-function dialogAskUserSchema(): Record<string, unknown> {
+function dialogAskUserSchema(allowAsync: boolean): Record<string, unknown> {
   return {
     type: 'object',
     properties: {
-      async: { type: 'boolean', description: 'If false, wait for answer before returning' },
+      ...(allowAsync ? { async: { type: 'boolean', description: 'If false, wait for answer before returning' } } : {}),
       questions: {
         type: 'array',
         minItems: 1,
@@ -853,15 +1121,25 @@ const SMINOS_TOOLS: Record<string, McpToolDef> = {
   },
 }
 
+const SMINOS_TOOL_MAP: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(SMINOS_TOOLS).map(([host, tool]) => [tool.name, host]),
+)
+
 const COORDINATION_TOOL_MAP: Readonly<Record<string, string>> = {
   claude_send_message: 'SendMessage',
   claude_list_agents: 'ListAgents',
-  ...Object.fromEntries(Object.entries(SMINOS_TOOLS).map(([host, tool]) => [tool.name, host])),
+  ...SMINOS_TOOL_MAP,
 }
 
-export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessCatalog {
+export function buildHarnessCatalog(
+  sessionTools: readonly ToolInfo[],
+  isSubagent = false,
+): HarnessCatalog {
+  const filteredTools = isSubagent
+    ? sessionTools.filter(t => !SUBAGENT_EXCLUDED_TOOLS.has(t.name))
+    : sessionTools
   const byName = new Map<string, ToolInfo>()
-  for (const t of sessionTools) {
+  for (const t of filteredTools) {
     byName.set(t.name, t)
   }
 
@@ -871,8 +1149,10 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
   if (byName.has('AgentRegistry')) byName.delete('ListAgents')
 
   const tools: McpToolDef[] = []
-  const hasToHumanMessage = byName.has('mcp__to-human__message')
-  const askToolInfo = byName.get('mcp__sminos__AskUserQuestion') ?? byName.get('AskUserQuestion')
+  const hasToHumanMessage = !isSubagent && byName.has('mcp__to-human__message')
+  const askToolInfo = isSubagent
+    ? undefined
+    : (byName.get('mcp__sminos__AskUserQuestion') ?? byName.get('AskUserQuestion'))
   const askToolName = askToolInfo?.name ?? null
   const askToolMode: 'sheet' | 'dialog' | null = askToolInfo
     ? /question sheet/i.test(askToolInfo.description || '')
@@ -908,6 +1188,10 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
             description: 'Optional reasoning effort level',
           },
           isolation: { type: 'string', enum: ['worktree', 'remote'] },
+          run_in_background: {
+            type: 'boolean',
+            description: 'Run the agent in the background (default true); set false only when your next action depends on its result.',
+          },
           name: { type: 'string', description: byName.has('MessageAgent') ? 'Optional subagent name for MessageAgent' : 'Optional subagent name for SendMessage' },
         },
         required: ['description', 'prompt'],
@@ -978,7 +1262,10 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
         askToolMode === 'sheet'
           ? 'Put or revise questions on this session question sheet (ask/withdraw schema). Returns immediately.'
           : 'Ask the human user a structured multiple-choice question in Claude Code. Use only when blocked on a genuine user decision.',
-      inputSchema: askToolMode === 'sheet' ? sheetAskUserSchema() : dialogAskUserSchema(),
+      inputSchema:
+        askToolMode === 'sheet'
+          ? sheetAskUserSchema()
+          : dialogAskUserSchema(askToolName === 'mcp__sminos__AskUserQuestion'),
     })
   }
 
@@ -1023,6 +1310,8 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
           name: { type: 'string', description: 'Predefined workflow name (e.g. doperpowers:code-review)' },
           script: { type: 'string', description: 'Self-contained workflow script' },
           scriptPath: { type: 'string', description: 'Path to a persisted workflow script file' },
+          description: { type: 'string', description: 'Short description of what the workflow does' },
+          title: { type: 'string', description: 'Optional display title for the workflow run' },
           args: { description: 'JSON input value exposed as global args in the workflow' },
           resumeFromRunId: { type: 'string', description: 'Prior workflow run ID to resume from' },
         },
@@ -1094,6 +1383,70 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
     })
   }
 
+  if (byName.has('ScheduleWakeup')) {
+    tools.push({
+      name: 'claude_schedule_wakeup',
+      description: 'Schedule a dynamic /loop wake-up after a delay in seconds, or stop the loop.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          delaySeconds: { type: 'number', description: 'Seconds from now to wake up (clamped to [60, 3600]). Required unless stop is true.' },
+          reason: { type: 'string', description: 'Short sentence explaining the chosen delay. Required unless stop is true.' },
+          prompt: { type: 'string', description: 'The /loop input to fire on wake-up. Required unless stop is true.' },
+          stop: { type: 'boolean', description: 'Set to true to end the dynamic loop immediately.' },
+          noop: { type: 'boolean', description: 'true if nothing changed on this tick; false otherwise. Required unless stop is true.' },
+        },
+      },
+    })
+  }
+
+  if (byName.has('PushNotification')) {
+    tools.push({
+      name: 'claude_push_notification',
+      description: 'Send a short push notification (under 200 characters) to the user.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          message: { type: 'string', description: 'Notification body (keep under 200 characters).' },
+          status: { type: 'string', enum: ['proactive'] },
+        },
+        required: ['message'],
+      },
+    })
+  }
+
+  if (byName.has('ReportFindings')) {
+    tools.push({
+      name: 'claude_report_findings',
+      description: 'Report verified code-review findings in structured form.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          level: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'] },
+          findings: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                file: { type: 'string' },
+                line: { type: 'number' },
+                summary: { type: 'string' },
+                short_summary: { type: 'string' },
+                failure_scenario: { type: 'string' },
+                category: { type: 'string' },
+                severity: { type: 'string', enum: ['important', 'pre_existing', 'nit'] },
+                verdict: { type: 'string', enum: ['CONFIRMED', 'PLAUSIBLE'] },
+                outcome: { type: 'string', enum: ['fixed', 'skipped', 'no_change_needed'] },
+              },
+              required: ['file', 'summary', 'failure_scenario'],
+            },
+          },
+        },
+        required: ['findings'],
+      },
+    })
+  }
+
   if (byName.has('EnterPlanMode')) {
     tools.push({
       name: 'claude_enter_plan_mode',
@@ -1138,6 +1491,21 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
     })
   }
 
+  if (byName.has('ReadMcpResourceDirTool')) {
+    tools.push({
+      name: 'claude_read_mcp_resource_dir',
+      description: 'List entries under a directory resource URI from a Claude Code session MCP server.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          server: { type: 'string', description: 'MCP server name' },
+          uri: { type: 'string', description: 'Directory resource URI to list' },
+        },
+        required: ['server', 'uri'],
+      },
+    })
+  }
+
   const enabledHostTools = new Set<string>()
   for (const t of byName.values()) {
     if (!ANTIGRAVITY_OWN_TOOLS.has(t.name)) {
@@ -1150,7 +1518,7 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
   const usedNames = new Set(tools.map(t => t.name))
   usedNames.add('claude_mcp_call')
   const mcpSummaries: string[] = []
-  for (const t of sessionTools) {
+  for (const t of filteredTools) {
     if (!t.name.startsWith('mcp__')) continue
     if (
       t.name === 'mcp__to-human__message' ||
@@ -1236,10 +1604,11 @@ export function toHarnessMcpToolName(claudeName: string, usedNames: ReadonlySet<
   return candidate
 }
 
-const HOST_TOOL_MAP: Readonly<Record<string, string>> = {
+export const HOST_TOOL_MAP: Readonly<Record<string, string>> = {
   claude_bash: 'Bash',
   claude_agent: 'Agent',
-  ...COORDINATION_TOOL_MAP,
+  claude_send_message: 'SendMessage',
+  claude_list_agents: 'ListAgents',
   claude_task_stop: 'TaskStop',
   claude_skill: 'Skill',
   claude_workflow: 'Workflow',
@@ -1247,10 +1616,14 @@ const HOST_TOOL_MAP: Readonly<Record<string, string>> = {
   claude_cron_create: 'CronCreate',
   claude_cron_delete: 'CronDelete',
   claude_cron_list: 'CronList',
+  claude_schedule_wakeup: 'ScheduleWakeup',
+  claude_push_notification: 'PushNotification',
+  claude_report_findings: 'ReportFindings',
   claude_enter_plan_mode: 'EnterPlanMode',
   claude_exit_plan_mode: 'ExitPlanMode',
   claude_list_mcp_resources: 'ListMcpResourcesTool',
   claude_read_mcp_resource: 'ReadMcpResourceTool',
+  claude_read_mcp_resource_dir: 'ReadMcpResourceDirTool',
 }
 
 export function mapMcpCallToClaudeTool(
@@ -1262,7 +1635,7 @@ export function mapMcpCallToClaudeTool(
   if (directMcp && catalog.allowedMcpTools.has(directMcp)) {
     return { toolName: directMcp, input: args, isFinalToHumanMessage: false }
   }
-  const mappedHost = HOST_TOOL_MAP[call.name]
+  const mappedHost = HOST_TOOL_MAP[call.name] ?? SMINOS_TOOL_MAP[call.name]
   if (mappedHost) {
     if (!catalog.enabledHostTools.has(mappedHost)) {
       return { error: `${mappedHost} tool is not available in this session.` }
@@ -1399,11 +1772,29 @@ function extractToolResultTextForHandoff(raw: unknown): string {
   return parts.join('\n').trim()
 }
 
+function recordNestedReminderCandidate(
+  text: string,
+  candidates?: Map<string, string>,
+): void {
+  if (!candidates) return
+  const inner = unwrapSingleSystemReminder(text)
+  if (!inner || !isNestedMemoryReminderInner(inner)) return
+  // Match ONLY the opening instruction header so quoted `Contents of ...` lines in the body
+  // are never mistaken for a second delivered instruction file.
+  const m = inner.match(/^Contents of ([^\n:]+?)(?: \([^)\n]+\))?:/)
+  const p = m?.[1]?.trim()
+  const full = text.trim()
+  if (p && full) {
+    candidates.set(p, full)
+  }
+}
+
 function extractHandoffMessageText(
   msg: { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] },
   succeededToolIds: ReadonlySet<string>,
   toolNameById?: ReadonlyMap<string, string>,
   skipCompactionSummary = false,
+  nestedCandidatesOut?: Map<string, string>,
 ): string {
   const parts: string[] = []
   let hasDeliveredReport = false
@@ -1439,7 +1830,20 @@ function extractHandoffMessageText(
 
   for (const block of msg.content) {
     if (block.type === 'text' && typeof block.text === 'string') {
-      if (isPureSystemReminder(block.text)) continue
+      const reminderInner = unwrapSingleSystemReminder(block.text)
+      // Keep task notifications, cross-session messages, and nested CLAUDE.md reminders
+      // loaded by Claude's Read calls so switching Claude -> Neon preserves per-directory rules.
+      if (
+        reminderInner !== null &&
+        !reminderInner.includes('<task-notification>') &&
+        !reminderInner.includes('<cross-session-message') &&
+        !isNestedMemoryReminderInner(reminderInner)
+      ) {
+        continue
+      }
+      if (msg.role === 'user' && reminderInner !== null && isNestedMemoryReminderInner(reminderInner)) {
+        recordNestedReminderCandidate(block.text, nestedCandidatesOut)
+      }
       const trimmed = block.text.trim()
       if (!trimmed) continue
       if (skipCompactionSummary && COMPACTION_SUMMARY_RE.test(trimmed)) continue
@@ -1464,9 +1868,11 @@ function appendContentBlockToPrompt(
   out: AcpPromptBlock[],
   injectedBootstrap?: InjectedBootstrapState,
   forwardedBootstrapOut?: Set<string>,
+  nestedCandidatesOut?: Map<string, string>,
 ): void {
   if (block.type === 'text' && typeof block.text === 'string') {
     if (shouldKeepTextBlockInPrompt(block.text, injectedBootstrap, forwardedBootstrapOut)) {
+      recordNestedReminderCandidate(block.text, nestedCandidatesOut)
       out.push({ type: 'text', text: block.text })
     }
     return
@@ -1490,10 +1896,12 @@ function appendToolResultToPrompt(
   out: AcpPromptBlock[],
   injectedBootstrap?: InjectedBootstrapState,
   forwardedBootstrapOut?: Set<string>,
+  nestedCandidatesOut?: Map<string, string>,
 ): void {
   const raw = block.content
   if (typeof raw === 'string') {
     if (shouldKeepTextBlockInPrompt(raw, injectedBootstrap, forwardedBootstrapOut)) {
+      recordNestedReminderCandidate(raw, nestedCandidatesOut)
       out.push({ type: 'text', text: raw })
     }
     return
@@ -1503,7 +1911,7 @@ function appendToolResultToPrompt(
     if (!item || typeof item !== 'object') continue
     const rec = item as Record<string, unknown>
     if (rec.type === 'text' || rec.type === 'image') {
-      appendContentBlockToPrompt(rec, out, injectedBootstrap, forwardedBootstrapOut)
+      appendContentBlockToPrompt(rec, out, injectedBootstrap, forwardedBootstrapOut, nestedCandidatesOut)
     } else if (typeof rec.type === 'string') {
       out.push({ type: 'text', text: `[attached non-text block: ${rec.type}]` })
     }
@@ -1607,6 +2015,7 @@ export function buildHandoffBlocks(
   maxChars: number,
   includeUserOnly = false,
   skipCompactionSummary = false,
+  nestedCandidatesOut?: Map<string, string>,
 ): AcpPromptBlock[] {
   const blocks: AcpPromptBlock[] = []
   let from = startIdx
@@ -1643,7 +2052,7 @@ export function buildHandoffBlocks(
   }
   const lines: string[] = []
   for (const msg of slice) {
-    const text = extractHandoffMessageText(msg, succeededToolIds, toolNameById, stripSummaryInSlice)
+    const text = extractHandoffMessageText(msg, succeededToolIds, toolNameById, stripSummaryInSlice, nestedCandidatesOut)
     if (!text) continue
     const label = msg.role === 'user' ? 'User' : 'Assistant'
     lines.push(`${label}: ${text}`)
@@ -1667,6 +2076,7 @@ export function extractLatestUserPromptBlocks(
   injectedBootstrap?: InjectedBootstrapState,
   forwardedBootstrapOut?: Set<string>,
   skipCompactionSummaryInPrompt = false,
+  nestedCandidatesOut?: Map<string, string>,
 ): AcpPromptBlock[] {
   let lastUserIdx = -1
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -1703,15 +2113,26 @@ export function extractLatestUserPromptBlocks(
   // compaction summary stands in for earlier turns, prepend them so Neon has continuity.
   const startIdx = Math.max(0, Math.min(lastSyncedMsgCount, promptUserIdx))
   if (includeHandoff && promptUserIdx > startIdx) {
-    blocks.push(...buildHandoffBlocks(messages, startIdx, promptUserIdx, HANDOFF_MAX_CHARS, false, skipCompactionSummaryInPrompt))
+    blocks.push(
+      ...buildHandoffBlocks(
+        messages,
+        startIdx,
+        promptUserIdx,
+        HANDOFF_MAX_CHARS,
+        false,
+        skipCompactionSummaryInPrompt,
+        nestedCandidatesOut,
+      ),
+    )
   }
 
   const promptMsg = messages[promptUserIdx]
   if (promptMsg) {
     // When Claude merges the post-compact summary row with the first user prompt into one
     // ApiMessage, skip the duplicate summary text block if Neon already holds it in systemPromptAppend.
+    const isSummaryPromptMsg = skipCompactionSummaryInPrompt && isCompactionSummaryMessage(promptMsg)
     const hasNonSummaryBlock =
-      skipCompactionSummaryInPrompt &&
+      isSummaryPromptMsg &&
       promptMsg.content.some(
         b =>
           b.type !== 'text' ||
@@ -1720,19 +2141,26 @@ export function extractLatestUserPromptBlocks(
             !isPureSystemReminder(b.text) &&
             !COMPACTION_SUMMARY_RE.test(b.text.trim())),
       )
+    let emittedContinuation = false
     for (const block of promptMsg.content) {
       if (
-        hasNonSummaryBlock &&
+        isSummaryPromptMsg &&
         block.type === 'text' &&
         typeof block.text === 'string' &&
         COMPACTION_SUMMARY_RE.test(block.text.trim())
       ) {
+        if (!hasNonSummaryBlock && !emittedContinuation) {
+          // Mid-turn auto-compact continuation: Neon already holds the summary in systemPromptAppend,
+          // so replace the duplicate summary body with a crisp continuation prompt.
+          blocks.push({ type: 'text', text: AUTO_COMPACT_CONTINUATION_PROMPT })
+          emittedContinuation = true
+        }
         continue
       }
       if (block.type === 'tool_result') {
-        appendToolResultToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
+        appendToolResultToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut, nestedCandidatesOut)
       } else {
-        appendContentBlockToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
+        appendContentBlockToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut, nestedCandidatesOut)
       }
     }
   }
@@ -1742,9 +2170,9 @@ export function extractLatestUserPromptBlocks(
     if (!resMsg) continue
     for (const block of resMsg.content) {
       if (block.type === 'tool_result') {
-        appendToolResultToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
+        appendToolResultToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut, nestedCandidatesOut)
       } else {
-        appendContentBlockToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
+        appendContentBlockToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut, nestedCandidatesOut)
       }
     }
   }
@@ -1756,6 +2184,7 @@ export function extractTrailingUserSteerBlocks(
   messages: readonly ApiMessage[],
   injectedBootstrap?: InjectedBootstrapState,
   forwardedBootstrapOut?: Set<string>,
+  nestedCandidatesOut?: Map<string, string>,
 ): AcpPromptBlock[] {
   let lastAssistantIdx = -1
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -1771,6 +2200,7 @@ export function extractTrailingUserSteerBlocks(
     for (const block of msg.content) {
       if (block.type === 'text' && typeof block.text === 'string') {
         if (shouldKeepTextBlockInPrompt(block.text, injectedBootstrap, forwardedBootstrapOut)) {
+          recordNestedReminderCandidate(block.text, nestedCandidatesOut)
           blocks.push({ type: 'text', text: block.text })
         }
       } else if (block.type === 'image' && block.source && typeof block.source === 'object') {
@@ -2087,6 +2517,21 @@ async function getEngineMode($: EngineInterface): Promise<string> {
   }
 }
 
+async function resolveActiveNeonModelId($: EngineInterface, state: MainSessionState): Promise<string> {
+  if (state.lastSeenEffort !== undefined) {
+    return resolveMainNeonModelId(state.lastSeenEffort)
+  }
+  try {
+    const envEffort = (await $.env.get('CLAUDE_CODE_EFFORT_LEVEL'))?.trim()
+    if (envEffort && envEffort !== 'auto' && envEffort !== 'unset') {
+      return resolveMainNeonModelId(envEffort)
+    }
+  } catch {
+    // ignore
+  }
+  return 'gemini-4-neon-high'
+}
+
 async function sendDriverCommand(
   $: EngineInterface,
   state: MainSessionState,
@@ -2119,6 +2564,8 @@ async function closeMainDriver(
   state.driverToken = null
   state.driverBuffer = ''
   state.driverCwd = null
+  state.driverAdditionalDirs = []
+  state.driverAdditionalDirsKey = ''
   state.acpSessionId = null
   state.driverControl = null
   state.lastCatalogSignature = ''
@@ -2146,8 +2593,50 @@ export async function shutdownMainSession(
   state: MainSessionState,
 ): Promise<void> {
   state.activeTurn = null
+  state.owningTurnId = null
+  state.compactedMidTurnId = null
+  state.failedMidTurnDispatchedCalls = null
   state.requeueOutbox.length = 0
-  await closeMainDriver($, state)
+  state.lastSeenEffort = undefined
+  state.addedDirectories.clear()
+  state.lastComposedSections = null
+  state.turnStartTexts.clear()
+  state.hiddenToolsByLoop.clear()
+  state.neonChildAgents.clear()
+  state.childLabels.clear()
+  state.childEfforts.clear()
+  state.childObservedModels.clear()
+  const children = [...state.childStates.values()]
+  state.childStates.clear()
+  await Promise.allSettled([
+    closeMainDriver($, state),
+    ...children.map(child => {
+      child.activeTurn = null
+      child.owningTurnId = null
+      child.compactedMidTurnId = null
+      child.failedMidTurnDispatchedCalls = null
+      return closeMainDriver($, child)
+    }),
+  ])
+}
+
+/**
+ * Keeps `$.store` comfortably under its 4 MiB plugin quota by pruning old subagent ACP pointers
+ * (never main-session keys) when the store grows large across many subagents.
+ */
+export async function pruneChildStoreEntries($: EngineInterface): Promise<void> {
+  try {
+    const keys = await $.store.keys()
+    if (!Array.isArray(keys) || keys.length <= MAX_STORE_KEYS) return
+    const childKeys = keys.filter(
+      k => (k.startsWith(STORE_PREFIX) || k.startsWith(NESTED_STORE_PREFIX)) && k.includes(':agent:'),
+    )
+    for (const k of childKeys.slice(0, PRUNE_CHILD_STORE_BATCH)) {
+      await $.store.delete(k).catch(() => {})
+    }
+  } catch {
+    // ignore if $.store.keys is unavailable
+  }
 }
 
 export function drainMainRequeueOutbox(
@@ -2253,13 +2742,22 @@ function sanitizeTurnCheckpoints(raw: unknown): AcpTurnCheckpoint[] {
   return out.slice(-MAX_TURN_CHECKPOINTS)
 }
 
+function sessionStoreKey(claudeSessionId: string, agentId?: string): string {
+  return agentId ? `${STORE_PREFIX}${claudeSessionId}:agent:${agentId}` : `${STORE_PREFIX}${claudeSessionId}`
+}
+
+function nestedStoreKey(claudeSessionId: string, agentId?: string): string {
+  return agentId ? `${NESTED_STORE_PREFIX}${claudeSessionId}:agent:${agentId}` : `${NESTED_STORE_PREFIX}${claudeSessionId}`
+}
+
 async function loadStoredMainSession(
   $: EngineInterface,
+  agentId?: string,
 ): Promise<{ acpSessionId: string; cwd: string; syncedMsgCount: number; turnCheckpoints: AcpTurnCheckpoint[] } | null> {
   try {
     const claudeSessionId = await $.session.id()
     if (!claudeSessionId) return null
-    const entry = await $.store.get(`${STORE_PREFIX}${claudeSessionId}`)
+    const entry = await $.store.get(sessionStoreKey(claudeSessionId, agentId))
     const val = entry && typeof entry === 'object' && 'value' in entry ? entry.value : entry
     if (val && typeof val === 'object') {
       const rec = val as Partial<StoredMainSession>
@@ -2291,11 +2789,12 @@ async function saveStoredMainSession(
   cwd: string,
   syncedMsgCount: number,
   turnCheckpoints?: readonly AcpTurnCheckpoint[],
+  agentId?: string,
 ): Promise<void> {
   try {
     const claudeSessionId = await $.session.id()
     if (!claudeSessionId) return
-    await $.store.set(`${STORE_PREFIX}${claudeSessionId}`, {
+    await $.store.set(sessionStoreKey(claudeSessionId, agentId), {
       acpSessionId,
       cwd,
       syncedMsgCount,
@@ -2311,13 +2810,14 @@ async function saveStoredMainSession(
 
 /**
  * Which nested instruction files the ACP session holds and which still wait for the next prompt,
- * kept per Claude session so a `--resume` or reload in a new process neither repeats nor loses them.
+ * kept per Claude session (and per agentId for subagents) so a `--resume` or reload neither
+ * repeats nor loses them.
  */
 async function saveNestedMemoryRecord($: EngineInterface, state: MainSessionState): Promise<void> {
   try {
     const claudeSessionId = await $.session.id()
     if (!claudeSessionId || !state.acpSessionId) return
-    await $.store.set(`${NESTED_STORE_PREFIX}${claudeSessionId}`, {
+    await $.store.set(nestedStoreKey(claudeSessionId, state.agentId), {
       acpSessionId: state.acpSessionId,
       injected: [...state.injectedNestedMemory],
       carried: state.carriedNestedMemory,
@@ -2335,7 +2835,7 @@ async function loadNestedMemoryRecord(
   try {
     const claudeSessionId = await $.session.id()
     if (!claudeSessionId) return
-    const entry = await $.store.get(`${NESTED_STORE_PREFIX}${claudeSessionId}`)
+    const entry = await $.store.get(nestedStoreKey(claudeSessionId, state.agentId))
     const val = entry && typeof entry === 'object' && 'value' in entry ? entry.value : entry
     if (!val || typeof val !== 'object') return
     const rec = val as { acpSessionId?: unknown; injected?: unknown; carried?: unknown }
@@ -2355,11 +2855,11 @@ async function loadNestedMemoryRecord(
   }
 }
 
-async function clearStoredMainSession($: EngineInterface): Promise<void> {
+async function clearStoredMainSession($: EngineInterface, agentId?: string): Promise<void> {
   try {
     const claudeSessionId = await $.session.id()
     if (!claudeSessionId) return
-    await $.store.delete(`${STORE_PREFIX}${claudeSessionId}`)
+    await $.store.delete(sessionStoreKey(claudeSessionId, agentId))
   } catch {
     // ignore store delete failure
   }
@@ -2385,7 +2885,15 @@ async function ensureMainDriverReady(
   messages: readonly ApiMessage[],
 ): Promise<void> {
   const cwd = await $.session.cwd()
-  if (state.driverToken && state.acpSessionId && state.driverCwd === cwd && catalog.signature === state.lastCatalogSignature) {
+  const warmAdditionalDirs = extractAdditionalDirectories(state.lastComposedSections, messages, cwd, state.addedDirectories)
+  const warmAdditionalDirsKey = warmAdditionalDirs.join('\0')
+  if (
+    state.driverToken &&
+    state.acpSessionId &&
+    state.driverCwd === cwd &&
+    state.driverAdditionalDirsKey === warmAdditionalDirsKey &&
+    catalog.signature === state.lastCatalogSignature
+  ) {
     return
   }
 
@@ -2402,11 +2910,24 @@ async function ensureMainDriverReady(
   state.driverBuffer = ''
   state.driverCwd = cwd
 
-  const stored = await loadStoredMainSession($)
-  const composedSections = await fetchComposedSections($)
+  const stored = await loadStoredMainSession($, state.agentId)
+  const isSubagent = state.agentId !== undefined
+  const composedSections = isSubagent ? null : await fetchComposedSections($)
+  if (!isSubagent) {
+    state.lastComposedSections = composedSections
+  }
+  const additionalDirectories = extractAdditionalDirectories(
+    isSubagent ? state.lastComposedSections : composedSections,
+    messages,
+    cwd,
+    state.addedDirectories,
+  )
+  state.driverAdditionalDirs = additionalDirectories
+  state.driverAdditionalDirsKey = additionalDirectories.join('\0')
   const latestSummary = extractLatestCompactionSummary(messages)
   const builtPrompt = buildSystemPromptAppend({
     catalog,
+    isSubagent,
     promptContextBlocks: state.capturedPromptContext,
     composedSections,
     messages,
@@ -2416,6 +2937,7 @@ async function ensureMainDriverReady(
   await sendDriverCommand($, state, {
     type: 'init',
     cwd,
+    ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
     resumeSessionId: stored?.acpSessionId ?? null,
     modelId,
     mode: acpMode,
@@ -2450,7 +2972,7 @@ async function ensureMainDriverReady(
         state.injectedClaudeMdFromContext = builtPrompt.includedClaudeMdFromContext
         state.injectedDateFromContext = builtPrompt.includedDateFromContext
       }
-      await saveStoredMainSession($, ev.sessionId, cwd, state.lastSyncedMsgCount, state.turnCheckpoints)
+      await saveStoredMainSession($, ev.sessionId, cwd, state.lastSyncedMsgCount, state.turnCheckpoints, state.agentId)
       return
     }
     if (ev.type === 'error' || ev.type === 'driver_exit') {
@@ -2690,45 +3212,85 @@ async function handleMainTurnComplete(
 
   requeuePendingSteers(state, turn)
 
-  let apiMessages: readonly { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] }[] = []
-  try {
-    const msgs = await $.session.messages({ as: 'api' })
-    if (Array.isArray(msgs)) {
-      apiMessages = msgs
-    }
-  } catch {
-    // ignore
-  }
+  const apiMessages = await readApiMessages($, state.agentId)
 
   // If to-human short-circuited the turn after claude_message(final: true), confirm delivery
   // strictly from the recorded tool_result — never fabricate 'sent' from the turn end reason.
+  // Complete EVERY dispatched call in the batch (e.g. an interim message batched with the final
+  // one) so activeMcpBatch empties, and mark only the last result as closingFinal so agy can
+  // settle under Plan mode and record a real ACP messageId checkpoint for per-turn /rewind.
   if (turn.pendingFinalMessage && state.driverToken) {
-    const { callId, toolUseId } = turn.pendingFinalMessage
+    const pendingFinal = turn.pendingFinalMessage
     turn.pendingFinalMessage = null
-    const found = extractToolResultsFromMessages(apiMessages, new Set([toolUseId]))
-    const recorded = found.get(toolUseId)
-    const delivered = isRecordedMessageDelivered(recorded)
-    const content: McpContentBlock[] = recorded
-      ? recorded.content
-      : [
-          {
-            type: 'text',
-            text:
-              reason === 'aborted'
-                ? 'Turn aborted before message delivery was confirmed'
-                : 'Message tool result not recorded',
-          },
-        ]
-    const envelope = { type: 'mcp_tool_result', callId, isError: !delivered }
-    try {
-      await sendDriverCommand($, state, {
-        ...envelope,
-        content: boundMcpContentForIpc(content, IPC_MAX_BYTES, envelope),
-      })
-    } catch {
-      // ignore
+    const batch =
+      turn.dispatchedCalls.length > 0
+        ? turn.dispatchedCalls.splice(0)
+        : [
+            {
+              callId: pendingFinal.callId,
+              toolUseId: pendingFinal.toolUseId,
+              mcpName: 'claude_message',
+              claudeToolName: 'mcp__to-human__message',
+              isFinalToHumanMessage: true,
+            },
+          ]
+    const found = extractToolResultsFromMessages(apiMessages, new Set(batch.map(d => d.toolUseId)))
+    const finalRecorded = found.get(pendingFinal.toolUseId)
+    const finalDelivered = isRecordedMessageDelivered(finalRecorded)
+    const shouldSettle = finalDelivered && reason !== 'aborted'
+    let sentAllOk = true
+    for (let i = 0; i < batch.length; i++) {
+      const item = batch[i]!
+      const recorded = found.get(item.toolUseId)
+      const delivered = isRecordedMessageDelivered(recorded)
+      const content: McpContentBlock[] = recorded
+        ? recorded.content
+        : [
+            {
+              type: 'text',
+              text:
+                reason === 'aborted'
+                  ? 'Turn aborted before message delivery was confirmed'
+                  : 'Message tool result not recorded',
+            },
+          ]
+      const isLast = i === batch.length - 1
+      const envelope = {
+        type: 'mcp_tool_result',
+        callId: item.callId,
+        isError: !delivered,
+        ...(shouldSettle && isLast ? { closingFinal: true, turnSeq: turn.turnSeq } : {}),
+      }
+      try {
+        await sendDriverCommand($, state, {
+          ...envelope,
+          content: boundMcpContentForIpc(content, IPC_MAX_BYTES, envelope),
+        })
+      } catch {
+        sentAllOk = false
+      }
     }
-    if (state.activeTurn === turn) {
+    if (shouldSettle && sentAllOk && state.activeTurn === turn && state.driverToken) {
+      try {
+        while (state.activeTurn === turn) {
+          const ev = await readNextDriverEvent($, state)
+          if (ev.type === 'final_settled') {
+            if (ev.turnSeq !== undefined && ev.turnSeq !== turn.turnSeq) continue
+            if (ev.ok && ev.lastMessageId) {
+              turn.done = true
+              turn.lastMessageId = ev.lastMessageId
+            }
+            break
+          }
+          if (ev.type === 'turn_done' || ev.type === 'turn_error' || ev.type === 'error' || ev.type === 'driver_exit') {
+            break
+          }
+        }
+      } catch {
+        // fall through to cancel fallback
+      }
+    }
+    if (!turn.done && state.activeTurn === turn) {
       turn.cancelling = true
       await sendDriverCancel($, state)
     }
@@ -2740,12 +3302,13 @@ async function handleMainTurnComplete(
   // Only advance the ACP sync checkpoint if ACP actually accepted and processed this turn;
   // an immediate turn_error (e.g. failed session/set_mode) leaves the prompt unsynced so the
   // next turn includes it in handoff.
-  if (turn.acpAccepted && apiMessages.length > 0 && state.activeTurn === turn) {
-    state.lastSyncedMsgCount = apiMessages.length
-    // Only checkpoint when the ACP prompt genuinely completed (turn.done) with a terminal
-    // agent_message_chunk after all tool calls; a short-circuited claude_message(final: true)
-    // cancels ACP before turn_done and must not checkpoint an earlier pre-tool messageId.
-    if (turn.done && turn.lastMessageId) {
+  if (turn.acpAccepted && state.activeTurn === turn) {
+    if (apiMessages.length > 0) {
+      state.lastSyncedMsgCount = apiMessages.length
+    }
+    // Only checkpoint main-session turns (subagents don't run /rewind) when the ACP prompt
+    // genuinely completed (turn.done) with a terminal agent_message_chunk after all tool calls.
+    if (state.agentId === undefined && turn.done && turn.lastMessageId) {
       try {
         const sessionMsgs = await $.session.messages()
         if (Array.isArray(sessionMsgs) && sessionMsgs.length > 0) {
@@ -2772,6 +3335,7 @@ async function handleMainTurnComplete(
         state.driverCwd,
         state.lastSyncedMsgCount,
         state.turnCheckpoints,
+        state.agentId,
       )
     }
   }
@@ -2823,6 +3387,11 @@ async function handleMainSessionCompact(
       // ignore
     }
     const composedSections = await fetchComposedSections($)
+    state.lastComposedSections = composedSections
+    const additionalDirectories = extractAdditionalDirectories(composedSections, compactMessages, state.driverCwd, state.addedDirectories)
+    state.driverAdditionalDirs = additionalDirectories
+    state.driverAdditionalDirsKey = additionalDirectories.join('\0')
+    const modelId = await resolveActiveNeonModelId($, state)
     const builtPrompt = buildSystemPromptAppend({
       catalog,
       promptContextBlocks: state.capturedPromptContext,
@@ -2832,7 +3401,8 @@ async function handleMainSessionCompact(
     await sendDriverCommand($, state, {
       type: 'reset_session',
       cwd: state.driverCwd,
-      modelId: 'gemini-4-neon-high',
+      ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
+      modelId,
       mode,
       systemPromptAppend: builtPrompt.text,
     })
@@ -2877,7 +3447,7 @@ export function buildNeonCompactPrompt(instructions: string | undefined, unseenT
   if (unseenTranscript.trim()) {
     lines.push(
       '',
-      'These turns ran in this session on a Claude Code model and are not in your context; include them in the summary:',
+      'These turns or host tool results ran on the Claude Code side and may not yet be in your context; include them in the summary:',
       `<claude-session-context>\n${unseenTranscript.trim()}\n</claude-session-context>`,
     )
   }
@@ -2894,8 +3464,11 @@ function transcriptTextForCompaction(messages: readonly ApiMessage[], startIdx: 
     .join('\n\n')
 }
 
-function compactSummaryMessage(summary: string): SessionMessage {
-  return { role: 'user', text: `${NEON_COMPACT_SUMMARY_PREAMBLE}\n\n${summary.trim()}`, toolUses: [] }
+function compactSummaryMessage(summary: string, isAuto = false): SessionMessage {
+  const tail = isAuto
+    ? '\n\nPlease continue the conversation from where we left off without asking the user any further questions. Continue with the last task that you were asked to work on.'
+    : ''
+  return { role: 'user', text: `${NEON_COMPACT_SUMMARY_PREAMBLE}\n\n${summary.trim()}${tail}`, toolUses: [] }
 }
 
 /** Best effort: tells the driver to stop compaction `reqId`'s fork (the driver also bounds it itself). */
@@ -2919,30 +3492,53 @@ async function compactMainNeonSession(
   state: MainSessionState,
   e: SessionCompactInput,
   signal?: AbortSignal,
+  hiddenTools?: ReadonlySet<string>,
 ): Promise<SessionCompactResult> {
   if (e.trigger === 'precompute') {
     return { skip: 'Gemini 4 Neon (ACP) writes its summary only when compaction runs.' }
   }
-  if (state.activeTurn && !state.activeTurn.done) {
-    return { skip: 'A Gemini 4 Neon (ACP) turn is still running; compaction waits for it to end.' }
+  if (state.activeTurn && !state.activeTurn.done && state.activeTurn.inStep) {
+    return { skip: 'A Gemini 4 Neon (ACP) turn is currently streaming; compaction waits for this step to finish.' }
   }
+  const pausedTurn = state.activeTurn && !state.activeTurn.done ? state.activeTurn : null
+  const pausedTurnId = pausedTurn?.turnId ?? null
+  const pausedDispatched = pausedTurn ? [...pausedTurn.dispatchedCalls] : []
+  const pausedAcpSessionId = state.acpSessionId
 
-  let messages: readonly ApiMessage[] = []
-  try {
-    const raw = await $.session.messages({ as: 'api' })
-    if (Array.isArray(raw)) messages = raw
-  } catch {
-    // ignore
-  }
-  const catalog = buildHarnessCatalog(await $.tool.list())
+  const messages = await readApiMessages($, state.agentId)
+  const rawTools = await $.tool.list()
+  const offeredTools = hiddenTools && hiddenTools.size > 0 ? rawTools.filter(t => !hiddenTools.has(t.name)) : rawTools
+  const catalog = buildHarnessCatalog(offeredTools, state.agentId !== undefined)
   state.catalog = catalog
   const acpMode = mapEngineModeToAcpMode(await getEngineMode($))
-  const modelId = 'gemini-4-neon-high'
+  const modelId = await resolveActiveNeonModelId($, state)
 
   try {
     await ensureMainDriverReady($, state, modelId, acpMode, catalog, messages)
   } catch (err) {
     return { skip: `Gemini 4 Neon (ACP) could not start to write the summary: ${err instanceof Error ? err.message : String(err)}` }
+  }
+
+  // Mid-turn auto-compact fires between tool_use steps while state.activeTurn is paused
+  // (inStep === false) waiting for mcp_tool_result. Retire the paused turn right before sending
+  // the compact command so the driver cancels the paused ACP prompt cleanly; if the fork fails,
+  // stash `pausedDispatched` so the next step continues with their results rather than replaying
+  // the original prompt.
+  if (pausedTurn && state.activeTurn === pausedTurn) {
+    requeuePendingSteers(state, pausedTurn)
+    pausedTurn.done = true
+    state.activeTurn = null
+    $.ui.invalidate('ui.render')
+  }
+  const failCompact = (skip: string): SessionCompactResult => {
+    if (pausedTurnId && pausedDispatched.length > 0) {
+      state.failedMidTurnDispatchedCalls = {
+        turnId: pausedTurnId,
+        acpSessionId: pausedAcpSessionId ?? state.acpSessionId,
+        calls: pausedDispatched,
+      }
+    }
+    return { skip }
   }
 
   const tokensBefore = state.lastContextUsed ?? undefined
@@ -2953,7 +3549,7 @@ async function compactMainNeonSession(
     transcriptTextForCompaction(messages, unseenStart, COMPACT_TRANSCRIPT_MAX_CHARS, state.hasCompactionSummaryInSystemPrompt),
   )
   const reqId = ++state.compactReqSeq
-  const envelope = { type: 'compact', reqId }
+  const envelope = { type: 'compact', reqId, modelId }
   let summary = ''
   try {
     await sendDriverCommand($, state, {
@@ -2963,12 +3559,12 @@ async function compactMainNeonSession(
     while (true) {
       if (signal?.aborted) {
         await cancelDriverCompaction($, state, reqId)
-        return { skip: 'Compaction was interrupted before Gemini 4 Neon (ACP) finished the summary.' }
+        return failCompact('Compaction was interrupted before Gemini 4 Neon (ACP) finished the summary.')
       }
       const ev = await readNextDriverEvent($, state)
       if (ev.type === 'compact_done' && ev.reqId === reqId) {
         if (!ev.ok || !ev.text || !ev.text.trim()) {
-          return { skip: `Gemini 4 Neon (ACP) could not write the summary: ${ev.message || 'no summary text'}` }
+          return failCompact(`Gemini 4 Neon (ACP) could not write the summary: ${ev.message || 'no summary text'}`)
         }
         summary = ev.text.trim()
         break
@@ -2976,20 +3572,22 @@ async function compactMainNeonSession(
       if (ev.type === 'driver_exit' || ev.type === 'error') {
         const msg = ev.type === 'error' ? ev.message : `driver exited (${ev.detail})`
         await closeMainDriver($, state)
-        return { skip: `Gemini 4 Neon (ACP) could not write the summary: ${msg}` }
+        return failCompact(`Gemini 4 Neon (ACP) could not write the summary: ${msg}`)
       }
     }
   } catch (err) {
     // An interrupted read leaves the fork running in the driver: stop it so it cannot hold the
     // driver's command chain and block the next turn.
     await cancelDriverCompaction($, state, reqId)
-    return { skip: `Gemini 4 Neon (ACP) could not write the summary: ${err instanceof Error ? err.message : String(err)}` }
+    return failCompact(`Gemini 4 Neon (ACP) could not write the summary: ${err instanceof Error ? err.message : String(err)}`)
   }
 
+  state.failedMidTurnDispatchedCalls = null
+  state.compactedMidTurnId = pausedTurnId
   await reseedMainSessionWithSummary($, state, catalog, acpMode, modelId, messages, summary)
 
   return {
-    messages: [compactSummaryMessage(summary)],
+    messages: [compactSummaryMessage(summary, e.trigger === 'auto')],
     ...(tokensBefore !== undefined ? { tokensBefore } : {}),
     tokensAfter: Math.ceil(utf8ByteLength(summary) / 4),
   }
@@ -3011,12 +3609,25 @@ async function reseedMainSessionWithSummary(
 ): Promise<void> {
   const cwd = state.driverCwd
   if (!state.driverToken || !cwd) {
-    await clearStoredMainSession($)
+    await clearStoredMainSession($, state.agentId)
     return
   }
-  const composedSections = await fetchComposedSections($)
+  const isSubagent = state.agentId !== undefined
+  const composedSections = isSubagent ? null : await fetchComposedSections($)
+  if (!isSubagent) {
+    state.lastComposedSections = composedSections
+  }
+  const additionalDirectories = extractAdditionalDirectories(
+    isSubagent ? state.lastComposedSections : composedSections,
+    messages,
+    cwd,
+    state.addedDirectories,
+  )
+  state.driverAdditionalDirs = additionalDirectories
+  state.driverAdditionalDirsKey = additionalDirectories.join('\0')
   const builtPrompt = buildSystemPromptAppend({
     catalog,
+    isSubagent,
     promptContextBlocks: state.capturedPromptContext,
     composedSections,
     messages,
@@ -3026,6 +3637,7 @@ async function reseedMainSessionWithSummary(
     await sendDriverCommand($, state, {
       type: 'reset_session',
       cwd,
+      ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
       modelId,
       mode: acpMode,
       systemPromptAppend: builtPrompt.text,
@@ -3039,12 +3651,12 @@ async function reseedMainSessionWithSummary(
         state.lastSyncedMsgCount = SYNCED_THROUGH_SUMMARY
         state.turnCheckpoints = []
         state.hasCompactionSummaryInSystemPrompt = true
-        await recordSessionCompacted($, state)
+        if (!isSubagent) await recordSessionCompacted($, state)
         state.injectedBootstrapTexts = builtPrompt.injectedBootstrapTexts
         resetNestedMemory(state)
         state.injectedClaudeMdFromContext = builtPrompt.includedClaudeMdFromContext
         state.injectedDateFromContext = builtPrompt.includedDateFromContext
-        await saveStoredMainSession($, ev.sessionId, cwd, SYNCED_THROUGH_SUMMARY, [])
+        await saveStoredMainSession($, ev.sessionId, cwd, SYNCED_THROUGH_SUMMARY, [], state.agentId)
         return
       }
       if (ev.type === 'error' || ev.type === 'driver_exit') break
@@ -3055,8 +3667,8 @@ async function reseedMainSessionWithSummary(
   await closeMainDriver($, state)
   state.lastSyncedMsgCount = 0
   state.turnCheckpoints = []
-  await recordSessionCompacted($, state)
-  await clearStoredMainSession($)
+  if (!isSubagent) await recordSessionCompacted($, state)
+  await clearStoredMainSession($, state.agentId)
 }
 
 /** Model a subagent or fork runs on when it would inherit Gemini 4 Neon, which only the main loop can drive. */
@@ -3140,17 +3752,24 @@ async function* runMainNeonTurnStep(
   state: MainSessionState,
   e: TurnStepInput,
   signal: AbortSignal,
+  startText?: string,
+  hiddenTools?: ReadonlySet<string>,
 ): AsyncGenerator<TurnStepChunk, TurnStepResult> {
+  state.lastSeenEffort = e.effort
   const modelId = resolveMainNeonModelId(e.effort)
   const engineMode = await getEngineMode($)
   const acpMode = mapEngineModeToAcpMode(engineMode)
+  const isSubagent = state.agentId !== undefined
 
-  const sessionTools = await $.tool.list()
-  const catalog = buildHarnessCatalog(sessionTools)
+  const rawSessionTools = await $.tool.list()
+  const sessionTools =
+    hiddenTools && hiddenTools.size > 0
+      ? rawSessionTools.filter(t => !hiddenTools.has(t.name))
+      : rawSessionTools
+  const catalog = buildHarnessCatalog(sessionTools, isSubagent)
   state.catalog = catalog
 
-  const apiMsgs = await $.session.messages({ as: 'api' })
-  const messages = Array.isArray(apiMsgs) ? apiMsgs : []
+  const messages = await readApiMessages($, state.agentId)
 
   const getInjectedBootstrap = (): InjectedBootstrapState => ({
     texts: state.injectedBootstrapTexts,
@@ -3158,13 +3777,14 @@ async function* runMainNeonTurnStep(
     hasDate: state.injectedDateFromContext,
   })
   const newlyForwardedBootstrap = new Set<string>()
+  const nestedReminderCandidates = new Map<string, string>()
 
   // Start Neon on the first step it actually receives for this turnId (even if e.index > 0
   // because an outer hook like sminos bridge-media handled step 0 with a synthetic Read).
   const isFirstStepForTurn = !state.activeTurn || state.activeTurn.turnId !== e.turnId
   const trailingSteerBlocks = isFirstStepForTurn
     ? []
-    : extractTrailingUserSteerBlocks(messages, getInjectedBootstrap(), newlyForwardedBootstrap)
+    : extractTrailingUserSteerBlocks(messages, getInjectedBootstrap(), newlyForwardedBootstrap, nestedReminderCandidates)
   const shouldStartFreshPrompt =
     isFirstStepForTurn ||
     (state.activeTurn !== null && state.activeTurn.done && trailingSteerBlocks.length > 0)
@@ -3187,22 +3807,97 @@ async function* runMainNeonTurnStep(
     }
 
     state.lastSyncedMsgCount = resolveSyncedMsgCount(state.lastSyncedMsgCount, messages)
-    const rawPromptBlocks = isFirstStepForTurn
-      ? extractLatestUserPromptBlocks(
-          messages,
-          state.lastSyncedMsgCount,
-          true,
-          getInjectedBootstrap(),
-          newlyForwardedBootstrap,
-          state.hasCompactionSummaryInSystemPrompt,
+    const trimmedStart = startText?.trim() ?? ''
+    const isMidTurnCompactResume =
+      state.compactedMidTurnId !== null && state.compactedMidTurnId === e.turnId
+    state.compactedMidTurnId = null
+
+    const recovered = state.failedMidTurnDispatchedCalls
+    state.failedMidTurnDispatchedCalls = null
+    let rawPromptBlocks: AcpPromptBlock[]
+    if (isFirstStepForTurn && recovered && recovered.turnId === e.turnId && recovered.calls.length > 0) {
+      // Mid-turn auto-compact failed after cancelling the paused ACP prompt: continue directly
+      // from the completed host tool results (plus any steering received while the tool ran)
+      // without walking back and replaying the original prompt.
+      const idSet = new Set(recovered.calls.map(d => d.toolUseId))
+      const found = extractToolResultsFromMessages(messages, idSet)
+      rawPromptBlocks = []
+      // If the driver exited and fell back to a brand-new ACP session, prepend historical
+      // conversation handoff so the recovered tool results still make sense to Neon.
+      if (recovered.acpSessionId !== state.acpSessionId && messages.length > state.lastSyncedMsgCount) {
+        rawPromptBlocks.push(
+          ...buildHandoffBlocks(
+            messages,
+            state.lastSyncedMsgCount,
+            messages.length,
+            HANDOFF_MAX_CHARS,
+            false,
+            state.hasCompactionSummaryInSystemPrompt,
+            nestedReminderCandidates,
+          ),
         )
-      : trailingSteerBlocks
+      }
+      rawPromptBlocks.push({
+        type: 'text',
+        text: '[Context auto-compaction did not complete; continuing with the results of the host tool call(s) that just finished:]',
+      })
+      for (const item of recovered.calls) {
+        const recorded = found.get(item.toolUseId)
+        const parts = recorded?.content ?? [{ type: 'text' as const, text: 'Tool executed (no result recorded)' }]
+        for (const p of parts) {
+          if (p.type === 'text') {
+            rawPromptBlocks.push({ type: 'text', text: `[${item.mcpName}${recorded?.isError ? ' error' : ' result'}]: ${p.text}` })
+          } else if (p.type === 'image') {
+            rawPromptBlocks.push({ type: 'image', data: p.data, mimeType: p.mimeType })
+          }
+        }
+      }
+      const recoverySteers = extractTrailingUserSteerBlocks(
+        messages,
+        getInjectedBootstrap(),
+        newlyForwardedBootstrap,
+        nestedReminderCandidates,
+      )
+      if (recoverySteers.length > 0) {
+        rawPromptBlocks.push({ type: 'text', text: '[Additional user/host context received while tool ran]:' })
+        rawPromptBlocks.push(...recoverySteers)
+      }
+    } else {
+      // A subagent's initial assignment (or SendMessage follow-up) arrives in turn.start.text and
+      // may not yet sit at the tail of $.session.messages({ as: 'api', agentId }) on step 0.
+      // Only suppress trimmedStart on a summary-ending transcript when continuing the SAME turn
+      // that just compacted mid-turn (never on a fresh SendMessage follow-up after idle compaction).
+      const promptMessages: readonly ApiMessage[] =
+        isFirstStepForTurn &&
+        isSubagent &&
+        trimmedStart &&
+        !isMidTurnCompactResume &&
+        (messages.length === 0 ||
+          messages[messages.length - 1]?.role !== 'user' ||
+          messages.length <= state.lastSyncedMsgCount)
+          ? [...messages, { role: 'user', content: [{ type: 'text', text: trimmedStart }] }]
+          : messages
+      rawPromptBlocks = isFirstStepForTurn
+        ? extractLatestUserPromptBlocks(
+            promptMessages,
+            state.lastSyncedMsgCount,
+            true,
+            getInjectedBootstrap(),
+            newlyForwardedBootstrap,
+            state.hasCompactionSummaryInSystemPrompt,
+            nestedReminderCandidates,
+          )
+        : trailingSteerBlocks
+      if (isFirstStepForTurn && rawPromptBlocks.length === 0 && trimmedStart && !isMidTurnCompactResume) {
+        rawPromptBlocks.push({ type: 'text', text: trimmedStart })
+      }
+    }
     state.resumedOnInit = false
     // Nested instruction files an earlier turn found but could not hand over open this prompt.
     const carriedNested = state.carriedNestedMemory.splice(0)
     if (carriedNested.length > 0) {
       rawPromptBlocks.unshift(...carriedNested.map(item => ({ type: 'text' as const, text: item.text })))
-      recordNestedMemoryDelivered($, carriedNested)
+      if (!isSubagent) recordNestedMemoryDelivered($, carriedNested)
     }
 
     const turnSeq = ++state.turnSeq
@@ -3232,6 +3927,7 @@ async function* runMainNeonTurnStep(
       finalMessageSent: false,
       synthesizedFinalMessage: false,
       acpAccepted: false,
+      inStep: true,
       done: false,
       aborted: false,
     }
@@ -3245,7 +3941,18 @@ async function* runMainNeonTurnStep(
       for (const txt of newlyForwardedBootstrap) {
         state.injectedBootstrapTexts.add(txt)
       }
+      // Record nested CLAUDE.md paths ONLY when a genuine nested <system-reminder> survived
+      // handoff and IPC bounding completely intact (never from quoted prose or truncated blocks).
+      if (nestedReminderCandidates.size > 0) {
+        const sentTexts = promptBlocks.filter((b): b is { type: 'text'; text: string } => b.type === 'text').map(b => b.text)
+        for (const [filePath, fullReminder] of nestedReminderCandidates) {
+          if (sentTexts.some(t => t.includes(fullReminder))) {
+            state.injectedNestedMemory.add(filePath)
+          }
+        }
+      }
     } catch (err) {
+      state.activeTurn.inStep = false
       state.activeTurn.done = true
       requeuePendingSteers(state, state.activeTurn)
       await closeMainDriver($, state)
@@ -3275,6 +3982,7 @@ async function* runMainNeonTurnStep(
       }
     }
 
+    turn.inStep = true
     const dispatched = turn.dispatchedCalls.splice(0)
     turn.pendingFinalMessage = null
     if (dispatched.length > 0) {
@@ -3283,6 +3991,7 @@ async function* runMainNeonTurnStep(
       if (acpMode !== turn.currentAcpMode) {
         const synced = await syncAcpModeBeforeResume($, state, turn, acpMode)
         if (!synced.ok) {
+          turn.inStep = false
           turn.done = true
           requeuePendingSteers(state, turn)
           await closeMainDriver($, state)
@@ -3345,12 +4054,13 @@ async function* runMainNeonTurnStep(
             ...resultEnvelope,
             content: boundMcpContentForIpc(contentToSend, IPC_MAX_BYTES, resultEnvelope),
           })
-          recordNestedMemoryDelivered($, nestedForResult)
+          if (!isSubagent) recordNestedMemoryDelivered($, nestedForResult)
         }
         for (const txt of newlyForwardedBootstrap) {
           state.injectedBootstrapTexts.add(txt)
         }
       } catch (err) {
+        turn.inStep = false
         turn.done = true
         requeuePendingSteers(state, turn)
         await closeMainDriver($, state)
@@ -3387,6 +4097,7 @@ async function* runMainNeonTurnStep(
   let textBlockIndex: number | null = null
   let stepAnswer = ''
 
+  turn.inStep = true
   try {
     while (true) {
       if (signal.aborted) {
@@ -3431,7 +4142,7 @@ async function* runMainNeonTurnStep(
       if (ev.type === 'steer_accepted') {
         const steeredText = turn.pendingSteers.get(ev.steerId)
         turn.pendingSteers.delete(ev.steerId)
-        if (steeredText) {
+        if (steeredText && !isSubagent) {
           void appendSteerTranscriptRow($, steeredText)
         }
         continue
@@ -3487,14 +4198,14 @@ async function* runMainNeonTurnStep(
         turn.currentTool = ev.title
         $.ui.invalidate('ui.render')
         if (ev.paths && ev.paths.length > 0) {
-          turn.pendingNestedMemory.push(...(await collectNestedMemory($, state, ev.paths, messages)))
+          turn.pendingNestedMemory.push(...(await collectNestedMemory($, state, ev.paths)))
         }
         continue
       }
 
       if (ev.type === 'agy_tool_update') {
         if (ev.paths && ev.paths.length > 0) {
-          turn.pendingNestedMemory.push(...(await collectNestedMemory($, state, ev.paths, messages)))
+          turn.pendingNestedMemory.push(...(await collectNestedMemory($, state, ev.paths)))
         }
         turn.acpAccepted = true
         const title = ev.title || (ev.toolCallId ? turn.agyToolTitles.get(ev.toolCallId) : '') || 'tool'
@@ -3505,13 +4216,15 @@ async function* runMainNeonTurnStep(
           }
           if (!ev.toolCallId || !turn.reportedCompletedTools.has(ev.toolCallId)) {
             if (ev.toolCallId) turn.reportedCompletedTools.add(ev.toolCallId)
-            void appendAgyToolAuditRow($, title, ev.status, {
-              kind: toolKind,
-              paths: ev.paths,
-              input: ev.input,
-              output: ev.output,
-              diffs: ev.diffs,
-            })
+            if (!isSubagent) {
+              void appendAgyToolAuditRow($, title, ev.status, {
+                kind: toolKind,
+                paths: ev.paths,
+                input: ev.input,
+                output: ev.output,
+                diffs: ev.diffs,
+              })
+            }
           }
           $.ui.invalidate('ui.render')
         } else if (ev.title) {
@@ -3665,6 +4378,8 @@ async function* runMainNeonTurnStep(
         usage: null,
       }
     }
+  } finally {
+    turn.inStep = false
   }
 
   requeuePendingSteers(state, turn)
@@ -3684,24 +4399,22 @@ export function formatNestedMemoryReminder(filePath: string, content: string): s
 }
 
 /**
- * Whether Neon already holds an instruction file: in Claude Code's session-start `claudeMd`
- * context (root and parent files), or as a nested-memory reminder Claude itself attached
- * earlier in the transcript (forwarded to Neon by the handoff).
+ * Whether Neon already holds an instruction file in its appended system prompt: either from
+ * Claude Code's session-start `claudeMd` context (root/parent files) or from a bootstrap
+ * instruction block actually injected into `systemPromptAppend`. Nested files delivered via
+ * handoff or prompt blocks are tracked separately in `state.injectedNestedMemory`.
  */
 export function isInstructionFileInContext(
   filePath: string,
   promptContextBlocks: readonly PromptContextBlock[] | null,
-  messages: readonly ApiMessage[],
+  injectedBootstrapTexts?: ReadonlySet<string>,
 ): boolean {
   const marker = `Contents of ${filePath}`
   for (const block of promptContextBlocks ?? []) {
     if (block && typeof block.text === 'string' && block.text.includes(marker)) return true
   }
-  for (const msg of messages) {
-    if (msg.role !== 'user') continue
-    for (const block of msg.content) {
-      if (block.type === 'text' && typeof block.text === 'string' && block.text.includes(marker)) return true
-    }
+  for (const txt of injectedBootstrapTexts ?? []) {
+    if (txt.includes(marker)) return true
   }
   return false
 }
@@ -3718,16 +4431,39 @@ function carryUndeliveredNestedMemory(state: MainSessionState, turn: ActiveMainT
   state.carriedNestedMemory.push(...turn.pendingNestedMemory.splice(0))
 }
 
+function isPathInsideRoot(filePath: string, root: string): boolean {
+  return filePath === root || filePath.startsWith(`${root}/`) || filePath.startsWith(`${root}\\`)
+}
+
+function pickWorkspaceRootForPath(filePath: string, cwd: string, additionalDirs: readonly string[]): string {
+  const normCwd = normalizeDirPath(cwd)
+  // Always keep cwd as the walk boundary for paths inside the primary checkout so an overlapping
+  // --add-dir inside cwd never narrows away intermediate CLAUDE.md files.
+  if (normCwd && isPathInsideRoot(filePath, normCwd)) {
+    return normCwd
+  }
+  // Outside cwd, pick the outermost (shortest) containing additional directory so overlapping
+  // added roots preserve every intermediate instruction file.
+  let best: string | null = null
+  for (const raw of additionalDirs) {
+    const root = normalizeDirPath(raw)
+    if (!root || !isPathInsideRoot(filePath, root)) continue
+    if (best === null || root.length < best.length) {
+      best = root
+    }
+  }
+  return best ?? cwd
+}
+
 /**
  * Claude Code's nested loader for agy's file tools: each path an agy read/edit/write names is
- * walked (`$.fs.ancestors`, below the session's working directory) for instruction files Neon
+ * walked (`$.fs.ancestors`, below the containing workspace root) for instruction files Neon
  * does not hold yet. Root and parent files arrive with the session's `claudeMd` instead.
  */
 async function collectNestedMemory(
   $: EngineInterface,
   state: MainSessionState,
   paths: readonly string[],
-  messages: readonly ApiMessage[],
 ): Promise<NestedMemoryItem[]> {
   const cwd = state.driverCwd
   if (!cwd || paths.length === 0) return []
@@ -3736,9 +4472,10 @@ async function collectNestedMemory(
     const dir = filePath.replace(/[\\/][^\\/]*$/, '') || '/'
     if (state.nestedCheckedDirs.has(dir)) continue
     state.nestedCheckedDirs.add(dir)
+    const below = pickWorkspaceRootForPath(filePath, cwd, state.driverAdditionalDirs)
     let found: readonly { dir: string; name: string; content: string; parts: readonly { path: string }[] }[]
     try {
-      found = await $.fs.ancestors({ names: NESTED_MEMORY_NAMES, of: filePath, below: cwd })
+      found = await $.fs.ancestors({ names: NESTED_MEMORY_NAMES, of: filePath, below })
     } catch {
       continue
     }
@@ -3747,7 +4484,7 @@ async function collectNestedMemory(
       if (state.injectedNestedMemory.has(entryPath)) continue
       state.injectedNestedMemory.add(entryPath)
       if (!entry.content.trim()) continue
-      if (isInstructionFileInContext(entryPath, state.capturedPromptContext, messages)) continue
+      if (isInstructionFileInContext(entryPath, state.capturedPromptContext, state.injectedBootstrapTexts)) continue
       out.push({ path: entryPath, text: formatNestedMemoryReminder(entryPath, entry.content) })
     }
   }
@@ -4007,13 +4744,43 @@ export function recordEngineFailure(state: MainSessionState, key: string, messag
   }
 }
 
-async function readApiMessages($: EngineInterface): Promise<readonly ApiMessage[]> {
+async function readApiMessages($: EngineInterface, agentId?: string): Promise<readonly ApiMessage[]> {
   try {
-    const raw = await $.session.messages({ as: 'api' })
+    const raw = agentId
+      ? await $.session.messages({ as: 'api', agentId })
+      : await $.session.messages({ as: 'api' })
     return Array.isArray(raw) ? (raw as readonly ApiMessage[]) : []
   } catch {
     return []
   }
+}
+
+async function resolveNeonChildInfo(
+  $: EngineInterface,
+  mainState: MainSessionState,
+  agentId: string,
+): Promise<{ isNeonChild: boolean; label: string }> {
+  if (mainState.neonChildAgents.has(agentId)) {
+    return { isNeonChild: true, label: mainState.childLabels.get(agentId) ?? agentId }
+  }
+  if (mainState.redirectedAgentModels.has(agentId)) {
+    return { isNeonChild: false, label: agentId }
+  }
+  try {
+    const agents = await $.agent.list()
+    if (Array.isArray(agents)) {
+      const info = agents.find(a => a.id === agentId)
+      if (info && isNeonSubagentType(info.type, mainState.registeredAgentName)) {
+        const label = info.name || info.description || agentId
+        mainState.neonChildAgents.add(agentId)
+        mainState.childLabels.set(agentId, label)
+        return { isNeonChild: true, label }
+      }
+    }
+  } catch {
+    // fall back to Claude redirect when agent.list is unavailable
+  }
+  return { isNeonChild: false, label: agentId }
 }
 
 /** Asks the driver's control channel; resolves to its JSON reply (`ok: false` on any failure). */
@@ -4058,13 +4825,14 @@ async function answerNeonEngineRequest(
   try {
     let prefix: AcpPromptBlock[] = []
     const turnRunning = state.activeTurn !== null && !state.activeTurn.done
+    const activeModelId = req.effort ? resolveMainNeonModelId(req.effort) : await resolveActiveNeonModelId($, state)
     if (!turnRunning) {
       const messages = await readApiMessages($)
       if (!state.driverToken || !state.driverControl || !state.acpSessionId) {
         const catalog = buildHarnessCatalog(await $.tool.list())
         state.catalog = catalog
         const acpMode = mapEngineModeToAcpMode(await getEngineMode($))
-        await ensureMainDriverReady($, state, 'gemini-4-neon-high', acpMode, catalog, messages)
+        await ensureMainDriverReady($, state, activeModelId, acpMode, catalog, messages)
       }
       // Claude-side turns Neon has not seen yet (a fresh ACP session, turns from another model)
       // ride ahead of the request, as the next prompt would carry them.
@@ -4079,7 +4847,7 @@ async function answerNeonEngineRequest(
       $,
       control,
       'side',
-      { prompt, ...(req.effort ? { modelId: resolveMainNeonModelId(req.effort) } : {}) },
+      { prompt, modelId: activeModelId },
       SIDE_FORK_FETCH_TIMEOUT_MS,
     )
     if (reply.ok !== true || typeof reply.text !== 'string' || !reply.text.trim()) {
@@ -4340,20 +5108,114 @@ export function registerMainSession(
     const res = await next(e)
     if (res && Array.isArray(res.blocks)) {
       mainState.capturedPromptContext = res.blocks
+      for (const child of mainState.childStates.values()) {
+        child.capturedPromptContext = res.blocks
+      }
     }
     return res
   })
 
+  on('tool.offer', { tool: /^/ }, async ($, e, next) => {
+    const res = await next(e)
+    if (e.for === 'list' && res && typeof res === 'object' && 'isOffered' in res) {
+      const key = loopKey(e.agentId)
+      if (res.isOffered && !mainState.hiddenToolsByLoop.has(key)) return res
+      const hidden = mainState.hiddenToolsByLoop.get(key) ?? new Set<string>()
+      if (res.isOffered) hidden.delete(e.tool)
+      else hidden.add(e.tool)
+      mainState.hiddenToolsByLoop.set(key, hidden)
+      if (mainState.hiddenToolsByLoop.size > MAX_TRACKED_LOOPS) {
+        for (const candidate of mainState.hiddenToolsByLoop.keys()) {
+          if (mainState.hiddenToolsByLoop.size <= MAX_TRACKED_LOOPS) break
+          if (candidate === 'main' || mainState.childStates.has(candidate)) continue
+          mainState.hiddenToolsByLoop.delete(candidate)
+        }
+      }
+    }
+    return res
+  }).catch(($, e, next) => next(e))
+
+  on('agent.spawn', ($, e, next) => {
+    // Claude Code does not include workflow agents in $.agent.list() or allow
+    // $.session.messages({ agentId }) to read their transcripts, so a workflow agent()
+    // targeting antigravity:neon cannot use the ACP bridge. Refuse explicitly instead of
+    // silently redirecting it to a Claude model.
+    if (e.workflow && isNeonSubagentType(e.subagentType, mainState.registeredAgentName) && (!e.model || isMainNeonModel(e.model))) {
+      return {
+        deny: 'antigravity:neon cannot run inside a Workflow agent() call because Claude Code does not expose workflow agent transcripts to function hooks; spawn antigravity:neon with the Agent tool instead.',
+      }
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('turn.start', ($, e, next) => {
+    if (typeof e.turnId === 'string' && typeof e.text === 'string') {
+      mainState.turnStartTexts.set(e.turnId, e.text)
+      while (mainState.turnStartTexts.size > MAX_TURN_START_TEXTS) {
+        const oldest = mainState.turnStartTexts.keys().next().value
+        if (oldest === undefined) break
+        mainState.turnStartTexts.delete(oldest)
+      }
+    }
+    return next(e)
+  })
+
   on('turn.step', { turnId: /^/ }, async function* ($, e, next) {
     if (e.agentId !== undefined) {
-      // A fork, or a subagent with no model of its own, inherits the main model. Only the main
-      // loop can drive Neon through ACP; anything else sends the Neon id to Anthropic and fails.
-      if (isMainNeonModel(e.model)) {
+      mainState.childObservedModels.set(e.agentId, e.model)
+      if (mainState.childObservedModels.size > MAX_TRACKED_LOOPS) {
+        for (const candidate of mainState.childObservedModels.keys()) {
+          if (mainState.childObservedModels.size <= MAX_TRACKED_LOOPS) break
+          if (mainState.childStates.has(candidate) || mainState.neonChildAgents.has(candidate)) continue
+          mainState.childObservedModels.delete(candidate)
+        }
+      }
+      if (!isMainNeonModel(e.model)) {
+        return yield* next(e)
+      }
+      // Reserve turn ownership synchronously on any existing child state before awaiting
+      // resolveNeonChildInfo so a late turn.complete for a prior turn cannot close or delete it.
+      const preExisting = mainState.childStates.get(e.agentId)
+      if (preExisting && (!preExisting.activeTurn || preExisting.activeTurn.done || preExisting.activeTurn.turnId === e.turnId)) {
+        preExisting.owningTurnId = e.turnId
+      }
+      const { isNeonChild, label } = await resolveNeonChildInfo($, mainState, e.agentId)
+      if (!isNeonChild) {
+        // A fork or non-Neon custom agent inheriting the main Neon model cannot have its custom
+        // system prompt reconstructed here; redirect it to the session's Claude subagent model.
         const model = mainState.redirectedAgentModels.get(e.agentId) ?? (await resolveRedirectModel($))
         mainState.redirectedAgentModels.set(e.agentId, model)
         return yield* next({ ...e, model })
       }
-      return yield* next(e)
+      const existing = mainState.childStates.get(e.agentId)
+      let childState: MainSessionState
+      if (existing && existing.activeTurn && existing.activeTurn.turnId !== e.turnId && !existing.activeTurn.done) {
+        // Claude started a queued follow-up turn before the prior turn.complete ran: detach the
+        // old loop first so its late cleanup cannot close the new turn's driver.
+        childState = createChildLoopState(mainState, e.agentId, label)
+        childState.owningTurnId = e.turnId
+        mainState.childStates.set(e.agentId, childState)
+        await closeMainDriver($, existing)
+      } else {
+        childState = existing ?? createChildLoopState(mainState, e.agentId, label)
+        childState.owningTurnId = e.turnId
+        childState.capturedPromptContext = mainState.capturedPromptContext
+        childState.lastComposedSections = mainState.lastComposedSections
+        mainState.childStates.set(e.agentId, childState)
+      }
+      if (e.effort !== undefined) {
+        mainState.childEfforts.set(e.agentId, e.effort)
+      } else {
+        mainState.childEfforts.delete(e.agentId)
+      }
+      return yield* runMainNeonTurnStep(
+        $,
+        childState,
+        e,
+        next.signal,
+        mainState.turnStartTexts.get(e.turnId),
+        mainState.hiddenToolsByLoop.get(loopKey(e.agentId)),
+      )
     }
     const isNeon = isMainNeonModel(e.model)
     if (mainState.isNeonModelSelected !== isNeon) {
@@ -4363,13 +5225,51 @@ export function registerMainSession(
     if (!isNeon) {
       return yield* next(e)
     }
-    return yield* runMainNeonTurnStep($, mainState, e, next.signal)
+    return yield* runMainNeonTurnStep(
+      $,
+      mainState,
+      e,
+      next.signal,
+      mainState.turnStartTexts.get(e.turnId),
+      mainState.hiddenToolsByLoop.get('main'),
+    )
   })
 
   on('turn.complete', async ($, e, next) => {
     const res = await next(e)
-    if (e.agentId === undefined && mainState.activeTurn) {
-      await handleMainTurnComplete($, mainState, e.turnId, e.reason)
+    mainState.turnStartTexts.delete(e.turnId)
+    if (e.agentId === undefined) {
+      if (mainState.compactedMidTurnId === e.turnId) mainState.compactedMidTurnId = null
+      if (mainState.failedMidTurnDispatchedCalls?.turnId === e.turnId) {
+        mainState.failedMidTurnDispatchedCalls = null
+      }
+      if (mainState.activeTurn) {
+        await handleMainTurnComplete($, mainState, e.turnId, e.reason)
+      }
+    } else {
+      const childState = mainState.childStates.get(e.agentId)
+      if (childState && (childState.activeTurn?.turnId === e.turnId || childState.owningTurnId === e.turnId)) {
+        if (childState.compactedMidTurnId === e.turnId) childState.compactedMidTurnId = null
+        if (childState.failedMidTurnDispatchedCalls?.turnId === e.turnId) {
+          childState.failedMidTurnDispatchedCalls = null
+        }
+        if (childState.activeTurn?.turnId === e.turnId) {
+          await handleMainTurnComplete($, childState, e.turnId, e.reason)
+        }
+        // Retire idle child driver once its turn finishes (including when mid-turn compaction
+        // cleared activeTurn before the child was stopped); keep hiddenToolsByLoop because Claude
+        // caches tool.offer decisions across SendMessage resumes.
+        if (
+          mainState.childStates.get(e.agentId) === childState &&
+          childState.activeTurn === null &&
+          childState.owningTurnId === e.turnId
+        ) {
+          childState.owningTurnId = null
+          mainState.childStates.delete(e.agentId)
+          await closeMainDriver($, childState)
+          $.ui.invalidate('ui.render')
+        }
+      }
     }
     return res
   })
@@ -4383,9 +5283,46 @@ export function registerMainSession(
     return next(e)
   })
 
+  on('classic.DirectoryAdded', ($, e, next) => {
+    if (typeof e.directory === 'string' && e.directory.trim()) {
+      mainState.addedDirectories.add(normalizeDirPath(e.directory))
+    }
+    return next(e)
+  })
+
   on('session.compact', async ($, e, next) => {
     if (e.agentId !== undefined) {
+      const observedModel = mainState.childObservedModels.get(e.agentId)
       const redirected = mainState.redirectedAgentModels.get(e.agentId)
+      if (observedModel !== undefined && !isMainNeonModel(observedModel)) {
+        return redirected ? compactRedirectedAgent($, e, redirected) : next(e)
+      }
+      const { isNeonChild, label } = await resolveNeonChildInfo($, mainState, e.agentId)
+      if (isNeonChild) {
+        const existing = mainState.childStates.get(e.agentId)
+        const childState = existing ?? createChildLoopState(mainState, e.agentId, label)
+        if (!existing && mainState.childEfforts.has(e.agentId)) {
+          childState.lastSeenEffort = mainState.childEfforts.get(e.agentId)
+        }
+        childState.capturedPromptContext = mainState.capturedPromptContext
+        childState.lastComposedSections = mainState.lastComposedSections
+        const res = await compactMainNeonSession(
+          $,
+          childState,
+          e,
+          next.signal,
+          mainState.hiddenToolsByLoop.get(loopKey(e.agentId)),
+        )
+        // Close temporary driver if the child was idle when compaction ran, or if turn.complete
+        // retired it while the compaction fork was in flight.
+        if (
+          childState.activeTurn === null &&
+          (!existing || mainState.childStates.get(e.agentId) !== childState)
+        ) {
+          await closeMainDriver($, childState)
+        }
+        return res
+      }
       return redirected ? compactRedirectedAgent($, e, redirected) : next(e)
     }
     let mainModel: string | undefined
@@ -4395,7 +5332,13 @@ export function registerMainSession(
       mainModel = undefined
     }
     if (mainModel !== undefined ? isMainNeonModel(mainModel) : mainState.isNeonModelSelected) {
-      return compactMainNeonSession($, mainState, e, next.signal)
+      return compactMainNeonSession(
+        $,
+        mainState,
+        e,
+        next.signal,
+        mainState.hiddenToolsByLoop.get('main'),
+      )
     }
     const res = await next(e)
     if (
