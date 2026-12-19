@@ -1,4 +1,5 @@
 import type { AttributionTextInput, AttributionTextResult, EngineInterface, On } from 'claude-code'
+import { runCli } from './run'
 
 /**
  * The session's address in every commit and pull request it writes: the
@@ -83,7 +84,7 @@ export function refreshAddress() {
 async function askCli($: EngineInterface, session: string, line: string, now: () => number): Promise<Kept> {
   let answered = false
   try {
-    const r = await $.process.run([`${$.plugin.root}/skills/sminos/scripts/sminos`, 'who', '--session', session], { timeoutMs: 10_000 })
+    const r = await runCli($, [`${$.plugin.root}/skills/sminos/scripts/sminos`, 'who', '--session', session], { timeoutMs: 10_000 })
     if (r.exitCode === 0) {
       line = r.stdout.trim().split('\n')[0] ?? ''
       answered = true

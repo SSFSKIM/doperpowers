@@ -2,6 +2,7 @@ import type { EngineInterface, On, ToolDescribeResult } from 'claude-code'
 
 import type { AskSnapshot } from '../../types/sminos'
 import { isSheetCall } from './sheet-model'
+import { runCli } from './run'
 
 // The ask tool, `mcp__sminos__AskUserQuestion` (its manual: README.md, "ask";
 // design docs/doperpowers/specs/2026-10-13-ask-async-design.md).
@@ -1525,7 +1526,7 @@ async function readAsks($: EngineInterface, path: string): Promise<AsksRead> {
           () => undefined,
         ),
       read: (file) => $.fs.read(file),
-      exec: (argv) => $.process.run(argv),
+      exec: (argv) => runCli($, argv),
       log: (text) => $.ui.log(text, { to: 'debug' }),
     },
     path,

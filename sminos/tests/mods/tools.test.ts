@@ -198,7 +198,7 @@ describe('tools-schema helpers', () => {
 })
 
 describe('registerTools hooks', () => {
-  test('registers classic.SessionStart TOOLS_MARK, tool.offer hides SendMessage & Explore/Plan Spawn/Stop, tool.describe appends AGENT_POINTER', async () => {
+  test('registers classic.SessionStart TOOLS_MARK, tool.offer lists no SendMessage & hides Explore/Plan Spawn/Stop, tool.describe names MessageAgent and appends AGENT_POINTER', async () => {
     type HookRec = { event: string; matcher?: Record<string, unknown>; fn: (...args: unknown[]) => unknown; onCatch?: (...args: unknown[]) => unknown }
     const hooks: HookRec[] = []
     const on = ((event: string, a: unknown, b?: unknown) => {
@@ -225,9 +225,11 @@ describe('registerTools hooks', () => {
     })
     expect(passed[TOOLS_MARK]).toBe(true)
 
-    // tool.offer hides SendMessage everywhere
+    // tool.offer lists SendMessage in no loop, and runs a call a model makes of it anyway
     const offerSend = hooks.find((h) => h.event === 'tool.offer' && h.matcher?.tool === SEND_MESSAGE_AGENT_TOOL)!
     expect(await offerSend.fn($, { tool: SEND_MESSAGE_AGENT_TOOL, for: 'list' }, async () => ({ isOffered: true }))).toEqual({ isOffered: false })
+    expect(await offerSend.fn($, { tool: SEND_MESSAGE_AGENT_TOOL, for: 'list', agentId: 'a1' }, async () => ({ isOffered: true }))).toEqual({ isOffered: false })
+    expect(await offerSend.fn($, { tool: SEND_MESSAGE_AGENT_TOOL, for: 'call', agentId: 'a1' }, async () => ({ isOffered: true }))).toEqual({ isOffered: true })
 
     // tool.offer hides SpawnThread and StopThread for Explore/Plan, passes through for main/general-purpose
     const offerWrite = hooks.find((h) => h.event === 'tool.offer' && h.matcher?.tool instanceof RegExp)!
@@ -241,6 +243,12 @@ describe('registerTools hooks', () => {
     expect(d1.description).toContain(AGENT_POINTER)
     const d2 = (await descAgent.fn($, { tool: 'Agent' }, async () => d1)) as { description: string }
     expect(d2.description).toBe(d1.description)
+    // the engine's own text names the SendMessage no list shows; an agent type's "(or SendMessage)" goes
+    const engine = 'Use SendMessage with the agent\'s ID or name to continue it.\n- doperpowers:advisor: Use MessageAgent (or SendMessage) to follow up.'
+    const d3 = (await descAgent.fn($, { tool: 'Agent' }, async () => ({ description: engine }))) as { description: string }
+    expect(d3.description).toContain("Use MessageAgent with the agent's ID or name to continue it.")
+    expect(d3.description).toContain('Use MessageAgent to follow up.')
+    expect(d3.description).not.toContain('SendMessage')
 
     // every tool.run hook carries a fail-closed .catch
     const runHooks = hooks.filter((h) => h.event === 'tool.run')
@@ -426,6 +434,21 @@ describe('MessageAgent', () => {
     expect(drawn).toContain('" → reviewer"')
     expect(drawn).toContain('" (doperpowers:reviewer-high · \\"Review the diff\\")"')
     expect(drawn).toContain('"queued for its next tool round"')
+
+    // A subagent spawned without a name goes by its task, its kind beside it; main's answer in a person's words.
+    const unnamed = mockEngine({
+      agents: [makeAgent('ada0a29f5443c52d9', { type: 'general-purpose', description: 'Palladion C3 authoring owner' }), makeAgent('caller1', { name: 'caller' })],
+      agentCall: [{ text: '{"success":true,"message":"Resuming agent ada0a29"}' }, { text: '{"success":true,"message":"Message queued for the main conversation\'s next turn."}' }],
+    })
+    const both = { to: ['ada0a29f5443c52d9', 'main'], message: 'pause C3' }
+    await run.fn(unnamed.$, { tool: MESSAGE_AGENT_TOOL, ...both, tool_use_id: 'toolu_unnamed', agentId: 'caller1' }, async () => ({}))
+    const $u = { ...(unnamed.$ as object), ui: { resolve: () => ({ Box: 'Box', Text: 'Text' }) } }
+    const shown = JSON.stringify(await draw.fn($u, { component: 'ToolUse', surface: 'terminal', props: { ...props, tool_use_id: 'toolu_unnamed', input: both } }, async () => null))
+    expect(shown).toContain('"Palladion C3 authoring owner"')
+    expect(shown).toContain('" (general-purpose)"')
+    expect(shown).not.toContain('ada0a29f5443c52d9')
+    expect(shown).toContain('"main session"')
+    expect(shown).toContain('" — queued for its next turn"')
   })
 
   test('deduplicates pinned and bare IDs even after the agent leaves the list', async () => {
