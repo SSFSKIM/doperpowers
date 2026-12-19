@@ -513,7 +513,7 @@ class ContextTest(Thin):
         self.opened("beta", inbox=True)
         self.start_daemon()
         for argv in (("who",), ("who", "--session"), ("who", "beta"), ("list",), ("list", "--json"),
-                     ("list", "--here"), ("who", "no-such-one")):
+                     ("list", "--here"), ("who", "no-such-one"), ("say", "--help"), ("who", "-h"), ("list", "--help")):
             for sid in (a, None):
                 with self.subTest(argv=argv, session=bool(sid)):
                     got = self.run_cli(*argv, sid=sid)
