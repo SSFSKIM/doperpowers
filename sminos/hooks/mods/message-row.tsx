@@ -10,9 +10,12 @@ import { parseSpecialDestination, parseSubagentAddress } from './tools-schema'
  * recipient's (`Delivery`, by the call's id, tools.tsx), from what it knows
  * there and the result text does not say whole: which local recipients one
  * delivery served, whether sminos' run for the @ addresses was refused,
- * partial or cut short, and the line sminos wrote for each. A row with no
- * record (drawn after a reload or a resume) reads the result text, and says
- * no outcome it cannot attribute.
+ * partial or cut short, and each address's entry of the report `sminos say
+ * --json` gives (`SayReport`: one an input tag, in order, so an address by
+ * short id or uuid has its own outcome too). A row with no record (drawn
+ * after a reload or a resume) reads the result text, whose lines open with
+ * the tag that named a recipient otherwise than its alias, and says no
+ * outcome it cannot attribute.
  *
  * Recipients by name: an @ address by the name it ends in, with what it is (a
  * thread and the project or channel it names, a cross-session subagent, a
@@ -139,10 +142,12 @@ export function sayOutcomes(targets: readonly string[], text: string, verdict: S
   const recordedIn = text.split('\n').flatMap((line) => /^recorded \S+ in (.+)$/.exec(line.trim())?.[1] ?? [])
   // Which lines each target's label opens (an alias by its whole self, a subagent by its `.<agent id>` suffix): a target
   // takes a line only where it opens that one line and that line no other target's.
+  // sminos opens a recipient's line with the tag that named it otherwise than its alias (`@b36e17bf → alias: `).
   const labels = targets.map((raw) => {
     const match = addressed(raw).match
     if (match === undefined) return undefined
-    return match.startsWith('.') ? new RegExp(`^[^\\s:]*${escaped(match)}: `) : new RegExp(`^${escaped(match)}: `)
+    const own = match.startsWith('.') ? `[^\\s:]*${escaped(match)}: ` : `${escaped(match)}: `
+    return new RegExp(`^(?:${own}|${escaped(raw)} → [^:]+: )`)
   })
   const opens = labels.map((label) => (label === undefined ? [] : lines.flatMap((line, i) => (label.test(line) ? [i] : []))))
   const taken = new Set<number>()
@@ -178,12 +183,96 @@ export function sayOutcomes(targets: readonly string[], text: string, verdict: S
   // name a person knows it by.
   const left = lines.filter((line, i) => !taken.has(i) && /^[^:]+: /.test(line))
   if (reason === undefined && targets.length === 1 && out[0]!.status === undefined && addressed(targets[0]!).special === undefined && left.length === 1) {
-    const [label, line] = [left[0]!.slice(0, left[0]!.indexOf(': ')), left[0]!.slice(left[0]!.indexOf(': ') + 2)]
+    const [said, line] = [left[0]!.slice(0, left[0]!.indexOf(': ')), left[0]!.slice(left[0]!.indexOf(': ') + 2)]
+    const label = said.includes(' → ') ? said.slice(said.lastIndexOf(' → ') + 3) : said
     out[0] = { ...out[0]!, name: label, status: cut(line), ...(FAILED_STATUS.test(line) && { isFailed: true as const }) }
   }
   // One thread whose address named no project: the project sminos recorded it in.
   if (targets.length === 1 && out[0]?.detail === 'thread' && recordedIn.length === 1) out[0] = { ...out[0], detail: `thread · ${recordedIn[0]}` }
   return out
+}
+
+/** `sminos say --to --json`'s object (cmd_say_to's docstring in sminos.py is the contract). */
+export type SayReport = {
+  recipients: Array<{
+    to: string
+    project?: { id: string; name: string; channel?: true }
+    alias?: string
+    session?: string
+    agent?: string
+    status: string | null
+    failed: boolean
+    same_as?: string
+    held?: true
+    reason?: string
+  }>
+  recorded: Array<{ ref: string; in: string }>
+  copies: Array<{ ref: string; in: string }>
+  notes: string[]
+  nothing_sent: boolean
+}
+
+/** The report, where `text` (say's stdout) is one: its last line, an object of that shape. */
+export function sayReport(text: string): SayReport | undefined {
+  try {
+    const doc = JSON.parse(text.trim().split('\n').at(-1) ?? '') as SayReport
+    return Array.isArray(doc?.recipients) && Array.isArray(doc.recorded) && typeof doc.nothing_sent === 'boolean' ? doc : undefined
+  } catch {
+    return undefined
+  }
+}
+
+type ReportEntry = SayReport['recipients'][number]
+
+/** How an entry's recipient reads: a thread by its alias and where it is; a subagent by its id and whose it is. */
+function reportRecipient(raw: string, entry: ReportEntry): Recipient {
+  if (entry.alias === undefined || entry.project === undefined) return plain(raw)
+  if (entry.agent !== undefined) return { name: `subagent ${entry.agent}`, detail: `subagent of ${entry.alias} · ${entry.project.name}` }
+  return { name: entry.alias, detail: `thread · ${entry.project.name}` }
+}
+
+/** Each @ address's outcome from the report, by its place in the call's targets (one tag each, in order). */
+export function reportOutcomes(targets: readonly string[], report: SayReport): Recipient[] | undefined {
+  if (report.recipients.length !== targets.length) return undefined
+  return targets.map((raw, at) => {
+    const entry = report.recipients[at]!
+    const status = entry.status ?? `not sent: ${entry.reason ?? 'nothing was said of it'}`
+    // The CLI's `failed` is what makes its exit partial; a row also marks what the sender cannot count on that the
+    // exit lets pass (`settled by another delivery, which could not be confirmed`), as a row read from text does.
+    const isFailed = entry.failed || FAILED_STATUS.test(status)
+    return { ...reportRecipient(raw, entry), status: cut(status), ...(isFailed && { isFailed: true as const }) }
+  })
+}
+
+/**
+ * The report as the model reads it, in sminos' own words: what was recorded, each tag's line (opened by the tag
+ * where it names its recipient otherwise than the alias, as sminos' own lines are), what else was said, and
+ * `nothing was sent` last where nothing was.
+ */
+export function reportText(report: SayReport, stderr = ''): string {
+  const lines = [...report.recorded.map((r) => `recorded ${r.ref} in ${r.in}`), ...report.copies.map((r) => `copy ${r.ref} in ${r.in}`)]
+  for (const entry of report.recipients) {
+    if (entry.alias === undefined) {
+      lines.push(`${entry.to}: not sent: ${entry.reason ?? 'nothing was said of it'}`)
+      continue
+    }
+    const label = entry.agent !== undefined ? `${entry.alias}.${entry.agent}` : entry.alias
+    // The name the tag ends in, as `addressed` reads it: its `#short` pin and the quotes around it left out.
+    const named = entry.to.slice(1).replace(/#[0-9a-f]{1,8}$/, '').replace(/"/g, '').split('/').at(-1)!
+    const head = named === entry.alias && entry.agent === undefined ? label : `${entry.to} → ${label}`
+    const said = entry.status ?? `not sent: ${entry.reason ?? 'nothing was said of it'}`
+    lines.push(`${head}: ${said}${entry.same_as !== undefined ? ` (the recipient ${entry.same_as} reached: one delivery)` : ''}`)
+  }
+  // sminos also writes a refusal on stderr (`sminos: …` and its continuation lines), which a tag's reason already
+  // says: only the rest of stderr (an independent warning) is added.
+  const said = new Set(report.recipients.flatMap((entry) => (entry.reason ?? '').split('\n').map((line) => line.trim())).filter((line) => line !== ''))
+  const unsaid = stderr
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && !said.has(line.replace(/^sminos: (?:warning: )?/, '')))
+  lines.push(...report.notes, ...unsaid)
+  if (report.nothing_sent) lines.push('nothing was sent')
+  return lines.join('\n')
 }
 
 const textOf = (output: unknown): string => {

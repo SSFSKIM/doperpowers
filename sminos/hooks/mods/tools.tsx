@@ -17,8 +17,8 @@ import {
   validateSminosTarget,
   withSminosTools,
 } from './tools-schema'
-import type { Delivery, Recipient, SayVerdict } from './message-row'
-import { addressed, cut, localOutcome, messageRow, messageView, sayOutcomes } from './message-row'
+import type { Delivery, Recipient, SayReport, SayVerdict } from './message-row'
+import { addressed, cut, localOutcome, messageRow, messageView, reportOutcomes, reportText, sayOutcomes, sayReport } from './message-row'
 import { runCli } from './run'
 
 /**
@@ -344,6 +344,12 @@ async function sminosHintForBareName($: EngineInterface, session: string, bareNa
   return ''
 }
 
+/** sminos' run read from its `--json` report: refused where nothing was sent, partial where it exited otherwise but 0. */
+function reportResult(r: { exitCode: number; stderr: string }, report: SayReport): { kind: 'ok' | 'partial' | 'deny'; text: string } {
+  const text = reportText(report, r.stderr)
+  return { kind: r.exitCode === 0 ? 'ok' : report.nothing_sent ? 'deny' : 'partial', text }
+}
+
 function sayResult(r: { exitCode: number; stdout: string; stderr: string }): { kind: 'ok' | 'partial' | 'deny'; text: string } {
   const out = r.stdout.trimEnd()
   const err = r.stderr.trim()
@@ -540,7 +546,8 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
   }
 
   if (sminosTargets.length > 0) {
-    const argv = [cli($), 'say', '--require-session']
+    // `--json`: one entry each target, in order, so each @ address has its own outcome however it was spelled.
+    const argv = [cli($), 'say', '--require-session', '--json']
     if (e.agentId !== undefined) {
       argv.push('--from-agent', e.agentId)
     }
@@ -554,8 +561,9 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
         env: { CLAUDE_CODE_SESSION_ID: session },
         timeoutMs: SAY_TIMEOUT_MS,
       })
-      const res = sayResult(r)
-      sminosOutcomes = sayOutcomes(sminosTargets, res.text, res.kind)
+      const report = sayReport(r.stdout)
+      const res = report === undefined ? sayResult(r) : reportResult(r, report)
+      sminosOutcomes = (report !== undefined ? reportOutcomes(sminosTargets, report) : undefined) ?? sayOutcomes(sminosTargets, res.text, res.kind)
       if (res.kind === 'deny') {
         errLines.push(res.text)
       } else {
