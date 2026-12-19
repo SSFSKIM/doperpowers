@@ -20,11 +20,11 @@ export const TOOLS_MARK = 'sminos_tools'
 
 /** One-sentence pointer appended to native `Agent` description via `tool.describe`. */
 /**
- * When SpawnThread fits, in one sentence: its description says it, and as a deferred tool its `whenToUse`, which the
- * engine shows after the tool's name where a session lists deferred tools; the session-start guide words it alike.
+ * When SpawnThread fits, as its `whenToUse`: the engine shows it after a deferred tool's name where a session lists
+ * those lines. The description says what the tool does, and nothing of when to use it.
  */
 export const SPAWN_THREAD_USE =
-  'Use it for work that should go on after your task ends, run on another enrolled machine, or carry on directly with your human partner.'
+  'When work should go on after your task ends, run on another enrolled machine, or carry on directly with your human partner.'
 
 export const SPAWN_THREAD_SCHEMA = {
   type: 'object',
@@ -126,9 +126,8 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
   {
     name: SPAWN_THREAD_TOOL,
     description:
-      'Start a persistent peer thread: a Claude Code session of its own that outlives your task and is reached by its @address. ' +
-      SPAWN_THREAD_USE +
-      ' Returns an @address, or an accepted request id whose outcome arrives by message (check before retrying an unknown outcome).',
+      'Spawn a persistent agent thread on the machine of your choice. ' +
+      'Returns its @address, or an accepted request id whose outcome arrives later by message.',
     mcp: false,
     inputSchema: SPAWN_THREAD_SCHEMA as unknown as Record<string, unknown>,
     isConcurrencySafe: true,
