@@ -48,8 +48,7 @@ KEPT = 7 * 86400              # settled records pruned after 7 days
 LOCK_FD = 3                   # inherited lock fd for worker
 STARTED, ACCEPTED, REFUSED, UNKNOWN = "started", "accepted", "refused", "unknown"
 LOOK = ("before trying again, look: AgentRegistry (or `sminos list`) shows whether %(alias)s runs; nothing retries it")
-LOOK_ON = ("before trying again, look: devcloud vm ssh %(vm)s -- sminos list shows whether %(alias)s runs there; "
-           "nothing retries it")
+LOOK_ON = ('before trying again, check AgentRegistry({ scope: "org" }) for %(alias)s on %(vm)s; nothing retries it')
 LS_TIMEOUT = 60
 
 
@@ -98,12 +97,7 @@ def read(rid):
 
 
 def write(rec):
-    path = path_of(rec["id"])
-    tmp = "%s.%d.tmp" % (path, os.getpid())
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(rec, f, sort_keys=True)
-    os.replace(tmp, path)
+    sminos.write_json(path_of(rec["id"]), rec, durable=bool(rec.get("peer_op")))
 
 
 def update(rid, fn):
@@ -202,35 +196,7 @@ def reaching_address(home_id, project_id, alias, session, short):
     return brief if sminos.addresses_session(brief, session) else prefix + session
 
 
-# ------------------------------------------------------------ host routing & ListEnv
-
-
-def devcloud_hosts():
-    """Group rows by lower-case name: even across providers, a duplicate is not a route.
-    Never fall back to a plain ls: older drivers run destructive maintenance there."""
-    where, path = sminos.threads_module().find_devcloud()
-    if where is None:
-        return None, "no devcloud CLI was found here (looked at: %s)" % path
-    try:
-        done = subprocess.run([path, "vm", "ls", "--json", "--no-reap"], stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=LS_TIMEOUT,
-                              env=sminos.sibling_module("sminos_on").child_env())
-    except subprocess.TimeoutExpired:
-        return None, "devcloud vm ls gave no answer within %d s" % LS_TIMEOUT
-    except OSError as e:
-        return None, "the devcloud at %s could not be run: %s" % (path, e.strerror or e)
-    try:
-        rows = json.loads(done.stdout).get("vms")
-    except (ValueError, AttributeError):
-        rows = None
-    if done.returncode or not isinstance(rows, list):
-        last = (done.stderr.strip().splitlines() or [""])[-1]
-        return None, "devcloud vm ls answered no list (exit %d%s)" % (done.returncode, ": " + last if last else "")
-    hosts = {}
-    for row in rows:
-        if isinstance(row, dict) and isinstance(row.get("name"), str):
-            hosts.setdefault(row["name"].lower(), []).append(row)
-    return hosts, ""
+# ------------------------------------------------------------ host routing & ListEnv (hub-only, Phase 3)
 
 
 def org_names():
@@ -244,8 +210,32 @@ def org_names():
     return {m["name"].lower(): m["name"] for m in d["machines"] if isinstance(m, dict) and isinstance(m.get("name"), str)}, ""
 
 
-def by_hand(machine):
-    return ("open a session on %(m)s directly (or start one from MAWS)" % {"m": machine})
+def _peer_readiness(entry):
+    """Evaluate whether an enriched `org.json` machine entry can accept `SpawnThread` over peer RL2 RPC.
+    Returns (spawnable_bool, reason_or_empty)."""
+    if entry.get("online") is not True:
+        seen = entry.get("seen")
+        return False, "offline%s" % (" (last seen %s)" % seen if seen else "")
+    if entry.get("endpoint_peer_rpc") is not True:
+        return False, "online — mawsd endpoint needs upgrade for peer RPC"
+    if entry.get("sminos_peer_rpc") is not True:
+        return False, "online — sminos daemon not connected or needs upgrade for peer RPC"
+    if any(type(entry.get(k)) is not bool for k in ("read_only", "allow_peer_rpc", "owner_eligible")):
+        return False, "online — peer RPC policy or owner eligibility is unknown"
+    if entry.get("read_only") is not False:
+        return False, "online — read-only policy"
+    if entry.get("allow_peer_rpc") is not True:
+        return False, "online — peer-rpc disabled by policy (`--peer-rpc off`)"
+    if entry.get("owner_eligible") is not True:
+        return False, "online — not owner-eligible"
+    ceiling = entry.get("ceiling")
+    modes = sminos.PERMISSION_MODES
+    if not isinstance(ceiling, str) or ceiling not in modes or modes.index(ceiling) < modes.index("auto"):
+        return False, "online — permission ceiling (%s) is below auto" % (ceiling or "unknown")
+    ref = entry.get("ref")
+    if not isinstance(ref, str) or not sminos.sibling_module("sminos_peer").PEER_REF_RE.fullmatch(ref):
+        return False, "online — no machine ref in the org directory"
+    return True, ""
 
 
 def route_now(host):
@@ -269,45 +259,22 @@ def route_now(host):
     return names[host.lower()]
 
 
-def _vm_route_status(row):
-    if row.get("tailnet_only"):
-        return "not-routable", "tailnet-only node, not managed/adopted by devcloud"
-    state = str(row.get("state") or "")
-    if row.get("adopted"):
-        if row.get("phase") != "booted" or state != "online":
-            return "not-live", "adopted host, not live (%s, %s)" % (row.get("phase") or "no phase", state or "no state")
-    elif state != "running":
-        return "not-live", "devcloud VM, not live (%s)" % (state or "no state")
-    return "live", ""
-
-
-def _vm_for(name, hosts, why):
-    """The same route for ListEnv and the detached launch worker."""
-    if hosts is None:
-        return None, "unknown whether devcloud VM (%s); if it is a Mac, %s" % (why, by_hand(name))
-    matches = hosts.get(name.lower(), [])
-    if not matches:
-        return None, "another Mac in the org (remote spawn to Macs not yet available; %s)" % by_hand(name)
-    if len(matches) > 1:
-        return None, "ambiguous name: %d devcloud hosts share it" % len(matches)
-    row = matches[0]
-    status, reason = _vm_route_status(row)
-    return (row, "") if status == "live" else (None, reason)
-
-
 def locate(host):
-    """Recheck org eligibility in the worker before selecting a live VM."""
-    names, unread = org_names()
-    if names is None:
-        return "", unread
-    if host.lower() not in names:
+    """Recheck live hub presence & peer-RPC readiness in the worker before dialing."""
+    peer = sminos.sibling_module("sminos_peer")
+    org, stale = peer.local_org_fresh()
+    if org is None:
+        return "", stale
+    low = host.lower()
+    entry = next((m for m in org["machines"] if isinstance(m, dict) and str(m.get("name") or "").lower() == low), None)
+    if entry is None:
         return "", "the org's directory does not list %s" % host
-    if sminos.machine_retired(host):
-        return "", "%s is retired in the org's directory" % host
-    row, why = _vm_for(host, *devcloud_hosts())
-    if why:
-        return "", "%s: %s; no thread was started" % (host, why)
-    return row["name"], ""
+    if entry.get("retired") or sminos.machine_retired(entry["name"]):
+        return "", "%s is retired in the org's directory" % entry["name"]
+    ok, why = _peer_readiness(entry)
+    if not ok:
+        return "", "%s: %s; no thread was started" % (entry["name"], why)
+    return entry["name"], ""
 
 
 def driver_words(why):
@@ -333,9 +300,26 @@ def caller_spawn_refusal(sid, *, home=..., runs=None):
     return ""
 
 
+def _usable_checkouts(entry):
+    raw = entry.get("checkouts")
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw:
+        if isinstance(item, dict) and not item.get("state") and isinstance(item.get("path"), str) and item["path"]:
+            out.append({
+                "id": str(item.get("id") or item.get("project") or ""),
+                "name": str(item.get("name") or ""),
+                "path": item["path"],
+            })
+    return out
+
+
 def hosts_view(session="", include_retired=False):
-    """Build the environment & host availability table for `ListEnv` (`sminos env`).
+    """Build the environment & host availability table for `ListEnv` (`sminos env`)
+    from live hub/endpoint presence alone (no `devcloud vm ls` subprocess, Spec C1).
     Returns (caller_info, rows, notes). Never includes a `(a new VM)` row."""
+    peer = sminos.sibling_module("sminos_peer")
     e = sminos.enrollment()
     me = e["machine"] if e else sminos.host_name()
     cwd = os.getcwd()
@@ -353,38 +337,56 @@ def hosts_view(session="", include_retired=False):
         "channels": chans,
     }
     caller_refused = caller_spawn_refusal(session, home=proj)
-    rows = [{"machine": me, "start": not caller_refused, "local": True,
+    rows = [{"machine": me, "start": not caller_refused, "local": True, "online": True,
              **({"why": caller_refused} if caller_refused else {"how": "this machine (SpawnThread without host)"})}]
-    barred = caller_refused or driver_words(sminos.sibling_module("sminos_on").route_refusal(session))
     if e is None:
         return caller_info, rows, ["this machine is not enrolled in an org: threads can only start locally"]
-    names, unread = org_names()
-    if names is None:
-        return caller_info, rows, [unread]
-    hosts, why = devcloud_hosts()
-    for low, name in sorted(names.items()):
-        if sminos.is_self(name) or low == me.lower():
+    org, stale = peer.local_org_fresh()
+    if org is None:
+        try:
+            org = sminos.org_strictly()
+        except sminos.PositionsUnread:
+            org = None
+        if org is None:
+            return caller_info, rows, [stale]
+    barred = caller_refused or driver_words(peer.route_refusal(session))
+    machines = sorted(
+        (m for m in org["machines"] if isinstance(m, dict) and isinstance(m.get("name"), str)),
+        key=lambda m: m["name"].lower(),
+    )
+    for m in machines:
+        name = m["name"]
+        if sminos.is_self(name) or name.lower() == me.lower():
             continue
-        if sminos.machine_retired(name):
+        if m.get("retired") or sminos.machine_retired(name):
             if include_retired:
-                rows.append({"machine": name, "start": False, "retired": True,
+                rows.append({"machine": name, "start": False, "retired": True, "online": False,
                              "why": "retired in the org's directory"})
             continue
-        row, reason = _vm_for(name, hosts, why)
-        if reason:
-            rows.append({"machine": name, "start": False, "why": reason})
+        checkouts = _usable_checkouts(m)
+        ok, reason = (False, stale) if stale else _peer_readiness(m)
+        match = next((c for c in checkouts if c["id"] == caller_info["project_id"]), None)
+        checkout = ("declared checkout for %s: %s" % (proj.name, match["path"]) if match else
+                    "no declared checkout for %s (checks ~/Developer/GitHub or pass explicit cwd)" % proj.name
+                    ) if proj else ""
+        base = {
+            "machine": name,
+            "ref": m.get("ref"),
+            "online": not stale and bool(m.get("online")),
+            "seen": m.get("seen"),
+            "ceiling": m.get("ceiling"),
+            "checkouts": checkouts, "checkout": checkout,
+        }
+        if not ok:
+            rows.append({**base, "start": False, "why": reason})
         elif barred:
-            rows.append({"machine": name, "start": False,
-                         "why": "devcloud VM (%s), but remote spawn is refused for this session: %s"
-                         % (row["state"], barred)})
+            rows.append({**base, "start": False,
+                         "why": "online (peer-rpc ready), but remote spawn is refused for this session: %s" % barred})
         else:
-            rows.append({"machine": name, "start": True,
-                         "how": 'devcloud VM (%s): SpawnThread with host: "%s"' % (row["state"], name)})
-    for low, matches in sorted((hosts or {}).items()):
-        if low not in names:
-            rows.append({"machine": matches[0]["name"], "start": False,
-                         "why": "not enrolled in the org"})
-    return caller_info, rows, []
+            rows.append({**base, "start": True,
+                         "how": 'online (peer-rpc ready, ceiling=%s): SpawnThread with host: "%s"' % (m["ceiling"], name)
+                                + ("; " + checkout if checkout else "")})
+    return caller_info, rows, [stale] if stale else []
 
 
 def env_text(session="", include_retired=False):
@@ -405,6 +407,10 @@ def env_text(session="", include_retired=False):
     for r in rows:
         if r["start"]:
             out.append("  %s  %s" % (r["machine"].ljust(width), r["how"]))
+            others = [c for c in r.get("checkouts", []) if c["id"] != caller_info["project_id"]]
+            if others:
+                summary = ", ".join("%s (%s)" % (c["name"] or c["id"], c["path"]) for c in others[:4])
+                out.append("  %s    other declared checkouts: %s" % (" " * width, summary))
     rest = [r for r in rows if not r["start"]]
     if rest:
         out.append("Unavailable hosts:")
@@ -412,7 +418,7 @@ def env_text(session="", include_retired=False):
             out.append("  %s  %s" % (r["machine"].ljust(width), r["why"]))
     for n in notes:
         out.append("note: " + n)
-    out.append("New cloud VM: run `devcloud vm up --enroll` in Bash, then pass its name as `host` to SpawnThread.")
+    out.append("Cloud VMs: run `devcloud vm ls` to see stopped or un-enrolled VMs, or `devcloud vm up --enroll` to create one.")
     return "\n".join(out)
 
 
@@ -506,6 +512,12 @@ def cmd_thread(a):
     while pid is not None:
         rec = read(rid) or {}
         if rec.get("outcome") is None and worker_ended(pid) and not held(rid, "lock"):
+            # Re-read under lock after worker exit + lock release so a peer_op persisted right before exit is never missed.
+            rec = read(rid) or {}
+            if rec.get("outcome") is not None:
+                break
+            if rec.get("peer_op"):
+                break
             settle(rid, unknown_outcome(rec, "the launch process ended with no outcome (its output is in %s)"
                                         % path_of(rid, "log")))
             rec = read(rid) or {}
@@ -528,6 +540,8 @@ def cmd_thread(a):
     outcome = update(rid, decide)
     os.close(waiting)
     if outcome is None:
+        if (read(rid) or {}).get("peer_op"):
+            sminos.nudge_daemon()
         answer({"outcome": ACCEPTED, "request": rid, "alias": alias})
     if outcome["outcome"] in (STARTED, UNKNOWN):
         answer({**outcome, "request": rid}, 0)
@@ -625,12 +639,6 @@ def report_of(rec):
             "report_to": rec["report_to"]}
 
 
-def report_for(project_id, session, agent):
-    return {"by_agent": sminos.agent_address(project_id, session, agent) if agent else "",
-            "report_to": sminos.agent_address(project_id, session, agent) if agent
-            else "@%s/%s" % (project_id, session[:8])}
-
-
 def placement_summary(placements, notes):
     names = []
     for placement in placements or ():
@@ -645,6 +653,8 @@ def placement_summary(placements, notes):
 
 
 def launch(rec):
+    if rec.get("peer_op"):
+        return recover_launch(rec)
     if rec.get("host"):
         vm, why = locate(rec["host"])
         if why:
@@ -655,7 +665,7 @@ def launch(rec):
         brief=rec.get("brief") or None, model=rec.get("model") or None, effort=rec.get("effort"),
         settings=None, stamp=None, permission_mode="auto",
         channel=rec.get("channel") or None, no_channel=bool(rec.get("no_channel")),
-        agent=rec.get("agent_type") or None, asked_from=None)
+        agent=rec.get("agent_type") or None)
     track = {}
     out, err = io.StringIO(), io.StringIO()
     try:
@@ -703,25 +713,51 @@ class Tee(io.StringIO):
         return super().write(text)
 
 
+def recover_launch(rec):
+    """A request with a durable dispatch identity can only be queried, never sent again."""
+    peer = sminos.sibling_module("sminos_peer")
+    identity = rec["peer_op"]
+    kind, value, *rest = peer.recover_peer_op(**identity)
+    if kind == "done":
+        ok, code, value = peer._extract_outcome(value)
+        if ok:
+            return remote_started(rec, value)
+        kind = "unknown" if code in ("unknown", "interrupted") else "refused"
+    if kind in ("refused", "not-executed"):
+        return {"outcome": REFUSED, "reason": rest[0] if rest else value}
+    words = peer.unknown_words(identity["op_id"], identity["target_ref"], value)
+    return {"outcome": UNKNOWN, "reason": words,
+            "where": LOOK_ON % {"vm": rec.get("host") or identity["target_ref"], "alias": rec["alias"]}}
+
+
 def launch_on(rec):
-    on = sminos.sibling_module("sminos_on")
+    if rec.get("peer_op"):
+        return recover_launch(rec)
+
+    def persist(identity):
+        with transition():
+            current = read(rec["id"])
+            if not current or current.get("outcome") or current.get("peer_op"):
+                raise RuntimeError("spawn request is absent, settled or already dispatched")
+            write(dict(current, peer_op=identity))
+
+    peer = sminos.sibling_module("sminos_peer")
     implicit_channel = None
     if not rec.get("channel") and not rec.get("no_channel"):
         implicit_channel = sminos.resolve_default_channels(
-            types.SimpleNamespace(channel=None, no_channel=False, asked_from=None), rec["session"], here=False)
+            types.SimpleNamespace(channel=None, no_channel=False), rec["session"], here=False)
     a = types.SimpleNamespace(
         alias=rec["alias"], task=rec["task"], cwd=rec.get("remote_cwd") or "", worktree=rec.get("worktree") or "",
         brief=rec.get("brief") or None, model=rec.get("model") or None, effort=rec.get("effort"),
         settings=None, stamp=None, permission_mode="auto",
         channel=rec.get("channel") or None, no_channel=bool(rec.get("no_channel")),
         implicit_channel=implicit_channel, agent=rec.get("agent_type") or None,
-        on=rec["on"], asked_from=None)
+        on=rec["on"])
     track = {}
     err = Tee(sys.stderr)
     try:
         with contextlib.redirect_stderr(err):
-            on.spawn_on(a, track=track, thread=dict(report_of(rec), refresh=lambda pid: report_for(
-                pid, rec["session"], rec.get("agent") or "")))
+            peer.spawn_on(a, track=track, thread=report_of(rec), op_id="thread-" + rec["id"], on_dispatch=persist)
         code = 0
     except SystemExit as e:
         code = e.code
@@ -729,46 +765,49 @@ def launch_on(rec):
         sys.stderr.write("%s: %s\n" % (type(e).__name__, e))
         track.setdefault("said", "the spawn failed: %s: %s" % (type(e).__name__, e))
         if track.get("reaching"):
-            track["unknown"] = True
+            return recover_launch(dict(rec, peer_op={k: track[k] for k in ("op_id", "op_created", "target_ref")}))
         code = 1
     vm = track.get("reaching") or rec["on"]
-    words = track.get("said") or on.said_last(err.getvalue())[1] or "it ended with exit %s" % code
+    words = track.get("said") or peer.said_last(err.getvalue())[1] or "it ended with exit %s" % code
     if track.get("spawned") is not None and code in (0, None):
-        d = track["spawned"]
-        pid, short, machine = d["project"]["id"], d["session"][:8], d["machine"]
-        notes, out = [], {}
-        placed_names = placement_summary(d.get("channels"), notes)
-        if rec.get("channel") and d.get("channels") is None:
-            notes.append("%s's sminos predates --channel placement; the requested channels were not applied" % machine)
-        why = d.get("not_carried")
-        if why is not None and why != sminos.channels_module().CARRIAGE_UNREAD:
-            out["unreachable"] = ("%s filed it in its project %s, which %s's enrollment does not carry%s: it is not "
-                                  "listed here, nothing said from here reaches it, and it cannot report to you"
-                                  % (machine, d["project"]["name"], machine,
-                                     " (%s)" % why if why in sminos.NOT_CARRIED_WORDS else ""))
-        else:
-            out["address"] = "@%s/%s" % (pid, short)
-            notes.append("it is reachable once %s's events arrive here (AgentRegistry({ scope: \"org\" }) shows it)" % machine)
-            if why is not None:
-                notes.append("whether %s's enrollment carries its project %s could not be read: what is said from "
-                             "here may not reach it" % (machine, d["project"]["name"]))
-        return {
-            "outcome": STARTED,
-            "alias": d["alias"],
-            "address": out.get("address", ""),
-            "session": d["session"],
-            "short": short,
-            "project": pid,
-            "cwd": d["cwd"],
-            "worktree": rec.get("worktree") or "",
-            "machine": machine,
-            **({"channels": placed_names} if placed_names else {}),
-            **({"unreachable": out["unreachable"]} if "unreachable" in out else {}),
-            **({"note": "; ".join(notes)} if notes else {}),
-        }
+        return remote_started(rec, track["spawned"])
     if track.get("unknown"):
         return {"outcome": UNKNOWN, "reason": words, "where": LOOK_ON % {"vm": vm, "alias": rec["alias"]}}
     return {"outcome": REFUSED, "reason": words}
+
+
+def remote_started(rec, d):
+    pid, short, machine = d["project"]["id"], d["session"][:8], d["machine"]
+    notes, out = [], {}
+    placed_names = placement_summary(d.get("channels"), notes)
+    if rec.get("channel") and d.get("channels") is None:
+        notes.append("%s's sminos predates --channel placement; the requested channels were not applied" % machine)
+    why = d.get("not_carried")
+    if why is not None and why != sminos.channels_module().CARRIAGE_UNREAD:
+        out["unreachable"] = ("%s filed it in its project %s, which %s's enrollment does not carry%s: it is not "
+                              "listed here, nothing said from here reaches it, and it cannot report to you"
+                              % (machine, d["project"]["name"], machine,
+                                 " (%s)" % why if why in sminos.NOT_CARRIED_WORDS else ""))
+    else:
+        out["address"] = "@%s/%s" % (pid, short)
+        notes.append("it is reachable once %s's events arrive here (AgentRegistry({ scope: \"org\" }) shows it)" % machine)
+        if why is not None:
+            notes.append("whether %s's enrollment carries its project %s could not be read: what is said from "
+                         "here may not reach it" % (machine, d["project"]["name"]))
+    return {
+        "outcome": STARTED,
+        "alias": d["alias"],
+        "address": out.get("address", ""),
+        "session": d["session"],
+        "short": short,
+        "project": pid,
+        "cwd": d["cwd"],
+        "worktree": rec.get("worktree") or "",
+        "machine": machine,
+        **({"channels": placed_names} if placed_names else {}),
+        **({"unreachable": out["unreachable"]} if "unreachable" in out else {}),
+        **({"note": "; ".join(notes)} if notes else {}),
+    }
 
 
 def unknown_outcome(rec, reason):
@@ -807,9 +846,9 @@ def outcome_text(rec):
 
 
 def vm_stop(o):
-    return ("StopThread reaches local threads only. To stop its process on %(m)s (its next message wakes it): "
-            "devcloud vm ssh %(m)s -- sminos halt @%(s)s. To end it for good: "
-            "devcloud vm ssh %(m)s -- sminos retire %(s)s. " % {"m": o["machine"], "s": o["session"]})
+    addr = o.get("address") or ("@" + o["session"][:8])
+    return ('StopThread reaches threads on %(m)s too: StopThread({ target: "%(a)s", mode: "halt" | "retire" }). '
+            % {"m": o["machine"], "a": addr})
 
 
 def conversation_now(rec, chain=None):
@@ -1042,7 +1081,7 @@ def deliver_outcome(project, member, e):
 
 
 def duty(session=None):
-    """Sweep unowned requests: settle dead workers as `unknown`, deliver owed messages
+    """Sweep unowned requests: recover dispatched peer operations, deliver owed messages
     (including unacknowledged `pending-ack` past `ack_deadline`), and prune after KEPT."""
     try:
         names = os.listdir(os.path.join(sminos.root(), STORE))
@@ -1074,7 +1113,8 @@ def sweep_one(rid, session=None):
             remove(rid)
             return
         if rec.get("outcome") is None:
-            settle(rid, unknown_outcome(rec, "the launch was cut short after the request was accepted"))
+            settle(rid, recover_launch(rec) if rec.get("peer_op") else
+                   unknown_outcome(rec, "the launch was cut short after the request was accepted"))
             rec = read(rid) or rec
         ans = rec.get("answer")
         if ans != "call" and rec.get("told") is None:

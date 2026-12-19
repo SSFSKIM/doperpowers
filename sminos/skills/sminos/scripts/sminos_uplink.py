@@ -628,6 +628,8 @@ def keep_org(frame, cred):
     path = sminos.org_path()
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     org = {"projects": projects, "machines": machines, "at": sminos.now(ms=True)}
+    if isinstance(frame.get("hub_connected"), bool):
+        org["hub_connected"] = frame["hub_connected"]
     if isinstance(frame.get("complete"), bool):
         org["complete"] = frame["complete"]
     locations = frame_locations(frame)
@@ -1535,24 +1537,32 @@ class Link:
         log("legacy-key?: answered with hub.json's DX1 key of org %s" % org)
 
     def on_query(self, frame, _stream):
-        """RL4's `query {opId, opCreated}`, which the endpoint asks for a
-        device: the ledger's answer (Rpcs.query), up as `queried`."""
+        """RL4's `query {opId, opCreated, peer?}`, which the endpoint asks for a
+        device or peer machine: the ledger's answer (Rpcs.query), up as `queried`."""
         op = frame.get("opId")
         if not (isinstance(op, str) and rpc.OP_ID_RE.fullmatch(op)):
             log("a query for no operation id (%r): not answered" % (op,))
             return
-        view = self.rpcs.query(op, rpc.created_at(frame.get("opCreated")))
-        self.session_lane.send([{"t": "queried", "opId": op, **view}])
+        peer = frame.get("peer") if isinstance(frame.get("peer"), str) and frame.get("peer") else None
+        view = self.rpcs.query(op, rpc.created_at(frame.get("opCreated")), peer=peer)
+        out = {"t": "queried", "opId": op, **view}
+        if peer is not None:
+            out["peer"] = peer
+        self.session_lane.send([out])
 
     def on_tombstone(self, frame, _stream):
-        """RL4's `tombstone {opId, opCreated?}`: the op given up, so a late
+        """RL4's `tombstone {opId, opCreated?, peer?}`: the op given up, so a late
         copy never runs (Rpcs.tombstone), answered `tombstoned`."""
         op = frame.get("opId")
         if not (isinstance(op, str) and rpc.OP_ID_RE.fullmatch(op)):
             log("a tombstone for no operation id (%r): not answered" % (op,))
             return
-        done = self.rpcs.tombstone(op, rpc.created_at(frame.get("opCreated")))
-        self.session_lane.send([{"t": "tombstoned", "opId": op, **done}])
+        peer = frame.get("peer") if isinstance(frame.get("peer"), str) and frame.get("peer") else None
+        done = self.rpcs.tombstone(op, rpc.created_at(frame.get("opCreated")), peer=peer)
+        out = {"t": "tombstoned", "opId": op, **done}
+        if peer is not None:
+            out["peer"] = peer
+        self.session_lane.send([out])
 
     def on_have(self, frame, _stream):
         hl = self.logs.get(frame.get("project"))

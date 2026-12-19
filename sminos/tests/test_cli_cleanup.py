@@ -420,14 +420,14 @@ class HaltCommand(BaseRig):
         self.assertEqual(rc, 4, out + err)
         self.assertIn("background thread spawned by sminos", err)
 
-        # Remote thread refused
+        # Remote thread routes through peer RPC (refused when unenrolled)
         rsid = str(uuidlib.uuid4())
         sminos.log_append(self.proj, f"far/{rsid}", "joined", session=rsid, alias="far-one",
                           name_source="seat", machine="farbox", cwd="/w", worktree="", role="",
-                          seat=rsid, by="", session_kind="bg")
+                          seat=rsid, thread=rsid, by="", session_kind="bg")
         rc, out, err = self.run_cli("halt", "@far-one")
-        self.assertEqual(rc, 4, out + err)
-        self.assertIn("runs on farbox", err)
+        self.assertNotEqual(rc, 0, out + err)
+        self.assertIn("not enrolled", err)
 
 
 class UnifiedSay(BaseRig):

@@ -59,7 +59,7 @@ PEER_OPEN = "Another Claude session sent a message:\n"
 # The engine follows the closing tag with its own guidance for the model, which is left out.
 ENVELOPE_RE = re.compile(r"<cross-session-message\b([^>]*)>\n?(.*)\n?</cross-session-message>", re.S)
 FROM_NAME_RE = re.compile(r'\bfrom-name="([^"]*)"')
-REPLY_LINE_RE = re.compile(r"\n\[To reply, run in Bash: [^\n]*\]\s*\Z")
+REPLY_LINE_RE = re.compile(r"\n\[To reply, (?:run in Bash: [^\n]*|use MessageAgent with to: \"@[^\n\"]+\")\]\s*\Z")
 # The frames sminos delivers (sminos.compose_chat_frame, compose_frame), at a line's start. A sender is its alias
 # then the label; an alias sminos.frame_alias quoted is a JSON string literal, read whole before the label.
 SENDER = r'((?:"(?:[^"\\\n]|\\.)*")?.*?)'

@@ -59,11 +59,11 @@ if sminos.peer_envelope("t", "‍") != "<cross-session-message>\nt\n</cross-sess
 HOSTILE = ['x"$(touch /tmp/pwn)"', "p`id`", 'a"; id; "', "a b", "p$IFS", "", "../x", "local-demo\n"]
 for bad in HOSTILE:
     line = sminos.reply_line("0123456789abcdef", bad)
-    if any(c in line.split("say ", 1)[1] for c in "$`;\n") or line.count('"') != 2 or "@0123" not in line:
+    if any(c in line.split("to: ", 1)[1] for c in "$`;\n") or line.count('"') != 2 or "@0123" not in line:
         failures += 1
         print("FAIL hostile project %r reached the reply line: %r" % (bad, line))
 for good in ["local-demo", "0e1d2c3b-aaaa-bbbb-cccc-ddddeeeeffff"]:
-    if '"@%s/01234567 ' % good not in sminos.reply_line("0123456789abcdef", good):
+    if '"@%s/01234567"' % good not in sminos.reply_line("0123456789abcdef", good):
         failures += 1
         print("FAIL id-shaped project %r dropped from the reply line" % good)
 total = len(BODIES) + len(NAMES) + 1 + len(HOSTILE) + 2

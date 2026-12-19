@@ -10,14 +10,13 @@
 # writer of a session arrives, nothing here holds a row of it.
 #
 # - The spawner read before the thread opens: with the relay from mac held
-#   back, the VM side of `spawn --on` (`spawn --asked-from`, its request
+#   back, and fresh-machine enrollment/readiness
 #   naming the spawner's session) refuses `spawner-unknown` on its outcome
 #   line and asks the engine for nothing, and so again while the backlog's
 #   pages of other writers come in this run's order; once the spawner's
 #   writer is handed, the same call opens the thread, whose `@<short>` is recorded for
 #   the spawner's session by its row and mac delivers it there; once the
 #   spawner's thread changed session, the tag follows the row. (The Mac's
-#   wait for it, its bound, words and exit: test_on.py's `New`.)
 # - The thread reached once read: before the backlog reaches a stopped
 #   thread that changed session (lexically; in reverse it comes first),
 #   `@<short>` of its first session is refused
@@ -180,6 +179,7 @@ write_smns "$P" team
 PP="$(smns_id "$P")"
 rl10_as vm vm
 rl10_cut_over
+printf '{"ceiling": "auto"}\n' > "$SMINOS_HOME/daemon/policy.json"
 EPV=$EP
 VHOME="$T/vm/home"
 mkdir -p "$VHOME/team"
@@ -255,12 +255,10 @@ if until_true vm_opened; then pass "vm's uplink opened team (its hello)"; else f
 # ---- the spawner, read before the thread opens -----------------------------------------------------
 echo "the spawner, read before the thread opens:"
 rl10_as vm vm
-REQ="{\"v\": 1, \"nonce\": \"0123456789abcdef\", \"org\": \"org-1\", \"origin\": null, \"by\": {\"alias\": \"spa\",
-  \"short\": \"${SA:0:8}\", \"project\": \"$PP\", \"project_name\": \"team\", \"machine\": \"mac\", \"session\": \"$SA\"}}"
-asked_here() { # the VM side as devcloud vm ssh runs it: no session, the task on standard input
+PEER_PAYLOAD="{\"op\": \"peer:macref:0123456789abcdef\", \"args\": {\"alias\": \"child\", \"task\": \"tell your spawner\", \"cwd\": \"$VHOME/team\", \"org\": \"org-1\", \"origin\": null, \"permission_mode\": \"auto\", \"by\": {\"alias\": \"spa\", \"short\": \"${SA:0:8}\", \"project\": \"$PP\", \"project_name\": \"team\", \"machine\": \"mac\", \"session\": \"$SA\"}}}"
+asked_here() { # the target side of peer.spawn (Phase 3): isolated sminos_peer.py --exec-spawn
   set +e
-  OUTS="$(cd "$VHOME/team" && printf 'tell your spawner' | env -u CLAUDE_CODE_SESSION_ID "$SMINOS" spawn \
-    --asked-from="$REQ" --cwd="$VHOME/team" -- child - 2>"$T/asked.err")"
+  OUTS="$(cd "$VHOME/team" && printf '%s' "$PEER_PAYLOAD" | env -u CLAUDE_CODE_SESSION_ID SMINOS_CHECKOUTS_DIR="$VHOME" python3 -B "$SCRIPTS/sminos_peer.py" --exec-spawn 2>"$T/asked.err")"
   RC=$?
   set -e
 }
@@ -272,11 +270,8 @@ print(len(sminos.seats()))' "$SCRIPTS"; }
 binds "$PP" "${SA:0:8}" "$SA" && fail "vm holds no row of the spawner (nothing relayed from mac)" \
   || pass "vm holds no row of the spawner (nothing relayed from mac)"
 asked_here
-assert_rc 1 "$RC" "the VM side refuses while it has not read the spawner"
-assert_equals "$OUTS" 'sminos-spawn 0123456789abcdef {"ok":false,"exit":1,"why":"spawner-unknown"}' \
-  "its outcome line says spawner-unknown"
-assert_contains "$(cat "$T/asked.err")" "spawn: this machine has not read the spawner, spa (@${SA:0:8}), from the project's log yet" \
-  "in words that say what it waits for"
+assert_rc 0 "$RC" "peer.spawn executor returns structured JSON"
+assert_contains "$OUTS" '"code":"spawner-unknown"' "its outcome says spawner-unknown while it has not read the spawner"
 assert_equals "$(launches)" "0" "the engine was asked to launch nothing"
 assert_equals "$(seats_on_vm)" "0" "and no seat was written"
 # The backlog a page at a time, in this run's writer order, the VM side asked again while another writer's page
@@ -286,7 +281,7 @@ for _ in $(seq 1 100); do
   page_imported || fail "vm imported the page just handed"
   binds "$PP" "${SA:0:8}" "$SA" && break
   asked_here
-  [ "$RC" = 1 ] && grep -Fq '"why":"spawner-unknown"' <<<"$OUTS" && refused_meanwhile=1
+  grep -Fq '"code":"spawner-unknown"' <<<"$OUTS" && refused_meanwhile=1
 done
 assert_equals "$refused_meanwhile" "1" "refused still while only another writer's pages have come"
 assert_equals "$(launches)" "0" "and nothing launched meanwhile"
@@ -297,7 +292,8 @@ if [ -z "${ORDER[0]:-}" ]; then
 fi
 asked_here
 assert_rc 0 "$RC" "the same call now opens the thread"
-CHILD="$(py 'import json, sys; print(json.loads(sys.argv[1].split(" ", 2)[2])["session"])' "$OUTS")"
+assert_contains "$OUTS" '"ok":true' "peer.spawn succeeded once spawner arrived"
+CHILD="$(py 'import json, sys; print(json.loads(sys.argv[1])["result"]["session"])' "$OUTS")"
 assert_equals "$(launches)" "1" "one launch"
 run_in "$VHOME/team" env CLAUDE_CODE_SESSION_ID="$CHILD" "$SMINOS" say "@${SA:0:8} up on vm"
 assert_rc 0 "$RC" "the child's tag is accepted"

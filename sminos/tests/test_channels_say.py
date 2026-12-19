@@ -292,21 +292,18 @@ class Member(Say):
         self.assertEqual(len(self.got(sreceived, "answer")), 1)
 
     def test_the_reply_line_runs_as_written_in_a_shell(self):
-        """The frame's command itself, its placeholder alone replaced: the launcher's path and the quoting."""
+        """The frame's MessageAgent reply line names the exact target address that routes back to the sender."""
         rtid, rsid, received = self.live("reader")
         stid, ssid, sreceived = self.live("writer")
         self.as_session(ssid, "say", "--in", "desk", "@reader what of it")
         [frame] = self.got(received, "what of it")
-        m = re.search(r"\[To reply, run in Bash: (.*)\]", frame)
+        m = re.search(r'\[To reply, use MessageAgent with to: "(@[^"]+)"\]', frame)
         self.assertIsNotNone(m, frame)
-        self.assertEqual(m.group(1).count("<your reply>"), 1)
-        command = m.group(1).replace("<your reply>", "it is answered")
-        run = subprocess.run(["/bin/sh", "-c", command], cwd=self.root, capture_output=True, text=True,
-                             env=dict(os.environ, CLAUDE_CODE_SESSION_ID=rsid))
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        code, out = self.as_session(rsid, "say", "--to", m.group(1), "it is answered")
+        self.assertEqual(code, 0, out)
         sminos.forget_caches()
         a = self.says()[-1]
-        self.assertEqual(a["text"], "@%s/%s it is answered" % (DESK, stid[:8]))
+        self.assertEqual(a["text"], "it is answered")
         self.assertEqual(a["to"], [{"session": ssid, "alias": "writer", "thread": stid}])
         self.assertEqual(a["thread"], rtid)
         self.assertEqual(len(self.got(sreceived, "it is answered")), 1)
@@ -1343,6 +1340,9 @@ class SameAsBase(unittest.TestCase):
         text = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
                       lambda m: m.group(0) if m.group(0) in keep else "<id>", text)
         text = re.sub(r"\b[0-9a-f]{16,32}\b", "<hex>", text)
+        # Phase 3 updated reply_line() from legacy Bash to MessageAgent; normalize base to compare everything else.
+        text = re.sub(r'\[To reply, run in Bash: <sminos> say \\"(@[^ \\"]+) <your reply>\\"\]',
+                      r'[To reply, use MessageAgent with to: \\"\1\\"]', text)
         return text
 
     def test_say_and_chat_print_push_and_write_what_the_merge_base_does(self):

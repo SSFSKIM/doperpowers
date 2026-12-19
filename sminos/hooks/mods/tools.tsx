@@ -114,11 +114,7 @@ export function formatSpawnOutcome(o: SpawnOutcome): { result: string } | { deny
     if (o.note) {
       parts.push(`Note: ${o.note}.`)
     }
-    if (o.machine) {
-      parts.push(
-        `StopThread reaches local threads only. On ${o.machine}, halt with \`devcloud vm ssh ${o.machine} -- sminos halt @${o.session}\` or retire with \`devcloud vm ssh ${o.machine} -- sminos retire ${o.session}\`.`,
-      )
-    } else if (o.address) {
+    if (o.address) {
       parts.push(`Use StopThread({ target: "${o.address}", mode: "halt" | "retire" }) to halt or retire it.`)
     }
     return { result: parts.join(' ') }

@@ -73,12 +73,10 @@ gates:
     timeout: 20
     paths: ["sminos/**", ".github/ci-kit.yml", ".github/workflows/**"]
 
-  # The other direction of the same pair: sminos/tests/test_on.py imports devcloud's `vm` parser from this tree
-  # (devcloud/driver/cli.py), and sminos/tests/test_vm_info.py reads the replies devcloud's `vm info` module
-  # (devcloud/driver/info.py) builds. A devcloud change alone runs those two files (about 20 s), not the 10-minute
-  # part they belong to, which every sminos change runs.
+  # Cross-check between devcloud's `vm info` replies (devcloud/driver/info.py) and sminos's consumer
+  # (sminos/tests/test_vm_info.py); sminos_on.py was retired in Phase 3 in favor of hub/RL2 peer RPC.
   - name: sminos-on-devcloud
-    run: python3 -B sminos/tests/test_on.py && python3 -B sminos/tests/test_vm_info.py
+    run: python3 -B sminos/tests/test_vm_info.py
     timeout: 5
     paths: ["devcloud/driver/**"]
 
