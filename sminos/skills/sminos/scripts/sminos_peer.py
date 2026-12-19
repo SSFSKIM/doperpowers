@@ -50,7 +50,7 @@ NOT_DEFAULT = ("spawn --on: this session's reach is not this machine's default (
                "machine takes that machine's default, which could be wider: nothing was spawned. Spawn it here, or "
                "from a session whose reach is the default")
 
-PEER_REF_RE = re.compile(r"[A-Za-z0-9_-]{8,128}")
+PEER_REF_RE = re.compile(r"[A-Za-z0-9_-]{16,64}")
 
 
 # ------------------------------------------------------------------ shared helpers
@@ -440,7 +440,7 @@ def unknown_words(op_id, target_ref, message):
 def _dispatch(name, args, project, session, identity, timeout):
     """One operation, one send. Only a query and an atomic fence may follow a lost reply."""
     op_id, target_ref = identity["op_id"], identity["target_ref"]
-    frame = {"t": "peer-rpc", "target": target_ref, "opId": op_id, "opCreated": identity["op_created"],
+    frame = {"t": "peer-rpc", "target": target_ref, "targetRef": target_ref, "opId": op_id, "opCreated": identity["op_created"],
              "rpc": name, "args": args, "timeoutMs": int(timeout * 1000)}
     if project:
         frame["project"] = project
@@ -537,8 +537,20 @@ def spawn_on(a, track=None, thread=None, *, op_id=None, op_created=None, target_
         sminos.die(track["said"], EXIT_LATER if code in WAITED_ON else 1)
     track["spawned"] = payload
     proj = payload["project"]
-    print("seat spawned on %s: %s/%s  [%s / %s]" % (payload["machine"], proj.get("name") or proj["id"],
+    machine = payload["machine"]
+    print("seat spawned on %s: %s/%s  [%s / %s]" % (machine, proj.get("name") or proj["id"],
           payload["alias"], payload["short"], payload["session"]), flush=True)
+    notes = []
+    placed = sminos.sibling_module("sminos_agent_threads").placement_summary(payload.get("channels"), notes)
+    if placed:
+        print("  channels: %s" % ", ".join("@" + n for n in placed), flush=True)
+    for note in notes:
+        print("sminos: %s" % note, file=sys.stderr)
+    why = payload.get("not_carried")
+    if why is not None and why != sminos.channels_module().CARRIAGE_UNREAD:
+        detail = " (%s)" % why if why in sminos.NOT_CARRIED_WORDS else ""
+        print("sminos: warning: %s filed it in %s, which %s's enrollment does not carry%s"
+              % (machine, proj.get("name") or proj["id"], machine, detail), file=sys.stderr)
     return payload
 
 
@@ -616,7 +628,7 @@ def _resolve_spawn_cwd(raw, project_id, remote, org):
     else:
         project = sminos.known_project(project_id) if project_id else None
     entry = directory.get(project_id)
-    if not entry or entry.get("kind") == "channel" or not sminos.valid_name(project_id):
+    if not entry or entry.get("kind") != "hub" or sminos.is_channel_id(project_id) or not sminos.valid_name(project_id):
         raise PeerRefusal("unknown-project", "spawn: no active hub project %s on this machine" % project_id)
     if project is None:
         # A fresh checkout need not have a project.json yet. The candidate must
@@ -630,9 +642,10 @@ def _resolve_spawn_cwd(raw, project_id, remote, org):
         if not real and remote and sminos.remote_key(origin_url(candidate)) != remote:
             continue
         choices.append(candidate)
-    if len(choices) > 1:
-        base = os.path.realpath(policy.peer_base())
-        choices = [p for p in choices if os.path.dirname(p) == base] or choices
+    if len(choices) > 1 and project.root:
+        preferred = os.path.realpath(project.root)
+        if preferred in choices:
+            choices = [preferred]
     if len(choices) > 1:
         raise PeerRefusal("ambiguous-checkout", "spawn: specify --cwd; several checkouts match: %s" % ", ".join(choices))
     if not choices:
@@ -693,7 +706,7 @@ def hold_to_channels(asked, org):
     channels = []
     for cid in asked:
         entry = directory.get(cid) if isinstance(cid, str) else None
-        if not entry or entry.get("kind") != "channel" or not sminos.is_channel_id(cid) or not entry.get("name"):
+        if not entry or entry.get("kind") != "hub" or not sminos.is_channel_id(cid) or not entry.get("name"):
             raise PeerRefusal("unknown-channel", "spawn: no active channel %s" % cid)
         known = sminos.known_project(cid)
         if known and sminos.not_carried(known, org) not in ("", sminos.LEFT_HERE):
@@ -720,7 +733,20 @@ def _exec_spawn(payload, check=False):
     if not p.get("allow_peer_rpc", True):
         return {"ok": False, "code": "peer-rpc-disabled", "message": "peer-rpc is disabled on this machine"}
     try:
-        channels = hold_to_channels(args.get("channels", []), org)
+        raw_channels = args.get("channels")
+        raw_channel = args.get("channel")
+        if raw_channels is not None and raw_channel is not None:
+            norm_ch = [raw_channel] if isinstance(raw_channel, str) else raw_channel
+            if raw_channels != norm_ch:
+                raise PeerRefusal("bad-shape", "spawn: conflicting channel and channels fields")
+            asked_channels = raw_channels
+        elif raw_channels is not None:
+            asked_channels = raw_channels
+        elif raw_channel is not None:
+            asked_channels = [raw_channel] if isinstance(raw_channel, str) else raw_channel
+        else:
+            asked_channels = []
+        channels = hold_to_channels(asked_channels, org)
         cwd = _resolve_spawn_cwd(args.get("cwd"), payload.get("project"), args.get("remote") or args.get("origin"), org)
         alias = args.get("alias") or sminos.auto_alias(args.get("brief") or "", group=sminos.derive_group(cwd), cwd=cwd)
         by = args.get("by")
@@ -849,6 +875,9 @@ def _exec_stop(payload):
                 ended = sminos._retire_one(seat, purge, sid, how, thread_id=tid, guard=recheck)
                 if ended != tid:
                     raise PeerRefusal("unknown", "could not confirm the thread ended")
+                if sminos.process_holds(sid) != (False, True):
+                    return {"ok": False, "code": "unknown", "uncertain": True,
+                            "message": "thread ended but could not confirm the session process stopped"}
         result = {"mode": mode, "session": sid, "thread": tid, "alias": seat["alias"],
                   "machine": sminos.enrollment()["machine"], "purged": purge}
         write_phase(op, "peer.stop", "completed", result=result, **pins)
@@ -856,7 +885,10 @@ def _exec_stop(payload):
             sminos.board_after_end(ended, "purged" if purge else "retired")
         return {"ok": True, "result": result}
     except PeerRefusal as r:
-        return {"ok": False, "code": r.code, "message": r.message}
+        out = {"ok": False, "code": r.code, "message": r.message}
+        if r.code == "unknown":
+            out["uncertain"] = True
+        return out
     except SystemExit as exc:
         words = said_last(err.getvalue())[1] or "stop exited %s" % exc.code
         code = "changed" if "changed" in words or "left seat" in words else "failed"

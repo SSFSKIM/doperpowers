@@ -368,6 +368,12 @@ def scope_op(op_id, peer=None):
     return "peer:%s:%s" % (peer, op_id) if peer else op_id
 
 
+def loose_key(nonce, peer=None):
+    """Disjoint key for loose refusals and sent_here: bare nonce for device RPCs (which never hold `:`),
+    `peer:<ref>:<nonce>` for peer-machine RPCs."""
+    return "peer:%s:%s" % (peer, nonce) if peer else nonce
+
+
 def raw_op_id(key, entry=None):
     """Recover the un-prefixed wire `opId` from a ledger key and entry."""
     if isinstance(entry, dict) and isinstance(entry.get("opId"), str):
@@ -560,7 +566,8 @@ class Ledger:
         self.entries = {n: e for n, e in before.items()
                         if isinstance(e.get("at"), (int, float)) and e["at"] >= cutoff}
         os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
-        sminos.write_json(self.path, self.entries)
+        has_peer = any(k.startswith("peer:") for k in self.entries) or any(k.startswith("peer:") for k in before)
+        sminos.write_json(self.path, self.entries, durable=has_peer)
         for op in before.keys() - self.entries.keys():
             if before[op].get("rpc") in PEER_RPCS:
                 with contextlib.suppress(OSError):
@@ -862,8 +869,8 @@ class Rpcs:
             if op in self.flight:
                 self.flight[op]["nonce"] = nonce   # what the worker's claim, or its refusal, is kept under
             if known is not None:
-                self.sent_here.discard((peer_of(rpc) or "", known.get("nonce", op)))
-                self.sent_here.discard((peer_of(rpc) or "", nonce))
+                self.sent_here.discard(loose_key(known.get("nonce", op), peer_of(rpc)))
+                self.sent_here.discard(loose_key(nonce, peer_of(rpc)))
                 self.ledger.acked(op, False, nonce)
             return
         born = op_created_of(rpc)
@@ -957,7 +964,7 @@ class Rpcs:
             peer is not None and isinstance(nonce, str) and bool(OP_ID_RE.fullmatch(nonce)))
         if not nonce_ok or not isinstance(pid, str):
             return
-        self.loose[(peer or "", nonce)] = (pid, failed(code, message), self.clock(), op if isinstance(op, str) else None, peer)
+        self.loose[loose_key(nonce, peer)] = (pid, failed(code, message), self.clock(), op if isinstance(op, str) else None, peer)
 
     def keep(self, rpc, outcome):
         """A refusal at admission, from freshness on: the op's one answer,
@@ -988,7 +995,7 @@ class Rpcs:
         nonce, peer, raw = frame.get("nonce"), peer_of(frame), frame.get("opId")
         if not isinstance(nonce, str) or ("peer" in frame and not peer):
             return
-        key = (peer or "", nonce)
+        key = loose_key(nonce, peer)
         if key in self.loose:
             if not peer or self.loose[key][3] == raw:
                 del self.loose[key]
@@ -1355,7 +1362,7 @@ class Rpcs:
                 else:
                     nonce, pid, outcome, op = data
                     peer = None
-                self.loose[(peer or "", nonce)] = (pid, outcome, self.clock(), op, peer)
+                self.loose[loose_key(nonce, peer)] = (pid, outcome, self.clock(), op, peer)
             elif kind == "unwritten":
                 nonce, outcome = data
                 self.unwritten[nonce] = outcome
@@ -1640,16 +1647,16 @@ class Rpcs:
             nonce = e.get("nonce", op)
             peer = peer_of(e)
             if "outcome" in e and not e.get("acked") and (peer is not None or e.get("project") in pids) \
-                    and (again or (peer or "", nonce) not in self.sent_here):
+                    and (again or loose_key(nonce, peer) not in self.sent_here):
                 wire_op = raw_op_id(op, e) if "nonce" in e else None
                 out.append(self.result_frame(e["project"], wire_op, nonce, e["outcome"], peer=peer))
         now = self.clock()
         for key, entry in list(self.loose.items()):
-            _, nonce = key
             pid, outcome, at, op, peer = entry
+            nonce = key.rsplit(":", 1)[1] if peer is not None else key
             if now - at > LOOSE_S:
                 del self.loose[key]
-            elif (peer is not None or pid in pids) and (again or (peer or "", nonce) not in self.sent_here):
+            elif (peer is not None or pid in pids) and (again or key not in self.sent_here):
                 out.append(self.result_frame(pid, op, nonce, outcome, peer=peer))
         return out
 
@@ -1683,7 +1690,7 @@ class Rpcs:
         flight until `delivered` or the next stream's `reset`."""
         for f in frames:
             if f.get("t") == "rpc-result":
-                self.sent_here.add((peer_of(f) or "", f["nonce"]))
+                self.sent_here.add(loose_key(f["nonce"], peer_of(f)))
             else:
                 self.flying[id(f)] = f
 
@@ -1782,8 +1789,6 @@ def peer_spawned(op, e):
     if (phase.get("phase") == "completed" and isinstance(result, dict) and phase.get("session")
             and phase["session"] == result.get("session")):
         return done(result)
-    if phase.get("phase") in ("launching", "launched"):
-        return failed("interrupted", "peer.spawn interrupted before completion; inspect host before retrying")
     return None
 
 
@@ -1791,30 +1796,51 @@ def peer_stopped(op, e):
     phase = sminos.sibling_module("sminos_peer").read_phase(op, "peer.stop")
     if not phase or any(k not in e or phase.get(k) != e[k] for k in ("project", "session", "thread", "mode", "purge")):
         return None
-    if phase.get("phase") == "completed" and isinstance(phase.get("result"), dict):
-        result = phase["result"]
-        return done(result) if result.get("purged") is e["purge"] else None
-    if phase.get("phase") != "stopping" or e["purge"]:
+    sid, tid, mode = e["session"], e["thread"], e["mode"]
+    completed = phase.get("phase") == "completed" and isinstance(phase.get("result"), dict)
+    if mode == "retire":
+        if completed:
+            result = phase["result"]
+            return done(result) if result.get("purged") is e["purge"] else None
+        if phase.get("phase") != "stopping" or e["purge"]:
+            return None
+        if sminos.process_holds(sid) != (False, True):
+            return None
+        seats, unread = sminos.seats_strictly()
+        if unread:
+            return None
+        seat = next((s for s in seats if s["current"] == sid and s["seat_id"] == tid), None)
+        if seat is None or sminos._canonical_thread_id(sid, seat=seat) != tid:
+            return None
+        proj = sminos.seat_project(seat, fresh=True)
+        if proj is None or proj.id != e["project"]:
+            return None
+        threads = sminos.threads_module()
+        rec = threads.get(tid)
+        if seat.get("status") != "retired" and not (rec and rec["current"] == sid and threads.record_ended(rec)):
+            return None
+        enrolled = sminos.enrollment()
+        return done({"mode": mode, "thread": tid, "session": sid, "alias": seat["alias"], "purged": False,
+                     "machine": enrolled["machine"] if enrolled else sminos.host_name()})
+    if mode != "halt":
+        return None
+    if phase.get("phase") not in ("stopping", "completed"):
         return None
     seats, unread = sminos.seats_strictly()
     if unread:
         return None
-    sid, tid, mode = e["session"], e["thread"], e["mode"]
     seat = next((s for s in seats if s["current"] == sid and s["seat_id"] == tid), None)
     if seat is None or sminos._canonical_thread_id(sid, seat=seat) != tid:
         return None
     proj = sminos.seat_project(seat, fresh=True)
     if proj is None or proj.id != e["project"]:
         return None
-    if mode == "halt":
-        if sminos.process_holds(sid) != (False, True) or sminos.state(seat) not in ("stopped", "gone"):
-            return None
-    elif mode == "retire":
-        threads = sminos.threads_module()
-        rec = threads.get(tid)
-        if seat.get("status") != "retired" and not (rec and rec["current"] == sid and threads.record_ended(rec)):
-            return None
-    else:
+    if sminos.process_holds(sid) != (False, True) or sminos.state(seat) not in ("stopped", "gone"):
+        return None
+    if completed:
+        result = phase["result"]
+        if result.get("purged") is e["purge"]:
+            return done(result)
         return None
     enrolled = sminos.enrollment()
     return done({"mode": mode, "thread": tid, "session": sid, "alias": seat["alias"], "purged": False,

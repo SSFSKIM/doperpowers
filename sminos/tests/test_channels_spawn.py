@@ -161,7 +161,7 @@ class Placed(Spawns):
         code, out = self.cli("help")
         self.assertEqual(code, 0, out)
         flat = " ".join(out.split())
-        for said in ("--channel CH", "--no-channel", "--agent NAME", "--on <vm>",
+        for said in ("--channel CH", "--no-channel", "--agent NAME", "--on <machine>",
                      "--pools records untagged in every channel whose pool holds this machine",
                      "sminos channel create <name>"):
             self.assertIn(said, flat)

@@ -237,4 +237,10 @@ Terms:
 
 ## Outcomes & Retrospective
 
-Pending.
+Implemented across both repositories on branch `sminos-phase3-hub-rpc` (`MAWS` head `e0b04e50d` + `doperpowers` Track B), verified against all binding contracts (C1–C5) and acceptance checks (A1–A5), with A6 live production rollout explicitly held for human review and deployment order (`MAWS` / `desk-hub` first, then `doperpowers`).
+
+**Key findings caught by independent review and CI before PR:**
+- Cross-repo channel directory wire alignment (`org-directory.ts` / `keep_org()` emit channels as `kind: "hub"` identified by `is_channel_id()`, not `kind: "channel"`), caught independently by both repo reviewers.
+- Explicit `targetRef` pinning on initial `peer-rpc` action frames so a disappeared ref never falls back to a same-named machine, plus `certs_owed` retry delivery on `Registry`'s alarm for dropped certificate retirement pushes.
+- Disjoint `loose_key(nonce, peer)` preserving bare device nonces while isolating peer-machine nonces/acks, crash-durable peer ledger commits, revalidation of pinned seat & process absence on `halt`/`retire` reconciliation, and keeping `launching`/`launched` phases open through `SPAWN_TRACE_S` so surviving isolated executors can finish cleanly.
+- Synced `rl10-conversation.json` across `MAWS` (`e0b04e50d`, blob `2b070ec68`) and `doperpowers` for `"peer-rpc"` RL10 capability parity.
