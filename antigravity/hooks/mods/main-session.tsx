@@ -761,9 +761,8 @@ const SMINOS_TOOLS: Record<string, McpToolDef> = {
       type: 'object',
       properties: {
         prompt: { type: 'string', description: 'Initial task prompt for the new persistent thread.' },
-        name: { type: 'string', description: 'Optional alias (letters, digits, - and _). Omitted: derived from brief or opaque thread-<hex>.' },
-        brief: { type: 'string', description: 'Optional short human-readable summary / in-charge line.' },
-        host: { type: 'string', description: 'Optional target machine name (omitted or local machine -> local; live enrolled devcloud VM -> remote). Use ListEnv to inspect available hosts.' },
+        name: { type: 'string', description: 'Optional short alias (letters, digits, - and _), e.g. "auth-fix". Omitted: opaque thread-<hex>.' },
+        host: { type: 'string', description: 'Optional target machine name (omitted or current machine -> local; another live enrolled machine -> remote). Use ListEnv to inspect available hosts.' },
         cwd: { type: 'string', description: 'Optional working directory (for remote hosts, an absolute path or ~/... on that host).' },
         worktree: {
           anyOf: [{ type: 'boolean' }, { type: 'string' }],
@@ -771,9 +770,8 @@ const SMINOS_TOOLS: Record<string, McpToolDef> = {
         },
         channel: {
           anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
-          description: 'Optional explicit declared channel(s) to place the new thread in. Mutually exclusive with no_channel.',
+          description: 'Optional declared channel(s) to place the new thread in. Omitted: inherits your single active channel. Pass [] to opt out of inheriting.',
         },
-        no_channel: { type: 'boolean', description: 'Opt out of inheriting your single active channel. Mutually exclusive with channel.' },
         model: { type: 'string', description: 'Optional Claude model id or alias.' },
         effort: { type: 'string', description: 'Optional reasoning effort level (low, medium, high, xhigh, max).' },
         agent: { type: 'string', description: 'Optional registered agent definition name (e.g. doperpowers:plan-executor).' },

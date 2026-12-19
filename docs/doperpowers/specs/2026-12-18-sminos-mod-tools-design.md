@@ -5,7 +5,7 @@
 Give Claude Code sessions first-class, structured tools for persistent thread spawning, unified agent/peer messaging, discovery, search, and lifecycle control — eliminating Bash shell-quoting hazards, inline `@tag` collisions, and engine tool workarounds — while keeping native `Agent` for short-lived subagents and native `TaskStop` / `end_run` for subagent/shell/monitor teardown.
 
 After this change lands, in any session where the `sminos` mod loads:
-- **Spawning (`SpawnThread`, eager):** Any main session or authorized subagent can spawn a fresh persistent sminos thread (locally or onto an existing enrolled devcloud VM) with structured `name`, `brief`, `host`, `cwd`, `worktree`, `channel` / `no_channel`, `model`, `effort`, and `agent` inputs, receiving either the new thread's `@address` immediately (with durable unacknowledged-result fallback if the turn aborts before delivery) or an `accepted` handle whose outcome arrives by message even if the calling turn is interrupted. Native `Agent` remains for short-lived subagents, with a one-sentence `tool.describe` pointer to `SpawnThread`.
+- **Spawning (`SpawnThread`, eager):** Any main session or authorized subagent can spawn a fresh persistent sminos thread (locally or onto another live enrolled machine) with structured `name`, `host`, `cwd`, `worktree`, `channel` (`[]` opts out of inheriting), `model`, `effort`, and `agent` inputs, receiving either the new thread's `@address` immediately (with durable unacknowledged-result fallback if the turn aborts before delivery) or an `accepted` handle whose outcome arrives by message even if the calling turn is interrupted. Native `Agent` remains for short-lived subagents, with a one-sentence `tool.describe` pointer to `SpawnThread`.
 - **Messaging (`MessageAgent`, eager — replacing hidden `SendMessage`):** One compact two-field (`{ to, message }`), opaque-body messaging tool handles local subagents (by id, name, `"main"`, and `"parent"` so nested subagents can message their immediate parent or siblings with native `<agent-message from="...">` attribution and ended-subagent revival) as well as sminos threads, multi-recipient lists, broadcasts (`"@all"`, `"@<channel-or-project>/all"`, `"@here"`, `"@org"`), passive log notes (`"@log"`, `"@<channel>/log"`), channels (`"@<channel>/<alias>"`), and cross-session subagent delivery (`@<log>/<session-uuid>.<agentId>` via `peer-tell`, reviving ended subagents from disk with crash-safe at-most-once handoff). Native `SendMessage` is hidden from every loop via `tool.offer`.
 - **Discovery & search (deferred behind `ToolSearch`):**
   - `AgentRegistry` replaces `ListAgents` (removed via `tool.list`): lists live threads/sessions, subagents (self or another thread's), channels, and `who` lookups, with every row carrying an address `MessageAgent` accepts directly.
@@ -116,13 +116,12 @@ Validation & routing rules (checked **before** any send runs):
 
 Schema (`inputSchema`):
 - `prompt`: `string` (required, non-empty — initial task passed on stdin).
-- `name`: `string` (optional alias; omitted → Phase 1's `--brief` slug + 4 hex or opaque `thread-<6-hex>`, never derived from `prompt`).
-- `brief`: `string` (optional short human-readable summary / in-charge line).
-- `host`: `string` (optional target machine name; omitted or self → local; live enrolled devcloud VM → `sminos_on.spawn_on`; `"new"` → refused pointing to `devcloud vm up --enroll`; retired/unknown/other Mac → refused clearly naming why).
+- `name`: `string` (optional short alias; omitted → opaque `thread-<6-hex>`, never derived from `prompt`).
+- `host`: `string` (optional target machine name; omitted or self → local; another live enrolled machine → remote (`sminos_on.spawn_on` for devcloud VMs in Phase 2, hub RPC across Macs and VMs in Phase 3); `"new"` → refused pointing to `devcloud vm up --enroll`; retired/unknown/unroutable Mac → refused clearly naming why).
 - `cwd`: `string` (optional working directory).
 - `worktree`: `boolean | string` (optional — `true` creates a sminos-managed worktree named after the thread's resolved alias; a string names the worktree explicitly; managed by Phase 1's `sminos_worktrees.py`).
-- `channel`: `string | string[]` (optional explicit channel(s); mutually exclusive with `no_channel: true`).
-- `no_channel`: `boolean` (optional — opt out of Phase 1's default single-channel inheritance; maps to `--no-channel`).
+- `channel`: `string | string[]` (optional declared channel(s); omitted → inherit caller's single active channel; `[]` → opt out of inheriting via `--no-channel`).
+- *(Dropped from earlier draft on human review: `brief` removed from `SpawnThread` — `name` gives an immediate readable label and background `derive` owns `works on:`; `no_channel` folded into `channel: []`.)*
 - `model`: `string` (optional), `effort`: `string` (optional), `agent`: `string` (optional — maps to Phase 1's `--agent <name>`).
 
 Execution, ack-recovery, & wire-version invariants:
@@ -256,7 +255,7 @@ Every check below is run against the finished branch before PR creation (hermeti
   - Event-driven daemon (`sminos_loop.py` / `sminos_members.py`) delivers both self-session subagent messages and `SPAWN_MARK` outcome events identically to the tick loop (`sminos_daemon.py`).
   - Thin executor (`SMINOS_THIN_TRACE`) serves `say --to` with `.agent` tags and `--from-agent`, propagating `agent_paths` cleanly.
 - **A5. `SpawnThread` (hermetic + mod tests):**
-  - Local spawn returns `started` with unambiguous `@address`, fresh thread identity, optional alias (slug from `brief` or `thread-<6-hex>`, never from `prompt`), `worktree: true | "<name>"` (via `sminos_worktrees.py`), default single-channel inheritance + `no_channel` + explicit `channel`, and `--agent`.
+  - Local spawn returns `started` with unambiguous `@address`, fresh thread identity, optional alias (or opaque `thread-<6-hex>`, never from `prompt`), `worktree: true | "<name>"` (via `sminos_worktrees.py`), default single-channel inheritance + `channel: []` opt-out + explicit `channel`, and `--agent`.
   - Two-phase fast-return ack: an acknowledged fast `started` outcome emits zero duplicate messages; an interrupted/unacknowledged fast `started` outcome (hook aborted before `thread-ack`) is recovered by `duty()` after `ack_deadline` and delivered once via `SPAWN_MARK`.
   - Slow/remote spawn returns `accepted` within `--within`, worker survives hook abort (`setsid=True`), and worker or `duty()` (in both `sminos_daemon.py` and `sminos_loop.py`) delivers one idempotent `SPAWN_MARK` outcome (or `unknown` with inspection hints on dead worker, never auto-retrying).
   - Subagent spawn sets thread `report_to` to the subagent's agent address, withholds `by_agent` wherever `spawnerSession` is withheld, and uses `sminos_on.py` `v: 2` on remote VM spawns (verified that a Phase 1 `v: 1`-only VM parser rejects `v: 2` before launch instead of silently dropping agent provenance).

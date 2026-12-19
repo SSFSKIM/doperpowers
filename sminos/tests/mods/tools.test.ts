@@ -315,19 +315,32 @@ describe('SpawnThread', () => {
 
   test('refuses explicit blank or malformed launch options before invoking the CLI', async () => {
     const { $, runs } = mockEngine()
-    for (const key of ['name', 'brief', 'host', 'cwd', 'model', 'effort', 'agent']) {
+    for (const key of ['name', 'host', 'cwd', 'model', 'effort', 'agent']) {
       for (const value of ['  ', 42]) {
         expect(denyOf(await runSpawnThread($, { prompt: 'Work', [key]: value }))).toContain(key)
       }
     }
     expect(denyOf(await runSpawnThread($, { prompt: 'Work', worktree: '  ' }))).toContain('worktree')
-    for (const channel of [' ', [], ['ops', '  '], ['ops', 42]]) {
+    for (const channel of [' ', true, false, 42, ['ops', '  '], ['ops', 42]]) {
       expect(denyOf(await runSpawnThread($, { prompt: 'Work', channel }))).toContain('channel')
     }
     expect(runs).toHaveLength(0)
   })
 
-  test('refuses plan mode, unaddressable subagent, host: "new", and channel+no_channel', async () => {
+  test('maps channel: [] to --no-channel and explicit channels to --channel', async () => {
+    const accepted = { exitCode: 0, stdout: JSON.stringify({ outcome: 'accepted', request: 'req1', alias: 'w' }) + '\n' }
+    const engNone = mockEngine({ proc: [accepted] })
+    okOf(await runSpawnThread(engNone.$, { prompt: 'hi', channel: [] }))
+    expect(engNone.runs[0]!.argv).toContain('--no-channel')
+    expect(engNone.runs[0]!.argv).not.toContain('--channel')
+
+    const engSome = mockEngine({ proc: [accepted] })
+    okOf(await runSpawnThread(engSome.$, { prompt: 'hi', channel: ['ops', 'rel'] }))
+    expect(engSome.runs[0]!.argv).not.toContain('--no-channel')
+    expect(engSome.runs[0]!.argv.filter((a) => a === '--channel')).toHaveLength(2)
+  })
+
+  test('refuses plan mode, unaddressable subagent, and host: "new"', async () => {
     const planEng = mockEngine({ mode: 'plan' })
     expect(denyOf(await runSpawnThread(planEng.$, { prompt: 'hi' }))).toContain('plan mode')
 
@@ -336,7 +349,6 @@ describe('SpawnThread', () => {
 
     const normal = mockEngine()
     expect(denyOf(await runSpawnThread(normal.$, { prompt: 'hi', host: 'new' }))).toContain('devcloud vm up --enroll')
-    expect(denyOf(await runSpawnThread(normal.$, { prompt: 'hi', channel: 'ops', no_channel: true }))).toContain('cannot be combined')
   })
 })
 

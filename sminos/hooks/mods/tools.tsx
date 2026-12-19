@@ -68,12 +68,10 @@ function combinedOutput(r: { exitCode: number; stdout: string; stderr: string },
 type SpawnThreadInput = {
   prompt?: unknown
   name?: unknown
-  brief?: unknown
   host?: unknown
   cwd?: unknown
   worktree?: unknown
   channel?: unknown
-  no_channel?: unknown
   model?: unknown
   effort?: unknown
   agent?: unknown
@@ -160,7 +158,7 @@ export async function runSpawnThread($: EngineInterface, e: SpawnThreadInput, si
     return { deny: 'SpawnThread requires a non-empty prompt.' }
   }
   const argv: string[] = [cli($), 'spawn', '--thread', '--within', String(THREAD_WITHIN_S)]
-  for (const key of ['name', 'brief', 'host', 'cwd', 'model', 'effort', 'agent'] as const) {
+  for (const key of ['name', 'host', 'cwd', 'model', 'effort', 'agent'] as const) {
     const value = e[key]
     if (value === undefined) continue
     if (typeof value !== 'string' || !value.trim()) {
@@ -178,20 +176,25 @@ export async function runSpawnThread($: EngineInterface, e: SpawnThreadInput, si
     argv.push('--worktree', e.worktree.trim())
   }
   if (e.channel !== undefined) {
-    if (e.no_channel === true) {
-      return { deny: 'SpawnThread: channel and no_channel cannot be combined.' }
-    }
-    const channels = Array.isArray(e.channel) ? e.channel : [e.channel]
-    if (!channels.length) return { deny: 'SpawnThread: channel cannot be empty.' }
-    for (const channel of channels) {
-      if (typeof channel !== 'string' || !channel.trim()) {
-        return { deny: 'SpawnThread: channel entries must be non-empty strings.' }
+    if (Array.isArray(e.channel)) {
+      if (e.channel.length === 0) {
+        argv.push('--no-channel')
+      } else {
+        for (const channel of e.channel) {
+          if (typeof channel !== 'string' || !channel.trim()) {
+            return { deny: 'SpawnThread: channel entries must be non-empty strings.' }
+          }
+          argv.push('--channel', channel.trim())
+        }
       }
-      argv.push('--channel', channel.trim())
+    } else if (typeof e.channel === 'string') {
+      if (!e.channel.trim()) {
+        return { deny: 'SpawnThread: channel cannot be blank (pass [] to opt out of inheriting).' }
+      }
+      argv.push('--channel', e.channel.trim())
+    } else {
+      return { deny: 'SpawnThread: channel must be a non-empty string, an array of channel names, or [] to opt out of inheriting.' }
     }
-  }
-  if (e.no_channel === true) {
-    argv.push('--no-channel')
   }
   if (e.agentId !== undefined) {
     argv.push('--subagent', e.agentId)

@@ -24104,8 +24104,8 @@ def guide_text(session, launch, source="", title="", tools=False):
         ' cross-session ("@alias", "@project/short", "@channel/alias", "@project/<uuid>.<agent>", or array),'
         ' broadcast ("@all", "@<channel-or-project>/all", "@here", "@org"), or passive log ("@log", "@<channel>/log").'
         ' Reply to incoming peer frames with MessageAgent({ to: "<@tag>", message: "..." }).',
-        "  SpawnThread     starts a fresh persistent peer thread (local or existing devcloud VM, optional worktree,"
-        " brief, channel/no_channel, model, effort, agent); use Agent for short-lived subagents.",
+        "  SpawnThread     starts a fresh persistent peer thread (local or another enrolled machine, optional name,"
+        " worktree, channel, model, effort, agent); use Agent for short-lived subagents.",
         "  AgentRegistry   (deferred, replaces ListAgents) lists threads, subagents, channels, and `who` lookups"
         " with copyable @ addresses.",
         "  ListEnv         (deferred) lists spawnable machines and environments.",
