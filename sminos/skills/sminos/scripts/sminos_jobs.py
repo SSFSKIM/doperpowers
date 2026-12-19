@@ -580,6 +580,78 @@ def task_rows(path, task):
         mm.close()
 
 
+# The three ways a row names a task (task_rows' needles), as patterns over every id of TASK_ID's shape: one pass of
+# each finds every task's rows. Its class holds no quote, backslash, comma or space, so on a JSON line a match is the
+# same whole string, element or note `mm.find` of one id's needle finds, and no match hides another.
+_NAMED_AS = tuple(re.compile(p.encode() % TASK_ID.encode()) for p in ('"%s"', "<task-id>%s</task-id>", "Task %s, "))
+_ID_SHAPE = re.compile(TASK_ID)
+
+
+def _lines_naming(mm, pattern, wanted):
+    """{value: {(start, end)}}: the lines of `mm` where `pattern`'s group names a value in `wanted`."""
+    out = {}
+    for m in pattern.finditer(mm):
+        value = m.group(1).decode()
+        if value in wanted:
+            i = m.start()
+            end = mm.find(b"\n", i)
+            out.setdefault(value, set()).add((mm.rfind(b"\n", 0, i) + 1, len(mm) if end < 0 else end))
+    return out
+
+
+def task_rows_by(path, tasks):
+    """{task: task_rows(path, task)} for every task in `tasks`, read in one pass of the file per way a row names a
+    task rather than one per task: a long loop starts hundreds of tasks, and a search of its file per task and
+    needle made `list --subagents` of such a session take minutes."""
+    tasks = set(tasks)
+    if not tasks:
+        return {}
+    try:
+        with open(path, "rb") as f:
+            if os.fstat(f.fileno()).st_size == 0:
+                return {t: [] for t in tasks}
+            mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    except (OSError, ValueError):
+        return {t: [] for t in tasks}
+    try:
+        rows = {}
+
+        def take(spans):
+            for span in spans - rows.keys():
+                line = mm[span[0]:span[1]]
+                row = None
+                if not line.startswith(REQUEST_RECORD):
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        pass
+                rows[span] = row if isinstance(row, dict) and (_str(row.get("uuid"))
+                                                               or queued_notice(row) is not None) else None
+
+        spans = {t: set() for t in tasks}
+        for pattern in _NAMED_AS:
+            for task, found in _lines_naming(mm, pattern, tasks).items():
+                spans[task] |= found
+        take(set().union(*spans.values()))
+        calls = {}
+        for task in tasks:
+            for span in spans[task]:
+                if rows[span] is not None:
+                    for i in _task_calls(rows[span], task):
+                        calls.setdefault(i, set()).add(task)
+        shaped = {i for i in calls if _ID_SHAPE.fullmatch(i)}
+        found = _lines_naming(mm, _NAMED_AS[0], shaped) if shaped else {}
+        for i in calls.keys() - shaped:
+            found[i] = _lines_holding(mm, ('"%s"' % i).encode())
+        for i, lines in found.items():
+            take(lines)
+            for task in calls[i]:
+                spans[task] |= lines
+        return {t: [rows[span] for span in sorted(spans[t]) if rows[span] is not None] for t in tasks}
+    finally:
+        mm.close()
+
+
 def rows_naming(path, agents, tools):
     """The rows of one loop's transcript that name any of these agent ids (as a whole JSON string, or a
     notification's task id) or calls (their toolUseId), in file order: every row `agent_outcome` reads for
