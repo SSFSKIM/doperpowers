@@ -84,7 +84,7 @@ export const AGENT_REGISTRY_SCHEMA = {
     },
     filter: {
       type: 'string',
-      description: 'Case-insensitive whitespace-separated keyword filter over alias, short id, repo, branch, and work.',
+      description: 'Case-insensitive whitespace-separated keyword filter over alias, short id, repo, branch, and work (for subagents: id, name, type, model, and task).',
     },
   },
   additionalProperties: false,

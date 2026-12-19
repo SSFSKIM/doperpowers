@@ -447,6 +447,17 @@ describe('MessageAgent', () => {
     expect(shown).not.toContain('ada0a29f5443c52d9')
     expect(shown).toContain('"main session"')
     expect(shown).toContain('" — queued for its next turn"')
+
+    // A row with no record of its call (a reload, a resume) names a subagent this process still knows the same way,
+    // and one it does not know as written.
+    const reloaded = { to: ['ada0a29f5443c52d9', 'agone0000000000000'], message: 'pause C3' }
+    const unrecorded = JSON.stringify(
+      await draw.fn($u, { component: 'ToolUse', surface: 'terminal', props: { ...props, tool_use_id: 'toolu_unrecorded', input: reloaded, output: '' } }, async () => null),
+    )
+    expect(unrecorded).toContain('"Palladion C3 authoring owner"')
+    expect(unrecorded).toContain('" (general-purpose)"')
+    expect(unrecorded).not.toContain('ada0a29f5443c52d9')
+    expect(unrecorded).toContain('"agone0000000000000"')
   })
 
   test('the @ addresses go to sminos with --json, and each takes its own entry of the report however it was spelled', async () => {

@@ -23390,8 +23390,15 @@ def cmd_subagents(a):
     # Every agent's state only where the output carries it: the default view derives the live ones alone.
     counts = view.counts() if a.json or (a.all and a.done is None) else None
     ended = []
+    # AgentRegistry's filter (sminos_registry), set on the parsed arguments, never on the command line: every agent of
+    # the tree whose id, name, type, model or task holds each word, as flat rows.
+    words = [w.lower() for w in getattr(a, "words", None) or []]
     if a.done is not None:
         agents = view.done(a.done)
+    elif words:
+        agents = [dict(e, depth=0) for e in view.tree(every=True)
+                  if all(w in " ".join(str(e.get(k) or "") for k in ("agentId", "name", "type", "model", "description")).lower()
+                         for w in words)]
     else:
         agents = view.tree(every=a.all or a.json, depth=a.depth)
         if counts is None:
@@ -23434,15 +23441,18 @@ def cmd_subagents(a):
     else:
         header = V.counts_line(counts) if a.all else V.active_line(view.active_counts())
         print((whose + " " if not inspection else "  ") + header
-              + ("" if scope["live"] else " — the session runs no process"))
+              + ("" if scope["live"] else " — the session runs no process")
+              + (", those matching %r, whatever their state:" % " ".join(words) if words else ""))
         lines = V.tree_lines(agents, ended)
         if lines:
             print("\n".join(lines))
+        elif words and view.agents:
+            print("  (none matches)")
         elif not view.agents:
             print("  (no subagents in session %s: %s)" % (session[:8], view.dir or "no transcript"))
         else:
             print("  (none is live)")
-        done = 0 if a.all else view.done_count(ended)
+        done = 0 if a.all or words else view.done_count(ended)
         if done:
             print("  %s — sminos list --subagents%s --done 10" % (V.done_line(done), " " + member if member else ""))
     for n in view.notes:

@@ -14,8 +14,9 @@ import { parseSpecialDestination, parseSubagentAddress } from './tools-schema'
  * --json` gives (`SayReport`: one an input tag, in order, so an address by
  * short id or uuid has its own outcome too). A row with no record (drawn
  * after a reload or a resume) reads the result text, whose lines open with
- * the tag that named a recipient otherwise than its alias, and says no
- * outcome it cannot attribute.
+ * the tag that named a recipient otherwise than its alias, says no outcome
+ * it cannot attribute, and names a local recipient from the agents this
+ * process knows when it draws (none after a resume).
  *
  * Recipients by name: an @ address by the name it ends in, with what it is (a
  * thread and the project or channel it names, a cross-session subagent, a
@@ -92,7 +93,7 @@ export function addressed(raw: string): Addressed {
 }
 
 /** A recipient as written, before any outcome: an @ address as `addressed` names it, a local name as it is. */
-const plain = (raw: string): Recipient => {
+export const plain = (raw: string): Recipient => {
   if (!raw.startsWith('@')) return { name: raw === 'main' ? 'main session' : raw }
   const { match: _match, special: _special, ...recipient } = addressed(raw)
   return recipient
@@ -293,7 +294,7 @@ const tosOf = (input: { to?: unknown }) =>
  * MessageAgent's own words (`failed:`, `failed or uncertain:`, `Outcome
  * uncertain:`), a failure no local recipient's being the @ addresses' run's.
  */
-function fromResult(tos: readonly string[], text: string): Recipient[] {
+function fromResult(tos: readonly string[], text: string, named: (raw: string) => Recipient): Recipient[] {
   const lines = text.split('\n').map((line) => line.trim())
   const locals = tos.filter((raw) => !raw.startsWith('@'))
   const targets = tos.filter((raw) => raw.startsWith('@'))
@@ -315,7 +316,7 @@ function fromResult(tos: readonly string[], text: string): Recipient[] {
   let target = 0
   return tos.map((raw) => {
     if (raw.startsWith('@')) return said[target++]!
-    const recipient = plain(raw)
+    const recipient = named(raw)
     const failure = failedLocal.get(raw)
     if (failure !== undefined) return { ...recipient, status: cut(failure), isFailed: true }
     const reply = isAligned ? answers[answer++] : undefined
@@ -326,11 +327,14 @@ function fromResult(tos: readonly string[], text: string): Recipient[] {
 /**
  * What a MessageAgent row draws, from the call as the row has it (its input;
  * its result, the text the model read; whether it runs, errored or was cut)
- * and the call's record where this process ran it.
+ * and the call's record where this process ran it. A row with no record
+ * names a local recipient by `named` (the agents this process knows now),
+ * else as written.
  */
 export function messageView(
   props: { input: unknown; output?: unknown; isRunning: boolean; isErrored: boolean; isInterrupted?: boolean },
   delivery?: Delivery,
+  named: (raw: string) => Recipient = plain,
 ): MessageView {
   const input = (typeof props.input === 'object' && props.input !== null ? props.input : {}) as { to?: unknown; message?: unknown }
   const tos = tosOf(input)
@@ -338,13 +342,13 @@ export function messageView(
   const preview = cut(body.split('\n').find((line) => line.trim() !== '') ?? '', PREVIEW_MAX)
   const text = props.output === undefined ? '' : textOf(props.output)
   const headline = (rs: readonly Recipient[]) => (rs.length === 1 ? rs[0]!.name : rs.length === 0 ? '(no recipient)' : `${rs.length} recipients`)
-  const bare = delivery?.recipients.map(({ name, detail }) => ({ name, ...(detail !== undefined && { detail }) })) ?? tos.map(plain)
+  const bare = delivery?.recipients.map(({ name, detail }) => ({ name, ...(detail !== undefined && { detail }) })) ?? tos.map((raw) => (raw.startsWith('@') ? plain(raw) : named(raw)))
   if (props.isInterrupted === true) return { state: 'interrupted', headline: headline(bare), recipients: bare, preview }
   if (props.isRunning || props.output === undefined) return { state: 'running', headline: headline(bare), recipients: bare, preview }
   if (props.isErrored) return { state: 'failed', headline: headline(bare), recipients: bare, preview, error: refusalOf(text) }
   // The record knows whether every delivery went through (its run's verdict, as the model was told it); the text read
   // back cannot say so, and draws done.
-  const recipients = delivery?.recipients ?? fromResult(tos, text)
+  const recipients = delivery?.recipients ?? fromResult(tos, text, named)
   const state = delivery?.isPartial === true || recipients.some((r) => r.isFailed === true) ? 'partial' : delivery !== undefined ? 'sent' : 'done'
   return { state, headline: headline(recipients), recipients, preview }
 }

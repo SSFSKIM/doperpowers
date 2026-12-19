@@ -821,6 +821,53 @@ class ModCliDoorsTest(unittest.TestCase):
             with self.subTest(conflict=conflict), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 sreg.pick(sreg.read_input(json.dumps(conflict)))
 
+    def test_registry_subagents_filter_keeps_every_matching_agent_whatever_its_state(self):
+        with mock.patch.object(sreg, "run") as run:
+            sreg.answer("subagents", sreg.read_input('{"scope":"subagents","filter":"Review M2"}'), self.caller_sid)
+            run.assert_called_once_with(["list", "--subagents"], words=["Review", "M2"])
+
+        def agent(aid, desc, depth, state):
+            return {"agentId": aid, "parentAgentId": None, "depth": depth, "type": "general-purpose", "model": "sonnet",
+                    "effort": None, "description": desc, "name": None, "state": state, "source": "disk",
+                    "engineStatus": None, "since": None, "seconds": 60, "stoppedBy": None, "tool": None,
+                    "quietSeconds": None, "background": False, "waitingOn": [], "worktree": "",
+                    "inheritedWorktree": False, "lastWrite": None, "revived": False}
+        agents = [agent("a" + "1" * 16, "Execute M2 threads", 0, "running"),
+                  agent("a" + "2" * 16, "Review M2 at frontier", 1, "completed"),
+                  agent("a" + "3" * 16, "Review M3 at frontier", 1, "completed")]
+
+        class View:
+            def __init__(self):
+                self.agents, self.notes, self.dir = agents, [], "/x"
+            def tree(self, every=False, depth=None):
+                return list(agents) if every else agents[:1]
+            def active_counts(self):
+                return {"running": 1, "waiting": 0, "stalled": 0}
+            def recent(self):
+                return []
+            def done_count(self, ended):
+                return 2
+            def keep(self):
+                pass
+
+        a = sminos.build_parser().parse_args(["list", "--subagents"])
+        a.words = ["review", "m2"]
+        with mock.patch.object(sminos, "subagents_view", return_value=(View(), {"live": True})), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            a.fn(a)
+        text = out.getvalue()
+        self.assertIn("those matching 'review m2'", text)
+        self.assertIn("a" + "2" * 16, text)
+        self.assertNotIn("a" + "1" * 16, text)
+        self.assertNotIn("a" + "3" * 16, text)
+        self.assertNotIn("--done 10", text)
+        self.assertIn("\n  a" + "2" * 16, text)  # flat: no parent above it to indent under
+        a.words = ["nothing-here"]
+        with mock.patch.object(sminos, "subagents_view", return_value=(View(), {"live": True})), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            a.fn(a)
+        self.assertIn("(none matches)", out.getvalue())
+
     def test_registry_thread_inspection_shows_who_and_subagents(self):
         for target in ("@" + self.caller_alias, "@alpha/" + self.caller_alias, "@" + self.caller_sid[:8]):
             with self.subTest(scope=target):
