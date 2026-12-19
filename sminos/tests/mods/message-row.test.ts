@@ -14,24 +14,33 @@ describe('sayOutcomes: what sminos said of each @ address', () => {
       .toEqual([{ name: 'master-landing-architect', detail: 'thread · MAWS', status: 'sent' }])
   })
 
-  test('each line taken once and by its whole label: spaced aliases, two threads of one name, and the outcomes that are no delivery', () => {
+  test('each line by its whole label, spaced aliases included, as sminos wrote it; the outcomes that are no delivery', () => {
     const out = sayOutcomes(
-      ['@"build lead"', '@MAWS/rover', '@fleet/rover', '@sminos-dianosis', '@ops/x'],
-      'recorded 1a2b3c4d:9 in MAWS\nbuild lead: held: stopped; its machine wakes it with this\nrover: sent\nrover: not recorded (the log refused it)\nsminos-dianosis: delivery uncertain (EPIPE) in doperpowers — check before retrying\nx: sent?',
+      ['@"build lead"', '@sminos-dianosis', '@ops/x', '@mini/far'],
+      'recorded 1a2b3c4d:9 in MAWS\nbuild lead: held: stopped; its machine wakes it with this\nsminos-dianosis: delivery uncertain (EPIPE) in doperpowers — check before retrying\nx: sent?\nfar: recorded: mini admits nothing from another machine, and refuses it there',
       'partial',
     )
     expect(out).toEqual([
       { name: 'build lead', detail: 'thread', status: 'held: stopped; its machine wakes it with this' },
-      { name: 'rover', detail: 'thread · MAWS', status: 'sent' },
-      { name: 'rover', detail: 'thread · fleet', status: 'not recorded (the log refused it)', isFailed: true },
       { name: 'sminos-dianosis', detail: 'thread', status: 'delivery uncertain (EPIPE) in doperpowers — check before retrying', isFailed: true },
       { name: 'x', detail: 'thread · ops', status: 'sent?', isFailed: true },
+      { name: 'far', detail: 'thread · mini', status: 'recorded: mini admits nothing from another machine, and refuses it there', isFailed: true },
     ])
   })
 
-  test('an address no line names: sent on a clean run, unknown on a partial one, never named after a diagnostic', () => {
-    expect(sayOutcomes(['@a', '@b'], 'recorded 1:1 in p\na: sent', 'ok')[1]).toEqual({ name: 'b', detail: 'thread', status: 'sent' })
-    expect(sayOutcomes(['@a', '@b'], 'recorded 1:1 in p\na: sent', 'partial')[1]).toEqual({ name: 'b', detail: 'thread', status: 'outcome unknown: check the log', isFailed: true })
+  test('two addresses ending in one alias get no outcome: sminos writes a project\'s lines together, not in the call\'s order', () => {
+    const out = sayOutcomes(['@A/lead', '@B/rover', '@A/rover'], 'recorded 1:1 in A\nlead: sent\nrover: not recorded (refused)\nrecorded 1:2 in B\nrover: sent', 'partial')
+    expect(out).toEqual([
+      { name: 'lead', detail: 'thread · A', status: 'sent' },
+      { name: 'rover', detail: 'thread · B' },
+      { name: 'rover', detail: 'thread · A' },
+    ])
+  })
+
+  test('an address no line names has no outcome, whatever the run; one is never named after a diagnostic', () => {
+    // Two short ids: the lines name aliases, so neither is known to be whose.
+    expect(sayOutcomes(['@1a2b3c4d', '@5e6f7a8b'], 'recorded 1:1 in p\nlead: held: stopped\nrover: sent', 'ok')).toEqual([{ name: '1a2b3c4d', detail: 'thread' }, { name: '5e6f7a8b', detail: 'thread' }])
+    expect(sayOutcomes(['@a', '@b'], 'recorded 1:1 in p\na: sent', 'partial')[1]).toEqual({ name: 'b', detail: 'thread' })
     // A short id: the one line left is its, under the alias sminos knows it by.
     expect(sayOutcomes(['@37052769'], 'recorded 2:7 in MAWS\nmaster-landing-architect: sent', 'ok')).toEqual([{ name: 'master-landing-architect', detail: 'thread · MAWS', status: 'sent' }])
     // sminos' diagnostics are no recipient's line.
@@ -56,7 +65,11 @@ describe('messageView: a row with no record of its call reads the result', () =>
     // Two spellings of one agent beside another: one answer each delivery, so none is pinned on a spelling.
     const deduped = messageView(done({ to: ['reviewer', 'a1', 'writer'], message: 'x' }, '{"success":true,"message":"Resuming agent a1"}\n{"success":true,"message":"Message queued for delivery to a2"}'))
     expect(deduped.recipients.map((r) => r.status)).toEqual([undefined, undefined, undefined])
-    expect(deduped.state).toBe('partial')
+    expect(deduped.state).toBe('done')
+    // A partial sminos run reads as a clean one in the text alone: an address no line names claims nothing.
+    const partial = messageView(done({ to: ['@a', '@ghost'], message: 'x' }, 'recorded 1:1 in p\na: sent'))
+    expect(partial.recipients).toEqual([{ name: 'a', detail: 'thread', status: 'sent' }, { name: 'ghost', detail: 'thread' }])
+    expect(partial.state).toBe('done')
     // A local delivery went, the @ batch was refused: the refusal is the @ address's, not a recipient named sminos.
     const refused = messageView(done({ to: ['lead', '@ghost'], message: 'x' }, '{"success":true,"message":"Resuming agent a1"}\nfailed: nothing was sent\nsminos: no member @ghost in project p'))
     expect(refused.recipients).toEqual([
@@ -82,10 +95,12 @@ describe('messageView: a row with no record of its call reads the result', () =>
     expect(messageView({ input: { to: '@a', message: 'x' }, output: 'Interrupted', isRunning: false, isErrored: true, isInterrupted: true }).state).toBe('interrupted')
   })
 
-  test('the record of a call, where this process ran it, is what the row draws', () => {
+  test('the record of a call, where this process ran it, is what the row draws, and its verdict the row\'s', () => {
     const recorded = { recipients: [{ name: 'reviewer', detail: 'doperpowers:reviewer-high · "Review the diff"', status: 'queued for its next tool round' }] }
     const view = messageView(done({ to: 'a5d804ff68753fdeb', message: 'look at L42' }, 'whatever the text says'), recorded)
     expect(view).toEqual({ state: 'sent', headline: 'reviewer', recipients: recorded.recipients, preview: 'look at L42' })
+    // A run that was partial stays partial though each line it wrote reads as a delivery.
+    expect(messageView(done({ to: '@a', message: 'x' }, 'a: sent'), { recipients: [{ name: 'a', status: 'sent' }], isPartial: true }).state).toBe('partial')
   })
 })
 

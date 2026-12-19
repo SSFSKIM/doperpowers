@@ -704,6 +704,24 @@ const SPAWN_REFUSED = /^sminos: the thread "([^"\n]*)" you asked for with SpawnT
 const SPAWN_UNKNOWN = /^sminos: whether the thread "([^"\n]*)" you asked for with SpawnThread started is not known: ([^\n]*?)\s*\[sminos: thread request [^\]\n]+\]\s*$/
 /** The framing the engine keeps a plugin's prompt in, before the text the plugin sent. */
 const PLUGIN_FRAME = /^The sminos plugin sent a message:\s*/
+/**
+ * sminos' frame on a message addressed to this session alone, as
+ * `compose_chat_frame` and the direct send write it: the sender's alias, then
+ * any label saying whose session sent it (`sender_labels`: `, owned by …`,
+ * ` (owners unverified)` and the like). A broadcast (`→ @all`) is no reply
+ * to this session's own request.
+ */
+const ADDRESSED_FRAMES = [/^\[sminos chat [^\n]* from (.+?) → @you(?: \| unread \d+)?\]$/, /^\[sminos message from (.+?) id=[0-9a-f]{8}\]$/]
+const SENDER_LABEL = /(?:, owned by .*| \((?:owners unverified|unverified, legacy|unverified|signed by a revoked key)\))$/
+
+/** Who sminos' frame names as the sender of a message addressed to this session alone, its labels left out. */
+function addressedSender(line: string): string | undefined {
+  for (const frame of ADDRESSED_FRAMES) {
+    const sender = frame.exec(line)?.[1]
+    if (sender !== undefined) return sender.replace(SENDER_LABEL, '')
+  }
+  return undefined
+}
 
 /** A notification's summary: its `<summary>` where the text is the engine's notice (a kept row's), else the text (a drawn row's). */
 export function noticeSummary(text: string): string {
@@ -731,11 +749,13 @@ export function failureOf(props: PromptRowProps, spawns: ReadonlySet<string> = n
     return { title: summary === '' ? 'A background agent failed' : summary }
   }
   if (props.origin?.kind !== undefined && TYPED.has(props.origin.kind)) return undefined
-  // Only sminos' own delivery of the outcome: a frame naming a sender other than the person, the outcome its body.
+  // Only sminos' own delivery of the outcome: a frame addressed to this session alone, from a sender other than the
+  // person (sminos sends it under the requester's own alias), the outcome its whole body.
   const framed = text.replace(PLUGIN_FRAME, '')
-  const sender = deliverySender(framed)
+  const newline = framed.indexOf('\n')
+  const sender = newline < 0 ? undefined : addressedSender(framed.slice(0, newline))
   if (sender === undefined || sender === 'human') return undefined
-  const body = framed.slice(framed.indexOf('\n') + 1).trim()
+  const body = framed.slice(newline + 1).trim()
   const refused = SPAWN_REFUSED.exec(body)
   if (refused !== null) return { title: `Thread "${refused[1]}" was not started`, reason: refused[2]!.trim() }
   const unknown = SPAWN_UNKNOWN.exec(body)

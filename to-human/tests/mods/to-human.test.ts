@@ -853,8 +853,16 @@ describe('promptRow', () => {
     // The person's words from a desk (a plugin's prompt sent as theirs, unframed), and their message sent from elsewhere.
     expect(promptRow({ origin: { kind: 'plugin', name: 'sminos', asUser: true }, text: `Why did this happen?\n${line}` })).toBe('user')
     expect(promptRow({ origin: { kind: 'plugin' }, text: `[sminos message from human id=86388163]\n${line}` })).toBe('user')
-    // Another session quoting the line in its own message stays that session's message, folded.
+    // Another session quoting the line in its own message stays that session's message, folded; so does a broadcast.
     expect(promptRow(delivery(`I saw this earlier:\n${line}`))).toBe('record')
+    expect(promptRow({ origin: { kind: 'plugin' as const, name: 'sminos' }, text: `[sminos chat doperpowers 2808a58d:12 from CI-opt → @all]\n${line}` })).toBe('record')
+    // The sender's labels (sender_labels) and a waiting count are part of the frame, and the direct send's frame is one too.
+    for (const frame of [
+      '[sminos chat doperpowers 224621e3:9 from agent-thread-spawn, owned by a@example.com → @you | unread 3]',
+      '[sminos chat doperpowers 224621e3:9 from agent-thread-spawn (owners unverified) → @you]',
+      '[sminos message from agent-thread-spawn id=224621e3]',
+    ]) expect(failureOf({ origin: { kind: 'plugin', name: 'sminos' }, text: `${frame}\n${line}` })?.title).toBe('Thread "x" was not started')
+    expect(promptRow({ origin: { kind: 'plugin' as const, name: 'sminos' }, text: `[sminos chat doperpowers 1:2 from human, owned by a@example.com → @you]\n${line}` })).not.toBe('marked')
   })
 
   test('received agent messages are working record, even without an origin', async () => {

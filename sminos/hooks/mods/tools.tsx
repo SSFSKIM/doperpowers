@@ -239,14 +239,14 @@ const deliveries = new Map<string, Delivery>()
 const DELIVERIES_KEPT = 500
 
 /** Two spellings of one recipient (a name and its id) draw as one line. */
-function noteDelivery(id: string | undefined, recipients: Recipient[]) {
+function noteDelivery(id: string | undefined, recipients: Recipient[], isPartial = false) {
   if (id === undefined || recipients.length === 0) return
   const seen = new Set<string>()
   const once = recipients.filter((r) => {
     const key = JSON.stringify([r.name, r.detail, r.status])
     return seen.has(key) ? false : (seen.add(key), true)
   })
-  deliveries.set(id, { recipients: once })
+  deliveries.set(id, { recipients: once, ...(isPartial && { isPartial: true as const }) })
   if (deliveries.size > DELIVERIES_KEPT) deliveries.delete(deliveries.keys().next().value as string)
 }
 
@@ -404,12 +404,12 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
           timeoutMs: SAY_TIMEOUT_MS,
         })
         const res = sayResult(r)
-        noteDelivery(e.tool_use_id, sayOutcomes([normalized[0]!], res.text, res.kind))
+        noteDelivery(e.tool_use_id, sayOutcomes([normalized[0]!], res.text, res.kind), res.kind === 'partial')
         return res.kind === 'deny' ? { deny: res.text } : { result: res.text }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         const effect = special.kind === 'broadcast' ? 'The broadcast may already have been delivered' : 'The note may already have been recorded'
-        noteDelivery(e.tool_use_id, sayOutcomes([normalized[0]!], msg, 'thrown'))
+        noteDelivery(e.tool_use_id, sayOutcomes([normalized[0]!], msg, 'thrown'), true)
         return { result: `Outcome uncertain: ${msg}. ${effect}. Inspect the log before retrying.` }
       }
     }
@@ -574,6 +574,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
       const { match: _match, special: _special, ...named } = addressed(raw)
       return { ...named, ...(sub !== null ? localOutcomes.get(sub.agent) : undefined) }
     }),
+    uncertain || errLines.length > 0,
   )
 
   if (okLines.length === 0 && !uncertain) {

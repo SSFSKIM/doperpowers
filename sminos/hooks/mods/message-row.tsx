@@ -24,11 +24,12 @@ import { parseSpecialDestination, parseSubagentAddress } from './tools-schema'
 /** One recipient's line: who, what it is, and what became of the message (`isFailed` for a failure or an unknown). */
 export type Recipient = { name: string; detail?: string; status?: string; isFailed?: true }
 
-/** What a call recorded as it ran: each recipient of its `to`, in order. */
-export type Delivery = { recipients: Recipient[] }
+/** What a call recorded as it ran: each recipient of its `to`, in order, and whether every delivery went through. */
+export type Delivery = { recipients: Recipient[]; isPartial?: true }
 
 export type MessageView = {
-  state: 'running' | 'sent' | 'partial' | 'failed' | 'interrupted'
+  /** `done` where the result says the call ended but not that every recipient got the message (a row with no record). */
+  state: 'running' | 'sent' | 'done' | 'partial' | 'failed' | 'interrupted'
   /** What the row's head says after `Message →`: the one recipient's name, else how many. */
   headline: string
   recipients: Recipient[]
@@ -38,15 +39,18 @@ export type MessageView = {
   error?: string
 }
 
-/** How sminos' run for a call's @ addresses ended (`sayResult` in tools.tsx), or `thrown` where it did not answer. */
-export type SayVerdict = 'ok' | 'partial' | 'deny' | 'thrown'
+/**
+ * How sminos' run for a call's @ addresses ended (`sayResult` in tools.tsx), `thrown` where it did not answer, or
+ * `unknown` where only its text is left to read (a row with no record).
+ */
+export type SayVerdict = 'ok' | 'partial' | 'deny' | 'thrown' | 'unknown'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const PREVIEW_MAX = 100
 const STATUS_MAX = 160
 
-/** A sminos outcome that is no delivery: refused, not recorded, uncertain, owed with a question mark. */
-const FAILED_STATUS = /^(?:not |refused|nothing|delivery uncertain|uncertain|sent\?|failed)/
+/** A sminos outcome that is no delivery: refused (there or here), not recorded, uncertain, owed with a question mark. */
+const FAILED_STATUS = /^(?:not |refused|nothing|delivery uncertain|uncertain|sent\?|failed)|refuses it|admits nothing/
 
 export function cut(text: string, max = STATUS_MAX): string {
   const chars = Array.from(text.replace(/\s+/g, ' ').trim())
@@ -119,50 +123,53 @@ export function refusalOf(text: string): string {
 /**
  * Each @ address's outcome from sminos' output for one run: the line it
  * wrote for the recipient (`<alias>: <outcome>`, aliases with spaces
- * included, each line taken once so two threads of one name keep their
- * own), else what the run's verdict says of an address no line names: sent
- * on a clean run (sminos exits 0 only when every recipient's write and
- * delivery went through), unknown on a partial one, the refusal on a
- * refused one, uncertain where sminos did not answer. A broadcast says how
- * many it reached; a note, that it was noted.
+ * included), drawn as sminos wrote it (`sent`, `held: …`, `recorded (on …)`),
+ * and nothing it did not write: an address no line names has no outcome, nor
+ * do two addresses ending in one alias (sminos writes a project's lines
+ * together, not in the call's order, so which line is whose is not known). A
+ * refused run gives each its refusal; one that did not answer, uncertainty.
+ * A broadcast says how many it reached; a note, that it was noted.
  */
 export function sayOutcomes(targets: readonly string[], text: string, verdict: SayVerdict): Recipient[] {
   const lines = text.split('\n').map((line) => line.trim()).filter((line) => line !== '' && !isDiagnostic(line))
   const recordedIn = text.split('\n').flatMap((line) => /^recorded \S+ in (.+)$/.exec(line.trim())?.[1] ?? [])
+  const matches = targets.map((raw) => addressed(raw).match)
   const taken = new Set<number>()
   const take = (match: string): string | undefined => {
+    if (matches.filter((m) => m === match).length > 1) return undefined
     const label = match.startsWith('.') ? new RegExp(`^[^\\s:]*${escaped(match)}: `) : new RegExp(`^${escaped(match)}: `)
-    const at = lines.findIndex((line, i) => !taken.has(i) && label.test(line))
-    if (at < 0) return undefined
-    taken.add(at)
-    return lines[at]!.slice(lines[at]!.indexOf(': ', match.length) + 2)
+    const found = lines.flatMap((line, i) => (label.test(line) ? [i] : []))
+    if (found.length !== 1) return undefined
+    taken.add(found[0]!)
+    return lines[found[0]!]!.slice(lines[found[0]!]!.indexOf(': ', match.length) + 2)
   }
   const reason = verdict === 'deny' ? refusalOf(text) : verdict === 'thrown' ? cut(text) || 'no answer' : undefined
   const sent = lines.filter((line) => line.endsWith(': sent')).length
-  const out: Array<Recipient & { isUnmatched?: true }> = targets.map((raw) => {
+  const out: Recipient[] = targets.map((raw) => {
     const { match, special, ...recipient } = addressed(raw)
     if (reason !== undefined) return { ...recipient, status: verdict === 'thrown' ? `outcome uncertain: ${reason}` : `not sent: ${reason}`, isFailed: true }
-    if (special === 'broadcast') return verdict === 'ok' ? { ...recipient, status: sent > 0 ? `sent to ${sent}` : 'recorded' } : { ...recipient, status: 'partly delivered: check the log', isFailed: true }
-    if (special === 'log') return verdict === 'ok' ? { ...recipient, status: 'noted' } : { ...recipient, status: 'may not be noted: check the log', isFailed: true }
+    if (special === 'broadcast') {
+      if (verdict === 'ok') return { ...recipient, status: sent > 0 ? `sent to ${sent}` : 'recorded' }
+      if (verdict === 'partial') return { ...recipient, status: 'partly delivered: check the log', isFailed: true }
+      return sent > 0 ? { ...recipient, status: `${sent} sent` } : recipient
+    }
+    if (special === 'log') {
+      if (verdict === 'ok') return { ...recipient, status: 'noted' }
+      return verdict === 'partial' ? { ...recipient, status: 'may not be noted: check the log', isFailed: true } : recipient
+    }
     const line = match === undefined ? undefined : take(match)
-    if (line !== undefined) return { ...recipient, status: cut(line), ...(FAILED_STATUS.test(line) && { isFailed: true as const }) }
-    return { ...recipient, isUnmatched: true }
+    return line === undefined ? recipient : { ...recipient, status: cut(line), ...(FAILED_STATUS.test(line) && { isFailed: true as const }) }
   })
-  // One address no line named, beside one line no address took (an address by short id): that line is its, and the alias
-  // it names is the name a person knows it by.
+  // One address, one line no address took (an address by short id): that line is its, and the alias it names is the
+  // name a person knows it by.
   const left = lines.filter((line, i) => !taken.has(i) && /^[^:]+: /.test(line))
-  const unmatched = out.filter((r) => r.isUnmatched === true)
-  if (unmatched.length === 1 && left.length === 1 && targets.length === 1) {
+  if (reason === undefined && targets.length === 1 && out[0]!.status === undefined && addressed(targets[0]!).special === undefined && left.length === 1) {
     const [label, line] = [left[0]!.slice(0, left[0]!.indexOf(': ')), left[0]!.slice(left[0]!.indexOf(': ') + 2)]
-    const only = unmatched[0]!
-    delete only.isUnmatched
-    only.name = label
-    only.status = cut(line)
-    if (FAILED_STATUS.test(line)) only.isFailed = true
+    out[0] = { ...out[0]!, name: label, status: cut(line), ...(FAILED_STATUS.test(line) && { isFailed: true as const }) }
   }
   // One thread whose address named no project: the project sminos recorded it in.
-  if (targets.length === 1 && out[0]?.detail === 'thread' && recordedIn.length === 1) out[0].detail = `thread · ${recordedIn[0]}`
-  return out.map(({ isUnmatched, ...r }) => (isUnmatched !== true ? r : verdict === 'ok' ? { ...r, status: 'sent' } : { ...r, status: 'outcome unknown: check the log', isFailed: true }))
+  if (targets.length === 1 && out[0]?.detail === 'thread' && recordedIn.length === 1) out[0] = { ...out[0], detail: `thread · ${recordedIn[0]}` }
+  return out
 }
 
 const textOf = (output: unknown): string => {
@@ -196,8 +203,8 @@ function fromResult(tos: readonly string[], text: string): Recipient[] {
     if (local !== undefined) failedLocal.set(local, failed[2]!.slice(local.length + 2))
     else batch ??= { why: lines.slice(lines.indexOf(line)).join('\n').replace(/^failed(?: or uncertain)?: /, ''), isUncertain: failed[1] !== undefined }
   }
-  const isUncertain = /^Outcome uncertain: /.test(text)
-  const verdict: SayVerdict = batch !== undefined ? (batch.isUncertain ? 'thrown' : 'deny') : isUncertain ? 'thrown' : failedLocal.size > 0 ? 'partial' : 'ok'
+  // What the text alone cannot say is a clean run: sminos' partial runs read as successful ones there.
+  const verdict: SayVerdict = batch !== undefined ? (batch.isUncertain ? 'thrown' : 'deny') : /^Outcome uncertain: /.test(text) ? 'thrown' : 'unknown'
   const said = sayOutcomes(targets, batch?.why ?? text, verdict)
   const answers = lines.filter((line) => line.startsWith('{'))
   const isAligned = answers.length === locals.length - failedLocal.size && new Set(locals).size === locals.length
@@ -232,12 +239,13 @@ export function messageView(
   if (props.isInterrupted === true) return { state: 'interrupted', headline: headline(bare), recipients: bare, preview }
   if (props.isRunning || props.output === undefined) return { state: 'running', headline: headline(bare), recipients: bare, preview }
   if (props.isErrored) return { state: 'failed', headline: headline(bare), recipients: bare, preview, error: refusalOf(text) }
+  // The record knows whether every delivery went through; the text alone says so only where each recipient's line does.
   const recipients = delivery?.recipients ?? fromResult(tos, text)
-  const isPartial = recipients.some((r) => r.isFailed === true || r.status === undefined)
-  return { state: isPartial ? 'partial' : 'sent', headline: headline(recipients), recipients, preview }
+  const state = delivery?.isPartial === true || recipients.some((r) => r.isFailed === true) ? 'partial' : delivery !== undefined || recipients.every((r) => r.status !== undefined) ? 'sent' : 'done'
+  return { state, headline: headline(recipients), recipients, preview }
 }
 
-const BULLET: Record<MessageView['state'], string> = { running: 'inactive', sent: 'success', partial: 'warning', failed: 'error', interrupted: 'warning' }
+const BULLET: Record<MessageView['state'], string> = { running: 'inactive', sent: 'success', done: 'text', partial: 'warning', failed: 'error', interrupted: 'warning' }
 
 /**
  * The row: `⏺ Message → <who>` with what each is, then beneath it each
