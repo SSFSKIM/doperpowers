@@ -18806,8 +18806,7 @@ def normalize_spawn_args(a):
             die("spawn: invalid --agent %r (must start with a letter or digit; no spaces or leading '-')" % a.agent)
 
 
-THREAD_REPORT = ("Report back to the requester by messaging %(report_to)s "
-                 '(MessageAgent with to: "%(report_to)s", or sminos say --to %(report_to)s "...").')
+THREAD_REPORT = 'Report back to the requester by messaging %(report_to)s (MessageAgent with to: "%(report_to)s").'
 
 
 def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effort, locks, verb,
