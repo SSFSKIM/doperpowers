@@ -36,7 +36,7 @@ Terms:
 - [x] (2026-12-14) M5 — bridges and the Task Board (switched; item 2's per-session residual measured at live 3 in a quiet window; Outcomes, M5).
 - [x] (2026-12-15) M6 — the thin CLI (served by `daemon run`'s executor; item 7 proved; item 4's `say` leg measured only in the test home, sequential, on macOS: its active-scenario proof on both platforms moved to M7 by the MacBook's load, as the design session ruled; Outcomes, M6).
 - [x] (2026-12-16) M7 — the residue: reads that grow with history or fleet (component proofs; each fix flat, or its remaining scaling stated as inherent — a registration's and a known file's stat — or taken by M8 — a qualified say's per-seat-directory check, the start's joins before the baseline, the executor's RSS — as the design session ruled; Outcomes, M7).
-- [x] (2026-12-17) M8 — scale acceptance: Linux at full scale on GitHub-hosted runners (items 1, 3, 5, 6, 9–11 proved; item 2 met on Linux under the bar as the owner restated it on 2026-12-17, with the fixed part's mean at 1.35% against 1.5%; item 4's local, inbound and say bars not met, and kept as goals by the owner's ruling, with the redesigns as tickets); macOS measured up to 30 sessions, with no 300-session run by the owner's ruling (2026-12-19), and the remote trace not proved (its plan and prerequisites recorded); levers tuned by measurement, each with its rollback (Outcomes, M8).
+- [x] (2026-12-17) M8 — scale acceptance: Linux at full scale on GitHub-hosted runners (items 1, 3, 5, 6, 9–11 proved; item 2 met on Linux under the bar as the owner restated it on 2026-12-17, with the fixed part's mean at 1.35% against 1.5%; item 4's local, inbound and say bars not met, and kept as goals by the owner's ruling, with the redesigns as tickets); macOS measured up to 30 sessions, with no 300-session run by the owner's ruling (2026-12-19) and item 3's hot log at the bar there (#916), and the remote trace not proved (its plan and prerequisites recorded); levers tuned by measurement, each with its rollback (Outcomes, M8).
 - [ ] M9 — retire the old paths (after at least a week of soak on the owner's Mac with no rollback lever used).
 
 ## Architecture & Binding Commitments
@@ -847,15 +847,18 @@ Today's code launched 15 processes a second at 300 live. M8 launches none while 
   - **macOS:**
     - the MacBook at live 3: 0.61% (`daemon run` 0.44);
     - the macOS runner at 30 (round 2): 3.71%, on a VM whose idle load reads 90–136;
+    - the macOS runner at 30 (2026-12-19): 2.28% (`daemon run` 0.86, uplink 0.61, bridges 0.81), so the fixed part is 1.47%, and a bridge is 0.027%;
     - 300: not measured (the owner's ruling).
   - The bar as restated (the owner, 2026-12-17): `daemon run` plus the uplink under 1.5% of one core, with the pass's share reported on its own, plus a per-session residual of at most 0.005% of a core on Linux and 0.012% on macOS. The MacBook's live-3 bridges (0.008–0.010%) are within the macOS residual; its fixed part at 300 is not measured (the owner's ruling).
-- **Item 3 (active): proved on Linux.** CPU per delivered change at 1,000 projects (round 5):
+- **Item 3 (active): proved on Linux. On macOS at 30, the hot log is at the bar.** CPU per delivered change at 1,000 projects (round 5):
   - fleet 30 → 300 live: `daemon run` 22.7 → 28.2 ms on the short log (1.24×) and 27.5 → 36.6 ms on the long log (1.33×). All of sminos: 28.7 → 38.3 (1.34×) and 33.5 → 47.7 (1.42×).
   - hot log 10×, short → long: 1.21× at 30 and 1.30× at 300.
   - The uplink's upload share, 100 → 1,000 projects: 3.25 → 4.25 ms per change (1.31×), with 60 of 60 written uploaded in the window and no deferral.
   - Round 1's 1.71× on the short log came from the qualified-say child (below), which also loaded the window.
   - Tail latency and backlog under contention are item 4's and item 9's rows.
-  - macOS: pending t142.
+  - **macOS** (the macOS runner, 30 live, 2026-12-19; branch `bench/sminos/m8-mac30`, raw figures in `~/.local/share/sminos-uplink-events/m8/r6-mac/`). Fleet growth to 300 is not measured (the owner's ruling).
+    - Hot log 10×, short → long, `daemon run` per delivered change at 1,000 projects: 29.4 → 50.4, 34.9 → 51.1 and 36.2 → 51.6 ms in three runs (1.71×, 1.46×, 1.42×; mean 1.52×, at the bar). The long log adds about 17 ms a change here, against about 5 ms on Linux, and local delivery's max on the long log reached 0.65–1.2 s. Residue: #916.
+    - The uplink's upload share, 100 → 1,000 projects: 6.78 → 8.26 ms per change (1.22×), with 60 of 60 uploaded in the window and no deferral.
 - **Item 4 (latency): measured on Linux. Local, inbound and say do not meet their bars. The owner kept the bars as goals (2026-12-17): they are recorded as not met, and the redesigns that would close them are tickets: a resident CLI (#901), delivery off the single loop (#902), seat directories kept fresh by watch (#903).** p95 under the active scenario, with a 10-member channel beside it (round 5):
 
   | leg (bar) | 30 live, p50 / p95 | 300 live, p50 / p95 |
@@ -882,9 +885,13 @@ Today's code launched 15 processes a second at 300 live. M8 launches none while 
 
     Residue: a resident CLI, and seat directories kept fresh by watch.
   - **macOS runner, 30 live (round 2):** say 223, local 63, inbound 65, own event 7.1, presence 24, transcript 7.5, prompt 13.5 ms p95.
+  - **macOS runner, 30 live (2026-12-19):** say 216, local 53, inbound 42, own event 6.1, presence 20, transcript 5.8, prompt 11.9 ms p95.
   - **The remote trace: not proved** (below).
-- **Item 5 (loss and recovery): proved on Linux at 300 and in the suites on both platforms.**
+- **Item 5 (loss and recovery): proved on Linux at 300, on the macOS runner at 30, and in the suites on both platforms.**
   - At 300 (round 5's `b`): injected overflow with every poke dropped, burst of 50, p95 603 ms, missed 0. Unannounced cold appends: burst p95 330 ms; the waiter's own fact p95 8 ms, missed 0. Saturation: 10 s stalled, drained 0.09 s after release; reconnect hello 1.2 s.
+  - On the macOS runner at 30 (2026-12-19), the waiter found every unannounced cold append, and every write after an injected overflow, within one pass (p95 60.5 and 59.9 s). On macOS that append is the pass's to find (E6).
+    - At the endpoint, with a 90 s probe, both bursts of 50 arrived with none missed (p95 6.3 and 6.0 s). With the bench's default 30 s probe, 47 of 50 unannounced appends arrived after the probe.
+    - Saturation: 10 s stalled. Its appends to cold writers, unannounced, did not fill the upload window before the pass found them, and the backlog drained 21.6 s after release.
   - Every `SMINOS_PART` and `mods/run.sh` passed in ci-gate on Linux. On macOS, every part passed on the macOS runner except assertions bound to that environment (item 6).
 - **Item 6 (older copies): proved on both platforms.** `test-older-cli.sh` passes in CI on Linux and on the macOS runner (470 assertions).
   - The macOS runner's other failures are not M8's (issue #89): three tests whose `bridge_standin` socket path under macOS's `$TMPDIR` exceeds 103 bytes (they fail on the MacBook too; no M8 change touches them), and two rate floors that the 3-core VM misses and that pass on the MacBook and on Linux.
