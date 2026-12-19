@@ -237,7 +237,10 @@ export function reportOutcomes(targets: readonly string[], report: SayReport): R
   return targets.map((raw, at) => {
     const entry = report.recipients[at]!
     const status = entry.status ?? `not sent: ${entry.reason ?? 'nothing was said of it'}`
-    return { ...reportRecipient(raw, entry), status: cut(status), ...(entry.failed && { isFailed: true as const }) }
+    // The CLI's `failed` is what makes its exit partial; a row also marks what the sender cannot count on that the
+    // exit lets pass (`settled by another delivery, which could not be confirmed`), as a row read from text does.
+    const isFailed = entry.failed || FAILED_STATUS.test(status)
+    return { ...reportRecipient(raw, entry), status: cut(status), ...(isFailed && { isFailed: true as const }) }
   })
 }
 
@@ -260,7 +263,14 @@ export function reportText(report: SayReport, stderr = ''): string {
     const said = entry.status ?? `not sent: ${entry.reason ?? 'nothing was said of it'}`
     lines.push(`${head}: ${said}${entry.same_as !== undefined ? ` (the recipient ${entry.same_as} reached: one delivery)` : ''}`)
   }
-  lines.push(...report.notes, ...stderr.split('\n').map((line) => line.trim()).filter((line) => line !== ''))
+  // sminos also writes a refusal on stderr (`sminos: …` and its continuation lines), which a tag's reason already
+  // says: only the rest of stderr (an independent warning) is added.
+  const said = new Set(report.recipients.flatMap((entry) => (entry.reason ?? '').split('\n').map((line) => line.trim())).filter((line) => line !== ''))
+  const unsaid = stderr
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && !said.has(line.replace(/^sminos: (?:warning: )?/, '')))
+  lines.push(...report.notes, ...unsaid)
   if (report.nothing_sent) lines.push('nothing was sent')
   return lines.join('\n')
 }

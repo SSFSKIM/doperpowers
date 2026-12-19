@@ -115,6 +115,19 @@ describe('the --json report: each @ address by its own entry', () => {
     expect(reportText({ ...pinned, recipients: [{ ...pinned.recipients[0]!, to: '@team/"Alice Smith"' }] })).toBe('Alice Smith: sent')
   })
 
+  test('an outcome the exit lets pass but the sender cannot count on is marked on the row', () => {
+    const settled = { ...report, recipients: [{ to: '@alice', project: { id: 'p1', name: 'alpha' }, alias: 'alice', session: 's1', status: 'settled by another delivery, which could not be confirmed', failed: false }] }
+    expect(reportOutcomes(['@alice'], settled)).toEqual([{ name: 'alice', detail: 'thread · alpha', status: 'settled by another delivery, which could not be confirmed', isFailed: true }])
+  })
+
+  test('a refusal sminos also wrote on stderr is said once; an independent warning is kept', () => {
+    // stderr as the CLI writes it for an alias that is a member elsewhere (no_member), then a warning of its own.
+    const reason = 'no member @dora in project alpha; elsewhere: @beta/dora\na bare name reaches only your project; @short reaches anyone'
+    const stderr = `sminos: ${reason}\nsminos: warning: the copy is not kept in alpha\n`
+    const refused = { ...report, recorded: [], copies: [], notes: [], nothing_sent: true, recipients: [{ to: '@dora', status: null, failed: true, reason }] }
+    expect(reportText(refused, stderr)).toBe(`@dora: not sent: ${reason}\nsminos: warning: the copy is not kept in alpha\nnothing was sent`)
+  })
+
   test('stdout that is not the report reads as none', () => {
     expect(sayReport(JSON.stringify(report) + '\n')?.recorded).toEqual(report.recorded)
     expect(sayReport('recorded b2:12 in Palladion\nx: sent')).toBeUndefined()
