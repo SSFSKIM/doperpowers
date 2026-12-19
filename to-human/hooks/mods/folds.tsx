@@ -160,7 +160,7 @@ function oneLine(text: string): string {
 const baseName = (path: string) => path.split(/[/\\]/).filter((part) => part !== '').at(-1) ?? path
 
 /** The call's line by its tool, or undefined where the input lacks what the line is made of. */
-function lineFor(tool: string, field: (name: string) => string | undefined): string | undefined {
+function lineFor(tool: string, field: (name: string) => string | undefined, listField: (name: string) => string | undefined): string | undefined {
   switch (tool) {
     case 'Bash':
       return field('description') ?? field('command')?.trim().split('\n')[0]
@@ -183,6 +183,32 @@ function lineFor(tool: string, field: (name: string) => string | undefined): str
       const [to, summary] = [field('to'), field('summary')]
       return to === undefined ? undefined : summary === undefined ? `Message to ${to}` : `Message to ${to}: ${summary}`
     }
+    case 'MessageAgent': {
+      const to = listField('to')
+      return to === undefined ? undefined : `Message to ${to}`
+    }
+    case 'SpawnThread': {
+      const [name, host, prompt] = [field('name'), field('host'), field('prompt')]
+      if (name !== undefined && host !== undefined) return `Spawn ${name} on ${host}`
+      if (name !== undefined) return `Spawn ${name}`
+      if (host !== undefined) return `Spawn thread on ${host}`
+      return prompt === undefined ? undefined : 'Spawn thread'
+    }
+    case 'AgentRegistry': {
+      const scope = listField('scope')
+      return scope === undefined ? 'List agents' : `List agents (${scope})`
+    }
+    case 'ListEnv':
+      return 'List hosts'
+    case 'SearchThreads': {
+      const query = field('query')
+      return query === undefined ? undefined : `Search threads "${query}"`
+    }
+    case 'StopThread': {
+      const target = field('target')
+      if (target === undefined) return undefined
+      return field('mode') === 'retire' ? `Retire ${target}` : `Halt ${target}`
+    }
     case 'Skill': {
       const skill = field('skill')
       return skill === undefined ? undefined : `Skill ${skill}`
@@ -201,11 +227,19 @@ function lineFor(tool: string, field: (name: string) => string | undefined): str
  * name and input, since a hook gets those and not the line the engine draws.
  */
 export function lineOf(tool: string, input: unknown): string {
+  const raw = (name: string) => (typeof input === 'object' && input !== null ? (input as Record<string, unknown>)[name] : undefined)
   const field = (name: string) => {
-    const value = typeof input === 'object' && input !== null ? (input as Record<string, unknown>)[name] : undefined
+    const value = raw(name)
     return typeof value === 'string' && value.trim() !== '' ? value : undefined
   }
-  return oneLine(lineFor(tool, field) ?? tool)
+  const listField = (name: string) => {
+    const value = raw(name)
+    if (typeof value === 'string') return value.trim() !== '' ? value : undefined
+    if (!Array.isArray(value)) return undefined
+    const parts = value.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map((item) => item.trim())
+    return parts.length > 0 ? parts.join(', ') : undefined
+  }
+  return oneLine(lineFor(tool, field, listField) ?? tool)
 }
 
 /** The summary: the reply's first non-empty line, trimmed and cut at 120 characters; undefined for none. */

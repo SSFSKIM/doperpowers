@@ -622,12 +622,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_who_thread.py"; then
     pass "who --thread: the thread a name is, one JSON line for devcloud vm owner (test_who_thread.py)"
   else fail "who --thread: the thread a name is, one JSON line for devcloud vm owner (test_who_thread.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_on.py"; then
-    pass "spawn --on, the Mac side: its refusals, vm up's call, origin's branch, the reach rule, the outcome line (test_on.py)"
-  else fail "spawn --on, the Mac side: its refusals, vm up's call, origin's branch, the reach rule, the outcome line (test_on.py)"; fi
-  if "$SCRIPT_DIR/test-on.sh"; then
-    pass "spawn --on between two machines: the VM side for real, its refusals, the wait, what is not known (test-on.sh)"
-  else fail "spawn --on between two machines: the VM side for real, its refusals, the wait, what is not known (test-on.sh)"; fi
+  if python3 -B "$SCRIPT_DIR/test_peer_rpc.py"; then
+    pass "peer-machine RL2 RPC, hub-only ListEnv, composite peer ledger, and remote spawn/halt/retire recovery (test_peer_rpc.py)"
+  else fail "peer-machine RL2 RPC, hub-only ListEnv, composite peer ledger, and remote spawn/halt/retire recovery (test_peer_rpc.py)"; fi
   # EN.G2's M2: the question channel show asks devcloud (its rendering is test_channels_roster.py's, in channels).
   if python3 -B "$SCRIPT_DIR/test_vm_info.py"; then
     pass "devcloud vm info asked for channel show: its bound, devcloud's own replies read, unavailable, failed, each reply not whole (test_vm_info.py)"
@@ -2835,7 +2832,7 @@ inbox() { cat "$TEST_ROOT/in-$1.received"; }
 UNWRAP='import re
 def unwrap(c):
     m = re.match(r"<cross-session-message[^>\n]*>\n([\s\S]*)\n</cross-session-message>$", c)
-    return re.sub(r"\n\[To reply, run in Bash: [^\n]*\]$", "", m.group(1)) if m else c
+    return re.sub(r"\n\[To reply, (?:run in Bash|use MessageAgent with to): [^\n]*\]$", "", m.group(1)) if m else c
 '
 frames() { # name → each frame the inbox received, decoded, newlines shown as " / "
   python3 -c "$UNWRAP"'

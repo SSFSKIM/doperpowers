@@ -77,7 +77,8 @@ def stored():
     except (OSError, ValueError):
         return None
     if not isinstance(d, dict) or not isinstance(d.get("read_only", False), bool) \
-            or ("ceiling" in d and d["ceiling"] not in MODES):
+            or ("ceiling" in d and d["ceiling"] not in MODES) \
+            or ("allow_peer_rpc" in d and not isinstance(d["allow_peer_rpc"], bool)):
         return None
     return d
 
@@ -92,11 +93,13 @@ def load():
             _SAID["bad"] = policy_path()
             sminos.daemon_log("policy: %s is not a policy the daemon can read; the machine is read-only until "
                               "`sminos daemon policy` writes it again" % policy_path())
-        return {"read_only": True, "ceiling": settings_mode(), "ceiling_from": FROM_SETTINGS}
+        return {"read_only": True, "ceiling": settings_mode(), "ceiling_from": FROM_SETTINGS,
+                "allow_peer_rpc": False, "allow_peer_rpc_set": False, "invalid": True}
     _SAID["bad"] = None
+    extra = {"allow_peer_rpc": d.get("allow_peer_rpc", True), "allow_peer_rpc_set": "allow_peer_rpc" in d}
     if "ceiling" in d:
-        return {"read_only": d.get("read_only", False), "ceiling": d["ceiling"], "ceiling_from": "policy"}
-    return {"read_only": d.get("read_only", False), "ceiling": settings_mode(), "ceiling_from": FROM_SETTINGS}
+        return {"read_only": d.get("read_only", False), "ceiling": d["ceiling"], "ceiling_from": "policy", **extra}
+    return {"read_only": d.get("read_only", False), "ceiling": settings_mode(), "ceiling_from": FROM_SETTINGS, **extra}
 
 
 def machine_policy():
@@ -112,7 +115,16 @@ def wire_policy():
     which the endpoint reads as `settings` too, so a later change to them
     still holds."""
     p = load()
-    return {"read_only": p["read_only"], "ceiling": p["ceiling"] if p["ceiling_from"] == "policy" else FROM_SETTINGS}
+    out = {"read_only": p["read_only"], "ceiling": p["ceiling"] if p["ceiling_from"] == "policy" else FROM_SETTINGS}
+    if p.get("allow_peer_rpc_set"):
+        out["allow_peer_rpc"] = p["allow_peer_rpc"]
+    return out
+
+
+def allow_peer_rpc():
+    """Whether this machine accepts peer-machine RPCs (defaults to True; fails closed on corrupt policy)."""
+    p = load()
+    return (not p["read_only"]) and bool(p.get("allow_peer_rpc", True))
 
 
 def read_only():
@@ -128,7 +140,7 @@ def outside_origin(e, fresh=False):
     return not (head and sminos.is_self(head, sminos.writer_session(e.get("writer") or ""), fresh))
 
 
-def known_checkouts(project, here=None):
+def known_checkouts(project, here=None, *, safe=None):
     """[{path, branch}]: the project's root while it is still a directory of
     the project (its .smns still names it), every working directory a
     session of the project joined from on this machine that is still a
@@ -141,11 +153,16 @@ def known_checkouts(project, here=None):
     sessions, as a reader that just read the project's view holds it (the
     uplink's session plane); else the view is read. Each directory is
     looked at once, however many sessions joined from it."""
+    def usable(path):
+        if safe:
+            return safe(path)
+        return not sminos.read_refused(path) and os.path.isdir(path)
+
     paths = []
     if sminos.project_kind(project) != "machine":
         # A directory this process may not look at (sminos.read_refused) is
         # no checkout it can vouch for.
-        if project.root and not sminos.read_refused(project.root) and os.path.isdir(project.root):
+        if project.root and usable(project.root):
             root = sminos.resolve_project(project.root)
             if root is not None and root.id == project.id:
                 paths.append(project.root)
@@ -157,14 +174,14 @@ def known_checkouts(project, here=None):
                 if not machine or sminos.is_self(machine, sid):
                     here[sid] = str(j.get("cwd") or "")
         for cwd in dict.fromkeys(here.values()):
-            if not cwd or sminos.read_refused(cwd) or not os.path.isdir(cwd):
+            if not cwd or not usable(cwd):
                 continue
             p = sminos.resolve_project(cwd)
             if p is not None and p.id == project.id:
                 paths.append(cwd)
     seen = {os.path.realpath(p) for p in paths}
     for loc in sminos.declared_here(project.id):
-        if loc.path in seen or sminos.read_refused(loc.path) or not os.path.isdir(loc.path):
+        if loc.path in seen or not usable(loc.path):
             continue
         p = sminos.resolve_project(loc.path)
         if p is not None and p.id == project.id:
@@ -207,19 +224,27 @@ ENDPOINT = "endpoint"   # the policy file's record of the endpoint's last word (
 
 def endpoint_policy(frame):
     """An endpoint's policy (a `policy` frame, a welcome's), checked:
-    {read_only, ceiling}, the ceiling a mode or `settings`; None when it is
-    none."""
+    {read_only, ceiling, allow_peer_rpc?}, the ceiling a mode or `settings`;
+    None when it is none."""
     if not (isinstance(frame, dict) and isinstance(frame.get("read_only"), bool)
             and frame.get("ceiling") in MODES + (FROM_SETTINGS,)):
         return None
-    return {"read_only": frame["read_only"], "ceiling": frame["ceiling"]}
+    if "allow_peer_rpc" in frame and not isinstance(frame["allow_peer_rpc"], bool):
+        return None
+    out = {"read_only": frame["read_only"], "ceiling": frame["ceiling"]}
+    if "allow_peer_rpc" in frame:
+        out["allow_peer_rpc"] = frame["allow_peer_rpc"]
+    return out
 
 
 def take_endpoint(p):
     """The endpoint's policy written as the machine's, with its record: a
     ceiling of `settings` is the file naming none."""
-    write({"read_only": p["read_only"], **({} if p["ceiling"] == FROM_SETTINGS else {"ceiling": p["ceiling"]}),
-           ENDPOINT: dict(p)})
+    body = {"read_only": p["read_only"], **({} if p["ceiling"] == FROM_SETTINGS else {"ceiling": p["ceiling"]})}
+    if "allow_peer_rpc" in p:
+        body["allow_peer_rpc"] = p["allow_peer_rpc"]
+    body[ENDPOINT] = dict(p)
+    write(body)
 
 
 def unsent_change():
@@ -232,7 +257,12 @@ def unsent_change():
     if heard is None:
         return {}
     now = wire_policy()
-    return {k: now[k] for k in ("read_only", "ceiling") if now[k] != heard[k]}
+    diff = {k: now[k] for k in ("read_only", "ceiling") if now[k] != heard[k]}
+    if now.get("allow_peer_rpc", True) != heard.get("allow_peer_rpc", True):
+        diff["allow_peer_rpc"] = now.get("allow_peer_rpc", True)
+    elif "allow_peer_rpc" in now and "allow_peer_rpc" not in heard:
+        diff["allow_peer_rpc"] = now["allow_peer_rpc"]
+    return diff
 
 
 def write(d):
@@ -241,17 +271,77 @@ def write(d):
     sminos.write_json(path, d)
 
 
+def admit_peer_mode(requested, policy=None):
+    """None if allowed, otherwise the refusal. Peer launches never exceed auto."""
+    mode = "auto" if requested in (None, "") else requested
+    p = load() if policy is None else policy
+    ceiling = None if p.get("invalid") else p.get("ceiling")
+    if ceiling not in MODES or mode not in MODES or MODES.index(mode) > min(MODES.index(ceiling), MODES.index("auto")):
+        return "above-ceiling", "permission mode %r is not admitted (host ceiling %r, peer maximum auto)" % (mode, ceiling)
+    return None
+
+
+def peer_base():
+    return os.environ.get("SMINOS_CHECKOUTS_DIR") or os.path.join(sminos.home_dir(), "Developer", "GitHub")
+
+
+def safe_peer_path(path):
+    """All sources, including previously known roots, must stay in the home."""
+    if not os.path.isabs(path) or sminos.read_refused(path):
+        return False
+    real, home = os.path.realpath(path), os.path.realpath(sminos.home_dir())
+    return (real == home or real.startswith(home + os.sep)) and not sminos.read_refused(real) \
+        and os.path.isdir(real) and not sminos.git_refused(real)
+
+
+def peer_checkouts_for(project):
+    return peer_checkouts(project)
+
+
+def peer_checkouts(project=None):
+    """Known checkouts and fresh direct children, by canonical path and actual project.
+    A directory that merely falls back to the machine project is not a checkout."""
+    projects = [project] if project is not None else sminos.known_projects()
+    paths = [item["path"] for proj in projects for item in known_checkouts(proj, safe=safe_peer_path)]
+    base = peer_base()
+    if safe_peer_path(base):
+        try:
+            paths.extend(os.path.join(base, n) for n in sorted(os.listdir(base)) if not n.startswith("."))
+        except OSError:
+            pass
+    out = {}
+    for path in dict.fromkeys(paths):
+        if not safe_peer_path(path):
+            continue
+        real = os.path.realpath(path)
+        proj = sminos.resolve_project(real, fresh=True)
+        if proj is None or sminos.guessed(proj) or (project is not None and proj.id != project.id):
+            continue
+        if sminos.project_kind(proj) == "machine" and not any(
+                loc.hub and loc.path == real for loc in sminos.declared_here(proj.id)):
+            continue
+        if not sminos.hub_synced(proj.hub) or sminos.org_retired(proj.id):
+            continue
+        out[real] = {"real": real, "path": path, "branch": git_branch(real)}
+    return list(out.values())
+
+
 def describe(p):
-    return "read-only: %s\nceiling: %s (%s)" % (
-        "yes — nothing written outside this machine is delivered" if p["read_only"] else "no",
-        p["ceiling"], "set here" if p["ceiling_from"] == "policy" else "from your settings' defaultMode")
+    lines = [
+        "read-only: %s" % ("yes — nothing written outside this machine is delivered" if p["read_only"] else "no"),
+        "ceiling: %s (%s)" % (p["ceiling"], "set here" if p["ceiling_from"] == "policy" else "from your settings' defaultMode"),
+    ]
+    if p.get("allow_peer_rpc_set"):
+        lines.append("peer-rpc: %s" % ("on (set here)" if p.get("allow_peer_rpc", True) else "off — peer-machine RPCs refused"))
+    return "\n".join(lines)
 
 
 def cmd_policy(a):
-    """`sminos daemon policy [--read-only on|off] [--ceiling MODE|settings]`:
+    """`sminos daemon policy [--read-only on|off] [--ceiling MODE|settings] [--peer-rpc on|off]`:
     shows the machine's policy, or changes it and shows the result. A change
     nudges the daemon, whose uplink publishes it at once."""
-    if a.read_only is None and a.ceiling is None:
+    peer_rpc = getattr(a, "peer_rpc", None)
+    if a.read_only is None and a.ceiling is None and peer_rpc is None:
         print(describe(load()))
         return
     if a.ceiling is not None and a.ceiling not in MODES + (FROM_SETTINGS,):
@@ -266,6 +356,8 @@ def cmd_policy(a):
         d.pop("ceiling", None)
     elif a.ceiling is not None:
         d["ceiling"] = a.ceiling
+    if peer_rpc is not None:
+        d["allow_peer_rpc"] = peer_rpc == "on"
     d.setdefault("read_only", False)
     try:
         write(d)

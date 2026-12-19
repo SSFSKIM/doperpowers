@@ -272,11 +272,11 @@ REPLY="$(python3 - "$T/r-rb.received" <<'PY'
 import json, re, sys
 for line in open(sys.argv[1]):
     if "hello B" in line:
-        m = re.search(r"\[To reply, run in Bash: (.*) <your reply>\"\]", json.loads(line)["message"]["content"])
+        m = re.search(r'\[To reply, use MessageAgent with to: "([^"]+)"\]', json.loads(line)["message"]["content"])
         print(m.group(1) if m else "")
 PY
 )"
-assert_contains "$REPLY" "say \"@$RAID/${RSA:0:8}" "RL10: its reply line names the sender in projA"
+assert_equals "$REPLY" "@$RAID/${RSA:0:8}" "RL10: its reply line names the sender in projA"
 
 echo "RL10: @short:"
 rl10_as ra alpha
@@ -292,8 +292,8 @@ got r-rb "by short" && pass "RL10: and beta delivers it" || fail "RL10: and beta
 assert_equals "$(received r-rb | grep -c "hello B")" 1 "RL10: the copy is never pushed: rb's inbox holds the message once"
 
 echo "RL10: the reply:"
-in_session "$RRBS" "$RRB" bash -c "$REPLY back from rb\""
-assert_rc 0 "$RC" "RL10: the reply line runs as written"
+in_session "$RRBS" "$RRB" "$SMINOS" say --to "$REPLY" "back from rb"
+assert_rc 0 "$RC" "RL10: the reply address reaches the sender"
 assert_contains "$OUT" "in projA" "RL10: into projA"
 assert_contains "$(events_with "$RBID" "back from rb")" "\"copy\": \"$RAID:beta/$RRBS:" "RL10: its copy in rb's own project"
 until_true r_up "$EPB" "$RAID" "back from rb" || true

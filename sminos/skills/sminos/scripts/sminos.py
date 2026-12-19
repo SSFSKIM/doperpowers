@@ -40,16 +40,16 @@ shared log, optional lead, and machine pool.
                    --worktree creates a sminos-managed git worktree under .claude/worktrees/
                    whose directory persists across wakes and is removed on retire when clean
                    and unshared. --agent passes `--agent <name>` to claude --bg
-    sminos spawn    [<alias>] <task|-> --on <vm> [--alias NAME] [--cwd <path there>] [--brief B]
+    sminos spawn    [<alias>] <task|-> --on <machine> [--alias NAME] [--cwd <path there>] [--brief B]
                    [--worktree W] [--channel CH]... [--no-channel] [--agent NAME] [--model M]
                    [--effort E]
-                   # spawn a thread on an existing enrolled devcloud VM (create VMs separately
-                   with `devcloud vm up --enroll`). Run from a Mac enrolled in the org; --on new
-                   is refused. --settings is refused with --on
-    sminos halt     <target> [--force]                    # stop a local background thread's
+                   # spawn a thread on another enrolled machine. Omit --cwd to match the
+                   caller's project, or name a checkout on that machine. --on new, --settings
+                   and --stamp are refused with --on
+    sminos halt     <target> [--force]                    # stop a local or remote background thread's
                    running process while keeping the thread `stopped` so its next message wakes
                    it; refuses non-wakeable threads unless --force is given, and refuses
-                   human-opened or remote threads
+                   human-opened threads
     sminos say      --to <@targets>... <text|->           # send to one or more individual
                    sessions (@alias, @"a b", @short, @alias#short, @project/alias,
                    @channel/alias; repeatable or space-separated); the body is opaque and never
@@ -122,7 +122,7 @@ shared log, optional lead, and machine pool.
     sminos bridge   --session <id>                        # the bridge mod's child (not for a person to run)
     sminos project  init [--name N] [--remote URL] [--hub] | show [DIR] | attach [DIR]
                    # --hub: the project syncs through the desk hub of this machine's org, never git
-    sminos daemon   run [--interval 5] | tick | install | status | owed | policy [--read-only on|off] [--ceiling M]
+    sminos daemon   run [--interval 5] | tick | install | status | owed | policy [--read-only on|off] [--ceiling M] [--peer-rpc on|off]
     sminos hub      show                                  # this machine's name, hub and org from its endpoint
     sminos rpc-query [--created T] -- <opId>              # diagnostic read of the daemon's RPC ledger
     sminos sync     [<thread>] [--all]                    # reconcile status from the harness
@@ -17233,13 +17233,10 @@ def reply_tag(session, project="", agent=""):
 
 
 def reply_line(session, project="", agent=""):
-    r"""The body's closing single line for a main-loop peer frame (preserving MAWS's
-    SMINOS_REPLY_LINE and SMINOS_NOTE parsing contract): names the sender by its short
-    in its own project (`@<project>/<short>`), or `@<project>/<session>.<agent>` when
-    the sender was a subagent (both match MAWS's `@[^\s"/]+/[^\s"/]+`)."""
-    tag = reply_tag(session, project, agent)
-    return '[To reply, run in Bash: %s say "%s <your reply>"]' % (
-        shlex.quote(os.path.join(getattr(REPLY_CLI, "dir", None) or SCRIPT_DIR, "sminos")), tag)
+    r"""The body's closing single line for a peer frame (parsed by MAWS's updated
+    SMINOS_REPLY_LINE regex): names the sender by its short in its own project
+    (`@<project>/<short>`), or `@<project>/<session>.<agent>` when the sender was a subagent."""
+    return '[To reply, use MessageAgent with to: "%s"]' % reply_tag(session, project, agent)
 
 
 # Reply lines for subagent peer-tell deliveries (bridge-only, never parsed by MAWS SMINOS_REPLY_LINE).
@@ -18747,7 +18744,7 @@ def resolve_default_channels(a, sid, here):
     and not a desk spawn): 0 channels -> None; 1 channel -> inherit it when
     enrollment/carriage/welcome allow (else note on stderr and return None);
     2+ channels -> note on stderr and return None."""
-    if not sid or getattr(a, "no_channel", False) or getattr(a, "channel", None) or a.asked_from is not None:
+    if not sid or getattr(a, "no_channel", False) or getattr(a, "channel", None):
         return getattr(a, "channel", None)
     if desk_member():
         return None
@@ -18868,8 +18865,10 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
         if asked is not None:
             spawner = asked.get("by")
             by = spawner["alias"] if spawner else ""
-            if spawner and asked.get("channels"):
-                named = SPAWNER_WORDS_PLACED % {**spawner, "tag": sibling_module("sminos_on").spawner_tag(spawner, True)}
+            if spawner and spawner.get("report_to"):
+                named = SPAWNER_WORDS_PLACED % {**spawner, "tag": spawner["report_to"]}
+            elif spawner and asked.get("channels"):
+                named = SPAWNER_WORDS_PLACED % {**spawner, "tag": sibling_module("sminos_peer").spawner_tag(spawner, True)}
             else:
                 named = SPAWNER_WORDS % spawner if spawner else ""
         else:
@@ -18901,7 +18900,7 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
             sys.stderr.write("sminos: %s failed — could not parse background id from:\n%s\n" % (verb, banner))
             sys.exit(1)
         if asked is not None:
-            asked["launched"] = short   # from here a failure is no refusal (sminos_on.Answering)
+            asked["launched"] = short   # from here a failure is no refusal
         if track is not None:
             track["launched"] = short
         launch = {
@@ -18947,6 +18946,8 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
                 fcntl.flock(_lf, fcntl.LOCK_UN)
         rec_id = uuid
         promoted = {"uuid": rec_id, "cwd": final_cwd, "updated": now()}
+        if asked and asked.get("nonce"):
+            promoted["spawn_session"] = uuid
         claimed = threads_module().repoint_seat(rec_id, {**promoted, "current": uuid})
         if not claimed:
             meta_set(rec_id, promoted)
@@ -19014,6 +19015,8 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
     unlock(locks)
     placed = carriage = None
     if placing is not None:
+        if asked and asked.get("on_launch"):
+            asked["on_launch"](uuid, rec_id)
         placed, carriage = channels_module().place_spawned(
             rec_id, uuid, {"cwd": final_cwd, "group": group} if asked is not None else None,
             placing["channels"], placing["org"])
@@ -19088,11 +19091,10 @@ def spawn_provenance(settings, merged, terminal=False, spawner=None):
             "inference": route or records.slot()}
 
 
-# The spawner a spawn another machine asked for names (`--asked-from`'s `by`), as its preamble's {{BY}}.
-SPAWNER_WORDS = '%(alias)s (@%(short)s, in %(project_name)s on %(machine)s; sminos say "@%(short)s …" reaches it)'
-# The same where the request asks for channels (EN.G2's plan, §1): the qualified address, which a channel-mate's
-# alias cannot take (sminos_on.spawner_tag builds `tag`, and hold_to_spawner asks that very tag).
-SPAWNER_WORDS_PLACED = ('%(alias)s (%(tag)s, in %(project_name)s on %(machine)s; sminos say "%(tag)s …" reaches it as '
+# The spawner a remote peer.spawn names (`by`), as its preamble's {{BY}}.
+SPAWNER_WORDS = '%(alias)s (@%(short)s, in %(project_name)s on %(machine)s; MessageAgent to "@%(short)s" reaches it)'
+# The same where the request asks for channels: the qualified address, which a channel-mate's alias cannot take.
+SPAWNER_WORDS_PLACED = ('%(alias)s (%(tag)s, in %(project_name)s on %(machine)s; MessageAgent to "%(tag)s" reaches it as '
                         'it is now; once it has sent you a message, answer by the reply line of its latest message)')
 
 
@@ -19107,39 +19109,23 @@ def placing_names(asked):
 
 def cmd_spawn(a):
     """Start a fresh persistent background thread in the working directory's
-    project (or --cwd's). With --on <vm>, on an existing devcloud VM
-    (sminos_on.spawn_on); --on new is refused. With --asked-from, the spawn
-    another machine's --on asked for."""
+    project (or --cwd's). With --on <host>, starts it on another enrolled
+    machine over confidential peer RL2 RPC (sminos_peer.spawn_on); --on new is refused."""
     if getattr(a, "thread", False):
         sibling_module("sminos_agent_threads").cmd_thread(a)
         return
     if a.on is not None:
-        on = sibling_module("sminos_on")
-        if a.on == on.NEW:
-            on.spawn_on(a)   # refuses exit 2 with NEW_REMOVED before alias/channel side effects
+        peer = sibling_module("sminos_peer")
+        if a.on == peer.NEW:
+            peer.spawn_on(a)
             return
         if not a.alias:
             a.alias = auto_alias(a.brief)
         if not a.channel and not a.no_channel:
             a.implicit_channel = resolve_default_channels(a, os.environ.get("CLAUDE_CODE_SESSION_ID", ""), here=False)
-        on.spawn_on(a)
+        peer.spawn_on(a)
         return
-    if a.asked_from is None:
-        spawn_here(a)
-        return
-    on = sibling_module("sminos_on")
-    req = on.read_request(a)
-    with on.Answering(req["nonce"], req) as answer:
-        if a.task == "":
-            die("spawn -: no text on standard input")
-        on.admit(req, answer)
-        cwd = cwd_or_die(on.expand_home(a.cwd), "spawn")
-        on.hold_to_origin(req, cwd, answer)
-        on.hold_to_org(req, cwd, answer)
-        on.hold_to_spawner(req, cwd, a.alias, answer)
-        on.hold_to_channels(req, answer)
-        a.cwd = cwd
-        answer.ok(spawn_here(a, asked=req, thread=req.get("thread")))
+    spawn_here(a)
 
 
 def spawn_here(a, asked=None, track=None, thread=None):
@@ -20735,7 +20721,7 @@ def report_codex_queued(tid, qid):
 
 def _resolve_halt_target(raw_target):
     """Resolve `halt`'s single target to `(seat, resolved_session_id)`, refusing
-    multi-target inputs, channels, remote threads, and human-opened/non-seat sessions.
+    multi-target inputs, channels, and human-opened/non-seat sessions.
     Pins the originally resolved session id so a concurrent hand-off cannot redirect `halt`
     (even with `--force`) onto a successor session."""
     target = str(raw_target or "").strip()
@@ -20744,8 +20730,7 @@ def _resolve_halt_target(raw_target):
 
     def bind_member(project, m):
         if not m.local:
-            die("thread %s/%s runs on %s — run `sminos halt` on that machine"
-                % (project.name, m.alias, m.machine), EXIT_UNKNOWN)
+            return ("remote", project, m)
         if m.seat is None or opened_by_human(m.session):
             die("halt stops a background thread spawned by sminos; %s/%s is not one"
                 % (project.name, m.alias), EXIT_UNKNOWN)
@@ -20779,7 +20764,7 @@ def _resolve_halt_target(raw_target):
     die("no thread matching '%s'" % target, EXIT_UNKNOWN)
 
 
-def _halt_pinned(seat, resolved_sid, force=False, expected_thread=None):
+def _halt_pinned(seat, resolved_sid, force=False, expected_thread=None, guard=None):
     """Stop a local background thread pinned to `(seat, resolved_sid)` under
     its wake lock (`launch_hold`), verifying wake eligibility (unless `force`)
     and confirming fresh readable absence afterward."""
@@ -20813,6 +20798,8 @@ def _halt_pinned(seat, resolved_sid, force=False, expected_thread=None):
                 or fresh_t["opened"] != "spawned" or fresh_s is None or fresh_s["current"] != resolved_sid
                 or fresh_s["status"] == "retired"):
             die("thread %s changed before it could be stopped; nothing was stopped" % ref, EXIT_UNKNOWN)
+        if guard:
+            guard(fresh_s)
         held, readable = process_holds(resolved_sid)
         if not readable:
             die("halt %s: running jobs could not be read; nothing was stopped" % ref, 1)
@@ -20848,16 +20835,33 @@ def _halt_pinned(seat, resolved_sid, force=False, expected_thread=None):
     print("halted %s: its process is down; its next message wakes it" % ref)
 
 
+def _remote_stop_thread(project, m, bound=None):
+    """Pin the remote log's own thread, never a local fallback for the same UUID."""
+    if (not project or not project.id or not m.thread or (bound and bound != m.thread)
+            or m.kind == "interactive" or (m.opened and m.opened != "spawned")):
+        die("remote stop requires a spawned seat with a known project and thread", EXIT_UNKNOWN)
+    return m.thread
+
+
 def cmd_halt(a):
-    """Stop a local background thread's running process while keeping the thread
-    `stopped` so its next message wakes it (C3)."""
-    seat, resolved_sid = _resolve_halt_target(a.target)
+    """Stop a background thread's running process (local or remote over peer RL2 RPC)
+    while keeping the thread `stopped` so its next message wakes it."""
+    resolved = _resolve_halt_target(a.target)
+    if len(resolved) == 3 and resolved[0] == "remote":
+        project, m = resolved[1], resolved[2]
+        sibling_module("sminos_peer").stop_remote(
+            m.machine, "halt", m.session, _remote_stop_thread(project, m),
+            project=project.id, force=a.force, caller_session=os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+        return
+    seat, resolved_sid = resolved
     _halt_pinned(seat, resolved_sid, force=a.force)
 
 
 def _canonical_thread_id(sid, seat=None, member=None):
     """Keep an explicitly bound thread; otherwise pin the session's record now, not at the stop."""
     bound = resolved_thread(member) or resolved_thread(seat)
+    if not bound and member is not None and not getattr(member, "local", True) and getattr(member, "thread", ""):
+        bound = member.thread
     if bound:
         return bound
     if sid:
@@ -20968,8 +20972,10 @@ def cmd_stop_thread(a):
     else:
         project, m = target[1], target[2]
         if not m.local:
-            die("thread %s/%s runs on %s — StopThread reaches local threads only; run `devcloud vm ssh %s -- sminos %s %s`"
-                % (project.name, m.alias, m.machine, m.machine, mode, m.session), EXIT_UNKNOWN)
+            sibling_module("sminos_peer").stop_remote(
+                m.machine, mode, m.session, _remote_stop_thread(project, m, bound),
+                project=project.id, force=a.force, purge=a.purge, caller_session=caller)
+            return
         seat, sid = m.seat, m.session
     tid = bound or _canonical_thread_id(sid, seat, m)
     if a.from_agent and (sid == caller or tid in _caller_threads(caller)):
@@ -21944,7 +21950,10 @@ def cmd_retire(a):
     else:
         project, m = target[1], target[2]
         if not m.local:
-            die("%s is on %s" % (m.alias, m.machine), EXIT_UNKNOWN)
+            sibling_module("sminos_peer").stop_remote(
+                m.machine, "retire", m.session, _remote_stop_thread(project, m, bound),
+                project=project.id, purge=a.purge, caller_session=os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+            return
         ended = retire_member(project, m, a.purge, how=how, thread_id=bound or resolved_thread(m))
     board_after_end(ended, "purged" if a.purge else "retired")
 
@@ -22376,12 +22385,14 @@ def _retire_worktree_note(s, pre_thread=None):
         return note
 
 
-def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
+def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None, guard=None):
     asked = seat_owner_guard(s0, purge, how or OwnerAsk("%s/%s" % (s0["group"], s0["alias"]),
                                                         "purge" if purge else "retire"), thread_id=thread_id,
                              keyed=keyed is not None)
     locks, s = locked_fresh(s0, "retire", session, keyed=keyed is not None)
     try:
+        if guard:
+            guard(s)
         threads_mod = threads_module()
         # Only a human-opened thread can legitimately have a different
         # seat over it (seat_over). A spawned thread is its own seat.
@@ -22393,7 +22404,7 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
             die("session %s changed threads before the retire; nothing was written" % session[:8], EXIT_UNKNOWN)
         pre_thread = threads_mod.get(s["seat_id"]) or (
             threads_mod.current_record(s["current"], fresh=True) if s.get("current") else None)
-        ended = end_and_stop(s, purge, asked, thread_id=thread_id, keyed=keyed)
+        ended = end_and_stop(s, purge, asked, thread_id=thread_id, keyed=keyed, guard=guard)
         wt_note = _retire_worktree_note(s, pre_thread=pre_thread)
         if purge:
             print("purged %s/%s [%s] from the registry (session transcript left intact)%s" % (
@@ -22405,7 +22416,7 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
     return ended
 
 
-def end_and_stop(s, purge, asked=None, thread_id=None, keyed=None):
+def end_and_stop(s, purge, asked=None, thread_id=None, keyed=None, guard=None):
     """A seat's end, then its turn stopped (stop_session) only once the
     retirement is in the log (retired_in_log): a session that retires
     itself, whose stop can end its caller, is stopped only after its record
@@ -22467,6 +22478,8 @@ def end_and_stop(s, purge, asked=None, thread_id=None, keyed=None):
         turn = harness_row(s) if cur else None   # and the harness's turn of it, by its id
     label = "%s/%s" % (s["group"], s["alias"])
     try:
+        if guard:
+            guard(s)
         if keyed is not None:
             keyed_bars(cur, label)
         if thread is not None and thread["opened"] == "human" and thread["current"] == cur:
@@ -25255,7 +25268,7 @@ def tick(project):
 def cmd_daemon(a):
     if not a.op:
         die("usage: sminos daemon run [--interval N] | tick | install | status | owed | policy [--read-only on|off] "
-            "[--ceiling MODE|settings] | profile [--seconds S] [--of uplink|run]")
+            "[--ceiling MODE|settings] [--peer-rpc on|off] | profile [--seconds S] [--of uplink|run]")
     daemon_module().cmd_daemon(a)
 
 
@@ -25451,8 +25464,7 @@ def build_parser():
     # The mode the session runs under; `auto` unless a caller bounds it (the
     # desk's spawn RPC passes the machine's ceiling, or a stricter mode).
     sp.add_argument("--permission-mode", default="auto", choices=PERMISSION_MODES)
-    sp.add_argument("--on", default=None, metavar="VM")
-    sp.add_argument("--asked-from", default=None, metavar="JSON")
+    sp.add_argument("--on", default=None, metavar="HOST")
     sp.add_argument("--channel", action="append", default=None, metavar="CHANNEL")
     sp.add_argument("--no-channel", dest="no_channel", action="store_true")
     sp.add_argument("--thread", action="store_true")
@@ -25560,6 +25572,7 @@ def build_parser():
     dp = dsub.add_parser("policy", add_help=False)
     dp.add_argument("--read-only", dest="read_only", choices=("on", "off"), default=None)
     dp.add_argument("--ceiling", default=None)
+    dp.add_argument("--peer-rpc", dest="peer_rpc", choices=("on", "off"), default=None)
     dm.set_defaults(fn=cmd_daemon)
 
     # `hub` takes its words as `wake` does (no word is an option to argparse,
@@ -25890,12 +25903,7 @@ def stdin_body(a):
         die("%s -: the text is read from standard input; pipe it, or give it as a heredoc:\n"
             "  sminos %s ... - <<'EOF'\n  <text>\n  EOF" % (a.cmd, a.cmd))
     raw = sys.stdin.buffer.read()
-    if a.cmd == "spawn" and getattr(a, "asked_from", None) is not None:
-        # The task another machine's --on sends is the one its own spawn read (EN.G1's plan, §8): taken as sent,
-        # decoded as it was encoded there (an argument's undecodable bytes included); none is refused under the
-        # request's outcome line (cmd_spawn).
-        setattr(a, field, raw.decode("utf-8", "surrogateescape"))
-        return
+
     text = raw.decode("utf-8", "replace")
     text = text[:-2] if text.endswith("\r\n") else text[:-1] if text.endswith("\n") else text
     if not text.strip():
@@ -25997,12 +26005,7 @@ def main(argv=None):
         if a.cmd == "words":
             die("usage: sminos words act [--set]")
         die("unknown command: %s (try: sminos help)" % argv[0])
-    if a.cmd == "spawn" and a.asked_from is not None and a.on is None and os.environ.get("CLAUDE_CODE_SESSION_ID"):
-        # The transport's flag: the record it gives the new session is a terminal spawn's (spawn_provenance), so
-        # a session passing it would give its child this machine's default reach, not its own. Refused before
-        # anything, the task's read included, as `say --notice` is; over `devcloud vm ssh` no session runs it.
-        die("spawn: --asked-from is the form another machine's sminos calls over devcloud vm ssh, and a session is "
-            "not one: drop it (sminos spawn --on <vm> opens a session on another machine)")
+
     if a.cmd == "channel" and a.channel_op == "act" and (a.set or os.environ.get("CLAUDE_CODE_SESSION_ID")):
         # The door's (FV3): `--set` reads nothing and changes nothing, and a session is refused before its standard
         # input is read or anything is migrated (exit 3).

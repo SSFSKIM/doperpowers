@@ -256,8 +256,8 @@ def revoke_the_signer():
 def reply_of(frame):
     """The reply line a frame closes with: the tag it names, or None."""
     import re
-    m = re.search(r'say "@([^ "]+) <your reply>"\]', frame)
-    return m.group(1) if m else None
+    m = re.search(r'(?:use MessageAgent with to: "@([^"]+)"|say "@([^ "]+) <your reply>")\]', frame)
+    return (m.group(1) or m.group(2)) if m else None
 
 
 # ------------------------------------------------------------ pushed, woken, held

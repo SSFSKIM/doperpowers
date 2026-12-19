@@ -27,7 +27,7 @@ if SCRIPTS not in sys.path:
 
 import sminos
 import sminos_agent_threads as sat
-import sminos_on
+import sminos_peer
 import sminos_registry as sreg
 
 
@@ -655,13 +655,13 @@ class ModCliDoorsTest(unittest.TestCase):
         self.assertIn("previous note", local["note"])
         remote = {**done, "project": {"id": self.proj.id, "name": "alpha"}, "machine": "vm"}
 
-        def spawn_on(a, track, thread):
+        def spawn_on(a, track, thread, *, op_id, on_dispatch):
             track["spawned"] = remote
 
-        with mock.patch.object(sminos_on, "spawn_on", side_effect=spawn_on):
-            there = sat.launch_on({**rec, "on": "vm"})
+        with mock.patch.object(sminos_peer, "spawn_on", side_effect=spawn_on):
+            there = sat.launch_on({**rec, "on": "vm", "id": "0123456789abcdef"})
             del remote["channels"]
-            old = sat.launch_on({**rec, "on": "vm"})
+            old = sat.launch_on({**rec, "on": "vm", "id": "0123456789abcdef"})
         for result in (local, there):
             with self.subTest(result=result):
                 self.assertEqual(result["short"], sid[:8])
@@ -673,105 +673,44 @@ class ModCliDoorsTest(unittest.TestCase):
 
     # ---- 2. Remote v2 wire-version gate (Finding #9) ----
 
-    def test_v2_wire_version_gate(self):
-        base = {
-            "nonce": "0" * 16,
-            "org": "testorg",
-            "origin": None,
-            "by": {"alias": "a", "short": "12345678", "project": "p1", "project_name": "alpha", "machine": "mac"},
-        }
-        sub_addr = "@p1/%s.sub001" % self.caller_sid
-        self.assertTrue(sminos_on.request_whole({**base, "v": 1}))
-        self.assertTrue(sminos_on.request_whole({**base, "v": 1, "thread": {"report_to": "@p1/12345678", "by_agent": ""}}))
-        self.assertFalse(sminos_on.request_whole({**base, "v": 1, "thread": {"report_to": sub_addr, "by_agent": sub_addr}}))
-        self.assertTrue(sminos_on.request_whole({**base, "v": 1, "thread": {"report_to": "@12345678"}}))
-        for report in ("please report elsewhere", "@p2/12345678", "@99999999"):
-            self.assertFalse(sminos_on.request_whole({**base, "v": 1, "thread": {"report_to": report}}))
-        self.assertFalse(sminos_on.request_whole({**base, "v": 1, "by": None, "thread": {"report_to": "@12345678"}}))
-        by = {**base["by"], "short": self.caller_sid[:8], "session": self.caller_sid}
-        thread = {"report_to": sub_addr, "by_agent": sub_addr}
-        good = {**base, "v": 2, "by": by, "thread": thread}
-        self.assertTrue(sminos_on.request_whole(good))
-        self.assertEqual(sminos_on.read_request(SimpleNamespace(asked_from=json.dumps(good)))["thread"], thread)
-        self.assertFalse(sminos_on.request_whole({**base, "v": 2}))
-        wrong_short = "11111111" if by["short"] != "11111111" else "22222222"
-        for invalid in (None, base["by"], {**by, "session": "bad"}, {**by, "short": wrong_short},
-                        {**by, "project": "p2"}, {**by, "project": ""}):
-            with self.subTest(by=invalid):
-                self.assertFalse(sminos_on.request_whole({**good, "by": invalid}))
-        other = "@p1/%s.sub001" % uuid.uuid4()
-        for invalid in ({"report_to": "@12345678"}, {**thread, "report_to": other},
-                        {"report_to": other, "by_agent": other}):
-            with self.subTest(thread=invalid):
-                self.assertFalse(sminos_on.request_whole({**good, "thread": invalid}))
+    # ---- 3. sminos env (ListEnv — hub-only live presence, Phase 3) ----
 
-    def test_v2_rejected_pre_launch_by_phase1_vm(self):
-        # Set up fake enrollment + org directory + fake devcloud that rejects v:2 like Phase 1 VM
+    def test_env_lists_hub_presence_hosts_without_devcloud_subprocess(self):
         daemon_dir = os.path.join(self.sminos_home, "daemon")
         os.makedirs(daemon_dir, exist_ok=True)
         with open(os.path.join(daemon_dir, "identity.json"), "w") as f:
             json.dump({"org": "org1", "hub": "https://hub.example", "name": "test-mac", "former": {}}, f)
+        rl10_path = os.path.join(self.tmp, "rl10.json")
+        with open(rl10_path, "w") as f:
+            json.dump({"socket": os.path.join(self.tmp, "rl10.sock"), "pid": os.getpid(),
+                       "build": "test", "token": "a" * 64, "protocol": 1}, f)
+        os.chmod(rl10_path, 0o600)
         with open(os.path.join(daemon_dir, "org.json"), "w") as f:
-            json.dump({"org": "org1", "at": sminos.now(), "projects": [], "machines": [
-                {"name": "test-mac", "retired": False},
-                {"name": "old-vm", "retired": False},
-            ]}, f)
-        # Mark project alpha as carried by org1
-        pmeta = os.path.join(self.sminos_home, "projects", self.proj.id, "project.json")
-        with open(pmeta) as f:
-            pj = json.load(f)
-        pj["hub"] = {"org": "org1", "url": "https://hub.example"}
-        with open(pmeta, "w") as f:
-            json.dump(pj, f)
-        with open(os.path.join(self.proj_dir, ".smns"), "w") as f:
-            json.dump({"project": "proj-alpha", "name": "alpha", "hub": {"org": "org1", "url": "https://hub.example"}}, f)
-        # Set caller record as settled default reach so route_back succeeds
-        sminos.records_module().establish(self.caller_sid, {
-            **sminos.records_module().default_provenance("hook"),
-            "basis": "hook", "source": "hook", "access": sminos.audience_module().DEFAULT_ACCESS, "shares": [], "origin": {"kind": "human"},
-        })
-        fake_dc = os.path.join(self.tmp, "fake-devcloud")
-        write_exec(fake_dc, """#!/usr/bin/env python3
-import json, sys
-args = sys.argv[1:]
-if args == ["vm", "ls", "--json", "--no-reap"]:
-    print(json.dumps({"vms": [{"name": "old-vm", "state": "running"}]}))
-    sys.exit(0)
-if args[:2] == ["vm", "ssh"]:
-    asked = [a for a in args if a.startswith("--asked-from=")]
-    req = json.loads(asked[0].split("=", 1)[1])
-    if req.get("v") != 1:
-        sys.stderr.write("sminos: spawn: --asked-from is not a request this version reads\\n")
-        sys.exit(2)
-    sys.exit(0)
-sys.exit(1)
-""")
-        rc, out, err = self.run_cli(
-            "spawn", "--thread", "--host", "old-vm", "--cwd", "/tmp/work", "--subagent", "sub009", "--within", "10", "--", "-",
-            stdin_text="Run on old vm",
-            extra_env={"SMINOS_DEVCLOUD": fake_dc},
-        )
-        self.assertEqual(rc, sminos.EXIT_UNKNOWN, msg=f"out={out!r} err={err!r}")
-        res = json.loads(out.strip())
-        self.assertEqual(res["outcome"], "refused")
-        self.assertIn("protocol v2", res["reason"])
-
-    # ---- 3. sminos env (ListEnv) ----
-
-    def test_env_lists_hosts_without_new_vm_row(self):
-        daemon_dir = os.path.join(self.sminos_home, "daemon")
-        os.makedirs(daemon_dir, exist_ok=True)
-        with open(os.path.join(daemon_dir, "identity.json"), "w") as f:
-            json.dump({"org": "org1", "hub": "https://hub.example", "name": "test-mac", "former": {}}, f)
-        with open(os.path.join(daemon_dir, "org.json"), "w") as f:
-            json.dump({"org": "org1", "at": sminos.now(), "projects": [], "machines": [
-                {"name": "test-mac", "retired": False},
-                {"name": "vm-live", "retired": False},
-                {"name": "vm-down", "retired": False},
-                *[{"name": name, "retired": False} for name in ("dup", "tail", "adopted", "booting", "wrong-state")],
-                {"name": "mac-mini", "retired": False},
-                {"name": "vm-old", "retired": True},
-            ]}, f)
+            json.dump({
+                "hub_connected": True,
+                "at": sminos.now(),
+                "projects": [],
+                "machines": [
+                    {"name": "test-mac", "ref": "ref_self_00000000000001", "online": True, "seen": sminos.now(),
+                     "endpoint_peer_rpc": True, "sminos_peer_rpc": True, "read_only": False, "allow_peer_rpc": True,
+                     "ceiling": "auto", "owner_eligible": True, "checkouts": []},
+                    {"name": "mac-mini", "ref": "ref_mini_00000000000001", "online": True, "seen": sminos.now(),
+                     "endpoint_peer_rpc": True, "sminos_peer_rpc": True, "read_only": False, "allow_peer_rpc": True,
+                     "ceiling": "auto", "owner_eligible": True,
+                     "checkouts": [{"id": self.proj.id, "name": "alpha", "path": "/Users/new/Developer/GitHub/alpha"}]},
+                    {"name": "vm-live", "ref": "ref_vmlive_000000000001", "online": True, "seen": sminos.now(),
+                     "endpoint_peer_rpc": True, "sminos_peer_rpc": True, "read_only": False, "allow_peer_rpc": True,
+                     "ceiling": "bypassPermissions", "owner_eligible": True, "checkouts": []},
+                    {"name": "vm-down", "ref": "ref_vmdown_000000000001", "online": False, "seen": "2026-12-19T00:00:00Z"},
+                    {"name": "vm-disabled", "ref": "ref_vmdis_0000000000001", "online": True, "seen": sminos.now(),
+                     "endpoint_peer_rpc": True, "sminos_peer_rpc": True, "read_only": False, "allow_peer_rpc": False,
+                     "ceiling": "auto", "owner_eligible": True, "checkouts": []},
+                    {"name": "vm-ceil", "ref": "ref_vmceil_000000000001", "online": True, "seen": sminos.now(),
+                     "endpoint_peer_rpc": True, "sminos_peer_rpc": True, "read_only": False, "allow_peer_rpc": True,
+                     "ceiling": "default", "owner_eligible": True, "checkouts": []},
+                    {"name": "vm-old", "online": False, "seen": None, "retired": True},
+                ],
+            }, f)
         pmeta = os.path.join(self.sminos_home, "projects", self.proj.id, "project.json")
         with open(pmeta) as f:
             pj = json.load(f)
@@ -784,43 +723,30 @@ sys.exit(1)
             **sminos.records_module().default_provenance("hook"),
             "basis": "hook", "source": "hook", "access": sminos.audience_module().DEFAULT_ACCESS, "shares": [], "origin": {"kind": "human"},
         })
-        fake_dc = os.path.join(self.tmp, "fake-devcloud")
-        write_exec(fake_dc, """#!/usr/bin/env python3
-import json, sys
-if sys.argv[1:] == ["vm", "ls", "--json", "--no-reap"]:
-    print(json.dumps({"vms": [
-        {"name": "vm-live", "state": "running"}, {"name": "vm-down", "state": "stopped"},
-        {"name": "dup", "state": "running"}, {"name": "DUP", "state": "running"},
-        {"name": "tail", "state": "online", "tailnet_only": True},
-        {"name": "adopted", "state": "online", "adopted": True, "phase": "booted"},
-        {"name": "booting", "state": "online", "adopted": True, "phase": "booting"},
-        {"name": "wrong-state", "state": "online"}, {"name": "unlisted", "state": "running"},
-    ]}))
-    sys.exit(0)
-sys.exit(1)
-""")
-        rc, out, err = self.run_cli("env", extra_env={"SMINOS_DEVCLOUD": fake_dc})
-        self.assertEqual(rc, 0, msg=err)
-        self.assertNotIn("(a new VM)", out)
-        self.assertIn("vm-live", out)
-        self.assertIn("vm-down", out)
-        self.assertIn("mac-mini", out)
-        self.assertNotIn("vm-old", out)
-        self.assertIn("devcloud vm up --enroll", out)
-
-        # --include-retired includes retired machine
-        rc2, out2, _ = self.run_cli("env", "--include-retired", extra_env={"SMINOS_DEVCLOUD": fake_dc})
-        self.assertEqual(rc2, 0)
-        self.assertIn("vm-old", out2)
-
-        os.environ["SMINOS_DEVCLOUD"] = fake_dc
+        os.environ["SMINOS_RL10"] = rl10_path
         sminos.forget_caches()
-        _, rows, _ = sat.hosts_view(self.caller_sid)
-        self.assertEqual({r["machine"] for r in rows if r["start"]}, {"test-mac", "vm-live", "adopted"})
-        for row in rows:
-            if not row.get("local"):
-                vm, why = sat.locate(row["machine"])
-                self.assertEqual(bool(vm), row["start"], (row, why))
+        with mock.patch.object(sat, "daemon_runs", return_value=True):
+            out = sat.env_text(self.caller_sid)
+            self.assertNotIn("(a new VM)", out)
+            self.assertIn("mac-mini", out)
+            self.assertIn("/Users/new/Developer/GitHub/alpha", out)
+            self.assertIn("vm-live", out)
+            self.assertIn("vm-down", out)
+            self.assertIn("vm-disabled", out)
+            self.assertIn("vm-ceil", out)
+            self.assertNotIn("vm-old", out)
+            self.assertIn("devcloud vm ls", out)
+            self.assertIn("devcloud vm up --enroll", out)
+
+            out2 = sat.env_text(self.caller_sid, include_retired=True)
+            self.assertIn("vm-old", out2)
+
+            _, rows, _ = sat.hosts_view(self.caller_sid)
+            self.assertEqual({r["machine"] for r in rows if r["start"]}, {"test-mac", "mac-mini", "vm-live"})
+            for row in rows:
+                if not row.get("local"):
+                    vm, why = sat.locate(row["machine"])
+                    self.assertEqual(bool(vm), row["start"], (row, why))
 
         os.unlink(sminos.org_path())
         sminos.forget_caches()
@@ -828,19 +754,6 @@ sys.exit(1)
         with contextlib.redirect_stdout(io.StringIO()) as result, self.assertRaises(SystemExit):
             sat.route_now("vm-live")
         self.assertIn("directory", json.loads(result.getvalue())["reason"])
-
-    def test_older_devcloud_never_gets_a_reaping_retry(self):
-        path = os.path.join(self.bin_dir, "devcloud")
-        write_exec(path, """#!/bin/sh
-echo "$*" >> "$0.calls"
-exit 2
-""")
-        os.environ["SMINOS_DEVCLOUD"] = path
-        hosts, why = sat.devcloud_hosts()
-        self.assertIsNone(hosts)
-        self.assertIn("exit 2", why)
-        with open(path + ".calls") as f:
-            self.assertEqual(f.read().splitlines(), ["vm ls --json --no-reap"])
 
     def test_background_caller_without_daemon_cannot_spawn_on_any_host(self):
         session_file = os.path.join(self.home, ".claude", "sessions", "%d.json" % os.getpid())

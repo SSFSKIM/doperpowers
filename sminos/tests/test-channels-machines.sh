@@ -746,7 +746,7 @@ speak_scene() {
   assert_contains "$(sed -n 2p <<<"$frame")" "[sminos chat desk-integration " "its header names the channel"
   assert_contains "$frame" "[sminos] A note from sminos on this machine" "with the [sminos] line"
   b_line="@$desk/${TA:0:8}"
-  assert_contains "$frame" "say \"$b_line <your reply>\"]" "its reply line names the channel's id and A's thread"
+  assert_contains "$frame" "[To reply, use MessageAgent with to: \"$b_line\"]" "its reply line names the channel's id and A's thread"
   assert_equals "$(asked_about "$EPB" "@birch one")" "[\"reach? $desk\"]" \
     "beta asked its endpoint reach? under the channel's id, nothing else"
 
@@ -798,7 +798,7 @@ speak_scene() {
   until_true got alder "five, from X" || true
   frame="$(content_with "$T/alder.received" "five, from X")"
   assert_contains "$(sed -n 2p <<<"$frame")" "(not in desk-integration)" "A's frame says its sender is outside"
-  assert_contains "$frame" "say \"@$APP/${SX:0:8} <your reply>\"]" "its reply line names X in X's project"
+  assert_contains "$frame" "[To reply, use MessageAgent with to: \"@$APP/${SX:0:8}\"]" "its reply line names X in X's project"
   scene_cmd "alpha, as A" "$T/pa/app" "$SA" say "@$APP/${SX:0:8} six, to X"
   assert_rc 0 "$RC" "A's answer recorded"
   until_true got xeno "six, to X" || true
