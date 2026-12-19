@@ -16,6 +16,7 @@ test surface). Nothing here writes to the registry.
 
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -370,7 +371,10 @@ def format_send_outcome(p):
     distinguishing recorded-but-failed sends from pre-write `nothing was sent` refusals."""
     out_lines = [ln.strip() for ln in (p.stdout or "").splitlines() if ln.strip()]
     err_lines = [ln.strip() for ln in (p.stderr or "").splitlines() if ln.strip()]
-    outcome_lines = [ln for ln in out_lines if not ln.startswith("recorded ") and ln != "nothing was sent"]
+    # The recipient's line opens with the tag it was sent by where that is not its alias (the node's own ref, a
+    # short): the person reads the alias, and the TUI chose the ref.
+    outcome_lines = [re.sub(r"^@\S+ → ", "", ln) for ln in out_lines
+                     if not ln.startswith("recorded ") and ln != "nothing was sent"]
     if p.returncode == 0:
         if outcome_lines:
             return outcome_lines[-1]
