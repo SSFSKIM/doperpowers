@@ -544,13 +544,28 @@ export async function runListEnv($: EngineInterface, e: { include_retired?: unkn
 
 type SearchThreadsInput = {
   query?: unknown
-  org?: unknown
-  here?: unknown
-  project?: unknown
-  machine?: unknown
-  state?: unknown
-  channel?: unknown
+  scope?: unknown
+  host?: unknown
   all?: unknown
+}
+
+function parseStringOrList(raw: unknown, label: string): { items: string[] } | { error: string } {
+  if (typeof raw === 'string') {
+    const s = raw.trim()
+    if (!s) return { error: `${label} must be a non-empty string or array of non-empty strings.` }
+    return { items: [s] }
+  }
+  if (Array.isArray(raw) && raw.length > 0) {
+    const items: string[] = []
+    for (const entry of raw) {
+      if (typeof entry !== 'string' || !entry.trim()) {
+        return { error: `${label} must be a non-empty string or array of non-empty strings.` }
+      }
+      items.push(entry.trim())
+    }
+    return { items }
+  }
+  return { error: `${label} must be a non-empty string or array of non-empty strings.` }
 }
 
 export async function runSearchThreads($: EngineInterface, e: SearchThreadsInput) {
@@ -562,25 +577,55 @@ export async function runSearchThreads($: EngineInterface, e: SearchThreadsInput
     return { deny: 'SearchThreads requires a non-empty query.' }
   }
   const argv = [cli($), 'find', '--json', '--read-only']
-  if (e.org === true) {
-    argv.push('--org')
-  }
-  if (e.here === true) {
-    argv.push('--here')
-  }
-  for (const key of ['project', 'machine', 'state', 'channel'] as const) {
-    const value = e[key]
-    if (value === undefined) continue
-    if (typeof value !== 'string' || !value.trim()) {
-      return { deny: `SearchThreads: ${key} must be a non-empty string.` }
+  if (e.scope !== undefined) {
+    const parsed = parseStringOrList(e.scope, 'SearchThreads: scope')
+    if ('error' in parsed) {
+      return { deny: parsed.error }
     }
-    if ((key === 'project' || key === 'machine') && !validSelector(value)) {
-      return { deny: `SearchThreads: ${key} cannot contain empty comma-separated items.` }
+    if (parsed.items.some((s) => s.toLowerCase() === 'org')) {
+      if (parsed.items.length > 1) {
+        return { deny: 'SearchThreads: scope "org" must be passed alone.' }
+      }
+      argv.push('--org')
+    } else {
+      for (const item of parsed.items) {
+        argv.push('--scope', item)
+      }
     }
-    argv.push(`--${key}`, value.trim())
   }
-  if (e.all === true) {
-    argv.push('--all')
+  if (e.host !== undefined) {
+    const parsed = parseStringOrList(e.host, 'SearchThreads: host')
+    if ('error' in parsed) {
+      return { deny: parsed.error }
+    }
+    let here = false
+    const machines: string[] = []
+    for (const raw of parsed.items) {
+      if (!validSelector(raw)) {
+        return { deny: 'SearchThreads: host cannot contain empty comma-separated items.' }
+      }
+      for (const part of raw.split(',').map((s) => s.trim())) {
+        if (part.toLowerCase() === 'local') {
+          here = true
+        } else if (!machines.includes(part)) {
+          machines.push(part)
+        }
+      }
+    }
+    if (here) {
+      argv.push('--here')
+    }
+    if (machines.length > 0) {
+      argv.push('--machine', machines.join(','))
+    }
+  }
+  if (e.all !== undefined) {
+    if (typeof e.all !== 'boolean') {
+      return { deny: 'SearchThreads: all must be a boolean.' }
+    }
+    if (e.all) {
+      argv.push('--all')
+    }
   }
   argv.push('--', e.query.trim())
 

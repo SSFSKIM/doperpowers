@@ -58,24 +58,30 @@ export const MESSAGE_AGENT_SCHEMA = {
   additionalProperties: false,
 } as const
 
-const stringList = (description: string) => ({ type: 'array', items: { type: 'string' }, description })
+const stringOrList = (description: string) => ({
+  anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+  description,
+})
 
 export const AGENT_REGISTRY_SCHEMA = {
   type: 'object',
   properties: {
-    view: { type: 'string', enum: ['all', 'threads', 'subagents', 'channels'], description: 'What to list: all (default: project/channel threads plus your own subagents), threads, subagents, or channels.' },
-    org: { type: 'boolean', description: 'Include every project in the org.' },
-    here: { type: 'boolean', description: 'Sessions on this machine across all projects.' },
-    projects: stringList('Filter to these projects (name or id).'),
-    machines: stringList('Filter to sessions on these machines (name prefix).'),
-    channels: stringList('Filter to members of these declared channels.'),
-    states: stringList('Filter to these states (busy, idle, waiting, stopped, gone, vacant, retired).'),
-    words: stringList('Filter to rows containing every word.'),
-    all: { type: 'boolean', description: 'Include stopped, retired, and ended rows (or retired channels).' },
-    subagents_of: { type: 'string', description: "Inspect another local thread's subagents (by alias or short id)." },
-    done: { type: 'integer', minimum: 1, description: 'Include the N most recently finished subagents.' },
-    depth: { type: 'integer', minimum: 1, description: 'Limit subagent tree depth.' },
-    who: { type: 'string', description: '"self" for your own identity/address/channels, or "@<tag>" / "<commit|PR>" for sminos who.' },
+    scope: stringOrList(
+      'What to list or inspect. Omitted: this project, active channels, and your subagents (or all projects when narrowed by host/filter). ' +
+      'Keywords: "org" (all projects), "channels" (declared channels & rosters), "subagents" (your subagents), "self" (your identity & address). ' +
+      'Thread inspection: "@<tag>" (e.g. "@alice", "@project/alias", "@channel/alias", "@short") shows status, summary, reachability, plus subagents if local. ' +
+      'Otherwise: project or channel name/id (string or array).',
+    ),
+    host: stringOrList('Filter to machine(s): "local" (this machine) or machine name/prefix (string or array).'),
+    include: {
+      type: 'string',
+      enum: ['stopped', 'all'],
+      description: 'Include hidden rows: "stopped" adds wakeable stopped threads; "all" adds retired/ended threads, retired channels, or all finished subagents.',
+    },
+    filter: {
+      type: 'string',
+      description: 'Case-insensitive whitespace-separated keyword filter over alias, short id, repo, branch, and work.',
+    },
   },
   additionalProperties: false,
 } as const
@@ -92,13 +98,9 @@ export const SEARCH_THREADS_SCHEMA = {
   type: 'object',
   properties: {
     query: { type: 'string', description: 'Natural-language search query over session summaries and work.' },
-    org: { type: 'boolean', description: 'Search across the entire org (default when no scope narrows it).' },
-    here: { type: 'boolean', description: 'Restrict to sessions on this machine.' },
-    project: { type: 'string', description: 'Restrict to one project (name or id).' },
-    machine: { type: 'string', description: 'Restrict to one machine (name prefix).' },
-    state: { type: 'string', description: 'Restrict to one state (e.g. busy, idle, stopped).' },
-    channel: { type: 'string', description: 'Restrict to members of one declared channel.' },
-    all: { type: 'boolean', description: 'Include ended/retired sessions.' },
+    scope: stringOrList('Restrict to "org" (default), or project/channel name(s) or id(s) (string or array).'),
+    host: stringOrList('Restrict to machine(s): "local" (this machine) or machine name/prefix (string or array).'),
+    all: { type: 'boolean', description: 'Include retired/ended threads (default already searches live and wakeable stopped threads).' },
   },
   required: ['query'],
   additionalProperties: false,
@@ -142,16 +144,15 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
   {
     name: AGENT_REGISTRY_TOOL,
     description:
-      'List persistent sminos threads, your own subagents, declared channels, or inspect an identity (replaces ListAgents). ' +
-      'Every reachable thread row opens with the exact @address MessageAgent takes; every subagent row ends with its @<log>/<uuid>.<agentId> cross-session address. ' +
-      'Use `who: "self"` for your own identity/channels, `who: "@<tag>"` or `who: "<commit|PR>"` for provenance, or `view: "channels"` for declared channels.',
+      'List persistent threads, your subagents, or declared channels, or inspect `self` / `@<tag>` (replaces ListAgents). ' +
+      'Every reachable thread row opens with the exact @address MessageAgent takes; every subagent row ends with its @<log>/<uuid>.<agentId> cross-session address.',
     mcp: false,
     inputSchema: AGENT_REGISTRY_SCHEMA as unknown as Record<string, unknown>,
     isReadOnly: true,
     isConcurrencySafe: true,
     isDeferred: true,
     searchHint: 'list agents subagents threads sessions peers channels who self registry (replaces ListAgents)',
-    whenToUse: 'List reachable sminos threads, your subagents, declared channels, or look up who/self addresses for MessageAgent and StopThread.',
+    whenToUse: 'List reachable threads, your subagents, declared channels, or inspect @<tag>/self addresses for MessageAgent and StopThread.',
     title: 'Agent registry',
   },
   {
@@ -170,7 +171,7 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
   {
     name: SEARCH_THREADS_TOOL,
     description:
-      'Semantic natural-language search across sminos session summaries and work (backed by `sminos find --json`), with optional project/machine/here/channel/state/all scope filters.',
+      'Semantic natural-language search across session summaries and work, with optional scope, host, and ended-thread filters.',
     mcp: false,
     inputSchema: SEARCH_THREADS_SCHEMA as unknown as Record<string, unknown>,
     isReadOnly: true,

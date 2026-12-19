@@ -748,7 +748,7 @@ def launch_on(rec):
                                      " (%s)" % why if why in sminos.NOT_CARRIED_WORDS else ""))
         else:
             out["address"] = "@%s/%s" % (pid, short)
-            notes.append("it is reachable once %s's events arrive here (AgentRegistry with org: true shows it)" % machine)
+            notes.append("it is reachable once %s's events arrive here (AgentRegistry({ scope: \"org\" }) shows it)" % machine)
             if why is not None:
                 notes.append("whether %s's enrollment carries its project %s could not be read: what is said from "
                              "here may not reach it" % (machine, d["project"]["name"]))

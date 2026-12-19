@@ -1230,9 +1230,9 @@ describe('antigravity main-session Neon ACP', () => {
     const mappings = [
       ['claude_message_agent', 'MessageAgent', { to: ['worker', '@peer'], message: 'hi' }, ['to', 'message']],
       ['claude_spawn_thread', 'SpawnThread', { prompt: 'work', name: 'w', channel: ['ops'] }, ['prompt']],
-      ['claude_agent_registry', 'AgentRegistry', { view: 'subagents', done: 2, states: ['idle'] }, undefined],
+      ['claude_agent_registry', 'AgentRegistry', { scope: 'org', host: 'local', include: 'stopped', filter: 'auth' }, undefined],
       ['claude_list_env', 'ListEnv', { include_retired: true }, undefined],
-      ['claude_search_threads', 'SearchThreads', { query: 'auth', project: 'p1' }, ['query']],
+      ['claude_search_threads', 'SearchThreads', { query: 'auth', scope: 'p1', host: 'local', all: true }, ['query']],
       ['claude_stop_thread', 'StopThread', { target: '@peer', mode: 'retire', purge: true }, ['target']],
     ] as const
     const catalog = buildHarnessCatalog([

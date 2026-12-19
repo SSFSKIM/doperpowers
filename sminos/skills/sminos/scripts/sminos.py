@@ -3119,6 +3119,31 @@ def find_project(q, required=True):
     die("no project '%s' is known on this machine" % q, EXIT_UNKNOWN)
 
 
+def resolve_scope_names(values):
+    """Resolve project-or-channel names/ids into `(projects, channels)` (lists of
+    Project objects, deduplicated in order). Refuses blank entries or mixed
+    projects+channels (EXIT_USAGE), and refuses unknown or ambiguous names
+    (EXIT_UNKNOWN)."""
+    projects, channels = {}, {}
+    for raw in values:
+        item = raw.strip() if isinstance(raw, str) else ""
+        if not item:
+            die("scope entries must be non-empty strings", EXIT_USAGE)
+        ch = registered_channel(item)
+        if ch is not None:
+            channels.setdefault(ch.id, ch)
+            continue
+        if is_channel_id(item):
+            die("no channel '%s' is known on this machine" % item, EXIT_UNKNOWN)
+        p = find_project(item, required=False)
+        if p is None:
+            die("no project or channel '%s' is known on this machine" % item, EXIT_UNKNOWN)
+        projects.setdefault(p.id, p)
+    if projects and channels:
+        die("scope cannot mix projects and channels in one call — query them separately", EXIT_USAGE)
+    return list(projects.values()), list(channels.values())
+
+
 def org_scope():
     """The projects an org-wide name (`@short`, `@alias#short`) is looked up
     in: every project known here, the followed ones included, but one the
@@ -23356,15 +23381,23 @@ def find_corpus(caller_session, include_ended, a=None):
     the machine dimension (--here U --machine prefixes), intersection across
     project x machine x channel x state. Never returns the caller's session
     or current thread."""
-    if a is not None and getattr(a, "projects", None):
-        picked = {}
-        for q in a.projects:
-            p = find_project(q)
-            picked.setdefault(p.id, p)
-        projects = list(picked.values())
+    scope_vals = list(getattr(a, "scope", None) or []) if a is not None else []
+    if scope_vals:
+        if getattr(a, "projects", None) or getattr(a, "channel", None):
+            die("find: --scope cannot be combined with --project or --channel", EXIT_USAGE)
+        scope_projects, scope_channels = resolve_scope_names(scope_vals)
+        projects = scope_projects if scope_projects else widened_scope()
+        chosen = scope_channels
     else:
-        projects = widened_scope()
-    chosen = named_channels(a) if a is not None and getattr(a, "channel", None) else []
+        if a is not None and getattr(a, "projects", None):
+            picked = {}
+            for q in a.projects:
+                p = find_project(q)
+                picked.setdefault(p.id, p)
+            projects = list(picked.values())
+        else:
+            projects = widened_scope()
+        chosen = named_channels(a) if a is not None and getattr(a, "channel", None) else []
     in_chosen = {(p.id, m.session) for c in chosen for p, m in channels_module().roster(c)} if chosen else None
     states = list(a.state) if a is not None and getattr(a, "state", None) else []
     ended = bool(include_ended or ("retired" in states))
@@ -24106,13 +24139,13 @@ def guide_text(session, launch, source="", title="", tools=False):
         ' Reply to incoming peer frames with MessageAgent({ to: "<@tag>", message: "..." }).',
         "  SpawnThread     starts a fresh persistent peer thread (local or another enrolled machine, optional name,"
         " host, cwd, channel, model, effort); use Agent for short-lived subagents.",
-        "  AgentRegistry   (deferred, replaces ListAgents) lists threads, subagents, channels, and `who` lookups"
-        " with copyable @ addresses.",
+        "  AgentRegistry   (deferred, replaces ListAgents) lists threads, subagents, channels, or inspects"
+        " `@<tag>`/`self` with copyable @ addresses.",
         "  ListEnv         (deferred) lists spawnable machines and environments.",
-        "  SearchThreads  (deferred) semantic search across threads with scope filters.",
+        "  SearchThreads   (deferred) semantic search across threads with scope/host filters.",
         "  StopThread      (deferred) wake-safe `halt` or permanent `retire` of a persistent thread (TaskStop stays for subagents/shells).",
-        "  CLI-only in Bash: `%s chat` (read log history), `%s watch`, `%s channel create|add|...`%s."
-        % (cli, cli, cli, ("; " + make.strip()) if make else ""),
+        "  CLI-only in Bash: `%s chat` (read log history), `%s who <commit|PR>`, `%s watch`, `%s channel create|add|...`%s."
+        % (cli, cli, cli, cli, ("; " + make.strip()) if make else ""),
     ]
     cli_lines = [
         "Other Claude sessions work in this org, on every enrolled machine and in every repository. "
@@ -25696,6 +25729,7 @@ def build_parser():
     fd.add_argument("question", nargs="+")
     scope_flags(fd)
     fd.add_argument("--channel", action="append", default=[])
+    fd.add_argument("--scope", action="append", default=[])
     fd.add_argument("--all", action="store_true")
     fd.add_argument("--json", action="store_true")
     fd.add_argument("--read-only", action="store_true")

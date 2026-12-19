@@ -880,54 +880,109 @@ exit 2
 
     # ---- 4. sminos registry - (AgentRegistry) ----
 
-    def test_registry_rejects_invalid_values_before_stripping_defaults(self):
-        for invalid in ({"view": ""}, {"who": ""}, {"subagents_of": ""}, {"done": 0}, {"depth": 0},
-                        {"depth": False}, {"done": -1}, {"view": None}, {"all": None}, {"states": None}):
+    def test_registry_rejects_invalid_values_and_conflicts(self):
+        for invalid in ({"scope": ""}, {"scope": []}, {"scope": [""]}, {"scope": None},
+                        {"host": ""}, {"host": []}, {"host": "a,"}, {"host": ",b"}, {"host": None},
+                        {"include": ""}, {"include": "busy"}, {"include": True}, {"include": None},
+                        {"filter": ""}, {"filter": "   "}, {"filter": ["a"]}, {"filter": None},
+                        {"view": "channels"}, {"org": True}, {"here": True}, {"who": "self"},
+                        {"subagents_of": "@a"}, {"done": 2}, {"depth": 1}, {"all": True}):
             with self.subTest(invalid=invalid), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 sreg.read_input(json.dumps(invalid))
-        self.assertEqual(sreg.pick(sreg.read_input('{"who":"self","view":"all","here":false}')), "who")
+        for conflict in (
+            {"scope": ["org", "alpha"]},
+            {"scope": ["channels", "alpha"]},
+            {"scope": ["@a", "@b"]},
+            {"scope": "self", "host": "local"},
+            {"scope": "self", "include": "all"},
+            {"scope": "self", "filter": "x"},
+            {"scope": "channels", "host": "local"},
+            {"scope": "channels", "filter": "x"},
+            {"scope": "channels", "include": "stopped"},
+            {"scope": "subagents", "host": "local"},
+            {"scope": "subagents", "include": "stopped"},
+            {"scope": "@a", "host": "local"},
+            {"scope": "@a", "filter": "x"},
+            {"scope": "@a", "include": "stopped"},
+        ):
+            with self.subTest(conflict=conflict), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                sreg.pick(sreg.read_input(json.dumps(conflict)))
 
-    def test_registry_who_and_subagents_resolve_member_tags(self):
-        for target in (self.caller_alias, self.caller_sid[:8], "alpha/" + self.caller_alias, "@" + self.caller_alias):
-            with self.subTest(who=target):
-                rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps({"who": target}))
+    def test_registry_thread_inspection_shows_who_and_subagents(self):
+        for target in ("@" + self.caller_alias, "@alpha/" + self.caller_alias, "@" + self.caller_sid[:8]):
+            with self.subTest(scope=target):
+                rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps({"scope": target}))
                 self.assertEqual(rc, 0, err)
                 self.assertIn(self.caller_alias, out)
         tag = "@alpha/" + self.caller_alias
-        with mock.patch.object(sreg, "run") as run:
-            sreg.answer("subagents", {"subagents_of": tag, "depth": 2}, self.caller_sid)
-            run.assert_called_once_with(["list", "--subagents", self.caller_sid, "--depth", "2"])
+        with mock.patch.object(sreg, "run") as run, contextlib.redirect_stdout(io.StringIO()) as out:
+            sreg.answer("thread", sreg.read_input(json.dumps({"scope": tag, "include": "all"})), self.caller_sid)
+            run.assert_called_once_with(["list", "--subagents", self.caller_sid, "--all"])
+        self.assertIn(self.caller_alias, out.getvalue())
+
+        # Remote thread shows who info + clear note instead of failing
         member = sminos.member_row(self.proj, self.caller_sid)._replace(local=False, machine="other")
         with mock.patch.object(sminos, "resolve_tag", return_value=(self.proj, member)), \
-                contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
-            sreg.answer("subagents", {"subagents_of": tag}, self.caller_sid)
-        self.assertIn("other", err.getvalue())
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            sreg.answer("subagents", {"subagents_of": tag + " " + tag}, self.caller_sid)
+                mock.patch.object(sreg, "run") as run, contextlib.redirect_stdout(io.StringIO()) as out:
+            sreg.answer("thread", sreg.read_input(json.dumps({"scope": tag})), self.caller_sid)
+            run.assert_not_called()
+        self.assertIn("other", out.getvalue())
+        self.assertIn("subagents can only be listed on that machine", out.getvalue())
 
-    def test_registry_who_seat_and_commit_or_pr_fallback(self):
-        seat = {"group": "alpha", "cwd": self.proj_dir, "current": self.caller_sid}
-        with mock.patch.object(sminos, "find_target", return_value=("seat", seat, "")), \
-                mock.patch.object(sreg, "run") as run:
-            sreg.answer("who", {"who": "group/alias"}, self.caller_sid)
-            run.assert_called_once_with(["who", "@%s/%s" % (self.proj.id, self.caller_sid)])
-        for target in ("deadbeef", "#123"):
-            with mock.patch.object(sreg, "run") as run:
-                sreg.answer("who", {"who": target}, self.caller_sid)
-                run.assert_called_once_with(["who", target])
+        # Multiple tags or subagent tag refused
+        for bad in (tag + " " + tag, sminos.agent_address(self.proj.id, self.caller_sid, "sub1")):
+            with self.subTest(bad=bad), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                sreg.answer("thread", sreg.read_input(json.dumps({"scope": bad})), self.caller_sid)
 
-    def test_registry_exact_seat_and_group_lookup_do_not_reconcile_an_empty_log(self):
-        seat_id = str(uuid.uuid4())
-        sminos.meta_set(seat_id, {"group": "crew", "alias": self.caller_alias, "cwd": self.proj_dir,
-                                  "current": self.caller_sid, "status": "working"})
-        for target in (seat_id, "crew/" + self.caller_alias):
-            with self.subTest(target=target):
-                shutil.rmtree(os.path.join(self.proj.home, "log"), ignore_errors=True)
-                sminos.forget_caches()
-                rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps({"who": target}))
-                self.assertEqual(sminos.log_read(self.proj), [], out + err)
-                self.assertEqual(rc, sminos.EXIT_UNKNOWN, out + err)
-                self.assertIn(self.caller_sid, err)
+    def test_registry_scopes_hosts_include_filter_and_channel_resolution(self):
+        # Register a declared channel alongside project alpha (channel IDs are UUIDv8)
+        ch_id = "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1d"
+        os.makedirs(os.path.join(sminos.projects_root(), ch_id, "log"), exist_ok=True)
+        sminos.write_json(os.path.join(sminos.projects_root(), ch_id, "project.json"),
+                          {"project": ch_id, "name": "ops", "remote": "", "root": "", "kind": "channel"})
+        sminos.forget_caches()
+
+        # Project scope, channel scope, host: local + machine, include: stopped/all, filter
+        with mock.patch.object(sreg, "run") as run:
+            sreg.answer("org", sreg.read_input('{"scope":"org","host":["local","mini"],"include":"stopped","filter":"foo bar"}'),
+                        self.caller_sid)
+            run.assert_called_once_with(["list", "--org", "--here", "--machine", "mini", "--stopped", "--", "foo", "bar"])
+
+        with mock.patch.object(sreg, "run") as run:
+            sreg.answer("named", sreg.read_input('{"scope":"alpha","host":"local","include":"all","filter":"foo"}'),
+                        self.caller_sid)
+            run.assert_called_once_with(["list", "--project", self.proj.id, "--here", "--all", "--", "foo"])
+
+        with mock.patch.object(sreg, "run") as run:
+            sreg.answer("named", sreg.read_input('{"scope":"ops","filter":"foo"}'), self.caller_sid)
+            run.assert_called_once_with(["list", "--org", "--channel", ch_id, "--", "foo"])
+
+        with mock.patch.object(sreg, "run") as run:
+            sreg.answer("threads", sreg.read_input('{"host":"local"}'), self.caller_sid)
+            run.assert_called_once_with(["list", "--here"])
+
+        # Mixing project + channel in one scope array is refused
+        rc, _, err = self.run_cli("registry", "-", stdin_text=json.dumps({"scope": ["alpha", "ops"]}))
+        self.assertEqual(rc, sminos.EXIT_USAGE)
+        self.assertIn("cannot mix projects and channels", err)
+
+        # Ambiguous project/channel name is refused with EXIT_UNKNOWN
+        clash_id = "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1e"
+        os.makedirs(os.path.join(sminos.projects_root(), clash_id, "log"), exist_ok=True)
+        sminos.write_json(os.path.join(sminos.projects_root(), clash_id, "project.json"),
+                          {"project": clash_id, "name": "alpha", "remote": "", "root": "", "kind": "channel"})
+        sminos.forget_caches()
+        rc, _, err = self.run_cli("registry", "-", stdin_text=json.dumps({"scope": "alpha"}))
+        self.assertEqual(rc, sminos.EXIT_UNKNOWN)
+        self.assertIn("ambiguous", err)
+        self.assertIn(clash_id[:8], err)
+
+    def test_registry_thread_lookup_does_not_reconcile_an_empty_log(self):
+        shutil.rmtree(os.path.join(self.proj.home, "log"), ignore_errors=True)
+        sminos.forget_caches()
+        rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps({"scope": "@" + self.caller_alias}))
+        self.assertEqual(sminos.log_read(self.proj), [], out + err)
+        self.assertEqual(rc, sminos.EXIT_UNKNOWN, out + err)
 
     def test_discovery_does_not_join_an_unrecorded_live_session_or_migrate(self):
         fork = sminos.sibling_module("sminos_fork")
@@ -958,7 +1013,7 @@ exit 2
         # The launch stand-in reports a job, not a live engine record. Show the new session as running.
         session_file = os.path.join(self.home, ".claude", "sessions", "%d.json" % os.getpid())
         sminos.write_json(session_file, dict(sminos.json_at(session_file), sessionId=result["session"], name="here"))
-        for request in ({}, {"who": "self"}):
+        for request in ({}, {"scope": "self"}):
             with self.subTest(request=request):
                 rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps(request),
                                             extra_env={"CLAUDE_CODE_SESSION_ID": result["session"]})
@@ -984,26 +1039,30 @@ exit 2
                 self.assertEqual(sminos.row_address(member, self.proj), expected)
 
     def test_registry_views_and_validation(self):
-        # who: self
-        rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps({"who": "self"}))
+        # scope: self
+        rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps({"scope": "self"}))
         self.assertEqual(rc, 0, msg=err)
         self.assertIn(self.caller_alias, out)
         self.assertIn(self.caller_sid, out)
 
-        # default view: all (lists threads + subagents)
+        # default overview (lists threads + subagents)
         rc, out, err = self.run_cli("registry", "-", stdin_text="{}")
         self.assertEqual(rc, 0, msg=err)
         self.assertIn("@%s" % self.caller_alias, out)
 
-        # view: channels
-        rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps({"view": "channels"}))
+        # scope: channels
+        rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps({"scope": "channels"}))
         self.assertEqual(rc, 0, msg=err)
         self.assertIn("no channels", out)
 
-        # Invalid key & conflicting views exit 2
+        # scope: subagents
+        rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps({"scope": "subagents"}))
+        self.assertEqual(rc, 0, msg=err)
+
+        # Invalid key & conflicting inputs exit 2
         rc, _, _ = self.run_cli("registry", "-", stdin_text=json.dumps({"bogus": True}))
         self.assertEqual(rc, sminos.EXIT_USAGE)
-        rc, _, _ = self.run_cli("registry", "-", stdin_text=json.dumps({"who": "self", "view": "channels"}))
+        rc, _, _ = self.run_cli("registry", "-", stdin_text=json.dumps({"scope": "self", "include": "all"}))
         self.assertEqual(rc, sminos.EXIT_USAGE)
 
     # ---- 5. sminos stop-thread (StopThread, Finding #1) ----
@@ -1060,6 +1119,35 @@ exit 2
         self.assertEqual(rc, sminos.EXIT_UNKNOWN)
         self.assertEqual(out.strip(), "")
         self.assertTrue(len(err.strip()) > 0)
+
+        # Unified --scope resolves project or channel, rejects unknown/mixed/conflicting scopes
+        rc, out, err = self.run_cli("find", "--json", "--read-only", "--scope", "no-such-xyz", "--", "who knows auth")
+        self.assertEqual(rc, sminos.EXIT_UNKNOWN)
+        self.assertEqual(out.strip(), "")
+        self.assertIn("no project or channel", err)
+
+        ch_id = "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1f"
+        os.makedirs(os.path.join(sminos.projects_root(), ch_id, "log"), exist_ok=True)
+        sminos.write_json(os.path.join(sminos.projects_root(), ch_id, "project.json"),
+                          {"project": ch_id, "name": "ops", "remote": "", "root": "", "kind": "channel"})
+        sminos.forget_caches()
+
+        rc, out, err = self.run_cli("find", "--json", "--read-only", "--scope", "alpha", "--scope", "ops", "--", "auth")
+        self.assertEqual(rc, sminos.EXIT_USAGE)
+        self.assertIn("cannot mix projects and channels", err)
+
+        rc, out, err = self.run_cli("find", "--json", "--read-only", "--scope", "alpha", "--project", "alpha", "--", "auth")
+        self.assertEqual(rc, sminos.EXIT_USAGE)
+
+        fork = sminos.sibling_module("sminos_fork")
+        for scope_arg in ("alpha", "ops"):
+            with self.subTest(scope=scope_arg), mock.patch.object(
+                    fork, "ask_model", return_value=SimpleNamespace(text='{"matches": []}')):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit) as done:
+                    sminos.main(["find", "--json", "--read-only", "--scope", scope_arg, "--", "auth"])
+                self.assertEqual(done.exception.code, sminos.EXIT_UNKNOWN)
+                self.assertEqual(json.loads(buf.getvalue())["matches"], [])
 
 
 if __name__ == "__main__":

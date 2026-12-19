@@ -122,7 +122,7 @@ replies return to the sender's project.
     sminos join --cwd | sminos join        # reset to launch directory's project | show current and why
 
 Sminos derives your `works on:` line and compaction summary (`doing:`,
-`made:`, `next:`) in the background (`AgentRegistry` `who: "@<tag>"`
+`made:`, `next:`) in the background (`AgentRegistry({ scope: "@<tag>" })`
 shows another thread's). Use `join` only once when your launch directory
 files you under the wrong project (a scratch directory, or standing work
 for another repo) — visiting another repository is not a reason to move,

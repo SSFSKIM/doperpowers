@@ -2,20 +2,26 @@
 """sminos_registry — read-only CLI door backing the `AgentRegistry` mod tool
 (`sminos registry -`).
 
-Design: docs/doperpowers/specs/2026-12-18-sminos-mod-tools-design.md (C4).
+Design: docs/doperpowers/specs/2026-12-18-sminos-mod-tools-design.md (C5).
 
-Reads one JSON object on stdin and prints the model-facing registry view under
-`sminos.LISTING = True` so every thread opens with its unambiguous `@address`
-(`on <machine>`) and every subagent ends with its `@<log>/<uuid>.<agentId>`
-address (ready for `MessageAgent` `to`).
+Reads one JSON object on stdin (`{ scope?, host?, include?, filter? }`) and
+prints the model-facing registry view under `sminos.LISTING = True` so every
+thread opens with its unambiguous `@address` (`on <machine>`) and every
+subagent ends with its `@<log>/<uuid>.<agentId>` address (ready for
+`MessageAgent` `to`).
 
-Views:
-- `who`: `"self"` (this session's identity, `@address`, project, machine, active
-  channels), `"@<tag>"`, or `"<commit|PR>"` (`sminos who`).
-- `view: "channels"`: declared channels with rosters, leads, and member addresses.
-- `view: "subagents"` (or `subagents_of`, `done`, `depth`): `list --subagents`.
-- `view: "threads"`: `list` with filters only.
-- `view: "all"` (default): `list` with filters followed by caller's own subagents.
+Scopes:
+- omitted: caller's project + active channels + own subagents (or all projects
+  when narrowed by `host` or `filter`).
+- `"org"`: every project in the org.
+- `"channels"`: declared channels with leads and member addresses.
+- `"subagents"`: caller's own subagents (`list --subagents`).
+- `"self"`: this session's identity, `@address`, project, machine, channels,
+  and commit attribution line.
+- `"@<tag>"`: inspect one thread (`who` status/summary/reachability) plus its
+  subagents when it runs on this machine.
+- `"<project-or-channel>"` (string or list): filter to named project(s) or
+  declared channel(s) by name or id (refuses mixing projects with channels).
 """
 
 import contextlib
@@ -26,29 +32,40 @@ import sys
 
 import sminos
 
-VIEWS = ("all", "threads", "subagents", "channels")
-INPUT_KEYS = {
-    "view": str,
-    "projects": list,
-    "org": bool,
-    "machines": list,
-    "here": bool,
-    "channels": list,
-    "states": list,
-    "words": list,
-    "all": bool,
-    "subagents_of": str,
-    "done": int,
-    "depth": int,
-    "who": str,
-}
-THREAD_FILTERS = ("projects", "org", "machines", "here", "channels", "states", "words")
-SUBAGENT_FILTERS = ("subagents_of", "done", "depth")
+INPUT_KEYS = ("scope", "host", "include", "filter")
+INCLUDES = ("stopped", "all")
+SPECIAL_SCOPES = ("org", "channels", "subagents", "self")
 
 
 def refuse(why):
     print("sminos registry: %s" % why, file=sys.stderr)
     sys.exit(sminos.EXIT_USAGE)
+
+
+def _string_list(key, value):
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            refuse("%s must be a non-empty string or list of non-empty strings" % key)
+        return [s]
+    if isinstance(value, list) and value and all(isinstance(x, str) and x.strip() for x in value):
+        return [x.strip() for x in value]
+    refuse("%s must be a non-empty string or list of non-empty strings" % key)
+
+
+def _parse_hosts(values):
+    here = False
+    machines = []
+    for raw in values:
+        parts = [p.strip() for p in raw.split(",")]
+        if not parts or any(not p for p in parts):
+            refuse("host cannot contain empty comma-separated items")
+        for p in parts:
+            if p.lower() == "local":
+                here = True
+            elif p not in machines:
+                machines.append(p)
+    return here, machines
 
 
 def read_input(text):
@@ -58,74 +75,102 @@ def read_input(text):
         refuse("the input is not a JSON object (%s)" % e)
     if not isinstance(got, dict):
         refuse("the input is not a JSON object")
+    out = {}
     for k, v in got.items():
-        want = INPUT_KEYS.get(k)
-        if want is None:
+        if k not in INPUT_KEYS:
             refuse("%s is not an input of AgentRegistry (accepted: %s)" % (k, ", ".join(INPUT_KEYS)))
-        if type(v) is not want:
-            refuse("%s must be a %s" % (k, {str: "string", list: "list of strings", bool: "boolean", int: "integer"}[want]))
-        if want is str and not v.strip():
-            refuse("%s must be a non-empty string" % k)
-        if k == "view" and v not in VIEWS:
-            refuse("view must be one of: %s" % ", ".join(VIEWS))
-        if want is int and v < 1:
-            refuse("%s must be >= 1" % k)
-        if want is list and not all(isinstance(x, str) and x.strip() for x in v):
-            refuse("%s must be a list of non-empty strings" % k)
-    return {k: v for k, v in got.items() if v is not False and v != []}
+        if v is None:
+            refuse("%s must not be null" % k)
+        if k == "scope":
+            out["scope"] = _string_list("scope", v)
+        elif k == "host":
+            out["here"], out["machines"] = _parse_hosts(_string_list("host", v))
+        elif k == "include":
+            if not isinstance(v, str) or v not in INCLUDES:
+                refuse("include must be one of: %s" % ", ".join(INCLUDES))
+            out["include"] = v
+        elif k == "filter":
+            if not isinstance(v, str) or not v.strip():
+                refuse("filter must be a non-empty string")
+            out["words"] = v.strip().split()
+    return out
 
 
 def pick(got):
-    """Select the single view named by `got`, or refuse on conflicting parameters."""
-    view = got.get("view")
-    has_who = "who" in got
-    has_sub = any(k in got for k in SUBAGENT_FILTERS)
-    has_thr = any(k in got for k in THREAD_FILTERS)
+    """Select the view kind for `got`, refusing conflicting parameter combinations."""
+    scopes = got.get("scope", [])
+    has_host = bool(got.get("here") or got.get("machines"))
+    has_filter = bool(got.get("words"))
+    include = got.get("include", "")
 
-    if has_who:
-        if view not in (None, "all") or has_sub or has_thr or got.get("all"):
-            refuse("who cannot be combined with a non-default view or filters")
-        return "who"
-    if view == "channels":
-        if has_sub or has_thr:
-            refuse("view \"channels\" only accepts optional all: true")
-        return "channels"
-    if view == "threads":
-        if has_sub:
-            refuse("view \"threads\" cannot be combined with subagents_of, done, or depth")
+    if len(scopes) > 1:
+        for item in scopes:
+            if item.lower() in SPECIAL_SCOPES or item.startswith("@"):
+                refuse("scope %r must be passed alone, not combined with other scopes" % item)
+        return "named"
+
+    if len(scopes) == 1:
+        item = scopes[0]
+        low = item.lower()
+        if low == "self":
+            if has_host or has_filter or include:
+                refuse('scope "self" cannot be combined with host, include, or filter')
+            return "self"
+        if low == "channels":
+            if has_host or has_filter:
+                refuse('scope "channels" cannot be combined with host or filter')
+            if include == "stopped":
+                refuse('include "stopped" only applies to threads; use "all" to include retired channels')
+            return "channels"
+        if low == "subagents":
+            if has_host or has_filter:
+                refuse('scope "subagents" cannot be combined with host or filter')
+            if include == "stopped":
+                refuse('include "stopped" only applies to threads; use "all" to include all finished subagents')
+            return "subagents"
+        if item.startswith("@"):
+            if has_host or has_filter:
+                refuse("thread inspection (%s) cannot be combined with host or filter" % item)
+            if include == "stopped":
+                refuse('include "stopped" only applies to thread listings; use "all" to include all finished subagents')
+            return "thread"
+        if low == "org":
+            return "org"
+        return "named"
+
+    if has_host or has_filter:
         return "threads"
-    if view == "subagents" or has_sub:
-        if has_thr:
-            refuse("subagent views cannot be combined with thread filters (%s)"
-                   % ", ".join(k for k in THREAD_FILTERS if k in got))
-        return "subagents"
     return "all"
 
 
-def list_argv(got):
+def list_argv(got, project_ids=(), channel_ids=(), is_org=False):
     argv = ["list"]
-    if got.get("projects"):
-        argv += ["--project", ",".join(got["projects"])]
-    elif got.get("org") or got.get("words"):
+    words = got.get("words", [])
+    if project_ids:
+        argv += ["--project", ",".join(project_ids)]
+    elif is_org or words:
         argv.append("--org")
     if got.get("here"):
         argv.append("--here")
-    for flag, key in (("--machine", "machines"), ("--state", "states")):
-        if got.get(key):
-            argv += [flag, ",".join(got[key])]
-    for c in got.get("channels", []):
-        argv += ["--channel", c]
-    if got.get("all"):
+    if got.get("machines"):
+        argv += ["--machine", ",".join(got["machines"])]
+    for cid in channel_ids:
+        argv += ["--channel", cid]
+    include = got.get("include", "")
+    if include == "stopped":
+        argv.append("--stopped")
+    elif include == "all":
         argv.append("--all")
-    return argv + ["--"] + got.get("words", [])
+    if words:
+        argv += ["--"] + words
+    return argv
 
 
-def subagents_argv(got, member=""):
+def subagents_argv(include_all=False, member=""):
     argv = ["list", "--subagents"] + ([member] if member else [])
-    for flag, key in (("--done", "done"), ("--depth", "depth")):
-        if key in got:
-            argv += [flag, str(got[key])]
-    return argv + (["--all"] if got.get("all") else [])
+    if include_all:
+        argv.append("--all")
+    return argv
 
 
 def run(argv):
@@ -192,6 +237,48 @@ def print_channels(include_retired=False):
             print("  members: (none)")
 
 
+def _print_subagents_quiet(include_all=False, member=""):
+    sys.stdout.flush()
+    print()
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            run(subagents_argv(include_all=include_all, member=member))
+    except SystemExit:
+        msg = err.getvalue().strip()
+        if msg:
+            print("(subagents unavailable: %s)" % msg.splitlines()[-1])
+
+
+def inspect_thread(target, include_all=False):
+    tags = sminos.parse_to_tags([target])
+    if len(tags) != 1 or tags[0].get("agent"):
+        refuse("scope %r must name one thread tag (e.g. @alias, @project/alias, @channel/alias, or @short)" % target)
+    t = tags[0]
+    left_channel = ""
+    ch = sminos.registered_channel(t["project"]) if t["project"] else None
+    if ch is not None:
+        status, p, m = sminos.channels_module().reach_in(ch, t["name"], t["short"], at="@")
+        if status == "out":
+            if p is None or m is None:
+                sminos.die("%s left channel %s and is no longer reachable here" % (target, ch.name), sminos.EXIT_UNKNOWN)
+            left_channel = ch.name
+    elif t["project"] and sminos.is_channel_id(t["project"]):
+        sminos.die("no channel '%s' is known on this machine" % t["project"], sminos.EXIT_UNKNOWN)
+    else:
+        p, m = sminos.resolve_tag(sminos.caller_scope(), t)
+    print("%s:" % target)
+    if left_channel:
+        print("  (left channel %s)" % left_channel)
+    print("\n".join(sminos.session_lines(p, m)))
+    if not m.session:
+        return
+    if not m.local:
+        print("(runs on %s; subagents can only be listed on that machine)" % (m.machine or "another machine"))
+        return
+    _print_subagents_quiet(include_all=include_all, member=m.session)
+
+
 def cmd_registry(a):
     """`sminos registry -` (the module's header)."""
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
@@ -211,45 +298,22 @@ def cmd_registry(a):
 
 
 def answer(view, got, sid):
-    if view == "who":
-        target = got["who"].strip()
-        if target.lower() == "self":
-            print_self(sid)
-            return
-        if not target.startswith("@") and not (target.startswith("#") and target[1:].isdigit()):
-            found = sminos.find_target(target)
-            if found[0] == "member":
-                target = "@%s/%s" % (found[1].id, found[2].session)
-            elif found[0] == "seat" and found[1].get("current"):
-                project = sminos.seat_project(found[1])
-                if project is not None:
-                    target = "@%s/%s" % (project.id, found[1]["current"])
-        run(["who", target])
+    include_all = got.get("include") == "all"
+    if view == "self":
+        print_self(sid)
     elif view == "channels":
-        print_channels(include_retired=bool(got.get("all")))
+        print_channels(include_retired=include_all)
     elif view == "subagents":
-        target = got.get("subagents_of", "").strip()
-        if target.startswith("@"):
-            tags = sminos.parse_to_tags([target])
-            if len(tags) != 1 or tags[0].get("agent"):
-                refuse("subagents_of names one thread, not subagents or multiple recipients")
-            _, member = sminos.resolve_tag(sminos.caller_scope(), tags[0])
-            if not member.local:
-                sminos.die("%s runs on %s: its subagents can only be listed there"
-                           % (target, member.machine or "another machine"), sminos.EXIT_UNKNOWN)
-            target = member.session
-        run(subagents_argv(got, target))
+        run(subagents_argv(include_all=include_all))
+    elif view == "thread":
+        inspect_thread(got["scope"][0], include_all=include_all)
+    elif view == "org":
+        run(list_argv(got, is_org=True))
+    elif view == "named":
+        projects, channels = sminos.resolve_scope_names(got["scope"])
+        run(list_argv(got, project_ids=[p.id for p in projects], channel_ids=[c.id for c in channels]))
     elif view == "threads":
         run(list_argv(got))
     else:
         run(list_argv(got))
-        sys.stdout.flush()
-        print()
-        err = io.StringIO()
-        try:
-            with contextlib.redirect_stderr(err):
-                run(subagents_argv({}))
-        except SystemExit:
-            msg = err.getvalue().strip()
-            if msg:
-                print("(subagents unavailable: %s)" % msg.splitlines()[-1])
+        _print_subagents_quiet(include_all=include_all)

@@ -564,10 +564,15 @@ describe('AgentRegistry, ListEnv, SearchThreads, StopThread', () => {
         { exitCode: 2, stderr: 'sminos registry: unknown key\n' },
       ],
     })
-    const ok = await runAgentRegistry(eng.$, { tool: AGENT_REGISTRY_TOOL, tool_use_id: 'tu_1', view: 'channels', all: true })
+    const ok = await runAgentRegistry(eng.$, {
+      tool: AGENT_REGISTRY_TOOL,
+      tool_use_id: 'tu_1',
+      scope: 'channels',
+      include: 'all',
+    })
     expect(okOf(ok)).toContain('@alpha/lead')
     expect(eng.runs[0]!.argv).toEqual(['/plugin/skills/sminos/scripts/sminos', 'registry', '-'])
-    expect(JSON.parse(eng.runs[0]!.stdin ?? '')).toEqual({ view: 'channels', all: true })
+    expect(JSON.parse(eng.runs[0]!.stdin ?? '')).toEqual({ scope: 'channels', include: 'all' })
 
     const bad = await runAgentRegistry(eng.$, { bogus: true })
     expect(denyOf(bad)).toContain('unknown key')
@@ -586,35 +591,39 @@ describe('AgentRegistry, ListEnv, SearchThreads, StopThread', () => {
     expect(runs[0]!.argv.slice(1)).toEqual(['find', '--json', '--read-only', '--', 'auth'])
   })
 
-  test('SearchThreads refuses malformed filters before find can widen the search', async () => {
+  test('SearchThreads refuses malformed scope, host, or all filters before invoking find', async () => {
     const { $, runs } = mockEngine({ proc: () => ({ exitCode: 0, stdout: '{"matches":[]}' }) })
     for (const filter of [
-      ...['', ' ', ',', 'a,', ',b', 'a, ,b', null, 12].flatMap(value => [{ project: value }, { machine: value }]),
-      ...['', '  ', null, false].flatMap(value => [{ channel: value }, { state: value }]),
+      ...['', ' ', [], [''], ['a', ' '], ['org', 'p1'], null, 12].map(value => ({ scope: value })),
+      ...['', ' ', [], [''], ',', 'a,', ',b', 'a, ,b', ['local', 'a,'], null, 12].map(value => ({ host: value })),
+      ...['true', 1, null].map(value => ({ all: value })),
     ]) {
       denyOf(await runSearchThreads($, { query: 'auth', ...filter }))
     }
     expect(runs.length).toBe(0)
   })
 
-  test('SearchThreads forwards each valid filter, including comma-separated selectors', async () => {
-    const { $, runs } = mockEngine({ proc: [{ exitCode: 0, stdout: '{"matches":[]}' }] })
-    okOf(await runSearchThreads($, { query: 'auth', project: ' a,b ', machine: ' m,n ', state: ' idle ', channel: ' ops ' }))
-    expect(runs[0]!.argv.slice(4)).toEqual(['--project', 'a,b', '--machine', 'm,n', '--state', 'idle', '--channel', 'ops', '--', 'auth'])
+  test('SearchThreads maps scope, host (including local), and all to find flags', async () => {
+    const { $, runs } = mockEngine({ proc: () => ({ exitCode: 0, stdout: '{"matches":[]}' }) })
+    okOf(await runSearchThreads($, { query: 'auth', scope: 'org', host: 'local', all: true }))
+    expect(runs[0]!.argv.slice(4)).toEqual(['--org', '--here', '--all', '--', 'auth'])
+
+    okOf(await runSearchThreads($, { query: 'auth', scope: ['alpha', 'beta'], host: ['local', 'mini, devbox'] }))
+    expect(runs[1]!.argv.slice(4)).toEqual(['--scope', 'alpha', '--scope', 'beta', '--here', '--machine', 'mini,devbox', '--', 'auth'])
   })
 
   test('SearchThreads distinguishes exit-4 empty JSON matches from exit-4 invalid scope errors', async () => {
     const eng = mockEngine({
       proc: [
         { exitCode: 4, stdout: JSON.stringify({ question: 'auth', matches: [], note: 'none', dropped: 0 }) },
-        { exitCode: 4, stdout: '', stderr: 'sminos: no project named bogus\n' },
+        { exitCode: 4, stdout: '', stderr: "sminos: no project or channel 'bogus' is known on this machine\n" },
       ],
     })
     const empty = await runSearchThreads(eng.$, { query: 'auth' })
     expect(okOf(empty)).toContain('No matching sessions found')
 
-    const badScope = await runSearchThreads(eng.$, { query: 'auth', project: 'bogus' })
-    expect(denyOf(badScope)).toContain('no project named bogus')
+    const badScope = await runSearchThreads(eng.$, { query: 'auth', scope: 'bogus' })
+    expect(denyOf(badScope)).toContain("no project or channel 'bogus'")
   })
 
   test('StopThread rejects flags for the wrong mode even when set to false', async () => {
