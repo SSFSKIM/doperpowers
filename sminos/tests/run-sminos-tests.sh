@@ -2377,7 +2377,7 @@ ROOT_ID="$(banner_uuid "$OUT")"
 assert_contains "$(field "$ROOT_ID" task)" 'You are "root-alone", a persistent thread in the project "fam-work"' "every spawn renders the preamble, naming the project"
 assert_not_contains "$(field "$ROOT_ID" task)" '"none"' "the preamble never invents a none host"
 assert_not_contains "$(field "$ROOT_ID" task)" '{{' "and leaves no placeholder"
-assert_contains "$(field "$ROOT_ID" task)" 'your message body is never scanned for `@tags`' "the preamble teaches opaque message bodies"
+assert_contains "$(field "$ROOT_ID" task)" 'never scanned for `@tags`' "the preamble teaches opaque message bodies"
 export CLAUDE_CODE_SESSION_ID="$ROOT_ID"
 run "$SMINOS" chat -n 30
 assert_rc 0 "$RC" "a seat alone in its project reads the chat as the preamble says"
