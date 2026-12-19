@@ -2591,6 +2591,11 @@ class WireSameAsBase(unittest.TestCase):
                          "the person's words asked, and the unanswered one asked again")
         self.assertEqual({k: len(v) for k, v in mine["inboxes"].items()}, {"ann": 1, "bee": 1})
         theirs = self.scene(base)
+        # The base gives a Bash command; compare the same destination using today's reply line.
+        for messages in theirs["inboxes"].values():
+            for i, message in enumerate(messages):
+                messages[i] = re.sub(r'\[To reply, run in Bash: <scripts>/sminos say "(@[^ "]+) <your reply>"\]',
+                                     r'[To reply, use MessageAgent with to: "\1"]', message)
         if mine != theirs:
             import difflib
             a, b = (json.dumps(x, indent=1, sort_keys=True).splitlines() for x in (theirs, mine))

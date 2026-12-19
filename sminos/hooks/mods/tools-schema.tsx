@@ -109,7 +109,7 @@ export const SEARCH_THREADS_SCHEMA = {
 export const STOP_THREAD_SCHEMA = {
   type: 'object',
   properties: {
-    target: { type: 'string', description: 'Target local thread (@address, alias, short id, or "self" from the main loop).' },
+    target: { type: 'string', description: 'Target local thread or remote spawned thread (@address, alias, short id, or "self" from the main loop).' },
     mode: { type: 'string', enum: ['halt', 'retire'], description: '"halt" (default): stop process, keep thread wakeable by message. "retire": permanently end thread.' },
     force: { type: 'boolean', description: 'Valid only with mode: "halt". Stop even if wake eligibility cannot be confirmed.' },
     purge: { type: 'boolean', description: 'Valid only with mode: "retire". Delete the retired thread record from the registry.' },
@@ -184,7 +184,7 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
   {
     name: STOP_THREAD_TOOL,
     description:
-      'Halt or permanently retire a local or remote enrolled sminos thread. ' +
+      'Halt or permanently retire a local thread or a spawned thread on another enrolled machine. ' +
       '`mode: "halt"` (default) stops the running process while keeping the thread wakeable by its next message. ' +
       '`mode: "retire"` permanently ends the thread (add `purge: true` to delete its registry record). ' +
       'For local subagents use TaskStop instead; subagents cannot halt or retire their own parent session.',

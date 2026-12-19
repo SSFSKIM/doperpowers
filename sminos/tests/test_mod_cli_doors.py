@@ -655,13 +655,13 @@ class ModCliDoorsTest(unittest.TestCase):
         self.assertIn("previous note", local["note"])
         remote = {**done, "project": {"id": self.proj.id, "name": "alpha"}, "machine": "vm"}
 
-        def spawn_on(a, track, thread):
+        def spawn_on(a, track, thread, *, op_id, on_dispatch):
             track["spawned"] = remote
 
         with mock.patch.object(sminos_peer, "spawn_on", side_effect=spawn_on):
-            there = sat.launch_on({**rec, "on": "vm"})
+            there = sat.launch_on({**rec, "on": "vm", "id": "0123456789abcdef"})
             del remote["channels"]
-            old = sat.launch_on({**rec, "on": "vm"})
+            old = sat.launch_on({**rec, "on": "vm", "id": "0123456789abcdef"})
         for result in (local, there):
             with self.subTest(result=result):
                 self.assertEqual(result["short"], sid[:8])

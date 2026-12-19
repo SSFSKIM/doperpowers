@@ -424,7 +424,7 @@ class HaltCommand(BaseRig):
         rsid = str(uuidlib.uuid4())
         sminos.log_append(self.proj, f"far/{rsid}", "joined", session=rsid, alias="far-one",
                           name_source="seat", machine="farbox", cwd="/w", worktree="", role="",
-                          seat=rsid, by="", session_kind="bg")
+                          seat=rsid, thread=rsid, by="", session_kind="bg")
         rc, out, err = self.run_cli("halt", "@far-one")
         self.assertNotEqual(rc, 0, out + err)
         self.assertIn("not enrolled", err)

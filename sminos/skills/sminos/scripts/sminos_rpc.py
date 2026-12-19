@@ -257,6 +257,7 @@ CONFLICTING = ("member", "peer", "fingerprint")   # a copy differing from its op
 UNFENCED = ("resume", "retire", "stop")   # run outside the bridge's launch fence: refused a remote context (O10 §G)
 RELOAD = "reload-plugins"
 RECONCILE_EVERY = 1.0     # how often claims left by a stop are looked at again
+SPAWNER_WAIT_S = 15.0
 SPAWN_TIMEOUT = 600
 VERB_TIMEOUT = 120
 SNAPSHOT_TIMEOUT = 8      # the bridge holds its stream up to 5 s until the mod's first resync
@@ -433,6 +434,9 @@ def entry_of(rpc, at):
          "at": at}
     if rpc.get("opId") is not None:
         e.update(nonce=rpc["nonce"], op_created=op_created_of(rpc), opId=rpc["opId"])
+    if rpc["rpc"] == "peer.stop":
+        args = rpc["args"]
+        e.update(thread=args.get("thread"), mode=args.get("mode"), purge=args.get("purge", False))
     e.update({k: rpc[k] for k in REMOTE_KEPT if k in rpc}, target=rpc["target"])
     return e
 
@@ -552,10 +556,15 @@ class Ledger:
         if self.broken is not None:
             raise OSError("the ledger %s cannot be read (%s): it is not replaced" % (self.path, self.broken))
         cutoff = self.clock() - KEPT_S
-        self.entries = {n: e for n, e in self.entries.items()
+        before = self.entries
+        self.entries = {n: e for n, e in before.items()
                         if isinstance(e.get("at"), (int, float)) and e["at"] >= cutoff}
         os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
         sminos.write_json(self.path, self.entries)
+        for op in before.keys() - self.entries.keys():
+            if before[op].get("rpc") in PEER_RPCS:
+                with contextlib.suppress(OSError):
+                    os.unlink(sminos.sibling_module("sminos_peer").phase_path(op))
 
     def get(self, op):
         with self.lock:
@@ -626,7 +635,7 @@ class Ledger:
     def op_of_nonce(self, nonce):
         """The op whose result the hub knows by `nonce`, or None."""
         with self.lock:
-            return next((op for op, e in self.entries.items() if e.get("nonce", op) == nonce), None)
+            return next((op for op, e in self.entries.items() if not e.get("peer") and e.get("nonce", op) == nonce), None)
 
     def items(self):
         with self.lock:
@@ -750,12 +759,12 @@ class Rpcs:
         self.clock = clock
         self.ledger = Ledger(clock)
         self.sends = Sends(clock)  # each session's send seqs: reserved on receipt, posted in their order
-        self.loose = {}           # nonce → (project id, outcome, at, opId): refusals the ledger does not keep
+        self.loose = {}           # (peer, nonce) → (project id, outcome, at, opId, peer): refusals the ledger does not keep
         self.flight = {}          # op → {nonce}: ops a worker holds, each with the latest nonce a copy of it came
         #                           with, which its claim or refusal is kept under (ticket 11a)
         self.op_lock = threading.Lock()   # `flight` and the ledger's admission, claim and tombstone, as one transition
         self.finished = queue.Queue()  # what workers finished, for the main thread
-        self.sent_here = set()    # nonces whose result went up on this stream (the hub's key)
+        self.sent_here = set()    # (peer, nonce) results sent on this stream
         self.compact_ids = {}     # a bridge's compact command id → (project id, session, nonce, at)
         self.compact_held = []    # [(project id, session, event, at)]: events whose command is not named yet
         self.compact_flight = {}  # op → session: compact RPCs whose command's id is not known yet
@@ -796,7 +805,12 @@ class Rpcs:
             log("an rpc frame without an RPC: passed by")
             return
         pid, name = rpc.get("project"), rpc.get("rpc")
+        if name == "peer.spawn" and "project" not in rpc:
+            pid = ""
+            rpc = {**rpc, "project": pid}
         if not isinstance(pid, str):
+            if name == "peer.stop":
+                return self.refuse_loose({**rpc, "project": ""}, "bad-shape", "peer.stop requires a project")
             return self.refuse_loose(rpc, "bad-shape", "the RPC names no project")
         why = op_refusal(rpc)
         if why is not None:
@@ -848,8 +862,8 @@ class Rpcs:
             if op in self.flight:
                 self.flight[op]["nonce"] = nonce   # what the worker's claim, or its refusal, is kept under
             if known is not None:
-                self.sent_here.discard(known.get("nonce", op))
-                self.sent_here.discard(nonce)
+                self.sent_here.discard((peer_of(rpc) or "", known.get("nonce", op)))
+                self.sent_here.discard((peer_of(rpc) or "", nonce))
                 self.ledger.acked(op, False, nonce)
             return
         born = op_created_of(rpc)
@@ -861,7 +875,7 @@ class Rpcs:
         except Refused as r:
             self.keep(rpc, r.outcome)
             return
-        record = here.record(sid) if sid else None
+        record = here.record(sid) if sid and name not in PEER_RPCS else None
         facts = {"running": record is not None, "checkout": args.get("checkout")}
         # The in-flight record (O12 M7): the latest nonce and the binding,
         # held from here on, so a copy arriving while the worker is still
@@ -900,13 +914,15 @@ class Rpcs:
                                                "%.3f s" % (now - at) if at is not None else "of no known age",
                                                FRESH_S))
         p = policy.load()
+        if p.get("invalid") and rpc["rpc"] == "peer.spawn":
+            raise Refused("above-ceiling", "cannot determine the peer permission ceiling from the policy")
         if p["read_only"]:
             raise Refused("read-only", "this machine is read-only: it runs no RPC")
         name = rpc["rpc"]
         if name in PEER_RPCS:
             if not p.get("allow_peer_rpc", True):
                 raise Refused("peer-rpc-disabled", "peer-machine RPCs are disabled by policy on this machine")
-            admit_peer(name, args, p["ceiling"])
+            admit_peer(name, args, rpc["project"], p)
             return
         if name == "spawn":
             admit_spawn(args, p["ceiling"], here.checkouts(project))
@@ -941,7 +957,7 @@ class Rpcs:
             peer is not None and isinstance(nonce, str) and bool(OP_ID_RE.fullmatch(nonce)))
         if not nonce_ok or not isinstance(pid, str):
             return
-        self.loose[nonce] = (pid, failed(code, message), self.clock(), op if isinstance(op, str) else None, peer)
+        self.loose[(peer or "", nonce)] = (pid, failed(code, message), self.clock(), op if isinstance(op, str) else None, peer)
 
     def keep(self, rpc, outcome):
         """A refusal at admission, from freshness on: the op's one answer,
@@ -968,18 +984,28 @@ class Rpcs:
         return {**rpc, **held} if held is not None else rpc
 
     def ack(self, frame):
-        """`rpc-ack`: the result taken, by the nonce it went up under, or by
-        its scoped `opId` (with optional `peer`) when the ledger holds no op
-        under that nonce."""
-        nonce = frame.get("nonce")
-        peer = peer_of(frame)
-        if self.loose.pop(nonce, None) is None:
+        """Only a matching peer, operation and current nonce may take a peer result."""
+        nonce, peer, raw = frame.get("nonce"), peer_of(frame), frame.get("opId")
+        if not isinstance(nonce, str) or ("peer" in frame and not peer):
+            return
+        key = (peer or "", nonce)
+        if key in self.loose:
+            if not peer or self.loose[key][3] == raw:
+                del self.loose[key]
+            return
+        if peer:
+            if not isinstance(raw, str) or not OP_ID_RE.fullmatch(raw):
+                return
+            op = scope_op(raw, peer)
+            entry = self.ledger.get(op)
+            if not entry or entry.get("nonce") != nonce or peer_of(entry) != peer:
+                return
+        else:
             op = self.ledger.op_of_nonce(nonce)
-            if op is None and isinstance(frame.get("opId"), str):
-                key = scope_op(frame["opId"], peer)
-                op = key if self.ledger.get(key) is not None else None
-            if op is not None:
-                self.ledger.acked(op)
+            if op is None and isinstance(raw, str) and OP_ID_RE.fullmatch(raw):
+                op = raw if self.ledger.get(raw) else None
+        if op is not None:
+            self.ledger.acked(op)
 
     # ---------------------------------------------------- RL4's query and tombstone
 
@@ -1002,6 +1028,7 @@ class Rpcs:
     def tombstone(self, op, op_created=None, peer=None):
         """RL4's `not-received` tombstone (`peer` scopes to `peer:<ref>:<opId>`)."""
         key = scope_op(op, peer)
+        success = {"ok": True, "state": "tombstoned"} if peer else {"ok": True}
         with self.op_lock:
             if not self.ledger.readable():
                 return {"ok": False, "state": "unavailable"}
@@ -1013,7 +1040,7 @@ class Rpcs:
                     out["outcome"] = view["outcome"]
                 return out
             if e is not None:
-                return {"ok": True}
+                return success
             stone = {"tombstone": True, "at": self.clock(),
                      **({"op_created": op_created} if op_created is not None else {}),
                      **({"peer": peer, "opId": op} if peer else {})}
@@ -1023,7 +1050,7 @@ class Rpcs:
                 log("%s could not be tombstoned (%s)" % (key, err))
                 return {"ok": False, "state": "unavailable"}
         log("%s tombstoned: a copy that arrives later is refused" % key)
-        return {"ok": True}
+        return success
 
     # ---------------------------------------------------- a worker
 
@@ -1098,9 +1125,13 @@ class Rpcs:
                 log("spawn %s carries no proof: the session's ownersProof is []" % op)
             return lambda: spawn(args, op, facts["checkout"], rpc["member"], rpc.get("proof"))
         if name == "peer.spawn":
-            return lambda: self.exec_peer_spawn(op, args)
+            payload = {"op": op, "project": rpc["project"], "args": args}
+            # This is the worker, not the uplink pump. Isolate the log reader too:
+            # the pump owns the process-wide member and project caches.
+            run_peer_exec("--check-spawn", dict(payload, wait=SPAWNER_WAIT_S), SPAWNER_WAIT_S + 5)
+            return lambda: self.exec_peer_spawn(op, args, rpc["project"])
         if name == "peer.stop":
-            return lambda: self.exec_peer_stop(op, args)
+            return lambda: self.exec_peer_stop(op, args, rpc["project"])
         sid = args["session"]
         if name in RECORD:
             return lambda: record_change(name, sid, args, rpc.get("proof"))
@@ -1161,24 +1192,11 @@ class Rpcs:
                 return
             self.ledger.change(op, {**e, **fields})
 
-    def exec_peer_spawn(self, op, args):
-        try:
-            self.note(op, {"spawn_phase": "launching"})
-        except OSError as e:
-            raise Refused("failed", "could not record spawn phase in ledger: %s" % e) from e
-        return run_peer_exec("--exec-spawn", {"op": op, "args": args}, SPAWN_TIMEOUT)
+    def exec_peer_spawn(self, op, args, project):
+        return run_peer_exec("--exec-spawn", {"op": op, "project": project, "args": args}, SPAWN_TIMEOUT)
 
-    def exec_peer_stop(self, op, args):
-        try:
-            self.note(op, {
-                "stop_phase": "stopping",
-                "stop_session": args.get("session"),
-                "stop_thread": args.get("thread") or "",
-                "stop_mode": args.get("mode"),
-            })
-        except OSError as e:
-            raise Refused("failed", "could not record stop phase in ledger: %s" % e) from e
-        return run_peer_exec("--exec-stop", {"op": op, "args": args}, VERB_TIMEOUT)
+    def exec_peer_stop(self, op, args, project):
+        return run_peer_exec("--exec-stop", {"op": op, "project": project, "args": args}, VERB_TIMEOUT)
 
     def lock_of(self, locks, sid):
         """The session's lock in `locks` (one RPC kind's)."""
@@ -1337,7 +1355,7 @@ class Rpcs:
                 else:
                     nonce, pid, outcome, op = data
                     peer = None
-                self.loose[nonce] = (pid, outcome, self.clock(), op, peer)
+                self.loose[(peer or "", nonce)] = (pid, outcome, self.clock(), op, peer)
             elif kind == "unwritten":
                 nonce, outcome = data
                 self.unwritten[nonce] = outcome
@@ -1622,19 +1640,16 @@ class Rpcs:
             nonce = e.get("nonce", op)
             peer = peer_of(e)
             if "outcome" in e and not e.get("acked") and (peer is not None or e.get("project") in pids) \
-                    and (again or nonce not in self.sent_here):
+                    and (again or (peer or "", nonce) not in self.sent_here):
                 wire_op = raw_op_id(op, e) if "nonce" in e else None
                 out.append(self.result_frame(e["project"], wire_op, nonce, e["outcome"], peer=peer))
         now = self.clock()
-        for nonce, entry in list(self.loose.items()):
-            if len(entry) == 5:
-                pid, outcome, at, op, peer = entry
-            else:
-                pid, outcome, at, op = entry
-                peer = None
+        for key, entry in list(self.loose.items()):
+            _, nonce = key
+            pid, outcome, at, op, peer = entry
             if now - at > LOOSE_S:
-                del self.loose[nonce]
-            elif (peer is not None or pid in pids) and (again or nonce not in self.sent_here):
+                del self.loose[key]
+            elif (peer is not None or pid in pids) and (again or (peer or "", nonce) not in self.sent_here):
                 out.append(self.result_frame(pid, op, nonce, outcome, peer=peer))
         return out
 
@@ -1668,7 +1683,7 @@ class Rpcs:
         flight until `delivered` or the next stream's `reset`."""
         for f in frames:
             if f.get("t") == "rpc-result":
-                self.sent_here.add(f["nonce"])
+                self.sent_here.add((peer_of(f) or "", f["nonce"]))
             else:
                 self.flying[id(f)] = f
 
@@ -1697,7 +1712,7 @@ def is_owed(frame):
 # ------------------------------------------------------------- checks
 
 
-def admit_peer(name, args, ceiling):
+def admit_peer(name, args, project, p):
     """Admission checks for `peer.spawn` and `peer.stop` before a worker claims the op."""
     if not isinstance(args, dict):
         raise Refused("bad-shape", "%s args must be an object" % name)
@@ -1705,15 +1720,24 @@ def admit_peer(name, args, ceiling):
         task = args.get("task")
         if not isinstance(task, str) or not task.strip():
             raise Refused("bad-shape", "peer.spawn requires non-empty task")
-        mode = args.get("permission_mode") or "auto"
-        if mode not in policy.MODES:
-            raise Refused("bad-shape", "unknown permission_mode %r" % (mode,))
-        if policy.MODES.index(mode) > policy.MODES.index(ceiling):
-            raise Refused("ceiling", "permission_mode %s exceeds this machine's ceiling (%s)" % (mode, ceiling))
-        args["permission_mode"] = mode
+        if any(k in args and not isinstance(args[k], str) for k in
+               ("alias", "cwd", "remote", "origin", "model", "agent", "effort", "brief", "worktree")):
+            raise Refused("bad-shape", "peer.spawn optional text fields must be strings")
+        if len(task.encode("utf-8", "surrogatepass")) > 256 * 1024:
+            raise Refused("bad-shape", "peer.spawn task exceeds 256 KiB")
+        why = policy.admit_peer_mode(args.get("permission_mode"), p)
+        if why:
+            raise Refused(*why)
+        args["permission_mode"] = args.get("permission_mode") or "auto"
         return
     if name == "peer.stop":
+        if not project.strip() or args.get("project", project) != project or not (
+                isinstance(args.get("thread"), str) and args["thread"].strip()):
+            raise Refused("bad-shape", "peer.stop needs an authenticated project and a pinned thread")
         mode = args.get("mode")
+        for key, allowed in (("force", "halt"), ("purge", "retire")):
+            if key in args and (not isinstance(args[key], bool) or (args[key] and mode != allowed)):
+                raise Refused("bad-shape", "%s is a boolean for %s only" % (key, allowed))
         sid = args.get("session")
         if mode not in ("halt", "retire"):
             raise Refused("bad-shape", "peer.stop mode must be halt or retire")
@@ -1724,7 +1748,7 @@ def admit_peer(name, args, ceiling):
 
 
 def run_peer_exec(flag, payload, timeout):
-    """Run isolated `sminos_peer.py --exec-spawn|--exec-stop` with JSON payload on stdin."""
+    """Run an isolated peer preflight or executor with its JSON payload on stdin."""
     peer_mod = sminos.sibling_module("sminos_peer")
     try:
         r = subprocess.run(
@@ -1733,7 +1757,8 @@ def run_peer_exec(flag, payload, timeout):
             capture_output=True, text=True, timeout=timeout, env=peer_mod.clean_exec_env(),
         )
     except subprocess.TimeoutExpired:
-        raise Refused("timeout", "peer executor %s timed out after %ds" % (flag, timeout))
+        raise Refused("timeout" if flag == "--check-spawn" else "unknown",
+                      "peer executor %s timed out after %ds" % (flag, timeout))
     except OSError as e:
         raise Refused("failed", "could not launch peer executor %s: %s" % (flag, e))
     line = last_line(r.stdout)
@@ -1744,55 +1769,56 @@ def run_peer_exec(flag, payload, timeout):
     if isinstance(parsed, dict):
         if parsed.get("ok") is True:
             return done(parsed.get("result") or {})
-        raise Refused(str(parsed.get("code") or "failed"), str(parsed.get("message") or "peer executor refused"))
-    raise Refused("failed", last_line(r.stderr) or "peer executor %s exited %d" % (flag, r.returncode))
+        raise Refused(str(parsed.get("code") or "failed"), str(parsed.get("message") or "peer executor refused"),
+                      uncertain=parsed.get("uncertain"))
+    raise Refused("failed" if flag == "--check-spawn" else "unknown",
+                  last_line(r.stderr) or "peer executor %s exited %d" % (flag, r.returncode))
 
 
-def peer_spawned(op):
-    """Crash reconciliation for `peer.spawn`: scan seats stamped with `rpc_nonce == op`."""
-    enrolled = sminos.enrollment()
-    machine = enrolled["machine"] if enrolled else sminos.host_name()
-    for s in sminos.seats():
-        if s.get("rpc_nonce") == op:
-            if s["current"] and sminos.UUID_RE.fullmatch(s["current"]):
-                proj = sminos.seat_project(s)
-                return done({
-                    "session": s["current"],
-                    "short": s["current"][:8],
-                    "seat": s["seat_id"],
-                    "alias": s["alias"],
-                    "status": s.get("status") or "working",
-                    "cwd": sminos.seat_cwd(s, fresh=True),
-                    "machine": machine,
-                    "project": {"id": proj.id, "name": proj.name} if proj is not None else {"id": "", "name": ""},
-                })
-            if s.get("status") == "error":
-                return failed("failed", "the spawn started no session the harness named (seat %s)" % s["seat_id"])
-            return None
+def peer_spawned(op, e):
+    """Mutable seat.current is never evidence of the originally launched session or placement."""
+    phase = sminos.sibling_module("sminos_peer").read_phase(op, "peer.spawn")
+    result = phase.get("result")
+    if (phase.get("phase") == "completed" and isinstance(result, dict) and phase.get("session")
+            and phase["session"] == result.get("session")):
+        return done(result)
+    if phase.get("phase") in ("launching", "launched"):
+        return failed("interrupted", "peer.spawn interrupted before completion; inspect host before retrying")
     return None
 
 
-def peer_stopped(e):
-    """Crash reconciliation for `peer.stop`: verify whether the pinned thread/session is already stopped/retired."""
-    sid = e.get("stop_session") or e.get("session")
-    tid = e.get("stop_thread") or ""
-    mode = e.get("stop_mode")
-    if not sid or mode not in ("halt", "retire"):
+def peer_stopped(op, e):
+    phase = sminos.sibling_module("sminos_peer").read_phase(op, "peer.stop")
+    if not phase or any(k not in e or phase.get(k) != e[k] for k in ("project", "session", "thread", "mode", "purge")):
         return None
-    enrolled = sminos.enrollment()
-    machine = enrolled["machine"] if enrolled else sminos.host_name()
-    seat = next((s for s in sminos.seats() if s["current"] == sid or (tid and s["seat_id"] == tid)), None)
+    if phase.get("phase") == "completed" and isinstance(phase.get("result"), dict):
+        result = phase["result"]
+        return done(result) if result.get("purged") is e["purge"] else None
+    if phase.get("phase") != "stopping" or e["purge"]:
+        return None
+    seats, unread = sminos.seats_strictly()
+    if unread:
+        return None
+    sid, tid, mode = e["session"], e["thread"], e["mode"]
+    seat = next((s for s in seats if s["current"] == sid and s["seat_id"] == tid), None)
+    if seat is None or sminos._canonical_thread_id(sid, seat=seat) != tid:
+        return None
+    proj = sminos.seat_project(seat, fresh=True)
+    if proj is None or proj.id != e["project"]:
+        return None
     if mode == "halt":
-        if seat is not None and seat["current"] == sid and sminos.state(seat) in ("stopped", "gone"):
-            return done({"mode": "halt", "session": sid, "thread": tid or seat["seat_id"],
-                         "alias": seat["alias"], "machine": machine, "purged": False})
+        if sminos.process_holds(sid) != (False, True) or sminos.state(seat) not in ("stopped", "gone"):
+            return None
+    elif mode == "retire":
+        threads = sminos.threads_module()
+        rec = threads.get(tid)
+        if seat.get("status") != "retired" and not (rec and rec["current"] == sid and threads.record_ended(rec)):
+            return None
+    else:
         return None
-    threads = sminos.threads_module()
-    rec = threads.get(tid) if tid else threads.thread_of(sid, fresh=True)
-    if (seat is None or seat.get("status") in ("retired", "purged")) and (rec is None or threads.record_ended(rec)):
-        return done({"mode": "retire", "session": sid, "thread": tid,
-                     "alias": (seat or {}).get("alias") or sid[:8], "machine": machine, "purged": False})
-    return None
+    enrolled = sminos.enrollment()
+    return done({"mode": mode, "thread": tid, "session": sid, "alias": seat["alias"], "purged": False,
+                 "machine": enrolled["machine"] if enrolled else sminos.host_name()})
 
 
 def admit_spawn(args, ceiling, checkouts):
@@ -2579,9 +2605,9 @@ def trace(op, e):
     if e.get("rpc") == "spawn":
         return spawned(op), SPAWN_TRACE_S
     if e.get("rpc") == "peer.spawn":
-        return peer_spawned(op), SPAWN_TRACE_S
+        return peer_spawned(op, e), SPAWN_TRACE_S
     if e.get("rpc") == "peer.stop":
-        return peer_stopped(e), STEER_TRACE_S
+        return peer_stopped(op, e), STEER_TRACE_S
     if e.get("rpc") == "media" and e.get("session"):
         answered = (bridge.load_kept(e["session"]).get("rpcs") or {}).get(op)
         return (media_held(answered, e) if isinstance(answered, dict) else None), STEER_TRACE_S

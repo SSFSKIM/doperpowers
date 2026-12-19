@@ -267,13 +267,22 @@ class Halt(Verbs):
                     self.assertIn(reason, out)
             stop.assert_not_called()
 
-    def test_a_remote_session_is_never_stopped(self):
+    def test_a_remote_interactive_session_is_never_stopped(self):
         sid = Round.remote_in(self, "working")
         with mock.patch.object(sminos, "claude_stop") as stop:
             code, out = self.cli("halt", "@" + sid[:8], "--force")
             self.assertEqual(code, 4, out)
-            self.assertIn("elsewhere", out)
+            self.assertIn("spawned", out)
             stop.assert_not_called()
+
+    def test_unenrolled_machine_cannot_halt_a_remote_seat(self):
+        sid = str(uuidlib.uuid4())
+        sminos.log_append(self.p, "elsewhere/" + sid, "joined", session=sid, alias="remote", machine="elsewhere",
+                          cwd="/w", seat=sid, session_kind="seat", thread=sid, opened="spawned", name_source="seat")
+        sminos.forget_caches()
+        code, out = self.cli("halt", "@" + sid[:8], "--force")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("not enrolled", out)
 
 
 class Seat(Verbs):

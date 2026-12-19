@@ -9,6 +9,7 @@ and atomic `peer-query` + `peer-tombstone` crash/disconnect recovery.
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -25,15 +26,13 @@ import sminos  # noqa: E402
 import sminos_policy as policy  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 
-CHECKOUTS = "~/Developer/GitHub"
+STOP_RPC_TIMEOUT_S = 60.0
 NEW = "new"
 NEW_REMOVED = ("spawn --on new was removed: sminos spawn no longer creates VMs. Create and enroll a host "
                "with `devcloud vm up --enroll`, then spawn onto it with `sminos spawn --on <vm>`")
 
 WAITED_ON = ("spawner-unknown", "welcome-unknown")
 EXIT_LATER = 75
-WAIT_SYNC_S = float(os.environ.get("SMINOS_PEER_WAIT_S", "45"))
-WAIT_POLL_S = float(os.environ.get("SMINOS_PEER_POLL_S", "2"))
 RPC_TIMEOUT_S = float(os.environ.get("SMINOS_PEER_TIMEOUT_S", "120"))
 QUERY_TIMEOUT_S = float(os.environ.get("SMINOS_PEER_QUERY_TIMEOUT_S", "15"))
 RECOVER_IN_PROGRESS_S = float(os.environ.get("SMINOS_PEER_RECOVER_S", "20"))
@@ -51,7 +50,7 @@ NOT_DEFAULT = ("spawn --on: this session's reach is not this machine's default (
                "machine takes that machine's default, which could be wider: nothing was spawned. Spawn it here, or "
                "from a session whose reach is the default")
 
-HEAD_RE = re.compile(r"[0-9a-f]{40}")
+PEER_REF_RE = re.compile(r"[A-Za-z0-9_-]{8,128}")
 
 
 # ------------------------------------------------------------------ shared helpers
@@ -148,11 +147,12 @@ def route_refusal(session):
         if why:
             return why
         home = sminos.caller_project(sminos.caller_seat())
-        if home is not None:
-            nc = sminos.not_carried(home, enrolled["org"])
-            if nc:
-                return ("spawn --on: this session's project %s is not carried by this machine's enrollment (%s), "
-                        "so a remote thread could not reply back to you: nothing was spawned" % (home.name, nc))
+        if home is None:
+            return "spawn --on: no caller project; the child could not reply"
+        nc = sminos.not_carried(home, enrolled["org"])
+        if nc:
+            return ("spawn --on: this session's project %s is not carried by this machine's enrollment (%s), "
+                    "so a remote thread could not reply back to you: nothing was spawned" % (home.name, nc))
     return ""
 
 
@@ -221,8 +221,12 @@ class PeerDoorClient:
             sock.close()
             raise PeerDoorError("no-endpoint", "cannot connect to local mawsd RL10 socket: %s" % e)
         self.sock = sock
-        self._send({"t": "peer-hello", "protocol": dict(rl10.PROTOCOL), "token": info["token"]})
-        w = self._recv(10.0)
+        try:
+            self._send({"t": "peer-hello", "protocol": dict(rl10.PROTOCOL), "token": info["token"]})
+            w = self._recv(10.0)
+        except PeerDoorError:
+            self.close()
+            raise
         if not isinstance(w, dict) or w.get("t") != "peer-welcome":
             self.close()
             raise PeerDoorError("door-closed", "local mawsd refused peer-hello (needs mawsd upgrade or bad token)")
@@ -302,22 +306,17 @@ class PeerDoorClient:
 
 
 def resolve_target_ref_hint(target_name):
-    """Best-effort ref lookup from daemon/org.json so caller can pin targetRef even before first reply."""
+    """Pin a unique live directory identity; never use the machine name as an operation key."""
     try:
-        org = sminos.json_at(sminos.org_path())
-    except (OSError, ValueError):
+        org = sminos.org_strictly()
+    except sminos.PositionsUnread:
         return ""
-    if not isinstance(org, dict) or not isinstance(org.get("machines"), list):
+    if not org or org.get("hub_connected") is not True:
         return ""
-    low = target_name.lower()
-    for m in org["machines"]:
-        if not isinstance(m, dict):
-            continue
-        if m.get("ref") == target_name:
-            return m["ref"]
-        if str(m.get("name") or "").lower() == low and isinstance(m.get("ref"), str) and m["ref"]:
-            return m["ref"]
-    return ""
+    matches = [m for m in org["machines"] if isinstance(m, dict) and not m.get("retired")
+               and (m.get("ref") == target_name or str(m.get("name") or "").lower() == target_name.lower())]
+    ref = matches[0].get("ref") if len(matches) == 1 else None
+    return ref if isinstance(ref, str) and PEER_REF_RE.fullmatch(ref) else ""
 
 
 def recover_peer_op(target_ref, op_id, op_created, timeout=QUERY_TIMEOUT_S):
@@ -329,7 +328,7 @@ def recover_peer_op(target_ref, op_id, op_created, timeout=QUERY_TIMEOUT_S):
       ("not-executed", reason)  — ONLY after atomic `peer-tombstone` succeeded (`ok: True`)
       ("unknown", reason)       — whenever status cannot be proven terminal
     """
-    if not target_ref:
+    if not isinstance(target_ref, str) or not PEER_REF_RE.fullmatch(target_ref):
         return ("unknown", "no pinned targetRef available for recovery")
     deadline = time.monotonic() + RECOVER_IN_PROGRESS_S
     while True:
@@ -344,6 +343,8 @@ def recover_peer_op(target_ref, op_id, op_created, timeout=QUERY_TIMEOUT_S):
                 }, timeout=timeout)
         except PeerDoorError as e:
             return ("unknown", "peer-query failed (%s): %s" % (e.code, e.message))
+        if q.get("opId", op_id) != op_id or q.get("targetRef", target_ref) != target_ref:
+            return ("unknown", "peer-query replied for another operation")
         if q.get("t") == "peer-error":
             return ("unknown", "peer-query error (%s): %s" % (q.get("code"), q.get("message")))
         if q.get("t") not in ("peer-result", "peer-queried"):
@@ -376,15 +377,19 @@ def recover_peer_op(target_ref, op_id, op_created, timeout=QUERY_TIMEOUT_S):
                     }, timeout=timeout)
             except PeerDoorError as e:
                 return ("unknown", "peer-tombstone failed (%s): %s" % (e.code, e.message))
-            if t.get("t") in ("peer-result", "peer-tombstoned") and (t.get("ok") is True or t.get("state") == "tombstoned"):
+            if t.get("opId", op_id) != op_id or t.get("targetRef", target_ref) != target_ref:
+                return ("unknown", "peer-tombstone replied for another operation")
+            if t.get("t") not in ("peer-result", "peer-tombstoned"):
+                return ("unknown", "unexpected peer-tombstone reply")
+            if t.get("ok") is True and t.get("state") in ("tombstoned", None):
                 return ("not-executed", "op %s confirmed not-received and tombstoned on %s" % (op_id, target_ref))
-            if t.get("t") in ("peer-result", "peer-tombstoned") and t.get("state") in ("done", "failed") and isinstance(t.get("outcome"), dict):
+            if t.get("state") in ("done", "failed") and isinstance(t.get("outcome"), dict):
                 return ("done", t.get("outcome"))
-            if t.get("t") in ("peer-result", "peer-tombstoned") and t.get("state") == "refused" and isinstance(t.get("outcome"), dict):
+            if t.get("state") == "refused" and isinstance(t.get("outcome"), dict):
                 err = t["outcome"].get("error") or {}
                 return ("refused", t.get("code") or err.get("code") or "refused",
                         t.get("message") or err.get("message") or "refused by target")
-            if t.get("t") in ("peer-result", "peer-tombstoned") and t.get("state") == "in-progress" and time.monotonic() < deadline:
+            if t.get("state") == "in-progress" and time.monotonic() < deadline:
                 time.sleep(1.5)
                 continue
             return ("unknown", "peer-tombstone did not confirm absence (%r)" % (t,))
@@ -420,299 +425,143 @@ def _peer_error_words(target, code, message):
 # ------------------------------------------------------------------ initiator: remote spawn
 
 
-def _build_spawner_by(session, enrolled):
-    """Build the `by` dict for the calling session, or None when called from outside a session."""
-    if not (isinstance(session, str) and sminos.UUID_RE.fullmatch(session)):
-        return None
-    seat = sminos.caller_seat()
-    proj = sminos.caller_project(seat)
-    if proj is None:
-        return None
-    alias = (seat or {}).get("alias") or ""
-    if not alias:
-        m = next((x for x in sminos.members(proj) if x.session == session), None)
-        alias = m.alias if m is not None else session[:8]
-    return {
-        "session": session,
-        "alias": alias,
-        "short": session[:8],
-        "project": proj.id,
-        "project_name": proj.name,
-        "machine": enrolled["machine"],
-    }
+def _target_ref(target, expected=None):
+    ref = resolve_target_ref_hint(target)
+    if not ref or (expected is not None and expected != ref):
+        sminos.die("no current machine ref for %s in the org directory; check ListEnv" % target, 1)
+    return ref
 
 
-def _infer_remote_cwd(local_cwd):
-    """Infer target checkout path + origin remote_key from caller's local cwd."""
-    local_cwd = os.path.abspath(local_cwd or os.getcwd())
-    if sminos.common_git_dir(local_cwd):
-        top_rc, top = git(local_cwd, "rev-parse", "--show-toplevel")
-        repo_dir = top if top_rc == 0 and top else local_cwd
-        repo_name = os.path.basename(repo_dir.rstrip(os.sep))
-        orig = sminos.remote_key(origin_url(local_cwd))
-        if repo_name:
-            return "%s/%s" % (CHECKOUTS, repo_name), orig or None
-    return "%s/%s" % (CHECKOUTS, os.path.basename(local_cwd.rstrip(os.sep))), None
+def unknown_words(op_id, target_ref, message):
+    return ("outcome unknown for opId %s on targetRef %s: %s. Check AgentRegistry({ scope: \"org\" }) "
+            "before trying again" % (op_id, target_ref, message))
 
 
-def spawn_on(a, track=None, thread=None):
-    """Start a persistent thread on another enrolled machine over confidential peer RL2 RPC."""
+def _dispatch(name, args, project, session, identity, timeout):
+    """One operation, one send. Only a query and an atomic fence may follow a lost reply."""
+    op_id, target_ref = identity["op_id"], identity["target_ref"]
+    frame = {"t": "peer-rpc", "target": target_ref, "opId": op_id, "opCreated": identity["op_created"],
+             "rpc": name, "args": args, "timeoutMs": int(timeout * 1000)}
+    if project:
+        frame["project"] = project
+    if session and sminos.UUID_RE.fullmatch(session):
+        frame["caller"] = {"session": session}
+    sent = False
+    try:
+        with PeerDoorClient(timeout=timeout) as door:
+            sent = True
+            reply = door.request(frame, timeout=timeout)
+    except PeerDoorError as e:
+        if not sent:
+            return False, e.code, e.message
+        reply = {"state": "unknown"}
+    if (reply.get("state") == "unknown" or reply.get("code") in AMBIGUOUS_CODES
+            or reply.get("targetRef", target_ref) != target_ref or reply.get("opId", op_id) != op_id):
+        kind, value, *rest = recover_peer_op(**identity)
+        if kind == "done":
+            return _extract_outcome(value)
+        if kind == "refused":
+            return False, value, rest[0]
+        return False, kind, value
+    if isinstance(reply.get("outcome"), dict):
+        return _extract_outcome(reply["outcome"])
+    code = reply.get("code") or reply.get("state") or "unknown"
+    if reply.get("t") != "peer-error" and reply.get("state") not in ("refused", "unavailable", "failed"):
+        code = "unknown"
+    return False, code, reply.get("message") or code
+
+
+def spawn_on(a, track=None, thread=None, *, op_id=None, op_created=None, target_ref=None, on_dispatch=None):
+    """Start a persistent thread on another enrolled machine over peer RL2 RPC."""
     track = track if track is not None else {}
     target = str(a.on or "").strip()
     if target == NEW:
-        track["said"] = NEW_REMOVED
         sminos.die(NEW_REMOVED, sminos.EXIT_USAGE)
-    if not target:
-        track["said"] = "spawn --on requires a target machine name"
-        sminos.die(track["said"], sminos.EXIT_USAGE)
-
+    if not target or getattr(a, "settings", None) or getattr(a, "stamp", None):
+        sminos.die("spawn --on requires a target machine and does not support --settings or --stamp", sminos.EXIT_USAGE)
     session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     refused = route_refusal(session)
     if refused:
-        track["said"] = refused
         sminos.die(refused, 1)
-
     enrolled = sminos.enrollment()
     if target.lower() == enrolled["machine"].lower() or sminos.is_self(target):
-        msg = "spawn --on: %s is this machine — omit --on to spawn locally" % target
-        track["said"] = msg
-        sminos.die(msg, sminos.EXIT_USAGE)
-
-    task = a.task
-    if task == "-":
-        task = sys.stdin.read()
+        sminos.die("spawn --on: %s is this machine — omit --on to spawn locally" % target, sminos.EXIT_USAGE)
+    task = sys.stdin.read() if a.task == "-" else a.task
     if not isinstance(task, str) or not task.strip():
-        track["said"] = "spawn: no task text"
-        sminos.die(track["said"], sminos.EXIT_USAGE)
+        sminos.die("spawn: no task text", sminos.EXIT_USAGE)
 
-    # Resolve requested channels on caller side so target receives canonical [{id, name}]
-    channels_arg = []
-    wanted_chans = a.channel if getattr(a, "channel", None) else getattr(a, "implicit_channel", None)
-    if wanted_chans and not getattr(a, "no_channel", False):
-        channels_arg = sminos.channels_module().for_spawn(wanted_chans, here=False)
+    args = {"task": task}
+    for key in ("alias", "cwd", "worktree", "brief", "model", "effort", "permission_mode", "agent"):
+        if getattr(a, key, None):
+            args[key] = getattr(a, key)
+    wanted = getattr(a, "channel", None) or getattr(a, "implicit_channel", None)
+    if getattr(a, "no_channel", False):
+        args["no_channel"] = True
+    elif wanted:
+        args["channels"] = [c["id"] for c in sminos.channels_module().for_spawn(wanted, here=False)]
 
-    explicit_cwd = str(getattr(a, "cwd", "") or "").strip()
-    if explicit_cwd:
-        remote_cwd, origin = explicit_cwd, None
-    else:
-        remote_cwd, origin = _infer_remote_cwd(os.getcwd())
+    home = sminos.caller_project(sminos.caller_seat())
+    if session:
+        caller = next((m for m in sminos.members(home) if m.session == session and m.local), None) if home else None
+        if not caller or sminos.not_carried(home, enrolled["org"]):
+            sminos.die("spawn --on: no local caller membership in a carried project; the child could not reply", 1)
+        report = thread or {}
+        args["by"] = {"session": session, "alias": caller.alias or session[:8], "short": session[:8],
+                      "project": home.id, "project_name": home.name, "machine": enrolled["machine"],
+                      "report_to": report.get("report_to") or "@%s/%s" % (home.id, session[:8])}
+        if report.get("by_agent"):
+            args["by"]["by_agent"] = report["by_agent"]
+    project = ""
+    if "cwd" not in args:
+        if home is None:
+            sminos.die("spawn --on: no project to select a checkout; pass --cwd", 1)
+        project = home.id
+        cwd = home.root or os.getcwd()
+        if not sminos.git_refused(cwd):
+            remote = sminos.remote_key(origin_url(cwd))
+            if remote:
+                args["remote"] = remote
 
-    by = _build_spawner_by(session, enrolled)
-    thread_meta = None
-    if isinstance(thread, dict):
-        thread_meta = {k: v for k, v in thread.items() if k in ("report_to", "by_agent") and isinstance(v, str)}
-        if not thread_meta:
-            thread_meta = None
-
-    args = {
-        "alias": str(a.alias or ""),
-        "task": task,
-        "cwd": remote_cwd,
-        "origin": origin,
-        "worktree": str(getattr(a, "worktree", "") or ""),
-        "brief": str(getattr(a, "brief", "") or ""),
-        "model": str(getattr(a, "model", "") or ""),
-        "effort": str(getattr(a, "effort", "") or ""),
-        "permission_mode": str(getattr(a, "permission_mode", "") or "auto"),
-        "channels": channels_arg,
-        "no_channel": bool(getattr(a, "no_channel", False)),
-        "agent": str(getattr(a, "agent", "") or ""),
-        "by": by,
-        "thread": thread_meta,
-        "org": enrolled["org"],
-    }
-
-    pinned_target = resolve_target_ref_hint(target) or target
+    identity = {"op_id": op_id or "peer-" + secrets.token_hex(16), "op_created": op_created or sminos.now(ms=True),
+                "target_ref": _target_ref(target, target_ref)}
+    track.update(identity)
+    if on_dispatch:
+        on_dispatch(identity)
     track["reaching"] = target
-    wait_deadline = time.monotonic() + WAIT_SYNC_S
-
-    while True:
-        # Pin fresh opId + opCreated BEFORE first send (Spec C4)
-        op_id = "peer-" + secrets.token_hex(16)
-        op_created = sminos.now(ms=True)
-        track["op_id"] = op_id
-        track["op_created"] = op_created
-        track["target_ref"] = pinned_target
-
-        sent = False
-        reply = None
-        err = None
-        try:
-            with PeerDoorClient(timeout=RPC_TIMEOUT_S) as door:
-                sent = True
-                req_frame = {
-                    "t": "peer-rpc",
-                    "target": pinned_target,
-                    "opId": op_id,
-                    "opCreated": op_created,
-                    "rpc": "peer.spawn",
-                    "args": args,
-                    "timeoutMs": int(RPC_TIMEOUT_S * 1000),
-                }
-                if not remote_cwd and home is not None and home.id:
-                    req_frame["project"] = home.id
-                if sminos.UUID_RE.fullmatch(session):
-                    req_frame["caller"] = {"session": session}
-                reply = door.request(req_frame, timeout=RPC_TIMEOUT_S)
-        except PeerDoorError as e:
-            err = e
-
-        if isinstance(reply, dict) and isinstance(reply.get("targetRef"), str) and reply["targetRef"]:
-            pinned_target = reply["targetRef"]
-            track["target_ref"] = pinned_target
-
-        # Handle ambiguous transport error after send via peer-query + atomic peer-tombstone
-        ambiguous = (err is not None and (err.ambiguous or err.code in AMBIGUOUS_CODES)) or (
-            isinstance(reply, dict) and (
-                (reply.get("t") == "peer-result" and reply.get("state") == "unknown")
-                or (reply.get("t") == "peer-error" and reply.get("code") in AMBIGUOUS_CODES)
-            )
-        )
-        if sent and ambiguous:
-            rec_kind, rec_a, *rec_rest = recover_peer_op(pinned_target, op_id, op_created)
-            if rec_kind == "done":
-                reply = {"t": "peer-result", "targetRef": pinned_target, "opId": op_id, "outcome": rec_a}
-                err = None
-            elif rec_kind == "refused":
-                reply = {"t": "peer-result", "targetRef": pinned_target, "opId": op_id,
-                         "refused": True, "code": rec_a, "message": rec_rest[0] if rec_rest else rec_a}
-                err = None
-            elif rec_kind == "not-executed":
-                msg = "spawn --on %s: connection dropped before %s received the request (confirmed not started via tombstone)" % (target, target)
-                track["said"] = msg
-                sminos.die(msg, 1)
-            else:
-                msg = ("spawn --on %s: connection lost while spawning and recovery could not confirm whether a "
-                       "thread started (%s). Do not spawn again blindly — inspect with AgentRegistry({ scope: \"org\" })"
-                       % (target, rec_a))
-                track["said"] = msg
-                track["unknown"] = True
-                sminos.die(msg, 1)
-
-        if err is not None:
-            msg = "spawn --on %s: %s" % (target, _peer_error_words(target, err.code, err.message))
-            track["said"] = msg
-            sminos.die(msg, 1)
-
-        if reply.get("t") == "peer-error":
-            code = str(reply.get("code") or "peer-failed")
-            msg = "spawn --on %s: %s" % (target, _peer_error_words(target, code, str(reply.get("message") or "")))
-            track["said"] = msg
-            sminos.die(msg, 1)
-
-        if reply.get("refused") is True or reply.get("state") in ("refused", "unavailable") or (
-                reply.get("state") == "failed" and not isinstance(reply.get("outcome"), dict)):
-            out_err = (reply.get("outcome") or {}).get("error") if isinstance(reply.get("outcome"), dict) else {}
-            code = str(reply.get("code") or (out_err or {}).get("code") or reply.get("state") or "refused")
-            message = str(reply.get("message") or (out_err or {}).get("message") or code)
-            if code in WAITED_ON and time.monotonic() < wait_deadline:
-                time.sleep(WAIT_POLL_S)
-                continue
-            track["said"] = "spawn --on %s: %s" % (target, _peer_error_words(target, code, message))
-            sminos.die(track["said"], EXIT_LATER if code in WAITED_ON else 1)
-
-        ok, code, payload = _extract_outcome(reply.get("outcome"))
-        if ok:
-            track["spawned"] = payload
-            proj = payload.get("project") or {}
-            short = payload.get("short") or str(payload.get("session") or "")[:8]
-            alias = payload.get("alias") or a.alias
-            machine = payload.get("machine") or target
-            pid = proj.get("id") or ""
-            print("seat spawned on %s: %s/%s  [%s / %s]" % (machine, proj.get("name") or pid, alias, short, payload.get("session") or ""), flush=True)
-            return payload
-
-        if code in WAITED_ON and time.monotonic() < wait_deadline:
-            time.sleep(WAIT_POLL_S)
-            continue
+    ok, code, payload = _dispatch("peer.spawn", args, project, session, identity, RPC_TIMEOUT_S)
+    if not ok:
+        if code in ("unknown", "interrupted"):
+            track["unknown"] = True
+            payload = unknown_words(identity["op_id"], identity["target_ref"], payload)
         track["said"] = "spawn --on %s: %s" % (target, _peer_error_words(target, code, payload))
         sminos.die(track["said"], EXIT_LATER if code in WAITED_ON else 1)
-
-
-# ------------------------------------------------------------------ initiator: remote halt / retire
+    track["spawned"] = payload
+    proj = payload["project"]
+    print("seat spawned on %s: %s/%s  [%s / %s]" % (payload["machine"], proj.get("name") or proj["id"],
+          payload["alias"], payload["short"], payload["session"]), flush=True)
+    return payload
 
 
 def stop_remote(target_machine, mode, session, thread_id="", project="", force=False, purge=False, caller_session=""):
-    """Stop (`halt`) or end (`retire`) a remote thread over confidential peer RL2 RPC (`peer.stop`)."""
-    enrolled = sminos.enrollment()
-    if enrolled is None:
+    if sminos.enrollment() is None:
         sminos.die("%s: this machine is not enrolled in an org" % mode, 1)
-    if not rl10.find():
-        sminos.die("%s: local mawsd endpoint is not serving RL10 (rl10.json absent)" % mode, 1)
-
-    pinned_target = resolve_target_ref_hint(target_machine) or target_machine
-    op_id = "peer-" + secrets.token_hex(16)
-    op_created = sminos.now(ms=True)
-    args = {
-        "mode": mode,
-        "session": session,
-        "thread": thread_id,
-        "project": project,
-        "force": bool(force),
-        "purge": bool(purge),
-    }
-
-    sent = False
-    reply = None
-    err = None
-    try:
-        with PeerDoorClient(timeout=RPC_TIMEOUT_S) as door:
-            sent = True
-            req_frame = {
-                "t": "peer-rpc",
-                "target": pinned_target,
-                "opId": op_id,
-                "opCreated": op_created,
-                "rpc": "peer.stop",
-                "project": project,
-                "args": args,
-                "timeoutMs": int(RPC_TIMEOUT_S * 1000),
-            }
-            if sminos.UUID_RE.fullmatch(caller_session):
-                req_frame["caller"] = {"session": caller_session}
-            reply = door.request(req_frame, timeout=RPC_TIMEOUT_S)
-    except PeerDoorError as e:
-        err = e
-
-    if isinstance(reply, dict) and isinstance(reply.get("targetRef"), str) and reply["targetRef"]:
-        pinned_target = reply["targetRef"]
-
-    ambiguous = (err is not None and (err.ambiguous or err.code in AMBIGUOUS_CODES)) or (
-        isinstance(reply, dict) and (
-            (reply.get("t") == "peer-result" and reply.get("state") == "unknown")
-            or (reply.get("t") == "peer-error" and reply.get("code") in AMBIGUOUS_CODES)
-        )
-    )
-    if sent and ambiguous:
-        rec_kind, rec_a, *rec_rest = recover_peer_op(pinned_target, op_id, op_created)
-        if rec_kind == "done":
-            reply = {"t": "peer-result", "targetRef": pinned_target, "opId": op_id, "outcome": rec_a}
-            err = None
-        elif rec_kind == "refused":
-            sminos.die("%s on %s: %s" % (mode, target_machine, rec_rest[0] if rec_rest else rec_a), 1)
-        elif rec_kind == "not-executed":
-            sminos.die("%s on %s: connection dropped before target received it (confirmed unexecuted via tombstone)" % (mode, target_machine), 1)
-        else:
-            sminos.die("%s on %s: connection lost and recovery could not confirm outcome (%s)" % (mode, target_machine, rec_a), 1)
-
-    if err is not None:
-        sminos.die("%s on %s: %s" % (mode, target_machine, _peer_error_words(target_machine, err.code, err.message)), 1)
-    if reply.get("t") == "peer-error":
-        code = str(reply.get("code") or "peer-failed")
-        sminos.die("%s on %s: %s" % (mode, target_machine, _peer_error_words(target_machine, code, str(reply.get("message") or ""))), 1)
-    if reply.get("refused") is True or reply.get("state") in ("refused", "unavailable") or (
-            reply.get("state") == "failed" and not isinstance(reply.get("outcome"), dict)):
-        out_err = (reply.get("outcome") or {}).get("error") if isinstance(reply.get("outcome"), dict) else {}
-        code = str(reply.get("code") or (out_err or {}).get("code") or reply.get("state") or "refused")
-        message = str(reply.get("message") or (out_err or {}).get("message") or code)
-        sminos.die("%s on %s: %s" % (mode, target_machine, _peer_error_words(target_machine, code, message)), 1)
-
-    ok, code, payload = _extract_outcome(reply.get("outcome"))
+    if not project or not thread_id or not sminos.UUID_RE.fullmatch(session):
+        sminos.die("%s: a remote stop needs a pinned project, thread and session" % mode, 1)
+    target_ref = _target_ref(target_machine)
+    identity = {"op_id": "peer-" + secrets.token_hex(16), "op_created": sminos.now(ms=True), "target_ref": target_ref}
+    args = {"mode": mode, "session": session, "thread": thread_id}
+    if force:
+        args["force"] = True
+    if purge:
+        args["purge"] = True
+    ok, code, payload = _dispatch("peer.stop", args, project, caller_session, identity, STOP_RPC_TIMEOUT_S)
     if not ok:
+        if code in ("unknown", "interrupted"):
+            payload = unknown_words(identity["op_id"], target_ref, payload)
         sminos.die("%s on %s: %s" % (mode, target_machine, _peer_error_words(target_machine, code, payload)), 1)
     verb = "purged" if purge else ("retired" if mode == "retire" else "halted")
-    alias = payload.get("alias") or session[:8]
-    print("remote thread %s on %s: %s (%s)" % (verb, payload.get("machine") or target_machine, alias, session[:8]), flush=True)
+    print("remote thread %s on %s: %s (%s)" % (verb, payload.get("machine") or target_machine,
+          payload.get("alias") or session[:8], session[:8]), flush=True)
     return payload
 
 
@@ -726,291 +575,307 @@ class PeerRefusal(Exception):
         self.message = message
 
 
-def _resolve_peer_cwd(raw_cwd, origin):
-    """Resolve and validate target `cwd` against `sminos_policy.peer_checkouts()` (Spec C3)."""
-    allowed = policy.peer_checkouts()
-    allowed_reals = {item["real"]: item["path"] for item in allowed}
-    if raw_cwd:
-        expanded = expand_home(raw_cwd)
-        if not os.path.isabs(expanded):
-            raise PeerRefusal("unknown-checkout", "spawn: cwd must be absolute or under ~: %s" % raw_cwd)
-        if sminos.read_refused(expanded) or not os.path.isdir(expanded):
-            raise PeerRefusal("unknown-checkout", "spawn: checkout directory not found or unreadable on target: %s" % raw_cwd)
-        real = os.path.realpath(expanded)
-        if real not in allowed_reals:
-            # Also permit any subdirectory inside an allowed checkout root (still guarded by read_refused + realpath)
-            inside = any(real.startswith(base + os.sep) for base in allowed_reals)
-            if not inside:
-                raise PeerRefusal("unknown-checkout",
-                                  "spawn: %s is not a known project checkout or repo under ~/Developer/GitHub on this machine" % raw_cwd)
-        return expanded
-    # No explicit cwd: find by origin among peer_checkouts
-    if origin:
-        for item in allowed:
-            if sminos.common_git_dir(item["path"]) and sminos.remote_key(origin_url(item["path"])) == origin:
-                return item["path"]
-    raise PeerRefusal("unknown-checkout", "spawn: no matching checkout found on this machine; pass explicit cwd")
+def phase_path(op):
+    key = hashlib.sha256(op.encode("utf-8")).hexdigest()
+    return os.path.join(sminos.root(), "daemon", "peer-phases", key + ".json")
 
 
-def hold_to_origin(origin, cwd):
-    if not origin:
-        return
-    if not sminos.common_git_dir(cwd):
-        what = "no checkout"
+def write_phase(op, rpc, phase, **fields):
+    path = phase_path(op)
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    sminos.write_json(path, dict(fields, op=op, rpc=rpc, phase=phase, at=time.time()), durable=True)
+
+
+def read_phase(op, rpc):
+    try:
+        d = sminos.json_at(phase_path(op))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) and d.get("op") == op and d.get("rpc") == rpc else {}
+
+
+def _directory():
+    try:
+        org = sminos.org_strictly()
+    except sminos.PositionsUnread:
+        org = None
+    return {p["id"]: p for p in (org or {}).get("projects", []) if isinstance(p, dict)
+            and isinstance(p.get("id"), str) and not p.get("retired")}
+
+
+def _resolve_spawn_cwd(raw, project_id, remote, org):
+    directory = _directory()
+    real = None
+    if raw:
+        path = expand_home(raw)
+        if not policy.safe_peer_path(path):
+            raise PeerRefusal("unknown-checkout", "spawn: not a safe checkout: %s" % raw)
+        real = os.path.realpath(path)
+        project = sminos.resolve_project(real, fresh=True)
+        project_id = project.id if project and not sminos.guessed(project) else ""
     else:
-        key = sminos.remote_key(origin_url(cwd))
-        what = "a checkout of %s" % key if key else "a checkout with no origin"
-        if key == origin:
-            return
-    raise PeerRefusal("other-repository",
-                      "spawn: %s is %s, expected checkout of %s; pass explicit cwd" % (cwd, what, origin))
-
-
-def hold_to_org(org, cwd):
-    project = sminos.seat_project({"cwd": cwd, "group": sminos.derive_group(cwd)})
-    why = sminos.not_carried(project, org) if project is not None else ""
-    if why:
-        raise PeerRefusal("other",
-                          "spawn: %s is in project %s, which this machine's enrollment does not carry (%s)"
-                          % (cwd, project.name, why))
+        project = sminos.known_project(project_id) if project_id else None
+    entry = directory.get(project_id)
+    if not entry or entry.get("kind") == "channel" or not sminos.valid_name(project_id):
+        raise PeerRefusal("unknown-project", "spawn: no active hub project %s on this machine" % project_id)
+    if project is None:
+        # A fresh checkout need not have a project.json yet. The candidate must
+        # still independently resolve to this hub project.
+        project = sminos.make_project(project_id, entry.get("name") or project_id, "", "", {"org": org})
+    choices = []
+    for item in policy.peer_checkouts_for(project):
+        candidate = item["real"]
+        if real and candidate != real:
+            continue
+        if not real and remote and sminos.remote_key(origin_url(candidate)) != remote:
+            continue
+        choices.append(candidate)
+    if len(choices) > 1:
+        base = os.path.realpath(policy.peer_base())
+        choices = [p for p in choices if os.path.dirname(p) == base] or choices
+    if len(choices) > 1:
+        raise PeerRefusal("ambiguous-checkout", "spawn: specify --cwd; several checkouts match: %s" % ", ".join(choices))
+    if not choices:
+        raise PeerRefusal("unknown-checkout", "spawn: no matching checkout of %s on this machine" % project_id)
+    cwd = choices[0]
+    resolved = sminos.resolve_project(cwd, fresh=True)
+    if resolved is None or resolved.id != project_id or sminos.not_carried(resolved, org):
+        raise PeerRefusal("unknown-project", "spawn: checkout is not a carried hub project")
+    return cwd
 
 
 def hold_to_spawner(by, channels, org, cwd, alias):
-    if not isinstance(by, dict) or "session" not in by:
+    """Validate the address the child will actually use, including the subagent suffix."""
+    if by is None:
         return
-    project = sminos.seat_project({"cwd": cwd, "group": sminos.derive_group(cwd)})
-    short = by["short"]
-    qualified = bool(channels)
-    tag = spawner_tag(by, qualified)
-    what = "address" if qualified else "short"
-
-    def shadowed(whom, advice=""):
-        raise PeerRefusal("spawner-shadowed",
-                          "spawn: the spawner's %s, %s, names %s on this machine, so the child's reply to %s "
-                          "would reach it instead: nothing was spawned%s" % (what, tag, whom, by["alias"], advice))
-
-    if alias == short and (not qualified or project is not None and project.id == by["project"]):
-        shadowed("the session asked for itself (its alias %s)" % alias, ". Name the session otherwise")
-    if project is not None:
-        sminos.project_path(project, "log")
-    said = io.StringIO()
+    if not isinstance(by, dict) or not all(isinstance(by.get(k), str) and by[k] for k in ("session", "project")) \
+            or not sminos.UUID_RE.fullmatch(by["session"]) or not sminos.valid_name(by["project"]):
+        raise PeerRefusal("bad-shape", "spawn: invalid spawner identity")
+    sid, pid = by["session"], by["project"]
+    short, prefix = sid[:8], "@%s/" % pid
+    report = by.get("report_to", prefix + short)
+    agent = by.get("by_agent")
+    if agent is not None:
+        valid = isinstance(agent, str) and agent == report and agent.startswith(prefix + sid + ".") \
+            and sminos.SUBAGENT_ADDR_RE.fullmatch(agent[len(prefix):])
+    else:
+        valid = report in (prefix + short, "@" + short)
+    if not valid or by.get("short", short) != short:
+        raise PeerRefusal("spawner-shadowed", "spawn: reply address does not match the calling session")
+    project = sminos.resolve_project(cwd)
+    tag = report
+    if not agent and alias == short and (tag == "@" + short or project.id == pid):
+        raise PeerRefusal("spawner-shadowed", "spawn: the requested alias would shadow the spawner")
+    err = io.StringIO()
     try:
-        with contextlib.redirect_stderr(said):
-            p, m = sminos._resolve_tag(project, sminos.leading_tags(tag)[0])
+        with contextlib.redirect_stderr(err):
+            if agent:
+                p, m = sminos.agent_member([p for p in sminos.project_tiers(pid) if not sminos.org_retired(p.id)], sid)
+            else:
+                p, m = sminos._resolve_tag(project, sminos.leading_tags(tag)[0])
     except SystemExit:
-        _diag, words = said_last(said.getvalue())
-        if words.startswith("ambiguous"):
-            shadowed("more than one member (%s)" % words)
-        raise PeerRefusal("spawner-unknown",
-                          "spawn: this machine has not read the spawner, %s (%s), from the project's log yet"
-                          % (by["alias"], tag))
-    if not (m.session == by["session"] and p.id == by["project"]):
-        shadowed("%s (@%s, in %s)" % (m.alias, m.short, p.name))
-    why = sminos.not_carried(p, org)
-    if why:
-        raise PeerRefusal("other",
-                          "spawn: the spawner's %s, %s, reaches %s in project %s, which this machine's enrollment "
-                          "does not carry (%s)" % (what, tag, m.alias, p.name, why))
+        words = said_last(err.getvalue())[1]
+        code = "spawner-shadowed" if "ambiguous" in words else "spawner-unknown"
+        raise PeerRefusal(code, "spawn: cannot resolve spawner %s: %s" % (tag, words))
+    if m.session != sid or p.id != pid:
+        raise PeerRefusal("spawner-shadowed", "spawn: %s reaches another session" % tag)
+    if sminos.not_carried(p, org):
+        raise PeerRefusal("spawner-unknown", "spawn: spawner project is not carried")
+    by.update(short=short, report_to=report, project_name=p.name, alias=m.alias or short, machine=m.machine)
 
 
 def hold_to_channels(asked, org):
+    if not isinstance(asked, list):
+        raise PeerRefusal("unknown-channel", "spawn: channels must be a list of IDs")
     if not asked:
-        return
+        return []
+    directory = _directory()
+    channels = []
+    for cid in asked:
+        entry = directory.get(cid) if isinstance(cid, str) else None
+        if not entry or entry.get("kind") != "channel" or not sminos.is_channel_id(cid) or not entry.get("name"):
+            raise PeerRefusal("unknown-channel", "spawn: no active channel %s" % cid)
+        known = sminos.known_project(cid)
+        if known and sminos.not_carried(known, org) not in ("", sminos.LEFT_HERE):
+            raise PeerRefusal("unknown-channel", "spawn: this enrollment does not carry channel %s" % cid)
+        channels.append({"id": cid, "name": entry["name"]})
     kept = sminos.audience_module().kept_capability("channels")
-    if kept is None:
-        raise PeerRefusal("welcome-unknown", "spawn: this machine has kept no welcome of its endpoint yet")
-    if kept is False:
-        raise PeerRefusal("other", "spawn: this machine's endpoint serves no channels")
-    for c in asked:
-        known = sminos.known_project(c["id"])
-        if known is None and sminos.org_retired(c["id"]):
-            raise PeerRefusal("other", "spawn: the org's directory has retired channel %s (%s)" % (c["name"], c["id"]))
-        why = sminos.not_carried(known, org) if known is not None else ""
-        if why and why != sminos.LEFT_HERE:
-            raise PeerRefusal("other", "spawn: this machine's enrollment does not carry channel %s (%s): %s"
-                              % (known.name, c["id"], why))
+    if kept is not True:
+        raise PeerRefusal("welcome-unknown" if kept is None else "unsupported", "spawn: channel placement unavailable")
+    return channels
 
 
-# ------------------------------------------------------------------ target-side isolated executors
-
-
-def _exec_spawn(payload):
-    op = payload["op"]
-    args = payload["args"]
+def _exec_spawn(payload, check=False):
+    op, args = payload["op"], payload["args"]
     enrolled = sminos.enrollment()
     if enrolled is None:
         return {"ok": False, "code": "not-enrolled", "message": "this machine is not enrolled in an org"}
-    org = str(args.get("org") or enrolled["org"])
-    if org != enrolled["org"]:
-        return {"ok": False, "code": "other-org", "message": "target belongs to org %s, not %s" % (enrolled["org"], org)}
+    org = enrolled["org"]
     p = policy.load()
-    if p["read_only"]:
+    if p["read_only"] and not p.get("invalid"):
         return {"ok": False, "code": "read-only", "message": "this machine is read-only"}
+    why = policy.admit_peer_mode(args.get("permission_mode"), p)
+    if why:
+        return {"ok": False, "code": why[0], "message": why[1]}
     if not p.get("allow_peer_rpc", True):
         return {"ok": False, "code": "peer-rpc-disabled", "message": "peer-rpc is disabled on this machine"}
-    mode = str(args.get("permission_mode") or "auto")
-    if mode not in policy.MODES or policy.MODES.index(mode) > policy.MODES.index(p["ceiling"]):
-        return {"ok": False, "code": "ceiling", "message": "permission_mode %s exceeds ceiling %s" % (mode, p["ceiling"])}
-
     try:
-        cwd = _resolve_peer_cwd(str(args.get("cwd") or ""), args.get("origin"))
-        hold_to_origin(args.get("origin"), cwd)
-        hold_to_org(org, cwd)
-        alias = str(args.get("alias") or "") or sminos.auto_alias(args.get("brief") or "", group=sminos.derive_group(cwd), cwd=cwd)
-        channels = args.get("channels") or []
+        channels = hold_to_channels(args.get("channels", []), org)
+        cwd = _resolve_spawn_cwd(args.get("cwd"), payload.get("project"), args.get("remote") or args.get("origin"), org)
+        alias = args.get("alias") or sminos.auto_alias(args.get("brief") or "", group=sminos.derive_group(cwd), cwd=cwd)
         by = args.get("by")
-        hold_to_spawner(by, channels, org, cwd, alias)
-        hold_to_channels(channels, org)
+        if isinstance(by, dict) and isinstance(args.get("thread"), dict):
+            for key in ("report_to", "by_agent"):
+                if args["thread"].get(key):
+                    by.setdefault(key, args["thread"][key])
+        deadline = time.monotonic() + (payload.get("wait", 0) if check else 0)
+        while True:
+            try:
+                hold_to_spawner(by, channels, org, cwd, alias)
+                break
+            except PeerRefusal as r:
+                remaining = deadline - time.monotonic()
+                if r.code != "spawner-unknown" or remaining <= 0:
+                    raise
+                time.sleep(min(.25, remaining))
+                sminos.forget_caches()
     except PeerRefusal as r:
         return {"ok": False, "code": r.code, "message": r.message}
+    if check:
+        return {"ok": True}
+    a = types.SimpleNamespace(alias=alias, task=args["task"], cwd=cwd, worktree=args.get("worktree"),
+                              brief=args.get("brief"), model=args.get("model"), effort=args.get("effort"),
+                              settings=None, stamp=["spawn_op=" + op], permission_mode=args.get("permission_mode") or "auto",
+                              channel=None, no_channel=bool(args.get("no_channel")), agent=args.get("agent"))
+    requested = [c["id"] for c in channels]
 
-    req = {
-        "v": 2,
-        "org": org,
-        "origin": args.get("origin"),
-        "by": by,
-        "channels": channels,
-        "thread": args.get("thread"),
-    }
-    a = types.SimpleNamespace(
-        alias=alias,
-        task=str(args.get("task") or ""),
-        cwd=cwd,
-        worktree=str(args.get("worktree") or ""),
-        brief=str(args.get("brief") or ""),
-        model=str(args.get("model") or ""),
-        effort=str(args.get("effort") or "") or None,
-        settings=None,
-        stamp=["rpc_nonce=" + op],
-        permission_mode=mode,
-        channel=None,
-        no_channel=bool(args.get("no_channel", False)),
-        agent=str(args.get("agent") or "") or None,
-    )
+    def launched(sid, seat):
+        write_phase(op, "peer.spawn", "launched", session=sid, seat=seat, channels_requested=requested)
+
+    asked = {"nonce": op, "org": org, "by": by, "channels": channels, "on_launch": launched}
     err = io.StringIO()
     try:
+        write_phase(op, "peer.spawn", "launching", channels_requested=requested)
         with contextlib.redirect_stderr(err):
-            res = sminos.spawn_here(a, asked=req, thread=req.get("thread"))
-    except SystemExit as exc:
-        _diag, words = said_last(err.getvalue())
-        return {"ok": False, "code": "failed", "message": words or ("sminos spawn exited %s" % exc.code)}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "code": "failed", "message": "%s: %s" % (type(exc).__name__, exc)}
-
-    proj = res.get("project")
-    out = {
-        "session": res["session"],
-        "short": res["short"],
-        "seat": res["seat"],
-        "alias": res["alias"],
-        "status": res["status"],
-        "cwd": res["cwd"],
-        "machine": enrolled["machine"],
-        "project": {"id": proj.id, "name": proj.name} if proj is not None else {"id": "", "name": ""},
-        "channels": res.get("channels"),
-        "not_carried": res.get("carriage"),
-    }
-    return {"ok": True, "result": out}
+            res = sminos.spawn_here(a, asked=asked, thread=by)
+        carriage = res.get("carriage") or {}
+        proj = carriage.get("project") or res["project"]
+        out = {k: res[k] for k in ("session", "short", "seat", "alias", "status", "cwd", "channels")}
+        out.update(machine=enrolled["machine"], project={"id": proj.id, "name": proj.name})
+        why = carriage.get("not_carried") if carriage else sminos.not_carried(proj, org)
+        if why:
+            out["not_carried"] = why
+        write_phase(op, "peer.spawn", "completed", session=res["session"], seat=res["seat"],
+                    channels_requested=requested, result=out)
+        return {"ok": True, "result": out}
+    except (SystemExit, Exception) as exc:
+        words = said_last(err.getvalue())[1] or "%s: %s" % (type(exc).__name__, exc)
+        if asked.get("launched") or asked.get("unanswered"):
+            return {"ok": False, "code": "unknown", "uncertain": True, "message": words}
+        return {"ok": False, "code": "failed", "message": words}
 
 
-def _find_pinned_stop_target(project_id, thread_id, session_id):
-    """Locate local `(seat, project, member, canonical_tid)` matching pinned `(project_id, thread_id, session_id)`."""
-    seat = next((s for s in sminos.seats() if s["current"] == session_id or (thread_id and s["seat_id"] == thread_id)), None)
-    if seat is not None:
-        if seat["current"] != session_id:
-            return None, "changed", "thread %s moved from %s to %s before stop arrived" % (
-                seat["seat_id"][:8], session_id[:8], (seat["current"] or "")[:8])
-        if thread_id and sminos._canonical_thread_id(session_id, seat=seat) not in (thread_id, seat["seat_id"]):
-            return None, "changed", "session %s no longer belongs to thread %s" % (session_id[:8], thread_id[:8])
-        proj = sminos.seat_project(seat)
-        if project_id and proj is not None and proj.id != project_id:
-            return None, "changed", "thread belongs to project %s, not %s" % (proj.id, project_id)
-        return ("seat", seat, proj, None, sminos._canonical_thread_id(session_id, seat=seat) or seat["seat_id"]), None, None
-
-    # Non-seat local member (only valid for retire, never halt)
-    proj = sminos.known_project(project_id) if project_id else sminos.member_project_now(session_id)
-    if proj is not None:
-        m = next((x for x in sminos.members(proj) if x.local and x.session == session_id), None)
-        if m is not None:
-            tid = sminos._canonical_thread_id(session_id, member=m)
-            if thread_id and tid and tid != thread_id:
-                return None, "changed", "session %s no longer belongs to thread %s" % (session_id[:8], thread_id[:8])
-            return ("member", None, proj, m, tid or thread_id), None, None
-    return None, "no-session", "no local thread matching session %s" % session_id[:8]
+def _find_pinned_stop_target(project_id, thread_id, session_id, seat=None):
+    if not all(isinstance(x, str) and x.strip() for x in (project_id, thread_id, session_id)) \
+            or not sminos.UUID_RE.fullmatch(session_id):
+        raise PeerRefusal("bad-shape", "peer.stop requires project, thread and session UUID")
+    if seat is None:
+        seats, unread = sminos.seats_strictly()
+        if unread:
+            raise PeerRefusal("changed", "cannot verify the local seat records")
+        seat = next((s for s in seats if s["current"] == session_id), None)
+        if seat is None:
+            if any(s["seat_id"] == thread_id for s in seats):
+                raise PeerRefusal("changed", "the thread no longer holds that session")
+            raise PeerRefusal("not-seat", "remote stop requires a spawned seat")
+    if seat["current"] != session_id:
+        raise PeerRefusal("changed", "the session changed before stop")
+    proj = sminos.seat_project(seat, fresh=True)
+    if proj is None or proj.id != project_id:
+        raise PeerRefusal("changed", "the seat is no longer in the requested project")
+    try:
+        record = sminos.threads_module().thread_of_strictly(session_id)
+    except sminos.PositionsUnread as e:
+        raise PeerRefusal("changed", "cannot verify the canonical thread: %s" % e) from e
+    running = sminos.running_now(session_id) or {}
+    joined = (sminos.view_of(proj, titles=False).info.get(session_id) or {}).get("joined") or {}
+    if (record is None or record.get("opened") != "spawned" or seat.get("opened", "spawned") != "spawned"
+            or running.get("kind") in ("interactive", "human") or running.get("opened") == "human"
+            or joined.get("session_kind") in ("interactive", "human") or joined.get("opened", "spawned") != "spawned"
+            or (joined.get("thread") and joined["thread"] != joined.get("seat"))):
+        raise PeerRefusal("not-seat", "remote stop requires a spawned, non-interactive seat")
+    if (sminos._canonical_thread_id(session_id, seat=seat) != thread_id or seat["seat_id"] != thread_id
+            or record["thread"] != thread_id or record["current"] != session_id):
+        raise PeerRefusal("changed", "the canonical thread changed before stop")
+    return seat
 
 
 def _exec_stop(payload):
-    args = payload["args"]
-    enrolled = sminos.enrollment()
-    machine = enrolled["machine"] if enrolled else sminos.host_name()
+    args, op = payload["args"], payload["op"]
     p = policy.load()
-    if p["read_only"]:
-        return {"ok": False, "code": "read-only", "message": "this machine is read-only"}
-    if not p.get("allow_peer_rpc", True):
-        return {"ok": False, "code": "peer-rpc-disabled", "message": "peer-rpc is disabled on this machine"}
-
-    mode = args.get("mode")
-    sid = str(args.get("session") or "")
-    tid = str(args.get("thread") or "")
-    pid = str(args.get("project") or "")
-    force = bool(args.get("force", False))
-    purge = bool(args.get("purge", False))
-    if mode not in ("halt", "retire") or not sminos.UUID_RE.fullmatch(sid):
-        return {"ok": False, "code": "bad-shape", "message": "peer.stop requires mode (halt|retire) and session UUID"}
-
-    found, err_code, err_msg = _find_pinned_stop_target(pid, tid, sid)
-    if found is None:
-        return {"ok": False, "code": err_code, "message": err_msg}
-    kind, seat, proj, member, canonical_tid = found
-
-    if mode == "halt":
-        if kind != "seat" or seat is None or sminos.opened_by_human(sid):
-            return {"ok": False, "code": "not-seat",
-                    "message": "halt stops a background thread spawned by sminos; %s is not one" % sid[:8]}
-        err = io.StringIO()
-        try:
-            with contextlib.redirect_stderr(err):
-                sminos._halt_pinned(seat, sid, force=force, expected_thread=canonical_tid)
-        except SystemExit as exc:
-            _diag, words = said_last(err.getvalue())
-            code = "not-wakeable" if "cannot be woken" in words else ("changed" if "changed before" in words else "failed")
-            return {"ok": False, "code": code, "message": words or ("halt exited %s" % exc.code)}
-        return {"ok": True, "result": {"mode": "halt", "session": sid, "thread": canonical_tid,
-                                       "alias": seat["alias"], "machine": machine, "purged": False}}
-
-    # mode == "retire"
+    if p["read_only"] or not p.get("allow_peer_rpc", True):
+        return {"ok": False, "code": "read-only" if p["read_only"] else "peer-rpc-disabled",
+                "message": "this machine does not allow peer stop"}
+    mode, sid, tid = args.get("mode"), args.get("session"), args.get("thread")
+    pid = payload.get("project")
+    purge = args.get("purge", False)
+    if (mode not in ("halt", "retire") or args.get("project", pid) != pid
+            or type(purge) is not bool or type(args.get("force", False)) is not bool
+            or (mode == "halt" and purge) or (mode == "retire" and args.get("force"))):
+        return {"ok": False, "code": "bad-shape", "message": "invalid peer.stop mode or project"}
+    pins = dict(project=pid, thread=tid, session=sid, mode=mode, purge=purge)
     err = io.StringIO()
+
+    def recheck(fresh):
+        sminos.forget_caches()
+        _find_pinned_stop_target(pid, tid, sid, fresh)
+
     try:
+        seat = _find_pinned_stop_target(pid, tid, sid)
+        write_phase(op, "peer.stop", "stopping", **pins)
         with contextlib.redirect_stderr(err):
-            target_tuple = ("seat", seat, sid) if kind == "seat" else ("member", proj, member)
-            sminos.release_refused(target_tuple, sid)
-            how = sminos.OwnerAsk(sid, "purge" if purge else "retire", owner_unknown=False)
-            if kind == "seat":
-                ended = sminos._retire_one(seat, purge, sid, how, thread_id=canonical_tid)
-                alias = seat["alias"]
+            if mode == "halt":
+                locks, fresh = sminos.locked_fresh(seat, "halt", sid)
+                try:
+                    recheck(fresh)
+                    sminos._halt_pinned(fresh, sid, force=args.get("force", False), expected_thread=tid, guard=recheck)
+                    if sminos.process_holds(sid) != (False, True):
+                        raise PeerRefusal("unknown", "could not confirm the session stopped")
+                finally:
+                    sminos.unlock(locks)
             else:
-                ended = sminos.retire_member(proj, member, purge, how=how, thread_id=canonical_tid)
-                alias = member.alias
+                sminos.release_refused(("seat", seat, sid), sid)
+                how = sminos.OwnerAsk(sid, "purge" if purge else "retire", owner_unknown=False)
+                ended = sminos._retire_one(seat, purge, sid, how, thread_id=tid, guard=recheck)
+                if ended != tid:
+                    raise PeerRefusal("unknown", "could not confirm the thread ended")
+        result = {"mode": mode, "session": sid, "thread": tid, "alias": seat["alias"],
+                  "machine": sminos.enrollment()["machine"], "purged": purge}
+        write_phase(op, "peer.stop", "completed", result=result, **pins)
+        if mode == "retire":
             sminos.board_after_end(ended, "purged" if purge else "retired")
+        return {"ok": True, "result": result}
+    except PeerRefusal as r:
+        return {"ok": False, "code": r.code, "message": r.message}
     except SystemExit as exc:
-        _diag, words = said_last(err.getvalue())
-        code = "changed" if "changed before" in words else "failed"
-        return {"ok": False, "code": code, "message": words or ("retire exited %s" % exc.code)}
-    return {"ok": True, "result": {"mode": "retire", "session": sid, "thread": canonical_tid,
-                                   "alias": alias, "machine": machine, "purged": purge}}
+        words = said_last(err.getvalue())[1] or "stop exited %s" % exc.code
+        code = "changed" if "changed" in words or "left seat" in words else "failed"
+        if "could not wake" in words:
+            code = "not-wakeable"
+        return {"ok": False, "code": code, "message": words}
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv == ["--exec-spawn"]:
+    if argv in (["--exec-spawn"], ["--check-spawn"]):
         payload = json.loads(sys.stdin.read())
-        print(json.dumps(_exec_spawn(payload), separators=(",", ":"), ensure_ascii=False), flush=True)
+        print(json.dumps(_exec_spawn(payload, check=argv[0] == "--check-spawn"), separators=(",", ":"), ensure_ascii=False), flush=True)
         return 0
     if argv == ["--exec-stop"]:
         payload = json.loads(sys.stdin.read())
         print(json.dumps(_exec_stop(payload), separators=(",", ":"), ensure_ascii=False), flush=True)
         return 0
-    sys.stderr.write("usage: sminos_peer.py --exec-spawn | --exec-stop\n")
+    sys.stderr.write("usage: sminos_peer.py --check-spawn | --exec-spawn | --exec-stop\n")
     return 2
 
 

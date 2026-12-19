@@ -3,7 +3,10 @@
 allow_peer_rpc policy, hub-only ListEnv staleness & readiness, RL10 peer-hello door
 recovery (peer-query + atomic peer-tombstone), and isolated peer.spawn / peer.stop executors."""
 
+import os.path, runpy  # noqa: E401
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import json
+from pathlib import Path
 import os
 import shutil
 import socket
@@ -107,7 +110,8 @@ class FakePeerDoorServer:
 
 class PeerRpcBase(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="sminos-peer-test-")
+        self.original = os.getcwd()
+        self.tmp = tempfile.mkdtemp(prefix="smpeer-", dir="/tmp")
         self.home = os.path.join(self.tmp, "home")
         self.sminos_home = os.path.join(self.tmp, "sminos")
         self.gh = os.path.join(self.home, "Developer", "GitHub")
@@ -125,6 +129,7 @@ class PeerRpcBase(unittest.TestCase):
         sminos.forget_caches()
 
     def tearDown(self):
+        os.chdir(self.original)
         os.environ.clear()
         os.environ.update(self._env)
         sminos.forget_caches()
@@ -179,9 +184,21 @@ class PolicyAndCheckoutsTest(PeerRpcBase):
         self.assertFalse(p_bad["allow_peer_rpc"])
         self.assertFalse(policy.allow_peer_rpc())
 
+    def test_unrecognized_settings_and_corrupt_policy_never_grant_a_peer_mode(self):
+        settings = os.path.join(self.home, ".claude", "settings.json")
+        sminos.write_json(settings, {"permissions": {"defaultMode": "typo"}})
+        self.assertEqual(policy.admit_peer_mode("plan")[0], "above-ceiling")
+        sminos.write_json(settings, {"permissions": {"defaultMode": "bypassPermissions"}})
+        policy.write({"ceiling": "typo"})
+        self.assertEqual(policy.admit_peer_mode("plan")[0], "above-ceiling")
+
     def test_peer_checkouts_allows_github_children_and_blocks_escaping_symlinks(self):
         repo = os.path.join(self.gh, "my-repo")
         os.makedirs(repo)
+        self.write_identity()
+        sminos.write_json(os.path.join(repo, ".smns"), {"project": "repo", "name": "repo",
+                                                        "hub": {"org": "org-1", "url": "https://hub.example"}})
+        sminos.write_json(sminos.org_path(), {"projects": [{"id": "repo"}], "machines": []})
         outside = tempfile.mkdtemp(prefix="outside-home-")
         try:
             escape = os.path.join(self.gh, "escape-link")
@@ -211,26 +228,25 @@ class CompositePeerLedgerTest(PeerRpcBase):
 
         # Tombstone same_op for peer_b ONLY — must not affect device or peer_a!
         t_b = rpcs.tombstone(same_op, time.time(), peer=peer_b)
-        self.assertTrue(t_b["ok"])
+        self.assertEqual(t_b, {"ok": True, "state": "tombstoned"})
         self.assertEqual(rpcs.query(same_op)["state"], "done")
         self.assertEqual(rpcs.query(same_op, peer=peer_a)["state"], "not-received")
         self.assertEqual(rpcs.query(same_op, peer=peer_b)["state"], "not-received")
 
-        # Execute peer.spawn under peer_a with same_op (mocking run_peer_exec)
-        here = types.SimpleNamespace(project=lambda pid: None, has_session=lambda p, s: False,
-                                     record=lambda s: None, checkouts=lambda p: [])
-        with mock.patch.object(rpc, "run_peer_exec", return_value=rpc.done({"session": str(uuid.uuid4()), "alias": "w1"})):
-            rpcs.receive({
-                "rpc": "peer.spawn", "peer": peer_a, "project": "", "machine": "mac-b",
-                "opId": same_op, "opCreated": now_iso, "created": now_iso,
-                "nonce": "peer-a-nonce-00000001", "fingerprint": "fp-a",
-                "args": {"task": "hello", "permission_mode": "auto"},
-            }, here)
-            # Wait for worker thread to settle
-            deadline = time.time() + 5.0
-            while rpcs.query(same_op, peer=peer_a)["state"] != "done" and time.time() < deadline:
-                rpcs.take()
-                time.sleep(0.02)
+        # A real target executor answers peer_a's same op independently:
+        # no such seat, but a claimed and completed attempt (not a tombstone).
+        here = types.SimpleNamespace(record=lambda s: None)
+        sid = str(uuid.uuid4())
+        rpcs.receive({
+            "rpc": "peer.stop", "peer": peer_a, "project": "proj-alpha", "machine": "mac-b",
+            "opId": same_op, "opCreated": now_iso, "created": now_iso,
+            "nonce": "peer-a-nonce-00000001", "fingerprint": "fp-a",
+            "args": {"mode": "halt", "session": sid, "thread": sid},
+        }, here)
+        deadline = time.time() + 5.0
+        while rpcs.query(same_op, peer=peer_a)["state"] == "in-progress" and time.time() < deadline:
+            rpcs.take()
+            time.sleep(0.02)
         self.assertEqual(rpcs.query(same_op, peer=peer_a)["state"], "done")
         self.assertEqual(rpcs.query(same_op)["outcome"]["result"], {"from": "device"})
 
@@ -239,7 +255,7 @@ class CompositePeerLedgerTest(PeerRpcBase):
         self.assertEqual(len(frames), 1)
         self.assertEqual(frames[0]["peer"], peer_a)
         self.assertEqual(frames[0]["opId"], same_op)
-        self.assertEqual(frames[0]["outcome"]["state"], "done")
+        self.assertEqual(frames[0]["outcome"]["error"]["code"], "not-seat")
 
         # Ack peer_a result -> does NOT ack bare device op!
         rpcs.ack({"opId": same_op, "peer": peer_a, "nonce": "peer-a-nonce-00000001"})
@@ -257,6 +273,27 @@ class CompositePeerLedgerTest(PeerRpcBase):
         self.assertEqual(len(loose_frames), 1)
         self.assertEqual(loose_frames[0]["peer"], peer_b)
         self.assertEqual(loose_frames[0]["outcome"]["error"]["code"], "tombstoned")
+
+    def test_same_op_and_nonce_acks_and_loose_results_stay_with_their_sender(self):
+        r = rpc.Rpcs("mac-b")
+        op, nonce = "common-operation-1234", "common-nonce-00000001"
+        peers = [None, "ref_mac_a_0001", "ref_mac_c_0001"]
+        for owner in peers:
+            r.ledger.put(rpc.scope_op(op, owner), {"at": time.time(), "project": "p", "nonce": nonce,
+                         "opId": op, "outcome": rpc.done({"sender": owner}), **({"peer": owner} if owner else {})})
+        frames = r.results({"p"}, False)
+        self.assertEqual(len(frames), 3)
+        r.sending([frames[0]])
+        self.assertEqual(len(r.results({"p"}, False)), 2)
+        r.ack({"peer": peers[1], "opId": op, "nonce": "wrong"})
+        self.assertEqual(len(r.results({"p"}, True)), 3)
+        r.ack({"peer": peers[2], "opId": op, "nonce": nonce})
+        self.assertEqual([f.get("peer") for f in r.results({"p"}, True)], peers[:2])
+        for owner in peers[1:]:
+            r.refuse_loose({"peer": owner, "project": "p", "nonce": nonce, "opId": op}, "stale", "no")
+        self.assertEqual(len(r.results({"p"}, True)), 4)
+        r.ack({"peer": peers[1], "nonce": nonce, "opId": op})
+        self.assertEqual([f.get("peer") for f in r.results({"p"}, True)], peers)
 
     def test_peer_spawn_refuses_disabled_policy_and_ceiling_below_auto(self):
         self.write_identity("mac-b")
@@ -287,7 +324,7 @@ class CompositePeerLedgerTest(PeerRpcBase):
         }, here)
         q2 = rpcs.query("peer-ceil-00000000001", peer="ref_peer_a_0000000001")
         self.assertEqual(q2["state"], "refused")
-        self.assertEqual(q2["outcome"]["error"]["code"], "ceiling")
+        self.assertEqual(q2["outcome"]["error"]["code"], "above-ceiling")
 
 
 class ListEnvStalenessAndReadinessTest(PeerRpcBase):
@@ -313,14 +350,16 @@ class ListEnvStalenessAndReadinessTest(PeerRpcBase):
         sock_path = os.path.join(self.tmp, "rl10.sock")
         self.write_rl10(sock_path)
 
-        # 1. hub_connected=False -> stale note, only local row
+        # 1. hub_connected=False -> stale note, cached hosts still shown
         sminos.write_json(sminos.org_path(), {"hub_connected": False, "projects": [], "machines": [
             {"name": "mac-b", "online": True, "endpoint_peer_rpc": True, "sminos_peer_rpc": True,
              "read_only": False, "allow_peer_rpc": True, "ceiling": "auto", "owner_eligible": True},
         ]})
         with mock.patch.object(sat, "daemon_runs", return_value=True):
             _, rows, notes = sat.hosts_view(sid)
-            self.assertEqual([r["machine"] for r in rows], ["mac-a"])
+            self.assertEqual([r["machine"] for r in rows], ["mac-a", "mac-b"])
+            self.assertFalse(rows[1]["start"])
+            self.assertIn("disconnected", rows[1]["why"])
             self.assertTrue(any("disconnected" in n for n in notes))
 
         # 2. daemon not running -> stale note
@@ -337,7 +376,7 @@ class ListEnvStalenessAndReadinessTest(PeerRpcBase):
             "machines": [
                 {"name": "mac-a", "ref": "r-a", "online": True, "endpoint_peer_rpc": True, "sminos_peer_rpc": True,
                  "read_only": False, "allow_peer_rpc": True, "ceiling": "auto", "owner_eligible": True},
-                {"name": "ok-mini", "ref": "r-ok", "online": True, "endpoint_peer_rpc": True, "sminos_peer_rpc": True,
+                {"name": "ok-mini", "ref": "ref_ok_00000001", "online": True, "endpoint_peer_rpc": True, "sminos_peer_rpc": True,
                  "read_only": False, "allow_peer_rpc": True, "ceiling": "auto", "owner_eligible": True,
                  "checkouts": [{"id": "proj-alpha", "name": "alpha", "path": "/Users/new/Developer/GitHub/alpha"}]},
                 {"name": "no-ep", "ref": "r-1", "online": True, "endpoint_peer_rpc": False, "sminos_peer_rpc": False,
@@ -360,6 +399,10 @@ class ListEnvStalenessAndReadinessTest(PeerRpcBase):
             self.assertEqual(notes, [])
             by_name = {r["machine"]: r for r in rows}
             self.assertTrue(by_name["ok-mini"]["start"])
+            good = sminos.org_strictly()["machines"][1]
+            for key in ("read_only", "allow_peer_rpc", "owner_eligible"):
+                self.assertFalse(sat._peer_readiness({**good, key: None})[0])
+            self.assertIn("declared checkout for alpha", by_name["ok-mini"]["how"])
             self.assertEqual(by_name["ok-mini"]["checkouts"][0]["id"], "proj-alpha")
             self.assertIn("mawsd endpoint needs upgrade", by_name["no-ep"]["why"])
             self.assertIn("sminos daemon", by_name["no-sm"]["why"])
@@ -488,6 +531,8 @@ class PeerDoorRecoveryAndStopTest(PeerRpcBase):
             with self.assertRaises(SystemExit):
                 peer.spawn_on(a, track=track3)
             self.assertTrue(track3.get("unknown"))
+            self.assertIn(track3["op_id"], track3["said"])
+            self.assertIn(track3["target_ref"], track3["said"])
         finally:
             srv3.close()
 
@@ -497,7 +542,7 @@ class PeerDoorRecoveryAndStopTest(PeerRpcBase):
         remote_sid = str(uuid.uuid4())
         remote_tid = str(uuid.uuid4())
         # Append a remote member row on mac-b to proj-alpha
-        sminos.log_append(self.proj, "mac-b/" + remote_sid, "joined", session=remote_sid, alias="rworker", cwd="/Users/new/Developer/GitHub/alpha", machine="mac-b", thread=remote_tid, opened="spawned")
+        sminos.log_append(self.proj, "mac-b/" + remote_sid, "joined", session=remote_sid, alias="rworker", cwd="/Users/new/Developer/GitHub/alpha", machine="mac-b", thread=remote_tid, seat=remote_tid, session_kind="seat")
         sminos.forget_caches()
 
         def handle_stop(frame):
@@ -527,107 +572,393 @@ class PeerDoorRecoveryAndStopTest(PeerRpcBase):
                 self.assertEqual(req["args"]["mode"], mode)
                 self.assertEqual(req["args"]["session"], remote_sid)
                 self.assertEqual(req["args"]["thread"], remote_tid)
-                self.assertEqual(req["args"]["project"], "proj-alpha")
-                self.assertEqual(req["args"]["purge"], purge)
+                self.assertEqual(req["project"], "proj-alpha")
+                self.assertEqual(req["args"].get("purge", False), purge)
         finally:
             srv.close()
 
 
-class TargetExecutorTest(PeerRpcBase):
-    def test_exec_spawn_validates_cwd_and_stamps_rpc_nonce_and_reconciles(self):
-        self.write_identity("mac-b")
-        other_repo = os.path.join(self.gh, "other-repo")
-        os.makedirs(other_repo)
-        # Non-UUID .smns project ID (Spec C3!)
-        sminos.write_json(os.path.join(other_repo, ".smns"), {
-            "project": "custom-non-uuid-proj", "name": "other-repo",
-            "hub": {"org": "org-1", "url": "https://hub.example"},
-        })
 
-        # 1. Unknown/outside checkout refused with unknown-checkout
-        bad = peer._exec_spawn({
-            "op": "peer:ref_a_00000001:op0000000000000001",
-            "args": {"task": "hi", "cwd": "/etc", "org": "org-1", "permission_mode": "auto"},
-        })
-        self.assertFalse(bad["ok"])
-        self.assertEqual(bad["code"], "unknown-checkout")
+CHANNEL = "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c"
+CALLER = "ref_self_00000000000001"
+TARGET = "ref_macb_00000000000001"
+HUB = {"org": "org-1", "url": "https://hub.example"}
 
-        # 2. Valid cross-repo explicit cwd with non-UUID project calls spawn_here with rpc_nonce stamp
-        new_sid = str(uuid.uuid4())
-        captured = {}
 
-        def fake_spawn_here(a, asked=None, track=None, thread=None):
-            captured["cwd"] = a.cwd
-            captured["stamp"] = a.stamp
-            captured["mode"] = a.permission_mode
-            proj = sminos.resolve_project(a.cwd)
-            # Write a seat record carrying rpc_nonce to test crash reconciliation too!
-            seat_id = new_sid
-            sminos.write_json(sminos.meta_path(seat_id), {
-                "seat_id": seat_id, "group": "other-repo", "alias": a.alias,
-                "current": new_sid, "sessions": [new_sid], "cwd": a.cwd,
-                "status": "working", "rpc_nonce": a.stamp[0].split("=", 1)[1],
-                "engine": "claude",
-            })
-            return {
-                "verb": "spawned", "group": "other-repo", "alias": a.alias, "short": new_sid[:8],
-                "seat": seat_id, "session": new_sid, "status": "working", "cwd": a.cwd,
-                "project": proj, "channels": None, "carriage": None,
-            }
+def target_door(frame):
+    """The transport boundary: mac-b receives the wire args under mac-a's authenticated ref."""
+    rpc.SPAWNER_WAIT_S = 1.5
+    r = rpc.Rpcs("mac-b")
+    op = frame["opId"]
+    if frame["t"] == "peer-rpc":
+        r.receive({**frame, "peer": CALLER, "project": frame.get("project", ""), "machine": "mac-b",
+                   "created": sminos.now(ms=True), "nonce": uuid.uuid4().hex}, types.SimpleNamespace(record=lambda s: None))
+        deadline = time.monotonic() + 12
+        while r.query(op, peer=CALLER)["state"] == "in-progress" and time.monotonic() < deadline:
+            r.take()
+            time.sleep(.01)
+        r.take()
+    view = (r.tombstone if frame["t"] == "peer-tombstone" else r.query)(op, peer=CALLER)
+    return {"t": "peer-result", "id": frame["id"], "opId": op, "targetRef": TARGET, **view}
 
-        op_key = "peer:ref_a_00000001:op0000000000000002"
-        with mock.patch.object(sminos, "spawn_here", side_effect=fake_spawn_here):
-            ok = peer._exec_spawn({
-                "op": op_key,
-                "args": {"alias": "worker2", "task": "build", "cwd": other_repo,
-                         "org": "org-1", "permission_mode": "auto"},
-            })
-        self.assertTrue(ok["ok"], ok)
-        self.assertEqual(captured["cwd"], other_repo)
-        self.assertEqual(captured["stamp"], ["rpc_nonce=" + op_key])
-        self.assertEqual(ok["result"]["project"], {"id": "custom-non-uuid-proj", "name": "other-repo"})
 
-        # Crash reconciliation via sminos_rpc.trace finds the exact stamped seat!
-        reconciled, window = rpc.trace(op_key, {"rpc": "peer.spawn"})
-        self.assertEqual(window, rpc.SPAWN_TRACE_S)
-        self.assertEqual(reconciled["state"], "done")
-        self.assertEqual(reconciled["result"]["session"], new_sid)
-
-    def test_exec_stop_enforces_pinned_identity_and_non_seat_and_reconciles(self):
-        self.write_identity("mac-b")
-        repo = os.path.join(self.gh, "repo1")
-        os.makedirs(repo)
-        sminos.write_json(os.path.join(repo, ".smns"), {"project": "proj-1", "name": "repo1"})
-        proj = sminos.resolve_project(repo)
-        sminos.project_path(proj, "log")
-
-        # 1. Human-opened non-seat session refused on halt with not-seat
-        human_sid = str(uuid.uuid4())
-        sminos.log_append(proj, sminos.writer_id(human_sid), "joined", session=human_sid, alias="human1", cwd=repo, opened="human")
+class TwoHomes(PeerRpcBase):
+    def setUp(self):
+        super().setUp()
+        self.sid = str(uuid.uuid4())
+        self.write_identity()
+        self.local = Path(self.gh, "alpha")
+        self.repo(self.local)
+        os.chdir(self.local)
+        os.environ["CLAUDE_CODE_SESSION_ID"] = self.sid
+        self.proj = sminos.resolve_project(str(self.local))
+        sminos.project_path(self.proj, "log")
+        self.join(self.sid)
+        sminos.write_json(os.path.join(self.home, ".claude", "sessions", "%d.json" % os.getpid()),
+                          {"pid": os.getpid(), "sessionId": self.sid, "cwd": str(self.local), "startedAt": 1})
+        sminos.records_module().establish(self.sid, {
+            **sminos.records_module().default_provenance("hook"), "basis": "hook", "source": "hook",
+            "access": sminos.audience_module().DEFAULT_ACCESS, "shares": [], "origin": {"kind": "human"}})
+        self.org = {"hub_connected": True, "machines": [{"name": "mac-a", "ref": CALLER},
+                    {"name": "mac-b", "ref": TARGET}], "projects": [
+                    {"id": "proj-alpha", "name": "alpha", "kind": "hub"},
+                    {"id": "proj-beta", "name": "beta", "kind": "hub"},
+                    {"id": CHANNEL, "name": "target-channel", "kind": "channel"},
+                    {"id": "old", "kind": "channel", "name": "retired", "retired": True},
+                    {"id": sminos.machine_project_id("org-1", "mac-b"), "kind": "machine", "name": "mac-b"}]}
+        sminos.write_json(sminos.org_path(), self.org)
+        sminos.channels_module().register(CHANNEL, "caller-channel")
+        self.b = Path(self.tmp, "mac-b").resolve()
+        self.gh_b = self.b / "Developer/GitHub"
+        self.remote = self.gh_b / "different-basename"
+        self.repo(self.remote)
+        self.state = self.b / "sminos"
+        (self.state / "daemon").mkdir(parents=True)
+        (self.b / "bin").mkdir()
+        (self.b / "bin/claude").symlink_to(Path(TESTS, "fake_claude.py"))
+        self.env = dict(os.environ, HOME=str(self.b), SMINOS_HOME=str(self.state),
+                        SMINOS_CHECKOUTS_DIR=str(self.gh_b), PATH=str(self.b / "bin") + os.pathsep + os.environ["PATH"],
+                        FAKE_CLAUDE_STATE=str(self.b / "engine"), SMINOS_POLL_INTERVAL="0.02")
+        self.env.pop("CLAUDE_CODE_SESSION_ID")
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            sminos.forget_caches()
+            sminos.write_json(rl10.identity_path(), {"org": "org-1", "hub": HUB["url"], "name": "mac-b",
+                              "ref": TARGET, "former": {}, "enrolled": sminos.now(), "cutover": sminos.now(), "build": "test"})
+            sminos.write_json(sminos.org_path(), self.org)
+            policy.write({"ceiling": "bypassPermissions"})
+            sminos.audience_module().keep_capabilities(["channels"])
+            sminos.channels_module().register(CHANNEL, "target-channel")
+            self.join(self.sid)
         sminos.forget_caches()
-        res_ns = peer._exec_stop({"op": "peer:r:op1", "args": {"mode": "halt", "session": human_sid, "thread": "", "project": "proj-1"}})
-        self.assertFalse(res_ns["ok"])
-        self.assertEqual(res_ns["code"], "not-seat")
+        sock = os.path.join(self.tmp, "door.sock")
+        _, token = self.write_rl10(sock)
+        self.srv = FakePeerDoorServer(sock, token, self.relay)
+        self.addCleanup(self.srv.close)
+        self.args = types.SimpleNamespace(on="mac-b", alias="child", task="hello", cwd="", channel=None)
+        self.seen = []
 
-        # 2. Seat that moved to a successor session refused with changed
-        old_sid = str(uuid.uuid4())
-        cur_sid = str(uuid.uuid4())
-        os.makedirs(sminos.root(), exist_ok=True)
-        sminos.write_json(sminos.meta_path(old_sid), {
-            "seat_id": old_sid, "group": "repo1", "alias": "w1", "current": cur_sid,
-            "sessions": [old_sid, cur_sid], "cwd": repo, "status": "stopped", "engine": "claude",
-        })
-        res_moved = peer._exec_stop({"op": "peer:r:op2", "args": {"mode": "halt", "session": old_sid, "thread": old_sid, "project": "proj-1"}})
-        self.assertFalse(res_moved["ok"])
-        self.assertEqual(res_moved["code"], "changed")
+    def repo(self, root, pid="proj-alpha"):
+        root.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        subprocess.run(["git", "-C", str(root), "remote", "add", "origin", "git@example.org:Team/Alpha.git"], check=True)
+        sminos.write_json(str(root / ".smns"), {"project": pid, "name": pid[5:], "hub": HUB})
 
-        # 3. Crash reconciliation for peer.stop sees already-stopped seat as done!
-        reconciled, _ = rpc.trace("peer:r:op3", {
-            "rpc": "peer.stop", "stop_session": cur_sid, "stop_thread": old_sid, "stop_mode": "halt",
-        })
-        self.assertEqual(reconciled["state"], "done")
-        self.assertEqual(reconciled["result"]["mode"], "halt")
+    def join(self, sid):
+        project = sminos.make_project("proj-alpha", "alpha", "", "", HUB)
+        sminos.log_append(project, "mac-a/" + sid, "joined", machine="mac-a", session=sid,
+                          cwd=str(self.local), alias="caller", opened="human", name_source="user")
+
+    def relay(self, frame):
+        r = subprocess.run([sys.executable, "-B", os.path.join(TESTS, "test_peer_rpc.py"), "--target"],
+                           input=json.dumps(frame), capture_output=True, text=True, cwd=self.b, env=self.env, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        result = json.loads(r.stdout)
+        self.seen.append(result)
+        return result
+
+    def action(self, args, name="peer.spawn", project="proj-alpha"):
+        return self.relay({"id": "check", "opId": uuid.uuid4().hex, "opCreated": sminos.now(ms=True),
+                           "t": "peer-rpc", "rpc": name, "project": project, "args": args})
+
+    def test_spawn_and_stop_use_real_seat_and_immutable_phase_result(self):
+        self.args.channel = [CHANNEL]
+        address = "@proj-alpha/%s.sub1" % self.sid
+        res = peer.spawn_on(self.args, thread={"report_to": address, "by_agent": address})
+        frame = self.srv.requests[0]
+        self.assertEqual(frame["project"], "proj-alpha")
+        self.assertEqual(frame["args"]["remote"], "example.org/team/alpha")
+        self.assertEqual(frame["args"]["channels"], [CHANNEL])
+        self.assertNotIn("cwd", frame["args"])
+        self.assertNotIn("thread", frame["args"])
+        self.assertTrue(all(x not in ("", None) for x in frame["args"].values()))
+        self.assertEqual(frame["args"]["by"]["report_to"], address)
+        self.assertEqual(frame["args"]["by"]["by_agent"], address)
+        self.assertEqual(res["cwd"], str(self.remote))
+        self.assertEqual(res["channels"][0]["state"], "applied")
+        self.assertNotIn("not_carried", res)
+        sid = res["session"]
+        op = rpc.scope_op(frame["opId"], CALLER)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            sminos.forget_caches()
+            seat = sminos.json_at(sminos.meta_path(sid))
+            self.assertEqual((seat["spawn_op"], seat["spawn_session"]), (op, sid))
+            self.assertIn("target-channel", seat["task"])
+            self.assertIn(address, seat["task"])
+            self.assertEqual(seat["spawner_agent"], address)
+            self.assertEqual(rpc.trace(op, {"rpc": "peer.spawn"})[0], rpc.done(res))
+        sminos.forget_caches()
+        self.assertEqual(peer.stop_remote("mac-b", "halt", sid, sid, "proj-alpha")["mode"], "halt")
+        self.assertLessEqual(self.srv.requests[-1]["timeoutMs"], 60000)
+        self.assertTrue(peer.stop_remote("mac-b", "retire", sid, sid, "proj-alpha", purge=True)["purged"])
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            self.assertFalse(os.path.exists(sminos.meta_path(sid)))
+            self.assertEqual(rpc.trace(op, {"rpc": "peer.spawn"})[0], rpc.done(res))
+
+    def test_checkout_selection_and_confinement(self):
+        extra = self.b / "other"
+        self.repo(extra)
+        outside = self.b.parent / "escape"
+        self.repo(outside)
+        self.org["locations"] = {"at": [{"project": "proj-alpha", "path": str(p)} for p in (extra, outside)]}
+        sminos.write_json(str(self.state / "daemon/org.json"), self.org)
+        res = peer.spawn_on(self.args)
+        self.assertEqual(res["cwd"], str(self.remote))
+        self.repo(self.gh_b / "another")
+        ambiguous = self.action({"task": "hi", "remote": "example.org/team/alpha"})
+        self.assertEqual(ambiguous["outcome"]["error"]["code"], "ambiguous-checkout")
+        (self.remote / "sub").mkdir()
+        stray = self.gh_b / "stray"
+        stray.mkdir()
+        (self.gh_b / "escape").symlink_to(outside)
+        for path in (self.remote / "sub", stray, outside, self.gh_b / "escape", self.b):
+            with self.subTest(path=path):
+                out = self.action({"task": "hi", "cwd": str(path)})
+                self.assertIn(out["outcome"]["error"]["code"], ("unknown-checkout", "unknown-project"))
+        beta = self.gh_b / "beta"
+        self.repo(beta, "proj-beta")
+        (self.b / "shortcut").symlink_to(beta)
+        self.args.cwd, self.args.alias = "~/shortcut", "cross"
+        self.assertEqual(peer.spawn_on(self.args)["cwd"], str(beta))
+
+    def test_preclaim_channels_spawner_and_mode(self):
+        for ch in ("old", "missing", "proj-alpha", {"id": CHANNEL, "name": "supplied"}):
+            view = self.action({"task": "hi", "channels": [ch]})
+            self.assertEqual(view["state"], "refused")
+            self.assertEqual(view["outcome"]["error"]["code"], "unknown-channel")
+        for mode in ("dontAsk", "bypassPermissions", "bad"):
+            view = self.action({"task": "hi", "permission_mode": mode})
+            self.assertEqual(view["outcome"]["error"]["code"], "above-ceiling")
+        by = {"session": self.sid, "short": self.sid[:8], "alias": "caller", "project": "proj-alpha",
+              "project_name": "alpha", "machine": "mac-a"}
+        for report in ("@other/" + self.sid[:8], "@proj-alpha/12345678", "@proj-alpha/%s.a" % uuid.uuid4()):
+            view = self.action({"task": "hi", "by": dict(by, report_to=report)})
+            self.assertEqual(view["outcome"]["error"]["code"], "spawner-shadowed")
+            self.assertEqual(view["state"], "refused")
+        late = str(uuid.uuid4())
+        by.update(session=late, short=late[:8], report_to="@proj-alpha/" + late[:8])
+        def sync():
+            time.sleep(.55)
+            with mock.patch.dict(os.environ, self.env, clear=True):
+                sminos.forget_caches()
+                self.join(late)
+            sminos.forget_caches()
+        writer = threading.Thread(target=sync)
+        writer.start()
+        try:
+            view = self.action({"task": "hi", "by": by})
+        finally:
+            writer.join()
+        self.assertIn("result", view["outcome"], view)
+        by.update(session=str(uuid.uuid4()))
+        by.update(short=by["session"][:8], report_to="@" + by["session"][:8])
+        view = self.action({"task": "hi", "by": by})
+        self.assertEqual(view["state"], "refused")
+        self.assertEqual(view["outcome"]["error"]["code"], "spawner-unknown")
+
+    def test_stop_rejects_changed_and_human_for_both_modes(self):
+        res = peer.spawn_on(self.args)
+        sid = res["session"]
+        for mode in ("halt", "retire"):
+            args = {"mode": mode, "session": sid, "thread": sid}
+            for bad in (dict(args, thread=""), dict(args, project="wrong"), dict(args, session="bad")):
+                self.assertEqual(self.action(bad, "peer.stop")["state"], "refused")
+            self.assertEqual(self.action(args, "peer.stop", "")["state"], "refused")
+            for bad in (dict(args, thread=str(uuid.uuid4())), dict(args, session=str(uuid.uuid4()))):
+                self.assertEqual(self.action(bad, "peer.stop")["outcome"]["error"]["code"], "changed")
+            not_seat = dict(args, session=self.sid, thread=self.sid)
+            self.assertEqual(self.action(not_seat, "peer.stop")["outcome"]["error"]["code"], "not-seat")
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            sminos.forget_caches()
+            sminos.meta_set(sid, {"opened": "human"})
+        for mode in ("halt", "retire"):
+            view = self.action({"mode": mode, "thread": sid, "session": sid}, "peer.stop")
+            self.assertEqual(view["outcome"]["error"]["code"], "not-seat")
+
+    def test_durable_worker_recovery_and_refusal(self):
+        rid = "abcd0123456789ab"
+        rec = {"id": rid, "on": "mac-b", "host": "mac-b", "session": self.sid, "alias": "dead-worker",
+               "project": "proj-alpha", "report_to": "@proj-alpha/" + self.sid[:8], "task": "hi", "answer": "call"}
+        sat.write(rec)
+        captured = []
+        def inspect(frame):
+            captured.append(sat.read(rid).get("peer_op"))
+            return self.relay(frame)
+        self.srv.handler = inspect
+        outcome = sat.launch_on(rec)
+        self.assertEqual(outcome["outcome"], sat.STARTED, outcome)
+        identity = {"op_id": "thread-" + rid, "op_created": self.srv.requests[0]["opCreated"], "target_ref": TARGET}
+        self.assertEqual(captured, [identity])
+        sat.duty()
+        self.assertEqual(sat.read(rid)["outcome"], outcome)
+        self.assertEqual([f["t"] for f in self.srv.requests], ["peer-rpc", "peer-query"])
+        for k in ("settings", "stamp"):
+            with self.assertRaises(SystemExit):
+                peer.spawn_on(types.SimpleNamespace(**vars(self.args), **{k: "unsupported"}))
+        self.assertEqual(len(self.srv.requests), 2)
+
+    def test_halt_crash_requires_a_readable_absent_process_and_the_exact_seat(self):
+        res = peer.spawn_on(self.args)
+        sid = res["session"]
+        op = rpc.scope_op(uuid.uuid4().hex, CALLER)
+        pins = dict(project="proj-alpha", session=sid, thread=sid, mode="halt", purge=False)
+        entry = dict(rpc="peer.stop", **pins)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            sminos.forget_caches()
+            self.assertIsNone(rpc.peer_stopped(op, entry))
+            peer.write_phase(op, "peer.stop", "stopping", **pins)
+            row = self.b / "engine/agents" / (sid[:8] + ".json")
+            sminos.write_json(str(row), dict(sminos.json_at(row), pid=os.getpid()))
+            self.assertIsNone(rpc.peer_stopped(op, entry))
+            row.write_text("not JSON")
+            self.assertIsNone(rpc.peer_stopped(op, entry))
+            row.unlink()
+            unread = self.state / "broken.json"
+            unread.write_text("{")
+            self.assertIsNone(rpc.peer_stopped(op, entry))
+            unread.unlink()
+            self.assertEqual(rpc.peer_stopped(op, entry)["state"], "done")
+            sminos.meta_set(sid, {"current": str(uuid.uuid4())})
+            self.assertIsNone(rpc.peer_stopped(op, entry))
+            spawn_key = rpc.scope_op(self.srv.requests[0]["opId"], CALLER)
+            self.assertEqual(rpc.peer_spawned(spawn_key, {}), rpc.done(res))
+
+    def test_retire_requires_a_readable_ended_thread_when_completion_is_missing(self):
+        res = peer.spawn_on(self.args)
+        sid = res["session"]
+        op = rpc.scope_op(uuid.uuid4().hex, CALLER)
+        pins = dict(project="proj-alpha", thread=sid, session=sid, mode="retire", purge=False)
+        entry = dict(rpc="peer.stop", **pins)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            sminos.forget_caches()
+            peer.write_phase(op, "peer.stop", "stopping", **pins)
+            self.assertIsNone(rpc.peer_stopped(op, entry))
+        sminos.forget_caches()
+        result = peer.stop_remote("mac-b", "retire", sid, sid, "proj-alpha")
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            sminos.forget_caches()
+            self.assertEqual(rpc.peer_stopped(op, entry), rpc.done(result))
+            os.unlink(sminos.meta_path(sid))
+            self.assertIsNone(rpc.peer_stopped(op, entry))
+
+    def test_launch_without_a_uuid_stays_unknown_even_after_recovery(self):
+        self.env["SMINOS_UUID_POLL"] = "0"
+        rec = {"id": "abcd123456789abc", "on": "mac-b", "session": self.sid, "alias": "uncertain",
+               "project": "proj-alpha", "report_to": "@proj-alpha/" + self.sid[:8], "task": "hi", "answer": "call"}
+        sat.write(rec)
+        outcome = sat.launch_on(rec)
+        self.assertEqual(outcome["outcome"], sat.UNKNOWN, outcome)
+        self.assertTrue(self.seen[0]["outcome"]["error"]["uncertain"])
+        sat.duty()
+        recovered = sat.read(rec["id"])["outcome"]
+        for result in (outcome, recovered):
+            self.assertEqual(result["outcome"], sat.UNKNOWN)
+            self.assertIn("thread-" + rec["id"], result["reason"])
+            self.assertIn(TARGET, result["reason"])
+        self.assertEqual([f["t"] for f in self.srv.requests], ["peer-rpc", "peer-query"])
+
+    def test_actual_launch_directory_reports_scalar_carriage_with_and_without_placement(self):
+        moved = self.b / "no-hub"
+        moved.mkdir()
+        sminos.write_json(str(moved / ".smns"), {"project": "local-only", "name": "local-only"})
+        (self.b / "engine").mkdir()
+        (self.b / "engine/bg-cwd").write_text(str(moved))
+        for name, channels in (("plain", []), ("placed", [CHANNEL])):
+            self.args.alias, self.args.channel = name, channels
+            result = peer.spawn_on(self.args)
+            self.assertEqual(result["not_carried"], sminos.NO_HUB)
+            self.assertEqual(result["project"]["id"], "local-only")
+
+    def test_only_affirmative_matching_tombstones_prove_non_execution(self):
+        op, created = uuid.uuid4().hex, sminos.now(ms=True)
+        for ok, state in ((True, "unavailable"), (False, "tombstoned")):
+            def inconsistent(frame):
+                if frame["t"] == "peer-query":
+                    return self.relay(frame)
+                return {"t": "peer-result", "id": frame["id"], "opId": op, "targetRef": TARGET, "ok": ok, "state": state}
+            self.srv.handler = inconsistent
+            self.assertEqual(peer.recover_peer_op(TARGET, op, created)[0], "unknown")
+        self.srv.handler = self.relay
+        rid = "1234567812345678"
+        identity = {"op_id": "thread-" + rid, "op_created": created, "target_ref": TARGET}
+        sat.write({"id": rid, "peer_op": identity, "session": self.sid, "answer": "call", "alias": "lost"})
+        sat.duty()
+        self.assertEqual(sat.read(rid)["outcome"]["outcome"], sat.REFUSED)
+        self.assertEqual(self.seen[-1]["state"], "tombstoned")
+        self.assertTrue(self.seen[-1]["ok"])
+
+    def test_expired_or_missing_machine_ref_never_falls_back_to_the_name(self):
+        for field in ({"ref": "bad"}, {"ref": None}, {"ref": TARGET, "retired": True}):
+            self.org["machines"][1].update(field)
+            sminos.write_json(sminos.org_path(), self.org)
+            with self.assertRaises(SystemExit):
+                peer.spawn_on(self.args)
+        self.assertEqual(self.srv.requests, [])
+
+    def test_remote_interactive_is_refused_before_any_stop_route_dials(self):
+        sid = str(uuid.uuid4())
+        sminos.log_append(self.proj, "mac-b/" + sid, "joined", session=sid, alias="person", machine="mac-b",
+                          cwd="/home", seat="", thread=sid, session_kind="interactive", name_source="user")
+        sminos.forget_caches()
+        for argv in (["halt", "@person"], ["retire", "person"], ["stop-thread", "--mode", "retire", "@person"]):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit):
+                sminos.main(argv)
+        self.assertEqual(self.srv.requests, [])
+
+    def test_delayed_action_wins_tombstone(self):
+        op, created = uuid.uuid4().hex, sminos.now(ms=True)
+        def race(frame):
+            if frame["t"] == "peer-tombstone":
+                self.relay(dict(frame, t="peer-rpc", rpc="peer.spawn", args={"task": "hello"}, project="proj-alpha"))
+            return self.relay(frame)
+        self.srv.handler = race
+        state, outcome = peer.recover_peer_op(TARGET, op, created)
+        self.assertEqual((state, outcome["state"]), ("done", "done"))
+        self.assertEqual(self.seen[-1]["ok"], False)
+
+
+class CrashEvidence(PeerRpcBase):
+    def test_placement_and_purge_are_not_inferred_from_a_seat(self):
+        self.write_identity("mac-b")
+        sid, op = str(uuid.uuid4()), "peer:ref_a_00000001:op0000000000000001"
+        for stage in ("launching", "launched"):
+            peer.write_phase(op, "peer.spawn", stage, session=sid, channels_requested=[CHANNEL])
+            self.assertEqual(rpc.trace(op, {"rpc": "peer.spawn"})[0]["error"]["code"], "interrupted")
+        pins = {"project": "proj-alpha", "thread": sid, "session": sid, "mode": "retire", "purge": True}
+        entry = dict(pins, rpc="peer.stop")
+        peer.write_phase(op, "peer.stop", "stopping", **pins)
+        self.assertIsNone(rpc.trace(op, entry)[0])
+        peer.write_phase(op, "peer.stop", "completed", **pins, result={"purged": False})
+        self.assertIsNone(rpc.trace(op, entry)[0])
+        peer.write_phase(op, "peer.stop", "completed", **pins, result={"purged": True})
+        self.assertEqual(rpc.trace(op, entry)[0], rpc.done({"purged": True}))
+        self.assertEqual(os.stat(peer.phase_path(op)).st_mode & 0o777, 0o600)
+        ledger = rpc.Ledger(time.time)
+        ledger.put(op, dict(entry, at=time.time() - rpc.KEPT_S - 1))
+        self.assertFalse(os.path.exists(peer.phase_path(op)))
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--target"]:
+        print(json.dumps(target_door(json.load(sys.stdin))))
+    else:
+        unittest.main()

@@ -40,16 +40,16 @@ shared log, optional lead, and machine pool.
                    --worktree creates a sminos-managed git worktree under .claude/worktrees/
                    whose directory persists across wakes and is removed on retire when clean
                    and unshared. --agent passes `--agent <name>` to claude --bg
-    sminos spawn    [<alias>] <task|-> --on <vm> [--alias NAME] [--cwd <path there>] [--brief B]
+    sminos spawn    [<alias>] <task|-> --on <machine> [--alias NAME] [--cwd <path there>] [--brief B]
                    [--worktree W] [--channel CH]... [--no-channel] [--agent NAME] [--model M]
                    [--effort E]
-                   # spawn a thread on an existing enrolled devcloud VM (create VMs separately
-                   with `devcloud vm up --enroll`). Run from a Mac enrolled in the org; --on new
-                   is refused. --settings is refused with --on
-    sminos halt     <target> [--force]                    # stop a local background thread's
+                   # spawn a thread on another enrolled machine. Omit --cwd to match the
+                   caller's project, or name a checkout on that machine. --on new, --settings
+                   and --stamp are refused with --on
+    sminos halt     <target> [--force]                    # stop a local or remote background thread's
                    running process while keeping the thread `stopped` so its next message wakes
                    it; refuses non-wakeable threads unless --force is given, and refuses
-                   human-opened or remote threads
+                   human-opened threads
     sminos say      --to <@targets>... <text|->           # send to one or more individual
                    sessions (@alias, @"a b", @short, @alias#short, @project/alias,
                    @channel/alias; repeatable or space-separated); the body is opaque and never
@@ -18865,7 +18865,9 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
         if asked is not None:
             spawner = asked.get("by")
             by = spawner["alias"] if spawner else ""
-            if spawner and asked.get("channels"):
+            if spawner and spawner.get("report_to"):
+                named = SPAWNER_WORDS_PLACED % {**spawner, "tag": spawner["report_to"]}
+            elif spawner and asked.get("channels"):
                 named = SPAWNER_WORDS_PLACED % {**spawner, "tag": sibling_module("sminos_peer").spawner_tag(spawner, True)}
             else:
                 named = SPAWNER_WORDS % spawner if spawner else ""
@@ -18898,7 +18900,7 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
             sys.stderr.write("sminos: %s failed — could not parse background id from:\n%s\n" % (verb, banner))
             sys.exit(1)
         if asked is not None:
-            asked["launched"] = short   # from here a failure is no refusal (sminos_on.Answering)
+            asked["launched"] = short   # from here a failure is no refusal
         if track is not None:
             track["launched"] = short
         launch = {
@@ -18944,6 +18946,8 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
                 fcntl.flock(_lf, fcntl.LOCK_UN)
         rec_id = uuid
         promoted = {"uuid": rec_id, "cwd": final_cwd, "updated": now()}
+        if asked and asked.get("nonce"):
+            promoted["spawn_session"] = uuid
         claimed = threads_module().repoint_seat(rec_id, {**promoted, "current": uuid})
         if not claimed:
             meta_set(rec_id, promoted)
@@ -19011,6 +19015,8 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
     unlock(locks)
     placed = carriage = None
     if placing is not None:
+        if asked and asked.get("on_launch"):
+            asked["on_launch"](uuid, rec_id)
         placed, carriage = channels_module().place_spawned(
             rec_id, uuid, {"cwd": final_cwd, "group": group} if asked is not None else None,
             placing["channels"], placing["org"])
@@ -20715,7 +20721,7 @@ def report_codex_queued(tid, qid):
 
 def _resolve_halt_target(raw_target):
     """Resolve `halt`'s single target to `(seat, resolved_session_id)`, refusing
-    multi-target inputs, channels, remote threads, and human-opened/non-seat sessions.
+    multi-target inputs, channels, and human-opened/non-seat sessions.
     Pins the originally resolved session id so a concurrent hand-off cannot redirect `halt`
     (even with `--force`) onto a successor session."""
     target = str(raw_target or "").strip()
@@ -20758,7 +20764,7 @@ def _resolve_halt_target(raw_target):
     die("no thread matching '%s'" % target, EXIT_UNKNOWN)
 
 
-def _halt_pinned(seat, resolved_sid, force=False, expected_thread=None):
+def _halt_pinned(seat, resolved_sid, force=False, expected_thread=None, guard=None):
     """Stop a local background thread pinned to `(seat, resolved_sid)` under
     its wake lock (`launch_hold`), verifying wake eligibility (unless `force`)
     and confirming fresh readable absence afterward."""
@@ -20792,6 +20798,8 @@ def _halt_pinned(seat, resolved_sid, force=False, expected_thread=None):
                 or fresh_t["opened"] != "spawned" or fresh_s is None or fresh_s["current"] != resolved_sid
                 or fresh_s["status"] == "retired"):
             die("thread %s changed before it could be stopped; nothing was stopped" % ref, EXIT_UNKNOWN)
+        if guard:
+            guard(fresh_s)
         held, readable = process_holds(resolved_sid)
         if not readable:
             die("halt %s: running jobs could not be read; nothing was stopped" % ref, 1)
@@ -20827,6 +20835,14 @@ def _halt_pinned(seat, resolved_sid, force=False, expected_thread=None):
     print("halted %s: its process is down; its next message wakes it" % ref)
 
 
+def _remote_stop_thread(project, m, bound=None):
+    """Pin the remote log's own thread, never a local fallback for the same UUID."""
+    if (not project or not project.id or not m.thread or (bound and bound != m.thread)
+            or m.kind == "interactive" or (m.opened and m.opened != "spawned")):
+        die("remote stop requires a spawned seat with a known project and thread", EXIT_UNKNOWN)
+    return m.thread
+
+
 def cmd_halt(a):
     """Stop a background thread's running process (local or remote over peer RL2 RPC)
     while keeping the thread `stopped` so its next message wakes it."""
@@ -20834,7 +20850,7 @@ def cmd_halt(a):
     if len(resolved) == 3 and resolved[0] == "remote":
         project, m = resolved[1], resolved[2]
         sibling_module("sminos_peer").stop_remote(
-            m.machine, "halt", m.session, _canonical_thread_id(m.session, member=m) or "",
+            m.machine, "halt", m.session, _remote_stop_thread(project, m),
             project=project.id, force=a.force, caller_session=os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
         return
     seat, resolved_sid = resolved
@@ -20957,7 +20973,7 @@ def cmd_stop_thread(a):
         project, m = target[1], target[2]
         if not m.local:
             sibling_module("sminos_peer").stop_remote(
-                m.machine, mode, m.session, bound or _canonical_thread_id(m.session, member=m) or "",
+                m.machine, mode, m.session, _remote_stop_thread(project, m, bound),
                 project=project.id, force=a.force, purge=a.purge, caller_session=caller)
             return
         seat, sid = m.seat, m.session
@@ -21935,7 +21951,7 @@ def cmd_retire(a):
         project, m = target[1], target[2]
         if not m.local:
             sibling_module("sminos_peer").stop_remote(
-                m.machine, "retire", m.session, bound or _canonical_thread_id(m.session, member=m) or "",
+                m.machine, "retire", m.session, _remote_stop_thread(project, m, bound),
                 project=project.id, purge=a.purge, caller_session=os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
             return
         ended = retire_member(project, m, a.purge, how=how, thread_id=bound or resolved_thread(m))
@@ -22369,12 +22385,14 @@ def _retire_worktree_note(s, pre_thread=None):
         return note
 
 
-def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
+def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None, guard=None):
     asked = seat_owner_guard(s0, purge, how or OwnerAsk("%s/%s" % (s0["group"], s0["alias"]),
                                                         "purge" if purge else "retire"), thread_id=thread_id,
                              keyed=keyed is not None)
     locks, s = locked_fresh(s0, "retire", session, keyed=keyed is not None)
     try:
+        if guard:
+            guard(s)
         threads_mod = threads_module()
         # Only a human-opened thread can legitimately have a different
         # seat over it (seat_over). A spawned thread is its own seat.
@@ -22386,7 +22404,7 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
             die("session %s changed threads before the retire; nothing was written" % session[:8], EXIT_UNKNOWN)
         pre_thread = threads_mod.get(s["seat_id"]) or (
             threads_mod.current_record(s["current"], fresh=True) if s.get("current") else None)
-        ended = end_and_stop(s, purge, asked, thread_id=thread_id, keyed=keyed)
+        ended = end_and_stop(s, purge, asked, thread_id=thread_id, keyed=keyed, guard=guard)
         wt_note = _retire_worktree_note(s, pre_thread=pre_thread)
         if purge:
             print("purged %s/%s [%s] from the registry (session transcript left intact)%s" % (
@@ -22398,7 +22416,7 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
     return ended
 
 
-def end_and_stop(s, purge, asked=None, thread_id=None, keyed=None):
+def end_and_stop(s, purge, asked=None, thread_id=None, keyed=None, guard=None):
     """A seat's end, then its turn stopped (stop_session) only once the
     retirement is in the log (retired_in_log): a session that retires
     itself, whose stop can end its caller, is stopped only after its record
@@ -22460,6 +22478,8 @@ def end_and_stop(s, purge, asked=None, thread_id=None, keyed=None):
         turn = harness_row(s) if cur else None   # and the harness's turn of it, by its id
     label = "%s/%s" % (s["group"], s["alias"])
     try:
+        if guard:
+            guard(s)
         if keyed is not None:
             keyed_bars(cur, label)
         if thread is not None and thread["opened"] == "human" and thread["current"] == cur:

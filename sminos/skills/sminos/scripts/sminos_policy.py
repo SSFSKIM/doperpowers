@@ -94,7 +94,7 @@ def load():
             sminos.daemon_log("policy: %s is not a policy the daemon can read; the machine is read-only until "
                               "`sminos daemon policy` writes it again" % policy_path())
         return {"read_only": True, "ceiling": settings_mode(), "ceiling_from": FROM_SETTINGS,
-                "allow_peer_rpc": False, "allow_peer_rpc_set": False}
+                "allow_peer_rpc": False, "allow_peer_rpc_set": False, "invalid": True}
     _SAID["bad"] = None
     extra = {"allow_peer_rpc": d.get("allow_peer_rpc", True), "allow_peer_rpc_set": "allow_peer_rpc" in d}
     if "ceiling" in d:
@@ -140,7 +140,7 @@ def outside_origin(e, fresh=False):
     return not (head and sminos.is_self(head, sminos.writer_session(e.get("writer") or ""), fresh))
 
 
-def known_checkouts(project, here=None):
+def known_checkouts(project, here=None, *, safe=None):
     """[{path, branch}]: the project's root while it is still a directory of
     the project (its .smns still names it), every working directory a
     session of the project joined from on this machine that is still a
@@ -153,11 +153,16 @@ def known_checkouts(project, here=None):
     sessions, as a reader that just read the project's view holds it (the
     uplink's session plane); else the view is read. Each directory is
     looked at once, however many sessions joined from it."""
+    def usable(path):
+        if safe:
+            return safe(path)
+        return not sminos.read_refused(path) and os.path.isdir(path)
+
     paths = []
     if sminos.project_kind(project) != "machine":
         # A directory this process may not look at (sminos.read_refused) is
         # no checkout it can vouch for.
-        if project.root and not sminos.read_refused(project.root) and os.path.isdir(project.root):
+        if project.root and usable(project.root):
             root = sminos.resolve_project(project.root)
             if root is not None and root.id == project.id:
                 paths.append(project.root)
@@ -169,14 +174,14 @@ def known_checkouts(project, here=None):
                 if not machine or sminos.is_self(machine, sid):
                     here[sid] = str(j.get("cwd") or "")
         for cwd in dict.fromkeys(here.values()):
-            if not cwd or sminos.read_refused(cwd) or not os.path.isdir(cwd):
+            if not cwd or not usable(cwd):
                 continue
             p = sminos.resolve_project(cwd)
             if p is not None and p.id == project.id:
                 paths.append(cwd)
     seen = {os.path.realpath(p) for p in paths}
     for loc in sminos.declared_here(project.id):
-        if loc.path in seen or sminos.read_refused(loc.path) or not os.path.isdir(loc.path):
+        if loc.path in seen or not usable(loc.path):
             continue
         p = sminos.resolve_project(loc.path)
         if p is not None and p.id == project.id:
@@ -266,43 +271,59 @@ def write(d):
     sminos.write_json(path, d)
 
 
+def admit_peer_mode(requested, policy=None):
+    """None if allowed, otherwise the refusal. Peer launches never exceed auto."""
+    mode = "auto" if requested in (None, "") else requested
+    p = load() if policy is None else policy
+    ceiling = None if p.get("invalid") else p.get("ceiling")
+    if ceiling not in MODES or mode not in MODES or MODES.index(mode) > min(MODES.index(ceiling), MODES.index("auto")):
+        return "above-ceiling", "permission mode %r is not admitted (host ceiling %r, peer maximum auto)" % (mode, ceiling)
+    return None
+
+
+def peer_base():
+    return os.environ.get("SMINOS_CHECKOUTS_DIR") or os.path.join(sminos.home_dir(), "Developer", "GitHub")
+
+
+def safe_peer_path(path):
+    """All sources, including previously known roots, must stay in the home."""
+    if not os.path.isabs(path) or sminos.read_refused(path):
+        return False
+    real, home = os.path.realpath(path), os.path.realpath(sminos.home_dir())
+    return (real == home or real.startswith(home + os.sep)) and not sminos.read_refused(real) \
+        and os.path.isdir(real) and not sminos.git_refused(real)
+
+
+def peer_checkouts_for(project):
+    return peer_checkouts(project)
+
+
 def peer_checkouts(project=None):
-    """Safe checkout directories admitted for `peer.spawn` (Spec C3): every
-    `known_checkouts` entry (for `project`, or across all known projects when
-    `project` is None) plus safe immediate child directories of
-    `~/Developer/GitHub` (or `SMINOS_CHECKOUTS_DIR`) that pass `read_refused`
-    and stay inside the home directory after symlink resolution."""
-    paths = []
-    projects = [project] if project is not None else list(sminos.known_projects())
-    for proj in projects:
-        for item in known_checkouts(proj):
-            if item.get("path"):
-                paths.append(item["path"])
-    home_real = os.path.realpath(sminos.home_dir())
-    base = os.environ.get("SMINOS_CHECKOUTS_DIR") or os.path.join(sminos.home_dir(), "Developer", "GitHub")
-    if base and not sminos.read_refused(base) and os.path.isdir(base):
+    """Known checkouts and fresh direct children, by canonical path and actual project.
+    A directory that merely falls back to the machine project is not a checkout."""
+    projects = [project] if project is not None else sminos.known_projects()
+    paths = [item["path"] for proj in projects for item in known_checkouts(proj, safe=safe_peer_path)]
+    base = peer_base()
+    if safe_peer_path(base):
         try:
-            entries = sorted(os.listdir(base))
+            paths.extend(os.path.join(base, n) for n in sorted(os.listdir(base)) if not n.startswith("."))
         except OSError:
-            entries = []
-        for name in entries:
-            if name.startswith("."):
-                continue
-            cand = os.path.join(base, name)
-            if sminos.read_refused(cand) or not os.path.isdir(cand):
-                continue
-            real = os.path.realpath(cand)
-            if real == home_real or real.startswith(home_real + os.sep):
-                paths.append(cand)
-    seen = set()
-    out = []
-    for path in paths:
-        real = os.path.realpath(path)
-        if real in seen:
+            pass
+    out = {}
+    for path in dict.fromkeys(paths):
+        if not safe_peer_path(path):
             continue
-        seen.add(real)
-        out.append({"path": path, "real": real, "branch": git_branch(path)})
-    return out
+        real = os.path.realpath(path)
+        proj = sminos.resolve_project(real, fresh=True)
+        if proj is None or sminos.guessed(proj) or (project is not None and proj.id != project.id):
+            continue
+        if sminos.project_kind(proj) == "machine" and not any(
+                loc.hub and loc.path == real for loc in sminos.declared_here(proj.id)):
+            continue
+        if not sminos.hub_synced(proj.hub) or sminos.org_retired(proj.id):
+            continue
+        out[real] = {"real": real, "path": path, "branch": git_branch(real)}
+    return list(out.values())
 
 
 def describe(p):
