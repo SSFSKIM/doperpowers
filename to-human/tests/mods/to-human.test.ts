@@ -5,7 +5,7 @@ import { describe, expect, mock, test, tier } from 'claude-code/testing'
 import type { RowKind } from '../../hooks/mods/to-human'
 import { READ_KEY, REPLY_KEY } from '../../hooks/mods/inbox'
 import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED, RELAYED_COMPONENT, relayedText } from '../../hooks/mods/message'
-import { LIST_FILE_ARGS, START_WAIT_MS, editorUrl, errorsIn, fileLinks, isRead, markdownBlocks, newView, parse, placeAll, placeArgs, placesIn, PROMPT_DRAWN_MAX, promptRow, readList, registerToHuman, reorder, runEnd, runStart, sessionPlaceArgs, sheetAnswerLine, unrequestedIn } from '../../hooks/mods/to-human'
+import { LIST_FILE_ARGS, START_WAIT_MS, editorUrl, errorsIn, fileLinks, isRead, markdownBlocks, newView, parse, placeAll, placeArgs, placesIn, PROMPT_DRAWN_MAX, failureOf, promptRow, readList, registerToHuman, reorder, runEnd, runStart, sessionPlaceArgs, sheetAnswerLine, unrequestedIn } from '../../hooks/mods/to-human'
 
 // The kit runs tests with the timer the hooks' declarations leave out.
 declare const setTimeout: (callback: (value?: unknown) => void, ms: number) => unknown
@@ -808,6 +808,47 @@ describe('promptRow', () => {
     expect(promptRow({ origin: { kind: 'task-notification' }, task: { id: 'a1', toolUseId: 'toolu_agent', status: 'killed' } }, spawns)).toBe('record')
   })
 
+  test('an agent\'s failure is known by its notice\'s words where its spawn never drew', async () => {
+    const notice = (text: string, status: string, toolUseId = 'toolu_unseen') => ({ origin: { kind: 'task-notification' as const }, text, task: { id: 'a1', toolUseId, status } })
+    const crashed = 'Agent "Execute P3-F, the finish child" failed: Agent terminated early due to an API error: API Error: 529 Overloaded'
+    // After a reload of the plugin, a resume or a fullscreen window, the view never drew the spawn.
+    expect(promptRow(notice(crashed, 'failed'))).toBe('marked')
+    expect(failureOf(notice(crashed, 'failed'))).toEqual({
+      title: 'Agent "Execute P3-F, the finish child" failed',
+      reason: 'Agent terminated early due to an API error: API Error: 529 Overloaded',
+    })
+    // A colon inside the agent's own name is not where the reason starts.
+    expect(failureOf(notice('Agent "P4-A3: the edit protocol" failed: Error: ACP session/prompt timed out after 1800s', 'failed'))).toEqual({
+      title: 'Agent "P4-A3: the edit protocol" failed',
+      reason: 'Error: ACP session/prompt timed out after 1800s',
+    })
+    // The engine's notice as a kept row holds it: the summary inside the notification.
+    const kept = `<task-notification>\n<task-id>a1</task-id>\n<tool-use-id>toolu_unseen</tool-use-id>\n<status>failed</status>\n<summary>${crashed}</summary>\n</task-notification>`
+    expect(failureOf(notice(kept, 'failed'))?.title).toBe('Agent "Execute P3-F, the finish child" failed')
+    // Work lost when the session before ended, whatever status the notice gives it.
+    const lost = 'Background agent "P4-A2 G2: slide/design provisional layer" didn\'t finish before the previous session ended'
+    expect(failureOf(notice(lost, 'stopped'))).toEqual({ title: lost })
+    // A background command's failure, a monitor's, and work someone stopped stay the model's business.
+    expect(promptRow(notice('Background command "Run the gates" failed with exit code 1', 'failed'))).toBe('record')
+    expect(promptRow(notice('Monitor "ci" script failed (exit 2)', 'failed'))).toBe('record')
+    expect(promptRow(notice('Agent "Audit 80 candidates" was stopped by user', 'killed'))).toBe('record')
+    expect(promptRow(notice('Agent "Audit 80 candidates" finished', 'completed'))).toBe('record')
+    expect(promptRow(notice('Background shell command didn\'t finish before the previous session ended', 'failed'))).toBe('record')
+  })
+
+  test('a thread sminos could not start stays in the report, and one that may not have started warns', async () => {
+    const delivery = (line: string) => ({ origin: { kind: 'plugin' as const, name: 'sminos' }, text: `[sminos chat doperpowers 224621e3:9 from agent-thread-spawn → @you]\n${line}` })
+    const refused = delivery('sminos: the thread "auth-fix" you asked for with SpawnThread was not started: the machine mini is read-only [sminos: thread request r-5f2a]')
+    expect(promptRow(refused)).toBe('marked')
+    expect(failureOf(refused)).toEqual({ title: 'Thread "auth-fix" was not started', reason: 'the machine mini is read-only' })
+    const unknown = delivery('sminos: whether the thread "auth-fix" you asked for with SpawnThread started is not known: the worker died. Check AgentRegistry before retrying. [sminos: thread request r-5f2a]')
+    expect(failureOf(unknown)).toEqual({ title: 'Thread "auth-fix" may not have started', reason: 'the worker died. Check AgentRegistry before retrying.', isUnknown: true })
+    // A thread that started is the model's to report.
+    expect(promptRow(delivery('sminos: the thread you started with SpawnThread runs: @auth-fix (session 1a2b3c4d). Reach it with MessageAgent to "@auth-fix". [sminos: thread request r-5f2a]'))).toBe('record')
+    // The person typing the words is the person's prompt.
+    expect(promptRow({ origin: { kind: 'composer' }, text: 'sminos: the thread "x" you asked for with SpawnThread was not started: why [sminos: thread request r-1]' })).toBe('user')
+  })
+
   test('received agent messages are working record, even without an origin', async () => {
     expect(promptRow({ origin: { kind: 'peer' }, from: { name: 'reviewer' } })).toBe('record')
     expect(promptRow({ origin: { kind: 'peer-send-message' }, from: { name: 'lead' } })).toBe('record')
@@ -1232,6 +1273,40 @@ describe('rows', () => {
     await first.press({ key: 'to-human-toggle' })
     expect(await note.find({ type: 'Button', text: 'fold to report' })).toBeDefined()
     expect(await first.find({ type: 'Button', text: 'fold to report' })).toBeUndefined()
+  })
+
+  test('an agent\'s failure draws in the report as its own row, though its spawn never drew', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    on('ui.render', (_, e) => ({
+      type: 'Text',
+      children: [String((e.props as { text?: string }).text ?? e.component)],
+    }))
+    const message = (requestId: string, text: string) =>
+      $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AssistantMessage', requestId, props: { text, isFirstOfReply: true } })
+    await message('m1', '<message>One.</message>')
+    const first = await message('u1', 'Working.')
+    const failed = await $.ui.mount({
+      plugin: PLUGIN,
+      surface: 'terminal',
+      component: 'UserMessage',
+      requestId: 'n1',
+      props: {
+        text: 'Agent "Resolve the merge" failed: Agent terminated early due to an API error: API Error: 529 Overloaded',
+        origin: { kind: 'task-notification' },
+        isExpanded: false,
+        task: { id: 'a1', toolUseId: 'toolu_unseen', status: 'failed' },
+      },
+    })
+    const second = await message('u2', 'Retrying.')
+
+    // The failure is the report's: a row of its own, not the engine's notice, and no button.
+    expect(await failed.find({ type: 'Text', text: 'Agent "Resolve the merge" failed' })).toBeDefined()
+    expect(await failed.find({ type: 'Text', text: 'Agent terminated early due to an API error: API Error: 529 Overloaded' })).toBeDefined()
+    expect(await failed.find({ type: 'Button' })).toBeUndefined()
+    // It ends the run before it, and the record after it opens a run of its own.
+    expect(await first.find({ type: 'Button', text: 'working record' })).toBeDefined()
+    expect(await second.find({ type: 'Button', text: 'working record' })).toBeDefined()
   })
 
 })
@@ -1911,7 +1986,9 @@ describe('failures', () => {
       props: { text, origin: { kind: 'task-notification' }, isExpanded: false, task: { id: 'a1', toolUseId: 'toolu_agent', status: 'failed' } },
     })
 
-    expect(await failure.find({ type: 'Text', text })).toBeDefined()
+    // The report's own row: what failed, and beneath it why.
+    expect(await failure.find({ type: 'Text', text: 'Agent "Review" failed' })).toBeDefined()
+    expect(await failure.find({ type: 'Text', text: 'Agent terminated early due to an API error: terminated' })).toBeDefined()
   })
 
   test('a spawned agent\'s failure notification stays in the report, a failed command\'s does not', async ($, on) => {
@@ -1937,7 +2014,8 @@ describe('failures', () => {
     const agent = await notification('n1', 'Agent "Review" failed: Agent terminated early due to an API error: terminated', 'toolu_agent')
     const shell = await notification('n2', 'Background command "npm test" failed with exit code 1', 'toolu_bash')
 
-    expect(await agent.find({ type: 'Text', text: 'Agent "Review" failed: Agent terminated early due to an API error: terminated' })).toBeDefined()
+    expect(await agent.find({ type: 'Text', text: 'Agent "Review" failed' })).toBeDefined()
+    expect(await agent.find({ type: 'Text', text: 'Agent terminated early due to an API error: terminated' })).toBeDefined()
     expect(await shell.find({ type: 'Text', text: 'Background command "npm test" failed with exit code 1' })).toBeUndefined()
   })
 })
