@@ -142,20 +142,24 @@ Execution, ack-recovery, & wire-version invariants:
 
 Backed by read-only CLI door `sminos registry -` (`sminos_registry.py`, reading one JSON object on stdin, requiring valid `CLAUDE_CODE_SESSION_ID`).
 
-Schema (`inputSchema`):
-- `view`: `'all' | 'threads' | 'subagents' | 'channels'` (default `'all'`).
-  - `'all'`: current project's threads/sessions (or filtered scope) **plus** caller's own subagents.
-  - `'threads'`: threads/sessions only (matching `sminos list` filters).
-  - `'subagents'`: subagent tree only (caller's own, or `subagents_of`).
-  - `'channels'`: declared channels and their rosters/leads/memberships.
-- Thread filters (matching `sminos list`): `org` (boolean), `here` (boolean), `projects` (string[]), `machines` (string[]), `channels` (string[]), `states` (string[]), `words` (string[]), `all` (boolean).
-- Subagent filters: `subagents_of` (string — `@address` or alias/short of another thread), `done` (integer — N recently finished subagents), `depth` (integer), `all` (boolean).
-- Identity lookup: `who` (string — `"self"` for caller's own identity/address/project/machine/channels, or any `@address`/alias/short/commit/PR for `sminos who`). Mutually exclusive with explicit non-default `view` or filters.
+Schema (`inputSchema`, 4 optional fields):
+- `scope`: `string | string[]` — what to list or inspect:
+  - Omitted: default overview of this project, active channels, and caller's own subagents (or all projects when narrowed by `host` or `filter`).
+  - `"org"`: every project in the org.
+  - `"channels"`: declared channels with leads and rosters.
+  - `"subagents"`: caller's own subagents.
+  - `"self"`: caller's own identity, `@address`, project, machine, active channels, and commit attribution line.
+  - `"@<tag>"` (single string, e.g. `"@alice"`, `"@project/alias"`, `"@channel/alias"`, `"@short"`): inspects that thread (`who` status/summary/reachability) and, if it runs on this machine, appends its subagents below it.
+  - `"<project-or-channel>"` (string or array): resolves each name/id against projects and declared channels via shared `resolve_scope_names()` (refuses ambiguous project/channel names with `EXIT_UNKNOWN` and refuses mixing projects with channels in one array with `EXIT_USAGE`).
+- `host`: `string | string[]` — filter to machine(s): `"local"` (`--here`, exact local machine) or machine name/prefix(es).
+- `include`: `'stopped' | 'all'` — `"stopped"` adds wakeable stopped threads (`--stopped`); `"all"` includes retired/ended threads, retired channels, or all finished subagents (`--all`).
+- `filter`: `string` — whitespace-separated case-insensitive keyword filter over alias, short id, repo, branch, and work.
+- *(Collapsed from earlier 13-field draft on human review: folded `view`, `org`, `projects`, `channels`, `who`, and `subagents_of` into `scope`; folded `here` into `host: "local"`; replaced `states` + `all` with `include`; simplified `words` to `filter`; dropped `done`, `depth`, `view: "threads"`, and git commit/PR provenance, which remain on `sminos list` / `sminos who <commit|PR>` in CLI.)*
 
 Formatting contract:
 - Every reachable thread row opens with the exact `@address` `MessageAgent({ to })` takes, and uses `on <machine>` (never `@<machine>`).
 - Every subagent row shows its bare id/name (for local `MessageAgent`) and ends with its `@<log>/<uuid>.<agentId>` address (for cross-session sharing).
-- Unknown keys, wrong types, or conflicting views fail closed (exit 2) before reading anything.
+- Unknown keys, wrong types, or conflicting scopes/flags fail closed (exit 2) before reading anything.
 
 ### C6. `ListEnv` Tool (Deferred)
 
@@ -172,17 +176,19 @@ Output contract:
 
 ### C7. `SearchThreads` Tool (Deferred)
 
-Backed directly by Phase 1's filtered `sminos find --json`.
+Backed directly by filtered `sminos find --json --read-only` (with shared `--scope` resolution alongside the Phase 1 CLI flags).
 
-Schema (`inputSchema`):
+Schema (`inputSchema`, 4 fields — collapsed from 8 on human review to match `AgentRegistry`):
 - `query`: `string` (required, non-empty natural-language search query).
-- Optional scope filters (mapped 1:1 to `sminos find` flags, applied before `FIND_PROMPT_MAX`): `org` (boolean), `here` (boolean), `project` (string), `machine` (string), `state` (string), `channel` (string), `all` (boolean).
+- `scope`: `string | string[]` (optional — `"org"` default, or project/channel name(s)/id(s) via `--scope`, refusing mixed projects+channels or unknown/ambiguous names).
+- `host`: `string | string[]` (optional — `"local"` for `--here`, or machine name/prefix(es) for `--machine`).
+- `all`: `boolean` (optional — include retired/ended threads; default already searches live and wakeable stopped threads).
 
 Behavior:
-- Runs `sminos find --json` with `CLAUDE_CODE_SESSION_ID` set and `--` before `query`.
+- Runs `sminos find --json --read-only` with `CLAUDE_CODE_SESSION_ID` set and `--` before `query`.
 - Exit 0 with valid JSON payload → formats matches cleanly with copyable `@address`es usable in `MessageAgent` / `StopThread` (plus `why`, summary, and reach hint).
 - Exit 4 (`EXIT_UNKNOWN`) with a valid JSON payload carrying `"matches": []` → returns non-error `"no session matches..."` result.
-- Any exit 4 (or other non-zero exit) **without** a valid find JSON payload (e.g. unknown/ambiguous `--project` or `--channel`, prompt over budget, model error) → returns `{ deny }` with the CLI's error text, never disguising an invalid scope as an empty search!
+- Any exit 4 (or other non-zero exit) **without** a valid find JSON payload (e.g. unknown/ambiguous `--scope`, prompt over budget, model error) → returns `{ deny }` with the CLI's error text, never disguising an invalid scope as an empty search!
 
 ### C8. `StopThread` Tool (Deferred, Unified `halt` + `retire`)
 
@@ -260,9 +266,9 @@ Every check below is run against the finished branch before PR creation (hermeti
   - Subagent spawn sets thread `report_to` to the subagent's agent address, withholds `by_agent` wherever `spawnerSession` is withheld, and uses `sminos_on.py` `v: 2` on remote VM spawns (verified that a Phase 1 `v: 1`-only VM parser rejects `v: 2` before launch instead of silently dropping agent provenance).
   - `host: "new"` is refused pointing to `devcloud vm up --enroll`; another Mac / retired / unknown host, `plan` mode, workflow agents, and callers with no project log are refused up front.
 - **A6. `AgentRegistry`, `ListEnv`, `SearchThreads` (hermetic + mod tests):**
-  - `AgentRegistry` returns project threads + caller's subagents by default, supports all `view`s (`all`, `threads`, `subagents`, `channels`), scope filters, `subagents_of`, `done`, `depth`, and `who` (`"self"` and address/commit/PR lookup); rejects unknown keys/conflicting views (exit 2).
+  - `AgentRegistry` returns project threads + caller's subagents by default, supports `scope` (`"org"`, `"channels"`, `"subagents"`, `"self"`, `"@<tag>"` with inline local subagents, and project/channel name(s)/id(s)), `host` (`"local"` and machine prefixes), `include` (`"stopped" | "all"`), and `filter`; rejects unknown keys, mixed project+channel scopes, and conflicting combinations (exit 2).
   - `ListEnv` lists local machine, enrolled org machines, live/non-live devcloud VMs (with `route_refusal` explanations), other Macs (not-yet-spawnable), omits retired by default (`include_retired: true` shows them), and never lists `(a new VM)`.
-  - `SearchThreads` passes scope filters to `sminos find --json`, returns valid empty search cleanly, and refuses invalid/unknown `--project` or `--channel` scopes as `{ deny }` (never disguising exit-4 scope errors as empty results).
+  - `SearchThreads` passes `scope` (`--org` / `--scope`), `host` (`--here` / `--machine`), and `all` (`--all`) to `sminos find --json --read-only`, returns valid empty search cleanly, and refuses invalid/unknown/mixed scopes as `{ deny }` (never disguising exit-4 scope errors as empty results).
 - **A7. `StopThread` (hermetic + mod tests):**
   - `mode: "halt"` (default) stops a running local background thread while keeping its seat wakeable (with optional `force` for starting-grace/wake-eligibility); refuses human-opened, interactive, remote, agent-address, and multi-target inputs.
   - `mode: "retire"` permanently retires the thread via strict tag resolution and pinned-session lock verification (never falling back from a qualified `@unknown-proj/alias` to a seat `group`), supporting optional `purge: true`, refusing `force: true`, and never passing `--owner-unknown`.
