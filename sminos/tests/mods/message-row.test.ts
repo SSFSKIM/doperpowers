@@ -1,6 +1,6 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 
-import { messageView, sayOutcomes } from '../../hooks/mods/message-row'
+import { messageView, reportOutcomes, reportText, sayOutcomes, sayReport } from '../../hooks/mods/message-row'
 import { MESSAGE_AGENT_TOOL } from '../../hooks/mods/tools-schema'
 import { registerTools } from '../../hooks/mods/tools'
 
@@ -66,6 +66,55 @@ describe('sayOutcomes: what sminos said of each @ address', () => {
     expect(sayOutcomes(['@all'], 'a: not recorded (refused)', 'partial')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'not delivered: check the log', isFailed: true }])
     expect(sayOutcomes(['@fleet/log'], 'recorded 2:6 in fleet', 'ok')).toEqual([{ name: "fleet's log", detail: 'note, wakes no one', status: 'noted' }])
     expect(sayOutcomes(['@log'], 'timed out after 120000 ms', 'thrown')).toEqual([{ name: 'the project log', detail: 'note, wakes no one', status: 'outcome uncertain: timed out after 120000 ms', isFailed: true }])
+  })
+})
+
+describe('the --json report: each @ address by its own entry', () => {
+  const report = {
+    recipients: [
+      { to: '@b36e17bf', project: { id: 'p1', name: 'Palladion' }, alias: 'palladion-architecture-design', session: 's1', status: 'sent', failed: false },
+      { to: '@Palladion/palladion-architecture-design', project: { id: 'p1', name: 'Palladion' }, alias: 'palladion-architecture-design', session: 's1', same_as: '@b36e17bf', status: 'sent', failed: false },
+      { to: '@p1/s2.subA', project: { id: 'p1', name: 'Palladion' }, alias: 'lead', session: 's2', agent: 'subA', status: 'pending behind an earlier undelivered message (failed: inbox)', failed: true },
+      { to: '@ops/gone', status: null, failed: true, reason: 'gone left channel ops' },
+    ],
+    recorded: [{ ref: 'b2:12', in: 'Palladion' }],
+    copies: [{ ref: 'b2:13', in: 'doperpowers' }],
+    notes: ['it waits in Palladion for the upstream'],
+    nothing_sent: false,
+  }
+
+  test('the entries by place: who each reached, where, and what became of it', () => {
+    const targets = report.recipients.map((r) => r.to)
+    expect(reportOutcomes(targets, report)).toEqual([
+      { name: 'palladion-architecture-design', detail: 'thread · Palladion', status: 'sent' },
+      { name: 'palladion-architecture-design', detail: 'thread · Palladion', status: 'sent' },
+      { name: 'subagent subA', detail: 'subagent of lead · Palladion', status: 'pending behind an earlier undelivered message (failed: inbox)', isFailed: true },
+      { name: 'gone', detail: 'thread · ops', status: 'not sent: gone left channel ops', isFailed: true },
+    ])
+    // A count that is not the targets' is no report of them.
+    expect(reportOutcomes(targets.slice(1), report)).toBeUndefined()
+  })
+
+  test('its text is sminos\' own lines, a tag first where it names the recipient otherwise', () => {
+    expect(reportText(report, 'sminos: warning: x\n')).toBe(
+      [
+        'recorded b2:12 in Palladion',
+        'copy b2:13 in doperpowers',
+        '@b36e17bf → palladion-architecture-design: sent',
+        'palladion-architecture-design: sent (the recipient @b36e17bf reached: one delivery)',
+        '@p1/s2.subA → lead.subA: pending behind an earlier undelivered message (failed: inbox)',
+        '@ops/gone: not sent: gone left channel ops',
+        'it waits in Palladion for the upstream',
+        'sminos: warning: x',
+      ].join('\n'),
+    )
+    expect(reportText({ ...report, recipients: [], recorded: [], copies: [], notes: [], nothing_sent: true })).toBe('nothing was sent')
+  })
+
+  test('stdout that is not the report reads as none', () => {
+    expect(sayReport(JSON.stringify(report) + '\n')?.recorded).toEqual(report.recorded)
+    expect(sayReport('recorded b2:12 in Palladion\nx: sent')).toBeUndefined()
+    expect(sayReport('{"recipients": 1}')).toBeUndefined()
   })
 })
 

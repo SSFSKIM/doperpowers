@@ -183,6 +183,15 @@ class SayTest(Thin):
                         self.assertTrue(wait_for(lambda: sum(body in f for f in self.inbox(sid)) == 2, 10))
                     else:
                         self.assertFalse(any(body in f for f in self.inbox(sid)))
+        # --json is served too: its one object, the session its tag reached (MessageAgent's read).
+        before = len(self.traced())
+        code, out, err = self.run_cli("say", "--json", "--to", "@beta", "@all literal json", sid=a,
+                                      env={"SMINOS_THIN": "1"})
+        rows = self.traced()[before:]
+        self.assertEqual([(r["verb"], r["served"]) for r in rows], [("say", True)], rows)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual([(r["to"], r["session"], r["failed"]) for r in json.loads(out)["recipients"]],
+                         [("@beta", b, False)])
 
     def test_a_persons_say_is_today_s(self):
         """No session in the caller's environment: a person's words, served as today's."""

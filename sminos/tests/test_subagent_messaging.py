@@ -718,7 +718,70 @@ class SubagentMessagingTests(unittest.TestCase):
                     "say", "--to", f"@{alice}.a", "--to", f"@{alice}.b", "--to", "@alice",
                     "--require-session", "hello all three", sid=bob)
                 self.assertNotEqual(rc, 0, out + err)
-                self.assertCountEqual(re.findall(r"^(alice[^:]*):", out, re.M), ["alice.a", "alice.b", "alice"], out)
+                # A subagent's line opens with the address it was given by (its session's id, not the alias).
+                self.assertCountEqual(re.findall(r"^(?:@\S+ → )?(alice[^:]*):", out, re.M), ["alice.a", "alice.b", "alice"],
+                                      out)
+                self.assertIn("@%s.a → alice.a: " % alice, out)
+
+    def test_say_to_json_reports_each_tag_in_input_order(self):
+        # `say --to --json`, the contract MessageAgent reads (cmd_say_to's docstring): one object, an entry a tag as
+        # typed, in input order; a second tag reaching one recipient names the first; a refused tag its words.
+        alice = "11111111-1111-4111-8111-111111111116"
+        bob = "22222222-2222-4222-8222-222222222227"
+        carol = "33333333-3333-4333-8333-333333333338"
+        self.add_live_session(self.proj, alice, "alice")
+        self.add_live_session(self.proj, bob, "bob")
+        self.add_live_session(self.proj, carol, "carol")
+        self.add_bridge(alice, lambda req: (200, {"ok": True, "result": {"sent": True}}))
+        rc, out, err = self.run_cli("say", "--json", "--require-session", "--to", "@" + alice[:8], "--to", "@carol",
+                                    "--to", "@alice", "--to", f"@{alice}.subA", "--to", "@nobody", "hello",
+                                    sid=bob)
+        self.assertEqual(rc, sminos.EXIT_PARTIAL, out + err)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 1, out)
+        doc = json.loads(lines[0])
+        self.assertEqual([r["to"] for r in doc["recipients"]], ["@" + alice[:8], "@carol", "@alice", f"@{alice}.subA",
+                                                                 "@nobody"])
+        short, c, again, sub, nobody = doc["recipients"]
+        self.assertEqual((short["alias"], short["session"], short["project"]), ("alice", alice,
+                                                                                 {"id": self.proj.id, "name": "alpha"}))
+        self.assertFalse(short["failed"])
+        self.assertTrue(short["status"])
+        self.assertNotIn("same_as", short)
+        self.assertEqual((c["alias"], c["session"], c["failed"]), ("carol", carol, False))
+        self.assertEqual((again["same_as"], again["status"], again["session"]), ("@" + alice[:8], short["status"], alice))
+        self.assertEqual((sub["alias"], sub["session"], sub["agent"]), ("alice", alice, "subA"))
+        self.assertEqual(set(nobody), {"to", "status", "failed", "reason"})
+        self.assertEqual((nobody["status"], nobody["failed"]), (None, True))
+        self.assertIn("nobody", nobody["reason"])
+        self.assertFalse(doc["nothing_sent"])
+        self.assertTrue(doc["recorded"])
+        self.assertTrue(all(set(r) == {"ref", "in"} for r in doc["recorded"]))
+        self.assertNotIn("nothing was sent", out)
+
+        # Nothing sent: the one object says so, with the refusal's exit; no bare line beside it.
+        rc, out, err = self.run_cli("say", "--json", "--require-session", "--to", "@nobody", "hello", sid=bob)
+        self.assertEqual(rc, sminos.EXIT_UNKNOWN, out + err)
+        doc = json.loads(out)
+        self.assertTrue(doc["nothing_sent"])
+        self.assertEqual(doc["recorded"], [])
+        self.assertEqual([(r["to"], r["failed"]) for r in doc["recipients"]], [("@nobody", True)])
+
+        # --json reports a --to's recipients alone.
+        rc, out, err = self.run_cli("say", "--json", "--broadcast", "hello", sid=bob)
+        self.assertEqual(rc, sminos.EXIT_USAGE, out + err)
+
+    def test_say_to_lines_open_with_the_tag_that_names_a_recipient_otherwise(self):
+        alice = "11111111-1111-4111-8111-111111111117"
+        bob = "22222222-2222-4222-8222-222222222228"
+        self.add_live_session(self.proj, alice, "alice")
+        self.add_live_session(self.proj, bob, "bob")
+        rc, out, err = self.run_cli("say", "--require-session", "--to", "@" + alice[:8], "hi", sid=bob)
+        self.assertEqual(rc, 0, out + err)
+        self.assertRegex(out, r"(?m)^@%s → alice: \S" % alice[:8])
+        rc, out, err = self.run_cli("say", "--require-session", "--to", "@alice", "hi", sid=bob)
+        self.assertEqual(rc, 0, out + err)
+        self.assertRegex(out, r"(?m)^alice: \S")
 
     def test_find_json_address_reaches_the_match_despite_a_short_alias_collision(self):
         alice = "11111111-1111-4111-8111-111111111114"

@@ -18,6 +18,7 @@ import {
   withSminosTools,
 } from '../../hooks/mods/tools-schema'
 import { registerTools, runAgentRegistry, runListEnv, runMessageAgent, runSearchThreads, runSpawnThread, runStopThread } from '../../hooks/mods/tools'
+import { messageView } from '../../hooks/mods/message-row'
 
 tier('user')
 
@@ -446,6 +447,35 @@ describe('MessageAgent', () => {
     expect(shown).not.toContain('ada0a29f5443c52d9')
     expect(shown).toContain('"main session"')
     expect(shown).toContain('" — queued for its next turn"')
+  })
+
+  test('the @ addresses go to sminos with --json, and each takes its own entry of the report however it was spelled', async () => {
+    const report = {
+      recipients: [
+        { to: '@b36e17bf', project: { id: 'p1', name: 'Palladion' }, alias: 'palladion-architecture-design', session: 'b36e17bf-0000-4000-8000-000000000000', status: 'sent', failed: false },
+        { to: '@579e3dc2-2ebb-5c18-9615-ee9b3a81b717/e810b5c8', project: { id: 'p1', name: 'Palladion' }, alias: 'palladion-e4', session: 'e810b5c8-0000-4000-8000-000000000000', status: 'held: stopped, not woken', failed: false },
+        { to: '@nobody', status: null, failed: true, reason: 'no member @nobody in project Palladion' },
+      ],
+      recorded: [{ ref: 'b2291158:12', in: 'Palladion' }],
+      copies: [],
+      notes: [],
+      nothing_sent: false,
+    }
+    const { $, runs } = mockEngine({ proc: [{ exitCode: 5, stdout: JSON.stringify(report) + '\n' }] })
+    const targets = report.recipients.map((r) => r.to)
+    const out = okOf(await runMessageAgent($, { to: targets, message: 'hi', tool_use_id: 'toolu_json' }))
+    expect(runs[0]!.argv).toContain('--json')
+    expect(out).toBe(
+      'recorded b2291158:12 in Palladion\n@b36e17bf → palladion-architecture-design: sent\n' +
+        '@579e3dc2-2ebb-5c18-9615-ee9b3a81b717/e810b5c8 → palladion-e4: held: stopped, not woken\n' +
+        '@nobody: not sent: no member @nobody in project Palladion',
+    )
+    // Read back from that text alone (a row with no record), each line still finds its address by the tag it opens with.
+    const read = messageView({ input: { to: targets, message: 'hi' }, output: out, isRunning: false, isErrored: false })
+    expect(read.recipients.map((r) => r.status)).toEqual(['sent', 'held: stopped, not woken', undefined])
+    // Nothing sent: refused, in the report's words.
+    const none = mockEngine({ proc: [{ exitCode: 4, stdout: JSON.stringify({ ...report, recipients: [report.recipients[2]], recorded: [], nothing_sent: true }) + '\n' }] })
+    expect(denyOf(await runMessageAgent(none.$, { to: '@nobody', message: 'hi' }))).toBe('@nobody: not sent: no member @nobody in project Palladion\nnothing was sent')
   })
 
   test('deduplicates pinned and bare IDs even after the agent leaves the list', async () => {
