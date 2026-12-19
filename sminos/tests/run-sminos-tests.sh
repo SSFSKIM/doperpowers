@@ -2371,6 +2371,22 @@ assert_rc 2 "$RC" "chat --team is gone with the per-host chats"
 run "$SMINOS" say 'not yet'
 assert_rc 0 "$RC" "a seat alone in its project still records"
 assert_contains "$(cat "$FAMLOG/testhost.$ROOT_ID.jsonl")" '"text": "not yet"' "into its own writer file"
+run "$SMINOS" chat -n 1
+NOT_YET_REF="$(grep -oE "${ROOT_ID:0:8}:[0-9]+" <<<"$OUT" | head -1)"
+run "$SMINOS" chat fam-work "$NOT_YET_REF"
+assert_rc 0 "$RC" "chat <project> <ref> reads one message, as a frame's head names it"
+assert_contains "$OUT" "$NOT_YET_REF" "the message the ref names"
+assert_contains "$OUT" "not yet" "with its text"
+run "$SMINOS" chat "$NOT_YET_REF"
+assert_contains "$OUT" "not yet" "a ref alone is read in the caller's project"
+run "$SMINOS" chat fam-work "${ROOT_ID:0:8}:99999"
+assert_rc 4 "$RC" "a ref no event of the log has is unknown"
+run "$SMINOS" chat -n 3 "$NOT_YET_REF"
+assert_rc 2 "$RC" "a ref takes no window"
+run "$SMINOS" chat --help
+assert_rc 0 "$RC" "a verb's --help is its lines of sminos help"
+assert_contains "$OUT" "sminos chat     [<project>|<channel>] <ref>" "chat's, with the read by ref"
+assert_not_contains "$OUT" "sminos say" "and no other verb's"
 unset CLAUDE_CODE_SESSION_ID
 "$SMINOS" remove work/root-alone >/dev/null
 run python3 -B "$SCRIPT_DIR/seat_fixture.py" fam lead --status idle --session 11111111-aaaa-4000-8000-000000000001

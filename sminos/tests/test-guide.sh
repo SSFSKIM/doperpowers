@@ -369,6 +369,23 @@ line() { grep -F "$1 [" <<<"$roster"; }
 assert_contains "$(line peer-a)" "@peer-a " "a peer in its project is reached by its alias"
 assert_contains "$(line peer-a)" "it wrote you" "the last exchange's direction"
 assert_contains "$(line peer-a)" "unanswered" "a message to the session it has not answered"
+assert_contains "$(line peer-a)" "not delivered yet: it reaches you by itself" \
+  "an unanswered message not yet delivered is said to come by itself, so no one goes looking for it"
+# Once delivered, a compaction may have left it out of the summary: the roster says so, with the read that shows it.
+python3 - "$SCRIPTS" "$REPO" "$ME" "$A" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import sminos
+p = sminos.resolve_project(sys.argv[2])
+w = "alpha/" + sys.argv[4]
+seq = max(e["seq"] for e in sminos.log_read(p) if e["writer"] == w and e["kind"] == "say")
+os.makedirs(os.path.join(p.home, "delivered"), exist_ok=True)
+sminos.write_json(os.path.join(p.home, "delivered", sys.argv[3] + ".json"), {w: {"settled": seq}})
+PY
+guide "$compact"
+roster="$(sed -n '/who you exchanged sminos messages with/,$p' <<<"$OUT")"
+assert_contains "$(line peer-a)" "unanswered; delivered to you (\`sminos chat teamproj ${A:0:8}:" \
+  "a delivered unanswered message names the chat read that shows it again"
 assert_contains "$(line peer-b)" "teamproj on beta, busy" "another machine's peer, with its project, machine and state"
 assert_contains "$(line peer-b)" 'works on: "the CI gate"' "and its in-charge line"
 assert_contains "$(line peer-b)" "you wrote it" "the session's own reply is the last exchange"
@@ -614,7 +631,8 @@ else
     done
   }
   LAUNCHER="$SMINOS"
-  ours="$(rosters)"
+  # Since sminos 1.116.0 an unanswered message says whether it was delivered; the base said "unanswered" alone.
+  ours="$(rosters | sed -E 's/, unanswered; (delivered to you \(`[^`]*` shows it again\)|not delivered yet: it reaches you by itself)/, unanswered/')"
   LAUNCHER="$T/base/sminos/skills/sminos/scripts/sminos"
   # The base's label was `in charge:`; sminos 1.77.0 renamed it `works on:` (the owner's ruling that peers are equals).
   base="$(rosters | sed 's/, in charge: "/, works on: "/')"
