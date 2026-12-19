@@ -734,7 +734,7 @@ const stringList = (description: string) => ({ type: 'array', items: { type: 'st
 const SMINOS_TOOLS: Record<string, McpToolDef> = {
   MessageAgent: {
     name: 'claude_message_agent',
-    description: 'Send a message to an agent or sminos thread, broadcast to peers, or log a note.',
+    description: 'Send an opaque message to local subagents/teammates, peer sessions, broadcasts, or passive logs (replaces SendMessage; body is never scanned for @tags).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -756,7 +756,7 @@ const SMINOS_TOOLS: Record<string, McpToolDef> = {
   },
   SpawnThread: {
     name: 'claude_spawn_thread',
-    description: 'Start a persistent sminos thread, wakeable by message after its turn ends.',
+    description: 'Spawn a persistent peer session rather than a short-lived subagent. Use for a persistent teammate or work that needs ongoing interaction with your human partner; use Agent for bounded tasks.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -766,7 +766,7 @@ const SMINOS_TOOLS: Record<string, McpToolDef> = {
         cwd: { type: 'string', description: 'Optional working directory. Omitted: uses your current directory locally, or auto-derives the matching repo checkout on a remote host. Pass only to target a different repo or path (for remote hosts, an absolute path or ~/... on that host).' },
         worktree: {
           anyOf: [{ type: 'boolean' }, { type: 'string' }],
-          description: 'true creates a sminos-managed git worktree named after the thread alias; a string names the worktree explicitly.',
+          description: 'true creates a managed git worktree for parallel code edits (removed on retire, keeping the branch); a string names it explicitly.',
         },
         channel: {
           anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],

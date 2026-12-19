@@ -20,7 +20,7 @@ export const TOOLS_MARK = 'sminos_tools'
 
 /** One-sentence pointer appended to native `Agent` description via `tool.describe`. */
 export const AGENT_POINTER =
-  'For a persistent cross-session thread that survives this task, can be woken later by message, and lets your human partner converse with it directly in MAWS, use SpawnThread instead.'
+  'For a persistent peer session that outlives this task or needs ongoing interaction with your human partner, use SpawnThread instead.'
 
 export const SPAWN_THREAD_SCHEMA = {
   type: 'object',
@@ -31,7 +31,7 @@ export const SPAWN_THREAD_SCHEMA = {
     cwd: { type: 'string', description: 'Optional working directory. Omitted: uses your current directory locally, or auto-derives the matching repo checkout on a remote host. Pass only to target a different repo or path (for remote hosts, an absolute path or ~/... on that host).' },
     worktree: {
       anyOf: [{ type: 'boolean' }, { type: 'string' }],
-      description: 'true creates a sminos-managed git worktree named after the thread alias; a string names the worktree explicitly.',
+      description: 'true creates a managed git worktree for parallel code edits (removed on retire, keeping the branch); a string names it explicitly.',
     },
     channel: {
       anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
@@ -125,10 +125,9 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
   {
     name: SPAWN_THREAD_TOOL,
     description:
-      'Spawn a persistent background Claude session (sminos thread) rather than a short-lived subagent. ' +
-      'Use when work should outlive this turn, needs ongoing interaction with your human partner in MAWS or peers, or should stay wakeable by message after its turn ends; use Agent for bounded tasks that report back to you, and the repository backlog for deferred work rather than an idle thread. ' +
-      'Pass `worktree: true` (or a name) for parallel code threads editing the same repository so they do not clobber each other (sminos owns `.claude/worktrees/<name>` on `worktree-<name>` and removes it cleanly on retire, keeping the branch). ' +
-      'Returns an @address (or an accepted request id whose outcome arrives as a message); if an outcome is `unknown`, inspect with the commands it names before retrying so you do not start a duplicate thread. Reach the thread with MessageAgent({ to: "<@address>" }), and stop or retire local threads with StopThread.',
+      'Spawn a persistent peer session rather than a short-lived subagent. ' +
+      'Use for a persistent teammate or work that needs ongoing interaction with your human partner; use Agent for bounded tasks that report back to you. ' +
+      'Returns an @address, or an accepted request id whose outcome arrives by message (check before retrying an unknown outcome).',
     mcp: false,
     inputSchema: SPAWN_THREAD_SCHEMA as unknown as Record<string, unknown>,
     isConcurrencySafe: true,
@@ -138,10 +137,7 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
   {
     name: MESSAGE_AGENT_TOOL,
     description:
-      'Send an opaque message to local subagents/teammates, cross-session sminos threads/subagents, broadcasts, or passive logs (replaces SendMessage). ' +
-      'Local targets have no leading "@": "parent" (your immediate parent subagent, or "main" from depth 1), "main", or a local subagent name/id or teammate name. ' +
-      'Cross-session targets start with "@": @alias, @project/alias, @channel/alias, @short, or @project/<uuid>.<agentId> (use AgentRegistry for exact addresses; pass an array for multiple recipients). ' +
-      'Single-string special destinations: "@all" / "@<channel-or-project>/all" / "@here" / "@org" broadcast to live peers excluding self; "@log" / "@<channel>/log" record a passive note waking no one.',
+      'Send an opaque message to local subagents/teammates, peer sessions, broadcasts, or passive logs (replaces SendMessage; body is never scanned for @tags).',
     mcp: false,
     inputSchema: MESSAGE_AGENT_SCHEMA as unknown as Record<string, unknown>,
     isConcurrencySafe: true,
@@ -187,7 +183,7 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
     isDeferred: true,
     searchHint: 'find search sessions threads semantic query who worked on',
     whenToUse: 'Find which persistent sminos session knows about or worked on a topic when you do not know its alias.',
-    title: 'Search sessions',
+    title: 'Search threads',
   },
   {
     name: STOP_THREAD_TOOL,
