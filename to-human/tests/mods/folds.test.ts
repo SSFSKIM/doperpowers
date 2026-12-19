@@ -30,8 +30,8 @@ const row = (door: string, uuid: string, origin: Record<string, unknown> = { kin
   ({ door, uuid, origin, message: { type: 'user', role: 'user', content }, ...extra }) as KeptRow
 
 /** A task's notification as the engine writes it (a background command's, an agent's). */
-const notification = (toolUseId: string, status: string) =>
-  `<task-notification>\n<task-id>b6vqvwqvj</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<output-file>/tmp/b6vqvwqvj.output</output-file>\n<status>${status}</status>\n<summary>Agent "probe agent" ${status}</summary>\n</task-notification>`
+const notification = (toolUseId: string, status: string, summary = `Agent "probe agent" ${status}`) =>
+  `<task-notification>\n<task-id>b6vqvwqvj</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<output-file>/tmp/b6vqvwqvj.output</output-file>\n<status>${status}</status>\n<summary>${summary}</summary>\n</task-notification>`
 
 const DOORS = ['prompt', 'delivery'] as const
 
@@ -140,7 +140,9 @@ describe('stepsOf: what each kept row does', () => {
       stepsOf(response('a1', use('toolu_agent', 'Agent', { prompt: 'go' })), spawns)
       expect(stepsOf(userRow('f1', door, { kind: 'task-notification' }, notification('toolu_agent', 'failed')), spawns)).toEqual([{ kind: 'read', id: 'f1' }])
       expect(stepsOf(userRow('f2', door, { kind: 'task-notification' }, notification('toolu_agent', 'completed')), spawns)[0]?.kind).toBe('delivery')
-      expect(stepsOf(userRow('f3', door, { kind: 'task-notification' }, notification('toolu_bg', 'failed')), spawns)[0]?.kind).toBe('delivery')
+      expect(stepsOf(userRow('f3', door, { kind: 'task-notification' }, notification('toolu_bg', 'failed', 'Background command "probe" failed with exit code 1')), spawns)[0]?.kind).toBe('delivery')
+      // An agent's failure whose spawn this tracker never kept (a reload, a resume) is known by its words.
+      expect(stepsOf(userRow('f4', door, { kind: 'task-notification' }, notification('toolu_unkept', 'failed', 'Agent "probe agent" failed: Agent terminated early due to an API error')), spawns)).toEqual([{ kind: 'read', id: 'f4' }])
     }
   })
 
@@ -192,8 +194,21 @@ describe('lineOf: one call as one line', () => {
     expect(lineOf('Glob', { pattern: '**/*.tsx' })).toBe('Search "**/*.tsx"')
     expect(lineOf('SendMessage', { to: 'main', summary: 'the review is in', message: 'Done.' })).toBe('Message to main: the review is in')
     expect(lineOf('SendMessage', { to: 'a1b2', message: 'Done.' })).toBe('Message to a1b2')
-    expect(lineOf('MessageAgent', { to: '@doperpowers/worker', message: 'hi' })).toBe('Message to @doperpowers/worker')
-    expect(lineOf('MessageAgent', { to: ['@ops/a', '@ops/b'], message: 'hi' })).toBe('Message to @ops/a, @ops/b')
+    // Recipients by the names they end in: the log, project or channel an address goes through is left out.
+    expect(lineOf('MessageAgent', { to: '@doperpowers/worker', message: 'hi' })).toBe('Message to worker')
+    expect(lineOf('MessageAgent', { to: '@ebb30c31-6f6e-414d-9a40-c7be37616d06/master-landing-architect', message: 'hi' })).toBe('Message to master-landing-architect')
+    expect(lineOf('MessageAgent', { to: ['@ops/a', '@ops/b', 'parent'], message: 'hi' })).toBe('Message to a, b, parent')
+    expect(lineOf('MessageAgent', { to: '@sminos-dianosis', message: 'hi' })).toBe('Message to sminos-dianosis')
+    expect(lineOf('MessageAgent', { to: '@doperpowers/"my thread"', message: 'hi' })).toBe('Message to my thread')
+    // A subagent of another session, by its agent id.
+    expect(lineOf('MessageAgent', { to: '@doperpowers/224621e3-c23b-4219-b137-be4f443d9c73.a85f1c37a51205dcd', message: 'hi' })).toBe('Message to subagent a85f1c37a51205dcd')
+    // Broadcasts and notes say so.
+    expect(lineOf('MessageAgent', { to: '@all', message: 'hi' })).toBe('Broadcast to the project')
+    expect(lineOf('MessageAgent', { to: '@org', message: 'hi' })).toBe('Broadcast to the org')
+    expect(lineOf('MessageAgent', { to: '@here', message: 'hi' })).toBe('Broadcast to this machine')
+    expect(lineOf('MessageAgent', { to: '@fleet/all', message: 'hi' })).toBe('Broadcast to fleet')
+    expect(lineOf('MessageAgent', { to: '@log', message: 'hi' })).toBe('Note in the project log')
+    expect(lineOf('MessageAgent', { to: '@fleet/log', message: 'hi' })).toBe("Note in fleet's log")
     expect(lineOf('MessageAgent', {})).toBe('MessageAgent')
     expect(lineOf('SpawnThread', { name: 'worker', host: 'mini', prompt: 'run' })).toBe('Spawn worker on mini')
     expect(lineOf('SpawnThread', { name: 'worker', prompt: 'run' })).toBe('Spawn worker')

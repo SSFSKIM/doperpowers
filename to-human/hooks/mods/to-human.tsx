@@ -674,10 +674,102 @@ export type PromptRowProps = {
 }
 
 /**
+ * A delegated piece of work that ended without its result, which the report
+ * shows whoever writes of it: the model is told, but nothing makes it tell
+ * the person, and a fold hides it. `title` is the row's line, `reason` what
+ * the notice said of why; `isUnknown` where it may still have run.
+ */
+export type Failure = { title: string; reason?: string; isUnknown?: true }
+
+/**
+ * How the engine's notice of a subagent, a workflow or a remote agent opens
+ * (`Agent "…" failed: …`, `Background agent "…" didn't finish before the
+ * previous session ended`); a shell's opens `Background command "…"`, a
+ * monitor's `Monitor`. The words, not only the spawn's id, say whose notice
+ * it is: the view knows a spawn only from its row's drawing, which a reload
+ * of the plugin, a resume or a fullscreen window that never reached the row
+ * leaves out.
+ */
+const AGENT_NOTICE = /^(?:Background agent|Agent|Dynamic workflow|Workflow|Remote agent) "/
+const LOST_AT_EXIT = /didn't finish before the previous session ended/
+/** A notice's line split at its first `: ` after the quoted name: what ended, and why. */
+const NOTICE_REASON = /^([^"]*"[^\n]*?" [^:]*?): ([\s\S]+)$/
+
+/**
+ * sminos' outcome of a `SpawnThread` it could not start, or cannot say it
+ * started (`outcome_text` in sminos_agent_threads.py): the whole body of a
+ * sminos delivery, under its frame.
+ */
+const SPAWN_REFUSED = /^sminos: the thread "([^"\n]*)" you asked for with SpawnThread was not started: ([^\n]*?)\s*\[sminos: thread request [^\]\n]+\]\s*$/
+const SPAWN_UNKNOWN = /^sminos: whether the thread "([^"\n]*)" you asked for with SpawnThread started is not known: ([^\n]*?)\s*\[sminos: thread request [^\]\n]+\]\s*$/
+/** The framing the engine keeps a plugin's prompt in, before the text the plugin sent. */
+const PLUGIN_FRAME = /^The sminos plugin sent a message:\s*/
+/**
+ * sminos' frame on a message addressed to this session alone, as
+ * `compose_chat_frame` and the direct send write it: the sender's alias, then
+ * any label saying whose session sent it (`sender_labels`: `, owned by …`,
+ * ` (owners unverified)` and the like). A broadcast (`→ @all`) is no reply
+ * to this session's own request.
+ */
+const ADDRESSED_FRAMES = [/^\[sminos chat [^\n]* from (.+?) → @you(?: \| unread \d+)?\]$/, /^\[sminos message from (.+?) id=[0-9a-f]{8}\]$/]
+const SENDER_LABEL = /(?:, owned by .*| \((?:owners unverified|unverified, legacy|unverified|signed by a revoked key)\))$/
+
+/** Who sminos' frame names as the sender of a message addressed to this session alone, its labels left out. */
+function addressedSender(line: string): string | undefined {
+  for (const frame of ADDRESSED_FRAMES) {
+    const sender = frame.exec(line)?.[1]
+    if (sender !== undefined) return sender.replace(SENDER_LABEL, '')
+  }
+  return undefined
+}
+
+/** A notification's summary: its `<summary>` where the text is the engine's notice (a kept row's), else the text (a drawn row's). */
+export function noticeSummary(text: string): string {
+  const summary = /^\s*<task-notification>[\s\S]*?<summary>([\s\S]*?)<\/summary>/.exec(text)?.[1]
+  return (summary ?? text).trim()
+}
+
+/**
+ * The failure a prompt row reports, if it reports one: a subagent's,
+ * workflow's or remote agent's notice that it failed or was lost when the
+ * session before ended, known by its spawn's id (`spawns`) or by its words;
+ * or sminos' word that a thread asked for was not started, or may not have
+ * been. A background command's failure, and work someone stopped, are the
+ * model's business and stay working record.
+ */
+export function failureOf(props: PromptRowProps, spawns: ReadonlySet<string> = new Set()): Failure | undefined {
+  const { task } = props
+  const text = props.text ?? ''
+  if (task !== undefined) {
+    const summary = noticeSummary(text)
+    const isAgent = (task.toolUseId !== undefined && spawns.has(task.toolUseId)) || AGENT_NOTICE.test(summary)
+    if (!isAgent || (task.status !== 'failed' && !LOST_AT_EXIT.test(summary))) return undefined
+    const split = NOTICE_REASON.exec(summary)
+    if (split !== null) return { title: split[1]!.trim(), reason: split[2]!.trim() }
+    return { title: summary === '' ? 'A background agent failed' : summary }
+  }
+  if (props.origin?.kind !== undefined && TYPED.has(props.origin.kind)) return undefined
+  // Only sminos' own delivery of the outcome: a frame addressed to this session alone, from a sender other than the
+  // person (sminos sends it under the requester's own alias), the outcome its whole body.
+  const framed = text.replace(PLUGIN_FRAME, '')
+  const newline = framed.indexOf('\n')
+  const sender = newline < 0 ? undefined : addressedSender(framed.slice(0, newline))
+  if (sender === undefined || sender === 'human') return undefined
+  // A subagent's outcome sminos could not hand it comes to the main loop under its label (`agent_label`), then the outcome.
+  const body = framed.slice(newline + 1).trim().replace(/^\[sminos: this message is for your subagent [^\n]*\]\n/, '')
+  const refused = SPAWN_REFUSED.exec(body)
+  if (refused !== null) return { title: `Thread "${refused[1]}" was not started`, reason: refused[2]!.trim() }
+  const unknown = SPAWN_UNKNOWN.exec(body)
+  if (unknown !== null) return { title: `Thread "${unknown[1]}" may not have started`, reason: unknown[2]!.trim(), isUnknown: true }
+  return undefined
+}
+
+/**
  * The person's own words stay visible. Messages delivered by agents and
- * background notifications belong to the working record, except the
- * failure of an agent the report shows the spawn of (`spawns`, the calls'
- * ids): the spawn stays in the report, so its failure does too. A sminos
+ * background notifications belong to the working record, except a failure
+ * of delegated work (`failureOf`): a subagent's or workflow's, whose spawn
+ * stays in the report, so its failure does too, and a thread sminos could
+ * not start. A sminos
  * delivery is read by its frame: the person's, sent from elsewhere, stays,
  * and another session's is working record, though the bridge submits both as
  * the person's words. The ask mod's delivery of an async answer stays too.
@@ -687,7 +779,7 @@ export type PromptRowProps = {
  */
 export function promptRow(props: PromptRowProps, spawns: ReadonlySet<string> = new Set()): RowKind {
   const { task } = props
-  if (task?.status === 'failed' && task.toolUseId !== undefined && spawns.has(task.toolUseId)) {
+  if (failureOf(props, spawns) !== undefined) {
     return 'marked'
   }
   if (props.from !== undefined || task !== undefined) {
@@ -2327,6 +2419,37 @@ function spanRows<E extends RenderInput | PluginRenderInput>(
   )
 }
 
+/** How long a failure's reason runs in the report before it is cut; ctrl+o shows the notice whole. */
+const REASON_MAX = 400
+
+/**
+ * A failure of delegated work as the report draws it (`failureOf`): a mark in
+ * the error color (the warning color where the work may still have run) with
+ * what ended, and beneath it, dim, what the notice said of why. It stands one
+ * line below the row above, as a message does.
+ */
+function failureRow<E extends RenderInput>($: EngineInterface, e: E, failure: Failure): RenderElement {
+  const { Box, Text } = $.ui.resolve(e)
+  const color = failure.isUnknown === true ? 'warning' : 'error'
+  const chars = Array.from(failure.reason ?? '')
+  const reason = chars.length > REASON_MAX ? `${chars.slice(0, REASON_MAX - 1).join('')}…` : chars.join('')
+  return (
+    <Box flexDirection="column" marginTop={1}>
+      <Box>
+        <Text color={color} bold>
+          {failure.isUnknown === true ? '! ' : '✗ '}
+        </Text>
+        <Text color={color}>{failure.title}</Text>
+      </Box>
+      {reason === '' ? null : (
+        <Box paddingLeft={2}>
+          <Text dimColor>{reason}</Text>
+        </Box>
+      )}
+    </Box>
+  )
+}
+
 /**
  * The MAWS contract version from which the client reads this view's drawing
  * on its own surface. The plugin's `maws-surface.json` declares it to the
@@ -2404,7 +2527,8 @@ async function dumpView($: EngineInterface, view: View, state: { isFolding: bool
  * the working record (unmarked messages, tool calls and their results) folds
  * behind buttons, until a row is unfolded by its button or the whole
  * transcript by the band above the prompt. Agent spawns and their failures
- * stay in the report, and so does an API error, mid-turn or at its end; agent
+ * stay in the report, as do a thread sminos could not start and an API
+ * error, mid-turn or at its end; agent
  * messages, finish notifications and other sessions' messages are working
  * record.
  */
@@ -2684,7 +2808,9 @@ export function registerToHuman(on: On) {
     note(view, e.requestId, e.props)
     see($, view, e.requestId, kind)
     if (!isFolding() || (kind !== 'record' && kind !== 'mixed')) {
-      return next(e)
+      // A failure of delegated work draws as the report's own row, the notice as the engine draws it in ctrl+o.
+      const failure = isFolding() && kind === 'marked' && !e.props.isExpanded ? failureOf(e.props, spawns) : undefined
+      return failure === undefined ? next(e) : failureRow($, e, failure)
     }
     if (kind === 'record') {
       return recordRow($, e, next, view)

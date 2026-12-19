@@ -1,0 +1,146 @@
+import { describe, expect, test, tier } from 'claude-code/testing'
+
+import { messageView, sayOutcomes } from '../../hooks/mods/message-row'
+import { MESSAGE_AGENT_TOOL } from '../../hooks/mods/tools-schema'
+import { registerTools } from '../../hooks/mods/tools'
+
+tier('user')
+
+const done = (input: unknown, output: unknown, isErrored = false) => ({ input, output, isRunning: false, isErrored })
+
+describe('sayOutcomes: what sminos said of each @ address', () => {
+  test('a thread by the name its address ends in, the project sminos recorded it in, and its line', () => {
+    expect(sayOutcomes(['@ebb30c31-6f6e-414d-9a40-c7be37616d06/master-landing-architect'], 'recorded 224621e3:1 in MAWS\ncopy 224621e3:112 in doperpowers\nmaster-landing-architect: sent', 'ok'))
+      .toEqual([{ name: 'master-landing-architect', detail: 'thread · MAWS', status: 'sent' }])
+  })
+
+  test('each line by its whole label, spaced aliases included, as sminos wrote it; the outcomes that are no delivery', () => {
+    const out = sayOutcomes(
+      ['@"build lead"', '@sminos-dianosis', '@ops/x', '@mini/far'],
+      'recorded 1a2b3c4d:9 in MAWS\nbuild lead: held: stopped; its machine wakes it with this\nsminos-dianosis: delivery uncertain (EPIPE) in doperpowers — check before retrying\nx: sent?\nfar: recorded: mini admits nothing from another machine, and refuses it there',
+      'partial',
+    )
+    expect(out).toEqual([
+      { name: 'build lead', detail: 'thread', status: 'held: stopped; its machine wakes it with this' },
+      { name: 'sminos-dianosis', detail: 'thread', status: 'delivery uncertain (EPIPE) in doperpowers — check before retrying', isFailed: true },
+      { name: 'x', detail: 'thread · ops', status: 'sent?', isFailed: true },
+      { name: 'far', detail: 'thread · mini', status: 'recorded: mini admits nothing from another machine, and refuses it there', isFailed: true },
+    ])
+  })
+
+  test('a line two targets open serves neither: an alias with a dot beside a subagent address ending in it', () => {
+    const out = sayOutcomes(['@lead.worker', '@doperpowers/224621e3-c23b-4219-b137-be4f443d9c73.worker'], 'lead.worker: sent', 'partial')
+    expect(out.map((r) => r.status)).toEqual([undefined, undefined])
+  })
+
+  test('outcomes sminos writes that are no confirmed delivery', () => {
+    expect(sayOutcomes(['@a', '@b'], 'a: pending behind an earlier undelivered message (failed: inbox)\nb: settled by another delivery, which could not be confirmed to have reached b', 'partial').map((r) => r.isFailed)).toEqual([true, true])
+  })
+
+  test('two addresses ending in one alias get no outcome: sminos writes a project\'s lines together, not in the call\'s order', () => {
+    const out = sayOutcomes(['@A/lead', '@B/rover', '@A/rover'], 'recorded 1:1 in A\nlead: sent\nrover: not recorded (refused)\nrecorded 1:2 in B\nrover: sent', 'partial')
+    expect(out).toEqual([
+      { name: 'lead', detail: 'thread · A', status: 'sent' },
+      { name: 'rover', detail: 'thread · B' },
+      { name: 'rover', detail: 'thread · A' },
+    ])
+  })
+
+  test('an address no line names has no outcome, whatever the run; one is never named after a diagnostic', () => {
+    // Two short ids: the lines name aliases, so neither is known to be whose.
+    expect(sayOutcomes(['@1a2b3c4d', '@5e6f7a8b'], 'recorded 1:1 in p\nlead: held: stopped\nrover: sent', 'ok')).toEqual([{ name: '1a2b3c4d', detail: 'thread' }, { name: '5e6f7a8b', detail: 'thread' }])
+    expect(sayOutcomes(['@a', '@b'], 'recorded 1:1 in p\na: sent', 'partial')[1]).toEqual({ name: 'b', detail: 'thread' })
+    // A short id: the one line left is its, under the alias sminos knows it by.
+    expect(sayOutcomes(['@37052769'], 'recorded 2:7 in MAWS\nmaster-landing-architect: sent', 'ok')).toEqual([{ name: 'master-landing-architect', detail: 'thread · MAWS', status: 'sent' }])
+    // sminos' diagnostics are no recipient's line.
+    expect(sayOutcomes(['@ghost'], 'nothing was sent\nsminos: no member @ghost in project p', 'deny')).toEqual([{ name: 'ghost', detail: 'thread', status: 'not sent: no member @ghost in project p', isFailed: true }])
+  })
+
+  test('a cross-session subagent, a broadcast and a note say what they are; a run that did not answer is uncertain', () => {
+    expect(sayOutcomes(['@doperpowers/224621e3-c23b-4219-b137-be4f443d9c73.a85f1c37a51205dcd'], 'recorded 2:4 in doperpowers\nagent-thread-spawn.a85f1c37a51205dcd: sent', 'ok'))
+      .toEqual([{ name: 'subagent a85f1c37a51205dcd', detail: 'subagent in doperpowers', status: 'sent' }])
+    expect(sayOutcomes(['@all'], 'recorded 2:5 in doperpowers\nCI-opt: sent\nux-wave: sent', 'ok')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'sent to 2' }])
+    expect(sayOutcomes(['@all'], 'recorded 2:5 in doperpowers\nCI-opt: sent\nux-wave: delivery uncertain (x)', 'partial')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'partly delivered (sent to 1, 1 not confirmed): check the log', isFailed: true }])
+    // A clean exit beside an unconfirmed delivery says so; a partial run with nothing sent is no partial delivery.
+    expect(sayOutcomes(['@all'], 'recorded 2:5 in p\na: sent\nb: sent?', 'ok')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'sent to 1, 1 not confirmed', isFailed: true }])
+    expect(sayOutcomes(['@all'], 'a: not recorded (refused)', 'partial')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'not delivered: check the log', isFailed: true }])
+    expect(sayOutcomes(['@fleet/log'], 'recorded 2:6 in fleet', 'ok')).toEqual([{ name: "fleet's log", detail: 'note, wakes no one', status: 'noted' }])
+    expect(sayOutcomes(['@log'], 'timed out after 120000 ms', 'thrown')).toEqual([{ name: 'the project log', detail: 'note, wakes no one', status: 'outcome uncertain: timed out after 120000 ms', isFailed: true }])
+  })
+})
+
+describe('messageView: a row with no record of its call reads the result', () => {
+  test('local answers in order only where they align, MessageAgent\'s own failure lines, and a refused @ batch', () => {
+    const queued = messageView(done({ to: 'a5d804ff68753fdeb', message: 'look at L42' }, '{"success":true,"message":"Message queued for delivery to a5d804ff68753fdeb at its next tool round."}'))
+    expect(queued.recipients).toEqual([{ name: 'a5d804ff68753fdeb', status: 'queued for its next tool round' }])
+    // Read back from text, no row claims that everything went through.
+    expect(queued.state).toBe('done')
+    // Two spellings of one agent beside another: one answer each delivery, so none is pinned on a spelling.
+    const deduped = messageView(done({ to: ['reviewer', 'a1', 'writer'], message: 'x' }, '{"success":true,"message":"Resuming agent a1"}\n{"success":true,"message":"Message queued for delivery to a2"}'))
+    expect(deduped.recipients.map((r) => r.status)).toEqual([undefined, undefined, undefined])
+    expect(deduped.state).toBe('done')
+    // A partial sminos run reads as a clean one in the text alone: an address no line names claims nothing.
+    const partial = messageView(done({ to: ['@a', '@ghost'], message: 'x' }, 'recorded 1:1 in p\na: sent'))
+    expect(partial.recipients).toEqual([{ name: 'a', detail: 'thread', status: 'sent' }, { name: 'ghost', detail: 'thread' }])
+    expect(partial.state).toBe('done')
+    // A local delivery went, the @ batch was refused: the refusal is the @ address's, not a recipient named sminos.
+    const refused = messageView(done({ to: ['lead', '@ghost'], message: 'x' }, '{"success":true,"message":"Resuming agent a1"}\nfailed: nothing was sent\nsminos: no member @ghost in project p'))
+    expect(refused.recipients).toEqual([
+      { name: 'lead', status: 'resumed with the message' },
+      { name: 'ghost', detail: 'thread', status: 'not sent: no member @ghost in project p', isFailed: true },
+    ])
+    expect(refused.state).toBe('partial')
+    // A local recipient MessageAgent could not reach.
+    const failed = messageView(done({ to: ['lead', '@peer'], message: 'x' }, 'peer: sent\nfailed: lead: Agent "lead" was not resumed: the session was stopped'))
+    expect(failed.recipients).toEqual([
+      { name: 'lead', status: 'Agent "lead" was not resumed: the session was stopped', isFailed: true },
+      { name: 'peer', detail: 'thread', status: 'sent' },
+    ])
+  })
+
+  test('running, refused and interrupted calls', () => {
+    expect(messageView({ input: { to: '@a', message: 'x' }, isRunning: true, isErrored: false }).state).toBe('running')
+    // As the engine hands the row a refused call: its `Error: `, then sminos' stdout before the reason on its stderr.
+    const refused = messageView(done({ to: '@nobody-zzz', message: 'x' }, 'Error: nothing was sent\nsminos: no member @nobody-zzz in project livemsg', true))
+    expect(refused.state).toBe('failed')
+    expect(refused.error).toBe('no member @nobody-zzz in project livemsg')
+    expect(messageView(done({ to: '@a', message: 'x' }, 'Error: nothing was sent', true)).error).toBe('nothing was sent')
+    expect(messageView({ input: { to: '@a', message: 'x' }, output: 'Interrupted', isRunning: false, isErrored: true, isInterrupted: true }).state).toBe('interrupted')
+  })
+
+  test('the record of a call, where this process ran it, is what the row draws, and its verdict the row\'s', () => {
+    const recorded = { recipients: [{ name: 'reviewer', detail: 'doperpowers:reviewer-high · "Review the diff"', status: 'queued for its next tool round' }] }
+    const view = messageView(done({ to: 'a5d804ff68753fdeb', message: 'look at L42' }, 'whatever the text says'), recorded)
+    expect(view).toEqual({ state: 'sent', headline: 'reviewer', recipients: recorded.recipients, preview: 'look at L42' })
+    // A run that was partial stays partial though each line it wrote reads as a delivery.
+    expect(messageView(done({ to: '@a', message: 'x' }, 'a: sent'), { recipients: [{ name: 'a', status: 'sent' }], isPartial: true }).state).toBe('partial')
+  })
+})
+
+describe('the row', () => {
+  test('MessageAgent draws its own row and no result row; ctrl+o and other tools draw as the engine does', async ($, on) => {
+    registerTools(on)
+    on('ui.render', (_, e) => ({ type: 'Text', children: [`engine ${e.component}`] }))
+    const props = {
+      tool_use_id: 'toolu_m1',
+      tool: MESSAGE_AGENT_TOOL,
+      input: { to: '@MAWS/master-landing-architect', message: 'Landing request: #1180' },
+      isRunning: false,
+      isErrored: false,
+      isInterrupted: false,
+      output: 'recorded 224621e3:1 in MAWS\nmaster-landing-architect: sent',
+    }
+    const row = await $.ui.mount({ plugin: 'sminos', surface: 'terminal', component: 'ToolUse', requestId: 'toolu_m1', props } as never)
+    expect(await row.find({ type: 'Text', text: ' → master-landing-architect' })).toBeDefined()
+    expect(await row.find({ type: 'Text', text: ' (thread · MAWS)' })).toBeDefined()
+    expect(await row.find({ type: 'Text', text: 'sent' })).toBeDefined()
+    expect(await row.find({ type: 'Text', text: '  "Landing request: #1180"' })).toBeDefined()
+    const result = await $.ui.mount({ plugin: 'sminos', surface: 'terminal', component: 'ToolResult', requestId: 'toolu_m1', props: { tool_use_id: 'toolu_m1', tool: MESSAGE_AGENT_TOOL, output: props.output, isErrored: false } } as never)
+    expect(await result.find({ type: 'Text' })).toBeUndefined()
+
+    const expanded = await $.ui.mount({ plugin: 'sminos', surface: 'terminal', component: 'ToolUse', requestId: 'toolu_m2', props: { ...props, tool_use_id: 'toolu_m2', isExpanded: true } } as never)
+    expect(await expanded.find({ type: 'Text', text: 'engine ToolUse' })).toBeDefined()
+    const bash = await $.ui.mount({ plugin: 'sminos', surface: 'terminal', component: 'ToolUse', requestId: 'toolu_b1', props: { ...props, tool_use_id: 'toolu_b1', tool: 'Bash' } } as never)
+    expect(await bash.find({ type: 'Text', text: 'engine ToolUse' })).toBeDefined()
+  })
+})

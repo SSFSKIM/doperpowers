@@ -18,6 +18,8 @@ import {
   validateSminosTarget,
   withSminosTools,
 } from './tools-schema'
+import type { Delivery, Recipient, SayVerdict } from './message-row'
+import { addressed, cut, localOutcome, messageRow, messageView, sayOutcomes } from './message-row'
 
 /**
  * Dedicated sminos mod tools (docs/doperpowers/specs/2026-12-18-sminos-mod-tools-design.md):
@@ -224,6 +226,49 @@ type MessageAgentInput = {
   message?: unknown
   to?: unknown
   agentId?: string
+  tool_use_id?: string
+}
+
+/**
+ * What each MessageAgent call recorded of its recipients as it ran, by its
+ * call's id, for the call's row (`message-row.tsx`): who each is and what
+ * became of the message for it. Kept for this process only: a row drawn
+ * after a reload or a resume reads the result text instead.
+ */
+const deliveries = new Map<string, Delivery>()
+const DELIVERIES_KEPT = 500
+
+/** Two spellings of one recipient (a name and its id) draw as one line. */
+function noteDelivery(id: string | undefined, recipients: Recipient[], isPartial = false) {
+  if (id === undefined || recipients.length === 0) return
+  const seen = new Set<string>()
+  const once = recipients.filter((r) => {
+    const key = JSON.stringify([r.name, r.detail, r.status])
+    return seen.has(key) ? false : (seen.add(key), true)
+  })
+  deliveries.set(id, { recipients: once, ...(isPartial && { isPartial: true as const }) })
+  if (deliveries.size > DELIVERIES_KEPT) deliveries.delete(deliveries.keys().next().value as string)
+}
+
+/** A local recipient as the row names it: its own name and task, from the agents' list as the call ran. */
+function localRecipient(raw: string, agentId: string | null, agents: AgentInfo[]): Recipient {
+  if (agentId === null) return { name: raw === 'main' ? 'main session' : raw, ...(raw === 'parent' && { detail: 'main session' }) }
+  const agent = agents.find((a) => a.id === agentId)
+  if (agent === undefined) return { name: raw }
+  const task = agent.description.trim() === '' ? undefined : cut(agent.description, 60)
+  const name = raw === 'parent' ? 'parent' : agent.name ?? raw
+  const kind = raw === 'parent' ? `${agent.name ?? agent.type}` : agent.type
+  return { name, detail: task === undefined ? kind : `${kind} · "${task}"` }
+}
+
+/** The engine's SendMessage answer when it says the message was not delivered (`{"success":false,"message":…}`). */
+function refusedAnswer(text: string): string | undefined {
+  try {
+    const parsed = JSON.parse(text) as { success?: unknown; message?: unknown }
+    return parsed?.success === false ? (typeof parsed.message === 'string' && parsed.message !== '' ? parsed.message : 'not delivered') : undefined
+  } catch {
+    return undefined
+  }
 }
 
 function validSelector(raw: unknown): raw is string {
@@ -359,10 +404,12 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
           timeoutMs: SAY_TIMEOUT_MS,
         })
         const res = sayResult(r)
+        noteDelivery(e.tool_use_id, sayOutcomes([normalized[0]!], res.text, res.kind), res.kind === 'partial')
         return res.kind === 'deny' ? { deny: res.text } : { result: res.text }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         const effect = special.kind === 'broadcast' ? 'The broadcast may already have been delivered' : 'The note may already have been recorded'
+        noteDelivery(e.tool_use_id, sayOutcomes([normalized[0]!], msg, 'thrown'), true)
         return { result: `Outcome uncertain: ${msg}. ${effect}. Inspect the log before retrying.` }
       }
     }
@@ -371,6 +418,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
   // Individual recipient mode: validate ALL recipients up front before any delivery runs.
   const localRaw: string[] = []
   const sminosRaw: string[] = []
+  const targetOf = new Map<string, string>() // each @ recipient as written -> the address sminos is given
   for (const r of normalized) {
     if (r.startsWith('@')) {
       const error = validateSminosTarget(r)
@@ -381,7 +429,9 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
       if (r.slice(0, -1).includes('\\"')) {
         return { deny: 'MessageAgent: sminos cannot address names containing a literal double quote.' }
       }
-      sminosRaw.push(r.replace(/^@([\p{L}\p{N}_.-]+\/)"/u, '@"$1'))
+      const target = r.replace(/^@([\p{L}\p{N}_.-]+\/)"/u, '@"$1')
+      sminosRaw.push(target)
+      targetOf.set(r, target)
     } else {
       localRaw.push(r)
     }
@@ -394,16 +444,18 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
 
   // Resolve and deduplicate local recipients up front.
   const agents = localRaw.length > 0 ? await $.agent.list() : []
-  const localPlan: Array<{ raw: string; to: string }> = []
+  const localPlan: Array<{ raw: string; to: string; agentId: string | null }> = []
   const localAgentIds = new Set<string | null>() // null is the main loop
+  const agentOf = new Map<string, string | null>() // each local recipient as written -> the loop it reaches
   for (const raw of localRaw) {
     const resolved = resolveLocalEndpoint(raw, agents, e.agentId)
     if ('error' in resolved) {
       return { deny: resolved.error }
     }
+    agentOf.set(raw, resolved.agentId)
     if (!localAgentIds.has(resolved.agentId)) {
       localAgentIds.add(resolved.agentId)
-      localPlan.push({ raw, to: resolved.to })
+      localPlan.push({ raw, to: resolved.to, agentId: resolved.agentId })
     }
   }
 
@@ -425,6 +477,10 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
   const okLines: string[] = []
   const errLines: string[] = []
   let uncertain = false
+  // Each delivery's outcome as the row draws it (message-row.tsx): a local one's by the loop it reached, the @ addresses'
+  // by sminos' line for each and its run's verdict.
+  const localOutcomes = new Map<string | null, Pick<Recipient, 'status' | 'isFailed'>>()
+  let sminosOutcomes: Recipient[] = []
 
   for (const item of localPlan) {
     const input: Record<string, unknown> = { to: item.to, message: body }
@@ -439,6 +495,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
       uncertain = true
       const msg = err instanceof Error ? err.message : String(err)
       errLines.push(`${item.raw}: ${msg}`)
+      localOutcomes.set(item.agentId, { status: cut(`outcome uncertain: ${msg}`), isFailed: true })
       continue
     }
     if (call.deny !== undefined) {
@@ -447,6 +504,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
         msg += await sminosHintForBareName($, session, item.raw)
       }
       errLines.push(`${item.raw}: ${msg}`)
+      localOutcomes.set(item.agentId, { status: cut(msg), isFailed: true })
     } else if (call.isError) {
       const rawErr = call.text ?? (typeof call.result === 'string' ? call.result : JSON.stringify(call.result))
       let msg = rawErr || 'SendMessage failed'
@@ -454,9 +512,18 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
         msg += await sminosHintForBareName($, session, item.raw)
       }
       errLines.push(`${item.raw}: ${msg}`)
+      localOutcomes.set(item.agentId, { status: cut(msg), isFailed: true })
     } else {
       const text = call.text ?? (typeof call.result === 'string' ? call.result : `Sent to ${item.raw}`)
-      okLines.push(text)
+      // The engine answers without an error when it could not deliver (a stopped session's agent not resumed).
+      const refused = refusedAnswer(text)
+      if (refused !== undefined) {
+        errLines.push(`${item.raw}: ${refused}`)
+        localOutcomes.set(item.agentId, { status: cut(refused), isFailed: true })
+      } else {
+        okLines.push(text)
+        localOutcomes.set(item.agentId, localOutcome(text))
+      }
     }
   }
 
@@ -476,6 +543,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
         timeoutMs: SAY_TIMEOUT_MS,
       })
       const res = sayResult(r)
+      sminosOutcomes = sayOutcomes(sminosTargets, res.text, res.kind)
       if (res.kind === 'deny') {
         errLines.push(res.text)
       } else {
@@ -486,8 +554,28 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
       uncertain = true
       const msg = err instanceof Error ? err.message : String(err)
       errLines.push(`sminos: ${msg}`)
+      sminosOutcomes = sayOutcomes(sminosTargets, msg, 'thrown' satisfies SayVerdict)
     }
   }
+
+  // Each recipient as written, in order: one a local delivery already served (a second spelling, or this session's own
+  // subagent by its @ address) takes that delivery's outcome.
+  noteDelivery(
+    e.tool_use_id,
+    normalized.map((raw): Recipient => {
+      if (!raw.startsWith('@')) {
+        const agentId = agentOf.get(raw) ?? null
+        return { ...localRecipient(raw, agentId, agents), ...localOutcomes.get(agentId) }
+      }
+      const target = targetOf.get(raw) ?? raw
+      const at = sminosTargets.indexOf(target)
+      if (at >= 0) return sminosOutcomes[at] ?? { name: addressed(raw).name }
+      const sub = parseSubagentAddress(target)
+      const { match: _match, special: _special, ...named } = addressed(raw)
+      return { ...named, ...(sub !== null ? localOutcomes.get(sub.agent) : undefined) }
+    }),
+    uncertain || errLines.length > 0,
+  )
 
   if (okLines.length === 0 && !uncertain) {
     return { deny: errLines.join('\n') || 'MessageAgent failed: nothing was sent.' }
@@ -746,6 +834,22 @@ export function registerTools(on: On) {
       return d
     }
     return { ...d, description: `${d.description.trimEnd()}\n\n${AGENT_POINTER}` }
+  })
+
+  // MessageAgent's row names who the message went to and what became of it for each (message-row.tsx); its result row
+  // draws nothing beside it. ctrl+o (`isExpanded`) shows the call as the engine draws it.
+  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+    if (e.props.tool !== MESSAGE_AGENT_TOOL || e.props.isExpanded === true) {
+      return next(e)
+    }
+    return messageRow($, e, messageView(e.props, deliveries.get(e.props.tool_use_id)))
+  })
+  on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
+    if (e.props.tool !== MESSAGE_AGENT_TOOL || e.props.isExpanded === true) {
+      return next(e)
+    }
+    const { Box } = $.ui.resolve(e)
+    return <Box />
   })
 
   // Tool runners (each fails closed on error/timeout with a function literal `.catch` handler).
