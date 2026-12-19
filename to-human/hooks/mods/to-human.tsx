@@ -755,7 +755,8 @@ export function failureOf(props: PromptRowProps, spawns: ReadonlySet<string> = n
   const newline = framed.indexOf('\n')
   const sender = newline < 0 ? undefined : addressedSender(framed.slice(0, newline))
   if (sender === undefined || sender === 'human') return undefined
-  const body = framed.slice(newline + 1).trim()
+  // A subagent's outcome sminos could not hand it comes to the main loop under its label (`agent_label`), then the outcome.
+  const body = framed.slice(newline + 1).trim().replace(/^\[sminos: this message is for your subagent [^\n]*\]\n/, '')
   const refused = SPAWN_REFUSED.exec(body)
   if (refused !== null) return { title: `Thread "${refused[1]}" was not started`, reason: refused[2]!.trim() }
   const unknown = SPAWN_UNKNOWN.exec(body)

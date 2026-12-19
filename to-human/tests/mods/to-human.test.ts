@@ -863,6 +863,9 @@ describe('promptRow', () => {
       '[sminos message from agent-thread-spawn id=224621e3]',
     ]) expect(failureOf({ origin: { kind: 'plugin', name: 'sminos' }, text: `${frame}\n${line}` })?.title).toBe('Thread "x" was not started')
     expect(promptRow({ origin: { kind: 'plugin' as const, name: 'sminos' }, text: `[sminos chat doperpowers 1:2 from human, owned by a@example.com → @you]\n${line}` })).not.toBe('marked')
+    // A subagent's outcome sminos could not hand it reaches the main loop under the subagent's label.
+    const label = '[sminos: this message is for your subagent a85f1c37. If it reached you instead, pass it on with MessageAgent (or SendMessage) to "a85f1c37" if it still matters]'
+    expect(failureOf(delivery(`${label}\n${line}`))?.title).toBe('Thread "x" was not started')
   })
 
   test('received agent messages are working record, even without an origin', async () => {

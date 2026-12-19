@@ -49,8 +49,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const PREVIEW_MAX = 100
 const STATUS_MAX = 160
 
-/** A sminos outcome that is no delivery: refused (there or here), not recorded, uncertain, owed with a question mark. */
-const FAILED_STATUS = /^(?:not |refused|nothing|delivery uncertain|uncertain|sent\?|failed)|refuses it|admits nothing/
+/**
+ * A sminos outcome that is no confirmed delivery: refused (there or here), not recorded, uncertain, owed with a
+ * question mark, pending behind an undelivered one, settled elsewhere unconfirmed.
+ */
+const FAILED_STATUS = /^(?:not |refused|nothing|delivery uncertain|uncertain|sent\?|failed)|refuses it|admits nothing|pending behind|could not be confirmed|failed: /
 
 export function cut(text: string, max = STATUS_MAX): string {
   const chars = Array.from(text.replace(/\s+/g, ' ').trim())
@@ -133,31 +136,41 @@ export function refusalOf(text: string): string {
 export function sayOutcomes(targets: readonly string[], text: string, verdict: SayVerdict): Recipient[] {
   const lines = text.split('\n').map((line) => line.trim()).filter((line) => line !== '' && !isDiagnostic(line))
   const recordedIn = text.split('\n').flatMap((line) => /^recorded \S+ in (.+)$/.exec(line.trim())?.[1] ?? [])
-  const matches = targets.map((raw) => addressed(raw).match)
+  // Which lines each target's label opens (an alias by its whole self, a subagent by its `.<agent id>` suffix): a target
+  // takes a line only where it opens that one line and that line no other target's.
+  const labels = targets.map((raw) => {
+    const match = addressed(raw).match
+    if (match === undefined) return undefined
+    return match.startsWith('.') ? new RegExp(`^[^\\s:]*${escaped(match)}: `) : new RegExp(`^${escaped(match)}: `)
+  })
+  const opens = labels.map((label) => (label === undefined ? [] : lines.flatMap((line, i) => (label.test(line) ? [i] : []))))
   const taken = new Set<number>()
-  const take = (match: string): string | undefined => {
-    if (matches.filter((m) => m === match).length > 1) return undefined
-    const label = match.startsWith('.') ? new RegExp(`^[^\\s:]*${escaped(match)}: `) : new RegExp(`^${escaped(match)}: `)
-    const found = lines.flatMap((line, i) => (label.test(line) ? [i] : []))
-    if (found.length !== 1) return undefined
+  const take = (at: number): string | undefined => {
+    const found = opens[at]!
+    if (found.length !== 1 || opens.filter((other) => other.includes(found[0]!)).length !== 1) return undefined
     taken.add(found[0]!)
-    return lines[found[0]!]!.slice(lines[found[0]!]!.indexOf(': ', match.length) + 2)
+    const line = lines[found[0]!]!
+    return line.slice((labels[at]!.exec(line)?.[0] ?? '').length)
   }
   const reason = verdict === 'deny' ? refusalOf(text) : verdict === 'thrown' ? cut(text) || 'no answer' : undefined
-  const sent = lines.filter((line) => line.endsWith(': sent')).length
-  const out: Recipient[] = targets.map((raw) => {
-    const { match, special, ...recipient } = addressed(raw)
+  const outcomes = lines.flatMap((line) => /^[^:]+: (.+)$/.exec(line)?.[1] ?? [])
+  const sent = outcomes.filter((outcome) => outcome === 'sent').length
+  const unconfirmed = outcomes.filter((outcome) => FAILED_STATUS.test(outcome)).length
+  const out: Recipient[] = targets.map((raw, at) => {
+    const { match: _match, special, ...recipient } = addressed(raw)
     if (reason !== undefined) return { ...recipient, status: verdict === 'thrown' ? `outcome uncertain: ${reason}` : `not sent: ${reason}`, isFailed: true }
     if (special === 'broadcast') {
-      if (verdict === 'ok') return { ...recipient, status: sent > 0 ? `sent to ${sent}` : 'recorded' }
-      if (verdict === 'partial') return { ...recipient, status: 'partly delivered: check the log', isFailed: true }
-      return sent > 0 ? { ...recipient, status: `${sent} sent` } : recipient
+      // What the lines say, each counted: a broadcast's run can exit clean beside an unconfirmed delivery, or not.
+      const counted = [sent > 0 ? `sent to ${sent}` : undefined, unconfirmed > 0 ? `${unconfirmed} not confirmed` : undefined].filter((part) => part !== undefined).join(', ')
+      if (verdict === 'partial') return { ...recipient, status: sent > 0 ? `partly delivered (${counted}): check the log` : 'not delivered: check the log', isFailed: true }
+      if (counted !== '') return { ...recipient, status: counted, ...(unconfirmed > 0 && { isFailed: true as const }) }
+      return verdict === 'ok' ? { ...recipient, status: 'recorded' } : recipient
     }
     if (special === 'log') {
       if (verdict === 'ok') return { ...recipient, status: 'noted' }
       return verdict === 'partial' ? { ...recipient, status: 'may not be noted: check the log', isFailed: true } : recipient
     }
-    const line = match === undefined ? undefined : take(match)
+    const line = take(at)
     return line === undefined ? recipient : { ...recipient, status: cut(line), ...(FAILED_STATUS.test(line) && { isFailed: true as const }) }
   })
   // One address, one line no address took (an address by short id): that line is its, and the alias it names is the
@@ -239,9 +252,10 @@ export function messageView(
   if (props.isInterrupted === true) return { state: 'interrupted', headline: headline(bare), recipients: bare, preview }
   if (props.isRunning || props.output === undefined) return { state: 'running', headline: headline(bare), recipients: bare, preview }
   if (props.isErrored) return { state: 'failed', headline: headline(bare), recipients: bare, preview, error: refusalOf(text) }
-  // The record knows whether every delivery went through; the text alone says so only where each recipient's line does.
+  // The record knows whether every delivery went through (its run's verdict, as the model was told it); the text read
+  // back cannot say so, and draws done.
   const recipients = delivery?.recipients ?? fromResult(tos, text)
-  const state = delivery?.isPartial === true || recipients.some((r) => r.isFailed === true) ? 'partial' : delivery !== undefined || recipients.every((r) => r.status !== undefined) ? 'sent' : 'done'
+  const state = delivery?.isPartial === true || recipients.some((r) => r.isFailed === true) ? 'partial' : delivery !== undefined ? 'sent' : 'done'
   return { state, headline: headline(recipients), recipients, preview }
 }
 

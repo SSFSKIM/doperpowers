@@ -28,6 +28,15 @@ describe('sayOutcomes: what sminos said of each @ address', () => {
     ])
   })
 
+  test('a line two targets open serves neither: an alias with a dot beside a subagent address ending in it', () => {
+    const out = sayOutcomes(['@lead.worker', '@doperpowers/224621e3-c23b-4219-b137-be4f443d9c73.worker'], 'lead.worker: sent', 'partial')
+    expect(out.map((r) => r.status)).toEqual([undefined, undefined])
+  })
+
+  test('outcomes sminos writes that are no confirmed delivery', () => {
+    expect(sayOutcomes(['@a', '@b'], 'a: pending behind an earlier undelivered message (failed: inbox)\nb: settled by another delivery, which could not be confirmed to have reached b', 'partial').map((r) => r.isFailed)).toEqual([true, true])
+  })
+
   test('two addresses ending in one alias get no outcome: sminos writes a project\'s lines together, not in the call\'s order', () => {
     const out = sayOutcomes(['@A/lead', '@B/rover', '@A/rover'], 'recorded 1:1 in A\nlead: sent\nrover: not recorded (refused)\nrecorded 1:2 in B\nrover: sent', 'partial')
     expect(out).toEqual([
@@ -51,7 +60,10 @@ describe('sayOutcomes: what sminos said of each @ address', () => {
     expect(sayOutcomes(['@doperpowers/224621e3-c23b-4219-b137-be4f443d9c73.a85f1c37a51205dcd'], 'recorded 2:4 in doperpowers\nagent-thread-spawn.a85f1c37a51205dcd: sent', 'ok'))
       .toEqual([{ name: 'subagent a85f1c37a51205dcd', detail: 'subagent in doperpowers', status: 'sent' }])
     expect(sayOutcomes(['@all'], 'recorded 2:5 in doperpowers\nCI-opt: sent\nux-wave: sent', 'ok')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'sent to 2' }])
-    expect(sayOutcomes(['@all'], 'recorded 2:5 in doperpowers\nCI-opt: sent\nux-wave: delivery uncertain (x)', 'partial')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'partly delivered: check the log', isFailed: true }])
+    expect(sayOutcomes(['@all'], 'recorded 2:5 in doperpowers\nCI-opt: sent\nux-wave: delivery uncertain (x)', 'partial')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'partly delivered (sent to 1, 1 not confirmed): check the log', isFailed: true }])
+    // A clean exit beside an unconfirmed delivery says so; a partial run with nothing sent is no partial delivery.
+    expect(sayOutcomes(['@all'], 'recorded 2:5 in p\na: sent\nb: sent?', 'ok')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'sent to 1, 1 not confirmed', isFailed: true }])
+    expect(sayOutcomes(['@all'], 'a: not recorded (refused)', 'partial')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'not delivered: check the log', isFailed: true }])
     expect(sayOutcomes(['@fleet/log'], 'recorded 2:6 in fleet', 'ok')).toEqual([{ name: "fleet's log", detail: 'note, wakes no one', status: 'noted' }])
     expect(sayOutcomes(['@log'], 'timed out after 120000 ms', 'thrown')).toEqual([{ name: 'the project log', detail: 'note, wakes no one', status: 'outcome uncertain: timed out after 120000 ms', isFailed: true }])
   })
@@ -61,7 +73,8 @@ describe('messageView: a row with no record of its call reads the result', () =>
   test('local answers in order only where they align, MessageAgent\'s own failure lines, and a refused @ batch', () => {
     const queued = messageView(done({ to: 'a5d804ff68753fdeb', message: 'look at L42' }, '{"success":true,"message":"Message queued for delivery to a5d804ff68753fdeb at its next tool round."}'))
     expect(queued.recipients).toEqual([{ name: 'a5d804ff68753fdeb', status: 'queued for its next tool round' }])
-    expect(queued.state).toBe('sent')
+    // Read back from text, no row claims that everything went through.
+    expect(queued.state).toBe('done')
     // Two spellings of one agent beside another: one answer each delivery, so none is pinned on a spelling.
     const deduped = messageView(done({ to: ['reviewer', 'a1', 'writer'], message: 'x' }, '{"success":true,"message":"Resuming agent a1"}\n{"success":true,"message":"Message queued for delivery to a2"}'))
     expect(deduped.recipients.map((r) => r.status)).toEqual([undefined, undefined, undefined])
