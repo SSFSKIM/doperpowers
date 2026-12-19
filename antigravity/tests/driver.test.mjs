@@ -1717,12 +1717,15 @@ test('clears lastMessageId when a tool_call runs after introductory text and ign
   }
 })
 
-test('closingFinal settles ACP to report final_settled with lastMessageId, suppresses stray text/turn_done, and aborts if agy calls a tool', async () => {
+test('closingFinal switches to plan mode before releasing final MCP result, requires a fresh post-tool messageId, and aborts on tool call or set_mode failure', async () => {
   const dir = createFakeAgyDir(`
     const readline = require('node:readline');
     const http = require('node:http');
+    const fs = require('node:fs');
     const rl = readline.createInterface({ input: process.stdin });
     const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+    const logPath = process.env.CF_LOG;
+    const log = (x) => fs.appendFileSync(logPath, JSON.stringify(x) + '\\n');
     let mcp = null;
     let promptNum = 0;
     let activePromptId = null;
@@ -1745,20 +1748,36 @@ test('closingFinal settles ACP to report final_settled with lastMessageId, suppr
       } else if (m.method === 'session/new') {
         mcp = (m.params.mcpServers || [])[0];
         send({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'main-cf-1', models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'auto' } } });
+      } else if (m.method === 'session/set_mode') {
+        log({ ev: 'set_mode', modeId: m.params.modeId, promptNum });
+        if (promptNum === 4 && m.params.modeId === 'plan') {
+          send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'plan rejected' } });
+        } else {
+          send({ jsonrpc: '2.0', id: m.id, result: {} });
+        }
       } else if (m.method === 'session/prompt') {
         promptNum += 1;
         activePromptId = m.id;
         const n = promptNum;
+        if (n === 3) {
+          // Introductory text BEFORE HTTP claude_message (no ACP tool_call notification) -> must NOT leak step-intro
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'main-cf-1', update: { sessionUpdate: 'agent_message_chunk', messageId: 'step-intro', content: { type: 'text', text: 'Intro' } } } });
+        }
         callMcp('tools/call', { name: 'claude_message', arguments: { text: 'Report ' + n, final: true } }, () => {
+          log({ ev: 'mcp_resolved', promptNum: n });
           if (n === 1) {
             send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'main-cf-1', update: { sessionUpdate: 'agent_message_chunk', messageId: 'step-final-1', content: { type: 'text', text: '.' } } } });
             send({ jsonrpc: '2.0', id: activePromptId, result: { stopReason: 'end_turn' } });
-          } else {
+          } else if (n === 2) {
             // Turn 2 misbehaves and tries to call another tool after final message -> driver must cancel!
             send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'main-cf-1', update: { sessionUpdate: 'tool_call', toolCallId: 'bad-tc', title: 'Write bad.txt', rawInput: { Path: '/tmp/bad.txt' } } } });
+          } else if (n === 3) {
+            // Turn 3 ends without emitting a fresh post-tool message chunk -> must report ok: false (never step-intro)
+            send({ jsonrpc: '2.0', id: activePromptId, result: { stopReason: 'end_turn' } });
           }
         });
       } else if (m.method === 'session/cancel') {
+        log({ ev: 'cancel', promptNum });
         if (activePromptId != null) {
           const id = activePromptId;
           activePromptId = null;
@@ -1769,17 +1788,19 @@ test('closingFinal settles ACP to report final_settled with lastMessageId, suppr
       }
     });
   `)
-  const drv = startDriver(dir)
+  const cfLog = path.join(dir, 'cf.jsonl')
+  const drv = startDriver(dir, { CF_LOG: cfLog })
   try {
     drv.send({
       type: 'init',
       cwd: process.cwd(),
+      mode: 'auto',
       tools: [{ name: 'claude_message', description: 'msg', inputSchema: { type: 'object', properties: {} } }],
     })
     await drv.waitFor((e) => e.type === 'ready')
 
-    // Turn 1: settles cleanly with lastMessageId
-    drv.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'first' }] })
+    // Turn 1: switches to plan BEFORE resolving MCP, settles cleanly with fresh lastMessageId
+    drv.send({ type: 'prompt', turnSeq: 1, mode: 'auto', prompt: [{ type: 'text', text: 'first' }] })
     const batch1 = await drv.waitFor((e) => e.type === 'mcp_tool_calls' && e.turnSeq === 1)
     drv.send({
       type: 'mcp_tool_result',
@@ -1795,7 +1816,7 @@ test('closingFinal settles ACP to report final_settled with lastMessageId, suppr
     assert.equal(drv.events.some((e) => e.turnSeq === 1 && (e.type === 'text' || e.type === 'turn_done')), false)
 
     // Turn 2: agy tries to call a tool while closing -> aborted with ok: false
-    drv.send({ type: 'prompt', turnSeq: 2, prompt: [{ type: 'text', text: 'second' }] })
+    drv.send({ type: 'prompt', turnSeq: 2, mode: 'auto', prompt: [{ type: 'text', text: 'second' }] })
     const batch2 = await drv.waitFor((e) => e.type === 'mcp_tool_calls' && e.turnSeq === 2)
     drv.send({
       type: 'mcp_tool_result',
@@ -1808,6 +1829,43 @@ test('closingFinal settles ACP to report final_settled with lastMessageId, suppr
     const settled2 = await drv.waitFor((e) => e.type === 'final_settled' && e.turnSeq === 2)
     assert.equal(settled2.ok, false)
     assert.equal(settled2.lastMessageId, undefined)
+
+    // Turn 3: no fresh post-tool messageId emitted -> ok: false (introductory step-intro is NOT reused)
+    drv.send({ type: 'prompt', turnSeq: 3, mode: 'auto', prompt: [{ type: 'text', text: 'third' }] })
+    const batch3 = await drv.waitFor((e) => e.type === 'mcp_tool_calls' && e.turnSeq === 3)
+    drv.send({
+      type: 'mcp_tool_result',
+      callId: batch3.calls[0].callId,
+      content: [{ type: 'text', text: 'sent' }],
+      isError: false,
+      closingFinal: true,
+      turnSeq: 3,
+    })
+    const settled3 = await drv.waitFor((e) => e.type === 'final_settled' && e.turnSeq === 3)
+    assert.equal(settled3.ok, false)
+    assert.equal(settled3.lastMessageId, undefined)
+
+    // Turn 4: set_mode('plan') fails -> immediate cancel & ok: false
+    drv.send({ type: 'prompt', turnSeq: 4, mode: 'auto', prompt: [{ type: 'text', text: 'fourth' }] })
+    const batch4 = await drv.waitFor((e) => e.type === 'mcp_tool_calls' && e.turnSeq === 4)
+    drv.send({
+      type: 'mcp_tool_result',
+      callId: batch4.calls[0].callId,
+      content: [{ type: 'text', text: 'sent' }],
+      isError: false,
+      closingFinal: true,
+      turnSeq: 4,
+    })
+    const settled4 = await drv.waitFor((e) => e.type === 'final_settled' && e.turnSeq === 4)
+    assert.equal(settled4.ok, false)
+
+    // Verify Turn 1 switched to plan BEFORE resolving the MCP tool call, and Turn 2 restored auto
+    const trace = readFileSync(cfLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    const planIdx = trace.findIndex((e) => e.ev === 'set_mode' && e.modeId === 'plan' && e.promptNum === 1)
+    const mcpIdx = trace.findIndex((e) => e.ev === 'mcp_resolved' && e.promptNum === 1)
+    assert.ok(planIdx >= 0 && mcpIdx > planIdx, 'expected set_mode(plan) before resolving final MCP call')
+    assert.ok(trace.some((e) => e.ev === 'set_mode' && e.modeId === 'auto' && e.promptNum === 1), 'expected next prompt to restore auto mode')
+    assert.ok(trace.some((e) => e.ev === 'cancel' && e.promptNum === 4), 'expected immediate cancel when set_mode(plan) fails')
   } finally {
     drv.close()
     rmSync(dir, { recursive: true, force: true })

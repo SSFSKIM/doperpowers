@@ -2830,7 +2830,38 @@ describe('antigravity main-session Neon ACP', () => {
     await hTrunc.fire('turn.complete', { turnId: 'tr2', reason: 'answer' })
     expect(truncPrompts[1]!.map(b => b.text ?? '').join('\n')).toContain('Contents of /repo/old/CLAUDE.md:\n\nOLD RULE')
     expect(isInstructionFileInContext('/repo/old/CLAUDE.md', null, new Set())).toBe(false)
-    expect(isInstructionFileInContext('/repo/root/CLAUDE.md', null, new Set(['Contents of /repo/root/CLAUDE.md']))).toBe(true)
+    // Part C: quoted `Contents of <path>:` in ordinary user prose must NOT suppress collectNestedMemory
+    const hQuoted = makeMainHarness({
+      initialModel: MAIN_NEON_MODEL_ID,
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'I saw this line in logs:\nContents of /repo/quoted/CLAUDE.md:\nplease inspect /repo/quoted/a.ts' }] }],
+      ancestors: req =>
+        req.of?.startsWith('/repo/quoted/')
+          ? [{ dir: '/repo/quoted', name: 'CLAUDE.md', content: 'QUOTED RULE', parts: [{ path: '/repo/quoted/CLAUDE.md', content: 'QUOTED RULE' }] }]
+          : [],
+    })
+    await hQuoted.fire('session.start', { isInteractive: true })
+    const quotedPrompts: Array<Array<{ type: string; text?: string }>> = []
+    hQuoted.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        hQuoted.pushDriverEvent({ type: 'ready', sessionId: 'acp-sw-quoted', resumed: false })
+      } else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        quotedPrompts.push(cmd.prompt as Array<{ type: string; text?: string }>)
+        hQuoted.pushDriverEvent({ type: 'prompt_active', turnSeq })
+        if (quotedPrompts.length === 1) {
+          hQuoted.pushDriverEvent({ type: 'agy_tool_start', turnSeq, toolCallId: 'q1', title: 'File quoted/a.ts', paths: ['/repo/quoted/a.ts'] })
+        }
+        hQuoted.pushDriverEvent({ type: 'text', turnSeq, text: 'Ok' })
+        hQuoted.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+      }
+    })
+    await hQuoted.runTurnStep({ turnId: 'q1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    await hQuoted.fire('turn.complete', { turnId: 'q1', reason: 'answer' })
+    hQuoted.currentMessages.push({ role: 'assistant', content: [{ type: 'text', text: 'Ok' }] })
+    hQuoted.currentMessages.push({ role: 'user', content: [{ type: 'text', text: 'Next' }] })
+    await hQuoted.runTurnStep({ turnId: 'q2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 3 })
+    await hQuoted.fire('turn.complete', { turnId: 'q2', reason: 'answer' })
+    expect(quotedPrompts[1]!.map(b => b.text ?? '').join('\n')).toContain('Contents of /repo/quoted/CLAUDE.md:\n\nQUOTED RULE')
   })
 
   test('to-human claude_message(final: true) settles ACP to record a /rewind checkpoint and falls back on failed settle', async () => {
@@ -2863,10 +2894,15 @@ describe('antigravity main-session Neon ACP', () => {
         turnNum += 1
         const turnSeq = cmd.turnSeq as number
         if (turnNum === 1) {
+          // Batch an interim claude_message alongside the final one to verify BOTH are answered
+          // and only the last result carries closingFinal: true.
           h.pushDriverEvent({
             type: 'mcp_tool_calls',
             turnSeq,
-            calls: [{ callId: 'm_final_1', name: 'claude_message', arguments: { text: 'Turn 1 delivered', final: true } }],
+            calls: [
+              { callId: 'm_interim_1', name: 'claude_message', arguments: { text: 'Interim update' } },
+              { callId: 'm_final_1', name: 'claude_message', arguments: { text: 'Turn 1 delivered', final: true } },
+            ],
           })
         } else {
           h.pushDriverEvent({
@@ -2885,21 +2921,32 @@ describe('antigravity main-session Neon ACP', () => {
       }
     })
 
-    // Turn 1: Neon calls claude_message(final: true); to-human short-circuits and fires turn.complete.
+    // Turn 1: Neon calls interim + final claude_message in one batch; to-human short-circuits and fires turn.complete.
     const s1 = await h.runTurnStep({ turnId: 'th1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
-    const tc1 = s1.chunks.find(c => c.kind === 'tool')
-    const id1 = tc1 && tc1.kind === 'tool' ? tc1.id : ''
+    const toolChunks1 = s1.chunks.filter((c): c is Extract<TurnStepChunk, { kind: 'tool' }> => c.kind === 'tool')
+    expect(toolChunks1.length).toBe(2)
+    const idInterim = toolChunks1[0]!.id
+    const id1 = toolChunks1[1]!.id
     h.currentMessages.push({
       role: 'assistant',
-      content: [{ type: 'tool_use', id: id1, name: 'mcp__to-human__message', input: { text: 'Turn 1 delivered', final: true } }],
+      content: [
+        { type: 'tool_use', id: idInterim, name: 'mcp__to-human__message', input: { text: 'Interim update' } },
+        { type: 'tool_use', id: id1, name: 'mcp__to-human__message', input: { text: 'Turn 1 delivered', final: true } },
+      ],
     })
     h.currentMessages.push({
       role: 'user',
-      content: [{ type: 'tool_result', tool_use_id: id1, content: 'sent', is_error: false }],
+      content: [
+        { type: 'tool_result', tool_use_id: idInterim, content: 'sent', is_error: false },
+        { type: 'tool_result', tool_use_id: id1, content: 'sent', is_error: false },
+      ],
     })
     await h.fire('turn.complete', { turnId: 'th1', reason: 'answer' })
 
+    const resInterim = h.sentToDriver.find(c => c.type === 'mcp_tool_result' && c.callId === 'm_interim_1')
     const res1 = h.sentToDriver.find(c => c.type === 'mcp_tool_result' && c.callId === 'm_final_1')
+    expect(resInterim).toMatchObject({ callId: 'm_interim_1', isError: false })
+    expect(resInterim?.closingFinal).toBeUndefined()
     expect(res1).toMatchObject({ closingFinal: true, turnSeq: 1, isError: false })
     expect(h.sentToDriver.some(c => c.type === 'cancel')).toBe(false)
 
@@ -2942,12 +2989,19 @@ describe('antigravity main-session Neon ACP', () => {
   })
 
   test('forwards --add-dir and runtime /add-dir (classic.DirectoryAdded) as ACP additionalDirectories and walks nested CLAUDE.md inside them', async () => {
+    // Only env_info_simple is read from composedSections (plugin sections quoting examples are ignored),
+    // and historical # Environment reminders are not unioned when env_info_simple is present.
     const parsed = extractAdditionalDirectories(
       [
         {
           id: 'env_info_simple',
           scope: 'session',
           text: '# Environment\n - Primary working directory: /repo\n - Additional working directories:\n  - /extra/b/\n  - /extra/a\n  - /repo\n - Platform: darwin',
+        },
+        {
+          id: 'some-plugin:docs',
+          scope: 'session',
+          text: 'Example:\n - Additional working directories:\n  - /fake/quoted',
         },
       ],
       [
@@ -2956,7 +3010,7 @@ describe('antigravity main-session Neon ACP', () => {
           content: [
             {
               type: 'text',
-              text: '<system-reminder>\n# Environment\n - Additional working directories:\n  - /extra/c\n</system-reminder>',
+              text: '<system-reminder>\n# Environment\n - Additional working directories:\n  - /stale/from-history\n</system-reminder>',
             },
           ],
         },
@@ -2964,7 +3018,28 @@ describe('antigravity main-session Neon ACP', () => {
       '/repo',
       new Set(['/extra/d/']),
     )
-    expect(parsed).toEqual(['/extra/a', '/extra/b', '/extra/c', '/extra/d'])
+    expect(parsed).toEqual(['/extra/a', '/extra/b', '/extra/d'])
+
+    // Fallback when env_info_simple is absent uses ONLY the latest # Environment reminder.
+    const fallbackParsed = extractAdditionalDirectories(
+      null,
+      [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: '<system-reminder>\n# Environment\n - Additional working directories:\n  - /stale/old\n</system-reminder>' },
+          ],
+        },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: '<system-reminder>\n# Environment\n - Additional working directories:\n  - /current/one\n</system-reminder>' },
+          ],
+        },
+      ],
+      '/repo',
+    )
+    expect(fallbackParsed).toEqual(['/current/one'])
 
     const h = makeMainHarness({
       cwd: '/repo',
@@ -2973,13 +3048,13 @@ describe('antigravity main-session Neon ACP', () => {
         {
           id: 'env_info_simple',
           scope: 'session',
-          text: '# Environment\n - Additional working directories:\n  - /extra/one\n - Platform: darwin',
+          text: '# Environment\n - Additional working directories:\n  - /repo/packages/app\n  - /extra/two\n  - /extra/two/sub\n - Platform: darwin',
         },
       ],
       apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'Start' }] }],
       ancestors: req =>
-        req.of?.startsWith('/extra/two/pkg/')
-          ? [{ dir: '/extra/two/pkg', name: 'CLAUDE.md', content: 'EXTRA TWO RULE', parts: [{ path: '/extra/two/pkg/CLAUDE.md', content: 'EXTRA TWO RULE' }] }]
+        req.of?.startsWith('/extra/two/sub/')
+          ? [{ dir: '/extra/two/sub', name: 'CLAUDE.md', content: 'EXTRA TWO RULE', parts: [{ path: '/extra/two/sub/CLAUDE.md', content: 'EXTRA TWO RULE' }] }]
           : [],
     })
     await h.fire('session.start', { isInteractive: true })
@@ -2992,7 +3067,13 @@ describe('antigravity main-session Neon ACP', () => {
         const turnSeq = cmd.turnSeq as number
         h.pushDriverEvent({ type: 'prompt_active', turnSeq })
         if (turnCount === 2) {
-          h.pushDriverEvent({ type: 'agy_tool_start', turnSeq, toolCallId: 'e1', title: 'File x.ts', paths: ['/extra/two/pkg/x.ts'] })
+          h.pushDriverEvent({
+            type: 'agy_tool_start',
+            turnSeq,
+            toolCallId: 'e1',
+            title: 'File x.ts',
+            paths: ['/repo/packages/app/src/a.ts', '/extra/two/sub/x.ts'],
+          })
         }
         h.pushDriverEvent({ type: 'text', turnSeq, text: 'OK' })
         h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
@@ -3002,30 +3083,48 @@ describe('antigravity main-session Neon ACP', () => {
     await h.runTurnStep({ turnId: 'ad1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
     await h.fire('turn.complete', { turnId: 'ad1', reason: 'answer' })
 
-    // Runtime /add-dir triggers classic.DirectoryAdded, which restarts driver + resumes the same ACP session with both dirs
-    await h.fire('classic.DirectoryAdded', { directory: '/extra/two/', source: 'slash_command' })
+    // Runtime /add-dir triggers classic.DirectoryAdded, which restarts driver + resumes the same ACP session
+    await h.fire('classic.DirectoryAdded', { directory: '/extra/three/', source: 'slash_command' })
     h.currentMessages.push({ role: 'assistant', content: [{ type: 'text', text: 'OK' }] })
-    h.currentMessages.push({ role: 'user', content: [{ type: 'text', text: 'Inspect extra two' }] })
+    h.currentMessages.push({ role: 'user', content: [{ type: 'text', text: 'Inspect overlapping roots' }] })
     await h.runTurnStep({ turnId: 'ad2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 3 })
     await h.fire('turn.complete', { turnId: 'ad2', reason: 'answer' })
 
     const inits = h.sentToDriver.filter(c => c.type === 'init')
     expect(inits.length).toBe(2)
-    expect(inits[0]!.additionalDirectories).toEqual(['/extra/one'])
-    expect(inits[1]!.additionalDirectories).toEqual(['/extra/one', '/extra/two'])
+    expect(inits[0]!.additionalDirectories).toEqual(['/extra/two', '/extra/two/sub', '/repo/packages/app'])
+    expect(inits[1]!.additionalDirectories).toEqual(['/extra/three', '/extra/two', '/extra/two/sub', '/repo/packages/app'])
     expect(inits[1]!.resumeSessionId).toBe('acp-adddir-1')
-    expect(h.ancestorCalls.some(c => c.of === '/extra/two/pkg/x.ts' && c.below === '/extra/two')).toBe(true)
+    // Overlapping root inside cwd keeps cwd boundary; overlapping additional roots keep outermost boundary
+    expect(h.ancestorCalls.some(c => c.of === '/repo/packages/app/src/a.ts' && c.below === '/repo')).toBe(true)
+    expect(h.ancestorCalls.some(c => c.of === '/extra/two/sub/x.ts' && c.below === '/extra/two')).toBe(true)
   })
 
-  test('passes active effort into Neon /compact fork and reset_session (with CLAUDE_CODE_EFFORT_LEVEL fallback)', async () => {
+  test('passes active effort into Neon /compact fork, reset_session, and side forks without output_config.effort', async () => {
+    const sideBodies: Array<Record<string, unknown>> = []
     const h = makeMainHarness({
       initialModel: MAIN_NEON_MODEL_ID,
       apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'Do deep work' }] }],
+      httpFetch: async (_url, init) => {
+        sideBodies.push(JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>)
+        return {
+          status: 200,
+          ok: true,
+          headers: { 'content-type': 'application/json' },
+          text: JSON.stringify({ ok: true, text: 'Side answer' }),
+        }
+      },
     })
     await h.fire('session.start', { isInteractive: true })
     h.setDriverHandler(cmd => {
-      if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-eff-1', resumed: false })
-      else if (cmd.type === 'prompt') {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({
+          type: 'ready',
+          sessionId: 'acp-eff-1',
+          resumed: false,
+          control: { url: 'http://127.0.0.1:9/control', token: 'ctl' },
+        })
+      } else if (cmd.type === 'prompt') {
         const turnSeq = cmd.turnSeq as number
         h.pushDriverEvent({ type: 'text', turnSeq, text: 'Done' })
         h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
@@ -3037,6 +3136,20 @@ describe('antigravity main-session Neon ACP', () => {
     })
     await h.runTurnStep({ turnId: 'ef1', index: 0, model: MAIN_NEON_MODEL_ID, effort: 'xhigh', messageCount: 1 })
     await h.fire('turn.complete', { turnId: 'ef1', reason: 'answer' })
+
+    // Engine side request with NO output_config.effort must still pass active modelId (gemini-4-neon-xhigh)
+    await h.fire('http.fetch', {
+      url: 'https://api.anthropic.com/v1/messages',
+      init: {
+        method: 'POST',
+        body: JSON.stringify({
+          model: MAIN_NEON_MODEL_ID,
+          messages: [{ role: 'user', content: 'Quick /btw question' }],
+        }),
+      },
+    })
+    expect(sideBodies[0]?.modelId).toBe('gemini-4-neon-xhigh')
+
     await h.fire('session.compact', { trigger: 'manual', messages: [] })
 
     const compactCmd = h.sentToDriver.find(c => c.type === 'compact')

@@ -475,9 +475,10 @@ function parseAdditionalDirsFromText(text: string): string[] {
 }
 
 /**
- * Collects Claude Code's additional working directories (`--add-dir` / `/add-dir`) from
- * `prompt.compose` (`env_info_simple`), `# Environment` bootstrap reminders, and runtime
- * `DirectoryAdded` hooks. Excludes `cwd`, deduplicates, and sorts deterministically.
+ * Collects Claude Code's additional working directories (`--add-dir` / `/add-dir`) from the
+ * engine's `env_info_simple` section (falling back to only the latest `# Environment` bootstrap
+ * reminder when `env_info_simple` is absent), plus runtime `DirectoryAdded` hooks. Excludes
+ * `cwd`, deduplicates, and sorts deterministically.
  */
 export function extractAdditionalDirectories(
   composedSections: readonly PromptComposeSection[] | null | undefined,
@@ -491,17 +492,31 @@ export function extractAdditionalDirectories(
     const norm = normalizeDirPath(dir)
     if (norm && norm !== normCwd) found.add(norm)
   }
+  let sawEnvSection = false
   for (const s of composedSections ?? []) {
-    if (!s || typeof s.text !== 'string') continue
+    if (!s || s.id !== 'env_info_simple' || typeof s.text !== 'string') continue
+    sawEnvSection = true
     for (const d of parseAdditionalDirsFromText(s.text)) add(d)
   }
-  for (const msg of messages) {
-    if (msg.role !== 'user') continue
-    for (const block of msg.content) {
-      if (block.type !== 'text' || typeof block.text !== 'string') continue
-      const inner = unwrapSingleSystemReminder(block.text)
-      if (!inner || !/^# Environment\b/i.test(inner)) continue
-      for (const d of parseAdditionalDirsFromText(inner)) add(d)
+  if (!sawEnvSection) {
+    // Fallback when prompt.compose did not supply env_info_simple: use ONLY the latest
+    // # Environment bootstrap reminder so historical reminders from resumed turns never leak.
+    let latestEnvInner: string | null = null
+    for (let i = messages.length - 1; i >= 0 && latestEnvInner === null; i--) {
+      const msg = messages[i]
+      if (!msg || msg.role !== 'user') continue
+      for (let j = msg.content.length - 1; j >= 0; j--) {
+        const block = msg.content[j]
+        if (!block || block.type !== 'text' || typeof block.text !== 'string') continue
+        const inner = unwrapSingleSystemReminder(block.text)
+        if (inner && /^# Environment\b/i.test(inner)) {
+          latestEnvInner = inner
+          break
+        }
+      }
+    }
+    if (latestEnvInner) {
+      for (const d of parseAdditionalDirsFromText(latestEnvInner)) add(d)
     }
   }
   for (const d of extraDirs ?? []) add(d)
@@ -1421,11 +1436,26 @@ function extractToolResultTextForHandoff(raw: unknown): string {
   return parts.join('\n').trim()
 }
 
+function recordNestedReminderCandidate(
+  text: string,
+  candidates?: Map<string, string>,
+): void {
+  if (!candidates) return
+  const inner = unwrapSingleSystemReminder(text)
+  if (!inner || !isNestedMemoryReminderInner(inner)) return
+  const paths = extractNestedMemoryPathsFromText(inner)
+  const full = text.trim()
+  for (const p of paths) {
+    if (full) candidates.set(p, full)
+  }
+}
+
 function extractHandoffMessageText(
   msg: { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] },
   succeededToolIds: ReadonlySet<string>,
   toolNameById?: ReadonlyMap<string, string>,
   skipCompactionSummary = false,
+  nestedCandidatesOut?: Map<string, string>,
 ): string {
   const parts: string[] = []
   let hasDeliveredReport = false
@@ -1472,6 +1502,9 @@ function extractHandoffMessageText(
       ) {
         continue
       }
+      if (reminderInner !== null && isNestedMemoryReminderInner(reminderInner)) {
+        recordNestedReminderCandidate(block.text, nestedCandidatesOut)
+      }
       const trimmed = block.text.trim()
       if (!trimmed) continue
       if (skipCompactionSummary && COMPACTION_SUMMARY_RE.test(trimmed)) continue
@@ -1496,9 +1529,11 @@ function appendContentBlockToPrompt(
   out: AcpPromptBlock[],
   injectedBootstrap?: InjectedBootstrapState,
   forwardedBootstrapOut?: Set<string>,
+  nestedCandidatesOut?: Map<string, string>,
 ): void {
   if (block.type === 'text' && typeof block.text === 'string') {
     if (shouldKeepTextBlockInPrompt(block.text, injectedBootstrap, forwardedBootstrapOut)) {
+      recordNestedReminderCandidate(block.text, nestedCandidatesOut)
       out.push({ type: 'text', text: block.text })
     }
     return
@@ -1522,10 +1557,12 @@ function appendToolResultToPrompt(
   out: AcpPromptBlock[],
   injectedBootstrap?: InjectedBootstrapState,
   forwardedBootstrapOut?: Set<string>,
+  nestedCandidatesOut?: Map<string, string>,
 ): void {
   const raw = block.content
   if (typeof raw === 'string') {
     if (shouldKeepTextBlockInPrompt(raw, injectedBootstrap, forwardedBootstrapOut)) {
+      recordNestedReminderCandidate(raw, nestedCandidatesOut)
       out.push({ type: 'text', text: raw })
     }
     return
@@ -1535,7 +1572,7 @@ function appendToolResultToPrompt(
     if (!item || typeof item !== 'object') continue
     const rec = item as Record<string, unknown>
     if (rec.type === 'text' || rec.type === 'image') {
-      appendContentBlockToPrompt(rec, out, injectedBootstrap, forwardedBootstrapOut)
+      appendContentBlockToPrompt(rec, out, injectedBootstrap, forwardedBootstrapOut, nestedCandidatesOut)
     } else if (typeof rec.type === 'string') {
       out.push({ type: 'text', text: `[attached non-text block: ${rec.type}]` })
     }
@@ -1639,6 +1676,7 @@ export function buildHandoffBlocks(
   maxChars: number,
   includeUserOnly = false,
   skipCompactionSummary = false,
+  nestedCandidatesOut?: Map<string, string>,
 ): AcpPromptBlock[] {
   const blocks: AcpPromptBlock[] = []
   let from = startIdx
@@ -1675,7 +1713,7 @@ export function buildHandoffBlocks(
   }
   const lines: string[] = []
   for (const msg of slice) {
-    const text = extractHandoffMessageText(msg, succeededToolIds, toolNameById, stripSummaryInSlice)
+    const text = extractHandoffMessageText(msg, succeededToolIds, toolNameById, stripSummaryInSlice, nestedCandidatesOut)
     if (!text) continue
     const label = msg.role === 'user' ? 'User' : 'Assistant'
     lines.push(`${label}: ${text}`)
@@ -1699,6 +1737,7 @@ export function extractLatestUserPromptBlocks(
   injectedBootstrap?: InjectedBootstrapState,
   forwardedBootstrapOut?: Set<string>,
   skipCompactionSummaryInPrompt = false,
+  nestedCandidatesOut?: Map<string, string>,
 ): AcpPromptBlock[] {
   let lastUserIdx = -1
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -1735,7 +1774,17 @@ export function extractLatestUserPromptBlocks(
   // compaction summary stands in for earlier turns, prepend them so Neon has continuity.
   const startIdx = Math.max(0, Math.min(lastSyncedMsgCount, promptUserIdx))
   if (includeHandoff && promptUserIdx > startIdx) {
-    blocks.push(...buildHandoffBlocks(messages, startIdx, promptUserIdx, HANDOFF_MAX_CHARS, false, skipCompactionSummaryInPrompt))
+    blocks.push(
+      ...buildHandoffBlocks(
+        messages,
+        startIdx,
+        promptUserIdx,
+        HANDOFF_MAX_CHARS,
+        false,
+        skipCompactionSummaryInPrompt,
+        nestedCandidatesOut,
+      ),
+    )
   }
 
   const promptMsg = messages[promptUserIdx]
@@ -1762,9 +1811,9 @@ export function extractLatestUserPromptBlocks(
         continue
       }
       if (block.type === 'tool_result') {
-        appendToolResultToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
+        appendToolResultToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut, nestedCandidatesOut)
       } else {
-        appendContentBlockToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
+        appendContentBlockToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut, nestedCandidatesOut)
       }
     }
   }
@@ -1774,9 +1823,9 @@ export function extractLatestUserPromptBlocks(
     if (!resMsg) continue
     for (const block of resMsg.content) {
       if (block.type === 'tool_result') {
-        appendToolResultToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
+        appendToolResultToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut, nestedCandidatesOut)
       } else {
-        appendContentBlockToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
+        appendContentBlockToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut, nestedCandidatesOut)
       }
     }
   }
@@ -1788,6 +1837,7 @@ export function extractTrailingUserSteerBlocks(
   messages: readonly ApiMessage[],
   injectedBootstrap?: InjectedBootstrapState,
   forwardedBootstrapOut?: Set<string>,
+  nestedCandidatesOut?: Map<string, string>,
 ): AcpPromptBlock[] {
   let lastAssistantIdx = -1
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -1803,6 +1853,7 @@ export function extractTrailingUserSteerBlocks(
     for (const block of msg.content) {
       if (block.type === 'text' && typeof block.text === 'string') {
         if (shouldKeepTextBlockInPrompt(block.text, injectedBootstrap, forwardedBootstrapOut)) {
+          recordNestedReminderCandidate(block.text, nestedCandidatesOut)
           blocks.push({ type: 'text', text: block.text })
         }
       } else if (block.type === 'image' && block.source && typeof block.source === 'object') {
@@ -2769,43 +2820,61 @@ async function handleMainTurnComplete(
 
   // If to-human short-circuited the turn after claude_message(final: true), confirm delivery
   // strictly from the recorded tool_result — never fabricate 'sent' from the turn end reason.
-  // When delivered normally (not aborted), let agy settle the turn briefly under a no-tools
-  // closing guard so it produces a final messageId and /rewind can fork at this turn.
+  // Complete EVERY dispatched call in the batch (e.g. an interim message batched with the final
+  // one) so activeMcpBatch empties, and mark only the last result as closingFinal so agy can
+  // settle under Plan mode and record a real ACP messageId checkpoint for per-turn /rewind.
   if (turn.pendingFinalMessage && state.driverToken) {
-    const { callId, toolUseId } = turn.pendingFinalMessage
+    const pendingFinal = turn.pendingFinalMessage
     turn.pendingFinalMessage = null
-    const found = extractToolResultsFromMessages(apiMessages, new Set([toolUseId]))
-    const recorded = found.get(toolUseId)
-    const delivered = isRecordedMessageDelivered(recorded)
-    const content: McpContentBlock[] = recorded
-      ? recorded.content
-      : [
-          {
-            type: 'text',
-            text:
-              reason === 'aborted'
-                ? 'Turn aborted before message delivery was confirmed'
-                : 'Message tool result not recorded',
-          },
-        ]
-    const shouldSettle = delivered && reason !== 'aborted'
-    const envelope = {
-      type: 'mcp_tool_result',
-      callId,
-      isError: !delivered,
-      ...(shouldSettle ? { closingFinal: true, turnSeq: turn.turnSeq } : {}),
+    const batch =
+      turn.dispatchedCalls.length > 0
+        ? turn.dispatchedCalls.splice(0)
+        : [
+            {
+              callId: pendingFinal.callId,
+              toolUseId: pendingFinal.toolUseId,
+              mcpName: 'claude_message',
+              claudeToolName: 'mcp__to-human__message',
+              isFinalToHumanMessage: true,
+            },
+          ]
+    const found = extractToolResultsFromMessages(apiMessages, new Set(batch.map(d => d.toolUseId)))
+    const finalRecorded = found.get(pendingFinal.toolUseId)
+    const finalDelivered = isRecordedMessageDelivered(finalRecorded)
+    const shouldSettle = finalDelivered && reason !== 'aborted'
+    let sentAllOk = true
+    for (let i = 0; i < batch.length; i++) {
+      const item = batch[i]!
+      const recorded = found.get(item.toolUseId)
+      const delivered = isRecordedMessageDelivered(recorded)
+      const content: McpContentBlock[] = recorded
+        ? recorded.content
+        : [
+            {
+              type: 'text',
+              text:
+                reason === 'aborted'
+                  ? 'Turn aborted before message delivery was confirmed'
+                  : 'Message tool result not recorded',
+            },
+          ]
+      const isLast = i === batch.length - 1
+      const envelope = {
+        type: 'mcp_tool_result',
+        callId: item.callId,
+        isError: !delivered,
+        ...(shouldSettle && isLast ? { closingFinal: true, turnSeq: turn.turnSeq } : {}),
+      }
+      try {
+        await sendDriverCommand($, state, {
+          ...envelope,
+          content: boundMcpContentForIpc(content, IPC_MAX_BYTES, envelope),
+        })
+      } catch {
+        sentAllOk = false
+      }
     }
-    let sentOk = false
-    try {
-      await sendDriverCommand($, state, {
-        ...envelope,
-        content: boundMcpContentForIpc(content, IPC_MAX_BYTES, envelope),
-      })
-      sentOk = true
-    } catch {
-      // ignore
-    }
-    if (shouldSettle && sentOk && state.activeTurn === turn && state.driverToken) {
+    if (shouldSettle && sentAllOk && state.activeTurn === turn && state.driverToken) {
       try {
         while (state.activeTurn === turn) {
           const ev = await readNextDriverEvent($, state)
@@ -3279,13 +3348,14 @@ async function* runMainNeonTurnStep(
     hasDate: state.injectedDateFromContext,
   })
   const newlyForwardedBootstrap = new Set<string>()
+  const nestedReminderCandidates = new Map<string, string>()
 
   // Start Neon on the first step it actually receives for this turnId (even if e.index > 0
   // because an outer hook like sminos bridge-media handled step 0 with a synthetic Read).
   const isFirstStepForTurn = !state.activeTurn || state.activeTurn.turnId !== e.turnId
   const trailingSteerBlocks = isFirstStepForTurn
     ? []
-    : extractTrailingUserSteerBlocks(messages, getInjectedBootstrap(), newlyForwardedBootstrap)
+    : extractTrailingUserSteerBlocks(messages, getInjectedBootstrap(), newlyForwardedBootstrap, nestedReminderCandidates)
   const shouldStartFreshPrompt =
     isFirstStepForTurn ||
     (state.activeTurn !== null && state.activeTurn.done && trailingSteerBlocks.length > 0)
@@ -3316,6 +3386,7 @@ async function* runMainNeonTurnStep(
           getInjectedBootstrap(),
           newlyForwardedBootstrap,
           state.hasCompactionSummaryInSystemPrompt,
+          nestedReminderCandidates,
         )
       : trailingSteerBlocks
     state.resumedOnInit = false
@@ -3366,12 +3437,13 @@ async function* runMainNeonTurnStep(
       for (const txt of newlyForwardedBootstrap) {
         state.injectedBootstrapTexts.add(txt)
       }
-      // Record nested CLAUDE.md paths that actually survived handoff/IPC bounding into the sent prompt
-      // so collectNestedMemory won't duplicate them, while still loading any truncated away.
-      for (const block of promptBlocks) {
-        if (block.type === 'text') {
-          for (const p of extractNestedMemoryPathsFromText(block.text)) {
-            state.injectedNestedMemory.add(p)
+      // Record nested CLAUDE.md paths ONLY when a genuine nested <system-reminder> survived
+      // handoff and IPC bounding completely intact (never from quoted prose or truncated blocks).
+      if (nestedReminderCandidates.size > 0) {
+        const sentTexts = promptBlocks.filter((b): b is { type: 'text'; text: string } => b.type === 'text').map(b => b.text)
+        for (const [filePath, fullReminder] of nestedReminderCandidates) {
+          if (sentTexts.some(t => t.includes(fullReminder))) {
+            state.injectedNestedMemory.add(filePath)
           }
         }
       }
@@ -3846,20 +3918,28 @@ function carryUndeliveredNestedMemory(state: MainSessionState, turn: ActiveMainT
   state.carriedNestedMemory.push(...turn.pendingNestedMemory.splice(0))
 }
 
+function isPathInsideRoot(filePath: string, root: string): boolean {
+  return filePath === root || filePath.startsWith(`${root}/`) || filePath.startsWith(`${root}\\`)
+}
+
 function pickWorkspaceRootForPath(filePath: string, cwd: string, additionalDirs: readonly string[]): string {
-  let best = cwd
-  let bestLen = -1
-  for (const raw of [cwd, ...additionalDirs]) {
+  const normCwd = normalizeDirPath(cwd)
+  // Always keep cwd as the walk boundary for paths inside the primary checkout so an overlapping
+  // --add-dir inside cwd never narrows away intermediate CLAUDE.md files.
+  if (normCwd && isPathInsideRoot(filePath, normCwd)) {
+    return normCwd
+  }
+  // Outside cwd, pick the outermost (shortest) containing additional directory so overlapping
+  // added roots preserve every intermediate instruction file.
+  let best: string | null = null
+  for (const raw of additionalDirs) {
     const root = normalizeDirPath(raw)
-    if (!root) continue
-    if (filePath === root || filePath.startsWith(`${root}/`) || filePath.startsWith(`${root}\\`)) {
-      if (root.length > bestLen) {
-        best = root
-        bestLen = root.length
-      }
+    if (!root || !isPathInsideRoot(filePath, root)) continue
+    if (best === null || root.length < best.length) {
+      best = root
     }
   }
-  return best
+  return best ?? cwd
 }
 
 /**
@@ -4224,7 +4304,7 @@ async function answerNeonEngineRequest(
       $,
       control,
       'side',
-      { prompt, ...(req.effort ? { modelId: activeModelId } : {}) },
+      { prompt, modelId: activeModelId },
       SIDE_FORK_FETCH_TIMEOUT_MS,
     )
     if (reply.ok !== true || typeof reply.text !== 'string' || !reply.text.trim()) {

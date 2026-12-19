@@ -1291,7 +1291,7 @@ function dispatchAgyPromptRpc(seq, promptBlocks, ownerChild) {
     activePromptRpcId = null
     const stopReason = typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn'
     if (closingFinal && closingFinal.turnSeq === seq) {
-      const ok = !closingFinal.aborted && stopReason === 'end_turn'
+      const ok = !closingFinal.aborted && stopReason === 'end_turn' && Boolean(activeTurnLastMessageId)
       finishClosingFinal(ok, ok ? activeTurnLastMessageId : null)
       if (!pausedForMcp && mcpBatchQueue.length > 0) {
         rejectQueuedMcpCalls('Active Claude Code turn already ended.')
@@ -1784,7 +1784,7 @@ async function handleCommand(cmd) {
         rejectSteer('session not initialized')
         return
       }
-      if (cancelling) {
+      if (cancelling || closingFinal) {
         rejectSteer('turn is cancelling')
         return
       }
@@ -1814,12 +1814,35 @@ async function handleCommand(cmd) {
         }
         const cf = { turnSeq, timer: null, aborted: false, settled: false }
         closingFinal = cf
+        activeTurnLastMessageId = null
         cf.timer = setTimeout(() => {
           if (closingFinal === cf) {
             abortClosingFinal('Final message settle timed out')
           }
         }, FINAL_SETTLE_TIMEOUT_MS)
         if (typeof cf.timer.unref === 'function') cf.timer.unref()
+        // Enforce non-mutating Plan mode BEFORE releasing the final MCP result so agy cannot
+        // mutate workspace files under --dangerously-skip-permissions during the settle window.
+        if (agyCurrentMode !== 'plan') {
+          try {
+            await sendAgyRpc('session/set_mode', { sessionId: agySessionId, modeId: 'plan' }, FINAL_SETTLE_TIMEOUT_MS)
+            agyCurrentMode = 'plan'
+          } catch {
+            agyCurrentMode = null
+            resolveMcpCall(String(cmd.callId || ''), cmd.content, Boolean(cmd.isError))
+            abortClosingFinal('Could not enter plan mode before settling final message')
+            return
+          }
+        }
+        if (closingFinal !== cf || cf.aborted || cf.settled || !agyChild || !agySessionId || activePromptRpcId === null || cancelling) {
+          resolveMcpCall(String(cmd.callId || ''), cmd.content, Boolean(cmd.isError))
+          if (closingFinal === cf && !cf.settled) {
+            abortClosingFinal('Final message settle interrupted')
+          }
+          return
+        }
+        // Only messageIds produced AFTER releasing the final MCP result may checkpoint this turn.
+        activeTurnLastMessageId = null
         resolveMcpCall(String(cmd.callId || ''), cmd.content, Boolean(cmd.isError))
         return
       }
