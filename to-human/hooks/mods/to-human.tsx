@@ -697,11 +697,13 @@ const NOTICE_REASON = /^([^"]*"[^\n]*?" [^:]*?): ([\s\S]+)$/
 
 /**
  * sminos' outcome of a `SpawnThread` it could not start, or cannot say it
- * started (`outcome_text` in sminos_agent_threads.py), on a line of its own
- * in the delivery that carries it.
+ * started (`outcome_text` in sminos_agent_threads.py): the whole body of a
+ * sminos delivery, under its frame.
  */
-const SPAWN_REFUSED = /^sminos: the thread "([^"\n]*)" you asked for with SpawnThread was not started: ([^\n]*?)\s*\[sminos: thread request [^\]\n]+\]\s*$/m
-const SPAWN_UNKNOWN = /^sminos: whether the thread "([^"\n]*)" you asked for with SpawnThread started is not known: ([^\n]*?)\s*\[sminos: thread request [^\]\n]+\]\s*$/m
+const SPAWN_REFUSED = /^sminos: the thread "([^"\n]*)" you asked for with SpawnThread was not started: ([^\n]*?)\s*\[sminos: thread request [^\]\n]+\]\s*$/
+const SPAWN_UNKNOWN = /^sminos: whether the thread "([^"\n]*)" you asked for with SpawnThread started is not known: ([^\n]*?)\s*\[sminos: thread request [^\]\n]+\]\s*$/
+/** The framing the engine keeps a plugin's prompt in, before the text the plugin sent. */
+const PLUGIN_FRAME = /^The sminos plugin sent a message:\s*/
 
 /** A notification's summary: its `<summary>` where the text is the engine's notice (a kept row's), else the text (a drawn row's). */
 export function noticeSummary(text: string): string {
@@ -729,9 +731,14 @@ export function failureOf(props: PromptRowProps, spawns: ReadonlySet<string> = n
     return { title: summary === '' ? 'A background agent failed' : summary }
   }
   if (props.origin?.kind !== undefined && TYPED.has(props.origin.kind)) return undefined
-  const refused = SPAWN_REFUSED.exec(text)
+  // Only sminos' own delivery of the outcome: a frame naming a sender other than the person, the outcome its body.
+  const framed = text.replace(PLUGIN_FRAME, '')
+  const sender = deliverySender(framed)
+  if (sender === undefined || sender === 'human') return undefined
+  const body = framed.slice(framed.indexOf('\n') + 1).trim()
+  const refused = SPAWN_REFUSED.exec(body)
   if (refused !== null) return { title: `Thread "${refused[1]}" was not started`, reason: refused[2]!.trim() }
-  const unknown = SPAWN_UNKNOWN.exec(text)
+  const unknown = SPAWN_UNKNOWN.exec(body)
   if (unknown !== null) return { title: `Thread "${unknown[1]}" may not have started`, reason: unknown[2]!.trim(), isUnknown: true }
   return undefined
 }

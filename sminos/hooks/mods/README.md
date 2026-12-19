@@ -1075,8 +1075,9 @@ pointer to `Agent` via `tool.describe`, and sets `sminos_tools: true` on
 with what each recipient is (a thread and its project or channel, a
 subagent by its own name and task, a broadcast, a log note), each one's
 outcome from the result, and the body's first line; its result row draws
-nothing beside it, and ctrl+o draws the call as the engine does. A local
-subagent's name and task are what the call resolved as it ran, kept for this
-process only: after a reload or a resume the row names it as written.
-Known limits: two addresses that reach one recipient (a name and its id)
-draw as two lines, the second with no outcome.
+nothing beside it, and ctrl+o draws the call as the engine does. The
+outcomes are the call's own record, made as it ran (who each local recipient
+is, sminos' verdict for the @ addresses and its line for each), kept for this
+process only. Known limit: a row drawn after a reload or a resume reads the
+result text instead, names local recipients as written, and leaves out an
+outcome it cannot attribute to one recipient.

@@ -6,26 +6,26 @@ import { parseSpecialDestination, parseSubagentAddress } from './tools-schema'
  * MessageAgent's row: who a message went to, as a person reads them, and
  * what became of it for each, in place of the call's raw input and result.
  *
- * Recipients come from the call's `to`: an @ address by the name it ends in,
- * with what it is (a thread, a cross-session subagent, a broadcast, a log
- * note) and the project or channel it names; a local name as MessageAgent
- * resolved it when it ran (`LocalSeen`, the subagent's own name and task),
- * else as written. Outcomes come from the result the model read: sminos'
- * line per recipient (`<alias>: sent`), the engine's SendMessage answer per
- * local recipient, and the `failed:` lines MessageAgent adds. A row drawn
- * after a reload or a resume has no `LocalSeen` and reads local recipients
- * from the result alone, in order.
+ * The outcomes are MessageAgent's own: as a call runs it records each
+ * recipient's (`Delivery`, by the call's id, tools.tsx), from what it knows
+ * there and the result text does not say whole: which local recipients one
+ * delivery served, whether sminos' run for the @ addresses was refused,
+ * partial or cut short, and the line sminos wrote for each. A row with no
+ * record (drawn after a reload or a resume) reads the result text, and says
+ * no outcome it cannot attribute.
  *
- * Pure but for `messageRow`, which draws; `tools.tsx` registers the hooks.
- * to-human's fold line names recipients by the same rule (`recipientName`
- * in to-human/hooks/mods/folds.tsx).
+ * Recipients by name: an @ address by the name it ends in, with what it is (a
+ * thread and the project or channel it names, a cross-session subagent, a
+ * broadcast, a log note); a local one by the subagent's own name and task as
+ * the call resolved it. to-human's fold line names them by the same rule
+ * (`recipientName` in to-human/hooks/mods/folds.tsx).
  */
 
-/** A local recipient as MessageAgent resolved it when it ran. */
-export type LocalSeen = { raw: string; name: string; detail?: string }
+/** One recipient's line: who, what it is, and what became of the message (`isFailed` for a failure or an unknown). */
+export type Recipient = { name: string; detail?: string; status?: string; isFailed?: true }
 
-/** One recipient's line: who, what it is, and what became of the message. */
-export type Recipient = { name: string; detail?: string; status?: string; isFailed?: boolean }
+/** What a call recorded as it ran: each recipient of its `to`, in order. */
+export type Delivery = { recipients: Recipient[] }
 
 export type MessageView = {
   state: 'running' | 'sent' | 'partial' | 'failed' | 'interrupted'
@@ -38,24 +38,34 @@ export type MessageView = {
   error?: string
 }
 
+/** How sminos' run for a call's @ addresses ended (`sayResult` in tools.tsx), or `thrown` where it did not answer. */
+export type SayVerdict = 'ok' | 'partial' | 'deny' | 'thrown'
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const PREVIEW_MAX = 100
 const STATUS_MAX = 160
 
-function cut(text: string, max: number): string {
+/** A sminos outcome that is no delivery: refused, not recorded, uncertain, owed with a question mark. */
+const FAILED_STATUS = /^(?:not |refused|nothing|delivery uncertain|uncertain|sent\?|failed)/
+
+export function cut(text: string, max = STATUS_MAX): string {
   const chars = Array.from(text.replace(/\s+/g, ' ').trim())
   return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join('')
 }
 
-/** An @ address's recipient and the label sminos' line for it opens with (`match`: its alias, or `.<agent id>` for a subagent). */
-function addressed(raw: string): Recipient & { match?: string; isBroadcast?: boolean; isLog?: boolean } {
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+type Addressed = Recipient & { match?: string; special?: 'broadcast' | 'log' }
+
+/** An @ address as a recipient, and the label sminos' line for it opens with (its alias, or `.<agent id>` for a subagent). */
+export function addressed(raw: string): Addressed {
   const special = parseSpecialDestination(raw)
   if (special?.kind === 'broadcast') {
     const name = special.mode === 'named' ? `everyone in ${special.target}` : special.mode === 'project' ? 'everyone in the project' : special.mode === 'here' ? 'everyone on this machine' : 'everyone in the org'
-    return { name, detail: 'broadcast', isBroadcast: true }
+    return { name, detail: 'broadcast', special: 'broadcast' }
   }
   if (special?.kind === 'log') {
-    return { name: special.channel === '' ? 'the project log' : `${special.channel}'s log`, detail: 'note, wakes no one', isLog: true }
+    return { name: special.channel === '' ? 'the project log' : `${special.channel}'s log`, detail: 'note, wakes no one', special: 'log' }
   }
   const sub = parseSubagentAddress(raw)
   if (sub !== null) {
@@ -71,20 +81,88 @@ function addressed(raw: string): Recipient & { match?: string; isBroadcast?: boo
   return { name: name === '' ? raw : name, detail, match: name }
 }
 
+/** A recipient as written, before any outcome: an @ address as `addressed` names it, a local name as it is. */
+const plain = (raw: string): Recipient => {
+  if (!raw.startsWith('@')) return { name: raw === 'main' ? 'main session' : raw }
+  const { match: _match, special: _special, ...recipient } = addressed(raw)
+  return recipient
+}
+
 /** The engine's SendMessage answer (`{"success":…,"message":…}`) as an outcome. */
-function localOutcome(text: string): { status: string; isFailed: boolean } {
+export function localOutcome(text: string): Pick<Recipient, 'status' | 'isFailed'> {
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch {
-    return { status: cut(text, STATUS_MAX) || 'delivered', isFailed: false }
+    return { status: cut(text) || 'delivered' }
   }
   const { success, message } = (typeof parsed === 'object' && parsed !== null ? parsed : {}) as { success?: unknown; message?: unknown }
   const said = typeof message === 'string' ? message : ''
-  if (success === false) return { status: cut(said || 'not delivered', STATUS_MAX), isFailed: true }
-  if (said.startsWith('Message queued for delivery')) return { status: 'queued for its next tool round', isFailed: false }
-  if (said.startsWith('Resuming agent')) return { status: 'resumed with the message', isFailed: false }
-  return { status: said === '' ? 'delivered' : cut(said, STATUS_MAX), isFailed: false }
+  if (success === false) return { status: cut(said || 'not delivered'), isFailed: true }
+  if (said.startsWith('Message queued for delivery')) return { status: 'queued for its next tool round' }
+  if (said.startsWith('Resuming agent')) return { status: 'resumed with the message' }
+  return { status: said === '' ? 'delivered' : cut(said) }
+}
+
+/** What sminos writes beside its per-recipient lines: where it recorded, and its diagnostics; never a recipient's line. */
+const isDiagnostic = (line: string) => /^(?:recorded \S+ in |copy \S+ in |nothing was sent$|sminos: |warning: |Error: )/.test(line)
+
+/** Why sminos refused, in one line: past `Error: `, `nothing was sent` (its stdout, ahead of the reason) and `sminos: `. */
+export function refusalOf(text: string): string {
+  const why = text
+    .split('\n')
+    .map((line) => line.trim().replace(/^(?:<tool_use_error>)?Error: /, '').replace(/<\/tool_use_error>$/, '').replace(/^(?:failed(?: or uncertain)?: )?(?:sminos: )+/, '').trim())
+    .find((line) => line !== '' && line !== 'nothing was sent')
+  return cut(why ?? 'nothing was sent', 300)
+}
+
+/**
+ * Each @ address's outcome from sminos' output for one run: the line it
+ * wrote for the recipient (`<alias>: <outcome>`, aliases with spaces
+ * included, each line taken once so two threads of one name keep their
+ * own), else what the run's verdict says of an address no line names: sent
+ * on a clean run (sminos exits 0 only when every recipient's write and
+ * delivery went through), unknown on a partial one, the refusal on a
+ * refused one, uncertain where sminos did not answer. A broadcast says how
+ * many it reached; a note, that it was noted.
+ */
+export function sayOutcomes(targets: readonly string[], text: string, verdict: SayVerdict): Recipient[] {
+  const lines = text.split('\n').map((line) => line.trim()).filter((line) => line !== '' && !isDiagnostic(line))
+  const recordedIn = text.split('\n').flatMap((line) => /^recorded \S+ in (.+)$/.exec(line.trim())?.[1] ?? [])
+  const taken = new Set<number>()
+  const take = (match: string): string | undefined => {
+    const label = match.startsWith('.') ? new RegExp(`^[^\\s:]*${escaped(match)}: `) : new RegExp(`^${escaped(match)}: `)
+    const at = lines.findIndex((line, i) => !taken.has(i) && label.test(line))
+    if (at < 0) return undefined
+    taken.add(at)
+    return lines[at]!.slice(lines[at]!.indexOf(': ', match.length) + 2)
+  }
+  const reason = verdict === 'deny' ? refusalOf(text) : verdict === 'thrown' ? cut(text) || 'no answer' : undefined
+  const sent = lines.filter((line) => line.endsWith(': sent')).length
+  const out: Array<Recipient & { isUnmatched?: true }> = targets.map((raw) => {
+    const { match, special, ...recipient } = addressed(raw)
+    if (reason !== undefined) return { ...recipient, status: verdict === 'thrown' ? `outcome uncertain: ${reason}` : `not sent: ${reason}`, isFailed: true }
+    if (special === 'broadcast') return verdict === 'ok' ? { ...recipient, status: sent > 0 ? `sent to ${sent}` : 'recorded' } : { ...recipient, status: 'partly delivered: check the log', isFailed: true }
+    if (special === 'log') return verdict === 'ok' ? { ...recipient, status: 'noted' } : { ...recipient, status: 'may not be noted: check the log', isFailed: true }
+    const line = match === undefined ? undefined : take(match)
+    if (line !== undefined) return { ...recipient, status: cut(line), ...(FAILED_STATUS.test(line) && { isFailed: true as const }) }
+    return { ...recipient, isUnmatched: true }
+  })
+  // One address no line named, beside one line no address took (an address by short id): that line is its, and the alias
+  // it names is the name a person knows it by.
+  const left = lines.filter((line, i) => !taken.has(i) && /^[^:]+: /.test(line))
+  const unmatched = out.filter((r) => r.isUnmatched === true)
+  if (unmatched.length === 1 && left.length === 1 && targets.length === 1) {
+    const [label, line] = [left[0]!.slice(0, left[0]!.indexOf(': ')), left[0]!.slice(left[0]!.indexOf(': ') + 2)]
+    const only = unmatched[0]!
+    delete only.isUnmatched
+    only.name = label
+    only.status = cut(line)
+    if (FAILED_STATUS.test(line)) only.isFailed = true
+  }
+  // One thread whose address named no project: the project sminos recorded it in.
+  if (targets.length === 1 && out[0]?.detail === 'thread' && recordedIn.length === 1) out[0].detail = `thread · ${recordedIn[0]}`
+  return out.map(({ isUnmatched, ...r }) => (isUnmatched !== true ? r : verdict === 'ok' ? { ...r, status: 'sent' } : { ...r, status: 'outcome unknown: check the log', isFailed: true }))
 }
 
 const textOf = (output: unknown): string => {
@@ -95,96 +173,68 @@ const textOf = (output: unknown): string => {
   return output === undefined || output === null ? '' : JSON.stringify(output)
 }
 
+const tosOf = (input: { to?: unknown }) =>
+  (typeof input.to === 'string' ? [input.to] : Array.isArray(input.to) ? input.to : []).filter((t): t is string => typeof t === 'string' && t.trim() !== '').map((t) => t.trim())
+
 /**
- * Why a refused call sent nothing, in one line: its first line that says why,
- * past the engine's `Error: ` and sminos' `nothing was sent` (its stdout,
- * which comes before the reason on its stderr) and `sminos: ` before it.
+ * A row with no record of its call: the outcomes the result text says, and
+ * none it cannot attribute. Local answers are taken in order only where
+ * their count is the local recipients'; sminos' verdict is read from
+ * MessageAgent's own words (`failed:`, `failed or uncertain:`, `Outcome
+ * uncertain:`), a failure no local recipient's being the @ addresses' run's.
  */
-function refusalOf(text: string): string {
-  const why = text
-    .split('\n')
-    .map((line) => line.trim().replace(/^(?:<tool_use_error>)?Error: /, '').replace(/<\/tool_use_error>$/, '').replace(/^sminos: /, '').trim())
-    .find((line) => line !== '' && line !== 'nothing was sent')
-  return cut(why ?? 'nothing was sent', 300)
+function fromResult(tos: readonly string[], text: string): Recipient[] {
+  const lines = text.split('\n').map((line) => line.trim())
+  const locals = tos.filter((raw) => !raw.startsWith('@'))
+  const targets = tos.filter((raw) => raw.startsWith('@'))
+  const failedLocal = new Map<string, string>()
+  let batch: { why: string; isUncertain: boolean } | undefined
+  for (const line of lines) {
+    const failed = /^failed( or uncertain)?: ([\s\S]+)$/.exec(line)
+    if (failed === null) continue
+    const local = locals.find((raw) => failed[2]!.startsWith(`${raw}: `))
+    if (local !== undefined) failedLocal.set(local, failed[2]!.slice(local.length + 2))
+    else batch ??= { why: lines.slice(lines.indexOf(line)).join('\n').replace(/^failed(?: or uncertain)?: /, ''), isUncertain: failed[1] !== undefined }
+  }
+  const isUncertain = /^Outcome uncertain: /.test(text)
+  const verdict: SayVerdict = batch !== undefined ? (batch.isUncertain ? 'thrown' : 'deny') : isUncertain ? 'thrown' : failedLocal.size > 0 ? 'partial' : 'ok'
+  const said = sayOutcomes(targets, batch?.why ?? text, verdict)
+  const answers = lines.filter((line) => line.startsWith('{'))
+  const isAligned = answers.length === locals.length - failedLocal.size && new Set(locals).size === locals.length
+  let answer = 0
+  let target = 0
+  return tos.map((raw) => {
+    if (raw.startsWith('@')) return said[target++]!
+    const recipient = plain(raw)
+    const failure = failedLocal.get(raw)
+    if (failure !== undefined) return { ...recipient, status: cut(failure), isFailed: true }
+    const reply = isAligned ? answers[answer++] : undefined
+    return reply === undefined ? recipient : { ...recipient, ...localOutcome(reply) }
+  })
 }
 
 /**
- * What a MessageAgent row draws, from the call as the row has it: its input,
- * its result (`output`, the text the model read), whether it is running,
- * errored or cut, and the local recipients as the run resolved them.
+ * What a MessageAgent row draws, from the call as the row has it (its input;
+ * its result, the text the model read; whether it runs, errored or was cut)
+ * and the call's record where this process ran it.
  */
 export function messageView(
   props: { input: unknown; output?: unknown; isRunning: boolean; isErrored: boolean; isInterrupted?: boolean },
-  seen: readonly LocalSeen[] = [],
+  delivery?: Delivery,
 ): MessageView {
   const input = (typeof props.input === 'object' && props.input !== null ? props.input : {}) as { to?: unknown; message?: unknown }
-  const tos = (typeof input.to === 'string' ? [input.to] : Array.isArray(input.to) ? input.to : []).filter((t): t is string => typeof t === 'string' && t.trim() !== '').map((t) => t.trim())
+  const tos = tosOf(input)
   const body = typeof input.message === 'string' ? input.message : ''
   const preview = cut(body.split('\n').find((line) => line.trim() !== '') ?? '', PREVIEW_MAX)
   const text = props.output === undefined ? '' : textOf(props.output)
-
-  // The result's lines: local answers in order, sminos' line per recipient, MessageAgent's failures.
-  const lines = text.split('\n').map((line) => line.trim()).filter((line) => line !== '')
-  const answers = lines.filter((line) => line.startsWith('{'))
-  const failures = new Map<string, string>()
-  const said = new Map<string, string>()
-  const recordedIn: string[] = []
-  let sent = 0
-  for (const line of lines) {
-    const failed = /^failed(?: or uncertain)?: (.+?): ([\s\S]+)$/.exec(line)
-    if (failed !== null) {
-      failures.set(failed[1]!, failed[2]!)
-      continue
-    }
-    const recorded = /^recorded \S+ in (.+)$/.exec(line)
-    if (recorded !== null) {
-      recordedIn.push(recorded[1]!)
-      continue
-    }
-    const each = /^([^\s:{]+): (.+)$/.exec(line)
-    if (each !== null) {
-      said.set(each[1]!, each[2]!)
-      if (each[2] === 'sent') sent += 1
-    }
-  }
-
-  let answer = 0
-  const recipients: Recipient[] = tos.map((raw) => {
-    if (!raw.startsWith('@')) {
-      const known = seen.find((s) => s.raw === raw)
-      const base: Recipient = known ?? { name: raw === 'main' ? 'main session' : raw }
-      const failure = failures.get(raw)
-      if (failure !== undefined) return { name: base.name, ...(base.detail !== undefined && { detail: base.detail }), status: cut(failure, STATUS_MAX), isFailed: true }
-      const reply = answers[answer]
-      answer += 1
-      return reply === undefined ? { name: base.name, ...(base.detail !== undefined && { detail: base.detail }) } : { name: base.name, ...(base.detail !== undefined && { detail: base.detail }), ...localOutcome(reply) }
-    }
-    const { match, isBroadcast, isLog, ...recipient } = addressed(raw)
-    if (isBroadcast === true) return text === '' ? recipient : { ...recipient, status: sent > 0 ? `sent to ${sent}` : 'recorded' }
-    if (isLog === true) return text === '' ? recipient : { ...recipient, status: 'noted' }
-    const line = match === undefined ? undefined : match.startsWith('.') ? [...said].find(([label]) => label.endsWith(match))?.[1] : said.get(match)
-    return line === undefined ? recipient : { ...recipient, status: cut(line, STATUS_MAX), ...(/^(?:not |refused|nothing)/.test(line) && { isFailed: true }) }
-  })
-
-  // One thread whose address named no project: the project sminos recorded it in.
-  const threads = recipients.filter((r) => r.detail === 'thread')
-  if (threads.length === 1 && recordedIn.length === 1 && tos.filter((t) => t.startsWith('@')).length === 1) threads[0]!.detail = `thread · ${recordedIn[0]}`
-  // One sminos recipient and one line for it under another name (an address by short id): that line is its, and the
-  // alias it names is the name a person knows it by.
-  const sminos = recipients.filter((r, i) => tos[i]!.startsWith('@') && r.status === undefined && r.detail !== 'broadcast' && r.detail !== 'note, wakes no one')
-  if (sminos.length === 1 && said.size === 1 && recipients.filter((_, i) => tos[i]!.startsWith('@')).length === 1) {
-    const [label, line] = [...said][0]!
-    sminos[0]!.name = label
-    sminos[0]!.status = cut(line, STATUS_MAX)
-    if (/^not |^refused|^nothing/.test(line)) sminos[0]!.isFailed = true
-  }
-
-  const headline = recipients.length === 1 ? recipients[0]!.name : recipients.length === 0 ? '(no recipient)' : `${recipients.length} recipients`
-  if (props.isInterrupted === true) return { state: 'interrupted', headline, recipients, preview }
-  if (props.isRunning || props.output === undefined) return { state: 'running', headline, recipients, preview }
-  if (props.isErrored) return { state: 'failed', headline, recipients, preview, error: refusalOf(text) }
-  const isPartial = failures.size > 0 || recipients.some((r) => r.isFailed === true)
-  return { state: isPartial ? 'partial' : 'sent', headline, recipients, preview }
+  const headline = (rs: readonly Recipient[]) => (rs.length === 1 ? rs[0]!.name : rs.length === 0 ? '(no recipient)' : `${rs.length} recipients`)
+  const bare = delivery?.recipients.map(({ name, detail }) => ({ name, ...(detail !== undefined && { detail }) })) ?? tos.map(plain)
+  if (props.isInterrupted === true) return { state: 'interrupted', headline: headline(bare), recipients: bare, preview }
+  if (props.isRunning || props.output === undefined) return { state: 'running', headline: headline(bare), recipients: bare, preview }
+  if (props.isErrored) return { state: 'failed', headline: headline(bare), recipients: bare, preview, error: refusalOf(text) }
+  const recipients = delivery?.recipients ?? fromResult(tos, text)
+  const isPartial = recipients.some((r) => r.isFailed === true || r.status === undefined)
+  return { state: isPartial ? 'partial' : 'sent', headline: headline(recipients), recipients, preview }
 }
 
 const BULLET: Record<MessageView['state'], string> = { running: 'inactive', sent: 'success', partial: 'warning', failed: 'error', interrupted: 'warning' }
@@ -198,7 +248,7 @@ export function messageRow<E extends RenderInput>($: EngineInterface, e: E, view
   const { Box, Text } = $.ui.resolve(e)
   const one = view.recipients.length === 1 ? view.recipients[0] : undefined
   const status = (r: Recipient | undefined) =>
-    view.state === 'running' ? 'sending…' : view.state === 'interrupted' ? 'interrupted' : r?.status ?? (view.state === 'sent' ? 'sent' : undefined)
+    view.state === 'running' ? 'sending…' : view.state === 'interrupted' ? 'interrupted' : view.state === 'failed' ? undefined : r?.status
   const quoted = view.preview === '' ? '' : `"${view.preview}"`
   return (
     <Box flexDirection="column" marginTop={1}>

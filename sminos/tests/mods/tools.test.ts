@@ -409,15 +409,20 @@ describe('MessageAgent', () => {
       return { catch: () => {} }
     }) as unknown as On
     registerTools(on)
-    const eng = mockEngine({ agents: [makeAgent('a5d804ff68753fdeb', { name: 'reviewer', type: 'doperpowers:reviewer-high', description: 'Review the diff' })] })
-    const input = { to: 'a5d804ff68753fdeb', message: 'look at L42' }
+    const output = '{"success":true,"message":"Message queued for delivery to a5d804ff68753fdeb at its next tool round."}'
+    const eng = mockEngine({
+      agents: [makeAgent('a5d804ff68753fdeb', { name: 'reviewer', type: 'doperpowers:reviewer-high', description: 'Review the diff' })],
+      agentCall: [{ text: output }],
+    })
+    // The name and the agent's id spell one recipient: one delivery, drawn as one.
+    const input = { to: ['reviewer', 'a5d804ff68753fdeb'], message: 'look at L42' }
     const run = hooks.find((h) => h.event === 'tool.run' && String(h.matcher?.tool) === String(new RegExp(`^${MESSAGE_AGENT_TOOL}$`)))!
     await run.fn(eng.$, { tool: MESSAGE_AGENT_TOOL, ...input, tool_use_id: 'toolu_seen' }, async () => ({}))
     const draw = hooks.find((h) => h.event === 'ui.render' && h.matcher?.component === 'ToolUse')!
     const $ = { ...(eng.$ as object), ui: { resolve: () => ({ Box: 'Box', Text: 'Text' }) } }
-    const output = '{"success":true,"message":"Message queued for delivery to a5d804ff68753fdeb at its next tool round."}'
     const props = { tool_use_id: 'toolu_seen', tool: MESSAGE_AGENT_TOOL, input, isRunning: false, isErrored: false, isInterrupted: false, output }
     const drawn = JSON.stringify(await draw.fn($, { component: 'ToolUse', surface: 'terminal', props }, async () => null))
+    expect(eng.calls.length).toBe(1)
     expect(drawn).toContain('" → reviewer"')
     expect(drawn).toContain('" (doperpowers:reviewer-high · \\"Review the diff\\")"')
     expect(drawn).toContain('"queued for its next tool round"')

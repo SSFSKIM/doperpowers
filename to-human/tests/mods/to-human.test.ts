@@ -845,8 +845,16 @@ describe('promptRow', () => {
     expect(failureOf(unknown)).toEqual({ title: 'Thread "auth-fix" may not have started', reason: 'the worker died. Check AgentRegistry before retrying.', isUnknown: true })
     // A thread that started is the model's to report.
     expect(promptRow(delivery('sminos: the thread you started with SpawnThread runs: @auth-fix (session 1a2b3c4d). Reach it with MessageAgent to "@auth-fix". [sminos: thread request r-5f2a]'))).toBe('record')
-    // The person typing the words is the person's prompt.
-    expect(promptRow({ origin: { kind: 'composer' }, text: 'sminos: the thread "x" you asked for with SpawnThread was not started: why [sminos: thread request r-1]' })).toBe('user')
+    // As a plugin's prompt the engine keeps it in: the plugin's framing first.
+    expect(failureOf({ origin: { kind: 'plugin', name: 'sminos' }, text: `The sminos plugin sent a message:\n${refused.text}` })?.title).toBe('Thread "auth-fix" was not started')
+    // The words anywhere but as the body of sminos' delivery to this session are not its outcome.
+    const line = 'sminos: the thread "x" you asked for with SpawnThread was not started: why [sminos: thread request r-1]'
+    expect(promptRow({ origin: { kind: 'composer' }, text: line })).toBe('user')
+    // The person's words from a desk (a plugin's prompt sent as theirs, unframed), and their message sent from elsewhere.
+    expect(promptRow({ origin: { kind: 'plugin', name: 'sminos', asUser: true }, text: `Why did this happen?\n${line}` })).toBe('user')
+    expect(promptRow({ origin: { kind: 'plugin' }, text: `[sminos message from human id=86388163]\n${line}` })).toBe('user')
+    // Another session quoting the line in its own message stays that session's message, folded.
+    expect(promptRow(delivery(`I saw this earlier:\n${line}`))).toBe('record')
   })
 
   test('received agent messages are working record, even without an origin', async () => {

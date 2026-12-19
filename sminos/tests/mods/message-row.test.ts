@@ -1,6 +1,6 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 
-import { messageView } from '../../hooks/mods/message-row'
+import { messageView, sayOutcomes } from '../../hooks/mods/message-row'
 import { MESSAGE_AGENT_TOOL } from '../../hooks/mods/tools-schema'
 import { registerTools } from '../../hooks/mods/tools'
 
@@ -8,61 +8,68 @@ tier('user')
 
 const done = (input: unknown, output: unknown, isErrored = false) => ({ input, output, isRunning: false, isErrored })
 
-describe('messageView', () => {
-  test('a thread by the name its address ends in, the project sminos recorded it in, and its outcome', () => {
-    const view = messageView(done(
-      { to: '@ebb30c31-6f6e-414d-9a40-c7be37616d06/master-landing-architect', message: 'Landing request: #1180\n\nmore' },
-      'recorded 224621e3:1 in MAWS\ncopy 224621e3:112 in doperpowers\nmaster-landing-architect: sent',
-    ))
-    expect(view).toEqual({
-      state: 'sent',
-      headline: 'master-landing-architect',
-      recipients: [{ name: 'master-landing-architect', detail: 'thread · MAWS', status: 'sent' }],
-      preview: 'Landing request: #1180',
-    })
+describe('sayOutcomes: what sminos said of each @ address', () => {
+  test('a thread by the name its address ends in, the project sminos recorded it in, and its line', () => {
+    expect(sayOutcomes(['@ebb30c31-6f6e-414d-9a40-c7be37616d06/master-landing-architect'], 'recorded 224621e3:1 in MAWS\ncopy 224621e3:112 in doperpowers\nmaster-landing-architect: sent', 'ok'))
+      .toEqual([{ name: 'master-landing-architect', detail: 'thread · MAWS', status: 'sent' }])
   })
 
-  test('several recipients, each with its outcome; one held and one refused make the call partial', () => {
-    const view = messageView(done(
-      { to: ['@MAWS/ux-wave', '@sminos-dianosis', '@fleet/rover'], message: 'sync' },
-      'recorded 1a2b3c4d:9 in MAWS\nux-wave: sent\nsminos-dianosis: held: stopped; its machine wakes it with this\nrover: not recorded (the log refused it)',
-    ))
-    expect(view.headline).toBe('3 recipients')
-    expect(view.recipients).toEqual([
-      { name: 'ux-wave', detail: 'thread · MAWS', status: 'sent' },
-      { name: 'sminos-dianosis', detail: 'thread', status: 'held: stopped; its machine wakes it with this' },
+  test('each line taken once and by its whole label: spaced aliases, two threads of one name, and the outcomes that are no delivery', () => {
+    const out = sayOutcomes(
+      ['@"build lead"', '@MAWS/rover', '@fleet/rover', '@sminos-dianosis', '@ops/x'],
+      'recorded 1a2b3c4d:9 in MAWS\nbuild lead: held: stopped; its machine wakes it with this\nrover: sent\nrover: not recorded (the log refused it)\nsminos-dianosis: delivery uncertain (EPIPE) in doperpowers — check before retrying\nx: sent?',
+      'partial',
+    )
+    expect(out).toEqual([
+      { name: 'build lead', detail: 'thread', status: 'held: stopped; its machine wakes it with this' },
+      { name: 'rover', detail: 'thread · MAWS', status: 'sent' },
       { name: 'rover', detail: 'thread · fleet', status: 'not recorded (the log refused it)', isFailed: true },
+      { name: 'sminos-dianosis', detail: 'thread', status: 'delivery uncertain (EPIPE) in doperpowers — check before retrying', isFailed: true },
+      { name: 'x', detail: 'thread · ops', status: 'sent?', isFailed: true },
     ])
-    expect(view.state).toBe('partial')
   })
 
-  test('a local subagent by its own name and task as the call resolved it, and the engine\'s answer as words', () => {
-    const seen = [{ raw: 'a5d804ff68753fdeb', name: 'reviewer', detail: 'doperpowers:reviewer-high · "Review the diff"' }]
-    const queued = messageView(done({ to: 'a5d804ff68753fdeb', message: 'look at L42' }, '{"success":true,"message":"Message queued for delivery to a5d804ff68753fdeb at its next tool round."}'), seen)
-    expect(queued.recipients).toEqual([{ name: 'reviewer', detail: 'doperpowers:reviewer-high · "Review the diff"', status: 'queued for its next tool round', isFailed: false }])
-    // Drawn after a reload: named as written, the outcome still from the result.
-    const resumed = messageView(done({ to: 'a5d804ff68753fdeb', message: 'go on' }, '{"success":true,"message":"Resuming agent a5d804f","resumedAgentId":"a5d804ff68753fdeb"}'))
-    expect(resumed.recipients).toEqual([{ name: 'a5d804ff68753fdeb', status: 'resumed with the message', isFailed: false }])
-    // MessageAgent's own failure line for a recipient it could not reach.
+  test('an address no line names: sent on a clean run, unknown on a partial one, never named after a diagnostic', () => {
+    expect(sayOutcomes(['@a', '@b'], 'recorded 1:1 in p\na: sent', 'ok')[1]).toEqual({ name: 'b', detail: 'thread', status: 'sent' })
+    expect(sayOutcomes(['@a', '@b'], 'recorded 1:1 in p\na: sent', 'partial')[1]).toEqual({ name: 'b', detail: 'thread', status: 'outcome unknown: check the log', isFailed: true })
+    // A short id: the one line left is its, under the alias sminos knows it by.
+    expect(sayOutcomes(['@37052769'], 'recorded 2:7 in MAWS\nmaster-landing-architect: sent', 'ok')).toEqual([{ name: 'master-landing-architect', detail: 'thread · MAWS', status: 'sent' }])
+    // sminos' diagnostics are no recipient's line.
+    expect(sayOutcomes(['@ghost'], 'nothing was sent\nsminos: no member @ghost in project p', 'deny')).toEqual([{ name: 'ghost', detail: 'thread', status: 'not sent: no member @ghost in project p', isFailed: true }])
+  })
+
+  test('a cross-session subagent, a broadcast and a note say what they are; a run that did not answer is uncertain', () => {
+    expect(sayOutcomes(['@doperpowers/224621e3-c23b-4219-b137-be4f443d9c73.a85f1c37a51205dcd'], 'recorded 2:4 in doperpowers\nagent-thread-spawn.a85f1c37a51205dcd: sent', 'ok'))
+      .toEqual([{ name: 'subagent a85f1c37a51205dcd', detail: 'subagent in doperpowers', status: 'sent' }])
+    expect(sayOutcomes(['@all'], 'recorded 2:5 in doperpowers\nCI-opt: sent\nux-wave: sent', 'ok')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'sent to 2' }])
+    expect(sayOutcomes(['@all'], 'recorded 2:5 in doperpowers\nCI-opt: sent\nux-wave: delivery uncertain (x)', 'partial')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'partly delivered: check the log', isFailed: true }])
+    expect(sayOutcomes(['@fleet/log'], 'recorded 2:6 in fleet', 'ok')).toEqual([{ name: "fleet's log", detail: 'note, wakes no one', status: 'noted' }])
+    expect(sayOutcomes(['@log'], 'timed out after 120000 ms', 'thrown')).toEqual([{ name: 'the project log', detail: 'note, wakes no one', status: 'outcome uncertain: timed out after 120000 ms', isFailed: true }])
+  })
+})
+
+describe('messageView: a row with no record of its call reads the result', () => {
+  test('local answers in order only where they align, MessageAgent\'s own failure lines, and a refused @ batch', () => {
+    const queued = messageView(done({ to: 'a5d804ff68753fdeb', message: 'look at L42' }, '{"success":true,"message":"Message queued for delivery to a5d804ff68753fdeb at its next tool round."}'))
+    expect(queued.recipients).toEqual([{ name: 'a5d804ff68753fdeb', status: 'queued for its next tool round' }])
+    expect(queued.state).toBe('sent')
+    // Two spellings of one agent beside another: one answer each delivery, so none is pinned on a spelling.
+    const deduped = messageView(done({ to: ['reviewer', 'a1', 'writer'], message: 'x' }, '{"success":true,"message":"Resuming agent a1"}\n{"success":true,"message":"Message queued for delivery to a2"}'))
+    expect(deduped.recipients.map((r) => r.status)).toEqual([undefined, undefined, undefined])
+    expect(deduped.state).toBe('partial')
+    // A local delivery went, the @ batch was refused: the refusal is the @ address's, not a recipient named sminos.
+    const refused = messageView(done({ to: ['lead', '@ghost'], message: 'x' }, '{"success":true,"message":"Resuming agent a1"}\nfailed: nothing was sent\nsminos: no member @ghost in project p'))
+    expect(refused.recipients).toEqual([
+      { name: 'lead', status: 'resumed with the message' },
+      { name: 'ghost', detail: 'thread', status: 'not sent: no member @ghost in project p', isFailed: true },
+    ])
+    expect(refused.state).toBe('partial')
+    // A local recipient MessageAgent could not reach.
     const failed = messageView(done({ to: ['lead', '@peer'], message: 'x' }, 'peer: sent\nfailed: lead: Agent "lead" was not resumed: the session was stopped'))
-    expect(failed.recipients[0]).toEqual({ name: 'lead', status: 'Agent "lead" was not resumed: the session was stopped', isFailed: true })
-    expect(failed.recipients[1]).toEqual({ name: 'peer', detail: 'thread', status: 'sent' })
-    expect(failed.state).toBe('partial')
-  })
-
-  test('a cross-session subagent, a broadcast and a note say what they are', () => {
-    const sub = messageView(done({ to: '@doperpowers/224621e3-c23b-4219-b137-be4f443d9c73.a85f1c37a51205dcd', message: 'x' }, 'recorded 224621e3:4 in doperpowers\nagent-thread-spawn.a85f1c37a51205dcd: sent'))
-    expect(sub.recipients).toEqual([{ name: 'subagent a85f1c37a51205dcd', detail: 'subagent in doperpowers', status: 'sent' }])
-    const all = messageView(done({ to: '@all', message: 'heads up' }, 'recorded 224621e3:5 in doperpowers\nCI-opt: sent\nux-wave: sent'))
-    expect(all.recipients).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'sent to 2' }])
-    const note = messageView(done({ to: '@fleet/log', message: 'for the record' }, 'recorded 224621e3:6 in fleet'))
-    expect(note.recipients).toEqual([{ name: "fleet's log", detail: 'note, wakes no one', status: 'noted' }])
-  })
-
-  test('a short id address takes the one line sminos wrote for it, and the alias that line names', () => {
-    const view = messageView(done({ to: '@37052769', message: 'x' }, 'recorded 224621e3:7 in MAWS\nmaster-landing-architect: sent'))
-    expect(view.recipients).toEqual([{ name: 'master-landing-architect', detail: 'thread · MAWS', status: 'sent' }])
-    expect(view.headline).toBe('master-landing-architect')
+    expect(failed.recipients).toEqual([
+      { name: 'lead', status: 'Agent "lead" was not resumed: the session was stopped', isFailed: true },
+      { name: 'peer', detail: 'thread', status: 'sent' },
+    ])
   })
 
   test('running, refused and interrupted calls', () => {
@@ -73,6 +80,12 @@ describe('messageView', () => {
     expect(refused.error).toBe('no member @nobody-zzz in project livemsg')
     expect(messageView(done({ to: '@a', message: 'x' }, 'Error: nothing was sent', true)).error).toBe('nothing was sent')
     expect(messageView({ input: { to: '@a', message: 'x' }, output: 'Interrupted', isRunning: false, isErrored: true, isInterrupted: true }).state).toBe('interrupted')
+  })
+
+  test('the record of a call, where this process ran it, is what the row draws', () => {
+    const recorded = { recipients: [{ name: 'reviewer', detail: 'doperpowers:reviewer-high · "Review the diff"', status: 'queued for its next tool round' }] }
+    const view = messageView(done({ to: 'a5d804ff68753fdeb', message: 'look at L42' }, 'whatever the text says'), recorded)
+    expect(view).toEqual({ state: 'sent', headline: 'reviewer', recipients: recorded.recipients, preview: 'look at L42' })
   })
 })
 
