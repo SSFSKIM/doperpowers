@@ -280,7 +280,8 @@ export function validateSminosTarget(raw: string): string | null {
     return `MessageAgent: broadcast/log destination "${raw}" must be passed as a single \`to\` string, not inside a recipient array.`
   }
   let name = raw.slice(1)
-  if (hasQualifier(raw)) {
+  const qualified = hasQualifier(raw)
+  if (qualified) {
     const slash = name.indexOf('/')
     const qual = name.slice(0, slash)
     if (qual === '.' || qual === '..' || !/^[\p{L}\p{N}_.-]+$/u.test(qual)) {
@@ -288,8 +289,9 @@ export function validateSminosTarget(raw: string): string | null {
     }
     name = name.slice(slash + 1)
   }
+  const isQuoted = name.startsWith('"')
   let hasShortPin = false
-  if (name.startsWith('"')) {
+  if (isQuoted) {
     const quoted = /^"((?:[^"\\\n]|\\[^\n])+)"(?:#([0-9a-f]{1,8}))?$/.exec(name)
     if (!quoted) {
       return invalid
@@ -305,6 +307,9 @@ export function validateSminosTarget(raw: string): string | null {
   const lowerName = name.toLowerCase()
   if (!hasShortPin && (lowerName === 'all' || lowerName.endsWith('/all'))) {
     return `MessageAgent: "${raw}" is a broadcast target; pass to: "@all" or "@<channel-or-project>/all" alone.`
+  }
+  if (qualified && !isQuoted && !hasShortPin && lowerName === 'log') {
+    return `MessageAgent: "${raw}" uses reserved /log; channel logs require an ASCII channel name (<=64 chars) as a single \`to\` string, or pin an individual recipient with #short or quotes.`
   }
   return null
 }

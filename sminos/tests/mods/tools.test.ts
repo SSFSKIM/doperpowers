@@ -453,7 +453,7 @@ describe('MessageAgent', () => {
     for (const target of [
       '@', '@proj/', '@"unterminated', '@/foo', '@""', '@a"b', '@"a"b"', '@proj/""', '@proj/"open',
       '@proj/a/b', '@./a', '@../a', '@bad#/peer', '@proj/pe"er', '@a @b', '@org', '@here', '@all', '@log',
-      '@proj/all', '@ops/log', '@"all"', '@proj/"all"', '@"proj/all"', '@project:foo', '@a@b', '@"my\\"session"',
+      '@proj/all', '@ops/log', '@東京/log', `@${'p'.repeat(65)}/log`, '@"all"', '@proj/"all"', '@"proj/all"', '@project:foo', '@a@b', '@"my\\"session"',
     ]) {
       denyOf(await runMessageAgent($, { to: ['lead', target], message: 'hi' }))
     }
@@ -570,6 +570,8 @@ describe('MessageAgent', () => {
     expect(denyOf(await runMessageAgent(engBad.$, { to: '@"all"', message: 'x' }))).toContain('broadcast')
     expect(denyOf(await runMessageAgent(engBad.$, { to: '@./all', message: 'x' }))).toContain('invalid')
     expect(denyOf(await runMessageAgent(engBad.$, { to: '@../log', message: 'x' }))).toContain('invalid')
+    expect(denyOf(await runMessageAgent(engBad.$, { to: '@東京/log', message: 'x' }))).toContain('/log')
+    expect(denyOf(await runMessageAgent(engBad.$, { to: `@${'p'.repeat(65)}/log`, message: 'x' }))).toContain('/log')
     expect(engBad.runs.length).toBe(0)
 
     // Partial failure (exit 5, no "nothing was sent") returns non-denying result; "nothing was sent" returns deny

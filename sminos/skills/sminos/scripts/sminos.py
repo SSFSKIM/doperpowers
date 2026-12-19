@@ -12594,9 +12594,14 @@ def say_scoped(a, home, sender, writer, kind, sid):
     session) writes no copy, as for a cross-project tag."""
     if a.state and not set(a.state) & set(FILLED):
         die("a broadcast reaches live sessions only (%s): --state %s names none" % (", ".join(FILLED), ",".join(a.state)))
-    scope = say_scope(a)
-    label = scope_label(scope)
-    groups = scope_members(a, sid)
+    try:
+        scope = say_scope(a)
+        label = scope_label(scope)
+        groups = scope_members(a, sid)
+    except SystemExit:
+        if getattr(a, "require_session", False):
+            print("nothing was sent", flush=True)
+        raise
     count = sum(len(ms) for _, ms in groups)
     if not count:
         if getattr(a, "require_session", False):
@@ -24518,11 +24523,15 @@ def _roster_tag(p, m, here, info, qualify=False):
     low = alias.lower()
     reserved = low in RESERVED_MOD_ALIASES
     qual_reserved = low in QUALIFIED_RESERVED_MOD_ALIASES
-    if reserved:
-        cand = tag_project(p)
-        project = cand if len(project_tiers(cand)) == 1 and valid_name(cand) else p.id
+    if here is not None and p.id == here.id and not qualify and not reserved:
+        project = ""
     else:
-        project = "" if here is not None and p.id == here.id and not qualify else tag_project(p)
+        cand = tag_project(p)
+        tiers = project_tiers(cand)
+        if tiers and tiers[0].id == p.id and (not reserved or valid_name(cand)):
+            project = cand
+        else:
+            project = p.id
     body = (project + "/" if project else "") + alias
     shared = any(s != m.session and r["latest"] and r["latest"]["kind"] == "joined"
                  and logged_alias(s, info)[0] == alias for s, r in info.items())

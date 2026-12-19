@@ -859,6 +859,13 @@ class SubagentMessagingTests(unittest.TestCase):
             self.assertEqual(rc, sminos.EXIT_UNKNOWN, out + err)
             self.assertEqual(out.strip().splitlines()[-1], "nothing was sent", out + err)
 
+        # Retired project in org directory refuses in say_scope with nothing was sent under --require-session
+        with mock.patch.object(sminos, "org_retired", side_effect=lambda pid: pid == self.proj2.id):
+            rc, out, err = self.run_cli("say", "--broadcast", "--broadcast-in=" + self.proj2.id,
+                                        "--require-session", "retired proj", sid=s_bob, cwd=self.repo)
+        self.assertEqual(rc, sminos.EXIT_UNKNOWN, out + err)
+        self.assertEqual(out.strip().splitlines()[-1], "nothing was sent", out + err)
+
         # Unknown target prints nothing was sent and exits non-zero
         rc, out, err = self.run_cli("say", "--broadcast", "--broadcast-in", "ghost",
                                     "--require-session", "nobody", sid=s_bob, cwd=self.repo)
@@ -888,10 +895,12 @@ class SubagentMessagingTests(unittest.TestCase):
             for here in (self.proj, self.proj2):
                 tag = sminos._roster_tag(self.proj, m_base._replace(alias=alias), here, info)
                 self.assertEqual(tag, "@%s/%s#%s" % (sminos.tag_project(self.proj), alias, m_base.short))
-        # Multi-tier shared display name (e.g. hub + machine project) falls back to project ID for reserved aliases
+        # Multi-tier shared display name (e.g. hub + machine project) falls back to project ID for both reserved and ordinary qualified aliases
         with mock.patch.object(sminos, "project_tiers", return_value=[self.proj2, self.proj]):
             tag = sminos._roster_tag(self.proj, m_base._replace(alias="main"), self.proj, info)
             self.assertEqual(tag, "@%s/main" % self.proj.id)
+            tag_ord = sminos._roster_tag(self.proj, m_base._replace(alias="worker"), self.proj2, info)
+            self.assertEqual(tag_ord, "@%s/worker" % self.proj.id)
         # Display name with spaces falls back to project ID so reserved #short pins never require quoted#short
         spaced = self.proj._replace(name="My Team")
         with mock.patch.object(sminos, "tag_project", return_value="My Team"), \
