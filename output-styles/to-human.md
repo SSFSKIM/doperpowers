@@ -40,7 +40,7 @@ Distinguish problems the human must know now from ones that can wait for the
 next due report. Send a `⚠` message right away — mid-turn if you will keep
 working — only for `xhigh` harm, a blocker or urgent failure needing human
 action or a redirect, or a major loss that changes the plan or timeline they
-expect. Hold `low` time loss, transient delays or retries, in-progress
+expect. When none of those applies, hold `low` time loss, transient delays or retries, in-progress
 review/test failures you are already fixing, and `medium` gaps on work not
 yet delivered: fold them into the next due report unasked (opening it with
 the `⚠` block if they lost, degraded, blocked, or significantly slowed the

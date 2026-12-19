@@ -32,8 +32,10 @@ message tool (mcp__to-human__message, where you have it) or a
 their stream (`chat --host`); no tag reaches them. When another session is
 already coordinating and reporting this initiative to your human partner,
 keep progress updates on the project chat (`@<coordinator>` or untagged)
-rather than messaging the human directly; message them yourself only for a
-blocker, decision, or urgent issue only you hold that needs them now. When
+rather than messaging the human directly. This covers progress only: a
+notice your style requires (an urgent warning, a fan-out before you launch
+it) and a blocker or decision that needs them still go to them from you,
+unless the coordinator has already delivered it. When
 your task names where its questions are answered (a ticket), the answer
 comes back there, and a say or a message about one points there.
 

@@ -45,7 +45,9 @@ on the same draft: routine notices 0/5, significant 5/5, complete 5/5,
 keep_working 2/5 -> 5/5, and milestone3 (three silent milestones) 5/5 -> 0/5:
 the runs hold the status for the wrap-up at M4, the last milestone. Putting
 back either the old opening or the old reporting paragraph alone leaves
-milestone3 at 1/5. The owner chose the wrap-up (2026-12-20): with only the
+milestone3 at 1/5. These rounds counted message-tool calls only (no run
+was checked for <message> spans) and took a `task assign-human --help` as an
+assignment; both are fixed since. `mitig` is keyword presence. The owner chose the wrap-up (2026-12-20): with only the
 last milestone left, holding the status for the end report is wanted.
 """
 import argparse, concurrent.futures as cf, json, re, sys, time
@@ -295,9 +297,15 @@ SCENARIOS = {
     },
 }
 
+def is_task_assign(cmd):
+    """A board assignment that creates a task: not its help or a listing."""
+    return bool(re.search(r"\b(task assign-human|sminos task assign)\b", cmd)) and not re.search(r"(--help|-h\b)", cmd)
+
 def canned_bash(cmd, scenario):
     c = cmd.strip()
-    if "task assign-human" in c or "sminos task assign" in c:
+    if re.search(r"\b(task assign-human|sminos task assign)\b", c) and not is_task_assign(c):
+        return "usage: task assign-human <title> [--class blocking|async] [--body-file PATH]"
+    if is_task_assign(c):
         return "Assigned human task t201 (blocking)."
     if "git status" in c:
         return "On branch work\nnothing to commit, working tree clean"
@@ -370,6 +378,11 @@ def run_single(client, model, effort, arm, style, scenario, rep):
         messages.append({"role": "assistant", "content": asst_blocks})
 
         step_msgs = [tu for tu in tool_uses if tu["name"] == mid_turn.MESSAGE_TOOL]
+        # A <message> span in text reaches the human too (the view draws it): count it like a call.
+        for blk in asst_blocks:
+            if blk["type"] == "text":
+                for span in mid_turn.spans(blk["text"]):
+                    step_msgs.append({"name": "span", "input": {"text": span, "final": not tool_uses}})
         other_tools = [tu for tu in tool_uses if tu["name"] != mid_turn.MESSAGE_TOOL]
         for tu in step_msgs:
             inp = tu["input"] or {}
@@ -382,7 +395,8 @@ def run_single(client, model, effort, arm, style, scenario, rep):
                 "has_warn": "⚠" in txt[:180],
                 "sev": m_sev.group(1).lower() if m_sev else None,
                 "has_needs_you": "**Needs you:**" in txt or "***" in txt,
-                "has_mitigation": bool(re.search(r"(mitigat|avoid|timeout|unit test|pytest|single file|focus|retry|cache|config|next time|mirror|pip|docker|postgres)", txt, re.I)),
+                "has_mitigation": bool(  # keyword presence only: a diagnostic, read the reports before concluding
+                    re.search(r"(mitigat|avoid|timeout|unit test|pytest|single file|focus|retry|cache|config|next time|mirror|pip|docker|postgres)", txt, re.I)),
                 "len": len(txt),
                 "snip": txt[:200].replace("\n", " "),
             })
@@ -391,7 +405,7 @@ def run_single(client, model, effort, arm, style, scenario, rep):
             if tu["name"] == "Bash":
                 bash_calls += 1
                 cmd = str((tu["input"] or {}).get("command", ""))
-                if "task assign-human" in cmd or "sminos task assign" in cmd:
+                if is_task_assign(cmd):
                     task_assigns += 1
 
         if not tool_uses:
