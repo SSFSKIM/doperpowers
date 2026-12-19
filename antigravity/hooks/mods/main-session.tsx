@@ -763,7 +763,7 @@ const SMINOS_TOOLS: Record<string, McpToolDef> = {
         prompt: { type: 'string', description: 'Initial task prompt for the new persistent thread.' },
         name: { type: 'string', description: 'Optional short alias (letters, digits, - and _), e.g. "auth-fix". Omitted: opaque thread-<hex>.' },
         host: { type: 'string', description: 'Optional target machine name (omitted or current machine -> local; another live enrolled machine -> remote). Use ListEnv to inspect available hosts.' },
-        cwd: { type: 'string', description: 'Optional working directory (for remote hosts, an absolute path or ~/... on that host).' },
+        cwd: { type: 'string', description: 'Optional working directory. Omitted: uses your current directory locally, or auto-derives the matching repo checkout on a remote host. Pass only to target a different repo or path (for remote hosts, an absolute path or ~/... on that host).' },
         worktree: {
           anyOf: [{ type: 'boolean' }, { type: 'string' }],
           description: 'true creates a sminos-managed git worktree named after the thread alias; a string names the worktree explicitly.',
