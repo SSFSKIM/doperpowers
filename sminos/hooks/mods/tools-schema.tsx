@@ -184,7 +184,7 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
   {
     name: STOP_THREAD_TOOL,
     description:
-      'Halt or permanently retire a local sminos thread. ' +
+      'Halt or permanently retire a local or remote enrolled sminos thread. ' +
       '`mode: "halt"` (default) stops the running process while keeping the thread wakeable by its next message. ' +
       '`mode: "retire"` permanently ends the thread (add `purge: true` to delete its registry record). ' +
       'For local subagents use TaskStop instead; subagents cannot halt or retire their own parent session.',
@@ -192,8 +192,8 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
     inputSchema: STOP_THREAD_SCHEMA as unknown as Record<string, unknown>,
     isDestructive: true,
     isDeferred: true,
-    searchHint: 'stop halt retire purge kill thread session sminos',
-    whenToUse: 'Halt a running local sminos thread (leaving it wakeable) or permanently retire a finished thread.',
+    searchHint: 'stop halt retire purge kill thread session sminos remote',
+    whenToUse: 'Halt a running local or remote sminos thread (leaving it wakeable) or permanently retire a finished thread.',
     title: 'Stop thread',
   },
 ]

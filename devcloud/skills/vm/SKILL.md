@@ -74,8 +74,11 @@ hooks, fall back to `sminos spawn - --on <name> <<'EOF'`).
     devcloud vm ssh <name> -- 'cd ~/Developer/GitHub/<repo> && make test'   # a command, as the user
 
 `SpawnThread` with `host: "<name>"` (or `sminos spawn --on <name>`)
-opens a thread on an existing, enrolled VM in its checkout of your
-repository unless `cwd` names another directory. (`host: "new"` and
+opens a thread on any online enrolled host (Mac or VM) over confidential
+peer-machine RL2 RPC through the desk hub (no SSH), in its checkout of
+your repository unless `cwd` names another directory. `ListEnv` reads
+live hub presence only; run `devcloud vm ls` for stopped or un-enrolled
+VMs. (`host: "new"` and
 `--on new` are refused; provision with `devcloud vm up --enroll` and
 `--confirmed` after your human partner's approval when beyond caps.)
 Where a spawn outcome is `unknown`, look first as the line says before

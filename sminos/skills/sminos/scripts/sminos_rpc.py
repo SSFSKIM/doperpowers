@@ -249,9 +249,11 @@ SCOPE_DESTINATIONS = ("session", "localSettings")   # DX6 `decide.scope` (§11):
 SCOPED_TYPES = ("addRules", "addDirectories")        # the suggestions a scoped allow takes (MW3)
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 OP_ID_RE = re.compile(r"[A-Za-z0-9_-]{16,128}")   # an opId: a file name and an alias seed (MW5's mod takes 1-128)
-REMOTE_KEPT = ("member", "device", "fingerprint", "context", "proof")   # an RL10 RPC's fields its entry keeps
-BINDING = ("member", "device", "fingerprint", "target")   # who sent an RL10 op and what it acts on (O12 M7)
-CONFLICTING = ("member", "fingerprint")   # a copy differing from its op in one of these is another operation
+PEER_REF_RE = re.compile(r"[A-Za-z0-9_-]{8,128}")
+PEER_RPCS = ("peer.spawn", "peer.stop")
+REMOTE_KEPT = ("member", "device", "peer", "fingerprint", "context", "proof")   # an RL10 RPC's fields its entry keeps
+BINDING = ("member", "device", "peer", "fingerprint", "target")   # who sent an RL10 op and what it acts on (O12 M7)
+CONFLICTING = ("member", "peer", "fingerprint")   # a copy differing from its op in one of these is another operation
 UNFENCED = ("resume", "retire", "stop")   # run outside the bridge's launch fence: refused a remote context (O10 §G)
 RELOAD = "reload-plugins"
 RECONCILE_EVERY = 1.0     # how often claims left by a stop are looked at again
@@ -282,6 +284,7 @@ IDLE = "no turn is running"   # the mod's steer refusal (DX5): "no turn is runni
 # the launcher would take the first python3 on the service's PATH, which the
 # install did not pin (sminos_daemon.interpreter).
 SMINOS_CLI = [sys.executable, os.path.join(os.path.dirname(os.path.realpath(__file__)), "sminos.py")]
+SMINOS_PEER_CLI = [sys.executable, "-B", os.path.join(os.path.dirname(os.path.realpath(__file__)), "sminos_peer.py")]
 
 
 def log(line):
@@ -353,22 +356,48 @@ def alias_for(op):
     return "web-" + sha256(op)[:6]
 
 
+def peer_of(rpc):
+    """Calling peer machine ref for a peer-machine RPC, else None."""
+    peer = rpc.get("peer") if isinstance(rpc, dict) else None
+    return peer if isinstance(peer, str) and PEER_REF_RE.fullmatch(peer) else None
+
+
+def scope_op(op_id, peer=None):
+    """Composite ledger key: `peer:<ref>:<opId>` for peer RPCs, bare `opId` for device RPCs (Spec C3)."""
+    return "peer:%s:%s" % (peer, op_id) if peer else op_id
+
+
+def raw_op_id(key, entry=None):
+    """Recover the un-prefixed wire `opId` from a ledger key and entry."""
+    if isinstance(entry, dict) and isinstance(entry.get("opId"), str):
+        return entry["opId"]
+    if isinstance(key, str) and key.startswith("peer:"):
+        parts = key.split(":", 2)
+        if len(parts) == 3:
+            return parts[2]
+    return key
+
+
 def op_of(rpc):
-    """The RPC's operation id, the ledger's key (RL4): its `opId`, else its
-    nonce, which no reseal reuses. `receive` checks it first (op_refusal)."""
-    return rpc.get("opId") or rpc["nonce"]
+    """The RPC's operation id, the ledger's key (RL4 + Phase 3 composite peer scope):
+    `peer:<ref>:<opId>` for peer-machine RPCs, else `opId` or `nonce`."""
+    raw = rpc.get("opId") or rpc["nonce"]
+    peer = peer_of(rpc)
+    return scope_op(raw, peer) if (peer and rpc.get("opId")) else raw
 
 
 def op_refusal(rpc):
     """Check 1's second half, the operation id (the remote layer's Decision
     Log 18): (code, message) when the RPC's `opId` cannot key the ledger, or
-    None. An `opId` carries `opCreated`, the app's ISO 8601 time when it chose
-    the id, the same across reseals: without it a resealed copy of an id the
-    ledger dropped could not be told expired. One later than `created` by
-    more than FRESH_S is refused too: the ledger prunes by receipt, so an app
-    clock running ahead would otherwise reopen an id."""
+    None. Peer RPCs (`PEER_RPCS`) require a valid `peer` ref and `opId`."""
+    name = rpc.get("rpc")
     op = rpc.get("opId")
-    if op is None:
+    if name in PEER_RPCS:
+        if peer_of(rpc) is None:
+            return "bad-shape", "a peer RPC requires a valid calling peer ref"
+        if not (isinstance(op, str) and OP_ID_RE.fullmatch(op)):
+            return "bad-op-id", "peer RPC opId is 16-128 characters of A-Z, a-z, 0-9, _ and -"
+    elif op is None:
         return None
     if not (isinstance(op, str) and OP_ID_RE.fullmatch(op)):
         return "bad-op-id", "opId is 16-128 characters of A-Z, a-z, 0-9, _ and -"
@@ -390,7 +419,9 @@ def op_created_of(rpc):
 def target_of(rpc):
     """What a checked RPC acts on (RL10's binding, O12 M5): the machine for a
     spawn, else the session its args name."""
-    return {"kind": "machine"} if rpc["rpc"] == "spawn" else {"kind": "session", "session": rpc["args"].get("session")}
+    if rpc["rpc"] in ("spawn", "peer.spawn"):
+        return {"kind": "machine"}
+    return {"kind": "session", "session": rpc["args"].get("session")}
 
 
 def entry_of(rpc, at):
@@ -401,7 +432,7 @@ def entry_of(rpc, at):
     e = {"project": rpc["project"], "rpc": rpc["rpc"], "session": rpc["args"].get("session"), **created_of(rpc),
          "at": at}
     if rpc.get("opId") is not None:
-        e.update(nonce=rpc["nonce"], op_created=op_created_of(rpc))
+        e.update(nonce=rpc["nonce"], op_created=op_created_of(rpc), opId=rpc["opId"])
     e.update({k: rpc[k] for k in REMOTE_KEPT if k in rpc}, target=rpc["target"])
     return e
 
@@ -419,7 +450,7 @@ def context_refusal(rpc):
     session carries `{lane: 'A', session: args.session, launch}`), or None.
     A spawn acts on the machine and carries none; nor does a record act,
     which changes the session's record whatever launch runs it (RECORD)."""
-    if rpc["rpc"] == "spawn" or rpc["rpc"] in RECORD:
+    if rpc["rpc"] == "spawn" or rpc["rpc"] in RECORD or rpc["rpc"] in PEER_RPCS:
         return None
     c = rpc.get("context")
     if not isinstance(c, dict):
@@ -774,18 +805,21 @@ class Rpcs:
         # A copy from here on: what the checks normalize is not the RPC as it came.
         args = dict(rpc["args"]) if isinstance(rpc.get("args"), dict) else {}
         rpc = {**rpc, "args": args}
-        if name not in RL10_RPC_NAMES:
+        if name not in RL10_RPC_NAMES and name not in PEER_RPCS:
             return self.refuse_loose(rpc, "unsupported", "no RPC %r on this machine" % (name,))
         if rpc.get("machine") != self.machine:
             return self.refuse_loose(rpc, "wrong-machine", "this is %s, not %s" % (self.machine, rpc.get("machine")))
-        project = here.project(pid)
-        if project is None:
-            return self.refuse_loose(rpc, "unknown-project",
-                                     "%s is no hub project of this machine in its org" % pid)
-        sid = args.get("session")
-        if name != "spawn" and not (isinstance(sid, str) and sminos.UUID_RE.fullmatch(sid)
-                                    and here.has_session(project, sid)):
-            return self.refuse_loose(rpc, "no-session", "no session %s of %s on this machine" % (sid, project.name))
+        if name in PEER_RPCS:
+            project = None
+        else:
+            project = here.project(pid)
+            if project is None:
+                return self.refuse_loose(rpc, "unknown-project",
+                                         "%s is no hub project of this machine in its org" % pid)
+            sid = args.get("session")
+            if name != "spawn" and not (isinstance(sid, str) and sminos.UUID_RE.fullmatch(sid)
+                                        and here.has_session(project, sid)):
+                return self.refuse_loose(rpc, "no-session", "no session %s of %s on this machine" % (sid, project.name))
         rpc["target"] = target_of(rpc)   # derived from the RPC as checked, whatever the frame said
         with self.op_lock:   # nothing tombstones the op between the ledger's look and `flight`
             self.dispatch(rpc, op, project, args, here, received)
@@ -869,6 +903,11 @@ class Rpcs:
         if p["read_only"]:
             raise Refused("read-only", "this machine is read-only: it runs no RPC")
         name = rpc["rpc"]
+        if name in PEER_RPCS:
+            if not p.get("allow_peer_rpc", True):
+                raise Refused("peer-rpc-disabled", "peer-machine RPCs are disabled by policy on this machine")
+            admit_peer(name, args, p["ceiling"])
+            return
         if name == "spawn":
             admit_spawn(args, p["ceiling"], here.checkouts(project))
         shape(name, args, rpc.get("member"))
@@ -894,13 +933,15 @@ class Rpcs:
             args["args"] = target
 
     def refuse_loose(self, rpc, code, message):
-        """A refusal before the ledger: up while its project is open, else
-        said only here."""
-        nonce, pid, op = rpc.get("nonce"), rpc.get("project"), rpc.get("opId")
+        """A refusal before the ledger: up while its project is open (or immediately
+        for a peer RPC), else said only here."""
+        nonce, pid, op, peer = rpc.get("nonce"), rpc.get("project"), rpc.get("opId"), peer_of(rpc)
         log("%s %s refused %s: %s" % (rpc.get("rpc"), nonce, code, message))
-        if codes.b64url_bytes(nonce, codes.NONCE_BYTES) is None or not isinstance(pid, str):
+        nonce_ok = codes.b64url_bytes(nonce, codes.NONCE_BYTES) is not None or (
+            peer is not None and isinstance(nonce, str) and bool(OP_ID_RE.fullmatch(nonce)))
+        if not nonce_ok or not isinstance(pid, str):
             return
-        self.loose[nonce] = (pid, failed(code, message), self.clock(), op if isinstance(op, str) else None)
+        self.loose[nonce] = (pid, failed(code, message), self.clock(), op if isinstance(op, str) else None, peer)
 
     def keep(self, rpc, outcome):
         """A refusal at admission, from freshness on: the op's one answer,
@@ -914,7 +955,7 @@ class Rpcs:
             self.ledger.put(op_of(rpc), e)
         except OSError as err:
             log("the ledger could not be written (%s): %s answered without it" % (err, rpc["nonce"]))
-            self.finished.put(("loose", (rpc["nonce"], rpc["project"], outcome, rpc.get("opId"))))
+            self.finished.put(("loose", (rpc["nonce"], rpc["project"], outcome, rpc.get("opId"), peer_of(rpc))))
         if outcome["state"] == "failed":
             log("%s %s refused %s: %s" % (rpc["rpc"], rpc["nonce"], outcome["error"]["code"],
                                           outcome["error"]["message"]))
@@ -928,28 +969,28 @@ class Rpcs:
 
     def ack(self, frame):
         """`rpc-ack`: the result taken, by the nonce it went up under, or by
-        its `opId` when the ledger holds no op under that nonce (a copy since
-        resealed, or one it no longer knows)."""
+        its scoped `opId` (with optional `peer`) when the ledger holds no op
+        under that nonce."""
         nonce = frame.get("nonce")
+        peer = peer_of(frame)
         if self.loose.pop(nonce, None) is None:
             op = self.ledger.op_of_nonce(nonce)
             if op is None and isinstance(frame.get("opId"), str):
-                op = frame["opId"] if self.ledger.get(frame["opId"]) is not None else None
+                key = scope_op(frame["opId"], peer)
+                op = key if self.ledger.get(key) is not None else None
             if op is not None:
                 self.ledger.acked(op)
 
     # ---------------------------------------------------- RL4's query and tombstone
 
-    def query(self, op, op_created=None):
-        """What became of an op (RL4's `query`; `op_created`, the app's, in
-        epoch seconds): {state: done|refused, outcome} | {state: in-progress |
-        expired | not-received | unavailable} (ledger_view). `unavailable`
-        while the ledger cannot be read: it is never `not-received` then."""
+    def query(self, op, op_created=None, peer=None):
+        """What became of an op (RL4's `query`; `peer` scopes to `peer:<ref>:<opId>`)."""
+        key = scope_op(op, peer)
         with self.op_lock:
             if not self.ledger.readable():
                 return {"state": "unavailable"}
-            e = self.ledger.get(op)
-            return {**ledger_view(e, op in self.flight, op_created, self.clock()), **self.bound(op, e)}
+            e = self.ledger.get(key)
+            return {**ledger_view(e, key in self.flight, op_created, self.clock()), **self.bound(key, e)}
 
     def bound(self, op, entry):
         """The op's binding (O12 M7), which `query` and `tombstone` answer so
@@ -958,30 +999,30 @@ class Rpcs:
         The caller holds the op lock."""
         return binding_of(entry) or binding_of(self.flight.get(op))
 
-    def tombstone(self, op, op_created=None):
-        """RL4's `not-received` tombstone, which the app sends once a query
-        answered `not-received`: the op kept as given up, so a late copy is
-        refused `tombstoned` and never runs. {ok: True}, again for one already
-        tombstoned; or {ok: False, state} with the query's answer for an op
-        that is not `not-received` — one a worker holds or that is claimed is
-        `in-progress`, never tombstoned — and `unavailable` when the ledger
-        cannot be read or written."""
+    def tombstone(self, op, op_created=None, peer=None):
+        """RL4's `not-received` tombstone (`peer` scopes to `peer:<ref>:<opId>`)."""
+        key = scope_op(op, peer)
         with self.op_lock:
             if not self.ledger.readable():
                 return {"ok": False, "state": "unavailable"}
-            e = self.ledger.get(op)
-            view = ledger_view(e, op in self.flight, op_created, self.clock())
+            e = self.ledger.get(key)
+            view = ledger_view(e, key in self.flight, op_created, self.clock())
             if view["state"] != "not-received":
-                return {"ok": False, "state": view["state"], **self.bound(op, e)}
+                out = {"ok": False, "state": view["state"], **self.bound(key, e)}
+                if peer and "outcome" in view:
+                    out["outcome"] = view["outcome"]
+                return out
             if e is not None:
                 return {"ok": True}
-            stone = {"tombstone": True, "at": self.clock(), **({"op_created": op_created} if op_created is not None else {})}
+            stone = {"tombstone": True, "at": self.clock(),
+                     **({"op_created": op_created} if op_created is not None else {}),
+                     **({"peer": peer, "opId": op} if peer else {})}
             try:
-                self.ledger.claim(op, stone)
+                self.ledger.claim(key, stone)
             except OSError as err:
-                log("%s could not be tombstoned (%s)" % (op, err))
+                log("%s could not be tombstoned (%s)" % (key, err))
                 return {"ok": False, "state": "unavailable"}
-        log("%s tombstoned: a copy that arrives later is refused" % op)
+        log("%s tombstoned: a copy that arrives later is refused" % key)
         return {"ok": True}
 
     # ---------------------------------------------------- a worker
@@ -1013,7 +1054,7 @@ class Rpcs:
             except OSError as e:
                 self.finished.put(("loose", (current["nonce"], rpc["project"],
                                              failed("failed", "the ledger could not be written: %s" % e),
-                                             rpc.get("opId"))))
+                                             rpc.get("opId"), peer_of(rpc))))
                 return
             if not claimed:   # the ledger's answer for the op stands; nothing here may change it
                 log("%s %s: the ledger holds it already, so it does not run" % (rpc["rpc"], op))
@@ -1056,6 +1097,10 @@ class Rpcs:
             if "proof" not in rpc:
                 log("spawn %s carries no proof: the session's ownersProof is []" % op)
             return lambda: spawn(args, op, facts["checkout"], rpc["member"], rpc.get("proof"))
+        if name == "peer.spawn":
+            return lambda: self.exec_peer_spawn(op, args)
+        if name == "peer.stop":
+            return lambda: self.exec_peer_stop(op, args)
         sid = args["session"]
         if name in RECORD:
             return lambda: record_change(name, sid, args, rpc.get("proof"))
@@ -1115,6 +1160,25 @@ class Rpcs:
             if e is None or "outcome" in e:
                 return
             self.ledger.change(op, {**e, **fields})
+
+    def exec_peer_spawn(self, op, args):
+        try:
+            self.note(op, {"spawn_phase": "launching"})
+        except OSError as e:
+            raise Refused("failed", "could not record spawn phase in ledger: %s" % e) from e
+        return run_peer_exec("--exec-spawn", {"op": op, "args": args}, SPAWN_TIMEOUT)
+
+    def exec_peer_stop(self, op, args):
+        try:
+            self.note(op, {
+                "stop_phase": "stopping",
+                "stop_session": args.get("session"),
+                "stop_thread": args.get("thread") or "",
+                "stop_mode": args.get("mode"),
+            })
+        except OSError as e:
+            raise Refused("failed", "could not record stop phase in ledger: %s" % e) from e
+        return run_peer_exec("--exec-stop", {"op": op, "args": args}, VERB_TIMEOUT)
 
     def lock_of(self, locks, sid):
         """The session's lock in `locks` (one RPC kind's)."""
@@ -1268,8 +1332,12 @@ class Rpcs:
                     self.flight.pop(data, None)
                 self.compact_flight.pop(data, None)
             elif kind == "loose":
-                nonce, pid, outcome, op = data
-                self.loose[nonce] = (pid, outcome, self.clock(), op)
+                if len(data) == 5:
+                    nonce, pid, outcome, op, peer = data
+                else:
+                    nonce, pid, outcome, op = data
+                    peer = None
+                self.loose[nonce] = (pid, outcome, self.clock(), op, peer)
             elif kind == "unwritten":
                 nonce, outcome = data
                 self.unwritten[nonce] = outcome
@@ -1547,26 +1615,35 @@ class Rpcs:
         self.next_reconcile = 0.0
 
     def results(self, pids, again):
-        """`rpc-result` frames of these projects not yet acknowledged; with
-        `again`, also those already sent on this stream. On RL10 each names
-        its `opId` beside the nonce (null for an op keyed by its nonce)."""
+        """`rpc-result` frames of these projects (and any peer-machine RPC) not yet
+        acknowledged; with `again`, also those already sent on this stream."""
         out = []
         for op, e in self.ledger.items():
             nonce = e.get("nonce", op)
-            if "outcome" in e and not e.get("acked") and e.get("project") in pids \
+            peer = peer_of(e)
+            if "outcome" in e and not e.get("acked") and (peer is not None or e.get("project") in pids) \
                     and (again or nonce not in self.sent_here):
-                out.append(self.result_frame(e["project"], op if "nonce" in e else None, nonce, e["outcome"]))
+                wire_op = raw_op_id(op, e) if "nonce" in e else None
+                out.append(self.result_frame(e["project"], wire_op, nonce, e["outcome"], peer=peer))
         now = self.clock()
-        for nonce, (pid, outcome, at, op) in list(self.loose.items()):
+        for nonce, entry in list(self.loose.items()):
+            if len(entry) == 5:
+                pid, outcome, at, op, peer = entry
+            else:
+                pid, outcome, at, op = entry
+                peer = None
             if now - at > LOOSE_S:
                 del self.loose[nonce]
-            elif pid in pids and (again or nonce not in self.sent_here):
-                out.append(self.result_frame(pid, op, nonce, outcome))
+            elif (peer is not None or pid in pids) and (again or nonce not in self.sent_here):
+                out.append(self.result_frame(pid, op, nonce, outcome, peer=peer))
         return out
 
-    def result_frame(self, pid, op, nonce, outcome):
-        """RL10's `rpc-result`, carrying the `opId` beside the nonce."""
-        return {"t": "rpc-result", "project": pid, "opId": op, "nonce": nonce, "outcome": outcome}
+    def result_frame(self, pid, op, nonce, outcome, peer=None):
+        """RL10's `rpc-result`, carrying the `opId` (and `peer` for peer RPCs) beside the nonce."""
+        frame = {"t": "rpc-result", "project": pid, "opId": op, "nonce": nonce, "outcome": outcome}
+        if peer is not None:
+            frame["peer"] = peer
+        return frame
 
     def due(self, opened):
         """What goes up now for the projects open on the stream: new
@@ -1618,6 +1695,104 @@ def is_owed(frame):
 
 
 # ------------------------------------------------------------- checks
+
+
+def admit_peer(name, args, ceiling):
+    """Admission checks for `peer.spawn` and `peer.stop` before a worker claims the op."""
+    if not isinstance(args, dict):
+        raise Refused("bad-shape", "%s args must be an object" % name)
+    if name == "peer.spawn":
+        task = args.get("task")
+        if not isinstance(task, str) or not task.strip():
+            raise Refused("bad-shape", "peer.spawn requires non-empty task")
+        mode = args.get("permission_mode") or "auto"
+        if mode not in policy.MODES:
+            raise Refused("bad-shape", "unknown permission_mode %r" % (mode,))
+        if policy.MODES.index(mode) > policy.MODES.index(ceiling):
+            raise Refused("ceiling", "permission_mode %s exceeds this machine's ceiling (%s)" % (mode, ceiling))
+        args["permission_mode"] = mode
+        return
+    if name == "peer.stop":
+        mode = args.get("mode")
+        sid = args.get("session")
+        if mode not in ("halt", "retire"):
+            raise Refused("bad-shape", "peer.stop mode must be halt or retire")
+        if not (isinstance(sid, str) and sminos.UUID_RE.fullmatch(sid)):
+            raise Refused("bad-shape", "peer.stop requires a session UUID")
+        return
+    raise Refused("unsupported", "unsupported peer RPC %r" % (name,))
+
+
+def run_peer_exec(flag, payload, timeout):
+    """Run isolated `sminos_peer.py --exec-spawn|--exec-stop` with JSON payload on stdin."""
+    peer_mod = sminos.sibling_module("sminos_peer")
+    try:
+        r = subprocess.run(
+            SMINOS_PEER_CLI + [flag],
+            input=json.dumps(payload, separators=(",", ":"), ensure_ascii=False),
+            capture_output=True, text=True, timeout=timeout, env=peer_mod.clean_exec_env(),
+        )
+    except subprocess.TimeoutExpired:
+        raise Refused("timeout", "peer executor %s timed out after %ds" % (flag, timeout))
+    except OSError as e:
+        raise Refused("failed", "could not launch peer executor %s: %s" % (flag, e))
+    line = last_line(r.stdout)
+    try:
+        parsed = json.loads(line) if line else None
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
+        if parsed.get("ok") is True:
+            return done(parsed.get("result") or {})
+        raise Refused(str(parsed.get("code") or "failed"), str(parsed.get("message") or "peer executor refused"))
+    raise Refused("failed", last_line(r.stderr) or "peer executor %s exited %d" % (flag, r.returncode))
+
+
+def peer_spawned(op):
+    """Crash reconciliation for `peer.spawn`: scan seats stamped with `rpc_nonce == op`."""
+    enrolled = sminos.enrollment()
+    machine = enrolled["machine"] if enrolled else sminos.host_name()
+    for s in sminos.seats():
+        if s.get("rpc_nonce") == op:
+            if s["current"] and sminos.UUID_RE.fullmatch(s["current"]):
+                proj = sminos.seat_project(s)
+                return done({
+                    "session": s["current"],
+                    "short": s["current"][:8],
+                    "seat": s["seat_id"],
+                    "alias": s["alias"],
+                    "status": s.get("status") or "working",
+                    "cwd": sminos.seat_cwd(s, fresh=True),
+                    "machine": machine,
+                    "project": {"id": proj.id, "name": proj.name} if proj is not None else {"id": "", "name": ""},
+                })
+            if s.get("status") == "error":
+                return failed("failed", "the spawn started no session the harness named (seat %s)" % s["seat_id"])
+            return None
+    return None
+
+
+def peer_stopped(e):
+    """Crash reconciliation for `peer.stop`: verify whether the pinned thread/session is already stopped/retired."""
+    sid = e.get("stop_session") or e.get("session")
+    tid = e.get("stop_thread") or ""
+    mode = e.get("stop_mode")
+    if not sid or mode not in ("halt", "retire"):
+        return None
+    enrolled = sminos.enrollment()
+    machine = enrolled["machine"] if enrolled else sminos.host_name()
+    seat = next((s for s in sminos.seats() if s["current"] == sid or (tid and s["seat_id"] == tid)), None)
+    if mode == "halt":
+        if seat is not None and seat["current"] == sid and sminos.state(seat) in ("stopped", "gone"):
+            return done({"mode": "halt", "session": sid, "thread": tid or seat["seat_id"],
+                         "alias": seat["alias"], "machine": machine, "purged": False})
+        return None
+    threads = sminos.threads_module()
+    rec = threads.get(tid) if tid else threads.thread_of(sid, fresh=True)
+    if (seat is None or seat.get("status") in ("retired", "purged")) and (rec is None or threads.record_ended(rec)):
+        return done({"mode": "retire", "session": sid, "thread": tid,
+                     "alias": (seat or {}).get("alias") or sid[:8], "machine": machine, "purged": False})
+    return None
 
 
 def admit_spawn(args, ceiling, checkouts):
@@ -2403,6 +2578,10 @@ def trace(op, e):
     a trace may still appear)."""
     if e.get("rpc") == "spawn":
         return spawned(op), SPAWN_TRACE_S
+    if e.get("rpc") == "peer.spawn":
+        return peer_spawned(op), SPAWN_TRACE_S
+    if e.get("rpc") == "peer.stop":
+        return peer_stopped(e), STEER_TRACE_S
     if e.get("rpc") == "media" and e.get("session"):
         answered = (bridge.load_kept(e["session"]).get("rpcs") or {}).get(op)
         return (media_held(answered, e) if isinstance(answered, dict) else None), STEER_TRACE_S

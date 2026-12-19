@@ -502,7 +502,7 @@ class Deadline(Spawns):
 class SpawnFlagsAndBanner(unittest.TestCase):
     def test_kept_flags_parse_and_retired_flags_exit_2(self):
         kept = {"--alias": "a", "--brief": "b", "--cwd": "/x", "--worktree": "wt", "--agent": "reviewer",
-                "--stamp": "a=b", "--permission-mode": "plan", "--on": "vm1", "--asked-from": "{}",
+                "--stamp": "a=b", "--permission-mode": "plan", "--on": "vm1",
                 "--model": "m", "--settings": "s", "--effort": "e", "--channel": "desk", "--no-channel": None}
         parser = sminos.build_parser()
         for flag, value in kept.items():
@@ -512,7 +512,7 @@ class SpawnFlagsAndBanner(unittest.TestCase):
             self.assertEqual(ns.cmd, "spawn")
         for retired in (["spawn", "a", "t", "--wait"], ["spawn", "a", "t", "--no-wait"],
                         ["spawn", "a", "t", "--role", "r"], ["spawn", "a", "t", "--vm-project", "o/r"],
-                        ["spawn", "a", "t", "--vm-confirmed"]):
+                        ["spawn", "a", "t", "--vm-confirmed"], ["spawn", "a", "t", "--asked-from", "{}"]):
             with self.assertRaises(SystemExit) as cm:
                 parser.parse_args(retired)
             self.assertEqual(cm.exception.code, 2, retired)

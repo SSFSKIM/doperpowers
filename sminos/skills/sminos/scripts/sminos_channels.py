@@ -3226,7 +3226,7 @@ def record_in_pools(a):
                 sys.stderr.write(said.getvalue())
                 continue
             passed = True
-            before, words = sminos.sibling_module("sminos_on").said_last(said.getvalue())
+            before, words = sminos.sibling_module("sminos_peer").said_last(said.getvalue())
             sys.stderr.write(before)
             sminos.warn(POOLS_PASSED % (channel.name, words))
             continue

@@ -187,7 +187,7 @@ second one's daemon refuses, naming the claim, until one sets
 
 ## The machine's policy
 
-    sminos daemon policy [--read-only on|off] [--ceiling MODE|settings]
+    sminos daemon policy [--read-only on|off] [--ceiling MODE|settings] [--peer-rpc on|off]
 
 The owner's bound on what reaches this machine from outside it: the
 desk, the hub, other machines. With no flags it prints the policy.
@@ -198,7 +198,11 @@ machine's own sessions still reach each other. `--ceiling` is the
 loosest permission mode a session spawned from outside may run under
 (`plan`, `default`, `acceptEdits`, `auto`, `dontAsk`,
 `bypassPermissions`); `settings`, the default, follows your settings'
-`defaultMode`. The policy is read at every use, so a change holds from
+`defaultMode`. `--peer-rpc on|off` (default `on`) controls whether other
+enrolled machines whose owners are a subset of this machine's owners may
+run peer RPCs (`SpawnThread`, `StopThread`, remote `halt`/`retire`) here;
+turning it `off` refuses peer-machine RPCs without blocking human desk
+RPCs. The policy is read at every use, so a change holds from
 the next delivery. A policy file that cannot be read keeps the machine
 read-only until `daemon policy` writes it again. It is the owner's
 setting: report it, and change it only when they ask.

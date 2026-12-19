@@ -272,11 +272,11 @@ REPLY="$(python3 - "$T/r-rb.received" <<'PY'
 import json, re, sys
 for line in open(sys.argv[1]):
     if "hello B" in line:
-        m = re.search(r"\[To reply, run in Bash: (.*) <your reply>\"\]", json.loads(line)["message"]["content"])
+        m = re.search(r'\[To reply, use MessageAgent with to: "([^"]+)"\]', json.loads(line)["message"]["content"])
         print(m.group(1) if m else "")
 PY
 )"
-assert_contains "$REPLY" "say \"@$RAID/${RSA:0:8}" "RL10: its reply line names the sender in projA"
+assert_equals "$REPLY" "@$RAID/${RSA:0:8}" "RL10: its reply line names the sender in projA"
 
 echo "RL10: @short:"
 rl10_as ra alpha

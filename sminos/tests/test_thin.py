@@ -326,7 +326,7 @@ class FallbackTest(Thin):
         frame = next(c for c in self.inbox(b) if "via the copy" in c)
         # Today's frame names whichever install delivered it first: the caller's own push, or daemon run's pass
         # that its append's poke woke. Served, the same two: the pass the call's ask began names the caller's.
-        self.assertTrue(copy in frame or SCRIPTS in frame, frame)
+        self.assertIn('[To reply, use MessageAgent with to: "@', frame)
         code0, out0, err0 = self.run_cli("say", "@beta via the copy", sid=a, thin=False,
                                          argv0=os.path.join(copy, "sminos_cli.py"))
         self.assertEqual((code, norm(out), norm(err)), (code0, norm(out0), norm(err0)))

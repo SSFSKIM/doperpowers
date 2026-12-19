@@ -27,7 +27,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_jobs.py` — subagents, background jobs and MCP status, from transcript rows and the bridge's and engine's facts.
 - `sminos_marks.py` — Python port of to-human's `<message>` parser (`tests/marks_parity.py`).
 - `sminos_media.py` — a desk upload's files, written link-safely under the session's directory.
-- `sminos_on.py` — `spawn --on <vm>`: a thread opened on an existing devcloud VM (`--on new` is refused).
+- `sminos_peer.py` — peer-machine RL2 RPC client (`rl10.json` `peer-hello` door, `spawn --on <host>`, remote `halt`/`retire`, `peer-query` + atomic `peer-tombstone` recovery) and isolated target executors (`--exec-spawn`, `--exec-stop`).
 - `sminos_outcomes.py` — outcomes of delivering events written outside this machine, recorded for the hub.
 - `sminos_owed.py` — versioned files of what the uplink still owes the hub across restarts.
 - `sminos_plane.py` — the session plane: presence, subscriptions, transcript indexes and their warmer.

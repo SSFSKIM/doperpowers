@@ -67,10 +67,15 @@ heredoc (`<<'EOF'`) so the shell does not execute backticks or expand
   also be held when its directory/transcript is missing, its config dir
   differs, a human-opened session lives in a protected folder, its
   permission mode is non-auto, or backoff applies; resending adds a
-  duplicate. When a cross-machine message never arrives, check whether
-  the target machine's `sminos daemon policy` is read-only — report that
-  setting to your human partner rather than changing it
-  (`references/setup.md`).
+  duplicate. When a cross-machine message never arrives, or a remote `SpawnThread` /
+  `StopThread` is refused, check whether the target machine's
+  `sminos daemon policy` is read-only, has `--peer-rpc off`, or has a
+  `--ceiling` below `auto` — report that setting to your human partner
+  rather than changing it (`references/setup.md`). `ListEnv` reads live
+  hub presence only (every online enrolled Mac and VM); remote spawns
+  and stops (`SpawnThread({ host })`, `StopThread`, `sminos halt`,
+  `sminos retire`) run over confidential peer-machine RL2 RPC through
+  the hub when both machines are online and owner-eligible.
 - **Reach (`access` / `share`):** Sessions are `listed` by default;
   `private` accepts messages only from owners' agents and explicitly
   shared people (`org-view` and `org-converse` widen across the org).
