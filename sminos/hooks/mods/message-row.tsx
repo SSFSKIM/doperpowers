@@ -254,7 +254,8 @@ export function reportText(report: SayReport, stderr = ''): string {
       continue
     }
     const label = entry.agent !== undefined ? `${entry.alias}.${entry.agent}` : entry.alias
-    const named = entry.to.replace(/^@"?/, '').replace(/"$/, '').split('/').at(-1)!.replace(/#[0-9a-f]{1,8}$/, '')
+    // The name the tag ends in, as `addressed` reads it: its `#short` pin and the quotes around it left out.
+    const named = entry.to.slice(1).replace(/#[0-9a-f]{1,8}$/, '').replace(/"/g, '').split('/').at(-1)!
     const head = named === entry.alias && entry.agent === undefined ? label : `${entry.to} → ${label}`
     const said = entry.status ?? `not sent: ${entry.reason ?? 'nothing was said of it'}`
     lines.push(`${head}: ${said}${entry.same_as !== undefined ? ` (the recipient ${entry.same_as} reached: one delivery)` : ''}`)

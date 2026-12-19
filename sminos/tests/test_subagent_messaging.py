@@ -767,6 +767,17 @@ class SubagentMessagingTests(unittest.TestCase):
         self.assertEqual(doc["recorded"], [])
         self.assertEqual([(r["to"], r["failed"]) for r in doc["recipients"]], [("@nobody", True)])
 
+        # A refusal is kept whole: an alias that is a member elsewhere says the addresses that reach it.
+        other = "44444444-4444-4444-8444-444444444449"
+        self.add_live_session(self.proj2, other, "dora")
+        rc, out, err = self.run_cli("say", "--json", "--require-session", "--to", "@dora", "hello", sid=bob)
+        self.assertEqual(rc, sminos.EXIT_UNKNOWN, out + err)
+        [dora] = json.loads(out)["recipients"]
+        first, *rest = dora["reason"].split("\n")
+        self.assertTrue(first.startswith("no member @dora in ") and "elsewhere: " in first, dora["reason"])
+        self.assertTrue(rest, "the refusal's continuation is kept: %r" % dora["reason"])
+        self.assertIn(rest[-1], err)
+
         # --json reports a --to's recipients alone.
         rc, out, err = self.run_cli("say", "--json", "--broadcast", "hello", sid=bob)
         self.assertEqual(rc, sminos.EXIT_USAGE, out + err)

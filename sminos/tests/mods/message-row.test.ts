@@ -109,6 +109,10 @@ describe('the --json report: each @ address by its own entry', () => {
       ].join('\n'),
     )
     expect(reportText({ ...report, recipients: [], recorded: [], copies: [], notes: [], nothing_sent: true })).toBe('nothing was sent')
+    // A quoted alias pinned by its short names its recipient by that alias: no tag before it.
+    const pinned = { ...report, recorded: [], copies: [], notes: [], recipients: [{ to: '@"Alice Smith"#1234abcd', project: { id: 'p1', name: 'Palladion' }, alias: 'Alice Smith', session: 's3', status: 'sent', failed: false }] }
+    expect(reportText(pinned)).toBe('Alice Smith: sent')
+    expect(reportText({ ...pinned, recipients: [{ ...pinned.recipients[0]!, to: '@team/"Alice Smith"' }] })).toBe('Alice Smith: sent')
   })
 
   test('stdout that is not the report reads as none', () => {

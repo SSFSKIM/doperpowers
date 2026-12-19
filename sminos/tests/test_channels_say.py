@@ -820,6 +820,33 @@ class Lines(Say):
         self.assertEqual(self.got(received, "hi"), [])
 
 
+    def test_one_session_through_a_channel_and_its_project_is_two_deliveries_each_its_own_outcome(self):
+        # `say --to --json` keys an outcome by the delivery that made it: here the channel's write is not delivered
+        # (the record left desk) while the project's is, and neither entry takes the other's words, failure or tag.
+        rtid, rsid, received = self.live("reader")
+        stid, ssid, _ = self.live("writer")
+        self.raw(rtid, lambda raw: raw.update(channels=[]))
+        with mock.patch.object(channels, "restate", lambda *a, **k: None):
+            code, out = self.as_session(ssid, "say", "--json", "--to", "@desk/reader", "--to",
+                                        "@%s/reader" % self.p.name, "hi both")
+        self.assertEqual(code, sminos.EXIT_PARTIAL, out)
+        via_desk, via_project = json.loads(out)["recipients"]
+        self.assertEqual((via_desk["to"], via_desk["project"]["id"], via_desk["project"].get("channel")),
+                         ("@desk/reader", DESK, True))
+        self.assertEqual((via_desk["status"], via_desk["failed"]),
+                         ("recorded (it is not in desk on its machine now: not delivered)", True))
+        self.assertEqual((via_project["project"]["id"], via_project["status"], via_project["failed"]),
+                         (self.p.id, "sent", False))
+        self.assertNotIn("same_as", via_desk)
+        self.assertNotIn("same_as", via_project)
+        # Without --json, the short's tag opens the project's line alone.
+        with mock.patch.object(channels, "restate", lambda *a, **k: None):
+            code, out = self.as_session(ssid, "say", "--to", "@desk/reader", "--to", "@" + rsid[:8], "hi again")
+        self.assertEqual(code, sminos.EXIT_PARTIAL, out)
+        self.assertIn("\nreader: recorded (it is not in desk on its machine now: not delivered)", "\n" + out)
+        self.assertIn("@%s → reader: sent" % rsid[:8], out)
+
+
 # ------------------------------------------------------------ the refusals (§2), nothing appended
 
 
