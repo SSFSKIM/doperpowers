@@ -742,7 +742,9 @@ class TwoHomes(PeerRpcBase):
         stray = self.gh_b / "stray"
         stray.mkdir()
         (self.gh_b / "escape").symlink_to(outside)
-        for path in (self.remote / "sub", stray, outside, self.gh_b / "escape", self.b):
+        archived = self.b / "archive/alpha"
+        self.repo(archived)
+        for path in (self.remote / "sub", stray, outside, self.gh_b / "escape", self.b, archived):
             with self.subTest(path=path):
                 out = self.action({"task": "hi", "cwd": str(path)})
                 self.assertIn(out["outcome"]["error"]["code"], ("unknown-checkout", "unknown-project"))
@@ -971,6 +973,9 @@ class TwoHomes(PeerRpcBase):
             sminos.meta_set(sid, {"current": str(uuid.uuid4())})
             self.assertIsNone(rpc.peer_stopped(op, entry))
             sminos.meta_set(sid, {"current": sid})
+            # A pending wake (starting) MUST prevent halt crash reconciliation from returning done!
+            with mock.patch.object(sminos.wake_module(), "starting", return_value="job-123"):
+                self.assertIsNone(rpc.peer_stopped(op, entry))
             self.assertEqual(rpc.peer_stopped(op, entry)["state"], "done")
             # Retire while live PID still holds the session MUST NOT return ok/done!
             row = self.b / "engine/agents" / (sid[:8] + ".json")
@@ -1008,6 +1013,20 @@ class TwoHomes(PeerRpcBase):
         self.assertIsNone(sat.read(req_id).get("outcome"))
         sat.duty()
         self.assertEqual(sat.read(req_id)["outcome"]["outcome"], sat.STARTED, sat.read(req_id))
+
+    def test_wire_lines_uses_dx2_part_codec(self):
+        import sminos_uplink as uplink
+        big = {"t": "peer-rpc", "payload": "x" * 2000}
+        lines = peer._wire_lines(big, limit=512)
+        self.assertGreater(len(lines), 1)
+        assembler = uplink.Parts()
+        joined = None
+        for raw in lines:
+            frame = json.loads(raw.decode("utf-8"))
+            self.assertEqual(frame["t"], "part")
+            self.assertTrue({"id", "index", "count", "data"}.issubset(frame.keys()))
+            joined = assembler.add(frame)
+        self.assertEqual(joined, big)
 
 class CrashEvidence(PeerRpcBase):
     def test_placement_and_purge_are_not_inferred_from_a_seat(self):

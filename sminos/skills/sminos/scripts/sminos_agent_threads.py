@@ -512,8 +512,11 @@ def cmd_thread(a):
     while pid is not None:
         rec = read(rid) or {}
         if rec.get("outcome") is None and worker_ended(pid) and not held(rid, "lock"):
+            # Re-read under lock after worker exit + lock release so a peer_op persisted right before exit is never missed.
+            rec = read(rid) or {}
+            if rec.get("outcome") is not None:
+                break
             if rec.get("peer_op"):
-                # Leave persisted peer_op unsettled so recover_launch() queries/tombstones it via duty().
                 break
             settle(rid, unknown_outcome(rec, "the launch process ended with no outcome (its output is in %s)"
                                         % path_of(rid, "log")))

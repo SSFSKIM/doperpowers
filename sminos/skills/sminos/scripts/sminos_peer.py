@@ -185,19 +185,10 @@ class PeerDoorError(Exception):
         self.ambiguous = ambiguous
 
 
-def _wire_lines(frame):
-    """Serialize frame to newline-terminated JSON lines, splitting via DX2 `part` if > FRAME_LIMIT."""
-    raw = json.dumps(frame, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    if len(raw) <= FRAME_LIMIT:
-        return [raw + b"\n"]
-    part_id = secrets.token_hex(8)
-    chunk = FRAME_LIMIT // 2
-    parts = [raw[i:i + chunk] for i in range(0, len(raw), chunk)]
-    out = []
-    for idx, piece in enumerate(parts):
-        f = {"t": "part", "id": part_id, "i": idx, "n": len(parts), "d": piece.decode("utf-8", "surrogateescape")}
-        out.append((json.dumps(f, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8"))
-    return out
+def _wire_lines(frame, limit=FRAME_LIMIT):
+    """Serialize frame to newline-terminated JSON lines via DX2 `part` (`index`, `count`, `data`)."""
+    uplink = sminos.sibling_module("sminos_uplink")
+    return [(line + "\n").encode("utf-8") for line in uplink.to_wire(frame, limit=limit)]
 
 
 class PeerDoorClient:
@@ -253,7 +244,7 @@ class PeerDoorClient:
 
     def _recv(self, timeout):
         self.sock.settimeout(timeout)
-        parts = {}
+        parts = sminos.sibling_module("sminos_uplink").Parts()
         deadline = time.monotonic() + timeout
         while True:
             nl = self.buf.find(b"\n")
@@ -267,18 +258,12 @@ class PeerDoorClient:
                 except (UnicodeDecodeError, ValueError):
                     continue
                 if isinstance(frame, dict) and frame.get("t") == "part":
-                    pid = frame.get("id")
-                    idx, total, data = frame.get("i"), frame.get("n"), frame.get("d")
-                    if isinstance(pid, str) and isinstance(idx, int) and isinstance(total, int) and isinstance(data, str):
-                        bucket = parts.setdefault(pid, {})
-                        bucket[idx] = data
-                        if len(bucket) == total:
-                            full = "".join(bucket[i] for i in range(total))
-                            parts.pop(pid, None)
-                            try:
-                                return json.loads(full)
-                            except ValueError:
-                                continue
+                    try:
+                        joined = parts.add(frame)
+                    except ValueError:
+                        continue
+                    if joined is not None:
+                        return joined
                     continue
                 return frame
             rem = deadline - time.monotonic()
@@ -623,10 +608,11 @@ def _resolve_spawn_cwd(raw, project_id, remote, org):
         if not policy.safe_peer_path(path):
             raise PeerRefusal("unknown-checkout", "spawn: not a safe checkout: %s" % raw)
         real = os.path.realpath(path)
-        project = sminos.resolve_project(real, fresh=True)
-        project_id = project.id if project and not sminos.guessed(project) else ""
-    else:
-        project = sminos.known_project(project_id) if project_id else None
+        hint = sminos.resolve_project(real, fresh=True)
+        project_id = hint.id if hint and not sminos.guessed(hint) else ""
+    # Never let an unregistered explicit cwd supply Project.root to known_checkouts():
+    # always enumerate from the machine's own registered project or a rootless org entry.
+    project = sminos.known_project(project_id) if project_id else None
     entry = directory.get(project_id)
     if not entry or entry.get("kind") != "hub" or sminos.is_channel_id(project_id) or not sminos.valid_name(project_id):
         raise PeerRefusal("unknown-project", "spawn: no active hub project %s on this machine" % project_id)

@@ -1837,6 +1837,9 @@ def peer_stopped(op, e):
         return None
     if sminos.process_holds(sid) != (False, True) or sminos.state(seat) not in ("stopped", "gone"):
         return None
+    fresh_t = sminos.threads_module().get(tid)
+    if fresh_t is not None and sminos.wake_module().starting(fresh_t, sid) is not None:
+        return None
     if completed:
         result = phase["result"]
         if result.get("purged") is e["purge"]:
