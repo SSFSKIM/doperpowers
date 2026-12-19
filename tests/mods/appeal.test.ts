@@ -1269,6 +1269,19 @@ describe('registerAppeal', () => {
   /** devcloud's guard beneath the appeal's hook, as secrets.tsx answers a refused call it noted something on. */
   const guarded = (refusal: { isError: true; text: string }) => ({ deny: `${refusal.text}\nsecrets: [secret:TOKEN] was restored in a quoted word` })
 
+  test('a wrapped refusal loses its error tags, with or without a guard note after them', async () => {
+    const wrapped = `<tool_use_error>${denial('[Git Destructive]')}</tool_use_error>`
+    const h = harness({ judge: '<verdict>uphold</verdict><response>x</response>' })
+    await h.start()
+    expect(await h.call({ tool: 'Bash', tool_use_id: 't1', command: 'x' }, { isError: true, result: wrapped, text: wrapped })).toEqual({
+      deny: `${denial('[Git Destructive]')}\n\n${blockNotice('b1')}`,
+    })
+    const noted = `${wrapped}\nsecrets: [secret:TOKEN] was restored in a quoted word`
+    expect(await h.call({ tool: 'Bash', tool_use_id: 't2', command: 'y' }, { deny: noted })).toEqual({
+      deny: `${denial('[Git Destructive]')}\nsecrets: [secret:TOKEN] was restored in a quoted word\n\n${blockNotice('b2')}`,
+    })
+  })
+
   test('a block the guard beneath turned into a deny is still appealable: the notice goes on the deny', async () => {
     const h = harness({ judge: '<verdict>uphold</verdict><response>x</response>' })
     await h.start()

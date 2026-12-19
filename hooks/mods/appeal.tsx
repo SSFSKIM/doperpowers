@@ -550,7 +550,7 @@ export function registerAppeal(on: On) {
     // context: a call made through $.agent.call (a mod's nested tool, such
     // as a code cell's Bash) gets back a refused call's text alone, so a
     // context would be lost and the grant's pass would go unused.
-    return { deny: `${text.replace(/^<tool_use_error>|<\/tool_use_error>$/g, '')}\n\n${notice}` }
+    return { deny: `${text.replace(/^<tool_use_error>([\s\S]*?)<\/tool_use_error>/, '$1')}\n\n${notice}` }
   }).catch((_, e, next) => next(e))
 
   on('tool.call', { tool: 'mcp__doperpowers__appeal' }, ($, e) => appeal($, e as { agentId?: string; block?: unknown; argument?: unknown }))

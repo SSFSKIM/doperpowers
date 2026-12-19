@@ -429,7 +429,9 @@ blocked call's result returns (the automatic appeal; the judge call is a `$`
 call, so the engine's 10 s hook clock does not run while it reads), with the
 evidence an appeal gets, a fixed argument saying the agent wrote none
 (`AUTO_ARGUMENT`), and `JUDGE_SYSTEM_AUTO`, which says the same. Its ruling
-rides the blocked result as one `context` line. A grant installs the pass and
+goes on the refusal's own text, as a deny, never as a `context`: a call made
+through `$.agent.call` (a code cell's Bash) gets back only a refused call's
+text. A grant installs the pass and
 runs nothing, in the main loop too: the line gives the judge's response and
 says to run the identical call again, so the agent can still drop a step it no
 longer wants (in the 2026-12-12 replay the judge granted a download-and-run
