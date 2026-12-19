@@ -2,7 +2,6 @@ import { describe, expect, test, tier } from 'claude-code/testing'
 import type { AgentInfo, EngineInterface, On, ToolInfo } from 'claude-code'
 
 import {
-  AGENT_POINTER,
   AGENT_REGISTRY_TOOL,
   LIST_AGENTS_TOOL,
   LIST_ENV_TOOL,
@@ -198,7 +197,7 @@ describe('tools-schema helpers', () => {
 })
 
 describe('registerTools hooks', () => {
-  test('registers classic.SessionStart TOOLS_MARK, tool.offer lists no SendMessage & hides Explore/Plan Spawn/Stop, tool.describe names MessageAgent and appends AGENT_POINTER', async () => {
+  test('registers classic.SessionStart TOOLS_MARK, tool.offer lists no SendMessage & hides Explore/Plan Spawn/Stop, tool.describe names MessageAgent', async () => {
     type HookRec = { event: string; matcher?: Record<string, unknown>; fn: (...args: unknown[]) => unknown; onCatch?: (...args: unknown[]) => unknown }
     const hooks: HookRec[] = []
     const on = ((event: string, a: unknown, b?: unknown) => {
@@ -237,12 +236,10 @@ describe('registerTools hooks', () => {
     expect(await offerWrite.fn($, { tool: STOP_THREAD_TOOL, subagentType: 'Plan' }, async () => ({ isOffered: true }))).toEqual({ isOffered: false })
     expect(await offerWrite.fn($, { tool: SPAWN_THREAD_TOOL, subagentType: 'general-purpose' }, async () => ({ isOffered: true }))).toEqual({ isOffered: true })
 
-    // tool.describe appends AGENT_POINTER once
+    // tool.describe leaves Agent's text as it is unless it names SendMessage
     const descAgent = hooks.find((h) => h.event === 'tool.describe' && h.matcher?.tool === 'Agent')!
     const d1 = (await descAgent.fn($, { tool: 'Agent' }, async () => ({ description: 'Spawn subagent.' }))) as { description: string }
-    expect(d1.description).toContain(AGENT_POINTER)
-    const d2 = (await descAgent.fn($, { tool: 'Agent' }, async () => d1)) as { description: string }
-    expect(d2.description).toBe(d1.description)
+    expect(d1.description).toBe('Spawn subagent.')
     // the engine's own text names the SendMessage no list shows; an agent type's "(or SendMessage)" goes
     const engine = 'Use SendMessage with the agent\'s ID or name to continue it.\n- doperpowers:advisor: Use MessageAgent (or SendMessage) to follow up.'
     const d3 = (await descAgent.fn($, { tool: 'Agent' }, async () => ({ description: engine }))) as { description: string }

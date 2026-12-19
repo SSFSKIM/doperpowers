@@ -2,7 +2,6 @@ import type { AgentInfo, EngineInterface, On } from 'claude-code'
 import { atom, read } from 'claude-code'
 
 import {
-  AGENT_POINTER,
   AGENT_REGISTRY_TOOL,
   LIST_ENV_TOOL,
   MESSAGE_AGENT_TOOL,
@@ -24,17 +23,17 @@ import { runCli } from './run'
 
 /**
  * Dedicated sminos mod tools (docs/doperpowers/specs/2026-12-18-sminos-mod-tools-design.md):
- *   Eager:    SpawnThread, MessageAgent (native SendMessage hidden via tool.offer)
- *   Deferred: AgentRegistry (replaces ListAgents), ListEnv, SearchThreads, StopThread
+ *   Eager:    MessageAgent (native SendMessage in no loop's list via tool.offer), AgentRegistry (replaces ListAgents)
+ *   Deferred: SpawnThread, ListEnv, SearchThreads, StopThread
  *
  * Registration & engine-verified behaviors (Claude Code 2.1.352):
  * - One `tool.list` hook atomically removes `ListAgents` and adds all six tools.
- * - `tool.offer` hides `SendMessage` across all loops while preserving internal
+ * - `tool.offer` lists `SendMessage` in no loop (a model's call of it still runs) while preserving internal
  *   `$.agent.call({ tool: 'SendMessage', input, agentId })` for local delivery
  *   (keeping exact `<agent-message from="...">` attribution, ended-subagent revival,
  *   and `resume-agent.ts` alias handling).
  * - `tool.offer` hides `SpawnThread` and `StopThread` from built-in `Explore` / `Plan` loops.
- * - `tool.describe` appends `AGENT_POINTER` to native `Agent`.
+ * - `tool.describe` names `MessageAgent` where native `Agent`'s text names `SendMessage`.
  * - `classic.SessionStart` attaches `sminos_tools: true` so `sminos guide` teaches these tools.
  * - Every `tool.run` hook carries a `.catch` handler that fails closed with `{ deny }`.
  */
@@ -822,10 +821,9 @@ function failClosedResult(name: string, error: { kind?: string; message?: string
   }
 }
 
-/** The Agent tool's text with MessageAgent where it names SendMessage, and the SpawnThread pointer once. */
+/** The Agent tool's text with MessageAgent where it names SendMessage. */
 export function agentDescription(text: string): string {
-  const named = text.replace(/ \(or SendMessage\)/g, '').replace(/\bSendMessage\b/g, MESSAGE_AGENT_TOOL)
-  return named.includes(SPAWN_THREAD_TOOL) ? named : `${named.trimEnd()}\n\n${AGENT_POINTER}`
+  return text.replace(/ \(or SendMessage\)/g, '').replace(/\bSendMessage\b/g, MESSAGE_AGENT_TOOL)
 }
 
 export function registerTools(on: On) {
@@ -848,8 +846,7 @@ export function registerTools(on: On) {
     e.subagentType === 'Explore' || e.subagentType === 'Plan' ? { isOffered: false } : next(e),
   )
 
-  // Native Agent names MessageAgent where the engine's text names the SendMessage no list shows, and points to
-  // SpawnThread in one sentence.
+  // Native Agent names MessageAgent where the engine's text names the SendMessage no list shows.
   on('tool.describe', { tool: 'Agent' }, async (_$, e, next) => {
     const d = await next(e)
     const description = agentDescription(d.description)

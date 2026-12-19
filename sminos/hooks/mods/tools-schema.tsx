@@ -19,8 +19,12 @@ export const SEND_MESSAGE_AGENT_TOOL = 'SendMessage'
 export const TOOLS_MARK = 'sminos_tools'
 
 /** One-sentence pointer appended to native `Agent` description via `tool.describe`. */
-export const AGENT_POINTER =
-  'For a persistent peer session that outlives this task or needs ongoing interaction with your human partner, use SpawnThread instead.'
+/**
+ * When SpawnThread fits, in one sentence: its description says it, and as a deferred tool its `whenToUse`, which the
+ * engine shows after the tool's name where a session lists deferred tools; the session-start guide words it alike.
+ */
+export const SPAWN_THREAD_USE =
+  'Use it for work that should go on after your task ends, run on another enrolled machine, or carry on directly with your human partner.'
 
 export const SPAWN_THREAD_SCHEMA = {
   type: 'object',
@@ -122,13 +126,15 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
   {
     name: SPAWN_THREAD_TOOL,
     description:
-      'Spawn a persistent peer session rather than a short-lived subagent. ' +
-      'Use for a persistent teammate or work that needs ongoing interaction with your human partner; use Agent for bounded tasks that report back to you. ' +
-      'Returns an @address, or an accepted request id whose outcome arrives by message (check before retrying an unknown outcome).',
+      'Start a persistent peer thread: a Claude Code session of its own that outlives your task and is reached by its @address. ' +
+      SPAWN_THREAD_USE +
+      ' Returns an @address, or an accepted request id whose outcome arrives by message (check before retrying an unknown outcome).',
     mcp: false,
     inputSchema: SPAWN_THREAD_SCHEMA as unknown as Record<string, unknown>,
     isConcurrencySafe: true,
     isDeferred: true,
+    searchHint: 'spawn start new persistent thread session peer teammate another machine host remote',
+    whenToUse: SPAWN_THREAD_USE,
     title: 'Spawn thread',
   },
   {

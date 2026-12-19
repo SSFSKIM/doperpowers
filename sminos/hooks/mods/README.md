@@ -1070,8 +1070,7 @@ sender attribution and ended-subagent revival, and still runs a SendMessage
 call a model makes (`for: 'call'`: a loop whose list predates the hiding
 lists it, and refusing it stranded one), hides `SpawnThread` and
 `StopThread` from `Explore`/`Plan`, names `MessageAgent` where the engine's
-`Agent` text names `SendMessage` and appends a one-sentence `SpawnThread`
-pointer to it via `tool.describe`, and sets `sminos_tools: true` on
+`Agent` text names `SendMessage` (`tool.describe`), and sets `sminos_tools: true` on
 `classic.SessionStart` for `sminos guide`. The tools', the ask's, the Task Board's,
 the address's and the name's CLI runs go through `run.tsx`'s `runCli`, which
 starts one again in the session's root when the session's directory is gone
