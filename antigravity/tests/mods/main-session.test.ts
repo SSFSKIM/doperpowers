@@ -3378,20 +3378,63 @@ describe('antigravity main-session Neon ACP', () => {
 
     h.currentMessages.push(
       { role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: 'Bash', input: { command: 'migrate up' } }] },
-      { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'MIGRATION_APPLIED_V42', is_error: false }] },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: toolUseId, content: 'MIGRATION_APPLIED_V42', is_error: false },
+          { type: 'text', text: 'Also check the row count right after.' },
+        ],
+      },
     )
 
     // Mid-turn auto-compact fails after cancelling the paused prompt
     const compactRes = await h.fire('session.compact', { trigger: 'auto', messages: [] })
     expect((compactRes.result as { skip?: string }).skip).toContain('fork failed transiently')
 
-    // Next step continues directly with MIGRATION_APPLIED_V42 and does NOT replay "Deploy database migration ONCE"
+    // Next step continues directly with MIGRATION_APPLIED_V42 + trailing user steering and does NOT replay "Deploy database migration ONCE"
     const s1 = await h.runTurnStep({ turnId: 'rec-t1', index: 1, model: MAIN_NEON_MODEL_ID, messageCount: 3 })
     expect(s1.result.answer).toBe('Verified migration output.')
     const prompts = h.sentToDriver.filter(c => c.type === 'prompt')
     expect(prompts.length).toBe(2)
     const secondPromptText = JSON.stringify(prompts[1]!.prompt)
     expect(secondPromptText).toContain('MIGRATION_APPLIED_V42')
+    expect(secondPromptText).toContain('Also check the row count right after.')
     expect(secondPromptText).not.toContain('Deploy database migration ONCE')
+
+    // A different turnId must NOT inherit a stale failed-compaction recovery batch from an earlier aborted turn
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-rec-2', resumed: false })
+      } else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'prompt_active', turnSeq })
+        if (JSON.stringify(cmd.prompt).includes('Second tool call')) {
+          h.pushDriverEvent({
+            type: 'mcp_tool_calls',
+            turnSeq,
+            calls: [{ callId: 'b2', name: 'claude_bash', arguments: { command: 'echo stale' } }],
+          })
+        } else {
+          h.pushDriverEvent({ type: 'text', turnSeq, text: 'Fresh turn handled.' })
+          h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+        }
+      } else if (cmd.type === 'compact') {
+        h.pushDriverEvent({ type: 'compact_done', reqId: cmd.reqId, ok: false, message: 'aborted' })
+      }
+    })
+    h.currentMessages.push(
+      { role: 'assistant', content: [{ type: 'text', text: 'Verified migration output.' }] },
+      { role: 'user', content: [{ type: 'text', text: 'Second tool call' }] },
+    )
+    await h.fire('turn.complete', { turnId: 'rec-t1', reason: 'answer' })
+    await h.runTurnStep({ turnId: 'rec-t2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 5 })
+    await h.fire('session.compact', { trigger: 'auto', messages: [] })
+    // New turn rec-t3 starts before rec-t2's turn.complete: must send rec-t3's prompt, NOT rec-t2's recovery
+    h.currentMessages.push({ role: 'user', content: [{ type: 'text', text: 'Unrelated brand new request' }] })
+    const s3 = await h.runTurnStep({ turnId: 'rec-t3', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 6 })
+    expect(s3.result.answer).toBe('Fresh turn handled.')
+    const lastPrompt = h.sentToDriver.filter(c => c.type === 'prompt').pop()!
+    expect(JSON.stringify(lastPrompt.prompt)).toContain('Unrelated brand new request')
+    expect(JSON.stringify(lastPrompt.prompt)).not.toContain('auto-compaction did not complete')
   })
 })

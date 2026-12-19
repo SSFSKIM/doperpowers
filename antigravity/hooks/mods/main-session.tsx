@@ -143,7 +143,7 @@ export const SUBAGENT_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
 const MAX_STORE_KEYS = 2048
 const PRUNE_CHILD_STORE_BATCH = 128
 const MAX_TURN_START_TEXTS = 128
-const MAX_TRACKED_LOOPS = 256
+const MAX_TRACKED_LOOPS = 2048
 
 type McpToolDef = {
   name: string
@@ -375,8 +375,12 @@ export type MainSessionState = {
   owningTurnId: string | null
   /** Turn ID whose paused ACP prompt was just compacted mid-turn, awaiting its next-step continuation. */
   compactedMidTurnId: string | null
-  /** Pending tool calls from a paused turn whose mid-turn compaction failed, so the next step continues with their results instead of replaying the original prompt. */
-  failedMidTurnDispatchedCalls: DispatchedMcpCall[] | null
+  /** Pending tool calls from a paused turn whose mid-turn compaction failed, scoped to its turnId and ACP sessionId. */
+  failedMidTurnDispatchedCalls: {
+    turnId: string
+    acpSessionId: string | null
+    calls: DispatchedMcpCall[]
+  } | null
   /** Registered subagent name (`antigravity:neon`). */
   registeredAgentName: string
   /** Prompt text captured at `turn.start`, keyed by turnId (fallback when child step 0 lacks messages). */
@@ -3351,6 +3355,7 @@ async function compactMainNeonSession(
   const pausedTurn = state.activeTurn && !state.activeTurn.done ? state.activeTurn : null
   const pausedTurnId = pausedTurn?.turnId ?? null
   const pausedDispatched = pausedTurn ? [...pausedTurn.dispatchedCalls] : []
+  const pausedAcpSessionId = state.acpSessionId
 
   const messages = await readApiMessages($, state.agentId)
   const rawTools = await $.tool.list()
@@ -3378,8 +3383,12 @@ async function compactMainNeonSession(
     $.ui.invalidate('ui.render')
   }
   const failCompact = (skip: string): SessionCompactResult => {
-    if (pausedDispatched.length > 0) {
-      state.failedMidTurnDispatchedCalls = pausedDispatched
+    if (pausedTurnId && pausedDispatched.length > 0) {
+      state.failedMidTurnDispatchedCalls = {
+        turnId: pausedTurnId,
+        acpSessionId: pausedAcpSessionId ?? state.acpSessionId,
+        calls: pausedDispatched,
+      }
     }
     return { skip }
   }
@@ -3657,21 +3666,36 @@ async function* runMainNeonTurnStep(
       state.compactedMidTurnId !== null && state.compactedMidTurnId === e.turnId
     state.compactedMidTurnId = null
 
-    const recoveredDispatched = state.failedMidTurnDispatchedCalls
+    const recovered = state.failedMidTurnDispatchedCalls
     state.failedMidTurnDispatchedCalls = null
     let rawPromptBlocks: AcpPromptBlock[]
-    if (isFirstStepForTurn && recoveredDispatched && recoveredDispatched.length > 0) {
+    if (isFirstStepForTurn && recovered && recovered.turnId === e.turnId && recovered.calls.length > 0) {
       // Mid-turn auto-compact failed after cancelling the paused ACP prompt: continue directly
-      // from the completed host tool results without walking back and replaying the original prompt.
-      const idSet = new Set(recoveredDispatched.map(d => d.toolUseId))
+      // from the completed host tool results (plus any steering received while the tool ran)
+      // without walking back and replaying the original prompt.
+      const idSet = new Set(recovered.calls.map(d => d.toolUseId))
       const found = extractToolResultsFromMessages(messages, idSet)
-      rawPromptBlocks = [
-        {
-          type: 'text',
-          text: '[Context auto-compaction did not complete; continuing with the results of the host tool call(s) that just finished:]',
-        },
-      ]
-      for (const item of recoveredDispatched) {
+      rawPromptBlocks = []
+      // If the driver exited and fell back to a brand-new ACP session, prepend historical
+      // conversation handoff so the recovered tool results still make sense to Neon.
+      if (recovered.acpSessionId !== state.acpSessionId && messages.length > state.lastSyncedMsgCount) {
+        rawPromptBlocks.push(
+          ...buildHandoffBlocks(
+            messages,
+            state.lastSyncedMsgCount,
+            messages.length,
+            HANDOFF_MAX_CHARS,
+            false,
+            state.hasCompactionSummaryInSystemPrompt,
+            nestedReminderCandidates,
+          ),
+        )
+      }
+      rawPromptBlocks.push({
+        type: 'text',
+        text: '[Context auto-compaction did not complete; continuing with the results of the host tool call(s) that just finished:]',
+      })
+      for (const item of recovered.calls) {
         const recorded = found.get(item.toolUseId)
         const parts = recorded?.content ?? [{ type: 'text' as const, text: 'Tool executed (no result recorded)' }]
         for (const p of parts) {
@@ -3681,6 +3705,16 @@ async function* runMainNeonTurnStep(
             rawPromptBlocks.push({ type: 'image', data: p.data, mimeType: p.mimeType })
           }
         }
+      }
+      const recoverySteers = extractTrailingUserSteerBlocks(
+        messages,
+        getInjectedBootstrap(),
+        newlyForwardedBootstrap,
+        nestedReminderCandidates,
+      )
+      if (recoverySteers.length > 0) {
+        rawPromptBlocks.push({ type: 'text', text: '[Additional user/host context received while tool ran]:' })
+        rawPromptBlocks.push(...recoverySteers)
       }
     } else {
       // A subagent's initial assignment (or SendMessage follow-up) arrives in turn.start.text and
@@ -4944,10 +4978,12 @@ export function registerMainSession(
       if (res.isOffered) hidden.delete(e.tool)
       else hidden.add(e.tool)
       mainState.hiddenToolsByLoop.set(key, hidden)
-      while (mainState.hiddenToolsByLoop.size > MAX_TRACKED_LOOPS) {
-        const oldest = mainState.hiddenToolsByLoop.keys().next().value
-        if (oldest === undefined || oldest === 'main') break
-        mainState.hiddenToolsByLoop.delete(oldest)
+      if (mainState.hiddenToolsByLoop.size > MAX_TRACKED_LOOPS) {
+        for (const candidate of mainState.hiddenToolsByLoop.keys()) {
+          if (mainState.hiddenToolsByLoop.size <= MAX_TRACKED_LOOPS) break
+          if (candidate === 'main' || mainState.childStates.has(candidate)) continue
+          mainState.hiddenToolsByLoop.delete(candidate)
+        }
       }
     }
     return res
@@ -4981,10 +5017,12 @@ export function registerMainSession(
   on('turn.step', { turnId: /^/ }, async function* ($, e, next) {
     if (e.agentId !== undefined) {
       mainState.childObservedModels.set(e.agentId, e.model)
-      while (mainState.childObservedModels.size > MAX_TRACKED_LOOPS) {
-        const oldest = mainState.childObservedModels.keys().next().value
-        if (oldest === undefined) break
-        mainState.childObservedModels.delete(oldest)
+      if (mainState.childObservedModels.size > MAX_TRACKED_LOOPS) {
+        for (const candidate of mainState.childObservedModels.keys()) {
+          if (mainState.childObservedModels.size <= MAX_TRACKED_LOOPS) break
+          if (mainState.childStates.has(candidate) || mainState.neonChildAgents.has(candidate)) continue
+          mainState.childObservedModels.delete(candidate)
+        }
       }
       if (!isMainNeonModel(e.model)) {
         return yield* next(e)
@@ -5056,7 +5094,9 @@ export function registerMainSession(
     mainState.turnStartTexts.delete(e.turnId)
     if (e.agentId === undefined) {
       if (mainState.compactedMidTurnId === e.turnId) mainState.compactedMidTurnId = null
-      mainState.failedMidTurnDispatchedCalls = null
+      if (mainState.failedMidTurnDispatchedCalls?.turnId === e.turnId) {
+        mainState.failedMidTurnDispatchedCalls = null
+      }
       if (mainState.activeTurn) {
         await handleMainTurnComplete($, mainState, e.turnId, e.reason)
       }
@@ -5064,7 +5104,9 @@ export function registerMainSession(
       const childState = mainState.childStates.get(e.agentId)
       if (childState && (childState.activeTurn?.turnId === e.turnId || childState.owningTurnId === e.turnId)) {
         if (childState.compactedMidTurnId === e.turnId) childState.compactedMidTurnId = null
-        childState.failedMidTurnDispatchedCalls = null
+        if (childState.failedMidTurnDispatchedCalls?.turnId === e.turnId) {
+          childState.failedMidTurnDispatchedCalls = null
+        }
         if (childState.activeTurn?.turnId === e.turnId) {
           await handleMainTurnComplete($, childState, e.turnId, e.reason)
         }
