@@ -282,12 +282,15 @@ function localRecipient(raw: string, agentId: string | null, agents: AgentInfo[]
 export function knownLocal(agents: AgentInfo[]): (raw: string) => Recipient {
   return (raw) => {
     if (raw === 'main') return localRecipient(raw, null, agents)
+    if (raw === 'parent') return plain(raw)
+    // resolveLocalEndpoint's order: the spelling as written, then without a resume pin.
     const base = raw.replace(/\s+\[[a-z0-9]+\]$/i, '').trim()
-    const agent =
-      raw === 'parent'
-        ? undefined
-        : (agents.find((a) => a.id === base || a.teammateId === base) ?? (agents.filter((a) => a.name === base).length === 1 ? agents.find((a) => a.name === base) : undefined))
-    return agent === undefined ? plain(raw) : localRecipient(raw, agent.id, agents)
+    for (const address of base === raw ? [raw] : [raw, base]) {
+      const byName = agents.filter((a) => a.name === address)
+      const agent = agents.find((a) => a.id === address) ?? agents.find((a) => a.teammateId === address) ?? (byName.length === 1 ? byName[0] : undefined)
+      if (agent !== undefined) return localRecipient(raw, agent.id, agents)
+    }
+    return plain(raw)
   }
 }
 

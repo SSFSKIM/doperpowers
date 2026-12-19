@@ -24805,23 +24805,15 @@ def _roster_when(ts):
 
 
 def _roster_unanswered(heard):
-    """What a roster says of a peer's last message the reader has not answered: the read that shows it again,
-    by its log's id (a name may be shared or need quoting), for a reader whose compaction may have dropped it;
-    and, while its writer's settled prefix in the reader's delivery record does not hold it, that it is still
-    owed, so it comes without that read. A settled one claims nothing more: the prefix moves past a refusal or
-    a hold too, and keeps no outcome. Just "unanswered" where the message is a channel's or its record cannot
-    be read."""
+    """What a roster says of a peer's last message the reader has not answered, for a reader whose compaction
+    may have dropped it: the read that shows it again, by its log's id (a name may be shared or need quoting)
+    and its writer whole. Whether it reached the reader is not said: the delivery record's prefix moves past a
+    refusal or a hold too, a revoked event is owed to no one, and a predecessor's debt is not carried. Just
+    "unanswered" where the message is a channel's."""
     if heard is None:
         return ", unanswered"
-    log, writer, seq, reader = heard
-    try:
-        settled = _delivery(delivered_load_strict(log, reader), writer)["settled"]
-    except PositionsUnread:
-        return ", unanswered"
-    read = "`sminos chat %s %s:%d` shows it again" % (log.id, writer, seq)
-    if seq <= settled:
-        return ", unanswered (%s)" % read
-    return ", unanswered; still owed to you, so it reaches you by itself (%s)" % read
+    log, writer, seq, _reader = heard
+    return ", unanswered (`sminos chat %s %s:%d` shows it again)" % (log.id, writer, seq)
 
 
 def roster_text(session, launch):
@@ -25634,8 +25626,8 @@ def verb_usage(verb):
         entry = re.match(r"    sminos (\S+)", line)
         if entry:
             keep = entry.group(1) == verb
-        elif not line.startswith("     "):
-            keep = False
+        elif not line.startswith("    "):
+            keep = False   # an entry's lines and an example's body are indented; a blank line ends either
         if keep:
             out.append(line)
     return "\n".join(out)
