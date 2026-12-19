@@ -18806,8 +18806,7 @@ def normalize_spawn_args(a):
             die("spawn: invalid --agent %r (must start with a letter or digit; no spaces or leading '-')" % a.agent)
 
 
-THREAD_REPORT = ("Report back to the requester by messaging %(report_to)s "
-                 '(MessageAgent with to: "%(report_to)s", or sminos say --to %(report_to)s "...").')
+THREAD_REPORT = 'Report back to the requester by messaging %(report_to)s (MessageAgent with to: "%(report_to)s").'
 
 
 def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effort, locks, verb,
@@ -24190,9 +24189,9 @@ def guide_text(session, launch, source="", title="", tools=False):
         ' cross-session ("@alias", "@project/short", "@channel/alias", "@project/<uuid>.<agent>", or array),'
         ' broadcast ("@all", "@<channel-or-project>/all", "@here", "@org"), or passive log ("@log", "@<channel>/log").'
         ' Reply to incoming peer frames with MessageAgent({ to: "<@tag>", message: "..." }).',
-        "  SpawnThread     starts a fresh persistent peer thread (local or another enrolled machine, optional name,"
-        " host, cwd, channel, model, effort); use Agent for short-lived subagents.",
-        "  AgentRegistry   (deferred, replaces ListAgents) lists threads, subagents, channels, or inspects"
+        "  SpawnThread     (deferred) spawns a persistent agent thread on the machine of your choice (optional name,"
+        " host, cwd, channel, model, effort).",
+        "  AgentRegistry   (replaces ListAgents) lists threads, subagents, channels, or inspects"
         " `@<tag>`/`self` with copyable @ addresses.",
         "  ListEnv         (deferred) lists spawnable machines and environments.",
         "  SearchThreads   (deferred) semantic search across threads with scope/host filters.",

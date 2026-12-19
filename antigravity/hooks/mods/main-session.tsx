@@ -1022,7 +1022,7 @@ const SMINOS_TOOLS: Record<string, McpToolDef> = {
   },
   SpawnThread: {
     name: 'claude_spawn_thread',
-    description: 'Spawn a persistent peer session rather than a short-lived subagent. Use for a persistent teammate or work that needs ongoing interaction with your human partner; use Agent for bounded tasks.',
+    description: 'Spawn a persistent agent thread on the machine of your choice. Returns its @address, or an accepted request id whose outcome arrives later by message.',
     inputSchema: {
       type: 'object',
       properties: {

@@ -1061,15 +1061,20 @@ tool is known once a session has loaded the plugin.
 
 ## tools (`tools.tsx`, `tools-schema.tsx`, `message-row.tsx`)
 
-Adds six top-level non-MCP tools in `tool.list` (`SpawnThread` and `MessageAgent`
-eager; `AgentRegistry`, `ListEnv`, `SearchThreads`, and `StopThread` deferred,
-removing built-in `ListAgents` atomically), hides native
-`SendMessage` via `tool.offer` while delegating local subagent/teammate
+Adds six top-level non-MCP tools in `tool.list` (`MessageAgent` and `AgentRegistry`
+eager; `SpawnThread`, `ListEnv`, `SearchThreads`, and `StopThread` deferred,
+removing built-in `ListAgents` atomically), lists native `SendMessage` in no
+loop (`tool.offer` for `list`) while delegating local subagent/teammate
 deliveries through `$.agent.call({ tool: 'SendMessage' })` to preserve
-sender attribution and ended-subagent revival, hides `SpawnThread` and
-`StopThread` from `Explore`/`Plan`, appends a one-sentence `SpawnThread`
-pointer to `Agent` via `tool.describe`, and sets `sminos_tools: true` on
-`classic.SessionStart` for `sminos guide`.
+sender attribution and ended-subagent revival, and still runs a SendMessage
+call a model makes (`for: 'call'`: a loop whose list predates the hiding
+lists it, and refusing it stranded one), hides `SpawnThread` and
+`StopThread` from `Explore`/`Plan`, names `MessageAgent` where the engine's
+`Agent` text names `SendMessage` (`tool.describe`), and sets `sminos_tools: true` on
+`classic.SessionStart` for `sminos guide`. The tools', the ask's, the Task Board's,
+the address's and the name's CLI runs go through `run.tsx`'s `runCli`, which
+starts one again in the session's root when the session's directory is gone
+(the question sheet and the bridge run their own).
 
 `MessageAgent`'s call draws its own row (`message-row.tsx`): `Message → <who>`
 with what each recipient is (a thread and its project or channel, a

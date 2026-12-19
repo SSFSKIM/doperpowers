@@ -1,6 +1,7 @@
 import type { EngineInterface, On } from 'claude-code'
 
 import { isAskDialogUp } from './ask'
+import { runCli } from './run'
 
 /**
  * A session is renamed after what it works on: `sminos derive` asks
@@ -184,7 +185,7 @@ export async function startNaming($: EngineInterface, isDialogUp: () => boolean 
   const namer = createNamer({
     session: () => $.session.id(),
     read: (session) => $.fs.read(`${home}/names/${session}.json`),
-    due: (session) => $.process.run([`${$.plugin.root}/skills/sminos/scripts/sminos`, 'name-due', '--session', session], { timeoutMs: NAME_DUE_TIMEOUT_MS }),
+    due: (session) => runCli($, [`${$.plugin.root}/skills/sminos/scripts/sminos`, 'name-due', '--session', session], { timeoutMs: NAME_DUE_TIMEOUT_MS }),
     rename: (name) => $.command.run({ command: 'rename', args: name }),
     isAskDialogUp: isDialogUp,
     log: (line) => $.ui.log(line, { to: 'debug' }),

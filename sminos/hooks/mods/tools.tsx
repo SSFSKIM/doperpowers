@@ -2,7 +2,6 @@ import type { AgentInfo, EngineInterface, On } from 'claude-code'
 import { atom, read } from 'claude-code'
 
 import {
-  AGENT_POINTER,
   AGENT_REGISTRY_TOOL,
   LIST_ENV_TOOL,
   MESSAGE_AGENT_TOOL,
@@ -20,20 +19,21 @@ import {
 } from './tools-schema'
 import type { Delivery, Recipient, SayVerdict } from './message-row'
 import { addressed, cut, localOutcome, messageRow, messageView, sayOutcomes } from './message-row'
+import { runCli } from './run'
 
 /**
  * Dedicated sminos mod tools (docs/doperpowers/specs/2026-12-18-sminos-mod-tools-design.md):
- *   Eager:    SpawnThread, MessageAgent (native SendMessage hidden via tool.offer)
- *   Deferred: AgentRegistry (replaces ListAgents), ListEnv, SearchThreads, StopThread
+ *   Eager:    MessageAgent (native SendMessage in no loop's list via tool.offer), AgentRegistry (replaces ListAgents)
+ *   Deferred: SpawnThread, ListEnv, SearchThreads, StopThread
  *
  * Registration & engine-verified behaviors (Claude Code 2.1.352):
  * - One `tool.list` hook atomically removes `ListAgents` and adds all six tools.
- * - `tool.offer` hides `SendMessage` across all loops while preserving internal
+ * - `tool.offer` lists `SendMessage` in no loop (a model's call of it still runs) while preserving internal
  *   `$.agent.call({ tool: 'SendMessage', input, agentId })` for local delivery
  *   (keeping exact `<agent-message from="...">` attribution, ended-subagent revival,
  *   and `resume-agent.ts` alias handling).
  * - `tool.offer` hides `SpawnThread` and `StopThread` from built-in `Explore` / `Plan` loops.
- * - `tool.describe` appends `AGENT_POINTER` to native `Agent`.
+ * - `tool.describe` names `MessageAgent` where native `Agent`'s text names `SendMessage`.
  * - `classic.SessionStart` attaches `sminos_tools: true` so `sminos guide` teaches these tools.
  * - Every `tool.run` hook carries a `.catch` handler that fails closed with `{ deny }`.
  */
@@ -191,11 +191,19 @@ export async function runSpawnThread($: EngineInterface, e: SpawnThreadInput, si
   }
   argv.push('--', '-')
 
-  const r = await $.process.run(argv, {
-    stdin: e.prompt,
-    env: { CLAUDE_CODE_SESSION_ID: session },
-    timeoutMs: THREAD_TIMEOUT_MS,
-  })
+  // An omitted or relative cwd (`~/…` included: nothing expands it locally) is the caller's directory, and a remote
+  // one is derived from its checkout: the spawn is never started again elsewhere.
+  const placed = typeof e.cwd === 'string' && e.cwd.trim().startsWith('/')
+  const r = await runCli(
+    $,
+    argv,
+    {
+      stdin: e.prompt,
+      env: { CLAUDE_CODE_SESSION_ID: session },
+      timeoutMs: THREAD_TIMEOUT_MS,
+    },
+    { stays: !placed || e.host !== undefined },
+  )
   const line = r.stdout.trimEnd().split('\n').at(-1) ?? ''
   let outcome: SpawnOutcome
   try {
@@ -212,7 +220,7 @@ export async function runSpawnThread($: EngineInterface, e: SpawnThreadInput, si
       return { deny: 'SpawnThread aborted before returning outcome; outcome will arrive by message.' }
     }
     try {
-      await $.process.run([cli($), 'thread-ack', outcome.request], { timeoutMs: ACK_TIMEOUT_MS })
+      await runCli($, [cli($), 'thread-ack', outcome.request], { timeoutMs: ACK_TIMEOUT_MS })
     } catch {
       // Do not fail the already-settled result; worst case SPAWN_MARK fallback delivers once.
     }
@@ -256,9 +264,13 @@ function localRecipient(raw: string, agentId: string | null, agents: AgentInfo[]
   const agent = agents.find((a) => a.id === agentId)
   if (agent === undefined) return { name: raw }
   const task = agent.description.trim() === '' ? undefined : cut(agent.description, 60)
-  const name = raw === 'parent' ? 'parent' : agent.name ?? raw
-  const kind = raw === 'parent' ? `${agent.name ?? agent.type}` : agent.type
-  return { name, detail: task === undefined ? kind : `${kind} · "${task}"` }
+  if (raw === 'parent') {
+    const kind = agent.name ?? agent.type
+    return { name: 'parent', detail: task === undefined ? kind : `${kind} · "${task}"` }
+  }
+  // A subagent spawned without a name is known by its task, as its own row shows it; its id says nothing to a person.
+  if (agent.name === undefined) return task === undefined ? { name: raw, detail: agent.type } : { name: task, detail: agent.type }
+  return { name: agent.name, detail: task === undefined ? agent.type : `${agent.type} · "${task}"` }
 }
 
 /** The engine's SendMessage answer when it says the message was not delivered (`{"success":false,"message":…}`). */
@@ -319,7 +331,7 @@ async function sminosHintForBareName($: EngineInterface, session: string, bareNa
     return ''
   }
   try {
-    const r = await $.process.run([cli($), 'who', `@${bareName}`], {
+    const r = await runCli($, [cli($), 'who', `@${bareName}`], {
       env: { CLAUDE_CODE_SESSION_ID: session },
       timeoutMs: 5_000,
     })
@@ -398,7 +410,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
       }
       argv.push('--', '-')
       try {
-        const r = await $.process.run(argv, {
+        const r = await runCli($, argv, {
           stdin: body,
           env: { CLAUDE_CODE_SESSION_ID: session },
           timeoutMs: SAY_TIMEOUT_MS,
@@ -537,7 +549,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
     }
     argv.push('--', '-')
     try {
-      const r = await $.process.run(argv, {
+      const r = await runCli($, argv, {
         stdin: body,
         env: { CLAUDE_CODE_SESSION_ID: session },
         timeoutMs: SAY_TIMEOUT_MS,
@@ -592,7 +604,7 @@ export async function runAgentRegistry($: EngineInterface, e: object) {
   if (!session) {
     return { deny: 'AgentRegistry requires a valid sminos session UUID.' }
   }
-  const r = await $.process.run([cli($), 'registry', '-'], {
+  const r = await runCli($, [cli($), 'registry', '-'], {
     stdin: JSON.stringify(argumentsOf(e)),
     env: { CLAUDE_CODE_SESSION_ID: session },
     timeoutMs: REGISTRY_TIMEOUT_MS,
@@ -614,7 +626,7 @@ export async function runListEnv($: EngineInterface, e: { include_retired?: unkn
   if (e.include_retired === true) {
     argv.push('--include-retired')
   }
-  const r = await $.process.run(argv, {
+  const r = await runCli($, argv, {
     env: { CLAUDE_CODE_SESSION_ID: session },
     timeoutMs: ENV_TIMEOUT_MS,
   })
@@ -713,7 +725,7 @@ export async function runSearchThreads($: EngineInterface, e: SearchThreadsInput
   }
   argv.push('--', e.query.trim())
 
-  const r = await $.process.run(argv, {
+  const r = await runCli($, argv, {
     env: { CLAUDE_CODE_SESSION_ID: session },
     timeoutMs: SEARCH_TIMEOUT_MS,
   })
@@ -791,7 +803,7 @@ export async function runStopThread($: EngineInterface, e: StopThreadInput) {
   }
   argv.push('--', target)
 
-  const r = await $.process.run(argv, {
+  const r = await runCli($, argv, {
     env: { CLAUDE_CODE_SESSION_ID: session },
     timeoutMs: STOP_TIMEOUT_MS,
   })
@@ -809,6 +821,11 @@ function failClosedResult(name: string, error: { kind?: string; message?: string
   }
 }
 
+/** The Agent tool's text with MessageAgent where it names SendMessage. */
+export function agentDescription(text: string): string {
+  return text.replace(/ \(or SendMessage\)/g, '').replace(/\bSendMessage\b/g, MESSAGE_AGENT_TOOL)
+}
+
 export function registerTools(on: On) {
   // Tell smns-guide.sh -> `sminos guide` that these mod tools are active.
   on('classic.SessionStart', { session_id: /^/ }, (_$, e, next) => next({ ...e, [TOOLS_MARK]: true } as typeof e))
@@ -819,21 +836,21 @@ export function registerTools(on: On) {
     return listed.value === undefined ? listed : { value: withSminosTools(listed.value) }
   })
 
-  // Hide native SendMessage across all loops while keeping internal $.agent.call({ tool: 'SendMessage' }) alive.
-  on('tool.offer', { tool: SEND_MESSAGE_AGENT_TOOL }, () => ({ isOffered: false }))
+  // Native SendMessage is in no loop's list (MessageAgent delivers through it, $.agent.call), but a model that calls it
+  // still runs it: a loop whose list predates that still lists it, the engine's own text names it, and refusing the
+  // call left such a loop with no way to send (a nested subagent's search found SendMessage, never MessageAgent).
+  on('tool.offer', { tool: SEND_MESSAGE_AGENT_TOOL }, (_$, e) => ({ isOffered: e.for === 'call' }))
 
   // Hide SpawnThread and StopThread from built-in read-only Explore / Plan loops.
   on('tool.offer', { tool: new RegExp(`^(?:${SPAWN_THREAD_TOOL}|${STOP_THREAD_TOOL})$`) }, (_$, e, next) =>
     e.subagentType === 'Explore' || e.subagentType === 'Plan' ? { isOffered: false } : next(e),
   )
 
-  // One-sentence pointer from native Agent to SpawnThread.
+  // Native Agent names MessageAgent where the engine's text names the SendMessage no list shows.
   on('tool.describe', { tool: 'Agent' }, async (_$, e, next) => {
     const d = await next(e)
-    if (d.description.includes(SPAWN_THREAD_TOOL)) {
-      return d
-    }
-    return { ...d, description: `${d.description.trimEnd()}\n\n${AGENT_POINTER}` }
+    const description = agentDescription(d.description)
+    return description === d.description ? d : { ...d, description }
   })
 
   // MessageAgent's row names who the message went to and what became of it for each (message-row.tsx); its result row

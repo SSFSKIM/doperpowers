@@ -107,6 +107,7 @@ export function localOutcome(text: string): Pick<Recipient, 'status' | 'isFailed
   const said = typeof message === 'string' ? message : ''
   if (success === false) return { status: cut(said || 'not delivered'), isFailed: true }
   if (said.startsWith('Message queued for delivery')) return { status: 'queued for its next tool round' }
+  if (said.startsWith("Message queued for the main conversation's next turn")) return { status: 'queued for its next turn' }
   if (said.startsWith('Resuming agent')) return { status: 'resumed with the message' }
   return { status: said === '' ? 'delivered' : cut(said) }
 }
