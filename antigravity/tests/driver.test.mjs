@@ -1973,3 +1973,77 @@ test('forwards additionalDirectories on session/new, session/resume, and session
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('compact while pausedForMcp cancels the paused prompt, rejects open MCP HTTP call, clears cancelling flag, and forks cleanly', async () => {
+  const dir = createFakeAgyDir(`
+    const http = require('node:http');
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+    let mcpUrl = null;
+    let mcpToken = null;
+    let activePromptId = null;
+    let cancelled = false;
+    rl.on('line', (line) => {
+      const m = JSON.parse(line);
+      if (m.method === 'initialize') {
+        send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
+      } else if (m.method === 'session/new') {
+        const srv = m.params?.mcpServers?.[0];
+        mcpUrl = srv?.url;
+        const auth = srv?.headers?.find((h) => h.name === 'Authorization')?.value || '';
+        mcpToken = auth.replace(/^Bearer\\s+/, '');
+        send({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'main-paused-1', models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'auto' } } });
+      } else if (m.method === 'session/prompt' && m.params?.sessionId === 'main-paused-1') {
+        activePromptId = m.id;
+        cancelled = false;
+        const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'claude_bash', arguments: { command: 'echo hi' } } });
+        const req = http.request(mcpUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + mcpToken, 'Content-Length': Buffer.byteLength(body) },
+        }, (res) => {
+          let raw = '';
+          res.on('data', (c) => { raw += c; });
+          res.on('end', () => {
+            if (activePromptId !== null) {
+              const id = activePromptId;
+              activePromptId = null;
+              send({ jsonrpc: '2.0', id, result: { stopReason: cancelled ? 'cancelled' : 'end_turn' } });
+            }
+          });
+        });
+        req.on('error', () => {});
+        req.end(body);
+      } else if (m.method === 'session/cancel') {
+        cancelled = true;
+      } else if (m.method === 'session/fork') {
+        send({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'fork-paused-1', models: { currentModelId: 'gemini-4-neon-high' } } });
+      } else if (m.method === 'session/prompt' && m.params?.sessionId === 'fork-paused-1') {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'fork-paused-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Mid-turn compacted summary' } } } });
+        send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
+      } else if (m.id != null) {
+        send({ jsonrpc: '2.0', id: m.id, result: {} });
+      }
+    });
+  `)
+  const drv = startDriver(dir)
+  try {
+    drv.send({
+      type: 'init',
+      cwd: process.cwd(),
+      tools: [{ name: 'claude_bash', description: 'Run bash', inputSchema: { type: 'object', properties: { command: { type: 'string' } } } }],
+    })
+    await drv.waitFor((e) => e.type === 'ready')
+    drv.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'run echo' }] })
+    await drv.waitFor((e) => e.type === 'mcp_tool_calls' && e.turnSeq === 1)
+
+    // Mid-turn auto-compact arrives while driver is pausedForMcp on claude_bash
+    drv.send({ type: 'compact', reqId: 1, modelId: 'gemini-4-neon-high', prompt: [{ type: 'text', text: 'Summarize mid-turn' }] })
+    const compactDone = await drv.waitFor((e) => e.type === 'compact_done' && e.reqId === 1)
+    assert.equal(compactDone.ok, true)
+    assert.equal(compactDone.text, 'Mid-turn compacted summary')
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

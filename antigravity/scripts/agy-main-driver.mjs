@@ -1388,9 +1388,9 @@ async function runCompactFork(cmd) {
     fail('agy acp session is not initialized')
     return
   }
-  // The mod asks for a compaction only once Claude's turn is over, so a prompt still here is that
-  // turn's tail being cancelled (a turn the to-human message tool closed, for one): finish the
-  // cancellation and wait for it, rather than refusing the compaction the model asked for.
+  // Cancel any in-flight or MCP-paused prompt before forking (e.g. a turn the to-human message
+  // tool just closed, or a mid-turn auto-compact between tool_use steps) so the fork sees a clean
+  // session state and never hangs on an open MCP HTTP call.
   if (activePromptRpcId !== null || inFlightPromptPromises.size > 0) {
     cancelling = true
     promptGeneration += 1
@@ -1407,6 +1407,7 @@ async function runCompactFork(cmd) {
         return
       }
     }
+    cancelling = false
     bufferedEvents.length = 0
   }
   const ownerChild = agyChild

@@ -19,6 +19,7 @@ import {
   toTurnUsage,
   utf8ByteLength,
   NEON_COMPACT_SUMMARY_PREAMBLE,
+  AUTO_COMPACT_CONTINUATION_PROMPT,
   buildHandoffBlocks,
   buildNeonCompactPrompt,
   resolveSyncedMsgCount,
@@ -3222,5 +3223,218 @@ describe('antigravity main-session Neon ACP', () => {
       input: { level: 'high', findings: [] },
       isFinalToHumanMessage: false,
     })
+  })
+
+  test('mid-turn auto-compact succeeds while paused between tool_use steps and continues cleanly on the next step without duplicating the summary', async () => {
+    const h = makeMainHarness({
+      initialModel: MAIN_NEON_MODEL_ID,
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'Run tests and finish refactor' }] }],
+    })
+    await h.fire('session.start', { isInteractive: true })
+
+    let promptCount = 0
+    let resetSystemPrompt = ''
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-auto-1', resumed: false })
+      } else if (cmd.type === 'prompt') {
+        promptCount += 1
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'prompt_active', turnSeq })
+        if (promptCount === 1) {
+          h.pushDriverEvent({ type: 'context_usage', turnSeq, used: 481_527, size: 512_000 })
+          h.pushDriverEvent({
+            type: 'mcp_tool_calls',
+            turnSeq,
+            calls: [{ callId: 'b1', name: 'claude_bash', arguments: { command: 'npm test' } }],
+          })
+        } else {
+          h.pushDriverEvent({ type: 'context_usage', turnSeq, used: 18_000, size: 512_000 })
+          h.pushDriverEvent({ type: 'text', turnSeq, text: 'Refactor completed after auto-compact.' })
+          h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+        }
+      } else if (cmd.type === 'compact') {
+        h.pushDriverEvent({ type: 'compact_done', reqId: cmd.reqId, ok: true, text: 'Summary: tests passed (TOKEN-8812), finish refactor.' })
+      } else if (cmd.type === 'reset_session') {
+        resetSystemPrompt = String(cmd.systemPromptAppend ?? '')
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-auto-2', resumed: false })
+      }
+    })
+
+    // Step 0 pauses on Bash with context fill over Claude's auto-compact threshold
+    const s0 = await h.runTurnStep({ turnId: 'auto-t1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    expect(s0.result.stopReason).toBe('tool_use')
+    expect(s0.result.usage?.input_tokens).toBe(481_527)
+    const toolChunk = s0.chunks.find(c => c.kind === 'tool')
+    const toolUseId = toolChunk && toolChunk.kind === 'tool' ? toolChunk.id : ''
+
+    // Claude executes Bash and appends tool_result, then fires mid-turn session.compact({ trigger: 'auto' })
+    h.currentMessages.push(
+      { role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: 'Bash', input: { command: 'npm test' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'TOKEN-8812 ALL TESTS PASSED', is_error: false }] },
+    )
+    const compactRes = await h.fire('session.compact', { trigger: 'auto', messages: [] })
+    expect(compactRes.passedThrough).toBe(false)
+    const compacted = compactRes.result as { messages?: Array<{ text: string }>; skip?: string; tokensBefore?: number }
+    expect(compacted.skip).toBeUndefined()
+    expect(compacted.tokensBefore).toBe(481_527)
+    expect(compacted.messages?.[0]?.text).toContain('TOKEN-8812')
+    expect(compacted.messages?.[0]?.text).toContain('continue the conversation from where we left off')
+
+    // Compaction prompt carried the just-completed Bash tool_result that agy had not yet received
+    const compactCmd = h.sentToDriver.find(c => c.type === 'compact')
+    const compactPromptText = (compactCmd?.prompt as Array<{ text: string }>)[0]!.text
+    expect(compactPromptText).toContain('TOKEN-8812 ALL TESTS PASSED')
+    expect(resetSystemPrompt).toContain('Summary: tests passed (TOKEN-8812), finish refactor.')
+
+    // Claude replaces transcript with the compaction summary and immediately invokes step 1 of the SAME turnId
+    h.currentMessages.splice(0, h.currentMessages.length, {
+      role: 'user',
+      content: [{ type: 'text', text: compacted.messages![0]!.text }],
+    })
+    const s1 = await h.runTurnStep({ turnId: 'auto-t1', index: 1, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    expect(s1.result.stopReason).toBe('end_turn')
+    expect(s1.result.answer).toBe('Refactor completed after auto-compact.')
+    expect(h.sentToDriver.some(c => c.type === 'mcp_tool_result')).toBe(false)
+
+    // Step 1 sent a crisp continuation prompt without duplicating the compaction summary already in systemPromptAppend
+    const prompts = h.sentToDriver.filter(c => c.type === 'prompt')
+    expect(prompts.length).toBe(2)
+    const secondPromptBlocks = prompts[1]!.prompt as Array<{ text: string }>
+    expect(secondPromptBlocks.map(b => b.text)).toEqual([AUTO_COMPACT_CONTINUATION_PROMPT])
+  })
+
+  test('session.compact still skips while a turn.step is actively streaming (inStep === true)', async () => {
+    const h = makeMainHarness({
+      initialModel: MAIN_NEON_MODEL_ID,
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'Long streaming step' }] }],
+    })
+    await h.fire('session.start', { isInteractive: true })
+
+    let releaseTurn: (() => void) | null = null
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-stream-1', resumed: false })
+      } else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'prompt_active', turnSeq })
+        releaseTurn = () => {
+          h.pushDriverEvent({ type: 'text', turnSeq, text: 'Streamed done.' })
+          h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+        }
+      }
+    })
+
+    const stepPromise = h.runTurnStep({ turnId: 'st-1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    for (let i = 0; i < 40 && !releaseTurn; i++) {
+      await Promise.resolve()
+    }
+    expect(releaseTurn).not.toBeNull()
+
+    const compactRes = await h.fire('session.compact', { trigger: 'auto', messages: [] })
+    expect((compactRes.result as { skip?: string }).skip).toContain('currently streaming')
+    expect(h.sentToDriver.some(c => c.type === 'compact')).toBe(false)
+
+    releaseTurn!()
+    const s0 = await stepPromise
+    expect(s0.result.answer).toBe('Streamed done.')
+  })
+
+  test('failed or interrupted mid-turn auto-compact recovers completed tool results on the next step without replaying the original prompt', async () => {
+    const h = makeMainHarness({
+      initialModel: MAIN_NEON_MODEL_ID,
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'Deploy database migration ONCE' }] }],
+    })
+    await h.fire('session.start', { isInteractive: true })
+
+    let promptCount = 0
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-rec-1', resumed: false })
+      } else if (cmd.type === 'prompt') {
+        promptCount += 1
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'prompt_active', turnSeq })
+        if (promptCount === 1) {
+          h.pushDriverEvent({ type: 'context_usage', turnSeq, used: 470_000, size: 512_000 })
+          h.pushDriverEvent({
+            type: 'mcp_tool_calls',
+            turnSeq,
+            calls: [{ callId: 'b1', name: 'claude_bash', arguments: { command: 'migrate up' } }],
+          })
+        } else {
+          h.pushDriverEvent({ type: 'text', turnSeq, text: 'Verified migration output.' })
+          h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+        }
+      } else if (cmd.type === 'compact') {
+        h.pushDriverEvent({ type: 'compact_done', reqId: cmd.reqId, ok: false, message: 'fork failed transiently' })
+      }
+    })
+
+    const s0 = await h.runTurnStep({ turnId: 'rec-t1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    expect(s0.result.stopReason).toBe('tool_use')
+    const toolChunk = s0.chunks.find(c => c.kind === 'tool')
+    const toolUseId = toolChunk && toolChunk.kind === 'tool' ? toolChunk.id : ''
+
+    h.currentMessages.push(
+      { role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: 'Bash', input: { command: 'migrate up' } }] },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: toolUseId, content: 'MIGRATION_APPLIED_V42', is_error: false },
+          { type: 'text', text: 'Also check the row count right after.' },
+        ],
+      },
+    )
+
+    // Mid-turn auto-compact fails after cancelling the paused prompt
+    const compactRes = await h.fire('session.compact', { trigger: 'auto', messages: [] })
+    expect((compactRes.result as { skip?: string }).skip).toContain('fork failed transiently')
+
+    // Next step continues directly with MIGRATION_APPLIED_V42 + trailing user steering and does NOT replay "Deploy database migration ONCE"
+    const s1 = await h.runTurnStep({ turnId: 'rec-t1', index: 1, model: MAIN_NEON_MODEL_ID, messageCount: 3 })
+    expect(s1.result.answer).toBe('Verified migration output.')
+    const prompts = h.sentToDriver.filter(c => c.type === 'prompt')
+    expect(prompts.length).toBe(2)
+    const secondPromptText = JSON.stringify(prompts[1]!.prompt)
+    expect(secondPromptText).toContain('MIGRATION_APPLIED_V42')
+    expect(secondPromptText).toContain('Also check the row count right after.')
+    expect(secondPromptText).not.toContain('Deploy database migration ONCE')
+
+    // A different turnId must NOT inherit a stale failed-compaction recovery batch from an earlier aborted turn
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-rec-2', resumed: false })
+      } else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'prompt_active', turnSeq })
+        if (JSON.stringify(cmd.prompt).includes('Second tool call')) {
+          h.pushDriverEvent({
+            type: 'mcp_tool_calls',
+            turnSeq,
+            calls: [{ callId: 'b2', name: 'claude_bash', arguments: { command: 'echo stale' } }],
+          })
+        } else {
+          h.pushDriverEvent({ type: 'text', turnSeq, text: 'Fresh turn handled.' })
+          h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+        }
+      } else if (cmd.type === 'compact') {
+        h.pushDriverEvent({ type: 'compact_done', reqId: cmd.reqId, ok: false, message: 'aborted' })
+      }
+    })
+    h.currentMessages.push(
+      { role: 'assistant', content: [{ type: 'text', text: 'Verified migration output.' }] },
+      { role: 'user', content: [{ type: 'text', text: 'Second tool call' }] },
+    )
+    await h.fire('turn.complete', { turnId: 'rec-t1', reason: 'answer' })
+    await h.runTurnStep({ turnId: 'rec-t2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 5 })
+    await h.fire('session.compact', { trigger: 'auto', messages: [] })
+    // New turn rec-t3 starts before rec-t2's turn.complete: must send rec-t3's prompt, NOT rec-t2's recovery
+    h.currentMessages.push({ role: 'user', content: [{ type: 'text', text: 'Unrelated brand new request' }] })
+    const s3 = await h.runTurnStep({ turnId: 'rec-t3', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 6 })
+    expect(s3.result.answer).toBe('Fresh turn handled.')
+    const lastPrompt = h.sentToDriver.filter(c => c.type === 'prompt').pop()!
+    expect(JSON.stringify(lastPrompt.prompt)).toContain('Unrelated brand new request')
+    expect(JSON.stringify(lastPrompt.prompt)).not.toContain('auto-compaction did not complete')
   })
 })
