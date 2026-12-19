@@ -48,7 +48,6 @@ function customAgentContent(agentName) {
     '  - read_file',
     '  - write_file',
     '  - edit_file',
-    '  - manage_task',
     '  - search_web',
     '  - update_steps',
     '---',
@@ -173,6 +172,8 @@ function parseTimeoutEnv(name, fallback) {
 const RPC_TIMEOUT_MS = parseTimeoutEnv('AGY_MAIN_RPC_TIMEOUT_MS', 30_000)
 const PROMPT_TIMEOUT_MS = parseTimeoutEnv('AGY_MAIN_PROMPT_TIMEOUT_MS', 30 * 60_000)
 const CANCEL_WAIT_MS = parseTimeoutEnv('AGY_MAIN_CANCEL_TIMEOUT_MS', parseTimeoutEnv('AGY_MAIN_CANCEL_WAIT_MS', 5_000))
+/** Bound on letting agy settle after claude_message(final: true) so /rewind can record a messageId. */
+const FINAL_SETTLE_TIMEOUT_MS = parseTimeoutEnv('AGY_MAIN_FINAL_SETTLE_MS', 5_000)
 /** Bound on one side fork's reply (a /btw, /recap or prompt-suggestion request answered by Neon). */
 const SIDE_FORK_TIMEOUT_MS = parseTimeoutEnv('AGY_MAIN_SIDE_TIMEOUT_MS', 5 * 60_000)
 const MAX_CONTROL_BODY_BYTES = 4 * 1024 * 1024
@@ -199,6 +200,10 @@ let agyChild = null
 let agySupportsHttpMcp = false
 let agySessionId = null
 let agyCwd = null
+/** Additional workspace directories passed to agy acp (from Claude --add-dir / /add-dir). */
+let agyAdditionalDirectories = []
+/** Active closing-final drain after claude_message(final: true) so agy settles with a checkpoint messageId. */
+let closingFinal = null
 /** A forked ACP session answering a compaction request: its updates are collected, never forwarded as main-turn events. */
 let compactFork = null
 /** reqId of a compaction the hooks module cancelled before its fork existed. */
@@ -260,6 +265,7 @@ function writeOut(obj) {
 }
 
 function emitEvent(obj) {
+  if (closingFinal && obj.type !== 'context_usage') return
   const stamped = obj.turnSeq === undefined && activeTurnSeq > 0
     ? { ...obj, turnSeq: activeTurnSeq }
     : obj
@@ -268,6 +274,41 @@ function emitEvent(obj) {
     return
   }
   writeOut(stamped)
+}
+
+function finishClosingFinal(ok, lastMessageId = null) {
+  const cf = closingFinal
+  if (!cf || cf.settled) return
+  cf.settled = true
+  closingFinal = null
+  if (cf.timer) {
+    clearTimeout(cf.timer)
+    cf.timer = null
+  }
+  writeOut({
+    type: 'final_settled',
+    turnSeq: cf.turnSeq,
+    ok: Boolean(ok),
+    ...(ok && lastMessageId ? { lastMessageId } : {}),
+  })
+}
+
+function abortClosingFinal(reason) {
+  const cf = closingFinal
+  if (!cf || cf.aborted) return
+  cf.aborted = true
+  cancelling = true
+  promptGeneration += 1
+  if (agySessionId) {
+    sendAgyRaw({
+      jsonrpc: '2.0',
+      method: 'session/cancel',
+      params: { sessionId: agySessionId },
+    })
+  }
+  cancelAllPendingMcp(reason)
+  cancelAllPendingPermissions()
+  finishClosingFinal(false, null)
 }
 
 function flushBufferedEvents() {
@@ -577,8 +618,16 @@ function startHttpMcpServer() {
             })
             return
           }
-          // Reject bridge calls that arrive with no live foreground Claude turn so they
-          // cannot pause stdout behind a result that no turn.step will ever answer.
+          // Reject bridge calls that arrive with no live foreground Claude turn (or while draining
+          // a closing final message) so they cannot pause stdout behind a result no turn.step will answer.
+          if (closingFinal) {
+            replyJson({
+              content: [{ type: 'text', text: 'Turn already finished after final message.' }],
+              isError: true,
+            })
+            abortClosingFinal('Neon tried to call a host tool after final message')
+            return
+          }
           if (activePromptRpcId === null || cancelling) {
             replyJson({
               content: [{ type: 'text', text: 'No active Claude Code turn to execute host tool.' }],
@@ -707,8 +756,12 @@ function handleAgyMessage(msg) {
     if (
       !agySessionId ||
       params.sessionId !== agySessionId ||
-      activePromptRpcId === null
+      activePromptRpcId === null ||
+      closingFinal
     ) {
+      if (closingFinal && params.sessionId === agySessionId) {
+        abortClosingFinal('Neon requested permission after final message')
+      }
       if (compactFork && params.sessionId === compactFork.sessionId) {
         abortCompactFork('the compaction fork tried to use a tool')
       }
@@ -814,6 +867,7 @@ function handleAgyMessage(msg) {
       return
     }
     if (kind === 'agent_thought_chunk') {
+      if (closingFinal) return
       const text = u.content?.type === 'text' && typeof u.content.text === 'string' ? u.content.text : ''
       if (text) emitEvent({ type: 'thought', text })
       return
@@ -823,6 +877,7 @@ function handleAgyMessage(msg) {
       if (messageId) {
         activeTurnLastMessageId = messageId
       }
+      if (closingFinal) return
       const text = u.content?.type === 'text' && typeof u.content.text === 'string' ? u.content.text : ''
       if (text) emitEvent({ type: 'text', text, ...(messageId ? { messageId } : {}) })
       return
@@ -831,6 +886,10 @@ function handleAgyMessage(msg) {
       // Any tool execution invalidates an earlier text chunk's messageId so a rewind fork
       // never lands before the tool call.
       activeTurnLastMessageId = null
+      if (closingFinal) {
+        abortClosingFinal('Neon tried to call a tool after final message')
+        return
+      }
       const title = typeof u.title === 'string' ? u.title : 'tool'
       if (isHarnessMcpToolEvent(title, u.rawInput)) return
       const toolCallId = typeof u.toolCallId === 'string' ? u.toolCallId : ''
@@ -849,6 +908,7 @@ function handleAgyMessage(msg) {
       return
     }
     if (kind === 'tool_call_update') {
+      if (closingFinal) return
       const toolCallId = typeof u.toolCallId === 'string' ? u.toolCallId : ''
       const prevMeta = toolCallId ? agyToolMeta.get(toolCallId) : null
       const title = typeof u.title === 'string' ? u.title : (prevMeta?.title || '')
@@ -1028,9 +1088,11 @@ function spawnAgy(cwd) {
       rejectAllAgyPending(err)
       cancelAllPendingMcp('agy acp exited')
       pendingPermissions.clear()
+      finishClosingFinal(false, null)
       agyChild = null
       agySupportsHttpMcp = false
       agySessionId = null
+      agyAdditionalDirectories = []
       agyCurrentModelId = null
       agyCurrentMode = null
       activePromptRpcId = null
@@ -1085,9 +1147,19 @@ function systemPromptMeta(systemPromptAppend) {
     : {}
 }
 
-async function createOrResumeAgySession({ cwd, resumeSessionId, modelId, mode, systemPromptAppend }) {
+function additionalDirsParam(dirs = agyAdditionalDirectories) {
+  const clean = Array.isArray(dirs)
+    ? [...new Set(dirs.filter((d) => typeof d === 'string' && d.trim()).map((d) => d.trim()))]
+    : []
+  return clean.length > 0 ? { additionalDirectories: clean } : {}
+}
+
+async function createOrResumeAgySession({ cwd, additionalDirectories, resumeSessionId, modelId, mode, systemPromptAppend }) {
   let resumed = false
   agyCwd = cwd
+  agyAdditionalDirectories = Array.isArray(additionalDirectories)
+    ? [...new Set(additionalDirectories.filter((d) => typeof d === 'string' && d.trim()).map((d) => d.trim()))]
+    : []
   agyToolMeta.clear()
   activeTurnLastMessageId = null
   if (resumeSessionId) {
@@ -1095,6 +1167,7 @@ async function createOrResumeAgySession({ cwd, resumeSessionId, modelId, mode, s
       const res = await sendAgyRpc('session/resume', {
         sessionId: resumeSessionId,
         cwd,
+        ...additionalDirsParam(),
         mcpServers: mcpServersParam(),
         ...systemPromptMeta(systemPromptAppend),
       })
@@ -1109,6 +1182,7 @@ async function createOrResumeAgySession({ cwd, resumeSessionId, modelId, mode, s
   if (!resumed) {
     const params = {
       cwd,
+      ...additionalDirsParam(),
       mcpServers: mcpServersParam(),
       ...systemPromptMeta(systemPromptAppend),
     }
@@ -1151,6 +1225,8 @@ function retireAgyChild(reason) {
   agySupportsHttpMcp = false
   agySessionId = null
   agyCwd = null
+  agyAdditionalDirectories = []
+  finishClosingFinal(false, null)
   compactFork = null
   sideForks.clear()
   agyCurrentModelId = null
@@ -1213,10 +1289,19 @@ function dispatchAgyPromptRpc(seq, promptBlocks, ownerChild) {
   settledPromise = p.then((res) => {
     if (activePromptRpcId !== rpcId) return
     activePromptRpcId = null
+    const stopReason = typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn'
+    if (closingFinal && closingFinal.turnSeq === seq) {
+      const ok = !closingFinal.aborted && stopReason === 'end_turn'
+      finishClosingFinal(ok, ok ? activeTurnLastMessageId : null)
+      if (!pausedForMcp && mcpBatchQueue.length > 0) {
+        rejectQueuedMcpCalls('Active Claude Code turn already ended.')
+      }
+      return
+    }
     emitEvent({
       type: 'turn_done',
       turnSeq: seq,
-      stopReason: typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn',
+      stopReason,
       usage: res?.usage && typeof res.usage === 'object' ? res.usage : null,
       ...(activeTurnLastMessageId ? { lastMessageId: activeTurnLastMessageId } : {}),
     })
@@ -1226,6 +1311,13 @@ function dispatchAgyPromptRpc(seq, promptBlocks, ownerChild) {
   }).catch((err) => {
     if (activePromptRpcId !== rpcId) return
     activePromptRpcId = null
+    if (closingFinal && closingFinal.turnSeq === seq) {
+      finishClosingFinal(false, null)
+      if (!pausedForMcp && mcpBatchQueue.length > 0) {
+        rejectQueuedMcpCalls('Active Claude Code turn already ended.')
+      }
+      return
+    }
     // If an earlier superseded prompt is still running when a steer RPC fails, cancel it
     // immediately so the next turn waits for it to drain (or retires the transport).
     if (inFlightPromptPromises.size > 1 && agyChild === ownerChild && agySessionId) {
@@ -1323,12 +1415,21 @@ async function runCompactFork(cmd) {
     const forked = await sendAgyRpc('session/fork', {
       sessionId: agySessionId,
       cwd: agyCwd || process.cwd(),
+      ...additionalDirsParam(),
       mcpServers: [],
     })
     forkId = forked && typeof forked.sessionId === 'string' ? forked.sessionId : null
     if (!forkId) throw new Error('agy acp session/fork returned no sessionId')
     const fork = { sessionId: forkId, reqId, text: '', used: null, abortReason: null, promptRpcId: null }
     compactFork = fork
+    const forkModel = forked?.models?.currentModelId || agyCurrentModelId
+    if (typeof cmd.modelId === 'string' && cmd.modelId && cmd.modelId !== forkModel) {
+      try {
+        await sendAgyRpc('session/set_model', { sessionId: forkId, modelId: cmd.modelId })
+      } catch {
+        // keep the main session's model
+      }
+    }
     if (pendingCompactAbort === reqId) {
       pendingCompactAbort = null
       abortCompactFork('compaction was cancelled')
@@ -1408,6 +1509,7 @@ async function runSideFork(body) {
     const forked = await sendAgyRpc('session/fork', {
       sessionId: agySessionId,
       cwd: agyCwd || process.cwd(),
+      ...additionalDirsParam(),
       mcpServers: [],
     })
     const forkId = forked && typeof forked.sessionId === 'string' ? forked.sessionId : null
@@ -1471,6 +1573,7 @@ async function forkMainSession(body) {
   const forked = await sendAgyRpc('session/fork', {
     sessionId: agySessionId,
     cwd: agyCwd || process.cwd(),
+    ...additionalDirsParam(),
     mcpServers: mcpServersParam(),
     ...(messageId ? { _meta: { jetbrains: { air: { fork: { messageId } } } } } : {}),
   })
@@ -1494,6 +1597,7 @@ async function handleCommand(cmd) {
       }
       const { sessionId, resumed } = await createOrResumeAgySession({
         cwd: cmd.cwd,
+        additionalDirectories: cmd.additionalDirectories,
         resumeSessionId: cmd.resumeSessionId || null,
         modelId: cmd.modelId || 'gemini-4-neon-high',
         mode: cmd.mode || 'default',
@@ -1539,6 +1643,7 @@ async function handleCommand(cmd) {
     if (cmd.type === 'reset_session') {
       promptGeneration += 1
       cancelling = true
+      finishClosingFinal(false, null)
       if (agySessionId && (activePromptRpcId !== null || inFlightPromptPromises.size > 0)) {
         sendAgyRaw({
           jsonrpc: '2.0',
@@ -1564,6 +1669,7 @@ async function handleCommand(cmd) {
       }
       const { sessionId } = await createOrResumeAgySession({
         cwd: cmd.cwd,
+        additionalDirectories: cmd.additionalDirectories ?? agyAdditionalDirectories,
         resumeSessionId: null,
         modelId: cmd.modelId || 'gemini-4-neon-high',
         mode: cmd.mode || 'default',
@@ -1603,6 +1709,7 @@ async function handleCommand(cmd) {
       // for ALL in-flight prompts to drain BEFORE advancing activeTurnSeq.
       if (inFlightPromptPromises.size > 0 || activePromptRpcId !== null) {
         cancelling = true
+        finishClosingFinal(false, null)
         sendAgyRaw({
           jsonrpc: '2.0',
           method: 'session/cancel',
@@ -1698,6 +1805,24 @@ async function handleCommand(cmd) {
     }
 
     if (cmd.type === 'mcp_tool_result') {
+      if (cmd.closingFinal === true) {
+        const turnSeq = typeof cmd.turnSeq === 'number' ? cmd.turnSeq : activeTurnSeq
+        if (!agyChild || !agySessionId || activePromptRpcId === null || cancelling) {
+          resolveMcpCall(String(cmd.callId || ''), cmd.content, Boolean(cmd.isError))
+          writeOut({ type: 'final_settled', turnSeq, ok: false })
+          return
+        }
+        const cf = { turnSeq, timer: null, aborted: false, settled: false }
+        closingFinal = cf
+        cf.timer = setTimeout(() => {
+          if (closingFinal === cf) {
+            abortClosingFinal('Final message settle timed out')
+          }
+        }, FINAL_SETTLE_TIMEOUT_MS)
+        if (typeof cf.timer.unref === 'function') cf.timer.unref()
+        resolveMcpCall(String(cmd.callId || ''), cmd.content, Boolean(cmd.isError))
+        return
+      }
       resolveMcpCall(String(cmd.callId || ''), cmd.content, Boolean(cmd.isError))
       return
     }
@@ -1716,6 +1841,7 @@ async function handleCommand(cmd) {
     if (cmd.type === 'cancel') {
       cancelling = true
       promptGeneration += 1
+      finishClosingFinal(false, null)
       if (agySessionId) {
         sendAgyRaw({
           jsonrpc: '2.0',
@@ -1741,6 +1867,7 @@ function shutdown(code = 0) {
   shuttingDown = true
   cancelling = true
   promptGeneration += 1
+  finishClosingFinal(false, null)
   cancelAllPendingMcp('Driver shutting down')
   cancelAllPendingPermissions()
   rejectAllAgyPending(new Error('Driver shutting down'))

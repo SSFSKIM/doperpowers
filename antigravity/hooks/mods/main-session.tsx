@@ -155,6 +155,7 @@ type DriverEvent =
     }
   | { type: 'mcp_tool_calls'; turnSeq?: number; calls: DriverMcpCall[] }
   | { type: 'turn_done'; turnSeq?: number; stopReason: string; usage: DriverUsage | null; lastMessageId?: string }
+  | { type: 'final_settled'; turnSeq?: number; ok: boolean; lastMessageId?: string }
   | { type: 'turn_error'; turnSeq?: number; message: string }
   | { type: 'context_usage'; turnSeq?: number; used: number; size: number | null }
   | {
@@ -258,6 +259,14 @@ export type MainSessionState = {
   driverToken: Child | null
   driverBuffer: string
   driverCwd: string | null
+  driverAdditionalDirs: string[]
+  driverAdditionalDirsKey: string
+  /** Directories added at runtime via /add-dir (classic.DirectoryAdded). */
+  addedDirectories: Set<string>
+  /** Cached session prompt.compose sections from the latest driver init/reset. */
+  lastComposedSections: readonly PromptComposeSection[] | null
+  /** Latest effort seen on a main Neon turn.step, reused by /compact and cold side forks. */
+  lastSeenEffort: unknown
   acpSessionId: string | null
   resumedOnInit: boolean
   turnSeq: number
@@ -304,6 +313,11 @@ export function createMainSessionState(): MainSessionState {
     driverToken: null,
     driverBuffer: '',
     driverCwd: null,
+    driverAdditionalDirs: [],
+    driverAdditionalDirsKey: '',
+    addedDirectories: new Set(),
+    lastComposedSections: null,
+    lastSeenEffort: undefined,
     acpSessionId: null,
     resumedOnInit: false,
     turnSeq: 0,
@@ -404,6 +418,94 @@ function isClaudeMdReminderInner(inner: string): boolean {
 
 function isCurrentDateReminderInner(inner: string): boolean {
   return /^Today's date is \d{4}-\d{2}-\d{2}\./i.test(inner)
+}
+
+function isNestedMemoryReminderInner(inner: string): boolean {
+  return /^Contents of /i.test(inner)
+}
+
+/**
+ * Extracts file paths from Claude Code's `Contents of <path>:` / `Contents of <path> (…):`
+ * instruction blocks so `injectedNestedMemory` tracks only files actually delivered to Neon.
+ */
+export function extractNestedMemoryPathsFromText(text: string): string[] {
+  const out: string[] = []
+  const re = /^Contents of ([^\n:]+?)(?: \([^)\n]+\))?:/gm
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text)) !== null) {
+    const p = m[1]?.trim()
+    if (p && !out.includes(p)) out.push(p)
+  }
+  return out
+}
+
+function normalizeDirPath(dir: string): string {
+  const trimmed = dir.trim()
+  if (trimmed.length > 1) return trimmed.replace(/[\\/]+$/, '')
+  return trimmed
+}
+
+function parseAdditionalDirsFromText(text: string): string[] {
+  const out: string[] = []
+  const lines = text.split('\n')
+  let headerIndent: number | null = null
+  for (const line of lines) {
+    const header = line.match(/^(\s*)-\s+Additional working directories:\s*$/i)
+    if (header) {
+      headerIndent = header[1]!.length
+      continue
+    }
+    if (headerIndent !== null) {
+      if (!line.trim()) {
+        headerIndent = null
+        continue
+      }
+      const item = line.match(/^(\s*)-\s+(.+?)\s*$/)
+      if (item && item[1]!.length > headerIndent) {
+        const candidate = normalizeDirPath(item[2]!)
+        if (candidate && (candidate.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(candidate))) {
+          out.push(candidate)
+        }
+      } else {
+        headerIndent = null
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * Collects Claude Code's additional working directories (`--add-dir` / `/add-dir`) from
+ * `prompt.compose` (`env_info_simple`), `# Environment` bootstrap reminders, and runtime
+ * `DirectoryAdded` hooks. Excludes `cwd`, deduplicates, and sorts deterministically.
+ */
+export function extractAdditionalDirectories(
+  composedSections: readonly PromptComposeSection[] | null | undefined,
+  messages: readonly ApiMessage[],
+  cwd: string,
+  extraDirs?: ReadonlySet<string>,
+): string[] {
+  const normCwd = normalizeDirPath(cwd)
+  const found = new Set<string>()
+  const add = (dir: string): void => {
+    const norm = normalizeDirPath(dir)
+    if (norm && norm !== normCwd) found.add(norm)
+  }
+  for (const s of composedSections ?? []) {
+    if (!s || typeof s.text !== 'string') continue
+    for (const d of parseAdditionalDirsFromText(s.text)) add(d)
+  }
+  for (const msg of messages) {
+    if (msg.role !== 'user') continue
+    for (const block of msg.content) {
+      if (block.type !== 'text' || typeof block.text !== 'string') continue
+      const inner = unwrapSingleSystemReminder(block.text)
+      if (!inner || !/^# Environment\b/i.test(inner)) continue
+      for (const d of parseAdditionalDirsFromText(inner)) add(d)
+    }
+  }
+  for (const d of extraDirs ?? []) add(d)
+  return [...found].sort()
 }
 
 export function classifySystemReminder(inner: string): 'bootstrap' | 'per_turn' | 'drop' {
@@ -515,7 +617,7 @@ export function buildSystemPromptAppend(opts: {
   }
   if (opts.hasHarnessTools) {
     preambleLines.push(
-      '- Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): Agent -> claude_agent (supports model opus/fable/sonnet/haiku and subagent_type antigravity:neon or fork), SendMessage -> claude_send_message, TaskStop -> claude_task_stop, ListAgents -> claude_list_agents, Skill -> claude_skill, Workflow -> claude_workflow, Monitor -> claude_monitor, CronCreate/Delete/List -> claude_cron_create/delete/list, EnterPlanMode/ExitPlanMode -> claude_enter_plan_mode/claude_exit_plan_mode, AskUserQuestion / mcp__sminos__AskUserQuestion -> claude_ask_user, other mcp__* tools (each exposed as its own lazy tool on claude_harness with its full description, or via claude_mcp_call({ tool, input })), and MCP resources -> claude_list_mcp_resources / claude_read_mcp_resource.',
+      '- Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): Agent -> claude_agent (supports model opus/fable/sonnet/haiku and subagent_type antigravity:neon or fork), SendMessage -> claude_send_message, TaskStop -> claude_task_stop, ListAgents -> claude_list_agents, Skill -> claude_skill, Workflow -> claude_workflow, Monitor -> claude_monitor, CronCreate/Delete/List -> claude_cron_create/delete/list, ScheduleWakeup -> claude_schedule_wakeup, PushNotification -> claude_push_notification, ReportFindings -> claude_report_findings, EnterPlanMode/ExitPlanMode -> claude_enter_plan_mode/claude_exit_plan_mode, AskUserQuestion / mcp__sminos__AskUserQuestion -> claude_ask_user, other mcp__* tools (each exposed as its own lazy tool on claude_harness with its full description, or via claude_mcp_call({ tool, input })), and MCP resources -> claude_list_mcp_resources / claude_read_mcp_resource.',
     )
   }
   if (opts.hasToHumanMessage) {
@@ -946,6 +1048,70 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
     })
   }
 
+  if (byName.has('ScheduleWakeup')) {
+    tools.push({
+      name: 'claude_schedule_wakeup',
+      description: 'Schedule a dynamic /loop wake-up after a delay in seconds, or stop the loop.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          delaySeconds: { type: 'number', description: 'Seconds from now to wake up (clamped to [60, 3600]). Required unless stop is true.' },
+          reason: { type: 'string', description: 'Short sentence explaining the chosen delay. Required unless stop is true.' },
+          prompt: { type: 'string', description: 'The /loop input to fire on wake-up. Required unless stop is true.' },
+          stop: { type: 'boolean', description: 'Set to true to end the dynamic loop immediately.' },
+          noop: { type: 'boolean', description: 'true if nothing changed on this tick; false otherwise. Required unless stop is true.' },
+        },
+      },
+    })
+  }
+
+  if (byName.has('PushNotification')) {
+    tools.push({
+      name: 'claude_push_notification',
+      description: 'Send a short push notification (under 200 characters) to the user.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          message: { type: 'string', description: 'Notification body (keep under 200 characters).' },
+          status: { type: 'string', enum: ['proactive'] },
+        },
+        required: ['message'],
+      },
+    })
+  }
+
+  if (byName.has('ReportFindings')) {
+    tools.push({
+      name: 'claude_report_findings',
+      description: 'Report verified code-review findings in structured form.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          level: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'] },
+          findings: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                file: { type: 'string' },
+                line: { type: 'number' },
+                summary: { type: 'string' },
+                short_summary: { type: 'string' },
+                failure_scenario: { type: 'string' },
+                category: { type: 'string' },
+                severity: { type: 'string', enum: ['important', 'pre_existing', 'nit'] },
+                verdict: { type: 'string', enum: ['CONFIRMED', 'PLAUSIBLE'] },
+                outcome: { type: 'string', enum: ['fixed', 'skipped', 'no_change_needed'] },
+              },
+              required: ['file', 'summary', 'failure_scenario'],
+            },
+          },
+        },
+        required: ['findings'],
+      },
+    })
+  }
+
   if (byName.has('EnterPlanMode')) {
     tools.push({
       name: 'claude_enter_plan_mode',
@@ -1100,6 +1266,9 @@ const HOST_TOOL_MAP: Readonly<Record<string, string>> = {
   claude_cron_create: 'CronCreate',
   claude_cron_delete: 'CronDelete',
   claude_cron_list: 'CronList',
+  claude_schedule_wakeup: 'ScheduleWakeup',
+  claude_push_notification: 'PushNotification',
+  claude_report_findings: 'ReportFindings',
   claude_enter_plan_mode: 'EnterPlanMode',
   claude_exit_plan_mode: 'ExitPlanMode',
   claude_list_mcp_resources: 'ListMcpResourcesTool',
@@ -1292,7 +1461,17 @@ function extractHandoffMessageText(
 
   for (const block of msg.content) {
     if (block.type === 'text' && typeof block.text === 'string') {
-      if (isPureSystemReminder(block.text)) continue
+      const reminderInner = unwrapSingleSystemReminder(block.text)
+      // Keep task notifications, cross-session messages, and nested CLAUDE.md reminders
+      // loaded by Claude's Read calls so switching Claude -> Neon preserves per-directory rules.
+      if (
+        reminderInner !== null &&
+        !reminderInner.includes('<task-notification>') &&
+        !reminderInner.includes('<cross-session-message') &&
+        !isNestedMemoryReminderInner(reminderInner)
+      ) {
+        continue
+      }
       const trimmed = block.text.trim()
       if (!trimmed) continue
       if (skipCompactionSummary && COMPACTION_SUMMARY_RE.test(trimmed)) continue
@@ -1940,6 +2119,21 @@ async function getEngineMode($: EngineInterface): Promise<string> {
   }
 }
 
+async function resolveActiveNeonModelId($: EngineInterface, state: MainSessionState): Promise<string> {
+  if (state.lastSeenEffort !== undefined) {
+    return resolveMainNeonModelId(state.lastSeenEffort)
+  }
+  try {
+    const envEffort = (await $.env.get('CLAUDE_CODE_EFFORT_LEVEL'))?.trim()
+    if (envEffort && envEffort !== 'auto' && envEffort !== 'unset') {
+      return resolveMainNeonModelId(envEffort)
+    }
+  } catch {
+    // ignore
+  }
+  return 'gemini-4-neon-high'
+}
+
 async function sendDriverCommand(
   $: EngineInterface,
   state: MainSessionState,
@@ -1972,6 +2166,8 @@ async function closeMainDriver(
   state.driverToken = null
   state.driverBuffer = ''
   state.driverCwd = null
+  state.driverAdditionalDirs = []
+  state.driverAdditionalDirsKey = ''
   state.acpSessionId = null
   state.driverControl = null
   state.lastCatalogSignature = ''
@@ -2000,6 +2196,9 @@ export async function shutdownMainSession(
 ): Promise<void> {
   state.activeTurn = null
   state.requeueOutbox.length = 0
+  state.lastSeenEffort = undefined
+  state.addedDirectories.clear()
+  state.lastComposedSections = null
   await closeMainDriver($, state)
 }
 
@@ -2238,7 +2437,15 @@ async function ensureMainDriverReady(
   messages: readonly ApiMessage[],
 ): Promise<void> {
   const cwd = await $.session.cwd()
-  if (state.driverToken && state.acpSessionId && state.driverCwd === cwd && catalog.signature === state.lastCatalogSignature) {
+  const warmAdditionalDirs = extractAdditionalDirectories(state.lastComposedSections, messages, cwd, state.addedDirectories)
+  const warmAdditionalDirsKey = warmAdditionalDirs.join('\0')
+  if (
+    state.driverToken &&
+    state.acpSessionId &&
+    state.driverCwd === cwd &&
+    state.driverAdditionalDirsKey === warmAdditionalDirsKey &&
+    catalog.signature === state.lastCatalogSignature
+  ) {
     return
   }
 
@@ -2257,6 +2464,10 @@ async function ensureMainDriverReady(
 
   const stored = await loadStoredMainSession($)
   const composedSections = await fetchComposedSections($)
+  state.lastComposedSections = composedSections
+  const additionalDirectories = extractAdditionalDirectories(composedSections, messages, cwd, state.addedDirectories)
+  state.driverAdditionalDirs = additionalDirectories
+  state.driverAdditionalDirsKey = additionalDirectories.join('\0')
   const latestSummary = extractLatestCompactionSummary(messages)
   const builtPrompt = buildSystemPromptAppend({
     hasToHumanMessage: catalog.hasToHumanMessage,
@@ -2271,6 +2482,7 @@ async function ensureMainDriverReady(
   await sendDriverCommand($, state, {
     type: 'init',
     cwd,
+    ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
     resumeSessionId: stored?.acpSessionId ?? null,
     modelId,
     mode: acpMode,
@@ -2557,6 +2769,8 @@ async function handleMainTurnComplete(
 
   // If to-human short-circuited the turn after claude_message(final: true), confirm delivery
   // strictly from the recorded tool_result — never fabricate 'sent' from the turn end reason.
+  // When delivered normally (not aborted), let agy settle the turn briefly under a no-tools
+  // closing guard so it produces a final messageId and /rewind can fork at this turn.
   if (turn.pendingFinalMessage && state.driverToken) {
     const { callId, toolUseId } = turn.pendingFinalMessage
     turn.pendingFinalMessage = null
@@ -2574,16 +2788,52 @@ async function handleMainTurnComplete(
                 : 'Message tool result not recorded',
           },
         ]
-    const envelope = { type: 'mcp_tool_result', callId, isError: !delivered }
+    const shouldSettle = delivered && reason !== 'aborted'
+    const envelope = {
+      type: 'mcp_tool_result',
+      callId,
+      isError: !delivered,
+      ...(shouldSettle ? { closingFinal: true, turnSeq: turn.turnSeq } : {}),
+    }
+    let sentOk = false
     try {
       await sendDriverCommand($, state, {
         ...envelope,
         content: boundMcpContentForIpc(content, IPC_MAX_BYTES, envelope),
       })
+      sentOk = true
     } catch {
       // ignore
     }
-    if (state.activeTurn === turn) {
+    if (shouldSettle && sentOk && state.activeTurn === turn && state.driverToken) {
+      try {
+        while (state.activeTurn === turn) {
+          const ev = await readNextDriverEvent($, state)
+          if (ev.type === 'final_settled') {
+            if (ev.turnSeq !== undefined && ev.turnSeq !== turn.turnSeq) continue
+            if (ev.ok && ev.lastMessageId) {
+              turn.done = true
+              turn.lastMessageId = ev.lastMessageId
+            }
+            break
+          }
+          if (ev.type === 'turn_done') {
+            if (ev.turnSeq !== undefined && ev.turnSeq !== turn.turnSeq) continue
+            if (ev.lastMessageId) {
+              turn.done = true
+              turn.lastMessageId = ev.lastMessageId
+            }
+            break
+          }
+          if (ev.type === 'turn_error' || ev.type === 'error' || ev.type === 'driver_exit') {
+            break
+          }
+        }
+      } catch {
+        // fall through to cancel fallback
+      }
+    }
+    if (!turn.done && state.activeTurn === turn) {
       turn.cancelling = true
       await sendDriverCancel($, state)
     }
@@ -2678,6 +2928,11 @@ async function handleMainSessionCompact(
       // ignore
     }
     const composedSections = await fetchComposedSections($)
+    state.lastComposedSections = composedSections
+    const additionalDirectories = extractAdditionalDirectories(composedSections, compactMessages, state.driverCwd, state.addedDirectories)
+    state.driverAdditionalDirs = additionalDirectories
+    state.driverAdditionalDirsKey = additionalDirectories.join('\0')
+    const modelId = await resolveActiveNeonModelId($, state)
     const builtPrompt = buildSystemPromptAppend({
       hasToHumanMessage: catalog.hasToHumanMessage,
       hasHarnessTools: catalog.tools.length > 0,
@@ -2689,7 +2944,8 @@ async function handleMainSessionCompact(
     await sendDriverCommand($, state, {
       type: 'reset_session',
       cwd: state.driverCwd,
-      modelId: 'gemini-4-neon-high',
+      ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
+      modelId,
       mode,
       systemPromptAppend: builtPrompt.text,
     })
@@ -2794,7 +3050,7 @@ async function compactMainNeonSession(
   const catalog = buildHarnessCatalog(await $.tool.list())
   state.catalog = catalog
   const acpMode = mapEngineModeToAcpMode(await getEngineMode($))
-  const modelId = 'gemini-4-neon-high'
+  const modelId = await resolveActiveNeonModelId($, state)
 
   try {
     await ensureMainDriverReady($, state, modelId, acpMode, catalog, messages)
@@ -2810,7 +3066,7 @@ async function compactMainNeonSession(
     transcriptTextForCompaction(messages, unseenStart, COMPACT_TRANSCRIPT_MAX_CHARS, state.hasCompactionSummaryInSystemPrompt),
   )
   const reqId = ++state.compactReqSeq
-  const envelope = { type: 'compact', reqId }
+  const envelope = { type: 'compact', reqId, modelId }
   let summary = ''
   try {
     await sendDriverCommand($, state, {
@@ -2872,6 +3128,10 @@ async function reseedMainSessionWithSummary(
     return
   }
   const composedSections = await fetchComposedSections($)
+  state.lastComposedSections = composedSections
+  const additionalDirectories = extractAdditionalDirectories(composedSections, messages, cwd, state.addedDirectories)
+  state.driverAdditionalDirs = additionalDirectories
+  state.driverAdditionalDirsKey = additionalDirectories.join('\0')
   const builtPrompt = buildSystemPromptAppend({
     hasToHumanMessage: catalog.hasToHumanMessage,
     hasHarnessTools: catalog.tools.length > 0,
@@ -2885,6 +3145,7 @@ async function reseedMainSessionWithSummary(
     await sendDriverCommand($, state, {
       type: 'reset_session',
       cwd,
+      ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
       modelId,
       mode: acpMode,
       systemPromptAppend: builtPrompt.text,
@@ -3000,6 +3261,7 @@ async function* runMainNeonTurnStep(
   e: TurnStepInput,
   signal: AbortSignal,
 ): AsyncGenerator<TurnStepChunk, TurnStepResult> {
+  state.lastSeenEffort = e.effort
   const modelId = resolveMainNeonModelId(e.effort)
   const engineMode = await getEngineMode($)
   const acpMode = mapEngineModeToAcpMode(engineMode)
@@ -3103,6 +3365,15 @@ async function* runMainNeonTurnStep(
       })
       for (const txt of newlyForwardedBootstrap) {
         state.injectedBootstrapTexts.add(txt)
+      }
+      // Record nested CLAUDE.md paths that actually survived handoff/IPC bounding into the sent prompt
+      // so collectNestedMemory won't duplicate them, while still loading any truncated away.
+      for (const block of promptBlocks) {
+        if (block.type === 'text') {
+          for (const p of extractNestedMemoryPathsFromText(block.text)) {
+            state.injectedNestedMemory.add(p)
+          }
+        }
       }
     } catch (err) {
       state.activeTurn.done = true
@@ -3346,14 +3617,14 @@ async function* runMainNeonTurnStep(
         turn.currentTool = ev.title
         $.ui.invalidate('ui.render')
         if (ev.paths && ev.paths.length > 0) {
-          turn.pendingNestedMemory.push(...(await collectNestedMemory($, state, ev.paths, messages)))
+          turn.pendingNestedMemory.push(...(await collectNestedMemory($, state, ev.paths)))
         }
         continue
       }
 
       if (ev.type === 'agy_tool_update') {
         if (ev.paths && ev.paths.length > 0) {
-          turn.pendingNestedMemory.push(...(await collectNestedMemory($, state, ev.paths, messages)))
+          turn.pendingNestedMemory.push(...(await collectNestedMemory($, state, ev.paths)))
         }
         turn.acpAccepted = true
         const title = ev.title || (ev.toolCallId ? turn.agyToolTitles.get(ev.toolCallId) : '') || 'tool'
@@ -3543,24 +3814,22 @@ export function formatNestedMemoryReminder(filePath: string, content: string): s
 }
 
 /**
- * Whether Neon already holds an instruction file: in Claude Code's session-start `claudeMd`
- * context (root and parent files), or as a nested-memory reminder Claude itself attached
- * earlier in the transcript (forwarded to Neon by the handoff).
+ * Whether Neon already holds an instruction file in its appended system prompt: either from
+ * Claude Code's session-start `claudeMd` context (root/parent files) or from a bootstrap
+ * instruction block actually injected into `systemPromptAppend`. Nested files delivered via
+ * handoff or prompt blocks are tracked separately in `state.injectedNestedMemory`.
  */
 export function isInstructionFileInContext(
   filePath: string,
   promptContextBlocks: readonly PromptContextBlock[] | null,
-  messages: readonly ApiMessage[],
+  injectedBootstrapTexts?: ReadonlySet<string>,
 ): boolean {
   const marker = `Contents of ${filePath}`
   for (const block of promptContextBlocks ?? []) {
     if (block && typeof block.text === 'string' && block.text.includes(marker)) return true
   }
-  for (const msg of messages) {
-    if (msg.role !== 'user') continue
-    for (const block of msg.content) {
-      if (block.type === 'text' && typeof block.text === 'string' && block.text.includes(marker)) return true
-    }
+  for (const txt of injectedBootstrapTexts ?? []) {
+    if (txt.includes(marker)) return true
   }
   return false
 }
@@ -3577,16 +3846,31 @@ function carryUndeliveredNestedMemory(state: MainSessionState, turn: ActiveMainT
   state.carriedNestedMemory.push(...turn.pendingNestedMemory.splice(0))
 }
 
+function pickWorkspaceRootForPath(filePath: string, cwd: string, additionalDirs: readonly string[]): string {
+  let best = cwd
+  let bestLen = -1
+  for (const raw of [cwd, ...additionalDirs]) {
+    const root = normalizeDirPath(raw)
+    if (!root) continue
+    if (filePath === root || filePath.startsWith(`${root}/`) || filePath.startsWith(`${root}\\`)) {
+      if (root.length > bestLen) {
+        best = root
+        bestLen = root.length
+      }
+    }
+  }
+  return best
+}
+
 /**
  * Claude Code's nested loader for agy's file tools: each path an agy read/edit/write names is
- * walked (`$.fs.ancestors`, below the session's working directory) for instruction files Neon
+ * walked (`$.fs.ancestors`, below the containing workspace root) for instruction files Neon
  * does not hold yet. Root and parent files arrive with the session's `claudeMd` instead.
  */
 async function collectNestedMemory(
   $: EngineInterface,
   state: MainSessionState,
   paths: readonly string[],
-  messages: readonly ApiMessage[],
 ): Promise<NestedMemoryItem[]> {
   const cwd = state.driverCwd
   if (!cwd || paths.length === 0) return []
@@ -3595,9 +3879,10 @@ async function collectNestedMemory(
     const dir = filePath.replace(/[\\/][^\\/]*$/, '') || '/'
     if (state.nestedCheckedDirs.has(dir)) continue
     state.nestedCheckedDirs.add(dir)
+    const below = pickWorkspaceRootForPath(filePath, cwd, state.driverAdditionalDirs)
     let found: readonly { dir: string; name: string; content: string; parts: readonly { path: string }[] }[]
     try {
-      found = await $.fs.ancestors({ names: NESTED_MEMORY_NAMES, of: filePath, below: cwd })
+      found = await $.fs.ancestors({ names: NESTED_MEMORY_NAMES, of: filePath, below })
     } catch {
       continue
     }
@@ -3606,7 +3891,7 @@ async function collectNestedMemory(
       if (state.injectedNestedMemory.has(entryPath)) continue
       state.injectedNestedMemory.add(entryPath)
       if (!entry.content.trim()) continue
-      if (isInstructionFileInContext(entryPath, state.capturedPromptContext, messages)) continue
+      if (isInstructionFileInContext(entryPath, state.capturedPromptContext, state.injectedBootstrapTexts)) continue
       out.push({ path: entryPath, text: formatNestedMemoryReminder(entryPath, entry.content) })
     }
   }
@@ -3917,13 +4202,14 @@ async function answerNeonEngineRequest(
   try {
     let prefix: AcpPromptBlock[] = []
     const turnRunning = state.activeTurn !== null && !state.activeTurn.done
+    const activeModelId = req.effort ? resolveMainNeonModelId(req.effort) : await resolveActiveNeonModelId($, state)
     if (!turnRunning) {
       const messages = await readApiMessages($)
       if (!state.driverToken || !state.driverControl || !state.acpSessionId) {
         const catalog = buildHarnessCatalog(await $.tool.list())
         state.catalog = catalog
         const acpMode = mapEngineModeToAcpMode(await getEngineMode($))
-        await ensureMainDriverReady($, state, 'gemini-4-neon-high', acpMode, catalog, messages)
+        await ensureMainDriverReady($, state, activeModelId, acpMode, catalog, messages)
       }
       // Claude-side turns Neon has not seen yet (a fresh ACP session, turns from another model)
       // ride ahead of the request, as the next prompt would carry them.
@@ -3938,7 +4224,7 @@ async function answerNeonEngineRequest(
       $,
       control,
       'side',
-      { prompt, ...(req.effort ? { modelId: resolveMainNeonModelId(req.effort) } : {}) },
+      { prompt, ...(req.effort ? { modelId: activeModelId } : {}) },
       SIDE_FORK_FETCH_TIMEOUT_MS,
     )
     if (reply.ok !== true || typeof reply.text !== 'string' || !reply.text.trim()) {
@@ -4238,6 +4524,13 @@ export function registerMainSession(
     if (mainState.isNeonModelSelected !== isNeon) {
       mainState.isNeonModelSelected = isNeon
       $.ui.invalidate('ui.render')
+    }
+    return next(e)
+  })
+
+  on('classic.DirectoryAdded', ($, e, next) => {
+    if (typeof e.directory === 'string' && e.directory.trim()) {
+      mainState.addedDirectories.add(normalizeDirPath(e.directory))
     }
     return next(e)
   })

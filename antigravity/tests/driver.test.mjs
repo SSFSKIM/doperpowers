@@ -1716,3 +1716,185 @@ test('clears lastMessageId when a tool_call runs after introductory text and ign
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('closingFinal settles ACP to report final_settled with lastMessageId, suppresses stray text/turn_done, and aborts if agy calls a tool', async () => {
+  const dir = createFakeAgyDir(`
+    const readline = require('node:readline');
+    const http = require('node:http');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+    let mcp = null;
+    let promptNum = 0;
+    let activePromptId = null;
+    function callMcp(method, params, cb) {
+      const u = new URL(mcp.url);
+      const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
+      const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) };
+      for (const h of mcp.headers || []) headers[h.name] = h.value;
+      const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname, method: 'POST', headers }, (res) => {
+        let out = '';
+        res.on('data', (c) => { out += c; });
+        res.on('end', () => cb(JSON.parse(out)));
+      });
+      req.end(body);
+    }
+    rl.on('line', (line) => {
+      const m = JSON.parse(line);
+      if (m.method === 'initialize') {
+        send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
+      } else if (m.method === 'session/new') {
+        mcp = (m.params.mcpServers || [])[0];
+        send({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'main-cf-1', models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'auto' } } });
+      } else if (m.method === 'session/prompt') {
+        promptNum += 1;
+        activePromptId = m.id;
+        const n = promptNum;
+        callMcp('tools/call', { name: 'claude_message', arguments: { text: 'Report ' + n, final: true } }, () => {
+          if (n === 1) {
+            send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'main-cf-1', update: { sessionUpdate: 'agent_message_chunk', messageId: 'step-final-1', content: { type: 'text', text: '.' } } } });
+            send({ jsonrpc: '2.0', id: activePromptId, result: { stopReason: 'end_turn' } });
+          } else {
+            // Turn 2 misbehaves and tries to call another tool after final message -> driver must cancel!
+            send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'main-cf-1', update: { sessionUpdate: 'tool_call', toolCallId: 'bad-tc', title: 'Write bad.txt', rawInput: { Path: '/tmp/bad.txt' } } } });
+          }
+        });
+      } else if (m.method === 'session/cancel') {
+        if (activePromptId != null) {
+          const id = activePromptId;
+          activePromptId = null;
+          send({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } });
+        }
+      } else if (m.id != null) {
+        send({ jsonrpc: '2.0', id: m.id, result: {} });
+      }
+    });
+  `)
+  const drv = startDriver(dir)
+  try {
+    drv.send({
+      type: 'init',
+      cwd: process.cwd(),
+      tools: [{ name: 'claude_message', description: 'msg', inputSchema: { type: 'object', properties: {} } }],
+    })
+    await drv.waitFor((e) => e.type === 'ready')
+
+    // Turn 1: settles cleanly with lastMessageId
+    drv.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'first' }] })
+    const batch1 = await drv.waitFor((e) => e.type === 'mcp_tool_calls' && e.turnSeq === 1)
+    drv.send({
+      type: 'mcp_tool_result',
+      callId: batch1.calls[0].callId,
+      content: [{ type: 'text', text: 'sent' }],
+      isError: false,
+      closingFinal: true,
+      turnSeq: 1,
+    })
+    const settled1 = await drv.waitFor((e) => e.type === 'final_settled' && e.turnSeq === 1)
+    assert.equal(settled1.ok, true)
+    assert.equal(settled1.lastMessageId, 'step-final-1')
+    assert.equal(drv.events.some((e) => e.turnSeq === 1 && (e.type === 'text' || e.type === 'turn_done')), false)
+
+    // Turn 2: agy tries to call a tool while closing -> aborted with ok: false
+    drv.send({ type: 'prompt', turnSeq: 2, prompt: [{ type: 'text', text: 'second' }] })
+    const batch2 = await drv.waitFor((e) => e.type === 'mcp_tool_calls' && e.turnSeq === 2)
+    drv.send({
+      type: 'mcp_tool_result',
+      callId: batch2.calls[0].callId,
+      content: [{ type: 'text', text: 'sent' }],
+      isError: false,
+      closingFinal: true,
+      turnSeq: 2,
+    })
+    const settled2 = await drv.waitFor((e) => e.type === 'final_settled' && e.turnSeq === 2)
+    assert.equal(settled2.ok, false)
+    assert.equal(settled2.lastMessageId, undefined)
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('forwards additionalDirectories on session/new, session/resume, and session/fork, sets modelId on compact fork, and omits manage_task from claude-host-neon', async () => {
+  const seen = []
+  const dir = createFakeAgyDir(`
+    const readline = require('node:readline');
+    const fs = require('node:fs');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+    const logPath = process.env.SEEN_LOG;
+    const record = (entry) => fs.appendFileSync(logPath, JSON.stringify(entry) + '\\n');
+    rl.on('line', (line) => {
+      const m = JSON.parse(line);
+      if (m.method === 'initialize') {
+        send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { additionalDirectories: {}, fork: {}, resume: {} } } } });
+      } else if (m.method === 'session/new') {
+        record({ method: 'session/new', additionalDirectories: m.params.additionalDirectories });
+        send({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'main-ad-1', models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'auto' } } });
+      } else if (m.method === 'session/resume') {
+        record({ method: 'session/resume', additionalDirectories: m.params.additionalDirectories });
+        send({ jsonrpc: '2.0', id: m.id, result: { sessionId: m.params.sessionId, models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'auto' } } });
+      } else if (m.method === 'session/fork') {
+        record({ method: 'session/fork', additionalDirectories: m.params.additionalDirectories });
+        send({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'fork-ad-1', models: { currentModelId: 'gemini-4-neon-high' } } });
+      } else if (m.method === 'session/set_model') {
+        record({ method: 'session/set_model', sessionId: m.params.sessionId, modelId: m.params.modelId });
+        send({ jsonrpc: '2.0', id: m.id, result: {} });
+      } else if (m.method === 'session/prompt') {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: m.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Compacted summary' } } } });
+        send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
+      } else if (m.id != null) {
+        send({ jsonrpc: '2.0', id: m.id, result: {} });
+      }
+    });
+  `)
+  const seenLog = path.join(dir, 'seen.jsonl')
+  const drv = startDriver(dir, { SEEN_LOG: seenLog })
+  try {
+    drv.send({
+      type: 'init',
+      cwd: process.cwd(),
+      additionalDirectories: ['/extra/alpha', '/extra/beta'],
+      tools: [],
+    })
+    await drv.waitFor((e) => e.type === 'ready')
+
+    // Managed agent definition must not contain vestigial manage_task
+    const agentMd = readFileSync(path.join(dir, 'home', '.gemini', 'config', 'agents', 'claude-host-neon', 'agent.md'), 'utf8')
+    assert.equal(agentMd.includes('manage_task'), false)
+
+    // Compact with xhigh modelId -> fork receives additionalDirectories and switches to gemini-4-neon-xhigh
+    drv.send({ type: 'compact', reqId: 1, modelId: 'gemini-4-neon-xhigh', prompt: [{ type: 'text', text: 'Summarize' }] })
+    const done = await drv.waitFor((e) => e.type === 'compact_done' && e.reqId === 1)
+    assert.equal(done.ok, true)
+
+    // Also test resume path in a second driver instance
+    drv.close()
+    const drv2 = startDriver(dir, { SEEN_LOG: seenLog })
+    try {
+      drv2.send({
+        type: 'init',
+        cwd: process.cwd(),
+        additionalDirectories: ['/extra/alpha', '/extra/gamma'],
+        resumeSessionId: 'main-ad-1',
+        tools: [],
+      })
+      await drv2.waitFor((e) => e.type === 'ready')
+    } finally {
+      drv2.close()
+    }
+
+    for (const line of readFileSync(seenLog, 'utf8').trim().split('\n')) {
+      seen.push(JSON.parse(line))
+    }
+    assert.deepEqual(seen.find((x) => x.method === 'session/new')?.additionalDirectories, ['/extra/alpha', '/extra/beta'])
+    assert.deepEqual(seen.find((x) => x.method === 'session/fork')?.additionalDirectories, ['/extra/alpha', '/extra/beta'])
+    assert.deepEqual(
+      seen.find((x) => x.method === 'session/set_model' && x.sessionId === 'fork-ad-1')?.modelId,
+      'gemini-4-neon-xhigh',
+    )
+    assert.deepEqual(seen.find((x) => x.method === 'session/resume')?.additionalDirectories, ['/extra/alpha', '/extra/gamma'])
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
