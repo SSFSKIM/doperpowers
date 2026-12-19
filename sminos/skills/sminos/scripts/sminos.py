@@ -24105,7 +24105,7 @@ def guide_text(session, launch, source="", title="", tools=False):
         ' broadcast ("@all", "@<channel-or-project>/all", "@here", "@org"), or passive log ("@log", "@<channel>/log").'
         ' Reply to incoming peer frames with MessageAgent({ to: "<@tag>", message: "..." }).',
         "  SpawnThread     starts a fresh persistent peer thread (local or another enrolled machine, optional name,"
-        " worktree, channel, model, effort, agent); use Agent for short-lived subagents.",
+        " host, cwd, channel, model, effort); use Agent for short-lived subagents.",
         "  AgentRegistry   (deferred, replaces ListAgents) lists threads, subagents, channels, and `who` lookups"
         " with copyable @ addresses.",
         "  ListEnv         (deferred) lists spawnable machines and environments.",

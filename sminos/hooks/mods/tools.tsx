@@ -70,11 +70,9 @@ type SpawnThreadInput = {
   name?: unknown
   host?: unknown
   cwd?: unknown
-  worktree?: unknown
   channel?: unknown
   model?: unknown
   effort?: unknown
-  agent?: unknown
   agentId?: string
 }
 
@@ -158,7 +156,7 @@ export async function runSpawnThread($: EngineInterface, e: SpawnThreadInput, si
     return { deny: 'SpawnThread requires a non-empty prompt.' }
   }
   const argv: string[] = [cli($), 'spawn', '--thread', '--within', String(THREAD_WITHIN_S)]
-  for (const key of ['name', 'host', 'cwd', 'model', 'effort', 'agent'] as const) {
+  for (const key of ['name', 'host', 'cwd', 'model', 'effort'] as const) {
     const value = e[key]
     if (value === undefined) continue
     if (typeof value !== 'string' || !value.trim()) {
@@ -168,12 +166,6 @@ export async function runSpawnThread($: EngineInterface, e: SpawnThreadInput, si
       return { deny: 'SpawnThread does not create VMs: run `devcloud vm up --enroll` in Bash, then pass the new VM name as `host`.' }
     }
     argv.push(key === 'name' ? '--alias' : `--${key}`, value.trim())
-  }
-  if (e.worktree === true) {
-    argv.push('--worktree-auto')
-  } else if (typeof e.worktree === 'string') {
-    if (!e.worktree.trim()) return { deny: 'SpawnThread: worktree name cannot be blank.' }
-    argv.push('--worktree', e.worktree.trim())
   }
   if (e.channel !== undefined) {
     if (Array.isArray(e.channel)) {

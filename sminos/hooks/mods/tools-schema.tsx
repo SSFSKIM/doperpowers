@@ -29,17 +29,12 @@ export const SPAWN_THREAD_SCHEMA = {
     name: { type: 'string', description: 'Optional short alias (letters, digits, - and _), e.g. "auth-fix". Omitted: opaque thread-<hex>.' },
     host: { type: 'string', description: 'Optional target machine name (omitted or current machine -> local; another live enrolled machine -> remote). Use ListEnv to inspect available hosts.' },
     cwd: { type: 'string', description: 'Optional working directory. Omitted: uses your current directory locally, or auto-derives the matching repo checkout on a remote host. Pass only to target a different repo or path (for remote hosts, an absolute path or ~/... on that host).' },
-    worktree: {
-      anyOf: [{ type: 'boolean' }, { type: 'string' }],
-      description: 'true creates a managed git worktree for parallel code edits (removed on retire, keeping the branch); a string names it explicitly.',
-    },
     channel: {
       anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
       description: 'Optional declared channel(s) to place the new thread in. Omitted: inherits your single active channel. Pass [] to opt out of inheriting.',
     },
     model: { type: 'string', description: 'Optional Claude model id or alias.' },
     effort: { type: 'string', description: 'Optional reasoning effort level (low, medium, high, xhigh, max).' },
-    agent: { type: 'string', description: 'Optional registered agent definition name (e.g. doperpowers:plan-executor).' },
   },
   required: ['prompt'],
   additionalProperties: false,

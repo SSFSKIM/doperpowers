@@ -276,17 +276,19 @@ describe('SpawnThread', () => {
     const res = await runSpawnThread($, {
       prompt: 'Fix tests',
       name: 'worker-x',
-      worktree: true,
       channel: ['ops'],
-      agent: 'doperpowers:plan-executor',
+      model: 'opus',
+      effort: 'high',
     })
     expect(okOf(res)).toContain('@worker-x')
     expect(okOf(res)).toContain('StopThread')
     expect(runs.length).toBe(2)
-    expect(runs[0]!.argv).toContain('--worktree-auto')
     expect(runs[0]!.argv).toContain('--channel')
     expect(runs[0]!.argv).toContain('ops')
-    expect(runs[0]!.argv).toContain('--agent')
+    expect(runs[0]!.argv).toContain('--model')
+    expect(runs[0]!.argv).toContain('opus')
+    expect(runs[0]!.argv).toContain('--effort')
+    expect(runs[0]!.argv).toContain('high')
     expect(runs[0]!.stdin).toBe('Fix tests')
     expect(runs[1]!.argv).toEqual(['/plugin/skills/sminos/scripts/sminos', 'thread-ack', '0123456789abcdef'])
   })
@@ -315,12 +317,11 @@ describe('SpawnThread', () => {
 
   test('refuses explicit blank or malformed launch options before invoking the CLI', async () => {
     const { $, runs } = mockEngine()
-    for (const key of ['name', 'host', 'cwd', 'model', 'effort', 'agent']) {
+    for (const key of ['name', 'host', 'cwd', 'model', 'effort']) {
       for (const value of ['  ', 42]) {
         expect(denyOf(await runSpawnThread($, { prompt: 'Work', [key]: value }))).toContain(key)
       }
     }
-    expect(denyOf(await runSpawnThread($, { prompt: 'Work', worktree: '  ' }))).toContain('worktree')
     for (const channel of [' ', true, false, 42, ['ops', '  '], ['ops', 42]]) {
       expect(denyOf(await runSpawnThread($, { prompt: 'Work', channel }))).toContain('channel')
     }
