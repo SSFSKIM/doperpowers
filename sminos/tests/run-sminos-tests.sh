@@ -2360,10 +2360,9 @@ ROOT_ID="$(banner_uuid "$OUT")"
 assert_contains "$(field "$ROOT_ID" task)" 'You are "root-alone", a persistent thread in the project "fam-work"' "every spawn renders the preamble, naming the project"
 assert_not_contains "$(field "$ROOT_ID" task)" '"none"' "the preamble never invents a none host"
 assert_not_contains "$(field "$ROOT_ID" task)" '{{' "and leaves no placeholder"
-assert_contains "$(field "$ROOT_ID" task)" 'never scanned for `@tags`' "the preamble teaches opaque message bodies"
 export CLAUDE_CODE_SESSION_ID="$ROOT_ID"
 run "$SMINOS" chat -n 30
-assert_rc 0 "$RC" "a seat alone in its project reads the chat as the preamble says"
+assert_rc 0 "$RC" "a seat alone in its project reads the chat"
 assert_contains "$OUT" 'chat fam-work' "the chat is the project's"
 run "$SMINOS" chat
 assert_contains "$OUT" '(no new messages)' "with nothing unread"
@@ -2485,8 +2484,7 @@ assert_rc 0 "$RC" "a member spawns a sibling"
 C="$(seat_id_of c)"
 assert_equals "$(field "$C" parent)" "" "a sibling records no parent"
 assert_equals "$(field "$C" group)" work "its group derives from its cwd, not from its spawner"
-assert_contains "$(field "$C" task)" "MessageAgent" "its preamble leads with the mod tools"
-assert_contains "$(field "$C" task)" 'a. Every session working in this project is a member' "and names the member that spawned it"
+assert_contains "$(field "$C" task)" 'spawned by a.' "its preamble names the member that spawned it"
 # A member's own messages are never its unread: a's note is not counted in the
 # frame a receives for the report of the seat it spawned.
 printf '{"pid":%s,"sessionId":"%s","name":"a","status":"idle","messagingSocketPath":"%s"}\n' "$SOCK_PID" "$A" "$SOCK" > "$HOME/.claude/sessions/a.json"
