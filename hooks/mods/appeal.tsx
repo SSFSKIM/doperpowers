@@ -546,8 +546,11 @@ export function registerAppeal(on: On) {
     } catch (error) {
       notice = blockNotice(block.id, message(error))
     }
-    // A deny carries no context: the notice goes on its text.
-    return result.deny !== undefined ? { deny: `${result.deny}\n\n${notice}` } : { ...result, context: [...(result.context ?? []), notice] }
+    // The notice goes on the refusal's own text, as a deny, never as a
+    // context: a call made through $.agent.call (a mod's nested tool, such
+    // as a code cell's Bash) gets back a refused call's text alone, so a
+    // context would be lost and the grant's pass would go unused.
+    return { deny: `${text.replace(/^<tool_use_error>([\s\S]*?)<\/tool_use_error>/, '$1')}\n\n${notice}` }
   }).catch((_, e, next) => next(e))
 
   on('tool.call', { tool: 'mcp__doperpowers__appeal' }, ($, e) => appeal($, e as { agentId?: string; block?: unknown; argument?: unknown }))
