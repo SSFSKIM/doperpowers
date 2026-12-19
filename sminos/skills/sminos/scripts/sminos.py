@@ -76,8 +76,8 @@ shared log, optional lead, and machine pool.
     sminos chat     [<project>|<channel>] [-n N] [--since TS] [--kind K] [--json]   # no flags: unread, advancing
                    the cursor (in a channel, the thread's)
     sminos chat     [<project>|<channel>] <ref> [--json]  # one message again, by the ref its frame's head
-                   names (`[sminos chat MAWS b93055dd:1253 from …]`): a message to you was delivered to you, so
-                   this is for one a compaction left out of your context
+                   names (`[sminos chat MAWS b93055dd:1253 from …]`) or its `<writer>:<seq>`: a message to you
+                   reaches you by itself, so this is for one a compaction left out of your context
     sminos chat     [<project>] --host [-n N] [--since TS] [--json]       # what the members sent their human
     sminos charge   [<member>] "<one line>"               # what the member works on, until its next
                    derived line: the line is derived in the background (derive), so sessions are not taught this
@@ -13593,10 +13593,11 @@ def cmd_chat(a):
     asked for."""
     if a.n is not None and a.n < 1:
         die("chat -n must be positive")
-    if not a.ref and CHAT_REF_RE.fullmatch(a.project):
-        a.project, a.ref = "", a.project
+    if not a.ref and CHAT_REF_RE.fullmatch(a.project) and registered_channel(a.project) is None \
+            and find_project(a.project, required=False) is None:
+        a.project, a.ref = "", a.project   # a log's name that reads as a ref is still the log's
     if a.ref and not CHAT_REF_RE.fullmatch(a.ref):
-        die("chat: %r is no message ref (a frame's `<short>:<seq>`, e.g. b93055dd:1253)" % a.ref)
+        die("chat: %r is no message ref (a frame's `<writer>:<seq>`, e.g. b93055dd:1253)" % a.ref)
     if a.ref and (a.host or a.n is not None or a.since is not None or a.kind):
         die("chat <ref> reads that one message; it takes no --host, -n, --since or --kind")
     if a.host and a.kind:
@@ -13622,7 +13623,7 @@ def cmd_chat(a):
 
 
 # A message's ref as a frame's head names it (`[sminos chat <log> <ref> from …]`, event_ref).
-CHAT_REF_RE = re.compile(r"[0-9A-Za-z._-]+:[1-9][0-9]*")
+CHAT_REF_RE = re.compile(r"\S+:[1-9][0-9]*")
 
 
 def chat_read(log, a, events, pool, key, unread, line):
@@ -13637,9 +13638,16 @@ def chat_read(log, a, events, pool, key, unread, line):
     moves no cursor."""
     earlier = 0
     if getattr(a, "ref", ""):
-        window = [e for e in events if event_ref(e) == a.ref]
+        # A frame's ref drops a stream's suffix (event_ref), and each stream numbers its own events: the writer
+        # whole (`<writer>:<seq>`) names one where the short names several.
+        window = [e for e in events if "%s:%d" % (e["writer"], e["seq"]) == a.ref] or \
+            [e for e in events if event_ref(e) == a.ref]
         if not window:
             die("no message %s in %s's log here" % (a.ref, log.name), EXIT_UNKNOWN)
+        if len(window) > 1:
+            die("%s names %d events of %s's log; name one by its writer whole: %s" % (
+                a.ref, len(window), log.name, ", ".join("%s:%d" % (e["writer"], e["seq"]) for e in window)),
+                EXIT_USAGE)
         head = a.ref
     elif a.since is not None:
         since = normalize_ts(a.since)
@@ -24797,10 +24805,12 @@ def _roster_when(ts):
 
 
 def _roster_unanswered(heard):
-    """What a roster says of a peer's last message the reader has not answered: whether it was delivered (its
-    writer's settled prefix in the recipient's delivery record holds it), so a reader after a compaction knows
-    whether its summary may have dropped it, with the read that shows it again, or that it reaches the reader by
-    itself. Just "unanswered" where the message is a channel's or its record cannot be read."""
+    """What a roster says of a peer's last message the reader has not answered: the read that shows it again,
+    by its log's id (a name may be shared or need quoting), for a reader whose compaction may have dropped it;
+    and, while its writer's settled prefix in the reader's delivery record does not hold it, that it is still
+    owed, so it comes without that read. A settled one claims nothing more: the prefix moves past a refusal or
+    a hold too, and keeps no outcome. Just "unanswered" where the message is a channel's or its record cannot
+    be read."""
     if heard is None:
         return ", unanswered"
     log, writer, seq, reader = heard
@@ -24808,10 +24818,10 @@ def _roster_unanswered(heard):
         settled = _delivery(delivered_load_strict(log, reader), writer)["settled"]
     except PositionsUnread:
         return ", unanswered"
-    ref = "%s:%d" % (writer_short(writer), seq)
+    read = "`sminos chat %s %s:%d` shows it again" % (log.id, writer, seq)
     if seq <= settled:
-        return ", unanswered; delivered to you (`sminos chat %s %s` shows it again)" % (log.name, ref)
-    return ", unanswered; not delivered yet: it reaches you by itself"
+        return ", unanswered (%s)" % read
+    return ", unanswered; still owed to you, so it reaches you by itself (%s)" % read
 
 
 def roster_text(session, launch):
@@ -24905,7 +24915,7 @@ def roster_text(session, launch):
         row["in"], row["out"] = max(rows[k]["in"] for k in peer["keys"]), max(rows[k]["out"] for k in peer["keys"])
         when = last(row)
         way = "it wrote you" if row["in"] == when else "you wrote it"
-        heard = max((rows[k] for k in peer["keys"] if rows[k].get("heard")), key=lambda r: r["in"], default={}).get("heard")
+        heard = max((rows[k] for k in peer["keys"]), key=lambda r: r["in"]).get("heard")
         tail = "last: %s %s%s" % (way, _roster_when(when), _roster_unanswered(heard) if row["in"] > row["out"] else "")
         if now is None and thread:
             where = "no project known here holds its thread now, no tag reaches it" if peer["complete"] \

@@ -6,6 +6,7 @@ AgentRegistry (registry -), ListEnv (env), StopThread (stop-thread), and SearchT
 import os.path, runpy  # noqa: E401
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 
+import argparse
 import contextlib
 import io
 import json
@@ -820,6 +821,27 @@ class ModCliDoorsTest(unittest.TestCase):
         ):
             with self.subTest(conflict=conflict), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 sreg.pick(sreg.read_input(json.dumps(conflict)))
+
+    def test_chat_ref_names_one_event_and_a_short_two_streams_share_is_refused(self):
+        log = type("Log", (), {"name": "p", "id": "x"})()
+        sid = "e1000e01-0000-4000-8000-0000000000e1"
+        ev = [{"writer": "alpha/" + sid, "seq": 1, "kind": "say", "text": "plain"},
+              {"writer": "alpha/" + sid + "~0123456789abcdef", "seq": 1, "kind": "say", "text": "streamed"}]
+
+        def read(ref):
+            a = argparse.Namespace(ref=ref, json=False, since=None, n=None)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                sminos.chat_read(log, a, ev, ev, "k", lambda e: True, lambda e, label: e["text"])
+            return out.getvalue()
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as refused:
+            read("e1000e01:1")
+        self.assertEqual(refused.exception.code, sminos.EXIT_USAGE)
+        self.assertIn("alpha/%s~0123456789abcdef:1" % sid, err.getvalue())
+        self.assertIn("streamed", read("alpha/%s~0123456789abcdef:1" % sid))
+        self.assertIn("plain", read("alpha/%s:1" % sid))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as unknown:
+            read("e1000e01:2")
+        self.assertEqual(unknown.exception.code, sminos.EXIT_UNKNOWN)
 
     def test_registry_subagents_filter_keeps_every_matching_agent_whatever_its_state(self):
         with mock.patch.object(sreg, "run") as run:

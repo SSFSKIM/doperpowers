@@ -369,8 +369,8 @@ line() { grep -F "$1 [" <<<"$roster"; }
 assert_contains "$(line peer-a)" "@peer-a " "a peer in its project is reached by its alias"
 assert_contains "$(line peer-a)" "it wrote you" "the last exchange's direction"
 assert_contains "$(line peer-a)" "unanswered" "a message to the session it has not answered"
-assert_contains "$(line peer-a)" "not delivered yet: it reaches you by itself" \
-  "an unanswered message not yet delivered is said to come by itself, so no one goes looking for it"
+assert_contains "$(line peer-a)" "unanswered; still owed to you, so it reaches you by itself" \
+  "an unanswered message still owed is said to come by itself, so no one goes looking for it"
 # Once delivered, a compaction may have left it out of the summary: the roster says so, with the read that shows it.
 python3 - "$SCRIPTS" "$REPO" "$ME" "$A" <<'PY'
 import os, sys
@@ -384,8 +384,12 @@ sminos.write_json(os.path.join(p.home, "delivered", sys.argv[3] + ".json"), {w: 
 PY
 guide "$compact"
 roster="$(sed -n '/who you exchanged sminos messages with/,$p' <<<"$OUT")"
-assert_contains "$(line peer-a)" "unanswered; delivered to you (\`sminos chat teamproj ${A:0:8}:" \
-  "a delivered unanswered message names the chat read that shows it again"
+REPO_ID="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["project"])' "$REPO/.smns")"
+assert_contains "$(line peer-a)" "unanswered (\`sminos chat $REPO_ID alpha/$A:" \
+  "one no longer owed claims no delivery, and names the read that shows it again by its log's id and writer whole"
+assert_not_contains "$(line peer-a)" "owed" "nor that it is still owed"
+run_ref="$(grep -oE "sminos chat $REPO_ID alpha/$A:[0-9]+" <<<"$(line peer-a)" | head -1)"
+assert_contains "$(CLAUDE_CODE_SESSION_ID=$ME "$SMINOS" chat ${run_ref#sminos chat } 2>&1)" "peer-a" "and that read works"
 assert_contains "$(line peer-b)" "teamproj on beta, busy" "another machine's peer, with its project, machine and state"
 assert_contains "$(line peer-b)" 'works on: "the CI gate"' "and its in-charge line"
 assert_contains "$(line peer-b)" "you wrote it" "the session's own reply is the last exchange"
@@ -632,7 +636,7 @@ else
   }
   LAUNCHER="$SMINOS"
   # Since sminos 1.116.0 an unanswered message says whether it was delivered; the base said "unanswered" alone.
-  ours="$(rosters | sed -E 's/, unanswered; (delivered to you \(`[^`]*` shows it again\)|not delivered yet: it reaches you by itself)/, unanswered/')"
+  ours="$(rosters | sed -E 's/, unanswered(; still owed to you, so it reaches you by itself)? \(`[^`]*` shows it again\)/, unanswered/')"
   LAUNCHER="$T/base/sminos/skills/sminos/scripts/sminos"
   # The base's label was `in charge:`; sminos 1.77.0 renamed it `works on:` (the owner's ruling that peers are equals).
   base="$(rosters | sed 's/, in charge: "/, works on: "/')"
