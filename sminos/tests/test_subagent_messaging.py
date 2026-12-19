@@ -823,6 +823,17 @@ class SubagentMessagingTests(unittest.TestCase):
         self.assertEqual(len(ib_alice.frames), 1)
         self.assertEqual(len(ib_carol.frames), 1)  # carol not in ops (still only beta frame)
 
+        # Pre-append audience refusal (StreamUnknown / Unreachable) under --require-session emits nothing was sent
+        au = sminos.audience_module()
+        for argv in (
+            ("say", "--broadcast", "--broadcast-in=ops", "--require-session", "blocked"),
+            ("say", "--log", "--in=ops", "--require-session", "blocked"),
+        ):
+            with mock.patch.object(sminos, "streams_for", side_effect=au.StreamUnknown("awaiting audience")):
+                rc, out, err = self.run_cli(*argv, sid=s_bob, cwd=self.repo)
+            self.assertEqual(rc, 1, out + err)
+            self.assertEqual(out.strip().splitlines()[-1], "nothing was sent", out + err)
+
         # Unregistered channel-shaped UUID refuses cleanly with nothing was sent for both --broadcast-in and --log --in
         unreg_cid = "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b99"
         for argv in (
@@ -877,6 +888,16 @@ class SubagentMessagingTests(unittest.TestCase):
             for here in (self.proj, self.proj2):
                 tag = sminos._roster_tag(self.proj, m_base._replace(alias=alias), here, info)
                 self.assertEqual(tag, "@%s/%s#%s" % (sminos.tag_project(self.proj), alias, m_base.short))
+        # Multi-tier shared display name (e.g. hub + machine project) falls back to project ID for reserved aliases
+        with mock.patch.object(sminos, "project_tiers", return_value=[self.proj2, self.proj]):
+            tag = sminos._roster_tag(self.proj, m_base._replace(alias="main"), self.proj, info)
+            self.assertEqual(tag, "@%s/main" % self.proj.id)
+        # Display name with spaces falls back to project ID so reserved #short pins never require quoted#short
+        spaced = self.proj._replace(name="My Team")
+        with mock.patch.object(sminos, "tag_project", return_value="My Team"), \
+                mock.patch.object(sminos, "project_tiers", return_value=[spaced]):
+            tag = sminos._roster_tag(spaced, m_base._replace(alias="log"), spaced, info)
+            self.assertEqual(tag, "@%s/log#%s" % (spaced.id, m_base.short))
 
     def test_broadcast_rejects_empty_selector_segments_before_writing(self):
         alice = "11111111-1111-4111-8111-111111111111"

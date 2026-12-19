@@ -2740,6 +2740,8 @@ def speak(channel, a, session, tags, on_append=None, held_out=None, failures_out
         # No project to name in `from_project`, to keep its copy in, or for a reply to reach: a session that is no
         # member is never written into the channel as one for want of a project (the direct route above, a
         # project's say, needs none).
+        if getattr(a, "require_session", False):
+            print("nothing was sent", flush=True)
         sminos.die(NO_HOME % channel.name, 1)
     fields = {"thread": thread} if kind == "say" and thread else {}
     if outsider:

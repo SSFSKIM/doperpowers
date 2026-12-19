@@ -385,7 +385,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
       if (r.slice(0, -1).includes('\\"')) {
         return { deny: 'MessageAgent: sminos cannot address names containing a literal double quote.' }
       }
-      sminosRaw.push(r.replace(/^@([A-Za-z0-9_.-]+\/)"/, '@"$1'))
+      sminosRaw.push(r.replace(/^@([\p{L}\p{N}_.-]+\/)"/u, '@"$1'))
     } else {
       localRaw.push(r)
     }
@@ -680,6 +680,9 @@ export async function runStopThread($: EngineInterface, e: StopThreadInput) {
   }
   if (/\s/.test(target)) {
     return { deny: 'StopThread takes one thread target at a time (no spaces).' }
+  }
+  if (/[,:;]$/.test(target)) {
+    return { deny: `StopThread: target cannot end with punctuation (${target}).` }
   }
   if (
     SCOPE_TOKENS.has(target.toLowerCase()) ||

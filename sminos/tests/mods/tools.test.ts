@@ -461,14 +461,31 @@ describe('MessageAgent', () => {
     expect(runs.length).toBe(0)
   })
 
-  test('passes single quoted names, qualified reserved aliases with #short, and encodes qualified quoted names', async () => {
+  test('passes single quoted names, qualified reserved aliases with #short, quoted #short pins, long project names, and encodes qualified quoted names', async () => {
     const { $, runs } = mockEngine()
+    const longProj = 'p'.repeat(65)
     okOf(await runMessageAgent($, {
-      to: ['@"my session"', '@proj/"two words"', '@peer#a123', '@proj/log#12345678', '@"log"', '@proj/here', '@proj/org'],
+      to: [
+        '@"my session"',
+        '@proj/"two words"',
+        '@proj/"two words"#12345678',
+        '@"My Team/log"#11111111',
+        '@"My Team/all"#11111111',
+        `@${longProj}/alice`,
+        '@peer#a123',
+        '@proj/log#12345678',
+        '@"log"',
+        '@proj/here',
+        '@proj/org',
+      ],
       message: 'hi',
     }))
     expect(runs[0]!.argv).toContain('@"my session"')
     expect(runs[0]!.argv).toContain('@"proj/two words"')
+    expect(runs[0]!.argv).toContain('@"proj/two words"#12345678')
+    expect(runs[0]!.argv).toContain('@"My Team/log"#11111111')
+    expect(runs[0]!.argv).toContain('@"My Team/all"#11111111')
+    expect(runs[0]!.argv).toContain(`@${longProj}/alice`)
     expect(runs[0]!.argv).toContain('@peer#a123')
     expect(runs[0]!.argv).toContain('@proj/log#12345678')
     expect(runs[0]!.argv).toContain('@"log"')
@@ -649,7 +666,7 @@ describe('AgentRegistry, ListEnv, SearchThreads, StopThread', () => {
 
   test('StopThread rejects bare and qualified broadcast/log destinations while allowing pinned individual addresses', async () => {
     const { $, runs } = mockEngine({ proc: () => ({ exitCode: 0, stdout: 'halted\n' }) })
-    for (const bad of ['@all', '@org', '@here', '@log', '@ops/all', '@ops/ALL', '@ops/log', '@ops/LOG', '@_ops/all', '@.release/log']) {
+    for (const bad of ['@all', '@org', '@here', '@log', '@ops/all', '@ops/ALL', '@ops/log', '@ops/LOG', '@_ops/all', '@.release/log', '@ops/log,', '@ops/ALL:', '@org;']) {
       denyOf(await runStopThread($, { target: bad }))
     }
     expect(runs.length).toBe(0)

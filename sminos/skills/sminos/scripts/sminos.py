@@ -12599,10 +12599,12 @@ def say_scoped(a, home, sender, writer, kind, sid):
     groups = scope_members(a, sid)
     count = sum(len(ms) for _, ms in groups)
     if not count:
+        if getattr(a, "require_session", False):
+            print("nothing was sent", flush=True)
         die("no live session in %s but you: nothing sent (sminos list with the same flags shows who is there)"
             % label, EXIT_UNKNOWN)
     print("%s: %d session%s in %s" % (label, count, "" if count == 1 else "s", ", ".join(p.name for p, _ in groups)))
-    delivered, lost = [], False
+    delivered, lost, attempted_append = [], False, False
     au = audience_module()
     for dest, ms in groups:
         try:
@@ -12620,6 +12622,7 @@ def say_scoped(a, home, sender, writer, kind, sid):
                 fields["from_project"] = home.id  # the sender's own project, where a reply finds it
             if getattr(a, "from_agent", ""):
                 fields["from_agent"] = a.from_agent
+            attempted_append = True
             try:
                 keep_stream(dest, split_writer, aud)
                 e = log_append(dest, split_writer, kind, **fields)
@@ -12637,6 +12640,8 @@ def say_scoped(a, home, sender, writer, kind, sid):
     for dest, e in delivered:
         deliver_say(dest, e, e["writer"], e["to"], lambda r: "%s#%s" % (r["alias"], r["session"][:8]))
     if lost:
+        if getattr(a, "require_session", False) and not attempted_append:
+            print("nothing was sent", flush=True)
         sys.exit(1)
 
 
@@ -13213,8 +13218,12 @@ def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, s
             say_appends(dest, sid, kind, recipients, a.text, None if wake else raws, sender, wake, a.notice, extra,
                         appended)
         except au.Unreachable as err:
+            if getattr(a, "require_session", False):
+                print("nothing was sent", flush=True)
             die(str(err), EXIT_UNKNOWN)
         except au.StreamUnknown as err:
+            if getattr(a, "require_session", False):
+                print("nothing was sent", flush=True)
             die("say could not be recorded: %s" % err, 1)
         except OSError as err:
             die("say could not be recorded: %s" % err, 1)
@@ -20900,6 +20909,8 @@ def cmd_stop_thread(a):
     raw_target = str(a.target or "").strip()
     if not raw_target or any(ch.isspace() for ch in raw_target):
         die("stop-thread takes one thread target (no spaces or multiple targets)", EXIT_USAGE)
+    if raw_target[-1] in ",:;":
+        die("stop-thread: target cannot end with punctuation (%s)" % raw_target, EXIT_USAGE)
     low = raw_target.lower()
     if low in ("@org", "@here", "@all", "@log", "org", "here", "all", "log"):
         die("stop-thread stops one thread, not a scope (%s)" % raw_target, EXIT_USAGE)
@@ -20927,6 +20938,11 @@ def cmd_stop_thread(a):
         t = tags[0]
         if t.get("agent"):
             die("stop-thread stops a thread, not a subagent (%s); stop a subagent with TaskStop" % raw_target, EXIT_USAGE)
+        if '"' not in raw_target and not t["short"]:
+            if not t["project"] and t["name"].lower() in ("org", "here", "all", "log"):
+                die("stop-thread stops one thread, not a scope (%s)" % raw_target, EXIT_USAGE)
+            if t["project"] and t["name"].lower() in QUALIFIED_RESERVED_MOD_ALIASES:
+                die("stop-thread stops one thread, not a broadcast/log destination (%s)" % raw_target, EXIT_USAGE)
         if t["project"] and names_channel(t["project"]) is not None:
             die("stop-thread takes a single thread addressed in its project, not a channel (%s)" % raw_target, EXIT_UNKNOWN)
         target = ("member", *resolve_tag(caller_project(caller_seat()), t))
@@ -24502,7 +24518,11 @@ def _roster_tag(p, m, here, info, qualify=False):
     low = alias.lower()
     reserved = low in RESERVED_MOD_ALIASES
     qual_reserved = low in QUALIFIED_RESERVED_MOD_ALIASES
-    project = "" if here is not None and p.id == here.id and not qualify and not reserved else tag_project(p)
+    if reserved:
+        cand = tag_project(p)
+        project = cand if len(project_tiers(cand)) == 1 and valid_name(cand) else p.id
+    else:
+        project = "" if here is not None and p.id == here.id and not qualify else tag_project(p)
     body = (project + "/" if project else "") + alias
     shared = any(s != m.session and r["latest"] and r["latest"]["kind"] == "joined"
                  and logged_alias(s, info)[0] == alias for s, r in info.items())

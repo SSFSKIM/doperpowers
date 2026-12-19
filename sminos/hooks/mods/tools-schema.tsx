@@ -282,22 +282,28 @@ export function validateSminosTarget(raw: string): string | null {
   let name = raw.slice(1)
   if (hasQualifier(raw)) {
     const slash = name.indexOf('/')
-    if (!isValidQualifier(name.slice(0, slash))) {
+    const qual = name.slice(0, slash)
+    if (qual === '.' || qual === '..' || !/^[\p{L}\p{N}_.-]+$/u.test(qual)) {
       return invalid
     }
     name = name.slice(slash + 1)
   }
+  let hasShortPin = false
   if (name.startsWith('"')) {
-    if (!/^"(?:[^"\\\n]|\\[^\n])+"$/.test(name)) {
+    const quoted = /^"((?:[^"\\\n]|\\[^\n])+)"(?:#([0-9a-f]{1,8}))?$/.exec(name)
+    if (!quoted) {
       return invalid
     }
-    name = name.slice(1, -1)
+    name = quoted[1]!
+    hasShortPin = quoted[2] !== undefined
   } else if (!/^[\p{L}\p{N}_.-]+(?:#[0-9a-f]{1,8})?$/u.test(name)) {
     // TAG_RE uses Python's Unicode \w and an optional #short suffix.
     return invalid
+  } else {
+    hasShortPin = name.includes('#')
   }
   const lowerName = name.toLowerCase()
-  if (lowerName === 'all' || lowerName.endsWith('/all')) {
+  if (!hasShortPin && (lowerName === 'all' || lowerName.endsWith('/all'))) {
     return `MessageAgent: "${raw}" is a broadcast target; pass to: "@all" or "@<channel-or-project>/all" alone.`
   }
   return null
