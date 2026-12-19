@@ -789,6 +789,8 @@ describe('landing (I9)', () => {
     await h.hop()
     expect(h.submits).toEqual([])
     expect(contextOf(await h.call('Read', {}))).toEqual([])
+    // The order that call made fails too, and is settled before the next check runs.
+    await h.settle()
     fails = false
     await h.tick()
     // Ordered again at every check until it answers; never anything but its own keys.

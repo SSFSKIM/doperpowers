@@ -135,8 +135,9 @@ export { FOLLOW_REASON, PANEL_REASON, SELF_REASON, UNKNOWN_REASON, UNMEASURED_RE
  *   release fence (O12 M4a): the gate's arms installed and acknowledged,
  *   each main-loop request asked of the host before it goes, the origin
  *   of each main turn, and the receipts' reports and releases;
- * - bridge-moved.tsx (which takes `$`): a session that left this process for
- *   the background host (← in the terminal), said on the stream with where it
+ * - bridge-moved.tsx (which takes `$`, and runs the CLI through run.tsx,
+ *   which is no bridge module): a session that left this process for the
+ *   background host (← in the terminal), said on the stream with where it
  *   goes on, and each delivery refused with that.
  *
  * The desk's ops (spec 2026-10-22-desk-control-surface-design.md): `read`
