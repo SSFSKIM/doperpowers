@@ -93,7 +93,7 @@ for testable logic (whether you implement directly or delegate it to workers).
 The session that dispatched you holds the design and the work around
 yours, and hears nothing from you between dispatch and return unless you
 speak; each message costs it a turn over its whole context. Message it —
-`SendMessage` to `main` — when you hold something it needs: a decision
+`MessageAgent` (or `SendMessage`) to `main` — when you hold something it needs: a decision
 you made or a spec statement you revised, for it to check against the
 design; an input you will need from it or the human, sent as soon as you
 can foresee it so the answer is there when you reach that step; or what it
@@ -158,7 +158,7 @@ first. Your return states the fork, the exact spec text at issue, what you
 tried, and your recommended resolution; the dispatching session answers
 and continues you. A spec that is wrong about the codebase in a way its
 intent still resolves is fixed in place — the statement rewritten — not
-escalated.
+escalated. Spawning a persistent thread (`SpawnThread`) does not bypass this boundary: decisions that belong to the design session or your human partner still return up the dispatch chain.
 
 ## Closing
 

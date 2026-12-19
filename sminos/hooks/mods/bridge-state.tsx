@@ -650,6 +650,8 @@ export type BridgeState = {
    * the note.
    */
   agentStops: Set<AgentStop>
+  peerKeys: Set<string>
+  peerInFlight: Map<string, Promise<Answer>>
   /**
    * The desk's uploads this module holds (bridge-media.tsx): what `$.state`
    * kept for the session, reconciled once (`mediaLoad`), then every upload the
@@ -732,6 +734,8 @@ const fresh = (): BridgeState => ({
   askEndedAgents: new Set(),
   lastResponse: { toolUseIds: [], texts: [] },
   agentStops: new Set(),
+  peerKeys: new Set(),
+  peerInFlight: new Map(),
   media: [],
   mediaWrites: Promise.resolve(),
   mediaWake: { isSubmitted: false },

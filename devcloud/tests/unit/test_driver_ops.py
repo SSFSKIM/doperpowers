@@ -12,7 +12,7 @@ from unittest import mock
 
 import _path  # noqa: F401
 import _path as paths
-from driver import images, ops, owner, reaper
+from driver import cli, images, ops, owner, reaper
 from driver.errors import DriverError
 from driver.ssh import Result
 
@@ -59,6 +59,14 @@ class LsTest(OpsBase):
         self.assertEqual(data["vms"][0]["created"], NOW - 3600)
         self.assertEqual(data["vms"][0]["name"], "dc-a-0001")
         self.assertEqual(data["vms"][0]["expires"], NOW + HOUR)
+
+    def test_json_no_reap_lists_even_expired_hosts_without_maintenance(self):
+        self.add_server("dc-off-0002", vm_labels(expires=NOW - HOUR), state="off")
+        with mock.patch.object(reaper, "run", wraps=reaper.run) as run:
+            self.assertEqual(cli.main(["ls", "--json", "--no-reap"], ctx=self.ctx,
+                                      host_marker=self.tmp / "no-boot.env"), 0)
+            run.assert_not_called()
+        self.assertEqual([vm["name"] for vm in json.loads(self.out.getvalue())["vms"]], ["dc-off-0002"])
 
     def test_json_stays_json_when_the_reaper_deleted_something(self):
         self.add_server("dc-a-0001", vm_labels(expires=NOW + HOUR))

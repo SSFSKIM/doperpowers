@@ -68,14 +68,15 @@ def idle_states(ctx, entries, timeout=10):
     return states
 
 
-def ls(ctx, as_json=False):
+def ls(ctx, as_json=False, reap=True):
     """Every usable account's VMs, each with its age and what it has cost at
     its type's list price, and the tailnet's devcloud nodes that no VM
     accounts for; the unconfirmed count against the cap at the head."""
-    try:
-        reaper.run(ctx, bounded=True)
-    except DriverError as error:
-        ctx.warn(f"devcloud vm ls: the reaper's run: {error}")
+    if reap:
+        try:
+            reaper.run(ctx, bounded=True)
+        except DriverError as error:
+            ctx.warn(f"devcloud vm ls: the reaper's run: {error}")
     entries = ctx.fleet()
     idle = idle_states(ctx, entries)
     now = ctx.clock()

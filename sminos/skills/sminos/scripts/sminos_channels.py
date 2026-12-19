@@ -2740,6 +2740,8 @@ def speak(channel, a, session, tags, on_append=None, held_out=None, failures_out
         # No project to name in `from_project`, to keep its copy in, or for a reply to reach: a session that is no
         # member is never written into the channel as one for want of a project (the direct route above, a
         # project's say, needs none).
+        if getattr(a, "require_session", False):
+            print("nothing was sent", flush=True)
         sminos.die(NO_HOME % channel.name, 1)
     fields = {"thread": thread} if kind == "say" and thread else {}
     if outsider:
@@ -2748,6 +2750,23 @@ def speak(channel, a, session, tags, on_append=None, held_out=None, failures_out
                 if outsider else "", rows)
     sminos.say_into(a, channel, home, session, sender, writer, kind, recipients, wake, raws, said=said,
                     on_append=on_append, held_out=held_out, failures_out=failures_out)
+
+
+def agent_entry(channel, session):
+    """(the `to` entry, (project, member)) of the roster's row holding `session`, else exit 4."""
+    found = sminos.known_project(channel.id)
+    if found is None:
+        sminos.die("no channel '%s' is known on this machine" % channel.name, sminos.EXIT_UNKNOWN)
+    channel = found
+    _refuse_uncarried(channel, "say into")
+    for p, m in roster(channel):
+        if m.state != "retired" and not sminos.has_ended(m) and m.session == session:
+            got = thread_of_row(p, m)
+            if got is not None:
+                return {"session": got[1], "alias": m.alias, "thread": got[0]}, (p, m)
+    sminos.die("no thread of channel %s is session %s now: it left the channel, ended, or was replaced "
+               "by a fresh session, which is not the one its subagents belonged to (a message for them is stale)"
+               % (channel.name, session[:8]), sminos.EXIT_UNKNOWN)
 
 
 def resolve_to_target(channel, tag, session):
@@ -4025,12 +4044,25 @@ def owed(d, events, record=None):
             return None
     out = []
     for e in addressed_threads(events).get(d.thread, ()):
-        if e.get("thread") == d.thread or not _past(e, d.boundary):
+        if (e.get("thread") == d.thread and not sminos.agent_target(e, d.thread)) or not _past(e, d.boundary):
             continue
         w = sminos._delivery(record, e["writer"])
         if e["seq"] > w["settled"] and e["seq"] not in w.get("revoked", ()):
             out.append(e)
     return out
+
+
+def agent_stale(o, e):
+    """Whether `e` is for another session’s subagent, even across a continuation."""
+    entry = sminos.agent_target(e, o.thread)
+    if entry is None:
+        return False
+    if entry.get("session") == o.session:
+        return False
+    sminos.daemon_log("delivery: %s is for subagent %s of session %s, which thread %s no longer holds: settled stale, "
+                      "pushed to none" % (sminos.event_ref(e), entry["agent"], str(entry.get("session"))[:8],
+                                          o.thread[:8]))
+    return True
 
 
 def _past(e, boundary):

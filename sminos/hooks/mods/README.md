@@ -1,7 +1,7 @@
 # mods
 
 Function hooks of the sminos plugin: one module (`register.tsx`, named by
-`hooks/hooks.json` under `modules`) that registers the bridge, the backtick guard, the
+`hooks/hooks.json` under `modules`) that registers the bridge, the backtick guard, the sminos tools (`tools.tsx`), the
 sheet's band, the ask's band, the question sheet, the ask, the address and the name, in that order. The engine loads it only where
 `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set and ignores it elsewhere; the
 shell hooks beside this folder (`smns-record.sh`, `smns-guide.sh`) run
@@ -1058,3 +1058,15 @@ installed engine lay every plugin's headless in a throwaway HOME, as the
 `mods-types` gate does.
 Their MCP tools are those connected at that load, so a mod's own registered
 tool is known once a session has loaded the plugin.
+
+## tools (`tools.tsx`, `tools-schema.tsx`)
+
+Adds six top-level non-MCP tools in `tool.list` (`SpawnThread` and `MessageAgent`
+eager; `AgentRegistry`, `ListEnv`, `SearchThreads`, and `StopThread` deferred,
+removing built-in `ListAgents` atomically), hides native
+`SendMessage` via `tool.offer` while delegating local subagent/teammate
+deliveries through `$.agent.call({ tool: 'SendMessage' })` to preserve
+sender attribution and ended-subagent revival, hides `SpawnThread` and
+`StopThread` from `Explore`/`Plan`, appends a one-sentence `SpawnThread`
+pointer to `Agent` via `tool.describe`, and sets `sminos_tools: true` on
+`classic.SessionStart` for `sminos guide`.

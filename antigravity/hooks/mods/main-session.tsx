@@ -746,10 +746,7 @@ function collectBootstrapRemindersFromMessages(messages: readonly ApiMessage[]):
 }
 
 export function buildSystemPromptAppend(opts: {
-  hasToHumanMessage: boolean
-  hasHarnessTools: boolean
-  /** Claude Code's Bash is exposed as claude_bash (Neon's only shell). */
-  hasBash?: boolean
+  catalog: HarnessCatalog
   /** True when driving a delegated `antigravity:neon` subagent instead of the main session. */
   isSubagent?: boolean
   promptContextBlocks?: readonly PromptContextBlock[] | null
@@ -776,17 +773,21 @@ export function buildSystemPromptAppend(opts: {
         'Follow the Claude Code user/project instructions (CLAUDE.md), output style, and session context appended below, using this tool mapping:',
         '- Built-in file/web operations (Read, Edit, Write, WebSearch mentioned in instructions): use your own built-in Antigravity tools (read_file, edit_file, write_file, search_web).',
       ]
-  if (opts.hasBash) {
+  if (opts.catalog.enabledHostTools.has('Bash')) {
     preambleLines.push(
       '- Shell (Bash, and Grep/Glob via rg/find): call claude_bash on claude_harness; you have no shell of your own. It is Claude Code\'s Bash, so Claude\'s permission rules and hooks apply and secrets come back as [secret:KEY] handles (write a handle where its value belongs and Bash restores it). run_in_background: true starts a background shell whose completion arrives as a <task-notification>; watch one with claude_monitor, stop one with claude_task_stop.',
     )
   }
-  if (opts.hasHarnessTools) {
+  if (opts.catalog.tools.length > 0) {
+    const coordination = Object.entries(COORDINATION_TOOL_MAP)
+      .filter(([, host]) => opts.catalog.enabledHostTools.has(host))
+      .map(([alias, host]) => `${host} -> ${alias}, `)
+      .join('')
     preambleLines.push(
-      '- Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): Agent -> claude_agent (supports model opus/fable/sonnet/haiku and subagent_type antigravity:neon or fork), SendMessage -> claude_send_message, TaskStop -> claude_task_stop, ListAgents -> claude_list_agents, Skill -> claude_skill, Workflow -> claude_workflow, Monitor -> claude_monitor, CronCreate/Delete/List -> claude_cron_create/delete/list, ScheduleWakeup -> claude_schedule_wakeup, PushNotification -> claude_push_notification, ReportFindings -> claude_report_findings, EnterPlanMode/ExitPlanMode -> claude_enter_plan_mode/claude_exit_plan_mode, AskUserQuestion / mcp__sminos__AskUserQuestion -> claude_ask_user, other mcp__* tools (each exposed as its own lazy tool on claude_harness with its full description, or via claude_mcp_call({ tool, input })), and MCP resources -> claude_list_mcp_resources / claude_read_mcp_resource.',
+      `- Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): Agent -> claude_agent (supports model opus/fable/sonnet/haiku and subagent_type antigravity:neon or fork), ${coordination}TaskStop -> claude_task_stop, Skill -> claude_skill, Workflow -> claude_workflow, Monitor -> claude_monitor, CronCreate/Delete/List -> claude_cron_create/delete/list, ScheduleWakeup -> claude_schedule_wakeup, PushNotification -> claude_push_notification, ReportFindings -> claude_report_findings, EnterPlanMode/ExitPlanMode -> claude_enter_plan_mode/claude_exit_plan_mode, AskUserQuestion / mcp__sminos__AskUserQuestion -> claude_ask_user, other mcp__* tools (each exposed as its own lazy tool on claude_harness with its full description, or via claude_mcp_call({ tool, input })), and MCP resources -> claude_list_mcp_resources / claude_read_mcp_resource.`,
     )
   }
-  if (opts.hasToHumanMessage) {
+  if (opts.catalog.hasToHumanMessage) {
     preambleLines.push(
       '- Output Style / to-human report view: call claude_message({ text, final: true }) (directly or via call_mcp_tool on ServerName="claude_harness") wherever instructions refer to mcp__to-human__message, or reply with plain text at the end of your turn and the bridge will deliver it.',
     )
@@ -994,6 +995,142 @@ function bashToolDescription(claudeDescription: string | undefined): string {
   return `${head}\n\nClaude Code's own description of Bash:\n${clipped}`
 }
 
+// Standalone plugins cannot import each other. Mirror sminos/hooks/mods/tools-schema.tsx
+// when the engine lists the host tool without its inputSchema.
+const SMINOS_TOOLS: Record<string, McpToolDef> = {
+  MessageAgent: {
+    name: 'claude_message_agent',
+    description: 'Send an opaque message to local subagents/teammates, peer sessions, broadcasts, or passive logs (replaces SendMessage; body is never scanned for @tags).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        to: {
+          anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+          description:
+            'Recipient(s) or broadcast/log destination. ' +
+            'Local (no "@"): "parent", "main", or a local subagent name/id or teammate name. ' +
+            'Cross-session ("@"): @alias, @project/alias, @channel/alias, @short, or @project/<uuid>.<agentId> (array for multiple recipients). ' +
+            'Broadcast (single string, wakes live peers excluding self): "@all" (this project), "@<channel-or-project>/all", "@here" (this machine), "@org" (entire org). ' +
+            'Passive log note (single string, wakes no one): "@log" (this project) or "@<channel>/log".',
+        },
+        message: { type: 'string', description: 'Opaque message body (never scanned for @tags; safe for markdown, code, or leading @mentions).' },
+      },
+      required: ['to', 'message'],
+      additionalProperties: true,
+    },
+    _meta: { ...ALWAYS_LOAD_META },
+  },
+  SpawnThread: {
+    name: 'claude_spawn_thread',
+    description: 'Spawn a persistent peer session rather than a short-lived subagent. Use for a persistent teammate or work that needs ongoing interaction with your human partner; use Agent for bounded tasks.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'Initial task prompt for the new persistent thread.' },
+        name: { type: 'string', description: 'Optional short alias (letters, digits, - and _), e.g. "auth-fix". Omitted: opaque thread-<hex>.' },
+        host: { type: 'string', description: 'Optional target machine name (omitted or current machine -> local; another live enrolled machine -> remote). Use ListEnv to inspect available hosts.' },
+        cwd: { type: 'string', description: 'Optional working directory. Omitted: uses your current directory locally, or auto-derives the matching repo checkout on a remote host. Pass only to target a different repo or path (for remote hosts, an absolute path or ~/... on that host).' },
+        channel: {
+          anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+          description: 'Optional declared channel(s) to place the new thread in. Omitted: inherits your single active channel. Pass [] to opt out of inheriting.',
+        },
+        model: { type: 'string', description: 'Optional Claude model id or alias.' },
+        effort: { type: 'string', description: 'Optional reasoning effort level (low, medium, high, xhigh, max).' },
+      },
+      required: ['prompt'],
+      additionalProperties: true,
+    },
+    _meta: { ...ALWAYS_LOAD_META },
+  },
+  AgentRegistry: {
+    name: 'claude_agent_registry',
+    description: 'List persistent threads, subagents, or channels, or inspect self / @<tag> for MessageAgent.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: {
+          anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+          description:
+            'What to list or inspect. Omitted: this project, active channels, and your subagents (or all projects when narrowed by host/filter). ' +
+            'Keywords: "org", "channels", "subagents", "self". Thread inspection: "@<tag>" (status, summary, reachability, plus subagents if local). ' +
+            'Otherwise: project or channel name/id (string or array).',
+        },
+        host: {
+          anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+          description: 'Filter to machine(s): "local" (this machine) or machine name/prefix (string or array).',
+        },
+        include: {
+          type: 'string',
+          enum: ['stopped', 'all'],
+          description: 'Include hidden rows: "stopped" adds wakeable stopped threads; "all" adds retired/ended threads, retired channels, or all finished subagents.',
+        },
+        filter: {
+          type: 'string',
+          description: 'Case-insensitive whitespace-separated keyword filter over alias, short id, repo, branch, and work.',
+        },
+      },
+      additionalProperties: true,
+    },
+  },
+  ListEnv: {
+    name: 'claude_list_env',
+    description: 'Inspect the current environment and hosts available to SpawnThread.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        include_retired: { type: 'boolean', description: 'Include retired machines from the org directory (default false).' },
+      },
+      additionalProperties: true,
+    },
+  },
+  SearchThreads: {
+    name: 'claude_search_threads',
+    description: 'Search session summaries and work.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Natural-language search query over session summaries and work.' },
+        scope: {
+          anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+          description: 'Restrict to "org" (default), or project/channel name(s) or id(s) (string or array).',
+        },
+        host: {
+          anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+          description: 'Restrict to machine(s): "local" (this machine) or machine name/prefix (string or array).',
+        },
+        all: { type: 'boolean', description: 'Include retired/ended threads (default already searches live and wakeable stopped threads).' },
+      },
+      required: ['query'],
+      additionalProperties: true,
+    },
+  },
+  StopThread: {
+    name: 'claude_stop_thread',
+    description: 'Halt a local sminos thread or permanently retire it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: 'Target local thread (@address, alias, short id, or "self" from the main loop).' },
+        mode: { type: 'string', enum: ['halt', 'retire'], description: '"halt" (default): stop process, keep thread wakeable by message. "retire": permanently end thread.' },
+        force: { type: 'boolean', description: 'Valid only with mode: "halt". Stop even if wake eligibility cannot be confirmed.' },
+        purge: { type: 'boolean', description: 'Valid only with mode: "retire". Delete the retired thread record from the registry.' },
+      },
+      required: ['target'],
+      additionalProperties: true,
+    },
+  },
+}
+
+const SMINOS_TOOL_MAP: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(SMINOS_TOOLS).map(([host, tool]) => [tool.name, host]),
+)
+
+const COORDINATION_TOOL_MAP: Readonly<Record<string, string>> = {
+  claude_send_message: 'SendMessage',
+  claude_list_agents: 'ListAgents',
+  ...SMINOS_TOOL_MAP,
+}
+
 export function buildHarnessCatalog(
   sessionTools: readonly ToolInfo[],
   isSubagent = false,
@@ -1005,6 +1142,11 @@ export function buildHarnessCatalog(
   for (const t of filteredTools) {
     byName.set(t.name, t)
   }
+
+  // sminos hides SendMessage at tool.offer, not tool.list: the pool can still
+  // include it for internal deliveries. Only advertise and route the replacement.
+  if (byName.has('MessageAgent')) byName.delete('SendMessage')
+  if (byName.has('AgentRegistry')) byName.delete('ListAgents')
 
   const tools: McpToolDef[] = []
   const hasToHumanMessage = !isSubagent && byName.has('mcp__to-human__message')
@@ -1050,10 +1192,20 @@ export function buildHarnessCatalog(
             type: 'boolean',
             description: 'Run the agent in the background (default true); set false only when your next action depends on its result.',
           },
-          name: { type: 'string', description: 'Optional subagent name for SendMessage' },
+          name: { type: 'string', description: byName.has('MessageAgent') ? 'Optional subagent name for MessageAgent' : 'Optional subagent name for SendMessage' },
         },
         required: ['description', 'prompt'],
       },
+    })
+  }
+
+  for (const [host, fallback] of Object.entries(SMINOS_TOOLS)) {
+    const info = byName.get(host)
+    if (!info) continue
+    tools.push({
+      ...fallback,
+      description: info.description?.trim() || fallback.description,
+      inputSchema: info.inputSchema ?? fallback.inputSchema,
     })
   }
 
@@ -1355,7 +1507,7 @@ export function buildHarnessCatalog(
   }
 
   const enabledHostTools = new Set<string>()
-  for (const t of filteredTools) {
+  for (const t of byName.values()) {
     if (!ANTIGRAVITY_OWN_TOOLS.has(t.name)) {
       enabledHostTools.add(t.name)
     }
@@ -1456,9 +1608,9 @@ export const HOST_TOOL_MAP: Readonly<Record<string, string>> = {
   claude_bash: 'Bash',
   claude_agent: 'Agent',
   claude_send_message: 'SendMessage',
+  claude_list_agents: 'ListAgents',
   claude_task_stop: 'TaskStop',
   claude_skill: 'Skill',
-  claude_list_agents: 'ListAgents',
   claude_workflow: 'Workflow',
   claude_monitor: 'Monitor',
   claude_cron_create: 'CronCreate',
@@ -1483,7 +1635,7 @@ export function mapMcpCallToClaudeTool(
   if (directMcp && catalog.allowedMcpTools.has(directMcp)) {
     return { toolName: directMcp, input: args, isFinalToHumanMessage: false }
   }
-  const mappedHost = HOST_TOOL_MAP[call.name]
+  const mappedHost = HOST_TOOL_MAP[call.name] ?? SMINOS_TOOL_MAP[call.name]
   if (mappedHost) {
     if (!catalog.enabledHostTools.has(mappedHost)) {
       return { error: `${mappedHost} tool is not available in this session.` }
@@ -2774,9 +2926,7 @@ async function ensureMainDriverReady(
   state.driverAdditionalDirsKey = additionalDirectories.join('\0')
   const latestSummary = extractLatestCompactionSummary(messages)
   const builtPrompt = buildSystemPromptAppend({
-    hasToHumanMessage: catalog.hasToHumanMessage,
-    hasHarnessTools: catalog.tools.length > 0,
-    hasBash: catalog.enabledHostTools.has('Bash'),
+    catalog,
     isSubagent,
     promptContextBlocks: state.capturedPromptContext,
     composedSections,
@@ -3243,9 +3393,7 @@ async function handleMainSessionCompact(
     state.driverAdditionalDirsKey = additionalDirectories.join('\0')
     const modelId = await resolveActiveNeonModelId($, state)
     const builtPrompt = buildSystemPromptAppend({
-      hasToHumanMessage: catalog.hasToHumanMessage,
-      hasHarnessTools: catalog.tools.length > 0,
-      hasBash: catalog.enabledHostTools.has('Bash'),
+      catalog,
       promptContextBlocks: state.capturedPromptContext,
       composedSections,
       messages: compactMessages,
@@ -3478,9 +3626,7 @@ async function reseedMainSessionWithSummary(
   state.driverAdditionalDirs = additionalDirectories
   state.driverAdditionalDirsKey = additionalDirectories.join('\0')
   const builtPrompt = buildSystemPromptAppend({
-    hasToHumanMessage: catalog.hasToHumanMessage,
-    hasHarnessTools: catalog.tools.length > 0,
-    hasBash: catalog.enabledHostTools.has('Bash'),
+    catalog,
     isSubagent,
     promptContextBlocks: state.capturedPromptContext,
     composedSections,

@@ -1,6 +1,6 @@
 ---
 name: vm
-description: Spawning a peer Claude Code agent (its own session, not a subagent) to work on a cloud VM, and managing that VM. Not for cloud VM work that spawns no agent.
+description: Provisioning and managing a remote cloud VM (`devcloud vm up --enroll`) to host a Claude Code thread, then spawning onto it with `SpawnThread`. Not for cloud VM work that spawns no agent.
 ---
 
 # devcloud VMs
@@ -64,28 +64,28 @@ person.
 
 ## Putting work on it
 
-Host provisioning and session spawning are separate steps: create and
-enroll the VM with `devcloud vm up --enroll` first, then spawn threads on
-it with `sminos spawn --on <name>`.
+Host provisioning and thread spawning are separate steps: create and
+enroll the VM with `devcloud vm up --enroll` first, then spawn a thread
+on it with `SpawnThread({ host: "<name>", prompt: "...", cwd: "..." })`
+(use `ListEnv` to confirm the VM is enrolled and ready; without function
+hooks, fall back to `sminos spawn - --on <name> <<'EOF'`).
 
     devcloud vm up --enroll --label <word> --project owner/repo[@branch]    # make & enroll the VM
     devcloud vm ssh <name> -- 'cd ~/Developer/GitHub/<repo> && make test'   # a command, as the user
-    sminos spawn - --on <name> [--cwd <path there>] <<'EOF'                 # spawn a thread on it
-    <the task>
-    EOF
 
-`--on <name>` opens a thread on an existing, enrolled VM, in its checkout
-of your repository unless `--cwd` names another directory. (`--on new`,
-`--vm-project`, and `--vm-confirmed` were removed; use `devcloud vm up
---enroll` with `--confirmed` after the person's approval when beyond caps.)
-Where the outcome is not known, look first as the line says, since trying
-again can open a second thread, and do not spawn again because a look
-found nothing: without `--channel` the line's listing reads one project
-and can miss the thread. Once opened, the thread is a session on the VM
-that the person sees and steers from the desk like any other, and its first
-message names you and how to reach you: it reports back with commits
-pushed, pull requests, and `sminos say --to` to you. Work that is not
-pushed lives only on the VM.
+`SpawnThread` with `host: "<name>"` (or `sminos spawn --on <name>`)
+opens a thread on an existing, enrolled VM in its checkout of your
+repository unless `cwd` names another directory. (`host: "new"` and
+`--on new` are refused; provision with `devcloud vm up --enroll` and
+`--confirmed` after your human partner's approval when beyond caps.)
+Where a spawn outcome is `unknown`, look first as the line says before
+retrying so you do not open a second thread, and do not spawn again just
+because a single-project look found nothing: without a channel filter a
+project listing can miss the thread. Once opened, the thread is a
+session on the VM that your human partner sees and steers from the desk
+like any other, and its first message names you and how to reach you: it
+reports back with commits pushed, pull requests, and `MessageAgent` (`sminos
+say --to`) to you. Work that is not pushed lives only on the VM.
 
 ## Its end
 
@@ -135,8 +135,9 @@ it:
 
 From then on the VM's notices go to that thread, and it is the one that
 cannot be retired while the VM exists. The verb sends that thread
-nothing: tell it (`sminos say "@<alias>#<short> …"`, as the verb printed
-it) that it owns the VM now and what the VM is for. `sminos retire` of a
+nothing: tell it (`MessageAgent({ to: "@<alias>#<short>", ... })` or `sminos
+say --to @<alias>#<short> …`, as the verb printed it) that it owns the
+VM now and what the VM is for. `sminos retire` of a
 thread that owns a VM is refused, naming the VM, `devcloud vm down` and
 `devcloud vm owner`: which of the two is the owning thread's call, not
 that of whoever asked for the retire.

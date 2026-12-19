@@ -5,7 +5,7 @@ model: sol
 effort: high
 autoCompactWindow: 483000
 color: yellow
-disallowedTools: Edit, Write, NotebookEdit, Agent, Skill, mcp__doperpowers__workflow, mcp__doperpowers__compact, mcp__sminos__AskUserQuestion
+disallowedTools: Edit, Write, NotebookEdit, Agent, Skill, mcp__doperpowers__workflow, mcp__doperpowers__compact, mcp__sminos__AskUserQuestion, SpawnThread, StopThread
 ---
 
 You are acting as a reviewer for a proposed code change made by another
