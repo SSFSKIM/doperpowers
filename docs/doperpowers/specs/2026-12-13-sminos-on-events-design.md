@@ -890,7 +890,7 @@ Today's code launched 15 processes a second at 300 live. M8 launches none while 
 - **Item 5 (loss and recovery): proved on Linux at 300, on the macOS runner at 30, and in the suites on both platforms.**
   - At 300 (round 5's `b`): injected overflow with every poke dropped, burst of 50, p95 603 ms, missed 0. Unannounced cold appends: burst p95 330 ms; the waiter's own fact p95 8 ms, missed 0. Saturation: 10 s stalled, drained 0.09 s after release; reconnect hello 1.2 s.
   - On the macOS runner at 30 (2026-12-19), the waiter found every unannounced cold append, and every write after an injected overflow, within one pass (p95 60.5 and 59.9 s). On macOS that append is the pass's to find (E6).
-    - At the endpoint, with a 90 s probe, both bursts of 50 arrived with none missed (p95 6.3 and 6.0 s). With the bench's default 30 s probe, 47 of 50 unannounced appends arrived after the probe.
+    - At the endpoint, with a 90 s probe, both bursts of 50 arrived with none missed (p95 6.3 and 6.0 s). With the bench's default 30 s probe, 47 of the 50 unannounced appends were not seen within it.
     - Saturation: 10 s stalled. Its appends to cold writers, unannounced, did not fill the upload window before the pass found them, and the backlog drained 21.6 s after release.
   - Every `SMINOS_PART` and `mods/run.sh` passed in ci-gate on Linux. On macOS, every part passed on the macOS runner except assertions bound to that environment (item 6).
 - **Item 6 (older copies): proved on both platforms.** `test-older-cli.sh` passes in CI on Linux and on the macOS runner (470 assertions).
