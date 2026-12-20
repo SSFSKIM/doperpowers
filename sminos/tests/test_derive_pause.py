@@ -31,6 +31,7 @@ import os
 import sys
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
@@ -205,7 +206,8 @@ class Pause(Stalls):
         self.assertIn("derive: the forks of 3 members in a row stalled (%s, %s, %s): %s; %s, with one probe fork an "
                       "hour" % (a, b, c, POSSIBLY, PAUSED_LINE), log)
         self.assertNotIn(d, out, "the fourth member is held quietly: the log said why once")
-        self.assertTrue(os.path.exists(os.path.join(os.environ["SMINOS_HOME"], "daemon", "derive-pause.json")))
+        self.assertTrue(os.path.exists(sminos.derive_pause_path()))
+        self.assertTrue(sminos.derive_pause_path().startswith(os.path.join(os.environ["SMINOS_HOME"], "daemon", "")))
         # The next runs start nothing, and say nothing more.
         for _ in range(2):
             _, _, forked = self.all()
@@ -263,6 +265,31 @@ class Pause(Stalls):
         _, _, forked = self.all()
         self.assertEqual(forked, [sids[4]], "the probe")
         self.assertIsNotNone(self.pause().get("since"), "an error is no answer: still paused")
+
+    def test_a_probe_that_fails_on_its_own_session_passes_the_probe_on(self):
+        """A probe that tested nothing of the login (an error of no limit) is handed back: the next member probes
+        in the same run, and the one that failed is held out, so one member's trouble never keeps the pause on."""
+        sids, _ = self.stall_three(6)
+        self.modes({"*": "answer", sids[3]: "error", sids[4]: "error"})
+        self.age_pause(sminos.DERIVE_RETRY + 1)
+        _, out, forked = self.all()
+        self.assertEqual(forked, sids[3:], "two probes failed on their own, the third answered: %s" % out)
+        self.assertEqual(self.pause(), {})
+
+    def test_another_config_dirs_forks_neither_start_nor_end_this_pause(self):
+        """Forks run on their config dir's login: a limit met under another dir pauses that dir's forks alone."""
+        sids = self.members(2)
+        other = os.path.join(self.home, "other-config")
+        member = self.member(sids[0])
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": other}):
+            self.assertTrue(sminos.derive_pause_note(member, True, {"resets": time.time() + 3600, "kind": "five_hour"}))
+            theirs = sminos.derive_pause_path()
+        self.assertNotEqual(sminos.derive_pause_path(), theirs)
+        self.assertEqual(self.pause(), {}, "this dir's forks are not paused")
+        _, _, forked = self.all()
+        self.assertEqual(forked, sids)
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": other}):
+            self.assertIsNotNone(self.pause().get("since"), "nor did their answers end the other's")
 
     def test_a_fork_that_answers_between_stalls_breaks_the_row(self):
         sids = self.members(3)

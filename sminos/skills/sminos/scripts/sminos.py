@@ -15412,7 +15412,7 @@ DERIVE_RETRY = 3600
 # runs at least, and one member's own trouble (a conversation too large to
 # answer in time) never pauses the others.
 DERIVE_PAUSE_AFTER = 3
-DERIVE_PAUSE = "derive-pause.json"   # under daemon/: the forks' pause, one a machine, shared by every derive
+DERIVE_PAUSE = "derive-pause"   # under daemon/: the forks' pause, one for each engine config dir (derive_pause_path)
 # A failed fork's line carries why, cut to this many characters.
 DERIVE_WHY_MAX = 200
 
@@ -15841,7 +15841,13 @@ def derive_failed_mark(session, failed):
 
 
 def derive_pause_path():
-    return os.path.join(root(), "daemon", DERIVE_PAUSE)
+    """The forks' pause of this process's engine config dir, shared by every
+    derive on the machine that runs under it: a fork runs on its dir's
+    credentials, so a limit is that login's (no derive forks a session of
+    another dir, foreign_config), and another dir's forks neither start nor
+    end its pause."""
+    key = hashlib.sha1(os.path.realpath(config_dir()).encode()).hexdigest()[:16]
+    return os.path.join(root(), "daemon", DERIVE_PAUSE, key + ".json")
 
 
 def derive_pause_read():
@@ -15932,31 +15938,55 @@ def derive_pause_note(m, stalled, limit=None):
 
 
 def derive_pause_gate(m):
-    """Why derive --all may not fork member `m` now, "" when it may: forks
-    are not paused, or this fork is the pause's probe. A probe is due once
-    DERIVE_RETRY has passed since the latest (or since the pause began), and
-    at once when the reset its engines reported has passed; it is claimed
-    under the pause's lock, so separate runs start one between them. A pause
-    that cannot be read lets the fork go."""
+    """(why derive --all may not fork member `m` now, "" when it may; the
+    probe it claimed, or None): forks are not paused, or this fork is the
+    pause's probe. A probe is due once DERIVE_RETRY has passed since the
+    latest (or since the pause began), and at once when the reset its engines
+    reported has passed; it is claimed under the pause's lock, so separate
+    runs start one between them, and handed back (derive_pause_release) when
+    its fork tested nothing of the login. A pause that cannot be read lets
+    the fork go."""
     at = time.time()
 
     def step(state):
         since = state.get("since")
         if not since:
-            return None, ""
+            return None, ("", None)
         until = float(state.get("until") or 0)
         if until > at:
-            return None, "forks are paused until %s: the engine reported a usage limit" % _utc(until)
+            return None, ("forks are paused until %s: the engine reported a usage limit" % _utc(until), None)
         last = float(state.get("probe") or since)
         if at - last >= DERIVE_RETRY or last < until:
-            return {**state, "probe": at}, ""
-        return None, "forks are paused since %s, the forks of %d members having stalled in a row: the next probe " \
-            "in %s" % (_utc(float(since)), len(state.get("streak") or []), short_age(DERIVE_RETRY - (at - last)))
+            return {**state, "probe": at}, ("", (at, state.get("probe")))
+        return None, ("forks are paused since %s, the forks of %d members having stalled in a row: the next probe "
+                      "in %s" % (_utc(float(since)), len(state.get("streak") or []),
+                                 short_age(DERIVE_RETRY - (at - last))), None)
     try:
         return _derive_pause_step(step)
     except (OSError, TypeError, ValueError) as e:
         warn("the forks' pause could not be read: %s" % e)
-        return ""
+        return "", None
+
+
+def derive_pause_release(claim):
+    """A probe handed back (derive_pause_gate's claim): its fork never
+    started, or failed on its own session's account (a refusal, an error of
+    no limit), which says nothing of the login, so the next member may probe
+    at once; a member that fails so is held out for DERIVE_RETRY, and the
+    probe moves on past it. Nothing when no later probe replaced it."""
+    if not claim:
+        return
+    at, before = claim
+
+    def step(state):
+        if state.get("probe") != at:
+            return None, None
+        new = {k: v for k, v in state.items() if k != "probe"}
+        return ({**new, "probe": before} if before else new), None
+    try:
+        _derive_pause_step(step)
+    except (OSError, TypeError, ValueError) as e:
+        warn("the forks' probe could not be handed back: %s" % e)
 
 
 def derive_line(project, m, prompt):
@@ -16173,8 +16203,9 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
     if refreshes_spent is not None:
         refused("left to the next run, which refreshes at most %d" % refreshes_spent)
         return "deferred"
+    probe = None
     if held_off:
-        paused = derive_pause_gate(m)
+        paused, probe = derive_pause_gate(m)
         if paused:
             if said is not None:
                 said.keep(project, m, paused)   # daemon.log said the pause once
@@ -16186,9 +16217,11 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
         line, answer = derive_line(project, m, derive_prompt(naming, current_line(project, m)))
     except DeriveHeld as e:
         # As derive_refusal's hold: refused, nothing stamped, so its reopening derives it at the next run.
+        derive_pause_release(probe)
         refused(str(e))
         return "refused"
     except DeriveSkipped as e:
+        derive_pause_release(probe)
         # Said once per session (daemon.log), not with every run's refusals.
         said = "derive %s (%s): no fork started, nothing recorded: %s" % (m.alias, m.session[:8], e)
         if not said_once(project.id, "unforked-" + m.session):
@@ -16205,7 +16238,9 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
         return "refused"
     except DeriveFailed as e:
         reason = e.reason
-        if e.stalled and derive_pause_note(m, True, e.limit) and e.unexplained:
+        if not e.stalled:
+            derive_pause_release(probe)
+        elif derive_pause_note(m, True, e.limit) and e.unexplained:
             reason += "; possibly a usage limit (every fork timing out)"
         tail = [x for x in (e.stderr or "").splitlines() if x.strip()][-5:]
         sys.stderr.write("sminos: derive %s failed: %s; nothing recorded\n%s" % (
