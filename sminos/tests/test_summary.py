@@ -99,7 +99,8 @@ class Reading(unittest.TestCase):
         # As framed forks of a Palladion seat answered, 2026-12-21.
         got = sminos.answer_fields("Standing area: private render-delivery research in Palladion's performance "
                                    "project\n" + THREE)
-        self.assertEqual(got.line, "Private render-delivery research in Palladion's performance project")
+        self.assertEqual(got.line, "private render-delivery research in Palladion's performance project")
+        self.assertEqual(sminos.answer_line("Standing area: iOS release tooling"), "iOS release tooling")
         self.assertEqual(sminos.answer_line("Standing areas of the render farm, kept"),
                          "Standing areas of the render farm, kept")
 

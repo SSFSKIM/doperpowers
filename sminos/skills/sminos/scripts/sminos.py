@@ -15650,12 +15650,11 @@ def answer_fields(text):
 
 def unlabelled(line):
     """A line without the question's words as its label (LINE_LABEL):
-    `Standing area: private CPU research on …` is `Private CPU research on …`."""
+    `Standing area: private CPU research on …` is `private CPU research on …`,
+    its case kept (a name such as `iOS` or `sminos.py` may open it)."""
     held = LINE_LABEL.match(line)
-    if not held or not line[held.end():].strip():
-        return line
-    rest = line[held.end():].strip()
-    return rest[0].upper() + rest[1:]
+    rest = line[held.end():].strip() if held else ""
+    return rest or line
 
 
 def unmarked_text(text):
