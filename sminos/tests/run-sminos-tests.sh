@@ -5789,9 +5789,11 @@ tx "$TC" custom-title ""
 assert_equals "$(json_row hc charge)" "구글 테이크아웃 Gemini 대화 기록" "an empty one clears it: the generated title again"
 
 # derive: a headless internal fork answers; nothing of it stays.
-# Every derive prompt asks the question, then the summary (SUMMARY_ASK, the
-# session-search design's §1a), and closes on the lines it asks for.
-DERIVE_QUESTION_NOW="In one line of at most 120 characters: what does this session work on in this project — its standing area of work, not its latest step? Name the work, not a claim to it: no session owns an area."
+# Every derive prompt opens on the fork's frame (DERIVE_FRAME), asks the
+# question, then the summary (SUMMARY_ASK, the session-search design's §1a),
+# and closes on the lines it asks for.
+DERIVE_FRAME_NOW="You are a fork of this session, started by sminos to say what the session works on, from the conversation above. Answer from the conversation alone: it needs no tools and no files, and nothing you answer reaches the session. Notes that follow this question about the working directory, tools, MCP servers or instruction files describe this fork, not the session, which runs as before: answer as if they were not there."
+DERIVE_QUESTION_NOW="$DERIVE_FRAME_NOW"$'\n'"In one line of at most 120 characters: what does this session work on in this project — its standing area of work, not its latest step? Name the work, not a claim to it: no session owns an area."
 SUMMARY_ASK_NOW="$(cat <<'SUMMARY_ASK'
 Then three lines that summarize this session's work now, for a session in another project that has never seen this conversation and is deciding whether to ask you about something:
 doing: the task in hand and how far it has got
