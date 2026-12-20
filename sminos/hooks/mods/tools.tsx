@@ -390,13 +390,15 @@ function sayResult(r: { exitCode: number; stdout: string; stderr: string }): { k
 }
 
 const SEND_MESSAGE_NOTE =
-  'For sminos @ addresses (a thread, a channel, a `[sminos chat …]` frame\'s reply tag), broadcasts and logs, use MessageAgent; an @ address given here is delivered as MessageAgent would deliver it.'
+  'For sminos @ addresses (a thread, a channel, a `[sminos chat …]` frame\'s reply tag), broadcasts and logs, use MessageAgent: SendMessage refuses them.'
 /**
  * The refusal of a model's SendMessage to sminos recipients, naming the MessageAgent call to make instead: the engine's
  * SendMessage takes one local name. The recipients are given as MessageAgent takes them (a list as an array).
  */
 export function sendMessageRefusal(to: unknown): string {
-  const listed = jsonList(to) ?? (Array.isArray(to) ? to : undefined)
+  const parsed = jsonList(to) ?? (Array.isArray(to) ? to : undefined)
+  // A lone recipient is given as a string: MessageAgent takes a broadcast or log only so.
+  const listed = parsed?.length === 1 ? String(parsed[0]).trim() : parsed
   const shown = JSON.stringify(listed ?? (typeof to === 'string' ? to.trim() : to))
   return `SendMessage reaches local agents only. Call MessageAgent with { to: ${shown}, message: <the same message> } instead.`
 }
