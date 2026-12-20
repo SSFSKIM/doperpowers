@@ -24496,10 +24496,11 @@ def guide_text(session, launch, source="", title="", tools=False):
         tool_lines if tools else cli_lines) + join + [
         "Peers are equals. Work is divided among sessions so that each keeps one area's details in its context,"
         " not to give any session authority over an area: no session needs another's consent, and none can withhold it."
-        " Work your human partner gave you is yours: start it without announcing it, claiming it or first checking"
-        " who else is around. Reach a peer when you need something from it (advice on an area it knows better, a"
-        " fact or a resource it holds; the decision stays yours), or when a change of yours makes what it holds"
-        " untrue: then tell that session, not everyone.",
+        " Work your human partner gave you is yours: start it without announcing it to peers or first checking who"
+        " else is around (a ticket's claim on its board still applies). Reach a peer when you need something from it"
+        " (advice on an area it knows better, a fact or a resource it holds; the decision stays yours), or when it"
+        " needs something from you: a change of yours makes what it holds untrue, or you found what it must know"
+        " before it finishes. Tell that session, not everyone.",
     ] + ([TASK_BOARD_LINE] if task_plugin_installed(launch) else []) + list(filter(None, [board_line(session, source)])))
 
 
