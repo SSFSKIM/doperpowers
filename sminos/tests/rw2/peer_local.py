@@ -344,7 +344,7 @@ class Local:
         self.seat(self.sid, "child", stopped=True)
         self.observe("verified")
 
-    def recipient(self, ready):
+    def recipient(self, ready, pool):
         # This observer alone reads the local sminos caches until joined.
         # Neither dispatch nor the scripted answer waits for CLI stdout.
         ready.set()
@@ -374,15 +374,20 @@ class Local:
 
         row = self.wait(answer)
         require(row["type"] == "assistant" and row["message"]["content"] == [{"type": "text", "text": self.answer}])
-        try:
-            report = self.cli(self.sid, "say", "--json", "--to", "@caller", self.answer)
-        finally:
+        status = pool.submit(self.cli, self.sid, "say", "--json", "--to", "@caller", self.answer)
+
+        def response():
+            # Always take one final look after CLI exit, even on lost output.
+            done = status.done()
             reply = self.event(self.sid, self.caller, self.answer)
-            if reply:
-                self.observe("effect")
-                self.entered(self.caller, reply)
-                self.answered = peer.elapsed(self.start)
-        require(reply and not self.receipt(report, reply, self.caller, "caller")["failed"])
+            require(reply or not done)
+            return reply
+
+        reply = self.wait(response)
+        self.observe("effect")
+        self.entered(self.caller, reply)
+        self.answered = peer.elapsed(self.start)
+        require(not self.receipt(status.result(), reply, self.caller, "caller")["failed"])
 
     def delivery(self):
         mid = secrets.token_hex(8)
@@ -392,8 +397,8 @@ class Local:
         ready = threading.Event()
         failed = False
         report = None
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            target = pool.submit(self.recipient, ready)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            target = pool.submit(self.recipient, ready, pool)
             ready.wait()
             self.start = time.monotonic_ns()
             self.deadline = time.monotonic() + 60
@@ -408,13 +413,23 @@ class Local:
             if lost:
                 self.cut = time.monotonic()
                 self.sender.append(["recovering", returned])
+                recovered = None
+                try:
+                    recovered = self.recover()
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    failed = True
+                self.end = peer.elapsed(self.start)
             try:
                 target.result()
             except (RuntimeError, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
                 failed = True
         if lost:
-            if self.request is not None:
-                self.recover(self.request)
+            # Only now may we invalidate the observer's in-process caches.
+            self.s.forget_caches()
+            self.seat(self.caller, "caller")
+            require(self.s.running_now(self.caller)["pid"] != self.pids[0])
+            require(self.request and recovered == self.request)
+            # A durable request is not proof of recipient entry to the sender.
             return "failed" if failed else "unknown"
 
         recipient = None
@@ -475,18 +490,17 @@ class Local:
             if entries and not all(self.s.settled_already(self.project, sid, e["writer"], e["seq"]) for e in matches):
                 self.violations.append("gap")
 
-    def recover(self, event):
-        before = self.s.running_now(self.caller)["pid"]
+    def recover(self):
+        # Use only subprocesses while the recipient owns the local caches.
         for args in (["stop", self.caller[:8]], ["--bg", "--resume", self.caller]):
-            runner.run(["claude", *args], stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=10)
-        self.s.forget_caches()
-        self.seat(self.caller, "caller")
-        require(self.s.running_now(self.caller)["pid"] != before)
-        time.sleep(max(0, 2 - (time.monotonic() - self.cut)))
+            remaining = self.deadline - time.monotonic()
+            require(remaining > 0)
+            runner.run(["claude", *args], stdin=subprocess.DEVNULL, capture_output=True,
+                       check=True, timeout=min(10, remaining))
+        time.sleep(max(0, min(self.cut + 2, self.deadline) - time.monotonic()))
+        require(time.monotonic() < self.deadline)
         self.reads += 1
-        require(self.cli(self.caller, "chat", "--json", "-n", "1") == event)
-        # The sender found its own durable claim, not proof of recipient entry.
-        return "unknown"
+        return self.cli(self.caller, "chat", "--json", "-n", "1")
 
     def packet(self, outcome, end):
         scene = self.row["scene"]
