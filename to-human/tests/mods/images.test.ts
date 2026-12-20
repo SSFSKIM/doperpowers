@@ -34,13 +34,14 @@ function png(width: number, height: number, extra = 8): Uint8Array {
   return bytes
 }
 
-type Rig = { $: EngineInterface; invalidated: () => number; runs: string[][]; flush: () => Promise<void> }
+type Rig = { $: EngineInterface; invalidated: () => number; runs: string[][]; flush: () => Promise<void>; mtimes: Map<string, number> }
 
 /** A `$` over an in-memory disk: `files` by path, the environment, and whether `sips` works (it writes a 100×50 PNG). */
 function rig(files: Map<string, Uint8Array>, env: Record<string, string> = {}, sips = true, cell?: { width: number; height: number }, envFails = 0): Rig {
   let failures = envFails
   let invalidations = 0
   const runs: string[][] = []
+  const mtimes = new Map<string, number>()
   const timers: (() => void)[] = []
   const missing = (path: string) => Object.assign(new Error(`stat ${path} failed: ENOENT`), {})
   const $ = {
@@ -48,7 +49,7 @@ function rig(files: Map<string, Uint8Array>, env: Record<string, string> = {}, s
       stat: async (path: string) => {
         const file = files.get(path)
         if (file === undefined) throw missing(path)
-        return { kind: 'file', size: file.length, mtimeMs: 1, isLink: false, version: 1 }
+        return { kind: 'file', size: file.length, mtimeMs: mtimes.get(path) ?? 1, isLink: false, version: 1 }
       },
       read: async (path: string, options: { as: 'bytes'; length?: number }) => {
         const file = files.get(path)
@@ -84,7 +85,16 @@ function rig(files: Map<string, Uint8Array>, env: Record<string, string> = {}, s
     while (timers.length > 0) timers.shift()!()
     await tick(5)
   }
-  return { $, invalidated: () => invalidations, runs, flush }
+  return { $, invalidated: () => invalidations, runs, flush, mtimes }
+}
+
+/** Draws a block until what it draws is known (the row's stat, then the picture's probe), and returns the last drawing. */
+async function settled(r: Rig, e: never, block: string, budget = BYTES_MAX) {
+  for (let i = 0; i < 2; i++) {
+    blockImages(r.$, e, block, NO_CODE, { bytes: BYTES_MAX })
+    await r.flush()
+  }
+  return blockImages(r.$, e, block, NO_CODE, { bytes: budget })
 }
 
 /** The `Image` elements of a drawing, by their props. */
@@ -142,25 +152,48 @@ describe('sizing', () => {
 })
 
 describe('drawing', () => {
-  test('a PNG draws by its path on a local terminal once probed, sized by the cell, without sips', async () => {
+  test('a PNG draws by its path on a local terminal once known, sized by the cell, without sips', async () => {
     forgetImages()
     const r = rig(new Map([['/tmp/a.png', png(1600, 800)]]), {}, true, { width: 10, height: 20 })
     expect(blockImages(r.$, terminal, '![shot](/tmp/a.png)', NO_CODE, { bytes: BYTES_MAX })).toEqual([])
-    await r.flush()
-    expect(r.invalidated()).toBe(1)
-    const drawn = imagesIn(blockImages(r.$, terminal, '![shot](/tmp/a.png)', NO_CODE, { bytes: BYTES_MAX }))
-    expect(drawn).toEqual([{ source: { file: '/tmp/a.png', format: 'png' }, columns: MAX_COLUMNS, rows: 15, alt: 'shot' }])
+    const drawn = imagesIn(await settled(r, terminal, '![shot](/tmp/a.png)'))
+    expect(r.invalidated()).toBe(2)
+    expect(drawn).toEqual([{ source: { file: '/tmp/a.png', format: 'png', generation: expect.any(Number) }, columns: MAX_COLUMNS, rows: 15, alt: 'shot' }])
     expect(r.runs).toEqual([])
+  })
+
+  test('a file written again under its path shows anew in a later message; an earlier row keeps what it drew', async () => {
+    forgetImages()
+    const files = new Map([['/tmp/shot.png', png(200, 100)]])
+    const r = rig(files, { TMUX: 'x' })
+    const first = { ...(terminal as object), requestId: 'm1' } as never
+    const second = { ...(terminal as object), requestId: 'm2' } as never
+    const [before] = imagesIn(await settled(r, first, '[s](/tmp/shot.png)'))
+    files.set('/tmp/shot.png', png(300, 100))
+    r.mtimes.set('/tmp/shot.png', 2)
+    const [after] = imagesIn(await settled(r, second, '[s](/tmp/shot.png)'))
+    expect(after?.source).toEqual({ png: toBase64(png(300, 100)) })
+    expect(after?.source).not.toEqual(before?.source)
+    // The earlier message redraws from what it holds, with no read.
+    expect(imagesIn(blockImages(r.$, first, '[s](/tmp/shot.png)', NO_CODE, { bytes: BYTES_MAX }))[0]?.source).toEqual(before?.source)
+  })
+
+  test('on a local terminal the generation tells a file written again from the first', async () => {
+    forgetImages()
+    const files = new Map([['/tmp/shot.png', png(200, 100)]])
+    const r = rig(files)
+    const [before] = imagesIn(await settled(r, { ...(terminal as object), requestId: 'm1' } as never, '[s](/tmp/shot.png)'))
+    r.mtimes.set('/tmp/shot.png', 2)
+    const [after] = imagesIn(await settled(r, { ...(terminal as object), requestId: 'm2' } as never, '[s](/tmp/shot.png)'))
+    expect((after?.source as { file: string }).file).toBe('/tmp/shot.png')
+    expect((after?.source as { generation: number }).generation).not.toBe((before?.source as { generation: number }).generation)
   })
 
   test('inside tmux a PNG goes as bytes; a JPEG is converted once by sips', async () => {
     forgetImages()
     const files = new Map([['/tmp/a.png', png(200, 100)], ['/tmp/b.jpg', new Uint8Array([0xff, 0xd8, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])]])
     const r = rig(files, { TMUX: '/tmp/tmux-1/default,1,0', HOME: '/home/u' })
-    const block = '[a](/tmp/a.png) [b](/tmp/b.jpg)'
-    blockImages(r.$, terminal, block, NO_CODE, { bytes: BYTES_MAX })
-    await r.flush()
-    const drawn = imagesIn(blockImages(r.$, terminal, block, NO_CODE, { bytes: BYTES_MAX }))
+    const drawn = imagesIn(await settled(r, terminal, '[a](/tmp/a.png) [b](/tmp/b.jpg)'))
     expect(drawn.map((image) => Object.keys(image.source as object))).toEqual([['png'], ['png']])
     expect(r.runs.length).toBe(1)
     expect(r.runs[0]![5]).toBe('/tmp/b.jpg')
@@ -170,17 +203,14 @@ describe('drawing', () => {
   test('the bytes budget of a drawing drops pictures past it', async () => {
     forgetImages()
     const r = rig(new Map([['/tmp/a.png', png(200, 100, 1000)], ['/tmp/b.png', png(200, 100, 1000)]]), { TMUX: 'x' })
-    const block = '[a](/tmp/a.png) [b](/tmp/b.png)'
-    blockImages(r.$, terminal, block, NO_CODE, { bytes: BYTES_MAX })
-    await r.flush()
-    expect(imagesIn(blockImages(r.$, terminal, block, NO_CODE, { bytes: 1500 })).map((image) => image.alt)).toEqual(['a'])
+    expect(imagesIn(await settled(r, terminal, '[a](/tmp/a.png) [b](/tmp/b.png)', 1500)).map((image) => image.alt)).toEqual(['a'])
   })
 
   test('a missing file, or a picture sips cannot convert, draws nothing and is not asked again', async () => {
     forgetImages()
     const r = rig(new Map([['/tmp/b.webp', new Uint8Array(30)]]), {}, false)
     const block = '[gone](/tmp/gone.png) [b](/tmp/b.webp)'
-    blockImages(r.$, terminal, block, NO_CODE, { bytes: BYTES_MAX })
+    expect(imagesIn(await settled(r, terminal, block))).toEqual([])
     await r.flush()
     expect(imagesIn(blockImages(r.$, terminal, block, NO_CODE, { bytes: BYTES_MAX }))).toEqual([])
     await r.flush()
@@ -190,18 +220,14 @@ describe('drawing', () => {
   test('iTerm2, which reads no path, gets bytes', async () => {
     forgetImages()
     const r = rig(new Map([['/tmp/a.png', png(200, 100)]]), { TERM_PROGRAM: 'iTerm.app' })
-    blockImages(r.$, terminal, '[a](/tmp/a.png)', NO_CODE, { bytes: BYTES_MAX })
-    await r.flush()
-    expect(imagesIn(blockImages(r.$, terminal, '[a](/tmp/a.png)', NO_CODE, { bytes: BYTES_MAX })).map((image) => Object.keys(image.source as object))).toEqual([['png']])
+    expect(imagesIn(await settled(r, terminal, '[a](/tmp/a.png)')).map((image) => Object.keys(image.source as object))).toEqual([['png']])
   })
 
   test('the desktop gets a PNG over 4096 pixels a side downscaled, however small its file', async () => {
     forgetImages()
     const r = rig(new Map([['/tmp/wide.png', png(5120, 1440)]]), { HOME: '/home/u' })
     const desktop = { ...(terminal as object), surface: 'desktop' } as never
-    blockImages(r.$, desktop, '[w](/tmp/wide.png)', NO_CODE, { bytes: BYTES_MAX })
-    await r.flush()
-    const [image] = imagesIn(blockImages(r.$, desktop, '[w](/tmp/wide.png)', NO_CODE, { bytes: BYTES_MAX }))
+    const [image] = imagesIn(await settled(r, desktop, '[w](/tmp/wide.png)'))
     expect(r.runs.length).toBe(1)
     expect(image?.source).toEqual({ png: toBase64(png(100, 50)) })
   })
@@ -209,11 +235,9 @@ describe('drawing', () => {
   test('a failed read of the environment is asked again on the next draw', async () => {
     forgetImages()
     const r = rig(new Map([['/tmp/a.png', png(200, 100)]]), {}, true, undefined, 3)
-    blockImages(r.$, terminal, '[a](/tmp/a.png)', NO_CODE, { bytes: BYTES_MAX })
+    expect(imagesIn(await settled(r, terminal, '[a](/tmp/a.png)'))).toEqual([])
     await r.flush()
-    expect(imagesIn(blockImages(r.$, terminal, '[a](/tmp/a.png)', NO_CODE, { bytes: BYTES_MAX }))).toEqual([])
-    await r.flush()
-    expect(imagesIn(blockImages(r.$, terminal, '[a](/tmp/a.png)', NO_CODE, { bytes: BYTES_MAX })).map((image) => image.source)).toEqual([{ file: '/tmp/a.png', format: 'png' }])
+    expect(imagesIn(await settled(r, terminal, '[a](/tmp/a.png)')).map((image) => (image.source as { file: string }).file)).toEqual(['/tmp/a.png'])
   })
 
   test('VS Code and the mobile apps draw nothing extra', () => {

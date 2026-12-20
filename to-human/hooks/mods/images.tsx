@@ -152,8 +152,22 @@ type Entry =
   | { state: 'none' }
   | { state: 'ready'; source: ImageSource; pixels: Size; bytes: number }
 
-/** What each path is known to show, per way. Kept for the module's life: a file changed under the same name later shows as first seen. */
+/**
+ * What each version of a path is known to show, per way, keyed by
+ * `version`'s key: a file written again under the same name is a new entry.
+ */
 const known = new Map<string, Entry>()
+/**
+ * The version of a path each row drew, by row (`requestId`), way and path:
+ * learned by a stat the first time the row draws the path, so a message drawn
+ * after the file changed shows the new picture, and a redraw does no I/O. A
+ * row whose picture goes by path (the terminal reads the file itself) shows
+ * the file as it is now once the terminal reads it again; one whose picture
+ * went as bytes keeps the version it first showed while those are held.
+ */
+const rowVersions = new Map<string, string | 'pending'>()
+/** At most this many rows' versions are kept, the oldest let go (stat again when next drawn). */
+const ROWS_MAX = 4096
 /** The terminal's cell in pixels, once asked; undefined where it said none. */
 let cell: Promise<Size | undefined> | undefined
 /** Whether this process draws to a terminal that takes bytes alone (tmux, ssh, iTerm2), once known. */
@@ -166,6 +180,7 @@ let retained = 0
 /** Forgets what is known, for a test. */
 export function forgetImages() {
   known.clear()
+  rowVersions.clear()
   cell = undefined
   isBytesOnly = undefined
   pruned = undefined
@@ -213,11 +228,20 @@ export function blockImages<E extends RenderInput | PluginRenderInput>(
   const drawn: RenderElement[] = []
   for (const link of links) {
     const way = e.surface === 'terminal' ? 'terminal' : 'bytes'
-    const key = `${way}:${link.path}`
+    const row = `${e.requestId}\0${way}:${link.path}`
+    const version = rowVersions.get(row)
+    if (version === undefined) {
+      rowVersions.set(row, 'pending')
+      while (rowVersions.size > ROWS_MAX) rowVersions.delete(rowVersions.keys().next().value as string)
+      $.clock.after(0, () => void learn($, row, link.path))
+      continue
+    }
+    if (version === 'pending') continue
+    const key = `${way}:${link.path}\0${version}`
     const entry = known.get(key)
     if (entry === undefined || entry.state === 'retry') {
       keep(key, { state: 'pending', tries: entry?.state === 'retry' ? entry.tries : 0 })
-      $.clock.after(0, () => void probe($, key, link.path, way === 'terminal' ? undefined : 'bytes'))
+      $.clock.after(0, () => void probe($, key, link.path, way === 'terminal' ? undefined : 'bytes', version))
       continue
     }
     if (entry.state !== 'ready' || entry.bytes > budget.bytes) continue
@@ -235,18 +259,42 @@ export function blockImages<E extends RenderInput | PluginRenderInput>(
 /** The cell as last read, for a draw that cannot wait on it. */
 let cellNow: Size | undefined
 
+/** A file's version as a stat tells it: its size and time. */
+const versionOf = (stat: { size: number; mtimeMs: number }) => `${stat.size}|${stat.mtimeMs}`
+
 /**
- * Learns what one path shows, then redraws: its size, and its source for the
- * way it goes (`way`, or for the terminal whichever its place allows). A
- * path that cannot be shown is remembered as none; a probe cut short is
- * tried again on the next draw, up to `TRIES` times.
+ * Learns which version of a path a row draws, then redraws; a path that
+ * cannot be read is a version of its own, which shows nothing.
  */
-export async function probe($: EngineInterface, key: string, path: string, way?: Way): Promise<void> {
+async function learn($: EngineInterface, row: string, path: string): Promise<void> {
+  let version: string
+  try {
+    version = versionOf(await $.fs.stat(path))
+  } catch (error) {
+    if (!/ENOENT|ENOTDIR|EACCES|EPERM/.test(String(error))) {
+      // Cut short (a redraw, a reload): asked again on the next draw.
+      rowVersions.delete(row)
+      return
+    }
+    version = 'gone'
+  }
+  if (rowVersions.get(row) === 'pending') rowVersions.set(row, version)
+  $.ui.invalidate('ui.render')
+}
+
+/**
+ * Learns what one version of a path shows, then redraws: its size, and its
+ * source for the way it goes (`way`, or for the terminal whichever its place
+ * allows). A path that cannot be shown, or no longer holds that version, is
+ * remembered as none; a probe cut short is tried again on the next draw, up
+ * to `TRIES` times.
+ */
+export async function probe($: EngineInterface, key: string, path: string, way: Way | undefined, version: string): Promise<void> {
   const pending = known.get(key)
   const tries = pending?.state === 'pending' ? pending.tries : 0
   let entry: Entry
   try {
-    entry = await show($, path, way ?? ((await bytesOnly($)) ? 'bytes' : 'file'))
+    entry = version === 'gone' ? { state: 'none' } : await show($, path, way ?? ((await bytesOnly($)) ? 'bytes' : 'file'), version)
   } catch (error) {
     const isGone = /ENOENT|ENOTDIR|EACCES|EPERM/.test(String(error))
     entry = isGone || tries + 1 >= TRIES ? { state: 'none' } : { state: 'retry', tries: tries + 1 }
@@ -271,9 +319,9 @@ function bytesOnly($: EngineInterface): Promise<boolean> {
   })
 }
 
-async function show($: EngineInterface, path: string, way: Way): Promise<Entry> {
+async function show($: EngineInterface, path: string, way: Way, version: string): Promise<Entry> {
   const stat = await $.fs.stat(path)
-  if (stat.kind !== 'file' || stat.size === 0) return { state: 'none' }
+  if (stat.kind !== 'file' || stat.size === 0 || versionOf(stat) !== version) return { state: 'none' }
   let file = path
   let pixels = await headSize($, path)
   const isTooLarge = (size: Size) => stat.size > BYTES_MAX || Math.max(size.width, size.height) > BYTES_PIXELS_MAX
@@ -286,7 +334,8 @@ async function show($: EngineInterface, path: string, way: Way): Promise<Entry> 
   }
   if (way === 'file') {
     cellNow = await (cell ??= cellPixels($))
-    return { state: 'ready', source: { file, format: 'png' }, pixels, bytes: 0 }
+    // The generation tells the terminal a file written again under its name is a new picture.
+    return { state: 'ready', source: { file, format: 'png', generation: parseInt(nameOf(version).slice(0, 8), 16) }, pixels, bytes: 0 }
   }
   const { base64 } = (await $.fs.read(file, { as: 'bytes' })) as { base64: string }
   const bytes = decodedLength(base64)
