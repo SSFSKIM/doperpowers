@@ -38,7 +38,7 @@ Terms:
 - [x] (2026-12-16) M7 — the residue: reads that grow with history or fleet (component proofs; each fix flat, or its remaining scaling stated as inherent — a registration's and a known file's stat — or taken by M8 — a qualified say's per-seat-directory check, the start's joins before the baseline, the executor's RSS — as the design session ruled; Outcomes, M7).
 - [x] (2026-12-17) M8 — scale acceptance: Linux at full scale on GitHub-hosted runners (items 1, 3, 5, 6, 9–11 proved; item 2 met on Linux under the bar as the owner restated it on 2026-12-17, with the fixed part's mean at 1.35% against 1.5%; item 4's local, inbound and say bars not met, and kept as goals by the owner's ruling, with the redesigns as tickets); macOS measured up to 30 sessions, with no 300-session run by the owner's ruling (2026-12-19) and item 3's hot log at the bar there (#916), and the remote trace not proved (its plan and prerequisites recorded); levers tuned by measurement, each with its rollback (Outcomes, M8).
 - [ ] M9 — retire the old paths (after at least a week of soak on the owner's Mac with no rollback lever used).
-- [x] (2026-12-20) M10 — the threads status file: `daemon run` keeps each spawner's `list --spawned --json` answer for the threads mod, from facts, with a beat narrowed to the rows no local fact covers (the design session's ruling of 2026-12-20); the local fleet's quiet cost 0.011–0.016% of a core, the all-remote fleet's 0.20–0.21% recorded as ruled, its restructure #926 (Outcomes, M10).
+- [x] (2026-12-20) M10 — the threads status file: `daemon run` keeps each spawner's `list --spawned --json` answer for the threads mod, from facts, with a beat narrowed to the rows no local fact covers and a rolling pass bounding every other input to 300 s (the design session's rulings of 2026-12-20). The quiet cost at 10×10 is 0.045–0.058% of a core local, and 0.23% all-remote, recorded as ruled; the restructure is #926 (Outcomes, M10).
 
 ## Architecture & Binding Commitments
 
@@ -1019,9 +1019,10 @@ E7's freshness: what the row function crosses, and how each read is validated:
 - a project's log: through the member layer after `Logs.sync`;
 - seats and registrations: by stat key (`_SEAT_FILES`, the loop's signatures);
 - transcripts: through the transcript index, and the beat checks which copy each local row's session has and its stat key;
-- where a directory resolves: the loop's kept resolution, revalidated at its pass. A resolution read again owes every spawner (`resolutions_moved`).
+- where a directory resolves: the loop's kept resolution, revalidated at its pass. What a resolution read again changes (a project renamed, a remote moved) reaches the files by the rolling pass, within 300 s. A session the engine relocated owes every spawner at once.
+- anything else `rows()` reads that no fact names: the rolling pass, within 300 s (the design session's ruling of 2026-12-20).
 
-What it proved (`test_threads_status.py`, 21 cases; Linux on CI's runners):
+What it proved (`test_threads_status.py`, 28 cases; Linux on CI's runners):
 - **Equality.** After every step, the file equals both the direct `list --spawned --json` and the served one, the served path confirmed by the thin trace. The steps:
   - a spawn;
   - busy and idle;
@@ -1041,11 +1042,25 @@ What it proved (`test_threads_status.py`, 21 cases; Linux on CI's runners):
   - A request whose spawner is not a whole session id names no file.
 - **Writes.** A file is written only when its answer moved.
 - **The beat** (narrowed by the design session's ruling of 2026-12-20). It recomputes only the spawners with a remote row or a row from its request alone. With nothing moving there is no beat recompute and no transcript recompute (`Lifecycle`, `ProducerSteps`). With the waiter deaf, the coverage pass finds a request (`Coverage`).
+- **The rolling pass** (the design session's ruling of 2026-12-20). Every live spawner, and every one holding a file, is computed again within 300 s, in batches of a third of them (accepted by the design session the same day). A fake-clock case holds the bound at the default periods with facts landing off the beat (1, 2, 10 and 13 spawners), and holds the share to a fraction of the fleet per beat.
 - **E5.** A failed run stamps nothing, is retried whole at its pace, and stamps once it is current.
 - **Restart in place.** A new epoch, with every file written again.
 - **Mixed versions.** The tick loop leaves no mark (`TickLoop`). An older mod meeting a newer mark is the mod's side: not tested here, since M10 changes no mod.
 
-**Cost.** `tests/bench_threads_status.py`, 10 spawners of 10 threads, 200 events, a 120 s quiet window and then 20 fact-driven changes, on GitHub runners (`bench/sminos/m10-beat`, run 50583034112). "Before" is 66e45d748, the beat recomputing every spawner; "head" is the narrowed beat. "Local" means every thread is on this machine; "remote" means every thread is on another, the worst case for the beat.
+**Cost.** `tests/bench_threads_status.py`, 10 spawners of 10 threads, 200 events, a quiet window and then 20 fact-driven changes, on GitHub runners (`bench/sminos/m10-beat`). "Local" means every thread is on this machine; "remote" means every thread is on another, the worst case for the beat. The store also holds 50 old requests of sessions that are gone.
+
+**Final, as landed** (f10a607a3: the narrowed beat plus the rolling pass in batches of a third; a 300 s window, one rolling cycle; run 50595893982). The narrowed beat's own share is the "head" row of the table below, so the rolling pass's share is the difference:
+
+| run | quiet cost, all | of it, the narrowed beat | of it, the rolling pass | one fact-driven recompute |
+|---|---|---|---|---|
+| Linux local | 0.058% | 0.016% | about 0.042% (10 computations) | 14.1 ms |
+| macOS local | 0.045% | 0.011% | about 0.034% (10) | 9.5 ms |
+| Linux remote | 0.227% | 0.213% | about 0.014% (8) | 17.8 ms |
+| macOS remote | 0.233% | 0.197% | about 0.036% (8) | 14.4 ms |
+
+On a 300 s window of one cycle the runners varied by about half between runs of the same code (Linux local 0.033% and 0.051% for one earlier build), so these are the order of the cost, not its third digit. The design session's bar for the two parts together was about 0.05% at 10×10 local; macOS is under it, Linux slightly over. Taking the rolling share one spawner a beat measured 0.072% and 0.108% (local): each computation drew its project's view alone, and that draw is most of its cost. Batches let a run's computations share it. Further cost belongs to #926, by the design session's word.
+
+**The narrowed beat alone** (a 120 s window; run 50583034112). "Before" is 66e45d748, the beat recomputing every spawner; "head" is the narrowed beat, with no rolling pass.
 
 | run | per beat | share of a core | one fact-driven recompute |
 |---|---|---|---|
@@ -1059,8 +1074,8 @@ What it proved (`test_threads_status.py`, 21 cases; Linux on CI's runners):
 | macOS remote, head | 39.4 ms | 0.197% | 14.2 ms |
 
 On the MacBook (1-minute load 12–14), the full beat measured 466 ms before the memos and 337 ms after, about 2.3% and 1.7% of a core; that is what led to the narrowing.
-- **The local fleet meets the 0.05% target.** The all-remote fleet does not: 0.20–0.21%. The design session ruled to land with that figure recorded, and the restructure that removes it is #926.
-- **A fact-driven recompute costs 9–18 ms** and runs inside one of the loop's slices, between batches, never in a delivery. It scales with the members of the projects it draws, not with the spawner's threads: `rows()` draws whole project views to find a handful of rows. That is #926 too.
+- **The all-remote fleet costs 0.20–0.23%**, its beat recomputing every spawner that shows a remote row. The design session ruled to land with that figure recorded; the restructure that removes it is #926.
+- **A fact-driven recompute costs 9–18 ms** and runs in the loop's slices, between batches, never in a delivery. A slice is checked between spawners, so one step can run past SLICE (the bench's longest, 54 ms, a rolling batch). It scales with the members of the projects it draws, not with the spawner's threads: `rows()` draws whole project views to find a handful of rows. That is #926 too.
 
 **Review** (`doperpowers:review-code`, high).
 - **Round 1** (nine findings, all fixed):
@@ -1090,7 +1105,13 @@ On the MacBook (1-minute load 12–14), the full beat measured 466 ms before the
   
   Recorded rather than fixed: the beat's transcript lookup can answer from an index up to 5 s old, so a transcript copy can arrive one beat later (issue #89).
   
-  All three rounds found the same kind of thing: an input of `rows()` that no fact names. That raises a slow rolling recompute of every spawner, like the Task Board's, as the backstop for any such input. It was put to the design session, since it reopens the cost bar.
+  All three rounds found the same kind of thing: an input of `rows()` that no fact names. The producer does not own that function, so it cannot list all its inputs. The design session ruled the rolling pass in (E5's rolling backstop, as the Task Board's): such an input is now a bounded delay of 300 s at most, recorded in #89 unless it is a field on the pane's fast path. With the pass in, round 2's fix that owed every spawner when a resolution was read again was withdrawn, and a relocation alone still owes them.
+- **The rolling pass, medium** (one finding, fixed): the share's rounding, or a fact landing off the beat, could stretch the gap to 319 s. Each beat now also takes any spawner the next beat would find late, with a beat of headroom. The bench's per-reason counts are labelled as overlapping.
+- **The last two changes, medium** (withdrawing round 2's resolution hook; rolling only live spawners and files): correct, with one nit fixed. The test now asks `rolling()` itself which spawners it takes. The batching that followed was measured on the bench and checked by the fake-clock case, and not reviewed again.
+
+**An observation on the loop's resolutions** (one instrumented quiet run, `bench/sminos/m10-resolve`, run 50590676215).
+- An early bench count showed every spawner owed "by resolution" once in the window. The trace logged one event in 300 s: the designed whole revalidation at the tenth pass (`RESOLVE_WHOLE`). Nothing was dropped by signature and nothing was relocated, so the quiet loop wastes nothing. The count was that one revalidation times the 60 spawners the store named, 50 of them other sessions' old requests. That count also showed the rolling pass computing those 50 non-live spawners; it now takes only live spawners and ones holding a file.
+- What a quiet bench cannot show: `resolution_sig` keys a folder's `.git` by its stat key, mtime included, and git creates and removes `index.lock` there for most commands. On a working machine a checkout in use likely drops its resolution at every sweep, and each drop rereads every seat's and live session's evidence. This is read from the code, not measured; spike #927.
 
 Not proved, and limits:
 - **One recompute is not bounded by the slice** (#926). The slice is checked between spawners.
