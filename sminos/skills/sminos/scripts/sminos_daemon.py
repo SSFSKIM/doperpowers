@@ -3468,6 +3468,7 @@ def cmd_run(a):
         if not stop:
             # The tick keeps no Task Board status (M5): its mark withdrawn, so every mod runs `task status`.
             sminos.sibling_module("sminos_task_status").withdraw()
+            sminos.sibling_module("sminos_threads_status").withdraw()   # and no threads status (M10)
         while not stop:
             started, nudge = time.time(), nudged_at()
             watch.look(nudge)
