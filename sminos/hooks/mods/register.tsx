@@ -7,6 +7,7 @@ import { registerBridge } from './bridge'
 import { registerName } from './name'
 import { registerSheet, registerSheetBand } from './sheet'
 import { registerTaskAttribution, registerTaskBand, registerTasks } from './tasks'
+import { registerThreads, registerThreadsBand } from './threads'
 import { registerTools } from './tools'
 
 /**
@@ -35,11 +36,14 @@ export function register(on: On) {
   registerSheetBand(on)
   // The tasks' line, beneath the sheet's.
   registerTaskBand(on)
+  // The spawned threads' line, beneath the tasks'.
+  registerThreadsBand(on)
   registerAskBand(on)
   // Before the ask, so the sheet's hooks are the outer ones of each event: the
   // sheet handles what is its own and passes the rest on (sheet.tsx, I11).
   registerSheet(on)
   registerTasks(on)
+  registerThreads(on)
   registerAsk(on)
   registerAddress(on)
   registerName(on)
