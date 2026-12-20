@@ -719,8 +719,8 @@ describe('a recipient list or address in the wrong spelling', () => {
     )
   })
 
-  test("a model's SendMessage to an @ address or several becomes the engine's MessageAgent call in its loop; a bare name and the plugin's own call go to the engine", async () => {
-    type Hook = (...args: unknown[]) => Promise<unknown>
+  test('a SendMessage to an @ address or several is refused with the MessageAgent call to make; a bare name goes to the engine', async () => {
+    type Hook = (...args: unknown[]) => unknown
     let hook: Hook | undefined
     const on = ((event: string, a: unknown, b?: unknown) => {
       if (event === 'tool.call' && (a as { tool?: unknown })?.tool === SEND_MESSAGE_AGENT_TOOL) hook = b as Hook
@@ -729,61 +729,23 @@ describe('a recipient list or address in the wrong spelling', () => {
     registerTools(on)
     expect(hook).toBeDefined()
     const passed: unknown[] = []
-    const next = (plugin: string) => Object.assign(async (e: unknown) => (passed.push(e), { result: { success: true, message: 'engine' } }), { origin: { plugin } })
-    // The engine as it answers a plugin's MessageAgent call: its own checks (here `refuse`), then the tool's runner.
-    const engineWith = (proc: ProcAnswer[], refuse?: string) => {
-      const eng: ReturnType<typeof mockEngine> = mockEngine({
-        proc,
-        agentCall: () => ({ text: 'unused' }),
-      })
-      const inner = eng.$.agent.call
-      ;(eng.$.agent as { call: unknown }).call = async (args: { tool: string; input: Record<string, unknown>; agentId?: string }) => {
-        if (args.tool !== MESSAGE_AGENT_TOOL) return inner(args as never)
-        eng.calls.push(args)
-        if (refuse !== undefined) return { deny: refuse }
-        const r = await runMessageAgent(eng.$, { ...args.input, agentId: args.agentId })
-        return 'deny' in r && r.deny !== undefined ? { deny: r.deny } : { text: r.result as string }
-      }
-      return eng
-    }
+    const next = async (e: unknown) => (passed.push(e), { result: { success: true, message: 'engine' } })
+    const { $, runs, calls } = mockEngine()
+    const call = async (to: unknown) => (await hook!($, { tool: SEND_MESSAGE_AGENT_TOOL, to, message: 'hi' }, next)) as { deny?: string }
 
-    const peer = engineWith([{ exitCode: 0, stdout: report([A]) }])
-    const sent = (await hook!(peer.$, { tool: SEND_MESSAGE_AGENT_TOOL, to: A, message: 'hi', agentId: 'sub1', tool_use_id: 'toolu_s' }, next('engine'))) as { result: { success: boolean; message: string } }
-    // Dispatched as MessageAgent in the caller's loop, so the engine's checks govern it as they govern a MessageAgent call.
-    expect(peer.calls).toEqual([{ tool: MESSAGE_AGENT_TOOL, input: { to: A, message: 'hi' }, agentId: 'sub1' }])
-    expect(sent.result.success).toBe(true)
-    expect(sent.result.message).toContain(`${A} → `)
-    expect(sent.result.message).toContain('this went through MessageAgent')
+    expect((await call('@853a698e-9bd7-53d1-aac7-485721e01382/db51de23')).deny).toBe(
+      'SendMessage reaches local agents only. Call MessageAgent with { to: "@853a698e-9bd7-53d1-aac7-485721e01382/db51de23", message: <the same message> } instead.',
+    )
+    expect((await call(JSON.stringify([A, B]))).deny).toBe(
+      `SendMessage reaches local agents only. Call MessageAgent with { to: ["${A}","${B}"], message: <the same message> } instead.`,
+    )
+    expect((await call([A, 'lead'])).deny).toContain(`{ to: ["${A}","lead"], message`)
     expect(passed).toEqual([])
 
-    // The engine's refusal of that MessageAgent call (a deny rule, a hook, the classifier) is the SendMessage's refusal.
-    const denied = engineWith([], 'Permission to use MessageAgent has been denied.')
-    const d = (await hook!(denied.$, { tool: SEND_MESSAGE_AGENT_TOOL, to: A, message: 'hi' }, next('engine'))) as { deny: string }
-    expect(d.deny).toContain('Permission to use MessageAgent has been denied.')
-    expect(denied.runs).toEqual([])
-
-    const both = engineWith([{ exitCode: 0, stdout: report([A, B]) }])
-    await hook!(both.$, { tool: SEND_MESSAGE_AGENT_TOOL, to: JSON.stringify([A, B]), message: 'hi' }, next('engine'))
-    expect(both.runs[0]!.argv.filter((a, i, all) => all[i - 1] === '--to')).toEqual([A, B])
-
-    const nobody = engineWith([{ exitCode: 4, stdout: JSON.stringify({ recipients: [{ to: '@nobody', status: null, failed: true, reason: 'no member @nobody' }], recorded: [], copies: [], notes: [], nothing_sent: true }) + '\n' }])
-    expect(((await hook!(nobody.$, { tool: SEND_MESSAGE_AGENT_TOOL, to: '@nobody', message: 'hi' }, next('engine'))) as { deny: string }).deny).toContain('no member @nobody')
-
-    // Nothing confirmed: success false, said uncertain.
-    const thrown = engineWith([new Error('timed out')])
-    const u = (await hook!(thrown.$, { tool: SEND_MESSAGE_AGENT_TOOL, to: [A], message: 'hi' }, next('engine'))) as { result: { success: boolean; message: string } }
-    expect(u.result.success).toBe(false)
-    expect(u.result.message).toMatch(/^Outcome uncertain/)
-    const partialExit = engineWith([{ exitCode: 5, stdout: report([A]) }])
-    const p5 = (await hook!(partialExit.$, { tool: SEND_MESSAGE_AGENT_TOOL, to: A, message: 'hi' }, next('engine'))) as { result: { success: boolean } }
-    expect(p5.result.success).toBe(false)
-
-    const local = mockEngine()
-    await hook!(local.$, { tool: SEND_MESSAGE_AGENT_TOOL, to: 'lead', message: 'hi' }, next('engine'))
-    await hook!(local.$, { tool: SEND_MESSAGE_AGENT_TOOL, to: A, message: 'hi' }, next('sminos'))
-    expect(passed.length).toBe(2)
-    expect(local.runs).toEqual([])
-    expect(local.calls).toEqual([])
+    await call('lead')
+    expect(passed.length).toBe(1)
+    expect(runs).toEqual([])
+    expect(calls).toEqual([])
   })
 })
 

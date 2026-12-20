@@ -34,9 +34,9 @@ import { runCli } from './run'
  *   and `resume-agent.ts` alias handling).
  * - `tool.offer` hides `SpawnThread` and `StopThread` from built-in `Explore` / `Plan` loops.
  * - `tool.describe` names `MessageAgent` where native `Agent`'s text names `SendMessage`.
- * - A model's own `SendMessage` to an @ address or several recipients (engines that still let it call SendMessage)
- *   becomes the engine's MessageAgent call in its loop, checked as one (`tool.call`, `rerouteSendMessage`), and
- *   SendMessage's text points sminos sends at MessageAgent (`tool.describe`).
+ * - A model's own `SendMessage` to an @ address or several recipients (engines that still let it call SendMessage) is
+ *   refused at `tool.call` with the MessageAgent call to make instead, and SendMessage's text points sminos sends at
+ *   MessageAgent (`tool.describe`).
  * - `classic.SessionStart` attaches `sminos_tools: true` so `sminos guide` teaches these tools.
  * - Every `tool.run` hook carries a `.catch` handler that fails closed with `{ deny }`.
  */
@@ -391,43 +391,14 @@ function sayResult(r: { exitCode: number; stdout: string; stderr: string }): { k
 
 const SEND_MESSAGE_NOTE =
   'For sminos @ addresses (a thread, a channel, a `[sminos chat …]` frame\'s reply tag), broadcasts and logs, use MessageAgent; an @ address given here is delivered as MessageAgent would deliver it.'
-const SENT_AS_MESSAGE_AGENT = '(SendMessage reaches local agents only; this went through MessageAgent, the tool for @ addresses and several recipients.)'
-
 /**
- * What became of a SendMessage rerouted through MessageAgent, which the engine's MessageAgent call answers only as text:
- * the runner settles the entry its caller opened, by loop and body. `sent` all delivered; `partial` some delivered and
- * the rest refused; `uncertain` nothing confirmed for some. A refused call is answered `{ deny }`.
+ * The refusal of a model's SendMessage to sminos recipients, naming the MessageAgent call to make instead: the engine's
+ * SendMessage takes one local name. The recipients are given as MessageAgent takes them (a list as an array).
  */
-type RerouteVerdict = 'sent' | 'partial' | 'uncertain'
-const reroutes = new Map<string, RerouteVerdict | null>()
-const rerouteKey = (agentId: string | undefined, body: string) => `${agentId ?? ''}\u0000${body}`
-function settleReroute(agentId: string | undefined, body: string, verdict: RerouteVerdict) {
-  const key = rerouteKey(agentId, body)
-  if (reroutes.has(key)) reroutes.set(key, verdict)
-}
-
-/**
- * A model's SendMessage to sminos recipients, sent as the engine's MessageAgent call in the caller's loop, so the hooks,
- * the permission check and auto mode's classifier govern it exactly as a MessageAgent call; the answer in SendMessage's
- * shape, `success` false unless something was confirmed delivered.
- */
-export async function rerouteSendMessage($: EngineInterface, e: { to?: unknown; message?: unknown; agentId?: string }) {
-  const body = typeof e.message === 'string' ? e.message : ''
-  const key = rerouteKey(e.agentId, body)
-  reroutes.set(key, null)
-  let verdict: RerouteVerdict = 'uncertain'
-  let call
-  try {
-    call = await $.agent.call({ tool: MESSAGE_AGENT_TOOL, input: { to: e.to, message: e.message }, ...(e.agentId !== undefined ? { agentId: e.agentId } : {}) })
-  } finally {
-    verdict = reroutes.get(key) ?? 'uncertain'
-    reroutes.delete(key)
-  }
-  if (call.deny !== undefined) return { deny: `${call.deny}\n${SENT_AS_MESSAGE_AGENT}` }
-  const text = call.text ?? (typeof call.result === 'string' ? call.result : JSON.stringify(call.result))
-  if (call.isError) return { deny: `${text}\n${SENT_AS_MESSAGE_AGENT}` }
-  const message = verdict === 'uncertain' ? `Outcome uncertain; inspect the log before resending.\n${text}` : text
-  return { result: { success: verdict !== 'uncertain', message: `${message}\n${SENT_AS_MESSAGE_AGENT}` } }
+export function sendMessageRefusal(to: unknown): string {
+  const listed = jsonList(to) ?? (Array.isArray(to) ? to : undefined)
+  const shown = JSON.stringify(listed ?? (typeof to === 'string' ? to.trim() : to))
+  return `SendMessage reaches local agents only. Call MessageAgent with { to: ${shown}, message: <the same message> } instead.`
 }
 
 /** Whether a SendMessage `to` names more than one local agent's bare name: an @ address, an array, or a JSON array string. */
@@ -521,13 +492,11 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
         })
         const res = sayResult(r)
         noteDelivery(e.tool_use_id, sayOutcomes([normalized[0]!], res.text, res.kind), res.kind === 'partial')
-        if (res.kind !== 'deny') settleReroute(e.agentId, body, res.kind === 'partial' ? 'uncertain' : 'sent')
         return res.kind === 'deny' ? { deny: res.text } : { result: res.text }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         const effect = special.kind === 'broadcast' ? 'The broadcast may already have been delivered' : 'The note may already have been recorded'
         noteDelivery(e.tool_use_id, sayOutcomes([normalized[0]!], msg, 'thrown'), true)
-        settleReroute(e.agentId, body, 'uncertain')
         return { result: `Outcome uncertain: ${msg}. ${effect}. Inspect the log before retrying.` }
       }
     }
@@ -704,7 +673,6 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
   if (okLines.length === 0 && !uncertain) {
     return { deny: errLines.join('\n') || 'MessageAgent failed: nothing was sent.' }
   }
-  settleReroute(e.agentId, body, uncertain ? 'uncertain' : errLines.length > 0 ? 'partial' : 'sent')
   const label = uncertain ? 'failed or uncertain' : 'failed'
   const all = [...okLines, ...errLines.map((l) => `${label}: ${l}`)]
   return { result: all.join('\n') }
@@ -954,18 +922,12 @@ export function registerTools(on: On) {
   // call left such a loop with no way to send (a nested subagent's search found SendMessage, never MessageAgent).
   on('tool.offer', { tool: SEND_MESSAGE_AGENT_TOOL }, (_$, e) => ({ isOffered: e.for === 'call' }))
 
-  // A model's SendMessage to an @ address, or to several, becomes the engine's MessageAgent call in its loop (the
-  // permission check and classifier run on that call): the engine's SendMessage takes one local name, and Claude Code's
-  // own frame around a peer's message says to reply with SendMessage. Here at tool.call, as the engine's SendMessage
-  // refuses an @ address before a later stage. A bare name, and MessageAgent's own local delivery (this plugin's
-  // call, never an @ address), go on to the engine.
-  on('tool.call', { tool: SEND_MESSAGE_AGENT_TOOL }, async ($, e, next) => {
-    const input = e as unknown as MessageAgentInput
-    if (next.origin.plugin !== 'engine' || !peerBound(input.to)) {
-      return next(e)
-    }
-    return rerouteSendMessage($, { to: input.to, message: input.message, agentId: e.agentId })
-  })
+  // A SendMessage to an @ address, or to several, is refused with the MessageAgent call to make: the engine's SendMessage
+  // takes one local name, and Claude Code's own frame around a peer's message says to reply with SendMessage. A bare
+  // name goes on to the engine, MessageAgent's own local delivery included.
+  on('tool.call', { tool: SEND_MESSAGE_AGENT_TOOL }, (_$, e, next) =>
+    peerBound((e as unknown as MessageAgentInput).to) ? { deny: sendMessageRefusal((e as unknown as MessageAgentInput).to) } : next(e),
+  )
 
   // Hide SpawnThread and StopThread from built-in read-only Explore / Plan loops.
   on('tool.offer', { tool: new RegExp(`^(?:${SPAWN_THREAD_TOOL}|${STOP_THREAD_TOOL})$`) }, (_$, e, next) =>
