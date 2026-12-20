@@ -32,6 +32,10 @@ export const MAX_COLUMNS = 60
 export const MAX_ROWS = 20
 /** Decoded PNG bytes one drawing may carry, the engine's bound for one tree's Images. */
 export const BYTES_MAX = 2 * 1024 * 1024
+/** Decoded PNG bytes kept across drawings, for the rows on screen. */
+const RETAINED_MAX = 32 * 1024 * 1024
+/** The longest side a PNG sent as bytes may have: a desktop draws its `alt` past it. */
+const BYTES_PIXELS_MAX = 4096
 /** The longest side a converted picture keeps, in pixels: as a file the terminal reads, and as bytes. */
 const FILE_SIDE = 1600
 const BYTES_SIDE = 1024
@@ -42,22 +46,17 @@ const CELL = { width: 8, height: 16 } as const
 /** How often a probe cut short (a redraw, a reload) is tried again before the path is given up. */
 const TRIES = 3
 
-/** Inline code and fences, where a link is text and not a link. */
-const CODE = /(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\1[ \t]*(?:\n|$)|$)|(`+)[^`]*?\2/g
 /** A link to an absolute path or a `file:///` URL, with or without the `!` of an image. */
 const LINK = /(?<!\\)(!?)\[([^[\]\n]*)\]\(((?:\/|file:\/\/\/)(?:[^()\s]|\([^()\s]*\))*)\)/g
 
 export type ImageLink = { path: string; alt: string }
 
-/** The local image files a block links, in order, each once; none inside code. */
-export function imageLinks(block: string): ImageLink[] {
-  const code: [number, number][] = []
-  for (const match of block.matchAll(CODE)) code.push([match.index, match.index + match[0].length])
-  const inCode = (at: number) => code.some(([start, end]) => at >= start && at < end)
+/** The local image files a block links, in order, each once; none where `inCode` says a link is code (the view's `insideCode`). */
+export function imageLinks(block: string, inCode: (offset: number) => boolean): ImageLink[] {
   const seen = new Set<string>()
   const links: ImageLink[] = []
   for (const match of block.matchAll(LINK)) {
-    if (inCode(match.index)) continue
+    if (inCode(match.index) || inCode(match.index + match[0].length - 1)) continue
     const path = pathOf(match[3] as string)
     if (path === undefined || !IMAGE_EXT.test(path) || seen.has(path)) continue
     seen.add(path)
@@ -157,17 +156,39 @@ type Entry =
 const known = new Map<string, Entry>()
 /** The terminal's cell in pixels, once asked; undefined where it said none. */
 let cell: Promise<Size | undefined> | undefined
-/** Whether this process draws to a terminal that cannot read its paths (tmux, ssh), once asked. */
-let isRemote: Promise<boolean> | undefined
-/** Whether the cache was pruned in this module's life. */
-let isPruned = false
+/** Whether this process draws to a terminal that takes bytes alone (tmux, ssh, iTerm2), once known. */
+let isBytesOnly: Promise<boolean> | undefined
+/** The cache's pruning in this module's life, which every lookup waits on so none takes a file it removes. */
+let pruned: Promise<void> | undefined
+/** Decoded PNG bytes the entries hold together, at most `RETAINED_MAX`. */
+let retained = 0
 
 /** Forgets what is known, for a test. */
 export function forgetImages() {
   known.clear()
   cell = undefined
-  isRemote = undefined
-  isPruned = false
+  isBytesOnly = undefined
+  pruned = undefined
+  retained = 0
+}
+
+/**
+ * Keeps an entry, the oldest held bytes let go (asked again when next drawn)
+ * while the bytes kept pass `RETAINED_MAX`.
+ */
+function keep(key: string, entry: Entry) {
+  const old = known.get(key)
+  if (old?.state === 'ready') retained -= old.bytes
+  known.delete(key)
+  known.set(key, entry)
+  if (entry.state !== 'ready' || entry.bytes === 0) return
+  retained += entry.bytes
+  for (const [other, held] of known) {
+    if (retained <= RETAINED_MAX) break
+    if (other === key || held.state !== 'ready' || held.bytes === 0) continue
+    known.delete(other)
+    retained -= held.bytes
+  }
 }
 
 /**
@@ -176,9 +197,15 @@ export function forgetImages() {
  * surfaces draw the `alt` alone, which the link already says. `budget` is the
  * bytes left in this drawing, spent by each picture sent as bytes.
  */
-export function blockImages<E extends RenderInput | PluginRenderInput>($: EngineInterface, e: E, block: string, budget: { bytes: number }): RenderElement[] {
+export function blockImages<E extends RenderInput | PluginRenderInput>(
+  $: EngineInterface,
+  e: E,
+  block: string,
+  inCode: (offset: number) => boolean,
+  budget: { bytes: number },
+): RenderElement[] {
   if (e.surface !== 'terminal' && e.surface !== 'desktop') return []
-  const links = imageLinks(block)
+  const links = imageLinks(block, inCode)
   if (links.length === 0) return []
   const { Box, Image } = $.ui.resolve(e) as unknown as Elements['terminal']
   const viewport = 'viewport' in e ? e.viewport : undefined
@@ -189,7 +216,7 @@ export function blockImages<E extends RenderInput | PluginRenderInput>($: Engine
     const key = `${way}:${link.path}`
     const entry = known.get(key)
     if (entry === undefined || entry.state === 'retry') {
-      known.set(key, { state: 'pending', tries: entry?.state === 'retry' ? entry.tries : 0 })
+      keep(key, { state: 'pending', tries: entry?.state === 'retry' ? entry.tries : 0 })
       $.clock.after(0, () => void probe($, key, link.path, way === 'terminal' ? undefined : 'bytes'))
       continue
     }
@@ -219,20 +246,29 @@ export async function probe($: EngineInterface, key: string, path: string, way?:
   const tries = pending?.state === 'pending' ? pending.tries : 0
   let entry: Entry
   try {
-    entry = await show($, path, way ?? ((await (isRemote ??= remote($))) ? 'bytes' : 'file'))
+    entry = await show($, path, way ?? ((await bytesOnly($)) ? 'bytes' : 'file'))
   } catch (error) {
     const isGone = /ENOENT|ENOTDIR|EACCES|EPERM/.test(String(error))
     entry = isGone || tries + 1 >= TRIES ? { state: 'none' } : { state: 'retry', tries: tries + 1 }
     $.ui.log(`to-human: the picture at ${path} could not be read (${String(error)})`, { to: 'debug' })
   }
-  known.set(key, entry)
+  keep(key, entry)
   $.ui.invalidate('ui.render')
 }
 
-/** Whether the terminal cannot read this machine's paths: inside tmux, or over ssh. */
-async function remote($: EngineInterface): Promise<boolean> {
-  const [tmux, ssh] = await Promise.all([$.env.get('TMUX'), $.env.get('SSH_CONNECTION')])
-  return (tmux ?? '') !== '' || (ssh ?? '') !== ''
+/**
+ * Whether the terminal takes a picture as bytes alone: inside tmux and over
+ * ssh, where it cannot read this machine's paths, and in iTerm2, which
+ * reads none. Asked again after a read that failed.
+ */
+function bytesOnly($: EngineInterface): Promise<boolean> {
+  isBytesOnly ??= Promise.all([$.env.get('TMUX'), $.env.get('SSH_CONNECTION'), $.env.get('TERM_PROGRAM')]).then(
+    ([tmux, ssh, program]) => (tmux ?? '') !== '' || (ssh ?? '') !== '' || program === 'iTerm.app',
+  )
+  return isBytesOnly.catch((error: unknown) => {
+    isBytesOnly = undefined
+    throw error
+  })
 }
 
 async function show($: EngineInterface, path: string, way: Way): Promise<Entry> {
@@ -240,7 +276,8 @@ async function show($: EngineInterface, path: string, way: Way): Promise<Entry> 
   if (stat.kind !== 'file' || stat.size === 0) return { state: 'none' }
   let file = path
   let pixels = await headSize($, path)
-  if (pixels === undefined || (way === 'bytes' && stat.size > BYTES_MAX)) {
+  const isTooLarge = (size: Size) => stat.size > BYTES_MAX || Math.max(size.width, size.height) > BYTES_PIXELS_MAX
+  if (pixels === undefined || (way === 'bytes' && isTooLarge(pixels))) {
     const converted = await convert($, path, `${path}|${stat.size}|${stat.mtimeMs}|${way}`, way === 'bytes' ? BYTES_SIDE : FILE_SIDE)
     if (converted === undefined) return { state: 'none' }
     file = converted
@@ -275,10 +312,7 @@ async function convert($: EngineInterface, path: string, name: string, side: num
   const [configured, home] = await Promise.all([$.env.get('CLAUDE_CONFIG_DIR'), $.env.get('HOME')])
   const dir = `${configured || `${home}/.claude`}/to-human/images`
   const out = `${dir}/${nameOf(name)}.png`
-  if (!isPruned) {
-    isPruned = true
-    void prune($, dir)
-  }
+  await (pruned ??= prune($, dir))
   if (await $.fs.exists(out)) return out
   const script = 'mkdir -p "$1" && command -v sips >/dev/null && sips -s format png -Z "$4" "$2" --out "$3.part" >/dev/null 2>&1 && mv -f "$3.part" "$3"'
   try {

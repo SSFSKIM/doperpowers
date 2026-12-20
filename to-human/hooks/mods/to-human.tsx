@@ -53,7 +53,7 @@ const GLUED: Fences = {
   close: new RegExp(String.raw`^[ \t]*(\x60{3,}|~{3,})[ \t]*(${MARK_TAGS})$`),
 }
 
-function codeRegions(text: string): CodeRegion[] {
+export function codeRegions(text: string): CodeRegion[] {
   return regionsOf(text, STRICT)
 }
 
@@ -111,7 +111,7 @@ function inlineSpans(text: string, start: number, end: number, regions: CodeRegi
 }
 
 // Whether an offset lies in one of `codeRegions`' regions (binary search over the ordered, disjoint regions).
-const insideCode = (regions: readonly CodeRegion[]) => (offset: number): boolean => {
+export const insideCode = (regions: readonly CodeRegion[]) => (offset: number): boolean => {
   let low = 0
   let high = regions.length - 1
   while (low <= high) {
@@ -2151,7 +2151,7 @@ function markdownBody<E extends RenderInput | PluginRenderInput>(
   return (
     <Box flexDirection="column">
       {markdownBlocks(body).flatMap((block, j) => {
-        const pictures = blockImages($, e, block, budget)
+        const pictures = block.includes('](') ? blockImages($, e, block, insideCode(codeRegions(block)), budget) : []
         if (e.surface !== 'terminal') return [<Markdown text={block} />, ...pictures]
         const { text, targets } = fileLinks(block)
         return [

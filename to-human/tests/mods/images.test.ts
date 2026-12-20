@@ -2,7 +2,10 @@ import type { EngineInterface } from 'claude-code'
 import { describe, expect, test, tier } from 'claude-code/testing'
 
 import { BYTES_MAX, MAX_COLUMNS, blockImages, decodedLength, fitCells, forgetImages, fromBase64, imageLinks, nameOf, pngSize } from '../../hooks/mods/images'
-import { fileLinks } from '../../hooks/mods/to-human'
+import { codeRegions, fileLinks, insideCode } from '../../hooks/mods/to-human'
+
+const links = (block: string) => imageLinks(block, insideCode(codeRegions(block)))
+const NO_CODE = () => false
 
 declare const setTimeout: (callback: (value?: unknown) => void, ms: number) => unknown
 
@@ -34,7 +37,8 @@ function png(width: number, height: number, extra = 8): Uint8Array {
 type Rig = { $: EngineInterface; invalidated: () => number; runs: string[][]; flush: () => Promise<void> }
 
 /** A `$` over an in-memory disk: `files` by path, the environment, and whether `sips` works (it writes a 100×50 PNG). */
-function rig(files: Map<string, Uint8Array>, env: Record<string, string> = {}, sips = true, cell?: { width: number; height: number }): Rig {
+function rig(files: Map<string, Uint8Array>, env: Record<string, string> = {}, sips = true, cell?: { width: number; height: number }, envFails = 0): Rig {
+  let failures = envFails
   let invalidations = 0
   const runs: string[][] = []
   const timers: (() => void)[] = []
@@ -55,7 +59,15 @@ function rig(files: Map<string, Uint8Array>, env: Record<string, string> = {}, s
       list: async () => [],
       remove: async () => {},
     },
-    env: { get: async (name: string) => env[name] },
+    env: {
+      get: async (name: string) => {
+        if (failures > 0) {
+          failures--
+          throw new Error('env.get refused')
+        }
+        return env[name]
+      },
+    },
     process: {
       run: async (argv: string[]) => {
         runs.push(argv)
@@ -91,13 +103,15 @@ describe('which links draw a picture', () => {
       'See ![shot](/tmp/a.png) and [the chart](/tmp/b.JPG#L3), [notes](/tmp/c.md), [web](https://x.dev/d.png),',
       '[encoded](file:///tmp/My%20Shot.webp), `[raw](/tmp/e.png)` and [](/tmp/f.heic), again [dup](/tmp/a.png).',
     ].join('\n')
-    expect(imageLinks(block)).toEqual([
+    expect(links(block)).toEqual([
       { path: '/tmp/a.png', alt: 'shot' },
       { path: '/tmp/b.JPG', alt: 'the chart' },
       { path: '/tmp/My Shot.webp', alt: 'encoded' },
       { path: '/tmp/f.heic', alt: 'f.heic' },
     ])
-    expect(imageLinks('```\n[x](/tmp/a.png)\n```')).toEqual([])
+    expect(links('```\n[x](/tmp/a.png)\n```')).toEqual([])
+    // An empty fence closed before the link leaves it a link.
+    expect(links('~~~md\n~~~\n[x](/tmp/a.png)').map((link) => link.path)).toEqual(['/tmp/a.png'])
   })
 
   test("an image's `!` is dropped from the file link the terminal draws", () => {
@@ -131,10 +145,10 @@ describe('drawing', () => {
   test('a PNG draws by its path on a local terminal once probed, sized by the cell, without sips', async () => {
     forgetImages()
     const r = rig(new Map([['/tmp/a.png', png(1600, 800)]]), {}, true, { width: 10, height: 20 })
-    expect(blockImages(r.$, terminal, '![shot](/tmp/a.png)', { bytes: BYTES_MAX })).toEqual([])
+    expect(blockImages(r.$, terminal, '![shot](/tmp/a.png)', NO_CODE, { bytes: BYTES_MAX })).toEqual([])
     await r.flush()
     expect(r.invalidated()).toBe(1)
-    const drawn = imagesIn(blockImages(r.$, terminal, '![shot](/tmp/a.png)', { bytes: BYTES_MAX }))
+    const drawn = imagesIn(blockImages(r.$, terminal, '![shot](/tmp/a.png)', NO_CODE, { bytes: BYTES_MAX }))
     expect(drawn).toEqual([{ source: { file: '/tmp/a.png', format: 'png' }, columns: MAX_COLUMNS, rows: 15, alt: 'shot' }])
     expect(r.runs).toEqual([])
   })
@@ -144,9 +158,9 @@ describe('drawing', () => {
     const files = new Map([['/tmp/a.png', png(200, 100)], ['/tmp/b.jpg', new Uint8Array([0xff, 0xd8, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])]])
     const r = rig(files, { TMUX: '/tmp/tmux-1/default,1,0', HOME: '/home/u' })
     const block = '[a](/tmp/a.png) [b](/tmp/b.jpg)'
-    blockImages(r.$, terminal, block, { bytes: BYTES_MAX })
+    blockImages(r.$, terminal, block, NO_CODE, { bytes: BYTES_MAX })
     await r.flush()
-    const drawn = imagesIn(blockImages(r.$, terminal, block, { bytes: BYTES_MAX }))
+    const drawn = imagesIn(blockImages(r.$, terminal, block, NO_CODE, { bytes: BYTES_MAX }))
     expect(drawn.map((image) => Object.keys(image.source as object))).toEqual([['png'], ['png']])
     expect(r.runs.length).toBe(1)
     expect(r.runs[0]![5]).toBe('/tmp/b.jpg')
@@ -157,25 +171,54 @@ describe('drawing', () => {
     forgetImages()
     const r = rig(new Map([['/tmp/a.png', png(200, 100, 1000)], ['/tmp/b.png', png(200, 100, 1000)]]), { TMUX: 'x' })
     const block = '[a](/tmp/a.png) [b](/tmp/b.png)'
-    blockImages(r.$, terminal, block, { bytes: BYTES_MAX })
+    blockImages(r.$, terminal, block, NO_CODE, { bytes: BYTES_MAX })
     await r.flush()
-    expect(imagesIn(blockImages(r.$, terminal, block, { bytes: 1500 })).map((image) => image.alt)).toEqual(['a'])
+    expect(imagesIn(blockImages(r.$, terminal, block, NO_CODE, { bytes: 1500 })).map((image) => image.alt)).toEqual(['a'])
   })
 
   test('a missing file, or a picture sips cannot convert, draws nothing and is not asked again', async () => {
     forgetImages()
     const r = rig(new Map([['/tmp/b.webp', new Uint8Array(30)]]), {}, false)
     const block = '[gone](/tmp/gone.png) [b](/tmp/b.webp)'
-    blockImages(r.$, terminal, block, { bytes: BYTES_MAX })
+    blockImages(r.$, terminal, block, NO_CODE, { bytes: BYTES_MAX })
     await r.flush()
-    expect(imagesIn(blockImages(r.$, terminal, block, { bytes: BYTES_MAX }))).toEqual([])
+    expect(imagesIn(blockImages(r.$, terminal, block, NO_CODE, { bytes: BYTES_MAX }))).toEqual([])
     await r.flush()
     expect(r.runs.length).toBe(1)
+  })
+
+  test('iTerm2, which reads no path, gets bytes', async () => {
+    forgetImages()
+    const r = rig(new Map([['/tmp/a.png', png(200, 100)]]), { TERM_PROGRAM: 'iTerm.app' })
+    blockImages(r.$, terminal, '[a](/tmp/a.png)', NO_CODE, { bytes: BYTES_MAX })
+    await r.flush()
+    expect(imagesIn(blockImages(r.$, terminal, '[a](/tmp/a.png)', NO_CODE, { bytes: BYTES_MAX })).map((image) => Object.keys(image.source as object))).toEqual([['png']])
+  })
+
+  test('the desktop gets a PNG over 4096 pixels a side downscaled, however small its file', async () => {
+    forgetImages()
+    const r = rig(new Map([['/tmp/wide.png', png(5120, 1440)]]), { HOME: '/home/u' })
+    const desktop = { ...(terminal as object), surface: 'desktop' } as never
+    blockImages(r.$, desktop, '[w](/tmp/wide.png)', NO_CODE, { bytes: BYTES_MAX })
+    await r.flush()
+    const [image] = imagesIn(blockImages(r.$, desktop, '[w](/tmp/wide.png)', NO_CODE, { bytes: BYTES_MAX }))
+    expect(r.runs.length).toBe(1)
+    expect(image?.source).toEqual({ png: toBase64(png(100, 50)) })
+  })
+
+  test('a failed read of the environment is asked again on the next draw', async () => {
+    forgetImages()
+    const r = rig(new Map([['/tmp/a.png', png(200, 100)]]), {}, true, undefined, 3)
+    blockImages(r.$, terminal, '[a](/tmp/a.png)', NO_CODE, { bytes: BYTES_MAX })
+    await r.flush()
+    expect(imagesIn(blockImages(r.$, terminal, '[a](/tmp/a.png)', NO_CODE, { bytes: BYTES_MAX }))).toEqual([])
+    await r.flush()
+    expect(imagesIn(blockImages(r.$, terminal, '[a](/tmp/a.png)', NO_CODE, { bytes: BYTES_MAX })).map((image) => image.source)).toEqual([{ file: '/tmp/a.png', format: 'png' }])
   })
 
   test('VS Code and the mobile apps draw nothing extra', () => {
     forgetImages()
     const r = rig(new Map([['/tmp/a.png', png(10, 10)]]))
-    expect(blockImages(r.$, { ...(terminal as object), surface: 'vscode' } as never, '[a](/tmp/a.png)', { bytes: BYTES_MAX })).toEqual([])
+    expect(blockImages(r.$, { ...(terminal as object), surface: 'vscode' } as never, '[a](/tmp/a.png)', NO_CODE, { bytes: BYTES_MAX })).toEqual([])
   })
 })
