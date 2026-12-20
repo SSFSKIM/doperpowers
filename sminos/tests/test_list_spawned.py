@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 CLI = Path(__file__).resolve().parents[1] / "skills/sminos/scripts/sminos.py"
@@ -122,6 +123,91 @@ class ListSpawned(unittest.TestCase):
                            text=True, capture_output=True)
         self.assertEqual(r.returncode, 2)
         self.assertIn("inside a session", r.stderr)
+
+
+class Memos(unittest.TestCase):
+    """In one process, as `daemon run` asks for every spawner's rows at each beat (sminos_threads_status): what
+    sminos_spawned keeps between calls is answered again once its file moved, and stays bounded by what is there."""
+
+    def setUp(self):
+        sys.path.insert(0, str(CLI.parent))
+        import sminos_spawned
+        self.S = sminos_spawned
+        self.home = Path(tempfile.mkdtemp(prefix="sminos-memo-"))
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(self.home)]))
+        env = unittest.mock.patch.dict(os.environ, {"SMINOS_HOME": str(self.home)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.S._REQUESTS.clear()
+        self.S._SAYS.clear()
+
+    def say(self, path, to, text, seq):
+        with open(path, "a") as f:
+            f.write(json.dumps({"ts": "2026-12-20T10:00:%02d.000Z" % seq, "writer": "h/" + CALLER, "seq": seq,
+                                "kind": "say", "to": [{"session": to}], "text": text}) + "\n")
+
+    def test_a_say_appended_after_a_kept_answer_is_the_next_answer(self):
+        path = self.home / "w.jsonl"
+        with open(path, "w") as f:
+            f.write(json.dumps({"ts": "2026-12-20T09:00:00.000Z", "writer": "h/" + CALLER, "seq": 1,
+                                "kind": "state", "state": "idle"}) + "\n")
+        self.assertIsNone(self.S._says_to(str(path), CALLER, REVIEWER), "none yet, and that kept")
+        self.say(path, REVIEWER, "first", 2)
+        self.assertEqual(self.S._says_to(str(path), CALLER, REVIEWER)["text"], "first")
+        self.say(path, OTHER, "to another", 3)
+        self.assertEqual(self.S._says_to(str(path), CALLER, REVIEWER)["text"], "first")
+        self.say(path, REVIEWER, "second", 4)
+        self.assertEqual(self.S._says_to(str(path), CALLER, REVIEWER)["text"], "second")
+
+    def test_the_requests_kept_are_the_store_as_it_is(self):
+        store = self.home / "spawns"
+        store.mkdir()
+        for cycle in range(20):
+            rids = ["%016x" % (cycle * 10 + i) for i in range(5)]
+            for rid in rids:
+                (store / (rid + ".json")).write_text(json.dumps(
+                    {"id": rid, "created": cycle, "session": CALLER,
+                     "outcome": {"outcome": "started", "session": REVIEWER}}))
+            self.assertEqual(len(self.S.spawn_requests(CALLER)), 5)
+            for rid in rids:
+                (store / (rid + ".json")).unlink()   # pruned
+        self.assertEqual(self.S.spawn_requests(CALLER), [])
+        self.assertEqual(self.S._REQUESTS, {}, "nothing kept of a pruned request")
+
+    def test_a_request_rewritten_is_read_again(self):
+        store = self.home / "spawns"
+        store.mkdir()
+        path = store / "aaaaaaaaaaaaaaaa.json"
+        path.write_text(json.dumps({"id": "a", "created": 1, "session": CALLER, "outcome": None}))
+        self.assertEqual(self.S.spawn_requests(CALLER), [])
+        tmp = store / ".tmp-x"
+        tmp.write_text(json.dumps({"id": "a", "created": 1, "session": CALLER,
+                                   "outcome": {"outcome": "started", "session": REVIEWER}}))
+        os.replace(tmp, path)   # settled, as write_json settles one
+        self.assertEqual([o["session"] for _, o in self.S.spawn_requests(CALLER)], [REVIEWER])
+
+    def test_a_listing_is_taken_once_a_call_and_a_stream_made_since_is_seen_by_the_next(self):
+        log = self.home / "log"
+        log.mkdir()
+        project = unittest.mock.Mock(id="p")
+        with unittest.mock.patch.object(self.S.sminos, "writer_path",
+                                        lambda p, w: str(log / (w.replace("/", ".") + ".jsonl"))):
+            self.say(log / ("h.%s.jsonl" % CALLER), REVIEWER, "plain", 1)
+            listed = self.S.log_listings([project])
+            self.assertEqual(self.S.exchange(CALLER, "h", REVIEWER, "h", [project], listed)["text"], "plain")
+            self.assertEqual(self.S.exchange(CALLER, "h", REVIEWER, "h", [project]),
+                             self.S.exchange(CALLER, "h", REVIEWER, "h", [project], listed), "the same answer")
+            self.say(log / ("h.%s~d1g35t.jsonl" % CALLER), REVIEWER, "through the audience stream", 2)
+            self.assertEqual(self.S.exchange(CALLER, "h", REVIEWER, "h", [project], self.S.log_listings([project]))
+                             ["text"], "through the audience stream")
+
+    def test_the_says_kept_are_bounded(self):
+        path = self.home / "w.jsonl"
+        self.say(path, REVIEWER, "x", 1)
+        with unittest.mock.patch.object(self.S, "SAYS_KEPT", 8):
+            for i in range(50):
+                self.S._says_to(str(path), CALLER, "5eed0000-0000-4000-8000-%012d" % i)
+            self.assertLessEqual(len(self.S._SAYS), 8)
 
 
 if __name__ == "__main__":
