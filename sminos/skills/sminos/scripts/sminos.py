@@ -23505,6 +23505,9 @@ def cmd_list(a):
     if a.subagents is not None or a.done is not None:
         cmd_subagents(a)
         return
+    if getattr(a, "spawned", False):   # the threads the calling session spawned, for its threads mod (sminos_spawned)
+        sibling_module("sminos_spawned").cmd_spawned(a)
+        return
     projects, words, picked = list_scope(a)
     chosen = named_channels(a)
     # The rows the rosters of the channels named hold (one a session, none ended): a row filter like the others.
@@ -26057,6 +26060,7 @@ def build_parser():
     ls.add_argument("--depth", type=int, default=None)
     ls.add_argument("--stall", type=float, default=None)
     ls.add_argument("--channel", action="append", default=[])
+    ls.add_argument("--spawned", action="store_true")
     ls.set_defaults(fn=cmd_list)
 
     fd = sub.add_parser("find", add_help=False)

@@ -2,7 +2,7 @@
 
 Function hooks of the sminos plugin: one module (`register.tsx`, named by
 `hooks/hooks.json` under `modules`) that registers the bridge, the backtick guard, the sminos tools (`tools.tsx`), the
-sheet's band, the ask's band, the question sheet, the ask, the address and the name, in that order. The engine loads it only where
+sheet's band, the tasks' band, the threads' band, the ask's band, the question sheet, the tasks' and threads' reads, the ask, the address and the name, in that order. The engine loads it only where
 `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set and ignores it elsewhere; the
 shell hooks beside this folder (`smns-record.sh`, `smns-guide.sh`) run
 everywhere.
@@ -1040,6 +1040,64 @@ look. Where function hooks are off none of this runs, and a session marked
 `SMNS_INTERNAL` registers none of it. Tests `tests/mods/tasks-model.test.ts`,
 `tasks-attribution.test.ts`, `tasks.test.ts`; `test_tasks.py`'s `Status` for
 the command.
+
+## threads (`threads.tsx`, `threads-model.tsx`)
+
+The threads this session spawned, for the person at it. The model's own tools
+(MessageAgent, StopThread) are untouched; everything here is the person's
+choice.
+
+- **Which threads.** `sminos list --spawned --json`
+  (`skills/sminos/scripts/sminos_spawned.py`): those whose spawn request
+  (`$SMINOS_HOME/spawns/<rid>.json`, written by `spawn --thread`, SpawnThread's
+  and a subagent's of this session alike) names this session as its spawner,
+  settled `started`; and, in the projects those are in and the session's own,
+  a member whose record's `origin.spawnerSession` is this session (a `sminos
+  spawn` from its shell, or a thread whose request was pruned, seven days after
+  it settled). A peer the session only talked to, or a channel member, is none
+  of them. Each row is the member row `list --json` gives (the state word
+  AgentRegistry shows) and the latest `say` between the session and the
+  thread, either way, from the tails of the two writers' files (256 KiB each).
+- **The line above the prompt**, beneath the tasks': `threads: reviewer busy ·
+  mini/builder idle · 1 stopped`: each waiting, busy or idle thread by name
+  (its machine first when it is not this one; four at most, then `n more
+  running`), then how many are stopped and unreachable. `vacant` reads as
+  stopped; `gone`, and a thread no view here holds yet (another machine's
+  whose events have not arrived), as unreachable. Nothing while every thread
+  is retired or none was spawned, nor while a survey holds the band. A press
+  on it opens the pane.
+- **The pane**, `/threads` (runs mid-turn) or the line: a row a thread not
+  retired (alias, machine, state, address, what it works on, the last
+  exchange and how long ago), then how many are retired. Its actions run as
+  this session, as the model's tools would: **message** focuses a field whose
+  text goes by `sminos say --to <address>`, and the model reads what was sent
+  with its next prompt (a `prompt.submit` context entry), so the thread's
+  reply is no surprise; **via Claude** puts `Message <address> (MessageAgent): `
+  in the prompt instead; **halt** (not on a stopped thread) and **retire**
+  (`sminos stop-thread`) each ask for a second press; a thread on this
+  machine offers its transcript (a `file:` link on the terminal; its path
+  copied on a surface that draws only `https:` links) and **watch**, which
+  copies `sminos watch @<short>` for a terminal. The outcome of the last
+  action heads the pane, sminos's own words where it refused.
+- **When it reads**, never inside a hook's own time: at the start; on a 5 s
+  timer when one `$.fs.stat` of `$SMINOS_HOME/spawns` moved, and, while a
+  thread is not retired, every 30 s (10 s while the pane is open); at once
+  after this session's SpawnThread, StopThread or MessageAgent returns, after a
+  Bash call naming a sminos verb that spawns, says or stops, at the pane's
+  opening and after its own actions; at a turn's end at most every 10 s while
+  a thread is live. One read at a time; a failure keeps the last answer and
+  holds the timer for a doubling number of ticks, up to five minutes.
+
+A read costs 0.3–0.45 s in the verb (the project's view, view_of, most of it)
+and about 0.5 s on the CLI's own path, measured on a machine with ~100
+members in the caller's project; a `list` call, `daemon run`'s executor serves
+it where its code is the CLI's, without the interpreter's start and import.
+A session that spawned nothing costs one read at its start. The state of a
+thread is not kept by the daemon: what moves it (the engine's session files)
+writes nothing the mod could stat cheaply, so a change shows within the
+interval, or at the next trigger. Where function hooks are off none of this
+runs, and a session marked `SMNS_INTERNAL` registers none of it. Tests
+`tests/mods/threads.test.ts`; `tests/test_list_spawned.py` for the verb.
 
 ## Developing
 

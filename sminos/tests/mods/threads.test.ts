@@ -1,0 +1,248 @@
+import { describe, expect, mock, test, tier } from 'claude-code/testing'
+
+import { bandLine, exchangeLine, shownState, threadsOf } from '../../hooks/mods/threads-model'
+import type { Thread } from '../../hooks/mods/threads-model'
+import {
+  BAND_EVERY_MS, PANE, PANE_EVERY_MS, look, resetThreads, send, stop, takeTold, threadsNow, tick,
+} from '../../hooks/mods/threads'
+import type { ThreadsPort } from '../../hooks/mods/threads'
+
+tier('user')
+
+// Every id, name and address here is invented.
+const ME = '5eed0000-0000-4000-8000-0000000000b1'
+const T1 = '5eed0000-0000-4000-8000-0000000000c1'
+const T2 = '5eed0000-0000-4000-8000-0000000000c2'
+const T3 = '5eed0000-0000-4000-8000-0000000000c3'
+const T4 = '5eed0000-0000-4000-8000-0000000000c4'
+
+const row = (session: string, alias: string, state: string | null, extra: Record<string, unknown> = {}) => ({
+  alias, address: `@${alias}`, session, short: session.slice(0, 8), thread: session, project: 'proj', machine: 'here-mac',
+  local: true, state, state_age: 3, charge: `doing ${alias}'s part`, spawned: 1, exchange: null, transcript: null, ...extra,
+})
+const answer = (threads: unknown[], session = ME) => JSON.stringify({ v: 1, session, threads, took: 0.1 })
+
+const THREADS = answer([
+  row(T1, 'reviewer', 'busy', { exchange: { dir: 'in', ts: '2026-12-20T10:00:00Z', text: '@proj/5eed0000 reviewer → main: two findings' }, transcript: '/t/reviewer one.jsonl' }),
+  row(T2, 'builder', 'idle', { local: false, machine: 'mini' }),
+  row(T3, 'old', 'stopped'),
+  row(T4, 'gone-one', 'retired'),
+])
+
+describe('the answer and the line', () => {
+  test('state words as the person reads them', () => {
+    expect(['busy', 'idle', 'waiting', 'stopped', 'retired', 'vacant', 'gone', null].map(shownState))
+      .toEqual(['busy', 'idle', 'waiting', 'stopped', 'retired', 'stopped', 'unreachable', 'unreachable'])
+  })
+
+  test("another session's answer, or a malformed one, is none", () => {
+    expect(threadsOf(answer([], T1), ME)).toBeUndefined()
+    expect(threadsOf('{"v":2,"session":"x","threads":[]}', 'x')).toBeUndefined()
+    expect(threadsOf('not json', ME)).toBeUndefined()
+    expect(threadsOf(answer([{ alias: 'x' }]), ME)).toBeUndefined()
+  })
+
+  test('the band names the running threads, the machine when it is not this one, and counts the rest; none when all are retired', () => {
+    const threads = threadsOf(THREADS, ME)
+    expect(bandLine(threads)).toBe('threads: reviewer busy · mini/builder idle · 1 stopped')
+    expect(bandLine(threadsOf(answer([row(T4, 'gone-one', 'retired')]), ME))).toBeUndefined()
+    expect(bandLine([])).toBeUndefined()
+    expect(bandLine(threadsOf(answer([row(T1, 'a', 'gone'), row(T2, 'b', null)]), ME))).toBe('threads: 2 unreachable')
+  })
+
+  test('a thread no view holds keeps its address from the short id; the exchange drops the address the text opens with', () => {
+    const [t] = threadsOf(answer([{ ...row(T1, 'r', null), address: '' }]), ME) as Thread[]
+    expect(t?.address).toBe('@5eed0000')
+    const now = Date.parse('2026-12-20T10:05:00Z')
+    expect(exchangeLine({ dir: 'in', ts: '2026-12-20T10:00:00Z', text: '@proj/5eed0000 reviewer → main: two\nfindings' }, now))
+      .toBe('← 5m ago: reviewer → main: two findings')
+    expect(exchangeLine({ dir: 'out', ts: 'garbage', text: 'hi' }, now)).toBe('→: hi')
+    expect(exchangeLine(null, now)).toBeUndefined()
+  })
+})
+
+/** Microtask turns, so a read a tick started in the background settles. */
+const settle = async () => {
+  for (let i = 0; i < 50; i++) await Promise.resolve()
+}
+
+/** A port of plain records: the command answers what the test queues. */
+function port() {
+  resetThreads()
+  const world = { now: 1_800_000_000_000, spawns: 'dir:1:1', redraws: 0 }
+  const runs: { args: string[]; stdin?: string }[] = []
+  const answers: ({ exitCode: number; stdout?: string; stderr?: string } | Error)[] = []
+  const logs: string[] = []
+  const p: ThreadsPort = {
+    run: async (args, init) => {
+      runs.push({ args, stdin: init?.stdin })
+      const a = answers.shift() ?? new Error('no answer queued')
+      if (a instanceof Error) throw a
+      return { exitCode: a.exitCode, stdout: a.stdout ?? '', stderr: a.stderr ?? '' }
+    },
+    session: async () => ME,
+    spawnsStat: async () => world.spawns,
+    now: async () => world.now,
+    redraw: () => void (world.redraws += 1),
+    log: (t) => void logs.push(t),
+  }
+  return { p, world, runs, answers, logs }
+}
+
+describe('when the view reads', () => {
+  test('a tick reads when the spawn store moved, and, while a thread is live, once its interval passed', async () => {
+    const { p, world, runs, answers } = port()
+    answers.push({ exitCode: 0, stdout: THREADS })
+    await look(p)
+    expect(runs.map((r) => r.args)).toEqual([['list', '--spawned', '--json']])
+    await tick(p)
+    expect(runs.length).toBe(1)
+    world.spawns = 'dir:2:2'
+    answers.push({ exitCode: 0, stdout: THREADS })
+    await tick(p)
+    await settle()
+    expect(runs.length).toBe(2)
+    world.now += BAND_EVERY_MS
+    answers.push({ exitCode: 0, stdout: THREADS })
+    await tick(p)
+    await settle()
+    expect(runs.length).toBe(3)
+    threadsNow().paneOpen = true
+    world.now += PANE_EVERY_MS
+    answers.push({ exitCode: 0, stdout: THREADS })
+    await tick(p)
+    await settle()
+    expect(runs.length).toBe(4)
+  })
+
+  test('with no live thread only the store moving reads; a failure holds the timer and keeps the last answer', async () => {
+    const { p, world, runs, answers, logs } = port()
+    answers.push({ exitCode: 0, stdout: answer([row(T4, 'gone-one', 'retired')]) })
+    await look(p)
+    world.now += 10 * BAND_EVERY_MS
+    await tick(p)
+    expect(runs.length).toBe(1)
+    answers.push({ exitCode: 0, stdout: THREADS })
+    world.spawns = 'dir:3:3'
+    await tick(p)
+    await settle()
+    expect(runs.length).toBe(2)
+    answers.push({ exitCode: 1, stderr: 'refused' })
+    world.spawns = 'dir:4:4'
+    await tick(p)
+    await settle()
+    expect(runs.length).toBe(3)
+    expect(logs[0]).toContain('refused')
+    expect(bandLine(threadsNow().threads)).toBe('threads: reviewer busy · mini/builder idle · 1 stopped')
+  })
+})
+
+describe("the person's actions", () => {
+  test('a message goes as this session, and the model reads what was sent with its next prompt', async () => {
+    const { p, runs, answers } = port()
+    answers.push({ exitCode: 0, stdout: THREADS })
+    await look(p)
+    const t = threadsNow().threads![0]!
+    answers.push({ exitCode: 0 }, { exitCode: 0, stdout: THREADS })
+    await send(p, t, ' look at L42 ')
+    expect(runs[1]).toEqual({ args: ['say', '--require-session', '--to', '@reviewer', '--', '-'], stdin: 'look at L42' })
+    expect(threadsNow().notice).toBe('sent to reviewer')
+    const told = takeTold()
+    expect(told.length).toBe(1)
+    expect(told[0]).toContain('look at L42')
+    expect(takeTold()).toEqual([])
+  })
+
+  test('a refused message says why and tells the model nothing; halt and retire run stop-thread', async () => {
+    const { p, runs, answers } = port()
+    answers.push({ exitCode: 0, stdout: THREADS })
+    await look(p)
+    const t = threadsNow().threads![1]!
+    answers.push({ exitCode: 3, stderr: 'no such member\nmore' }, { exitCode: 0, stdout: THREADS })
+    await send(p, t, 'hi')
+    expect(threadsNow().notice).toBe('not sent to mini/builder: no such member')
+    expect(takeTold()).toEqual([])
+    answers.push({ exitCode: 0 }, { exitCode: 0, stdout: THREADS })
+    await stop(p, t, 'retire')
+    expect(runs.at(-2)?.args).toEqual(['stop-thread', '--mode', 'retire', '--', '@builder'])
+    expect(threadsNow().notice).toBe('mini/builder retired')
+  })
+})
+
+const PANE_TARGET = {
+  plugin: 'sminos',
+  component: 'Pane',
+  requestId: PANE,
+  props: { title: 'Threads', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
+} as const
+
+const BAND_PROPS = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 100, scroll: { offset: 0, bodyRows: 9 }, view: {} }
+
+describe('the drawings', () => {
+  // sminos's real module, as the kit loads it: a session started, the command answered beneath it.
+  test('the band draws the line, a press opens the pane; a row a thread with its actions, halt and retire behind a second press', async ($, on) => {
+    const runs: { argv: string[]; stdin?: string }[] = []
+    const opened: string[] = []
+    mock.env(on, { SMINOS_HOME: '/h', HOME: '/home' })
+    mock.clock(on, { now: Date.parse('2026-12-20T10:05:00Z') } as never)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.id', () => ({ value: ME }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }) as never)
+    on('ui.panes', () => ({ value: [] }) as never)
+    on('ui.open', (_, e) => {
+      opened.push(e.id)
+      return { value: { isPlaced: true } } as never
+    })
+    on('fs.stat', () => ({ value: { kind: 'dir', size: 1, mtimeMs: 1, isLink: false } }) as never)
+    on('process.spawn', async function* () {
+      await new Promise<never>(() => undefined)
+    } as never)
+    on('process.run', (_, e) => {
+      const argv = e.argv as string[]
+      runs.push({ argv: argv.slice(1), stdin: (e.init as { stdin?: string } | undefined)?.stdin })
+      const stdout = argv[1] === 'list' && argv[2] === '--spawned' ? THREADS : ''
+      return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } as never
+    })
+    on('ui.render', (_, e) => ({ type: 'Text', children: [`engine ${e.component}`] }))
+    on('tool.call', () => ({ result: 'ran' as never }))
+    on('ui.log', () => ({ value: undefined }) as never)
+    on('tool.list', () => ({ value: [] }) as never)
+    await $.session.start({ cwd: '/w', surface: null, isInteractive: true })
+    expect(runs.some((r) => r.argv.join(' ') === 'list --spawned --json')).toBe(true)
+
+    const band = await $.ui.mount({ plugin: 'sminos', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS } as never)
+    const line = await band.find({ type: 'Button', key: 'threads-band' })
+    expect((line as { props?: { label?: string } } | undefined)?.props?.label).toBe('threads: reviewer busy · mini/builder idle · 1 stopped')
+    expect(await band.find({ type: 'Text', text: 'engine AbovePrompt' })).toBeDefined()
+    await band.press({ key: 'threads-band' })
+    expect(opened).toContain(PANE)
+    await band.unmount()
+
+    for (const surface of ['terminal', 'desktop'] as const) {
+      const pane = await $.ui.mount({ ...PANE_TARGET, surface } as never)
+      expect(await pane.find({ type: 'Text', text: 'reviewer' })).toBeDefined()
+      expect(await pane.find({ type: 'Text', text: 'mini' })).toBeDefined()
+      expect(await pane.find({ type: 'Text', text: /works on: doing reviewer's part/ })).toBeDefined()
+      expect(await pane.find({ type: 'Text', text: /← 5m ago: reviewer → main: two findings/ })).toBeDefined()
+      expect(await pane.find(surface === 'terminal' ? { type: 'Link', text: 'transcript' } : { type: 'Button', key: `transcript:${T1}` })).toBeDefined()
+      expect(await pane.find({ type: 'Text', text: 'gone-one' })).toBeUndefined()
+      expect(await pane.find({ type: 'Text', text: '1 retired' })).toBeDefined()
+      // A stopped thread offers no halt.
+      expect(await pane.find({ type: 'Button', key: `halt:${T3}` })).toBeUndefined()
+      await pane.press({ key: `retire:${T1}` })
+      expect(await pane.find({ type: 'Text', text: /Retire reviewer\? It ends for good\./ })).toBeDefined()
+      const before = runs.length
+      await pane.press({ key: `no:${T1}` })
+      expect(runs.length).toBe(before)
+      expect(await pane.find({ type: 'Button', key: `retire:${T1}` })).toBeDefined()
+      await pane.press({ key: `halt:${T1}` })
+      await pane.press({ key: `yes:${T1}` })
+      expect(runs.some((r) => r.argv.join(' ') === 'stop-thread --mode halt -- @reviewer')).toBe(true)
+      await pane.press({ key: `msg:${T1}` })
+      await pane.input({ key: `compose:${T1}`, text: 'ship it', kind: 'submit' })
+      expect(runs.find((r) => r.argv[0] === 'say')).toEqual({ argv: ['say', '--require-session', '--to', '@reviewer', '--', '-'], stdin: 'ship it' })
+      runs.length = 0
+      await pane.unmount()
+    }
+  })
+})
