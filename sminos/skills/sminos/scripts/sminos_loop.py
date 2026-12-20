@@ -1658,6 +1658,7 @@ class Loop:
         if self.passes % RESOLVE_WHOLE == 0:
             sminos.forget_caches()   # `launched` stays: a move is told against the directory last seen
             self.evidence_stale = True
+            self._spawned_resolutions()
             return True
         return self.stale_resolutions()
 
@@ -1686,6 +1687,13 @@ class Loop:
         sminos._RECORD_PROJECTS.clear()
         sminos._SEAT_PIDS.clear()
         self.evidence_stale = True
+        self._spawned_resolutions()
+
+    def _spawned_resolutions(self):
+        """Resolutions read again: every spawner's threads status owed (a row names its project as resolved)."""
+        spawned = getattr(self, "spawned", None)
+        if spawned is not None:
+            spawned.resolutions_moved()
 
     def evidence_again(self, live=None):
         """Once resolutions were dropped (drop_resolutions, revalidate's whole

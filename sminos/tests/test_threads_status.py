@@ -442,23 +442,116 @@ class ProducerSteps(unittest.TestCase):
         self.calls, self.failing, self.rows_local = [], False, True
         self.transcript = os.path.join(self.home, "t.jsonl")
         open(self.transcript, "w").close()
+        self.paths = {}   # session → its transcript as sminos.transcript_path finds it (the worker's by default)
+        found = mock.patch.object(TS.sminos, "transcript_path",
+                                  lambda sid, fresh=False: self.paths.get(sid, self.transcript if sid == self.worker
+                                                                          else ""))
+        found.start()
+        self.addCleanup(found.stop)
+        self.compute_s = 0.0
 
         def rows(caller, cwd=None):
             self.calls.append(caller)
             if self.failing:
                 raise OSError("no space")
-            return [{"session": self.worker, "thread": None, "state": "idle", "local": self.rows_local,
-                     "transcript": self.transcript}] \
-                if any(s == caller for s, _ in self.p.requests.values()) else []
+            time.sleep(self.compute_s)
+            return [{"session": t, "thread": None, "state": "idle", "local": self.rows_local,
+                     "transcript": sminos.transcript_path(t) or None}
+                    for s, t in self.p.requests.values() if s == caller]
         self.p.spawned = mock.Mock(rows=rows, PROTOCOL=1, STORE="spawns")
 
-    def write_request(self):
+    def write_request(self, spawner=None, worker=None, rid="a" * 16):
         d = os.path.join(self.home, "spawns")
         os.makedirs(d, exist_ok=True)
-        path = os.path.join(d, "a" * 16 + ".json")
-        sminos.write_json(path, {"id": "a" * 16, "session": self.lead, "created": 1.0,
-                                 "outcome": {"outcome": "started", "session": self.worker}})
+        path = os.path.join(d, rid + ".json")
+        sminos.write_json(path, {"id": rid, "session": spawner or self.lead, "created": 1.0,
+                                 "outcome": {"outcome": "started", "session": worker or self.worker}})
         return path
+
+    def test_a_request_naming_no_session_id_names_no_file(self):
+        """A spawner is a file's name (spawner_path): a request whose spawner is no whole session id is none."""
+        os.makedirs(TS.status_dir(self.home))
+        victim = os.path.join(self.home, "daemon", "victim.json")
+        with open(victim, "w") as f:
+            f.write("{}")
+        self.write_request(spawner="../victim")
+        self.p.begin()
+        self.assertTrue(os.path.exists(victim))
+        self.assertEqual(self.calls, [])
+
+    def test_a_spawner_owed_again_waits_behind_the_one_owed_before_it(self):
+        """The owed spawners are a FIFO across slices: one whose rows keep moving cannot hold another back."""
+        other, worker2 = str(uuid.uuid4()), str(uuid.uuid4())
+        self.loop.p.sessions.live_of = lambda sids: {s: {"cwd": "/"} for s in sids if s in (self.lead, other)}
+        self.write_request()
+        self.write_request(spawner=other, worker=worker2, rid="b" * 16)
+        self.p.begin()
+        self.calls.clear()
+        self.compute_s = TS.SLICE * 1.5   # one computation fills a slice
+        self.p.presence({self.worker})
+        self.p.presence({worker2})
+        self.p.step()
+        self.p.presence({self.worker})   # the first one's rows moved again during its slice
+        self.p.step()
+        self.p.step()
+        self.assertEqual(self.calls, [self.lead, other, self.lead])
+
+    def test_a_child_its_origin_names_moves_its_spawner_while_no_row_shows_it(self):
+        """A member that left (no row, no request) and came back: the spawner its origin names is owed by it."""
+        child = str(uuid.uuid4())
+        self.write_request()
+        self.p.begin()
+        self.p.origin(child, self.lead)
+        self.p.step()
+        self.calls.clear()
+        self.p.presence({child})
+        self.p.step()
+        self.assertEqual(self.calls, [self.lead])
+
+    def test_the_beat_sees_a_transcript_appear_and_a_newer_copy_chosen(self):
+        self.paths[self.worker] = ""
+        self.write_request()
+        self.p.begin()
+        self.calls.clear()
+        self.p.due("mark")
+        self.p.step()
+        self.assertEqual(self.calls, [], "no transcript, nothing moved: nothing computed")
+        self.paths[self.worker] = self.transcript
+        self.p.due("mark")
+        self.p.step()
+        self.assertEqual(self.calls, [self.lead], "one appeared")
+        newer = os.path.join(self.home, "elsewhere.jsonl")
+        open(newer, "w").close()
+        self.paths[self.worker] = newer   # the old copy untouched
+        self.calls.clear()
+        self.p.due("mark")
+        self.p.step()
+        self.assertEqual(self.calls, [self.lead], "another copy chosen")
+        self.assertEqual(read(TS.spawner_path(self.lead, self.home))["status"]["threads"][0]["transcript"], newer)
+
+    def test_resolutions_read_again_owe_every_spawner(self):
+        self.write_request()
+        self.p.begin()
+        self.calls.clear()
+        self.p.resolutions_moved()
+        self.p.step()
+        self.assertEqual(self.calls, [self.lead])
+
+    def test_a_run_keeps_no_seat_read_of_its_own(self):
+        """seats() is a new list at each draw: _seat_pids' entry for one drawn in a run is dropped with it."""
+        kept = [{"current": None}]
+        sminos._seat_pids(kept)   # the loop's own, which keep_resolution keeps
+        self.addCleanup(sminos._SEAT_PIDS.pop, id(kept), None)
+        rows = self.p.spawned.rows
+
+        def drawing(caller, cwd=None):
+            sminos._seat_pids([{"current": None}])
+            return rows(caller, cwd)
+        self.p.spawned.rows = drawing
+        before = set(sminos._SEAT_PIDS)
+        self.write_request()
+        self.p.begin()
+        self.assertEqual(set(sminos._SEAT_PIDS), before)
 
     def test_the_beat_computes_only_a_spawner_with_a_row_no_local_fact_covers(self):
         """The design session's ruling: a local row moves by facts (and the coverage pass); the beat recomputes a
