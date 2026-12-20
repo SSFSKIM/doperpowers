@@ -54,6 +54,7 @@ class Producer:
         self.delays = {}
         self.endpoint = "na"
         self.used = set()
+        self.rpc_slot = None
 
     def start(self, **fields):
         require(not self.temp, "already-started")
@@ -188,7 +189,7 @@ class Producer:
         require(type(ordinal) is int and 0 <= ordinal < 40 and size in ("small", "long"))
         return self.attach(ordinal, size, str(uuid.uuid4()))
 
-    def spawnOn(self, caller, machine, ref, cwd, project):
+    def spawnOn(self, caller, machine, ref, cwd, project, barrier=MISSING):
         require(self.peer_target and caller in self.terminals and not self.terminals[caller].spawned
                 and self.peer_target == dict(machine=machine, ref=ref, cwd=cwd, project=project,
                                               org=self.identity["org"]), "unbound-peer")
@@ -196,9 +197,19 @@ class Producer:
         require(identity == self.identity and self.rl10.stat().st_mtime_ns == self.version
                 and Path(json.loads(self.rl10.read_bytes())["socket"]).resolve() == Path(self.env["RW2_SOCKET"]),
                 "invalidated-initiator")
-        result = runner.run([sys.executable, "-IB", str(HERE / "spawn.py"), "on",
-                                 caller, machine, ref, cwd, project], env=self.env, cwd=self.cwd,
-                                stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=50)
+        require(not self.rpc_slot, "rpc-already-armed")
+        command = [sys.executable, "-IB", str(HERE / "spawn.py"), "on", caller, machine, ref, cwd, project]
+        if barrier is not MISSING:
+            import rpc_controls
+            action, ordinal = rpc_controls.scene(barrier)
+            require(action in ("stop", "busy-stop") and self.terminals[caller].ordinal == ordinal
+                    and barrier not in self.used and not (self.root / ("issued-" + caller)).exists()
+                    and proof.write(self.root / "halt-setup", barrier, once=True), "not-halt-setup")
+            command.append(barrier)
+        result = runner.run(command, env=self.env, cwd=self.cwd, stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=50)
+        require(result.returncode != 78, "halt-ineligible")
+        result.check_returncode()
         return json.loads(result.stdout)
 
     def peer(self, ordinal, engine=MISSING, alias=MISSING):
@@ -409,6 +420,9 @@ class Producer:
         tasks.extend(attempt.abandon for attempt in self.attempts.values())
         self.trains.clear()
         self.attempts.clear()
+        if self.rpc_slot:
+            tasks.append(self.rpc_slot.close)
+            self.rpc_slot = None
         if self.daemon:
             tasks.append(lambda: runner.stop(self.daemon, timeout=12, group=True))
         tasks.extend(terminal.close for terminal in self.terminals.values())
@@ -423,6 +437,9 @@ class Producer:
 
     def handle(self, msg):
         op = msg.pop("op")
+        if op in ("rpcPlan", "rpcArm", "rpcBusy", "rpcHeld", "rpcInvoke", "rpcFinish"):
+            import rpc_controls
+            return rpc_controls.handle(self, op, msg)
         if op in ("status", "release", "finish"):
             return self.observe(op, **msg)
         if op == "update":

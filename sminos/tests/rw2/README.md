@@ -161,3 +161,41 @@ paired driver to invoke the two controller commands above over private pipes.
    a fallback when paired peer/open fails.
    Select the exact returned listing over the requested native carrier and
    arm the peer/open barrier, not a second peer RPC. Close both controllers.
+
+## Two-producer peer RPC slots (private rw-x2.2 extension)
+
+One fresh pair per remote X1 `peer-rpc` slot, both on the same enrolled
+scratch org. This is not `peer.py`, a local control or a measurement by
+itself. Use the paired peer/open bindings above, with the target's exact
+checkout already declared through MAWS and the caller's membership
+replicated. All controls travel on the original private pipes. A failed
+precondition is not an X1 observation; never repeat an ambiguous action.
+
+- For measured spawn start with the caller alone. For the other four
+  actions prepare a seat via `spawnOn` then target `peer` as above. Only
+  for stop and busy-stop, pass the exact slot's additional `barrier` to
+  `spawnOn`: those synthetic jobs need an already eligible auto ceiling.
+  The ordinary halt refuses a default-mode job because it cannot wake it.
+  No force, policy change or fallback. Query uses the original spawn claim.
+- Source `rpcPlan {barrier,caller}` returns a private `plan`. Check its
+  barrier, source and target refs, caller, project and seat against the
+  original bindings. Pass the whole object to target `rpcArm {plan}`.
+  Calibrate the actual carrier before contention; do not warm cold spawn
+  with the subject probe.
+- For busy only: source `rpcBusy {barrier}`, then target `rpcHeld {barrier}`.
+  Both acknowledge the barrier. An actual unrelated launch gates itself
+  for two seconds; verify the foreground operation reached the same relay
+  slot during that interval. The hold length alone doesn't prove contention.
+- Source `rpcInvoke {barrier}` returns `sender,end,outcome,violations,seat`.
+  End the carrier observation there. Target `rpcFinish {barrier}` returns
+  `executor,outcome,violations,holdMs`. The executor lacks `wireBytes`;
+  the harness supplies that and `probe`. Validate both independent results,
+  including incomplete timelines. Only a successful measured spawn returns
+  a non-null `seat` (engine and alias); attach it on the target, check the
+  listing and replicated seat. The plan, seat and hold stay outside X1.
+  Close both producers, even on failure.
+
+Focused check: `python3 -B -m unittest test_rpc.Pair.test_busy_query`.
+The module connects two real supervised daemons over private stand-in
+endpoints and a serialized test door. It cannot establish relay behavior,
+calibration, hardware results or live agency.

@@ -86,7 +86,7 @@ def halt(sid, alias):
         raise ValueError("not-stopped")
 
 
-def directory(machine, ref, cwd, project):
+def directory(machine, ref, cwd, project, halt=False):
     import sminos_peer as peer
     s.forget_caches()
     actual = peer.resolve_target_ref_hint(machine)
@@ -99,23 +99,34 @@ def directory(machine, ref, cwd, project):
     ids = [c["id"] for c in target.get("checkouts", []) if c.get("path") == cwd]
     if target["name"] != machine or ids and ids != [project]:
         raise ValueError("checkout-changed")
-    return (ids == [project] and target.get("online") and target.get("sminos_peer_rpc")
-            and target.get("endpoint_peer_rpc") and any(p["id"] == project and not p.get("retired")
-                                                        for p in org["projects"]))
+    ready = (ids == [project] and target.get("online") and target.get("sminos_peer_rpc")
+             and target.get("endpoint_peer_rpc") and any(p["id"] == project and not p.get("retired")
+                                                         for p in org["projects"]))
+    if ready and halt and not (target.get("ceiling") in ("auto", "dontAsk", "bypassPermissions")
+                               and target.get("allow_peer_rpc") is True and target.get("read_only") is False
+                               and target.get("owner_eligible") is True):
+        raise SystemExit(78)  # the caller reports an ineligible halt setup, never a fallback
+    return ready
 
 
-def on(caller, machine, ref, cwd, project):
-    import sminos_peer as peer
+def wait_ready(caller, machine, ref, cwd, project, halt=False):
     root = Path(os.environ["RW2_ROOT"])
 
     def ready(pin):
-        return directory(machine, ref, cwd, project) and peer_guard.published(root, caller, pin)
+        return directory(machine, ref, cwd, project, halt) and peer_guard.published(root, caller, pin)
 
     deadline = time.monotonic() + 18
     while not ready(peer_guard.verify(root)):
         if time.monotonic() >= deadline:
             raise ValueError("directory-not-ready")
         time.sleep(.1)
+    return ready
+
+
+def on(caller, machine, ref, cwd, project, barrier=None):
+    import sminos_peer as peer
+    root = Path(os.environ["RW2_ROOT"])
+    ready = wait_ready(caller, machine, ref, cwd, project, halt=barrier is not None)
 
     class PinnedDoor(peer.PeerDoorClient):
         def request(self, frame, timeout=None):
@@ -129,12 +140,20 @@ def on(caller, machine, ref, cwd, project):
     peer.PeerDoorClient = PinnedDoor
     os.environ["CLAUDE_CODE_SESSION_ID"] = caller
     name = "probe-" + uuid.uuid4().hex[:8]
-    args = s.build_parser().parse_args(["spawn", name, "Synthetic open.", "--on", machine, "--cwd", cwd, "--permission-mode", "default"])
+    mode = "auto" if barrier is not None else "default"
+    args = s.build_parser().parse_args(["spawn", name, "Synthetic open.", "--on", machine, "--cwd", cwd,
+                                        "--permission-mode", mode])
     s.normalize_spawn_args(args)
     with contextlib.redirect_stdout(io.StringIO()):
-        out = peer.spawn_on(args, target_ref=ref)
+        track = {}
+        out = peer.spawn_on(args, track=track, target_ref=ref)
     if (out["machine"], out["project"]["id"], out["cwd"], out["alias"]) != (machine, project, cwd, name):
         raise ValueError("wrong-spawn")
+    # Keep the real setup claim here, never take an arbitrary query/stop
+    # target from the controller. It belongs only to this connection.
+    from observe import proof
+    proof.write(root / ("issued-" + caller), dict(caller=caller, barrier=barrier, link=peer_guard.verify(root)["link"]["connection"],
+                opId=track["op_id"], opCreated=track["op_created"], result=out))
     return {"engine": out["session"], "alias": out["alias"]}
 
 
@@ -155,6 +174,8 @@ if __name__ == "__main__":
         halt(*sys.argv[2:])
     elif sys.argv[1] == "running":
         print(json.dumps({"running": bool(wake_engine.owned_pid(sys.argv[2]))}))
+    elif sys.argv[1] == "ready":
+        wait_ready(*sys.argv[2:])
     elif sys.argv[1] == "on":
         print(json.dumps(on(*sys.argv[2:])))
     elif sys.argv[1] == "cleanup":

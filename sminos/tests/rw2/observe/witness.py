@@ -110,6 +110,8 @@ def uplink(u):
     u.SocketLane.__init__ = init
     u.SocketLane.send = enqueue
     stages(u)
+    import rpc_watch
+    rpc_watch.install(u, ROOT)
 
 
 def publication(conn, frame):
