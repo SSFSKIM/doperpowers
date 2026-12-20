@@ -38,7 +38,7 @@ Terms:
 - [x] (2026-12-16) M7 — the residue: reads that grow with history or fleet (component proofs; each fix flat, or its remaining scaling stated as inherent — a registration's and a known file's stat — or taken by M8 — a qualified say's per-seat-directory check, the start's joins before the baseline, the executor's RSS — as the design session ruled; Outcomes, M7).
 - [x] (2026-12-17) M8 — scale acceptance: Linux at full scale on GitHub-hosted runners (items 1, 3, 5, 6, 9–11 proved; item 2 met on Linux under the bar as the owner restated it on 2026-12-17, with the fixed part's mean at 1.35% against 1.5%; item 4's local, inbound and say bars not met, and kept as goals by the owner's ruling, with the redesigns as tickets); macOS measured up to 30 sessions, with no 300-session run by the owner's ruling (2026-12-19) and item 3's hot log at the bar there (#916), and the remote trace not proved (its plan and prerequisites recorded); levers tuned by measurement, each with its rollback (Outcomes, M8).
 - [ ] M9 — retire the old paths (after at least a week of soak on the owner's Mac with no rollback lever used).
-- [ ] M10 — the threads status file (independent of M9; on #922's row function).
+- [x] (2026-12-20) M10 — the threads status file: `daemon run` keeps each spawner's `list --spawned --json` answer for the threads mod, from facts, with a beat narrowed to the rows no local fact covers (the design session's ruling of 2026-12-20); the local fleet's quiet cost 0.011–0.016% of a core, the all-remote fleet's 0.20–0.21% recorded as ruled, its restructure #926 (Outcomes, M10).
 
 ## Architecture & Binding Commitments
 
@@ -998,5 +998,102 @@ Today's code launched 15 processes a second at 300 live. M8 launches none while 
 - **Item 2's and item 4's bars** are settled by the owner (2026-12-17). Item 2 is restated; item 4's bars are kept as goals and recorded as not met. M9 removes paths, not bars.
 - **What M8 records as not proved** (above) is M9's to settle first or carry on.
 - **The bench workflow stays for re-runs:** push to `bench/sminos/<name>` with a matrix in `sminos/tests/bench-matrix.json`. It never runs on a PR. Its artifacts are public, synthetic figures only.
+
+### M10 — the threads status file (producer)
+
+What landed: `daemon run` keeps each spawner's threads status for the threads mod, in the shape of E8's row. The files and the mark live under `daemon/threads-status/`. The producer is `sminos_threads_status.Producer` on `sminos_loop`; the module docstring lists what moves a row and the rules it keeps. The tick loop withdraws the mark. There is no lever. The mod's swap to the file belongs to agent-thread-spawn.
+
+`status` is built by the command's own `sminos_spawned.rows` under `no_reconcile`, with these changes:
+- **The row function**, each agreed with agent-thread-spawn through the design session. The command's answer is unchanged, held in process by `test_list_spawned.Memos`.
+  - `rows(caller, cwd=None)` takes the caller's project from the caller's launch directory, not from the process's own.
+  - Spawn requests and the exchange's tails are memoised, keyed on the stat identity of the file read. Both memos are bounded: pruned requests are dropped, and the says are capped at `SAYS_KEPT`. A `None` answer is kept too, and a failed read never is.
+  - The log directories' listings are taken once per call (`log_listings`), not once per row.
+- **`sminos.no_reconcile` is per thread.** It was a process global: the producer sets it on the loop's thread while the side thread and the delivery workers reconcile as before.
+  - Audit of its users: `list --spawned`, `registry -`, `env`, `find --read-only` and the producer. The first four are single-threaded CLI verbs, served in the executor's forked children. None of the five starts threads that reach `view_of` or `reconcile`: the thread-starting modules (plane, rpc, holder, control, tui, the Task Board's copier) are not reached from those verbs.
+- **`sminos.VIEW_SERVED`** is set around the producer's rows alone. There, `view_of` takes the view the member layer draws, after `Logs.sync` has read the project's files by stat key. A View drawn is kept across one run's slices while the project's generation holds.
+- **The projection watches `spawns/`** (class `spawn`).
+
+E7's freshness: what the row function crosses, and how each read is validated:
+- spawn requests and tails: by stat identity (the memos);
+- a project's log: through the member layer after `Logs.sync`;
+- seats and registrations: by stat key (`_SEAT_FILES`, the loop's signatures);
+- transcripts: through the transcript index, and the beat checks which copy each local row's session has and its stat key;
+- where a directory resolves: the loop's kept resolution, revalidated at its pass. A resolution read again owes every spawner (`resolutions_moved`).
+
+What it proved (`test_threads_status.py`, 21 cases; Linux on CI's runners):
+- **Equality.** After every step, the file equals both the direct `list --spawned --json` and the served one, the served path confirmed by the thin trace. The steps:
+  - a spawn;
+  - busy and idle;
+  - a say each way, including through a `~digest` stream;
+  - an append by the thread in charge that nothing announced;
+  - a rename;
+  - a stop, reaching the file within 4 s of its exit;
+  - `sminos retire`;
+  - a remote thread;
+  - the spawner stopping.
+  
+  A second case covers a thread continued under another session, live and then ended, kept by its former id.
+- **Latency.** A local row's change reaches the file in 11–16 ms over 10 changes (the largest 16 ms), with no beat in the window, at a 1-minute load of 17–26 on the MacBook. A remote row moves within one beat.
+- **Removal.**
+  - A spawner that stops, or whose requests are all pruned, loses its file.
+  - A bystander never has one.
+  - A request whose spawner is not a whole session id names no file.
+- **Writes.** A file is written only when its answer moved.
+- **The beat** (narrowed by the design session's ruling of 2026-12-20). It recomputes only the spawners with a remote row or a row from its request alone. With nothing moving there is no beat recompute and no transcript recompute (`Lifecycle`, `ProducerSteps`). With the waiter deaf, the coverage pass finds a request (`Coverage`).
+- **E5.** A failed run stamps nothing, is retried whole at its pace, and stamps once it is current.
+- **Restart in place.** A new epoch, with every file written again.
+- **Mixed versions.** The tick loop leaves no mark (`TickLoop`). An older mod meeting a newer mark is the mod's side: not tested here, since M10 changes no mod.
+
+**Cost.** `tests/bench_threads_status.py`, 10 spawners of 10 threads, 200 events, a 120 s quiet window and then 20 fact-driven changes, on GitHub runners (`bench/sminos/m10-beat`, run 50583034112). "Before" is 66e45d748, the beat recomputing every spawner; "head" is the narrowed beat. "Local" means every thread is on this machine; "remote" means every thread is on another, the worst case for the beat.
+
+| run | per beat | share of a core | one fact-driven recompute |
+|---|---|---|---|
+| Linux local, before | 120.9 ms | 0.604% | 14.9 ms |
+| Linux local, head | 3.2 ms | 0.016% | 10.5 ms |
+| macOS local, before | 147.5 ms | 0.736% | 18.7 ms |
+| macOS local, head | 2.1 ms | 0.011% | 8.9 ms |
+| Linux remote, before | 90.0 ms | 0.450% | 15.0 ms |
+| Linux remote, head | 42.6 ms | 0.213% | 17.6 ms |
+| macOS remote, before | 235.4 ms | 1.175% | 27.2 ms |
+| macOS remote, head | 39.4 ms | 0.197% | 14.2 ms |
+
+On the MacBook (1-minute load 12–14), the full beat measured 466 ms before the memos and 337 ms after, about 2.3% and 1.7% of a core; that is what led to the narrowing.
+- **The local fleet meets the 0.05% target.** The all-remote fleet does not: 0.20–0.21%. The design session ruled to land with that figure recorded, and the restructure that removes it is #926.
+- **A fact-driven recompute costs 9–18 ms** and runs inside one of the loop's slices, between batches, never in a delivery. It scales with the members of the projects it draws, not with the spawner's threads: `rows()` draws whole project views to find a handful of rows. That is #926 too.
+
+**Review** (`doperpowers:review-code`, high).
+- **Round 1** (nine findings, all fixed):
+  - a lingering dead peer shown live;
+  - the shared `_VIEWS` written by the producer's views;
+  - transcript titles moved by no fact (now the beat's);
+  - an unreadable request taken as absent;
+  - the lineage's sessions missing from what a row reads;
+  - the CPU figure leaving out the stamp;
+  - the rig's requests rewritten by the duty;
+  - the bench's remote writer;
+  - one recompute's cost, left as #926 by ruling.
+- **Round 2** (eight findings, six fixed):
+  - the spawner-id check;
+  - an origin-only child that left and came back;
+  - the owed spawners as a FIFO across slices;
+  - the beat following which transcript copy is chosen;
+  - resolutions read again owing every spawner;
+  - a run's seat reads dropped from `_SEAT_PIDS`.
+  
+  Recorded rather than fixed:
+  - a read error inside `rows()` reads as absence (issue #89: rare, and a strict mode of the row function);
+  - one spawner's recompute reading every member's titles past the slice (added to #926).
+- **Round 3** (three findings, two fixed):
+  - a title served from a view kept across slices is now compared, at the beat, with the transcript read it came from (`Producer.titled`). Only a row whose line is its title, or none, is watched by its transcript's size, so a working thread with a line of its own costs no beat recompute;
+  - a session the engine relocated owes every spawner.
+  
+  Recorded rather than fixed: the beat's transcript lookup can answer from an index up to 5 s old, so a transcript copy can arrive one beat later (issue #89).
+  
+  All three rounds found the same kind of thing: an input of `rows()` that no fact names. That raises a slow rolling recompute of every spawner, like the Task Board's, as the backstop for any such input. It was put to the design session, since it reopens the cost bar.
+
+Not proved, and limits:
+- **One recompute is not bounded by the slice** (#926). The slice is checked between spawners.
+- **A spawner launched in a folder macOS protects from the daemon.** The loop resolves the folder by what it may read (`read_refused`), while the session's own command reads it, so the two can name different projects. Equality is not checked there.
+- **The command's log listing asks `project_path` once per project and cache generation.** That makes sure the project's log directory exists and reads its registration, as the command does. It is a per-batch stat on the loop's thread, left as it is.
 
 Retrospective: pending, at the initiative's end.
