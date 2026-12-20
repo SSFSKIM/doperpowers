@@ -121,10 +121,14 @@ def exchange(caller, caller_host, thread_session, thread_host, projects):
     return best
 
 
-def rows(caller):
+def rows(caller, cwd=None):
+    """The caller's thread rows. Its own project is the one its session speaks in (caller_project's rule for a
+    session, from the caller's id, never this process's environment: `daemon run` computes them for every spawner,
+    sminos_threads_status); `cwd` is the directory that stands for its launch directory before its transcript names
+    one, the process's own by default (the CLI runs in the session's)."""
     host = sminos.host_name()
     requests = spawn_requests(caller)
-    mine = sminos.caller_project()
+    mine = sminos.session_project(caller, sminos.launch_cwd(caller, fallback=os.getcwd() if cwd is None else cwd))
     pids = [o.get("project") for _, o in requests if isinstance(o.get("project"), str) and o.get("project")]
     projects = []
     for p in ([mine] if mine is not None else []) + [sminos.known_project(pid) for pid in pids]:
