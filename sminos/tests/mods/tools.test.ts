@@ -685,6 +685,70 @@ describe('MessageAgent', () => {
   })
 })
 
+describe('a recipient list or address in the wrong spelling', () => {
+  const report = (tos: string[]) =>
+    JSON.stringify({ recipients: tos.map((to) => ({ to, alias: to.slice(1), status: 'sent', failed: false })), recorded: [], copies: [], notes: [], nothing_sent: false }) + '\n'
+  const A = '@579e3dc2-2ebb-5c18-9615-ee9b3a81b717/b36e17bf'
+  const B = '@09e88d10-a2d5-4fd0-bcf1-32dedd9579c0/a45b97a3'
+
+  test('MessageAgent takes a JSON array string as the array it spells', async () => {
+    const { $, runs, calls } = mockEngine({ proc: [{ exitCode: 0, stdout: report([A, B]) }] })
+    const out = okOf(await runMessageAgent($, { to: JSON.stringify([A, B]), message: 'e4 START' }))
+    expect(calls).toEqual([])
+    const argv = runs[0]!.argv
+    expect(argv.filter((a, i) => argv[i - 1] === '--to')).toEqual([A, B])
+    expect(out).toContain(`${A} → `)
+  })
+
+  test('a local recipient that is an address without its @ is refused with the form to use, and nothing is sent', async () => {
+    const { $, runs, calls } = mockEngine({ agents: [makeAgent('a1', { name: 'lead' })] })
+    const msg = denyOf(await runMessageAgent($, { to: ['lead', A.slice(1)], message: 'hi' }))
+    expect(msg).toBe(`MessageAgent: "${A.slice(1)}" is no local agent; a session or channel address starts with @ (to: "${A}").`)
+    expect(calls).toEqual([])
+    expect(runs).toEqual([])
+    // A local agent whose name has a slash is still that agent.
+    const named = mockEngine({ agents: [makeAgent('a2', { name: 'ops/lead' })] })
+    okOf(await runMessageAgent(named.$, { to: 'ops/lead', message: 'hi' }))
+    expect(named.calls.length).toBe(1)
+  })
+
+  test("the engine's bare-name refusal is said in MessageAgent's terms", async () => {
+    const { $ } = mockEngine({ agentCall: [{ isError: true, text: 'to must be a bare teammate name — there is only one team per session' }] })
+    expect(denyOf(await runMessageAgent($, { to: 'x y', message: 'hi' }))).toBe(
+      'x y: "x y" is not a local agent name. Give a session or channel with @ (to: "@<alias>" or "@<project>/<short>"), and several recipients as an array, not a string.',
+    )
+  })
+
+  test('a SendMessage to an @ address or several is refused with the MessageAgent call to make; a bare name goes to the engine', async () => {
+    type Hook = (...args: unknown[]) => unknown
+    let hook: Hook | undefined
+    const on = ((event: string, a: unknown, b?: unknown) => {
+      if (event === 'tool.call' && (a as { tool?: unknown })?.tool === SEND_MESSAGE_AGENT_TOOL) hook = b as Hook
+      return { catch: () => undefined }
+    }) as unknown as On
+    registerTools(on)
+    expect(hook).toBeDefined()
+    const passed: unknown[] = []
+    const next = async (e: unknown) => (passed.push(e), { result: { success: true, message: 'engine' } })
+    const { $, runs, calls } = mockEngine()
+    const call = async (to: unknown) => (await hook!($, { tool: SEND_MESSAGE_AGENT_TOOL, to, message: 'hi' }, next)) as { deny?: string }
+
+    expect((await call('@853a698e-9bd7-53d1-aac7-485721e01382/db51de23')).deny).toBe(
+      'SendMessage reaches local agents only. Call MessageAgent with { to: "@853a698e-9bd7-53d1-aac7-485721e01382/db51de23", message: <the same message> } instead.',
+    )
+    expect((await call(JSON.stringify([A, B]))).deny).toBe(
+      `SendMessage reaches local agents only. Call MessageAgent with { to: ["${A}","${B}"], message: <the same message> } instead.`,
+    )
+    expect((await call([A, 'lead'])).deny).toContain(`{ to: ["${A}","lead"], message`)
+    expect(passed).toEqual([])
+
+    await call('lead')
+    expect(passed.length).toBe(1)
+    expect(runs).toEqual([])
+    expect(calls).toEqual([])
+  })
+})
+
 describe('AgentRegistry, ListEnv, SearchThreads, StopThread', () => {
   test('AgentRegistry pipes filtered JSON args to sminos registry - and denies on error', async () => {
     const eng = mockEngine({

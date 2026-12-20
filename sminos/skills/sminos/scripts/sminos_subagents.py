@@ -76,12 +76,13 @@ file written again.
 """
 
 import datetime
+import hashlib
 import json
 import mmap
 import os
-import re
 import tempfile
 import time
+import zlib
 
 import sminos_jobs as jobs
 
@@ -108,12 +109,16 @@ WORDS = {"running": "running", "waiting": "waiting on background", "stalled": "s
 ENGINE_ENDED = {"completed": "completed", "failed": "failed", "killed": "stopped"}
 # An assistant row whose stop ends the turn; `tool_use` (and `pause_turn`) leave it open.
 CLOSING_STOPS = ("end_turn", "stop_sequence", "max_tokens", "refusal")
-# A background shell's or monitor's start, as its result row names it (Bash backgroundTaskId, Monitor taskId).
-TASK_START = re.compile(rb'"(?:backgroundTaskId|taskId)"\s*:\s*"([A-Za-z0-9_-]{1,64})"')
 # How far back an open turn is walked to find where it began; past it, the transcript's first row stands in.
 OPENER_BYTES = 8 << 20
 DESCRIPTION_WIDTH = 56
 MEMO_VERSION = 1
+# A loop's kept ledger (LoopLedger): its file's version, how many bytes at each end of what it read must still be
+# the file's (their CRC-32), and how much of the file is read at a time past that end.
+LOOP_VERSION = 1
+TAIL_CHECK = 64 << 10
+READ_BLOCK = 8 << 20
+ROW_KEY = b'"uuid"'   # a line without these bytes holds no row: the engine writes keys unescaped
 
 
 def _epoch(stamp):
@@ -394,31 +399,175 @@ def read_tail(path, opener=False):
         mm.close()
 
 
-def live_background(path, main=None):
-    """The background shells and monitors this loop started that the rows do not end, [{taskId, kind,
-    description, command, startedAt}]: each start found by its id, then every row of the loop's naming that task
-    read through the desk's ledger (sminos_jobs.task_rows_by); a task they leave running is then asked of `main` (a
-    LoopStops of the main loop), whose TaskStops, bridge stop notes and queued notices end it with no
-    notification in this loop's rows."""
-    mm = _open_map(path)
-    if mm is None:
-        return []
+def _feed_line(ledger, line):
+    """A transcript line into the ledger when it is a row, or the engine's queue record enqueuing a notice: what
+    sminos_jobs.task_rows hands a ledger, and nothing it passes over (the engine's request records, which repeat
+    the conversation and are most of a long transcript's bytes, are never parsed)."""
+    if line.startswith(jobs.REQUEST_RECORD) or not (ROW_KEY in line or QUEUE_RECORD in line and NOTICE_OPEN in line):
+        return
     try:
-        tasks = sorted({m.group(1).decode() for m in TASK_START.finditer(mm)})
-    finally:
-        mm.close()
+        row = json.loads(line)
+    except ValueError:
+        return
+    if isinstance(row, dict) and (_str(row.get("uuid")) or jobs.queued_notice(row) is not None):
+        ledger.add(row)
+
+
+def _ends(f, end):
+    """(the first, the last) up to TAIL_CHECK bytes of `f` before `end`, None when the file no longer holds them."""
     out = []
-    rows = jobs.task_rows_by(path, tasks)
-    for task in tasks:
-        ledger = jobs.Ledger()
-        ledger.feed(rows[task])
-        for j in ledger.jobs_body(True):
-            if j["taskId"] != task or j["status"] != "running":
-                continue
-            if main is not None and main.ended(task, j["kind"] == "monitor"):
-                continue
-            out.append({"taskId": task, "kind": j["kind"], "description": j["description"],
-                        "command": j.get("command"), "startedAt": j["startedAt"]})
+    for start in (0, max(0, end - TAIL_CHECK)):
+        f.seek(start)
+        size = min(end, TAIL_CHECK)
+        data = f.read(size)
+        if len(data) != size:
+            return None
+        out.append(data)
+    return tuple(out)
+
+
+def _ends_crc(head, last, end):
+    """The CRC-32 of the first and the last TAIL_CHECK bytes before `end` (each byte once), from `_ends`'s two."""
+    crc = zlib.crc32(head)
+    if end > TAIL_CHECK:
+        crc = zlib.crc32(last[len(last) - (end - max(TAIL_CHECK, end - TAIL_CHECK)):], crc)
+    return crc
+
+
+def _ledger_from(state):
+    """A jobs ledger from its kept fields, None unless they are a fresh ledger's fields, each of its type, whose
+    calls the ledger can still resolve and whose jobs it can still read."""
+    led = jobs.Ledger()
+    fresh = vars(led)
+    if not isinstance(state, dict) or set(state) != set(fresh) \
+            or any(type(state[k]) is not type(fresh[k]) for k in fresh):
+        return None
+    if not all(isinstance(c, dict) and c.get("name") in jobs.CALLS and "at" in c for c in state["calls"].values()):
+        return None
+    vars(led).update(state)
+    try:
+        led.jobs_body(True)
+    except Exception:  # noqa: BLE001 — a kept ledger the reader cannot read is no ledger
+        return None
+    return led
+
+
+class LoopLedger:
+    """A loop's transcript read whole through one jobs ledger, every row and queued notice it holds in file order
+    up to its last whole line: each task the status its own rows give it (sminos_jobs.task_rows, fed to a ledger,
+    says no more of a task). With `keep`, a directory, the ledger is kept there as of the end it read ({version,
+    path, ino, end, crc, ledger}, one file per transcript, named by its realpath's hash, 0600 under 0700) and
+    the next read parses only the bytes past that end: a transcript only grows, so a call that once read hundreds
+    of megabytes of a long loop's file reads what was appended since. A kept ledger is used only while the file
+    is the one it read — its realpath and inode, at least `end` bytes long, and the first and last TAIL_CHECK
+    bytes before `end` of the same CRC-32 — and is otherwise read again from the first byte. Only those bytes are
+    checked: the plane's saved builds (sminos_plane.Transcript.load) check a CRC of the whole prefix, once per
+    load in a long-lived process; here the check runs on every call, over every loop asked, where a whole-prefix
+    read would cost what the kept ledger saves. So a rewrite in place that keeps the file as long and changes
+    neither end goes unseen; the engine never rewrites a transcript, and a file written anew differs at its
+    first row. Two views keeping the same file at once each write a valid one,
+    whole and moved into place; the last stands."""
+
+    def __init__(self, path, keep=None):
+        self.path, self.keep = path, keep
+
+    def _file(self, real):
+        return os.path.join(self.keep, hashlib.sha256(real.encode("utf-8", "surrogateescape")).hexdigest()[:24]
+                            + ".json")
+
+    def _load(self, file, real, st, f):
+        """(ledger, end) kept for this very file, or None."""
+        try:
+            with open(file, "rb") as k:
+                d = json.loads(k.read())
+        except (OSError, ValueError):
+            return None
+        if not (isinstance(d, dict) and d.get("version") == LOOP_VERSION and d.get("path") == real
+                and d.get("ino") == st.st_ino):
+            return None
+        end, crc = d.get("end"), d.get("crc")
+        if isinstance(end, bool) or not isinstance(end, int) or not 0 <= end <= st.st_size \
+                or isinstance(crc, bool) or not isinstance(crc, int):
+            return None
+        ends = _ends(f, end)
+        if ends is None or _ends_crc(*ends, end) != crc:
+            return None
+        led = _ledger_from(d.get("ledger"))
+        return None if led is None else (led, end, *ends)
+
+    def _save(self, file, real, st, end, crc, ledger):
+        tmp = None
+        try:
+            os.makedirs(self.keep, mode=0o700, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=self.keep, prefix=".tmp-")
+            with os.fdopen(fd, "w") as k:
+                json.dump({"version": LOOP_VERSION, "path": real, "ino": st.st_ino, "end": end, "crc": crc,
+                           "ledger": vars(ledger)}, k, separators=(",", ":"))
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, file)
+            tmp = None
+        except OSError:
+            pass   # not kept: the next view reads the file again
+        finally:
+            if tmp is not None and os.path.exists(tmp):
+                os.unlink(tmp)
+
+    def read(self):
+        """The loop's ledger as of its last whole line, then a last line with no end yet when it is a whole record
+        (fed to the ledger returned, never to the one kept), or None when the file cannot be read. What is kept is
+        checked by the very bytes the ledger was fed: a file rewritten while it was read leaves a kept ledger that
+        its next read does not use."""
+        try:
+            f = open(self.path, "rb")
+        except OSError:
+            return None
+        with f:
+            st = os.fstat(f.fileno())
+            real = os.path.realpath(self.path)
+            file = self._file(real) if self.keep else None
+            kept = self._load(file, real, st, f) if file else None
+            ledger, end, head, last = kept or (jobs.Ledger(), 0, b"", b"")
+            begun = end if kept else None
+            f.seek(end)
+            carry = b""
+            while True:
+                block = f.read(READ_BLOCK)
+                if not block:
+                    break
+                data = carry + block
+                cut = data.rfind(b"\n")
+                if cut < 0:
+                    carry = data
+                    continue
+                for line in data[:cut].split(b"\n"):
+                    _feed_line(ledger, line)
+                read = data[:cut + 1]
+                if len(head) < TAIL_CHECK:
+                    head = (head + read[:TAIL_CHECK])[:TAIL_CHECK]
+                last = (last + read[-TAIL_CHECK:])[-TAIL_CHECK:]
+                end += cut + 1
+                carry = data[cut + 1:]
+            if file and end != begun:
+                self._save(file, real, st, end, _ends_crc(head, last, end), ledger)
+        if carry:
+            _feed_line(ledger, carry)
+        return ledger
+
+
+def live_background(path, main=None, keep=None):
+    """The background shells and monitors this loop started that the rows do not end, [{taskId, kind,
+    description, command, startedAt}] by task id: the loop's ledger (LoopLedger, kept under `keep`) says which
+    its rows leave running; such a task is then asked of `main` (a LoopStops of the main loop), whose TaskStops,
+    bridge stop notes and queued notices end it with no notification in this loop's rows."""
+    ledger = LoopLedger(path, keep).read()
+    out = []
+    for j in sorted(ledger.jobs_body(True) if ledger is not None else (), key=lambda j: j["taskId"]):
+        if j["status"] != "running":
+            continue
+        if main is not None and main.ended(j["taskId"], j["kind"] == "monitor"):
+            continue
+        out.append({"taskId": j["taskId"], "kind": j["kind"], "description": j["description"],
+                    "command": j.get("command"), "startedAt": j["startedAt"]})
     return out
 
 
@@ -527,12 +676,14 @@ class Subagents:
     `counts` and `tree(every=True)` read every agent, `done` only the newest, and the default view (`active_counts`,
     `tree`, `recent`, `done_count`) only those that are not past (`past`), whose metas alone are read at the start.
     `notes` says what could not be read, and so what may be missing or inferred. `cache` the file the session's
-    ended states are kept in (Memo), None to keep none; `keep` writes it."""
+    ended states are kept in (Memo), None to keep none; `keep` writes it. Beside it, the directory of the same
+    name keeps the ledgers of the loops whose background tasks were asked (LoopLedger)."""
 
     def __init__(self, main, *, live, started=None, bridge=None, stall=STALL_SECONDS, now=None, notes=(),
                  cache=None):
         self.main, self.live, self.started, self.stall = main, live, started, stall
         self.memo = Memo(cache) if cache else None
+        self.ledgers = os.path.splitext(cache)[0] if cache else None
         self.engine_answered = bridge is not None
         self.now = time.time() if now is None else now
         self.held = {str(b["agentId"]): b for b in bridge or () if isinstance(b, dict) and b.get("agentId")}
@@ -681,7 +832,7 @@ class Subagents:
     def _waiting(self, a, since, source):
         """Waiting on background when a task this loop started, or a background child agent, still runs."""
         main = self.loop_stops(None, self.started or 0) if self.main else None
-        tasks = live_background(a["path"], main) if a["path"] else []
+        tasks = live_background(a["path"], main, self.ledgers) if a["path"] else []
         kids = self._live_kids(a)
         if tasks or kids:
             return {"state": "waiting", "source": source, "since": since, "background": tasks, "waitingOn": kids}

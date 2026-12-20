@@ -66,6 +66,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -2942,7 +2943,8 @@ def sweep_overrides():
     naming the session and the target; the session itself already resolves
     as though it were absent (session_project). A cached launch directory
     (`launch/<id>.json`) and the kept states of a session's subagents
-    (`subagents/<id>.json`) go by the transcript's rule alone, and a recorded
+    (`subagents/<id>.json`, and its loops' ledgers in `subagents/<id>/`) go
+    by the transcript's rule alone, and a recorded
     config dir (`config-dirs/<id>.json`, last: what is judged before it looks
     for the transcript there) once its session runs no more and its
     transcript is gone. A launch directory and a config dir stay while the
@@ -2959,7 +2961,8 @@ def sweep_overrides():
             continue
         for name in names:
             sid, ext = os.path.splitext(name)
-            if ext != ".json" or not sminos.UUID_RE.fullmatch(sid):
+            ledgers = sub == sminos.SUBAGENT_STATES and not ext and os.path.isdir(os.path.join(d, name))
+            if not (ext == ".json" or ledgers) or not sminos.UUID_RE.fullmatch(sid):
                 continue
             if sub in ("launch", sminos.CONFIG_DIRS) and sheet.holds_role(sid):
                 continue   # where the sheet's sweep looks for the transcript (sweep_sheets), a keeper's too (C8)
@@ -2975,6 +2978,9 @@ def sweep_overrides():
                 why = "it names no project" if not pid else "that project is not known here" if target is None \
                     else sminos.join_refusal(target)
             if not why:
+                continue
+            if ledgers:
+                shutil.rmtree(os.path.join(d, name), ignore_errors=True)
                 continue
             try:
                 os.unlink(os.path.join(d, name))
