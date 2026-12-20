@@ -3,7 +3,7 @@ import { describe, expect, mock, test, tier } from 'claude-code/testing'
 import { bandLine, exchangeLine, shownState, threadsOf } from '../../hooks/mods/threads-model'
 import type { Thread } from '../../hooks/mods/threads-model'
 import {
-  BAND_EVERY_MS, PANE, PANE_EVERY_MS, look, resetThreads, send, stop, takeTold, threadsNow, tick,
+  BACKSTOP_MS, INBOX_GAP_MS, PANE, PANE_EVERY_MS, delivered, look, resetThreads, send, stop, takeTold, threadsNow, tick,
 } from '../../hooks/mods/threads'
 import type { ThreadsPort } from '../../hooks/mods/threads'
 
@@ -90,7 +90,7 @@ function port() {
 }
 
 describe('when the view reads', () => {
-  test('a tick reads when the spawn store moved, and, while a thread is live, once its interval passed', async () => {
+  test('a tick reads when the spawn store moved; while a thread is live, a message from another session, the pane\'s interval while it is open, the backstop else', async () => {
     const { p, world, runs, answers } = port()
     answers.push({ exitCode: 0, stdout: THREADS })
     await look(p)
@@ -102,24 +102,37 @@ describe('when the view reads', () => {
     await tick(p)
     await settle()
     expect(runs.length).toBe(2)
-    world.now += BAND_EVERY_MS
+    // The pane closed, the pane's interval is no reason; a message from another session is, past its gap.
+    world.now += PANE_EVERY_MS
+    await tick(p)
+    await settle()
+    expect(runs.length).toBe(2)
+    answers.push({ exitCode: 0, stdout: THREADS })
+    await delivered(p)
+    await settle()
+    expect(runs.length).toBe(3)
+    world.now += INBOX_GAP_MS - 1
+    await delivered(p)
+    await settle()
+    expect(runs.length).toBe(3)
+    world.now += BACKSTOP_MS
     answers.push({ exitCode: 0, stdout: THREADS })
     await tick(p)
     await settle()
-    expect(runs.length).toBe(3)
+    expect(runs.length).toBe(4)
     threadsNow().paneOpen = true
     world.now += PANE_EVERY_MS
     answers.push({ exitCode: 0, stdout: THREADS })
     await tick(p)
     await settle()
-    expect(runs.length).toBe(4)
+    expect(runs.length).toBe(5)
   })
 
   test('with no live thread only the store moving reads; a failure holds the timer and keeps the last answer', async () => {
     const { p, world, runs, answers, logs } = port()
     answers.push({ exitCode: 0, stdout: answer([row(T4, 'gone-one', 'retired')]) })
     await look(p)
-    world.now += 10 * BAND_EVERY_MS
+    world.now += 10 * BACKSTOP_MS
     await tick(p)
     expect(runs.length).toBe(1)
     answers.push({ exitCode: 0, stdout: THREADS })

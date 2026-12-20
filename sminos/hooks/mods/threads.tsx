@@ -16,11 +16,15 @@ import { runCli } from './run'
  * **When the mod reads it.** Never awaited by a hook; one read at a time, one more after it for any asked meanwhile.
  * - at the start, once;
  * - on a TICK_MS timer, when one `$.fs.stat` of `$SMINOS_HOME/spawns` moved since the last read (a spawn request
- *   written, or settled), and, while a thread is not retired, every BAND_EVERY_MS (every PANE_EVERY_MS while the
- *   pane is open): what moves a thread's state writes nothing the mod could stat cheaply;
+ *   written, or settled);
  * - after this session's SpawnThread, StopThread or MessageAgent call returns, a Bash call naming a `sminos` verb
  *   that spawns, says or stops, the pane's opening and its own actions: at once;
- * - at a turn's end while a thread is not retired, at most every TURN_GAP_MS (a thread's message starts a turn).
+ * - while a thread is not retired, when a message from another session reaches this one (a prompt whose origin is a
+ *   delivery: a thread's report), at most every INBOX_GAP_MS;
+ * - and on the timer only while a thread is not retired: every PANE_EVERY_MS while the pane is open, else every
+ *   BACKSTOP_MS. What moves a thread's state (the engine's session files) writes nothing the mod could stat cheaply,
+ *   and polling it is the cost the daemon's idle bar is measured against, so the band's state word may lag by up
+ *   to the backstop where nothing above fires.
  * A read that fails leaves the last answer standing and holds the timer's reads for a number of ticks that doubles
  * with each failure in a row, up to BACKOFF_MAX_TICKS (as tasks.tsx: a loaded machine's reads time out, and
  * retrying each tick is the load).
@@ -35,7 +39,9 @@ import { runCli } from './run'
  * **What a read costs** (measured on a machine of ~100 members in the caller's project, 2026-12-20): 0.3–0.45 s
  * in the verb, ~0.5 s wall and CPU on the CLI's own path, the view of the project (view_of) most of it; served,
  * the interpreter's start and import go. A session that spawned nothing reads once at its start and again only
- * when the spawn store moves; one with a live thread, about every 30 s.
+ * when the spawn store moves; one with a live thread, once a message reaches it, every 10 s while its pane is open,
+ * else every 3 min. The daemon keeping this status (as daemon/tasks-status for the Task Board) is the home this
+ * read gives way to: sminos-dianosis's redesign.
  *
  * A session marked `SMNS_INTERNAL` runs none of it.
  */
@@ -43,9 +49,11 @@ import { runCli } from './run'
 export const PANE = 'sminos-threads'
 export const COMMAND = 'threads'
 export const TICK_MS = 5_000
-export const BAND_EVERY_MS = 30_000
+export const BACKSTOP_MS = 180_000
 export const PANE_EVERY_MS = 10_000
-export const TURN_GAP_MS = 10_000
+export const INBOX_GAP_MS = 10_000
+/** A prompt's origins that are a message another session sent this one. */
+const DELIVERED = new Set(['peer', 'peer-send-message', 'projects-relay', 'unclassified'])
 export const BACKOFF_MAX_TICKS = 60
 const READ_TIMEOUT_MS = 15_000
 const ACT_TIMEOUT_MS = 120_000
@@ -153,7 +161,7 @@ export async function tick(port: ThreadsPort) {
   state.ticks += 1
   if (state.ticks < state.heldUntil || state.reading !== undefined) return
   const key = await port.spawnsStat().catch(() => 'absent')
-  const every = state.paneOpen ? PANE_EVERY_MS : BAND_EVERY_MS
+  const every = state.paneOpen ? PANE_EVERY_MS : BACKSTOP_MS
   const due = isLive(state.threads) && (await port.now()) - state.readAt >= every
   if (key !== state.spawnsKey || due) void look(port)
 }
@@ -162,8 +170,9 @@ const trigger = () => {
   if (state.port !== undefined) void look(state.port)
 }
 
-async function turnEnded(port: ThreadsPort) {
-  if (isLive(state.threads) && (await port.now()) - state.readAt >= TURN_GAP_MS) void look(port)
+/** A message from another session reached this one: a read, while a thread is live and none was taken just now. */
+export async function delivered(port: ThreadsPort) {
+  if (isLive(state.threads) && (await port.now()) - state.readAt >= INBOX_GAP_MS) void look(port)
 }
 
 // ------------------------------------------------------------------ the person's actions
@@ -400,12 +409,10 @@ export function registerThreads(on: On) {
     if (typeof e.command === 'string' && VERBS.test(e.command)) trigger()
     return result
   })
-  on('turn.complete', { turnId: /./ }, (_$, e, next) => {
-    if (state.port !== undefined) void turnEnded(state.port)
-    return next(e)
-  })
-  // What the person sent as this session reaches the model with its next prompt, whatever its origin.
+  // What the person sent as this session reaches the model with its next prompt, whatever its origin; a message
+  // another session sent (a thread's report) asks for a read.
   on('prompt.submit', { text: /^/ }, (_$, e, next) => {
+    if (state.port !== undefined && DELIVERED.has(e.origin?.kind ?? '')) void delivered(state.port)
     if (state.told.length === 0) return next(e)
     return next({ ...e, context: [...(e.context ?? []), ...takeTold()] })
   }).catch((_$, e, next) => next(e))

@@ -1080,22 +1080,27 @@ choice.
   copies `sminos watch @<short>` for a terminal. The outcome of the last
   action heads the pane, sminos's own words where it refused.
 - **When it reads**, never inside a hook's own time: at the start; on a 5 s
-  timer when one `$.fs.stat` of `$SMINOS_HOME/spawns` moved, and, while a
-  thread is not retired, every 30 s (10 s while the pane is open); at once
-  after this session's SpawnThread, StopThread or MessageAgent returns, after a
+  timer when one `$.fs.stat` of `$SMINOS_HOME/spawns` moved; at once after
+  this session's SpawnThread, StopThread or MessageAgent returns, after a
   Bash call naming a sminos verb that spawns, says or stops, at the pane's
-  opening and after its own actions; at a turn's end at most every 10 s while
-  a thread is live. One read at a time; a failure keeps the last answer and
-  holds the timer for a doubling number of ticks, up to five minutes.
+  opening and after its own actions; while a thread is not retired, when a
+  message from another session reaches this one (a prompt whose origin is a
+  delivery: a thread's report), at most every 10 s, and on the timer every
+  10 s while the pane is open, else every 3 min. One read at a time; a
+  failure keeps the last answer and holds the timer for a doubling number of
+  ticks, up to five minutes.
 
 A read costs 0.3–0.45 s in the verb (the project's view, view_of, most of it)
 and about 0.5 s on the CLI's own path, measured on a machine with ~100
 members in the caller's project; a `list` call, `daemon run`'s executor serves
 it where its code is the CLI's, without the interpreter's start and import.
 A session that spawned nothing costs one read at its start. The state of a
-thread is not kept by the daemon: what moves it (the engine's session files)
-writes nothing the mod could stat cheaply, so a change shows within the
-interval, or at the next trigger. Where function hooks are off none of this
+thread is not kept by the daemon yet: what moves it (the engine's session
+files) writes nothing the mod could stat cheaply, and polling it is what the
+daemon's idle bar (`sminos-idle`) is measured against, so the band's state
+word may lag up to the 3 min backstop where nothing above fires. A
+daemon-kept per-spawner status, as `daemon/tasks-status/` is for the Task
+Board, is the home this read gives way to. Where function hooks are off none of this
 runs, and a session marked `SMNS_INTERNAL` registers none of it. Tests
 `tests/mods/threads.test.ts`; `tests/test_list_spawned.py` for the verb.
 
