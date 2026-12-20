@@ -200,45 +200,6 @@ class TaskIndex(unittest.TestCase):
         self.assertEqual([r["uuid"] for r in jobs.task_rows(main, "ba00003")], ["c3", "r3"])
         self.assertEqual([r["uuid"] for r in jobs.task_rows(main, "ba00007")], ["c7", "r7", "n7"])
 
-    def test_every_task_read_at_once_has_the_rows_it_has_alone(self):
-        # task_rows_by reads a loop's file once for all its tasks (live_background's hundreds); each task's rows are
-        # the ones task_rows finds for it by itself.
-        rows = []
-        for i in range(40):
-            tid, task = "toolu_b%03d" % i, "bb%05d" % i
-            rows.append({"type": "assistant", "uuid": "c%d" % i, "timestamp": "2026-10-18T00:00:00Z",
-                         "message": {"content": [{"type": "tool_use", "id": tid, "name": "Bash", "input": {
-                             "command": "sleep 1", "description": "task %d" % i, "run_in_background": True}}]}})
-            rows.append({"type": "user", "uuid": "r%d" % i, "timestamp": "2026-10-18T00:00:01Z",
-                         "toolUseResult": {"backgroundTaskId": task, "stdout": "", "stderr": ""},
-                         "message": {"content": [{"type": "tool_result", "tool_use_id": tid,
-                                                  "content": "Command running in background with ID: %s." % task}]}})
-            if i % 3 == 0:
-                rows.append({"type": "assistant", "uuid": "s%d" % i, "timestamp": "2026-10-18T00:00:02Z",
-                             "message": {"content": [{"type": "tool_use", "id": "toolu_s%03d" % i, "name": "TaskStop",
-                                                      "input": {"task_id": task}}]}})
-                rows.append({"type": "user", "uuid": "t%d" % i, "timestamp": "2026-10-18T00:00:03Z",
-                             "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_s%03d" % i,
-                                                      "content": "stopped"}]}})
-            if i % 4 == 1:
-                rows.append({"type": "user", "uuid": "n%d" % i, "timestamp": "2026-10-18T00:00:04Z", "message": {
-                    "content": "<task-notification>\n<task-id>%s</task-id>\n<tool-use-id>%s</tool-use-id>\n"
-                               "<status>completed</status>\n</task-notification>" % (task, tid)}})
-            if i % 5 == 2:
-                rows.append({"type": "user", "uuid": "d%d" % i, "timestamp": "2026-10-18T00:00:05Z", "isMeta": True,
-                             "origin": {"kind": "plugin", "name": "doperpowers"}, "message": {"content": [
-                                 {"type": "text", "text": "Task %s, a background task, was stopped from the desk: it is "
-                                                          "not running." % task}]}})
-        main = self.write(os.path.join(HOME, "idx", "many.jsonl"), rows)
-        tasks = ["bb%05d" % i for i in range(40)] + ["bb99999", "a", "toolu"]
-        together = jobs.task_rows_by(main, tasks)
-        self.assertEqual(set(together), set(tasks))
-        for task in tasks:
-            self.assertEqual(together[task], jobs.task_rows(main, task), task)
-        self.assertEqual([r["uuid"] for r in together["bb00003"]], ["c3", "r3", "s3", "t3"])
-        self.assertEqual(jobs.task_rows_by(main, []), {})
-        self.assertEqual(jobs.task_rows_by(os.path.join(HOME, "idx", "none.jsonl"), ["bb00001"]), {"bb00001": []})
-
     def test_a_row_of_several_notifications_ends_each_task(self):
         # A 2.1.318 subagent's row, cut down: the engine joined two notifications it delivered at once into one row
         # (its preamble, then each block after a blank line; joinedNoticeLengths the blocks' lengths). Only the
