@@ -24,8 +24,7 @@ runs the command, as before. There is no lever: a missing, stale or foreign prod
 - a session record or a published membership whose origin names a spawner (its by-origin rows), and a thread
   record of a thread a row shows;
 - the presence of the spawner (its end removes its file) or of a thread (a local row's state);
-- a seat, a project's registration or the org's directory, and the loop reading its kept resolutions again (a .smns
-  or a remote moved, its whole revalidation): every spawner;
+- a seat, a project's registration or the org's directory, and a live session the engine relocated: every spawner;
 - which transcript a local row's session has (its path) and, for a line that is its title or none, what its title
   was read at, which no fact names: looked at by the beat (transcript_path, from the transcript index), a spawner
   owed once one appeared, another copy was chosen or the one the title came from was written.
@@ -48,7 +47,7 @@ what moved, not the whole log; a View drawn is kept for the run's later slices w
 moved and the project's generation holds, its files still read by stat key at each), presence through the
 projection's session layer. Where the caller's project resolved
 to is the loop's kept resolution, revalidated at its pass (E6's T1 inputs), as everywhere in `daemon run`; a
-resolution read again owes every spawner (resolutions_moved). A run's seat reads are dropped from sminos._SEAT_PIDS
+resolution read again (a .smns renamed, a remote moved) reaches the files by the rolling pass. A run's seat reads are dropped from sminos._SEAT_PIDS
 at its end (seats() is a new list at each draw), so no draw is kept past it.
 
 **Never delaying delivery.** The work runs in each batch after the turns, in slices of about SLICE of the loop's
@@ -283,11 +282,11 @@ class Producer:
             self._owe(self._named(sid), "rows")
 
     @_timed
-    def resolutions_moved(self):
-        """The loop read kept resolutions again (a .smns, a git remote, a relocation, its whole revalidation):
-        every spawner's rows owed, since a row's projects (the caller's own among them) are names resolved."""
+    def relocated(self):
+        """The loop saw the engine move a live session: every spawner's rows owed (the caller's project, or a
+        thread's, may be another now)."""
         self.views.clear()
-        self._owe(set(self.spawners()), "resolution")
+        self._owe(set(self.spawners()), "relocated")
 
     def request(self, path):
         """A spawn request written, settled or pruned: the spawner it names (and named) owed. One that is there

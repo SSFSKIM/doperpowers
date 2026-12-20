@@ -1658,7 +1658,6 @@ class Loop:
         if self.passes % RESOLVE_WHOLE == 0:
             sminos.forget_caches()   # `launched` stays: a move is told against the directory last seen
             self.evidence_stale = True
-            self._spawned_resolutions()
             return True
         return self.stale_resolutions()
 
@@ -1687,13 +1686,14 @@ class Loop:
         sminos._RECORD_PROJECTS.clear()
         sminos._SEAT_PIDS.clear()
         self.evidence_stale = True
-        self._spawned_resolutions()
 
-    def _spawned_resolutions(self):
-        """Resolutions read again: every spawner's threads status owed (a row names its project as resolved)."""
+    def _spawned_relocated(self):
+        """A session the engine moved: every spawner's threads status owed (whose rows it is in, which project
+        it speaks in, can be another now). A resolution read again is the rolling pass's (sminos_threads_status):
+        a checkout's .git moves at every git command, and owing everything each time cost more than the pass."""
         spawned = getattr(self, "spawned", None)
         if spawned is not None:
-            spawned.resolutions_moved()
+            spawned.relocated()
 
     def evidence_again(self, live=None):
         """Once resolutions were dropped (drop_resolutions, revalidate's whole
@@ -1733,7 +1733,7 @@ class Loop:
             del self.launched[sid]
         if seats:
             moved |= self.inputs.read_seats()
-            self._spawned_resolutions()   # a spawner's own project, or a thread's, may be another now
+            self._spawned_relocated()
         return moved
 
     def take_rows(self):

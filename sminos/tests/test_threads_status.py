@@ -593,21 +593,19 @@ class ProducerSteps(unittest.TestCase):
             self.assertEqual(TS.Producer.titled(view, True), {a: (self.transcript, 1, 2), b: "-", c: None})
             self.assertEqual(TS.Producer.titled(view, False), {a: "-", b: "-", c: "-"})
 
-    def test_the_loops_resolution_drops_and_relocations_owe_every_spawner(self):
+    def test_a_session_the_engine_relocated_owes_every_spawner(self):
         import sminos_loop
         sid = str(uuid.uuid4())
         told = mock.Mock()
-        loop = mock.Mock(launched={sid: "/before"}, _spawned_resolutions=told, evidence_stale=False)
+        loop = mock.Mock(launched={sid: "/before"}, _spawned_relocated=told, evidence_stale=False)
         loop.inputs.session.return_value = set()
         loop.inputs.read_seats.return_value = set()
         loop.inputs.peer_of = {}
         with mock.patch.object(sminos_loop.sminos, "launch_cwd", lambda s, fallback="": "/after"):
             sminos_loop.Loop.relocated(loop, {sid: {"cwd": "/after"}})
         self.assertEqual(told.call_count, 1, "a session the engine moved")
-        sminos_loop.Loop.drop_resolutions(loop, ["/nowhere"])
-        self.assertEqual(told.call_count, 2, "a kept resolution dropped")
         sminos_loop.Loop.relocated(loop, {sid: {"cwd": "/after"}})
-        self.assertEqual(told.call_count, 2, "and nothing when nothing moved")
+        self.assertEqual(told.call_count, 1, "and nothing when nothing moved")
 
     def test_the_rolling_pass_brings_every_spawner_round_within_its_interval_spread_across_beats(self):
         """Behind the facts, every spawner is computed again within ROLL_EVERY (an input of rows() no fact names
@@ -663,11 +661,11 @@ class ProducerSteps(unittest.TestCase):
             self.assertLessEqual(worst, p.roll_every, "n=%d" % n)
             self.assertLessEqual(most, max(2, n // 3), "n=%d: spread, %d at one beat" % (n, most))
 
-    def test_resolutions_read_again_owe_every_spawner(self):
+    def test_a_relocation_owes_every_spawner(self):
         self.write_request()
         self.p.begin()
         self.calls.clear()
-        self.p.resolutions_moved()
+        self.p.relocated()
         self.p.step()
         self.assertEqual(self.calls, [self.lead])
 
