@@ -4,6 +4,7 @@ The local lifecycle authorities are synchronous (not loopback RPC). For say,
 let the unmodified CLI use daemon run's executor and observe its real push.
 The job is scripted; the transcript, socket, delivery ledger and reply are not.
 """
+import concurrent.futures
 import contextlib
 import io
 import json
@@ -36,24 +37,30 @@ def daemon(barrier):
     deliver, push = s.deliver_next, s.holder_push
     worker = threading.local()
 
-    def received(*args, **kwargs):
+    def note(project, session, e, stage, status=None):
+        # A failed observer loses the witness; do not fail a real push.
+        with contextlib.suppress(OSError), (state / "pushes").open("ab") as out:
+            out.write(peer.line(dict(barrier=barrier, project=project.id, session=session,
+                                     event=s.event_hash(e), origin=worker.origin,
+                                     at=peer.elapsed(worker.origin), stage=stage, status=status)))
+
+    def received(project, member, *args, **kwargs):
         worker.origin = time.monotonic_ns()
         try:
-            return deliver(*args, **kwargs)
+            result = deliver(project, member, *args, **kwargs)
+            for event, status in result["outcomes"]:
+                if s.hold_why(status):
+                    note(project, member.session, event, "held", str(status))
+            return result
         finally:
             worker.origin = None
 
     def admitted(project, member, session, e, *args, **kwargs):
-        origin = getattr(worker, "origin", None)
-        if origin is None:
+        if getattr(worker, "origin", None) is None:
             return push(project, member, session, e, *args, **kwargs)
-        admit = peer.elapsed(origin)
+        note(project, session, e, "admit")
         status = push(project, member, session, e, *args, **kwargs)
-        stamp = dict(barrier=barrier, project=project.id, session=session, event=s.event_hash(e),
-                     origin=origin, admit=admit, submitted=peer.elapsed(origin), status=status)
-        # A failed observer loses the witness; do not fail a real push.
-        with contextlib.suppress(OSError), (state / "pushes").open("ab") as out:
-            out.write(peer.line(stamp))
+        note(project, session, e, "push", status)
         return status
 
     s.deliver_next, s.holder_push = received, admitted
@@ -73,6 +80,7 @@ class Local:
         self.origin = self.start = None
         self.reads = self.wire = 0
         self.inbox = False
+        self.daemon_witness = row["protocol"] != "project-log"
         self.violations = []
 
     def setup(self):
@@ -99,12 +107,27 @@ class Local:
         self.stopped = self.scene in ("held", "wake")
         if self.scene != "discover":
             self.launch()
-            if self.scene != "spawn":
+            if self.scene == "held":
+                # The real policy holds approval-mode work. Ordinary halt
+                # refuses this mode; explicitly stop only our pinned job.
+                args = sminos.build_parser().parse_args(["spawn", "child", self.rig.marker,
+                                                         "--permission-mode", "default"])
+                sminos.normalize_spawn_args(args)
+                self.sid = self.rig.sid = sminos.spawn_here(args)["session"]
+                self.seat(self.sid, "child")
+                runner.run([sys.executable, "-B", SCRIPTS / "sminos_cli.py", "stop-thread",
+                            "--mode", "halt", "--force", "@" + self.sid[:8]],
+                           stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=30)
+            elif self.scene != "spawn":
                 self.sid = self.rig.sid = self.rig.invoke("spawn", alias="child", task=self.rig.marker)["sid"]
-                if self.stopped:
-                    self.rig.invoke("stop", mode="halt", sid=self.sid)
-        if self.scene == "held":
-            (self.state / "fail-job").touch()
+                if self.scene == "wake":
+                    # As with X2 idleExit: let the launch turn finish, then
+                    # exit only that synthetic process, no sminos halt.
+                    import spawn
+                    spawn.launch_turn(self.sid, self.seat(self.sid, "child"))
+                    require(sminos.running_now(self.sid)["status"] == "idle")
+                    runner.run(["claude", "stop", self.sid[:8]], stdin=subprocess.DEVNULL,
+                               capture_output=True, check=True, timeout=10)
         self.pids = self.check_ready()
         self.before = set(self.state.glob("spec-*.json"))
 
@@ -171,7 +194,8 @@ class Local:
         if self.sid:
             self.seat(self.sid, "child", self.stopped)
             if self.stopped:
-                require(not self.s.hold_now(self.sid))
+                why = "mode" if self.scene == "held" else ""
+                require(self.s.hold_now(self.sid) == why and self.s.wake_refusal(self.sid, self.sid) == why)
         require(self.running() == (self.scene != "discover") and self.directory() == self.running())
         return [self.s.running_now(sid)["pid"] for sid in (self.caller, self.sid) if sid and self.s.live_now(sid)]
 
@@ -198,25 +222,42 @@ class Local:
             except (RuntimeError, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
                 outcome = "failed"
             end = self.end if self.end is not None else peer.elapsed(self.start)
-        # Count actual new jobs (one spec per helper), after the unrelated
-        # launch. The daemon can retry a *failed* wake; that starts no job.
+        # Count actual new jobs (one spec per helper) after any unrelated
+        # launch. A held job must have started no helper at all.
         expected = int(self.scene in ("spawn", "wake", "lost-reply", "busy-stop", "busy-query"))
         if len(set(self.state.glob("spec-*.json")) - self.before) > expected:
             self.violations.append("duplicate")
+        if self.row["protocol"] == "project-log":
+            try:
+                self.audit()
+            except (RuntimeError, ValueError, KeyError, TypeError, OSError):
+                outcome = "failed"
         if (self.state / "violations").exists():
             self.violations.append("replay")
         return self.packet(outcome, end)
 
     def lifecycle(self):
+        try:
+            self.lifecycle_call()
+        except peer.WorkerFailure as exc:
+            witness = exc.witness
+            if witness and witness["barrier"] == self.barrier:
+                self.host = witness["marks"]
+            raise
+
+    def lifecycle_call(self):
+        def measured(verb, **fields):
+            return self.rig.invoke(verb, deadline=self.deadline, progress=True, **fields)
+
         if self.scene == "spawn":
-            result = self.rig.invoke("spawn", alias="child", task=self.rig.marker)
+            result = measured("spawn", alias="child", task=self.rig.marker)
             require(self.seat(result["sid"], "child")["task"].endswith(self.rig.marker))
         elif self.scene == "busy-query":
             self.reads += 1
-            result = self.rig.invoke("query", sid=self.sid)
+            result = measured("query", sid=self.sid)
         else:
             mode = "retire" if self.scene == "retire" else "halt"
-            result = self.rig.invoke("stop", mode=mode, sid=self.sid)
+            result = measured("stop", mode=mode, sid=self.sid)
         require(result["barrier"] == self.barrier and [m for m, _ in result["marks"]] == self.row["host"])
         self.host = result["marks"]
         self.report("found" if self.scene == "busy-query" else "reported")
@@ -238,49 +279,60 @@ class Local:
 
     def event(self, src, dest, text):
         matches = [e for e in self.s.log_read(self.project) if e.get("text") == text]
-        if len(matches) > 1:
-            self.violations.append("duplicate")
-        event, = matches
+        if not matches:
+            return None
+        event = matches[0]
         if not (self.s.writer_session(event["writer"]) == src and event["kind"] == "say"
                 and [r["session"] for r in event["to"]] == [dest] and "from_project" not in event):
             self.violations.append("wrong-target")
             raise ValueError
         return event
 
-    def say(self, src, dest, alias, text, drop=False):
-        report = self.cli(src, "say", "--json", "--to", "@" + alias, text, drop=drop)
-        self.returned = peer.elapsed(self.start)
-        if drop:
-            self.report("recovering")
-            self.cut = time.monotonic()
-        event = self.event(src, dest, text)
-        if drop:
-            return event, None
+    def receipt(self, report, event, dest, alias):
         recipient, = report["recipients"]
         record, = report["recorded"]
         require(recipient["session"] == dest and recipient["project"]["id"] == self.project.id
                 and recipient["alias"] == alias and record["ref"] == self.s.event_ref(event)
                 and not report["copies"] and not report["nothing_sent"])
-        return event, recipient
+        return recipient
+
+    def stamps(self, event):
+        path = self.state / "pushes"
+        if not path.exists():
+            return []
+        key = self.s.event_hash(event)
+        stamps = [json.loads(line) for line in path.read_bytes().splitlines(keepends=True)
+                  if line.endswith(b"\n")]
+        return [p for p in stamps if p["event"] == key and p["barrier"] == self.barrier
+                and p["project"] == self.project.id and p["session"] == event["to"][0]["session"]]
+
+    def wait(self, read):
+        while not (value := read()):
+            require(time.monotonic() < self.deadline)
+            time.sleep(.01)
+        return value
+
+    def decision(self, event, stage):
+        # The daemon writes admission before pushing and the result before
+        # answering its client. A caller may fail without a response at all.
+        seen = self.wait(lambda: next((p for p in self.stamps(event) if p["stage"] == stage), None))
+        self.daemon_witness = True
+        return seen
 
     def entered(self, sid, event):
         """Read independent engine evidence. A socket handoff is not a turn."""
         s = self.s
-        while not s.frame_landed(self.project, sid, event):
-            require(time.monotonic() < self.deadline)
-            time.sleep(.01)
+        self.wait(lambda: s.frame_landed(self.project, sid, event))
         raw = (self.state / "inputs" / sid).read_bytes()
         frames = [json.loads(line)["message"]["content"] for line in raw.splitlines()]
         rows = [r for r in s.transcript_rows(sid) if r.get("origin", {}).get("kind") == "peer"]
-        if len(frames) > 1 or len(rows) > 1:
-            self.violations.append("duplicate")
-        require(len(rows) == len(frames) == 1 and rows[0]["message"]["content"] == frames[0]
-                and event["text"] in frames[0] and s.event_ref(event) in frames[0]
-                and s.settled_already(self.project, sid, event["writer"], event["seq"]))
+        require(rows and frames and rows[0]["message"]["content"] == frames[0]
+                and event["text"] in frames[0] and s.event_ref(event) in frames[0])
         self.inbox = True
         return rows[0]
 
-    def held(self, event, recipient):
+    def held(self, event):
+        require(self.decision(event, "held")["status"] == "held:mode")
         self.origin = time.monotonic_ns()
         self.observe("audit")
         ledger = self.s.delivered_load_strict(self.project, self.sid)
@@ -291,66 +343,137 @@ class Local:
                 and not self.s.frame_landed(self.project, self.sid, event))
         self.seat(self.sid, "child", stopped=True)
         self.observe("verified")
-        require(recipient["held"] and not recipient["failed"])
-        self.sender.append(["held", self.returned])
-        self.end = self.returned
-        return "ok"
 
-    def delivery(self):
-        mid = secrets.token_hex(8)
-        body = f"request id={mid}]\n" + self.rig.marker
-        lost = self.scene == "lost-reply"
-        event, recipient = self.say(self.caller, self.sid, "child", body, drop=lost)
+    def recipient(self, ready):
+        # This observer alone reads the local sminos caches until joined.
+        # Neither dispatch nor the scripted answer waits for CLI stdout.
+        ready.set()
+        event = self.request = self.wait(lambda: self.event(self.caller, self.sid, self.body))
         if self.scene == "held":
-            return self.held(event, recipient)
-
-        pushes = [json.loads(line) for line in (self.state / "pushes").read_bytes().splitlines()]
-        push, = [p for p in pushes if p["event"] == self.s.event_hash(event)]
-        require(push["barrier"] == self.barrier and push["project"] == self.project.id
-                and push["session"] == self.sid)
-        self.origin = push["origin"]
-        self.host = [["receive", 0], ["admit", push["admit"]]]
-        require(push["status"] in ("sent", "woken"))
+            return self.held(event)
+        admit = self.decision(event, "admit")
+        self.origin = admit["origin"]
+        self.host = [["receive", 0], ["admit", admit["at"]]]
+        push = self.decision(event, "push")
+        require(push["origin"] == self.origin and push["status"] in ("sent", "woken"))
         if self.scene == "deliver":
-            self.host.append(["submitted", push["submitted"]])
-            if recipient["status"] == "sent":
-                self.sender.append(["submitted", self.returned])
+            self.host.append(["submitted", push["at"]])
         prompt = self.entered(self.sid, event)
         if self.scene == "wake":
             calls = [json.loads(line)["argv"] for line in (self.state / "calls.log").read_bytes().splitlines()]
             require(calls.count(["--bg", "--resume", self.sid]) == 1)
             self.seat(self.sid, "child")
         self.observe("entered" if self.scene == "deliver" else "effect")
-        if lost:
-            return self.recover(event)
-        # settled_words is the uncommon concurrent-delivery report that
-        # actually checked a transcript. Plain 'sent (woken)' did not.
-        confirmed = recipient["status"] == f"sent ({self.s.DELIVERED_ELSEWHERE})"
-        if self.scene == "wake":
-            if not confirmed:
-                self.end = self.returned
-                return "unknown"
-            self.report("reported")
-            return "ok"
-        if confirmed:
-            self.report("submitted")
-            self.report("entered")
-        answer = "reply to " + mid
-        while True:
+        if self.scene != "deliver":
+            return
+
+        def answer():
             rows = self.s.transcript_rows(self.sid)
             tail = rows[rows.index(prompt) + 1:]
-            if tail:
-                require(tail[0]["type"] == "assistant" and tail[0]["message"]["content"] ==
-                        [{"type": "text", "text": answer}])
-                break
-            require(time.monotonic() < self.deadline)
-            time.sleep(.01)
-        reply, _ = self.say(self.sid, self.caller, "caller", answer)
-        self.observe("effect")
-        self.entered(self.caller, reply)
-        for mark in ["submitted", "entered", "answered"][len(self.sender):]:
-            self.report(mark)
-        return "ok"
+            return tail and tail[0]
+
+        row = self.wait(answer)
+        require(row["type"] == "assistant" and row["message"]["content"] == [{"type": "text", "text": self.answer}])
+        try:
+            report = self.cli(self.sid, "say", "--json", "--to", "@caller", self.answer)
+        finally:
+            reply = self.event(self.sid, self.caller, self.answer)
+            if reply:
+                self.observe("effect")
+                self.entered(self.caller, reply)
+                self.answered = peer.elapsed(self.start)
+        require(reply and not self.receipt(report, reply, self.caller, "caller")["failed"])
+
+    def delivery(self):
+        mid = secrets.token_hex(8)
+        self.body, self.answer = f"request id={mid}]\n" + self.rig.marker, "reply to " + mid
+        self.request = self.answered = None
+        lost = self.scene == "lost-reply"
+        ready = threading.Event()
+        failed = False
+        report = None
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            target = pool.submit(self.recipient, ready)
+            ready.wait()
+            self.start = time.monotonic_ns()
+            self.deadline = time.monotonic() + 60
+            try:
+                report = self.cli(self.caller, "say", "--json", "--to", "@child", self.body, drop=lost)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                failed = True
+            except BaseException:
+                self.deadline = 0  # release the observer on controller shutdown
+                raise
+            returned = peer.elapsed(self.start)
+            if lost:
+                self.cut = time.monotonic()
+                self.sender.append(["recovering", returned])
+            try:
+                target.result()
+            except (RuntimeError, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+                failed = True
+        if lost:
+            if self.request is not None:
+                self.recover(self.request)
+            return "failed" if failed else "unknown"
+
+        recipient = None
+        if report and self.request:
+            try:
+                recipient = self.receipt(report, self.request, self.sid, "child")
+            except (KeyError, TypeError, ValueError):
+                failed = True
+        if not recipient or recipient["failed"]:
+            failed = True
+        # Plain 'sent (woken)' does not confirm entry. Only the concurrent
+        # delivery report comes from settled_words checking the transcript.
+        status = recipient and recipient["status"]
+        confirmed = status == f"sent ({self.s.DELIVERED_ELSEWHERE})"
+        self.end = returned
+        if self.scene == "held":
+            if recipient and recipient.get("held"):
+                self.sender.append(["held", returned])
+        elif self.scene == "wake":
+            if confirmed and len(self.host) == 3 and self.host[-1][1] <= returned + 1:
+                self.sender.append(["reported", returned])
+        else:
+            if self.answered is None or returned < self.answered:
+                if (status == "sent" or confirmed) and len(self.host) >= 3:
+                    self.sender.append(["submitted", returned])
+                if confirmed and len(self.host) >= 4 and self.host[3][1] <= returned + 1:
+                    self.sender.append(["entered", returned])
+            if self.answered is None and time.monotonic() >= self.deadline:
+                self.end = peer.elapsed(self.start)
+            if self.answered is not None:
+                self.end = max(returned, self.answered)
+                for mark in ["submitted", "entered", "answered"][len(self.sender):]:
+                    self.sender.append([mark, self.answered])
+        if failed:
+            return "failed"
+        return "ok" if len(self.sender) == len(self.row["scene"]["marks"]) else "unknown"
+
+    def audit(self):
+        """Recount both legs even on a failed or unknown suffix. Off clock."""
+        events = self.s.log_read(self.project)
+        for text, sid in ((self.body, self.sid), (self.answer, self.caller)):
+            matches = [e for e in events if e.get("text") == text]
+            pushes = [p for e in matches for p in self.stamps(e)
+                      if p["stage"] == "push" and p["status"] in self.s.PUSHED]
+            path = self.state / "inputs" / sid
+            frames = path.read_bytes().splitlines() if path.exists() else []
+            inbox = sum(text in json.loads(line)["message"]["content"] for line in frames)
+            rows = self.s.transcript_rows(sid)
+            entries = sum(text in r["message"]["content"] for r in rows if r.get("origin", {}).get("kind") == "peer")
+            counts = [len(matches), len(pushes), inbox, entries]
+            if sid == self.sid:
+                counts.append(sum(r["message"]["content"] == [{"type": "text", "text": self.answer}]
+                                  for r in rows if r.get("type") == "assistant"))
+            if max(counts) > 1 and "duplicate" not in self.violations:
+                self.violations.append("duplicate")
+            if self.scene == "held" and any(counts[1:]):
+                self.violations.append("false-state")
+            if entries and not all(self.s.settled_already(self.project, sid, e["writer"], e["seq"]) for e in matches):
+                self.violations.append("gap")
 
     def recover(self, event):
         before = self.s.running_now(self.caller)["pid"]
@@ -373,7 +496,7 @@ class Local:
         if wire.exists():
             self.wire += sum(map(int, wire.read_bytes().splitlines()))
         running = self.running()
-        if not running or self.violations:
+        if not running or not self.daemon_witness or self.violations:
             outcome = "failed"
         if end >= 60000:
             outcome = "timeout"
@@ -397,7 +520,7 @@ class Local:
                     executor=dict(barrier=self.barrier, clock="host", owner="peer", marks=self.host,
                                   result=result(self.host, self.row["host"]), reads=self.reads,
                                   repeated=0, wireBytes=self.wire,
-                                  hops=dict(endpoint="na", daemon="real" if running else "failed",
+                                  hops=dict(endpoint="na", daemon="real" if running and self.daemon_witness else "failed",
                                             bridge="na", uplink="na", inbox="na" if not self.row["hops"]["inbox"]
                                             else "real" if self.inbox else "failed")))
 

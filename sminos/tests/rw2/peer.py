@@ -78,13 +78,14 @@ class Profile:
                         SMINOS_POLL_INTERVAL="0.02", WAKE_ENGINE_MAX_LIFE="90", PYTHONDONTWRITEBYTECODE="1")
         self.call("setup", machine=machine, remote=remote)
 
-    def call(self, verb, **fields):
+    def call(self, verb, *, deadline=None, **fields):
         paths = [str(TESTS / "rw2"), str(TESTS), str(TESTS.parent / "skills/sminos/scripts")]
         code = f"import sys; sys.path[:0]={paths!r}; import peer_worker; peer_worker.isolated()"
+        timeout = 30 if deadline is None else max(.01, deadline - time.monotonic())
         try:
             result = runner.run([self.home / "bin/python3", "-I", "-B", "-c", code],
                                 input=line(dict(fields, verb=verb, barrier=self.barrier)),
-                                capture_output=True, timeout=30, check=True, cwd=self.repo, env=self.env)
+                                capture_output=True, timeout=timeout, check=True, cwd=self.repo, env=self.env)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             raise WorkerFailure(verb, exc.stdout) from None
         return json.loads(result.stdout.splitlines()[-1])

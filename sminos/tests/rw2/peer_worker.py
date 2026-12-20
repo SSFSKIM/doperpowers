@@ -66,8 +66,8 @@ def main(progress):
 
     def mark(name):
         marks.append([name, elapsed(start)])
-        if verb == "delivery" and req["kind"] == "deliver":
-            # The separate answer wait can time out after a verified entry.
+        if req.get("progress") or (verb == "delivery" and req["kind"] == "deliver"):
+            # A worker can time out after admission or a verified effect.
             print(json.dumps(evidence()), file=progress, flush=True)
 
     def evidence(**more):

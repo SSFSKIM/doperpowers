@@ -51,8 +51,11 @@ python3 -B peer.py --release-probe
   This uses a fresh actual daemon and local lifecycle authorities, not
   self-RPC, an endpoint, or a hub. Jobs are scripted. Delivery follows
   `say --to` through the daemon and real inboxes; bytes count the local
-  CLI socket and inbox frames. A failed wake leaves held debt. A successful
-  wake's push alone does not confirm entry to its sender. Lost-reply
+  CLI socket and inbox frames. The held control explicitly halts an
+  approval-mode job and checks the daemon's hold and outstanding debt.
+  Wake starts from an eligible synthetic idle exit. Ordinary deliberate
+  halt still allows automatic wake instead of requiring explicit resume;
+  test that gap off clock. A push alone does not confirm entry. Lost-reply
   discards the send result, restarts the sender and checks the same event
   via chat after 2 s. Finding the request is not an entry receipt either.
 - The packed X1 export is data, not a second scenario definition. To reproduce

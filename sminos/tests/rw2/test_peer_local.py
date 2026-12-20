@@ -85,6 +85,107 @@ control.main()
         self.assertIn(trial["sender"]["result"], ("submitted", "entered"))
         self.assertNotIn("answered", dict(trial["sender"]["marks"]))
 
+    def fault(self, scene, script):
+        barrier = slot(scene)
+        _, result, _ = self.pipe(arm(barrier), dict(op="trigger", barrier=barrier), dict(op="close"),
+                                 script=script + "\ncontrol.main()")
+        return result["trial"]
+
+    def test_wake_prices_only_an_idle_exit(self):
+        trial = self.fault("wake", """
+invoke = control.peer.Rig.invoke
+def no_halt(rig, verb, **kwargs):
+    assert verb != 'stop'
+    return invoke(rig, verb, **kwargs)
+control.peer.Rig.invoke = no_halt
+""")
+        self.assertEqual(trial["executor"]["result"], "entered")
+
+    def test_ordinary_deliberate_halt_is_still_auto_woken_not_explicit_resume(self):
+        # Characterize the legacy gap off-clock; never publish this as idle exit.
+        reply, = self.pipe(arm(slot("deliver")), script="""
+start = control.Local.setup
+def deliberate(local):
+    start(local)
+    local.rig.invoke("stop", mode="halt", sid=local.sid)
+    local.seat(local.sid, "child", stopped=True)
+    assert not local.s.hold_now(local.sid)
+    local.deadline = control.time.monotonic() + 20
+    result = local.cli(local.caller, "say", "--json", "--to", "@child", "halt probe")
+    assert not result["recipients"][0].get("held")
+    local.seat(local.sid, "child")
+    event = local.event(local.caller, local.sid, "halt probe")
+    local.wait(lambda: local.s.frame_landed(local.project, local.sid, event))
+control.Local.setup = deliberate
+control.main()
+""")
+        self.assertTrue(reply["ok"])
+
+    def test_real_policy_hold_requires_daemon_decision(self):
+        trial = self.fault("held", """
+start = control.Local.setup
+def held(local):
+    start(local)
+    assert local.s.hold_now(local.sid) == 'mode'
+    assert not (local.state / 'fail-job').exists()
+control.Local.setup = held
+def withheld(local, event):
+    local.deadline = 0  # no need to wait a minute to prove refusal
+    return []
+control.Local.stamps = withheld
+""")
+        self.assertNotEqual(trial["outcome"], "ok")
+        self.assertNotIn("verified", dict(trial["executor"]["marks"]))
+        self.assertEqual(trial["executor"]["hops"]["daemon"], "failed")
+
+    def test_reply_precedes_failed_sender_return(self):
+        trial = self.fault("deliver", """
+invoke = control.Local.cli
+def missing_status(local, sid, *args, **kwargs):
+    result = invoke(local, sid, *args, **kwargs)
+    if sid == local.caller:
+        until = control.time.monotonic() + 4
+        while not (local.state / 'inputs' / sid).exists() and control.time.monotonic() < until:
+            control.time.sleep(.01)
+        control.time.sleep(.1)
+        raise OSError('sender status lost after dispatch')
+    return result
+control.Local.cli = missing_status
+""")
+        self.assertEqual(trial["outcome"], "failed")
+        self.assertEqual(trial["executor"]["result"], "answered")
+        self.assertEqual(trial["sender"]["result"], "answered")
+        self.assertLess(dict(trial["sender"]["marks"])["answered"], trial["end"])
+
+    def test_late_extra_request_during_failed_trial_is_not_hidden(self):
+        trial = self.fault("deliver", """
+deliver = control.Local.delivery
+def duplicate(local):
+    deliver(local)
+    body = next(e['text'] for e in local.s.log_read(local.project) if e['kind'] == 'say')
+    local.cli(local.caller, "say", "--json", "--to", "@child", body)
+    raise OSError('late failure')
+control.Local.delivery = duplicate
+""")
+        self.assertEqual(trial["outcome"], "failed")
+        self.assertIn("duplicate", trial["violations"])
+
+    def test_measured_lifecycle_budget_and_worker_prefix(self):
+        trial = self.fault("spawn", """
+run = control.runner.run
+def interrupt(args, **kwargs):
+    reply = run(args, **kwargs)
+    data = control.json.loads(kwargs.get("input") or b"{}")
+    if data.get("verb") == "spawn" and data.get("alias") == "child":
+        assert 30 < kwargs["timeout"] <= 60
+        raise control.subprocess.TimeoutExpired(args, kwargs["timeout"], output=b''.join(reply.stdout.splitlines(True)[:2]))
+    return reply
+control.runner.run = interrupt
+""")
+        self.assertNotEqual(trial["outcome"], "ok")
+        self.assertEqual(list(dict(trial["executor"]["marks"])), ["receive", "admit"])
+        self.assertEqual(trial["sender"]["marks"], [])
+
     def exercise(self, scene, confirmed=True):
         barrier = slot(scene)
         row, _ = contract.trial(barrier)
