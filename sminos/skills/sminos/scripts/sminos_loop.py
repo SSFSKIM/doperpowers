@@ -1733,6 +1733,7 @@ class Loop:
             del self.launched[sid]
         if seats:
             moved |= self.inputs.read_seats()
+            self._spawned_resolutions()   # a spawner's own project, or a thread's, may be another now
         return moved
 
     def take_rows(self):

@@ -119,12 +119,12 @@ def _write(path, body):
     os.replace(tmp, path)
 
 
-def _stat_key(path):
+def _size_mtime(path):
     try:
         st = os.stat(path)
     except OSError:
         return None
-    return (st.st_ino, st.st_size, st.st_mtime_ns)
+    return (st.st_size, st.st_mtime_ns)
 
 
 def _unlink(path):
@@ -177,14 +177,16 @@ class Producer:
         #                        again while it waits keeps its place; one computed and owed again goes last)
         self.known = None      # spawners(), kept until a request, an origin or a file comes or goes
         self.uncovered = set()  # spawners with a row no local fact covers: the beat's
-        self.transcripts = {}  # spawner → {a local row's session: (its transcript, that file's stat key)}: the beat's
+        self.transcripts = {}  # spawner → {a local row's session: (its transcript, what of it the row read)}: the beat's
         self.unread = set()    # spawn request files that could not be read: the run fails until they read
         self.whole = True      # every spawner owed (the beat, a failure, a fact any row reads)
         self.tries = 0         # failed runs in a row (the retry's pace)
         self.held = 0.0        # no run before this (epoch s): a failure's retry
         self.stamp_owed = False   # the beat fell: the mark stamped by the run that finishes its work
         self.passed = None     # epoch ms the producer was last current (the mark's `pass`)
-        self.views = {}        # (project id, titles) → (its member layer generation, the View served): kept across
+        self.drawn = {}        # a local member's session → what its row's title read (titled), from the views one
+        #                        computation was served
+        self.views = {}        # (project id, titles) → (its member layer generation, the View served, titled): kept across
         #                        one run's slices while no fact, presence or row moved (served)
         self.stats = {"computed": 0, "writes": 0, "removed": 0, "failed": 0, "marks": 0, "lastMs": None,
                       "slices": 0, "cpuMs": 0.0, "by": {}}   # by: what owed a computation, counted   # cpuMs: the loop thread's CPU in this producer's runs, in all
@@ -333,7 +335,7 @@ class Producer:
             for spawner, held in self.transcripts.items():
                 for sid, (path, key) in held.items():
                     now = sminos.transcript_path(sid)
-                    if now != path or (now and _stat_key(now) != key):
+                    if now != path or (key not in ("-", "") and (key == "?" or _size_mtime(now) != key)):
                         self._owe({spawner}, "transcript")
                         break
             self.stamp_owed = True
@@ -440,6 +442,7 @@ class Producer:
         if not sminos.UUID_RE.fullmatch(s):
             return   # no file of ours is named by anything else (request, _rows_moved and the strays check it)
         live = self.loop.p.sessions.live_of({s}).get(s)
+        self.drawn = {}
         rows = self.spawned.rows(s, cwd=str(live.get("cwd") or "")) if live is not None else []
         self.stats["computed"] += 1
         reads = {s} | {r["session"] for r in rows if r.get("session")}
@@ -447,7 +450,7 @@ class Producer:
         # The sessions a row was built from besides its own (_member reads its alias and in-charge line along
         # its continuations and its thread's other sessions): their rows moving moves it.
         shown = {r["session"] for r in rows if r.get("session")}
-        for _, view in list(self.views.values()):
+        for _, view, _ in list(self.views.values()):
             for m in list(view.members) + list(view.ended):
                 if m.session in shown:
                     reads |= {x for x in tuple(m.former) + tuple(m.thread_sessions) if x}
@@ -455,8 +458,7 @@ class Producer:
             self.uncovered.add(s)   # a remote row, one from its request alone
         else:
             self.uncovered.discard(s)
-        held = {r["session"]: (r.get("transcript") or "", _stat_key(r["transcript"]) if r.get("transcript") else None)
-                for r in rows if r.get("local") and r.get("session")}
+        held = {r["session"]: self.transcript_read(r) for r in rows if r.get("local") and r.get("session")}
         if held:
             self.transcripts[s] = held
         else:
@@ -475,6 +477,20 @@ class Producer:
                 self.known = None
             self.written[s] = status
             self.stats["writes"] += 1
+
+    def transcript_read(self, row):
+        """(path, what of it the row read) for a local row, the beat's to compare: "-" its path alone (its charge is
+        no title), "" nothing (no transcript, nor a title from one), "?" moved since (computed again at the beat),
+        else the (size, mtime) its title was read at, as the view that served the row read it (titled)."""
+        path = row.get("transcript") or ""
+        if row["session"] not in self.drawn:
+            return path, (_size_mtime(path) if path else "")   # no view of ours drew it: the file as it is now
+        read = self.drawn[row["session"]]
+        if read == "-":
+            return path, "-"
+        if read is not None:
+            return read[0], (read[1], read[2])   # the copy the title came from, which the row's path may since differ
+        return path, ("?" if path else "")       # no title read with it: one there now came after the view
 
     def index(self, s, reads, threads):
         for sid in self.reads.pop(s, ()):
@@ -508,6 +524,7 @@ class Producer:
         gen = logs.generation(project.home)
         held = self.views.get((project.id, titles))
         if held is not None and held[0] == gen:
+            self.drawn.update(held[2])
             return held[1]   # nothing moved since this run's last slice drew it: its files read again above
         info = logs.info(project.home)
         all_seats = sminos.seats()
@@ -522,8 +539,28 @@ class Producer:
         out, rows, retired, ended = sminos.view_parts(project, info, all_seats,
                                                       sminos.seats_by_session(project, all_seats), local, titles)
         view = sminos.View(out, rows, retired, self.members.ProjectedLog(logs, project), info, 0, ended)
-        self.views[(project.id, titles)] = (gen, view)
+        titled = self.titled(view, titles)
+        self.views[(project.id, titles)] = (gen, view, titled)
+        self.drawn.update(titled)
         return view
+
+    @staticmethod
+    def titled(view, titles):
+        """{a local member's session: what its in-charge line read of its transcript as the view was drawn}: "-"
+        when its line is not its title (nothing a transcript holds moves it); else the (path, size, mtime) its title
+        was read at (sminos._TITLES, the key transcript_titles validates its entry by), or None when none was read
+        with the transcript it has (it had none). A line that is its title, or none (a title may come), is what
+        the beat looks at."""
+        out = {}
+        for m in list(view.members) + list(view.ended):
+            if not (m.session and m.local):
+                continue
+            if not titles or m.charge_source not in ("title", ""):
+                out[m.session] = "-"
+                continue
+            read = sminos._TITLES.get(m.session)
+            out[m.session] = read[0] if read and read[0][0] == sminos.transcript_path(m.session) else None
+        return out
 
     def stamp(self):
         """The mark: this producer current now."""

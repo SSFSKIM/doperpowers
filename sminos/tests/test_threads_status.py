@@ -529,6 +529,85 @@ class ProducerSteps(unittest.TestCase):
         self.assertEqual(self.calls, [self.lead], "another copy chosen")
         self.assertEqual(read(TS.spawner_path(self.lead, self.home))["status"]["threads"][0]["transcript"], newer)
 
+    def drawn_as(self, read):
+        """The rows stub served as a view of ours would have served them: the worker's title read as `read`."""
+        if getattr(self, "read", "unset") == "unset":
+            rows = self.p.spawned.rows
+
+            def serving(caller, cwd=None):
+                self.p.drawn[self.worker] = self.read
+                return rows(caller, cwd)
+            self.p.spawned.rows = serving
+        self.read = read
+
+    def beat_computes(self):
+        self.calls.clear()
+        self.p.due("mark")
+        self.p.step()
+        return list(self.calls)
+
+    def test_a_title_read_before_its_transcript_moved_is_computed_again_at_the_beat(self):
+        """The row's title is what the view read, which a view kept across slices read before this computation:
+        the beat compares the transcript with the read the title came from, not with the file as the row was cut."""
+        st = os.stat(self.transcript)
+        self.drawn_as((self.transcript, st.st_size, st.st_mtime_ns))
+        self.write_request()
+        self.p.begin()
+        self.assertEqual(self.beat_computes(), [], "the title read at the file as it is: nothing owed")
+        # the kept view's read, older than the append, serves the next computation
+        with open(self.transcript, "a") as f:
+            f.write('{"type":"ai-title","aiTitle":"x"}\n')
+        self.p.presence({self.worker})
+        self.p.step()
+        self.assertEqual(self.beat_computes(), [self.lead])
+
+    def test_a_line_that_is_no_title_is_not_moved_by_its_transcript(self):
+        """A working thread's transcript grows all the time; one whose line is no title is not the beat's."""
+        self.drawn_as("-")
+        self.write_request()
+        self.p.begin()
+        with open(self.transcript, "a") as f:
+            f.write("{}\n")
+        self.assertEqual(self.beat_computes(), [])
+
+    def test_a_title_from_a_transcript_since_removed_is_computed_again_once(self):
+        st = os.stat(self.transcript)
+        self.drawn_as((self.transcript, st.st_size, st.st_mtime_ns))
+        self.write_request()
+        self.p.begin()
+        self.paths[self.worker] = ""   # removed: the row has no path, the kept view's title came from the old one
+        self.p.presence({self.worker})
+        self.p.step()
+        self.drawn_as(None)            # drawn again: no transcript, no title read
+        self.assertEqual(self.beat_computes(), [self.lead])
+        self.assertEqual(self.beat_computes(), [], "then settled")
+
+    def test_titled_says_what_each_local_line_read(self):
+        m = lambda sid, source, local=True: mock.Mock(session=sid, local=local, charge_source=source)
+        a, b, c, d = (str(uuid.uuid4()) for _ in range(4))
+        self.paths.update({a: self.transcript, b: self.transcript, c: ""})
+        view = mock.Mock(members=[m(a, "title"), m(b, "set"), m(c, ""), m(d, "title", local=False)], ended=[])
+        with mock.patch.dict(TS.sminos._TITLES, {a: ((self.transcript, 1, 2), ("", "t")),
+                                                 c: (("/gone", 1, 2), ("", "old"))}):
+            self.assertEqual(TS.Producer.titled(view, True), {a: (self.transcript, 1, 2), b: "-", c: None})
+            self.assertEqual(TS.Producer.titled(view, False), {a: "-", b: "-", c: "-"})
+
+    def test_the_loops_resolution_drops_and_relocations_owe_every_spawner(self):
+        import sminos_loop
+        sid = str(uuid.uuid4())
+        told = mock.Mock()
+        loop = mock.Mock(launched={sid: "/before"}, _spawned_resolutions=told, evidence_stale=False)
+        loop.inputs.session.return_value = set()
+        loop.inputs.read_seats.return_value = set()
+        loop.inputs.peer_of = {}
+        with mock.patch.object(sminos_loop.sminos, "launch_cwd", lambda s, fallback="": "/after"):
+            sminos_loop.Loop.relocated(loop, {sid: {"cwd": "/after"}})
+        self.assertEqual(told.call_count, 1, "a session the engine moved")
+        sminos_loop.Loop.drop_resolutions(loop, ["/nowhere"])
+        self.assertEqual(told.call_count, 2, "a kept resolution dropped")
+        sminos_loop.Loop.relocated(loop, {sid: {"cwd": "/after"}})
+        self.assertEqual(told.call_count, 2, "and nothing when nothing moved")
+
     def test_resolutions_read_again_owe_every_spawner(self):
         self.write_request()
         self.p.begin()
