@@ -18,8 +18,7 @@ nothing in it.
   `/clear` the new session takes the alias.
 - A message to a thread its machine will not wake now (released by MAWS to
   save memory, its directory gone, a mode that asks for approval, a failed
-  wake)
-  is recorded and held, and the result says why. It is delivered when the
+  wake) is recorded and held, and the result says why. It is delivered when the
   thread runs again: resending adds a duplicate. Only MAWS ends a session
   it released; `retire` refuses it.
 - A remote spawn or stop refused, or a cross-machine message that never
