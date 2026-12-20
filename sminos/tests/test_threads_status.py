@@ -642,7 +642,7 @@ class ProducerSteps(unittest.TestCase):
 
     def test_the_rolling_pass_keeps_its_bound_with_facts_off_the_beat(self):
         """The default periods, beats on time, each spawner also computed by facts at random moments: no spawner
-        goes ROLL_EVERY without a computation, and the pass's share stays a fraction of the fleet a beat."""
+        goes ROLL_EVERY without a computation, and the pass's share stays a batch of the fleet a beat."""
         import random
         rnd = random.Random(7)
         self.loop.p.sessions.live_of = lambda sids: {s: {"cwd": "/"} for s in sids}
@@ -669,7 +669,10 @@ class ProducerSteps(unittest.TestCase):
                         last[s] = p.computed_at[s] = clock[0]
                     p.known = set(spawners)
             self.assertLessEqual(worst, p.roll_every, "n=%d" % n)
-            self.assertLessEqual(most, max(2, n // 3), "n=%d: spread, %d at one beat" % (n, most))
+            batch = -(-n // TS.ROLL_BATCHES)
+            self.assertLessEqual(most, max(2, 2 * batch), "n=%d: spread, %d at one beat" % (n, most))
+            if n >= 10:
+                self.assertLess(most, n, "n=%d: never every spawner at one beat" % n)
 
     def test_a_relocation_owes_every_spawner(self):
         self.write_request()

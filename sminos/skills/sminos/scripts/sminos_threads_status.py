@@ -33,8 +33,9 @@ in the loop. What no local fact covers — a thread on another machine, whose ro
 and a row from its request alone, which no view holds yet — is the beat's: every mark interval the rows of each spawner
 showing one are computed again (the design session's ruling of 2026-12-20, which narrowed the beat from every
 spawner), and the mark is stamped by the run that finishes them, or at once when there is none. Behind them all,
-the rolling pass (rolling): each beat takes the spawners computed longest ago, so that every one is computed again
-within ROLL_EVERY (300 s; SMINOS_THREADS_ROLL_EVERY) whatever moved, the bound on any input of rows() the list above
+the rolling pass (rolling): the beats take the spawners computed longest ago, ROLL_BATCHES batches a cycle (the
+spawners of one run share its views), so that every one is computed again within ROLL_EVERY (300 s;
+SMINOS_THREADS_ROLL_EVERY) whatever moved, the bound on any input of rows() the list above
 misses (the design session's ruling of 2026-12-20). A run that fails
 makes the next one whole, held to its pace (the loop's interval, doubling up to SWEEP_EVERY), and stamps nothing
 meanwhile.
@@ -76,6 +77,7 @@ PROTOCOL = 1
 EPOCH = uuid.uuid4().hex   # this image's: a restart in place imports anew
 FRESH_MS = 60000           # the mod's bound on the mark's age, said here for the reader
 MARK = "mark.json"
+ROLL_BATCHES = 3           # the rolling pass's cycle taken in this many batches: spawners of one run share its views
 SLICE = 0.02               # seconds of the loop's thread a step takes at most; the rest is the next batch's
 # A writer file of a session's own: `<machine>.<session>.jsonl`, or an audience stream `<...>~<digest>.jsonl`.
 WRITER_FILE = re.compile(r"(?:.*\.)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:~[^/]*)?\.jsonl")
@@ -352,7 +354,7 @@ class Producer:
 
     def rolling(self):
         """The rolling pass's share of this beat: the spawners computed longest ago, as many as bring every one
-        round within ROLL_EVERY across the beats (and any that would not be by the next), so an input of rows() no fact
+        round within ROLL_EVERY across the beats, a batch at a time (and any that would not be by the next), so an input of rows() no fact
         names — the producer does not own that function's inputs, and cannot list them all — is stale at most
         that long (the design session's ruling of 2026-12-20, E5's rolling backstop as the Task Board's). Only a
         spawner with a file or a live session is any pass's: another one's answer is no file, which its end's
@@ -367,7 +369,10 @@ class Producer:
         now = time.monotonic()
         oldest = sorted(spawners, key=lambda s: self.computed_at.get(s, 0.0))
         self.rolled = min(self.rolled + len(oldest) * self.mark_every / self.roll_every, float(len(oldest)))
-        share = math.floor(self.rolled)
+        # Taken a batch at a time, not a spawner a beat: one run draws a project's view once for all the spawners
+        # it computes (served), and that draw is most of a computation's cost (#926).
+        batch = max(1, math.ceil(len(oldest) / ROLL_BATCHES))
+        share = math.floor(self.rolled / batch) * batch
         self.rolled -= share
         # And any the next beat would find past ROLL_EVERY, a beat of headroom for a late one (due() schedules the
         # next from now): the share's rounding, or a spawner computed by a fact off the beat, never stretches it.
