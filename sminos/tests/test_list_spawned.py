@@ -186,6 +186,21 @@ class Memos(unittest.TestCase):
         os.replace(tmp, path)   # settled, as write_json settles one
         self.assertEqual([o["session"] for _, o in self.S.spawn_requests(CALLER)], [REVIEWER])
 
+    def test_a_listing_is_taken_once_a_call_and_a_stream_made_since_is_seen_by_the_next(self):
+        log = self.home / "log"
+        log.mkdir()
+        project = unittest.mock.Mock(id="p")
+        with unittest.mock.patch.object(self.S.sminos, "writer_path",
+                                        lambda p, w: str(log / (w.replace("/", ".") + ".jsonl"))):
+            self.say(log / ("h.%s.jsonl" % CALLER), REVIEWER, "plain", 1)
+            listed = self.S.log_listings([project])
+            self.assertEqual(self.S.exchange(CALLER, "h", REVIEWER, "h", [project], listed)["text"], "plain")
+            self.assertEqual(self.S.exchange(CALLER, "h", REVIEWER, "h", [project]),
+                             self.S.exchange(CALLER, "h", REVIEWER, "h", [project], listed), "the same answer")
+            self.say(log / ("h.%s~d1g35t.jsonl" % CALLER), REVIEWER, "through the audience stream", 2)
+            self.assertEqual(self.S.exchange(CALLER, "h", REVIEWER, "h", [project], self.S.log_listings([project]))
+                             ["text"], "through the audience stream")
+
     def test_the_says_kept_are_bounded(self):
         path = self.home / "w.jsonl"
         self.say(path, REVIEWER, "x", 1)

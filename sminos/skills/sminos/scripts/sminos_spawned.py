@@ -136,25 +136,34 @@ def _latest_say(f, end, to_session, budget):
     return None
 
 
-def _writer_files(project, writer, names):
-    """A writer's files in a project's log: its plain stream and, in a hub project, each audience stream
-    (`<machine>.<session>~<digest>.jsonl`, sminos_audience), from the log directory's listing `names`."""
+def _writer_files(d, writer, names):
+    """A writer's files in a project's log directory `d`: its plain stream and, in a hub project, each audience
+    stream (`<machine>.<session>~<digest>.jsonl`, sminos_audience), from the directory's listing `names`."""
     stem = writer.replace("/", ".")
-    d = os.path.dirname(sminos.writer_path(project, writer))
     return [os.path.join(d, n) for n in names if n == stem + ".jsonl" or (n.startswith(stem + "~") and n.endswith(".jsonl"))]
 
 
-def exchange(caller, caller_host, thread_session, thread_host, projects):
-    """The latest say between the caller and the thread in `projects`: {dir: out|in, ts, text}, or None."""
-    best = None
+def log_listings(projects):
+    """[(project, its log directory, the directory's listing)] for each of `projects` whose log could be listed:
+    taken once for every row's exchange of one call."""
+    out = []
     for p in projects:
+        d = os.path.dirname(sminos.writer_path(p, "x/x"))
         try:
-            names = os.listdir(os.path.dirname(sminos.writer_path(p, "x/x")))
+            out.append((p, d, os.listdir(d)))
         except OSError:
             continue
+    return out
+
+
+def exchange(caller, caller_host, thread_session, thread_host, projects, listed=None):
+    """The latest say between the caller and the thread in `projects`: {dir: out|in, ts, text}, or None.
+    `listed`: log_listings(projects), as the caller took it once for all its rows."""
+    best = None
+    for p, d, names in (log_listings(projects) if listed is None else listed):
         for direction, writer, to in (("out", "%s/%s" % (caller_host, caller), thread_session),
                                       ("in", "%s/%s" % (thread_host, thread_session), caller)):
-            for path in _writer_files(p, writer, names):
+            for path in _writer_files(d, writer, names):
                 e = _says_to(path, writer.split("/", 1)[1], to)
                 if e is not None and (best is None or str(e.get("ts") or "") > best["ts"]):
                     best = {"dir": direction, "ts": str(e.get("ts") or ""), "text": str(e.get("text") or "")[:TEXT_MAX]}
@@ -179,13 +188,14 @@ def rows(caller, cwd=None):
         for m in sminos.project_rows(p) + list(sminos.view_of(p).ended):
             if m.session or m.thread:
                 members.append((p, m))
+    listed = log_listings(projects)   # every row's exchange reads these listings, taken once
     out, taken = [], set()
 
     def row_of(p, m, created, spawned):
         d = sminos.member_json(m, p)
         transcript = sminos.transcript_path(d["session"]) if d.get("local") and d.get("session") else ""
         thread_host = d.get("machine") or host
-        ex = exchange(caller, host, d["session"], thread_host, projects) if d.get("session") else None
+        ex = exchange(caller, host, d["session"], thread_host, projects, listed) if d.get("session") else None
         # `target` is what an action names: the session in full, which no alias taken since can shadow.
         return {"alias": d["alias"], "address": spawned.get("address") or ("@%s" % d["short"] if d.get("short") else ""),
                 "target": "@%s" % d["session"] if d.get("session") else "",
@@ -209,7 +219,7 @@ def rows(caller, cwd=None):
                     "target": "@%s" % o["session"] if o.get("address") else "",
                     "session": o["session"], "short": o["session"][:8], "thread": None, "project": None,
                     "machine": machine, "local": machine == host, "state": None, "charge": "",
-                    "spawned": created, "exchange": exchange(caller, host, o["session"], machine, projects),
+                    "spawned": created, "exchange": exchange(caller, host, o["session"], machine, projects, listed),
                     "transcript": None})
     for p, m in members:
         if (m.session, m.thread) in taken:
