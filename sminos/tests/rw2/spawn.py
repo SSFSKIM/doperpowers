@@ -86,20 +86,31 @@ def halt(sid, alias):
         raise ValueError("not-stopped")
 
 
+class TargetChanged(ValueError):
+    """Positive evidence against a pinned target, not just a missing projection."""
+
+
 def directory(machine, ref, cwd, project, halt=False):
     import sminos_peer as peer
     s.forget_caches()
     actual = peer.resolve_target_ref_hint(machine)
-    if not actual:
+    if actual and actual != ref:
+        raise TargetChanged("identity-changed")
+    # The projection can disappear between name resolution and the checkout read.
+    try:
+        org = s.org_strictly()
+    except s.PositionsUnread:
         return False
-    if actual != ref:
-        raise ValueError("identity-changed")
-    org = s.org_strictly()
-    target, = (m for m in org["machines"] if m.get("ref") == ref and not m.get("retired"))
+    if not org or org.get("hub_connected") is not True:
+        return False
+    targets = [m for m in org["machines"] if m.get("ref") == ref and not m.get("retired")]
+    if len(targets) != 1:
+        return False
+    target = targets[0]
     ids = [c["id"] for c in target.get("checkouts", []) if c.get("path") == cwd]
     if target["name"] != machine or ids and ids != [project]:
-        raise ValueError("checkout-changed")
-    ready = (ids == [project] and target.get("online") and target.get("sminos_peer_rpc")
+        raise TargetChanged("checkout-changed")
+    ready = (actual == ref and ids == [project] and target.get("online") and target.get("sminos_peer_rpc")
              and target.get("endpoint_peer_rpc") and any(p["id"] == project and not p.get("retired")
                                                          for p in org["projects"]))
     if ready and halt and not (target.get("ceiling") in ("auto", "dontAsk", "bypassPermissions")

@@ -205,20 +205,26 @@ precondition is not an X1 observation; never repeat an ambiguous action.
   with the subject probe.
 - For busy only: source `rpcBusy {barrier}`, then target `rpcHeld {barrier}`.
   Both acknowledge the barrier. An actual unrelated launch gates itself
-  for two seconds; verify the foreground operation reached the same relay
-  slot during that interval. The hold length alone doesn't prove contention.
+  for two seconds. Target `blockerLeadMs` measures from its receipt of that
+  launch to the start of the hold, rounded down on the same monotonic clock
+  (receipt ≤ admission ≤ hold start). Both it and `holdMs` are null outside
+  busy slots. Verify the foreground operation reached the same relay slot
+  during the hold; time spent starting the blocker isn't contention.
 - Source `rpcInvoke {barrier}` returns `sender,end,outcome,violations,seat`.
   End the carrier observation there. Target `rpcFinish {barrier}` returns
-  `executor,outcome,violations,holdMs`. The executor lacks `wireBytes`;
-  the harness supplies that and `probe`. Validate both independent results,
-  including incomplete timelines. Only a successful measured spawn returns
-  a non-null `seat` (engine and alias); attach it on the target, which
-  checks it against the audited claim. Verify the listing and replicated
-  seat. A successful retry counts only a query of the same claim on the
-  same actors; the carrier witness must still verify continuity. Keep the
+  `executor,outcome,violations,holdMs,blockerLeadMs,confirmedSeat`. The executor lacks
+  `wireBytes`; the harness supplies that and `probe`. Validate both independent
+  results, including incomplete timelines. The sender's `seat` and target's
+  `confirmedSeat` are each `{engine,alias}` only for a measured spawn proven
+  on that side, null otherwise. A lost reply can leave only the target's
+  proof. Compare both before attachment: never substitute the target's
+  seat for a missing or mismatched sender receipt. Attach the matching seat
+  on the target and verify the listing and replicated seat. A successful
+  retry counts only a query of the same claim on the same actors; the
+  carrier witness must still verify continuity. Keep the
   60 s sender deadline even when settlement comes later. Allow 360 s for
   `rpcFinish` (330 s observation plus audit) and 450 s for its outer
-  control including attachment. The plan, seat and hold stay outside X1.
+  control including attachment. The plan, seats and gate times stay outside X1.
   Close both producers, even on failure.
 
 Focused check: `python3 -B -m unittest test_rpc.Pair.test_busy_query`.

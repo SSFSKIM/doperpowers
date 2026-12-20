@@ -33,14 +33,14 @@ class Pair(unittest.TestCase):
         self.target = machine("mac-b", peer.TARGET)
         self.slot = threading.Lock()
         self.drop = self.drop_first = False
-        self.fault = None
+        self.fault = self.during_recovery = None
         self.serve = self.source.ep.serve
         self.source.ep.serve = self.door
         b = self.target.ask("start", **self.target.args)
         self.dest = dict(machine="mac-b", ref=peer.TARGET, cwd=b["cwd"], project=b["project"])
         self.source.args["peerTarget"] = dict(self.dest, org="org-1")
         a = self.source.ask("start", **self.source.args)
-        directory = peer.org(marker=b["cwd"])
+        self.directory = directory = peer.org(marker=b["cwd"])
         directory["projects"] = [dict(id=p["project"], kind="hub", name="workstation", retired=False) for p in (a, b)]
         directory["machines"][1]["checkouts"][0]["id"] = b["project"]
         for actor in (self.source, self.target):
@@ -63,7 +63,10 @@ class Pair(unittest.TestCase):
             if hello["token"] != self.source.ep.token:
                 return
             conn.write(dict(t="peer-welcome", ref=peer.CALLER, name="mac-a"))
-            req = json.loads(conn.read_line(10))
+            line = conn.read_line(10)
+            if not line:  # recovery preflight may decline to send
+                return
+            req = json.loads(line)
             dest = self.target.ep
             op = req["opId"]
             fields = dict(opId=op, opCreated=req["opCreated"], peer=peer.CALLER)
@@ -78,13 +81,24 @@ class Pair(unittest.TestCase):
                 return
             with self.slot:
                 if req["t"] == "peer-query":
+                    # A prior in-progress answer isn't the next query's reply.
+                    seen = {id(r) for r in dest.frames("queried")}
                     dest.send(dict(t="query", **fields))
-                    answer = dest.wait(lambda r: r["t"] == "queried" and r["opId"] == op, timeout=15)
+                    answer = dest.wait(lambda r: r["t"] == "queried" and r["opId"] == op
+                                       and id(r) not in seen, timeout=15)
                 else:
                     nonce = uuid.uuid4().hex
                     dest.send(dict(t="rpc", rpc=dict(**fields, nonce=nonce, machine="mac-b", created=ep.iso(),
                                                     rpc=req["rpc"], args=req["args"], project=req.get("project", ""))))
                     answer = dest.wait(lambda r: r["t"] == "rpc-result" and r["nonce"] == nonce, timeout=20)
+            if self.during_recovery and req["t"] == "peer-rpc":
+                # Change the real local projection before closing without a reply.
+                self.directory["machines"][1].update(self.during_recovery)
+                self.source.ep.send(self.directory)
+                listing = self.source.home / "daemon/org.json"
+                self.source.ep.wait_until(lambda: json.loads(listing.read_bytes())["machines"]
+                                          == self.directory["machines"], timeout=10)
+                return
             if not self.drop and not (self.drop_first and req["t"] == "peer-rpc"):
                 conn.write(dict(answer, t="peer-result", id=req["id"], targetRef=peer.TARGET,
                                 state=answer.get("state", "done")))
@@ -115,6 +129,7 @@ class Pair(unittest.TestCase):
             self.assertEqual(result["sender"]["marks"], [])
             self.assertEqual(result["violations"], [] if refused else [self.fault])
             self.assertEqual(report["executor"]["marks"], [])
+            self.assertIsNone(report["confirmedSeat"])
             return
         self.assertEqual(report["outcome"], "ok", report)
         self.assertEqual(report["executor"]["barrier"], barrier)
@@ -125,6 +140,23 @@ class Pair(unittest.TestCase):
         self.assertEqual(result["sender"]["hops"]["route"], "standin")
         if scene.startswith("busy-"):
             self.assertGreaterEqual(report["holdMs"], 2000)
+            self.assertIs(type(report["blockerLeadMs"]), int)
+            self.assertGreaterEqual(report["blockerLeadMs"], 0)
+        else:
+            self.assertIsNone(report["blockerLeadMs"])
+        if self.during_recovery:
+            self.assertEqual(result["outcome"], "unknown")
+            self.assertEqual(result["sender"]["marks"], [])
+            self.assertEqual(result["sender"]["interventions"]["retries"], 0)
+            self.assertFalse(self.target.ep.frames("queried"))
+            self.assertIsNone(result["seat"])
+            return result
+        if scene == "spawn":
+            answer, = self.target.ep.frames("rpc-result")
+            self.assertEqual(report["confirmedSeat"], dict(engine=answer["outcome"]["result"]["session"],
+                                                           alias=plan["alias"]))
+        else:
+            self.assertIsNone(report["confirmedSeat"])
         if self.drop:
             self.assertEqual(result["outcome"], "unknown")
             self.assertEqual(result["sender"]["interventions"]["retries"], 1)
@@ -132,7 +164,9 @@ class Pair(unittest.TestCase):
             return
         self.assertEqual(result["outcome"], "ok", result)
         if self.drop_first:
-            self.assertEqual(result["sender"]["interventions"]["retries"], 1)
+            queries = self.target.ep.frames("queried")
+            self.assertTrue(queries)
+            self.assertEqual(result["sender"]["interventions"]["retries"], len(queries))
             self.assertEqual(result["violations"], [])
         row, _ = peer.trial(barrier)
         self.assertEqual([m[0] for m in result["sender"]["marks"]], row["scene"]["marks"])
@@ -140,6 +174,7 @@ class Pair(unittest.TestCase):
         for side in result["sender"], report["executor"]:
             self.assertEqual(side["result"], row["scene"]["effect"])
         if scene == "spawn":
+            self.assertEqual(report["confirmedSeat"], result["seat"])
             other = dict(result["seat"], engine=str(uuid.uuid4()))
             refusal = self.target.ask("peer", ordinal=0, **other, fails=True)
             self.assertEqual(refusal["error"], "unconfirmed-rpc-seat")
@@ -210,6 +245,18 @@ class Pair(unittest.TestCase):
         self.drop_first = True
         self.run_slot("spawn")
 
+    def test_offline_during_recovery(self):
+        self.during_recovery = dict(online=False)
+        self.assertEqual(self.run_slot("spawn")["violations"], [])
+
+    def test_changed_ref_during_recovery(self):
+        self.during_recovery = dict(ref="ref_other_0000000000001")
+        self.assertEqual(self.run_slot("spawn")["violations"], ["wrong-target"])
+
+    def test_changed_checkout_during_recovery(self):
+        self.during_recovery = dict(checkouts=[dict(path=self.dest["cwd"], id="different-project")])
+        self.assertEqual(self.run_slot("spawn")["violations"], ["wrong-target"])
+
     def test_entry_without_receipt(self):
         self.drop = True
         self.run_slot("spawn")
@@ -220,9 +267,10 @@ class Audit(unittest.TestCase):
     def setUp(self):
         slot = self.slot = rpc_controls.Slot.__new__(rpc_controls.Slot)
         slot.source = False
+        slot.confirmed_seat = None
         slot.action = "spawn"
         slot.key = "peer:key"
-        slot.timer = slot.busy_key = slot.hold_ms = None
+        slot.timer = slot.busy_key = slot.hold_ms = slot.blocker_lead_ms = None
         slot.plan = {"barrier": uuid.uuid4().hex + ":peer/spawn:macos/relay/quick#0"}
         slot.machine = SimpleNamespace(endpoint="standin")
         slot.verify = Mock()
@@ -253,12 +301,13 @@ class Audit(unittest.TestCase):
         slot.times = lambda: dict(receive=0, admit=1, effect=2)
         report = slot.finish()
         self.assertEqual(report["outcome"], "partial")
+        self.assertIsNone(report["confirmedSeat"])
         self.assertEqual(report["violations"], [])
         self.assertEqual(report["executor"]["marks"], [["receive", 0], ["admit", 1]])
         self.assertLessEqual(self.now, 331)
         slot.confirmed.assert_not_called()
 
-    def test_busy_gate_survives_preflight_and_quiet_window(self):
+    def gate(self):
         slot = self.slot
         slot.gate, slot.cancel, slot.held = Mock(), Mock(), Mock()
         slot.slot = {"blocker": "other"}
@@ -266,12 +315,26 @@ class Audit(unittest.TestCase):
         (slot.machine.root / "jobs").mkdir()
         (slot.machine.root / "jobs/calls.log").write_text('{"argv":["--bg","-n","other"]}\n')
 
+        return slot
+
+    def test_busy_gate_survives_preflight_and_quiet_window(self):
+        slot = self.gate()
+
         def wait(_):
             self.now += 80
             return self.now > 400
         slot.cancel.wait.side_effect = wait
         slot.launches = lambda: int(self.now >= 240)
-        slot.times = lambda: {"busy-admit": 0}
+        slot.times = lambda: {"blocker": 239_234_567_890, "busy-admit": 239_500_000_000}
         slot.release()
         slot.held.set.assert_called_once()
         self.assertEqual(slot.hold_ms, 2000)
+        self.assertEqual(slot.blocker_lead_ms, 765)
+
+    def test_gate_rejects_out_of_order_admission(self):
+        slot = self.gate()
+        self.now = 1
+        slot.cancel.wait.side_effect = [False, True]
+        slot.times = lambda: {"blocker": 2, "busy-admit": 1}
+        slot.release()
+        slot.held.set.assert_not_called()

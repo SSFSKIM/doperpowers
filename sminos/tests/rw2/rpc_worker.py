@@ -73,9 +73,17 @@ def invoke(slot, blocker):
 
         def request(self, frame, timeout=None):
             nonlocal status
-            need(peer_guard.welcome(root, self) == pin and peer_guard.published(root, caller, pin))
-            check_target(frame["targetRef"] == target and spawn.directory(machine, target, cwd, project))
+            need(peer_guard.welcome(root, self) == pin)
+            check_target(frame["targetRef"] == target)
             need(frame["opId"] == op and frame["opCreated"] == created)
+            try:
+                ready = spawn.directory(machine, target, cwd, project)
+            except spawn.TargetChanged:
+                invalid("wrong-target")
+            # Don't send or count an unverified request. Losing readiness
+            # before a query tells us nothing about the original invocation.
+            if not ready or not peer_guard.published(root, caller, pin):
+                raise Unconfirmed()
             first = "peer-query" if action == "busy-query" else "peer-rpc"
             if not calls and frame["t"] != first:
                 invalid("false-state")

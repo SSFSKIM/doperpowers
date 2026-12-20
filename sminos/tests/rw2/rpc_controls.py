@@ -100,7 +100,7 @@ class Slot:
         self.action = action
         self.called = set()
         self.pin = peer_guard.verify(machine.root)
-        self.proc = self.timer = self.hold_ms = None
+        self.proc = self.timer = self.hold_ms = self.blocker_lead_ms = None
         self.held, self.cancel = threading.Event(), threading.Event()
         check(plan["source"] != plan["target"] and plan["source" if self.source else "target"] == machine.identity["ref"]
               and re.fullmatch("[a-zA-Z0-9_-]{16,64}", plan["source"])
@@ -198,10 +198,14 @@ class Slot:
                 if self.launches() != self.before + 1:
                     continue
                 calls = (self.machine.root / "jobs/calls.log").read_text().splitlines()
-                if ("busy-admit" not in self.times() or not any(self.slot["blocker"] in json.loads(line)["argv"]
-                                                               for line in calls)):
+                if not any(self.slot["blocker"] in json.loads(line)["argv"] for line in calls):
                     return
+                times = self.times()
                 start = time.monotonic_ns()
+                if not ("blocker" in times and "busy-admit" in times
+                        and times["blocker"] <= times["busy-admit"] <= start):
+                    return
+                self.blocker_lead_ms = (start - times["blocker"]) // 1_000_000
                 self.held.set()
                 time.sleep(2)
                 self.gate.unlink()
@@ -303,7 +307,7 @@ class Slot:
         if self.timer:
             check("rpcHeld" in self.called)
             self.timer.join(3)
-            check(self.hold_ms is not None and self.hold_ms >= 2000)
+            check(self.blocker_lead_ms is not None and self.hold_ms is not None and self.hold_ms >= 2000)
             # A future parallel relay may finish the urgent operation
             # before the unrelated spawn. This is audit time only.
             until = time.monotonic() + 15
@@ -339,5 +343,10 @@ class Slot:
         executor = dict(barrier=self.plan["barrier"], owner="peer", clock="host", marks=marks, hops=hops,
                         result=row["scene"]["effect"] if ok else "unknown",
                         reads=int("snapshot" in times), repeated=0)
-        return dict(executor=executor, holdMs=self.hold_ms, violations=violations,
+        if not ok:
+            self.confirmed_seat = None
+        seat = self.confirmed_seat
+        return dict(executor=executor, holdMs=self.hold_ms, blockerLeadMs=self.blocker_lead_ms,
+                    violations=violations,
+                    confirmedSeat=dict(engine=seat[0], alias=seat[1]) if seat else None,
                     outcome="ok" if ok else "partial" if marks else "failed")
