@@ -189,7 +189,13 @@ class Producer:
         require(type(ordinal) is int and 0 <= ordinal < 40 and size in ("small", "long"))
         return self.attach(ordinal, size, str(uuid.uuid4()))
 
-    def spawnOn(self, caller, machine, ref, cwd, project, barrier=MISSING):
+    def spawnOn(self, caller, machine, ref, cwd, project):
+        return self._spawn_on(caller, machine, ref, cwd, project, MISSING)
+
+    def rpcSetupHalt(self, caller, machine, ref, cwd, project, barrier):
+        return self._spawn_on(caller, machine, ref, cwd, project, barrier)
+
+    def _spawn_on(self, caller, machine, ref, cwd, project, barrier):
         require(self.peer_target and caller in self.terminals and not self.terminals[caller].spawned
                 and self.peer_target == dict(machine=machine, ref=ref, cwd=cwd, project=project,
                                               org=self.identity["org"]), "unbound-peer")
@@ -214,6 +220,11 @@ class Producer:
 
     def peer(self, ordinal, engine=MISSING, alias=MISSING):
         require(type(ordinal) is int and 0 <= ordinal < 40 and (engine is MISSING) == (alias is MISSING))
+        if self.rpc_slot:
+            issued = self.rpc_slot.confirmed_seat
+            require(issued == (engine, alias) and contract.trial(self.rpc_slot.plan["barrier"])[1] == ordinal,
+                    "unconfirmed-rpc-seat")
+            self.rpc_slot.verify()
         if engine is MISSING:
             caller = next((e for e, t in self.terminals.items() if not t.spawned), None)
             if not caller:
@@ -450,7 +461,7 @@ class Producer:
             t.update()
             return {}
         require(op in ("start", "reconnected", "close", "arm", "terminal", "request", "member", "stream", "peer",
-                       "chunk", "endStream", "armStream", "emit", "finishStream", "delay", "releaseProbe", "idleExit", "spawnOn",
+                       "chunk", "endStream", "armStream", "emit", "finishStream", "delay", "releaseProbe", "idleExit", "spawnOn", "rpcSetupHalt",
                        "child", "overflow", "stopProbe", "stopStatus"))
         return getattr(self, op)(**msg)
 

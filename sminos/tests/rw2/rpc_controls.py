@@ -95,6 +95,7 @@ class Slot:
         check(set(plan) == KEYS and plan["barrier"] not in machine.used)
         action, ordinal = scene(plan["barrier"])
         self.machine, self.plan = machine, plan
+        self.confirmed_seat = None
         self.source = bool(machine.peer_target)
         self.action = action
         self.called = set()
@@ -189,7 +190,9 @@ class Slot:
     def release(self):
         # The unrelated job itself must have entered wake_engine's gate.
         # Neither a queued RPC nor a sender report starts the two-second hold.
-        deadline = time.monotonic() + 90
+        # Arming can precede a 180s quiet window plus actor preflight.
+        # Still fail closed if the controller disappears before activation.
+        deadline = time.monotonic() + 360
         try:
             while time.monotonic() < deadline and not self.cancel.wait(.005):
                 if self.launches() != self.before + 1:
@@ -210,7 +213,8 @@ class Slot:
     def close(self):
         if self.timer:
             self.cancel.set()
-            self.timer.join()
+            self.timer.join(4)
+            check(not self.timer.is_alive())
         if self.proc:
             try:
                 if "rpcInvoke" in self.called:
@@ -236,14 +240,16 @@ class Slot:
         row = contract.trial(barrier)[0]["scene"]
         end = observed["end"]
         ok = observed["outcome"] == "ok"
+        result = observed["outcome"] if observed["outcome"] in ("refused", "failed") else "unknown"
         sender = dict(barrier=barrier, clock="peer", start="invoke", confirmation=None,
-                      marks=[[row["marks"][0], end]] if ok else [], result=row["effect"] if ok else "unknown",
+                      marks=[[row["marks"][0], end]] if ok else [], result=row["effect"] if ok else result,
                       bytes=row["bytes"] if ok else 0,
                       hops=dict(route=("real" if m.endpoint == "real" else "standin") if observed["contacted"]
                                 else "failed", window="na"),
                       interventions=dict(retries=observed["retries"], stalls=int(end >= 1000), flaps=0,
                                          disruptions=0, retypes=0, clicks=0))
-        return dict(sender=sender, end=end, outcome=observed["outcome"], violations=[], seat=observed["seat"])
+        return dict(sender=sender, end=end, outcome=observed["outcome"], violations=observed["violations"],
+                    seat=observed["seat"])
 
     def confirmed(self, entries):
         entry = entries[self.key]
@@ -262,9 +268,38 @@ class Slot:
                   and out["machine"] == self.slot["machine"] and out["alias"] == self.slot["alias"]
                   and not out["purged"])
         self.machine.run([*WORKER, "audit", engine])
+        if self.action == "spawn":
+            self.confirmed_seat = (engine, out["alias"])
+
+    def foreground(self, deadline):
+        # Rpcs.record observes the effect *before* committing the outcome.
+        # Read the ledger first, then its trace, so a finished answer can't
+        # race us into reporting an older prefix. Busy-query reads a prior
+        # claim; it must never wait on or inherit that spawn's effect.
+        preflight = min(deadline, time.monotonic() + 30)
+        while True:
+            entries = self.ledger()
+            times = self.times()
+            if self.action == "busy-query":
+                return times, entries
+            entry = entries.get(self.key)
+            if entry and ("outcome" in entry or entry.get("tombstone")):
+                return times, entries
+            # Preflight can precede durable claim by the spawner check;
+            # once admitted even a sender timeout cannot cancel host work.
+            if entry is None and "receive" not in times:
+                return times, entries
+            pending = entry is not None or "admit" in times
+            if time.monotonic() >= (deadline if pending else preflight):
+                times.pop("effect", None)  # no durable confirmation by cutoff
+                return times, entries
+            time.sleep(.1)
 
     def finish(self):
         check(not self.source)
+        # One audit budget, not extra time on the sender clock. The normal
+        # launcher's own timeout is 300s; the slot may remain unresolved.
+        deadline = time.monotonic() + 330
         if self.timer:
             check("rpcHeld" in self.called)
             self.timer.join(3)
@@ -275,8 +310,7 @@ class Slot:
             while "outcome" not in self.ledger().get(self.busy_key, {}):
                 check(time.monotonic() < until)
                 time.sleep(.025)
-        times = self.times()
-        entries = self.ledger()
+        times, entries = self.foreground(deadline)
         check("invalid" not in times)
         if self.busy_key:
             busy = entries[self.busy_key]["outcome"]

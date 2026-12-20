@@ -49,7 +49,21 @@ def invoke(slot, blocker):
     os.environ["CLAUDE_CODE_SESSION_ID"] = caller
     pin = peer_guard.verify(root)
     need(pin["link"]["connection"] == slot["link"] and pin["identity"]["ref"] == slot["source"])
-    calls = []
+    calls, violations = [], []
+    status = "failed"
+
+    class Unconfirmed(Exception):
+        pass
+
+    def invalid(violation):
+        nonlocal status
+        status = "unknown"
+        violations.append(violation)
+        raise ValueError("invalid-peer-answer")
+
+    def check_target(ok):
+        if not ok:
+            invalid("wrong-target")
 
     class Door(peer.PeerDoorClient):
         def _send(self, frame):
@@ -58,13 +72,33 @@ def invoke(slot, blocker):
             return super()._send(frame)
 
         def request(self, frame, timeout=None):
-            need(peer_guard.welcome(root, self) == pin and frame["targetRef"] == target and frame["opId"] == op
-                 and frame["opCreated"] == created and spawn.directory(machine, target, cwd, project)
-                 and peer_guard.published(root, caller, pin))
+            nonlocal status
+            need(peer_guard.welcome(root, self) == pin and peer_guard.published(root, caller, pin))
+            check_target(frame["targetRef"] == target and spawn.directory(machine, target, cwd, project))
+            need(frame["opId"] == op and frame["opCreated"] == created)
+            first = "peer-query" if action == "busy-query" else "peer-rpc"
+            if not calls and frame["t"] != first:
+                invalid("false-state")
+            if calls and frame["t"] not in ("peer-query", "peer-tombstone"):
+                invalid("duplicate")
             calls.append(frame["t"])
+            # Once dispatched, silence isn't a refusal. A recovery query
+            # can later prove a terminal result; retain every actual call.
+            status = "unknown"
             answer = super().request(frame, timeout)
-            need(answer.get("t") == "peer-result" and answer.get("id") == self.expected
-                 and answer.get("opId") == op and answer.get("targetRef") == target)
+            if answer.get("t") != "peer-result":
+                invalid("false-state")
+            if answer.get("id") != self.expected or answer.get("opId") != op:
+                invalid("replay")
+            check_target(answer.get("targetRef") == target)
+            state = answer.get("state")
+            outcome = answer.get("outcome")
+            if isinstance(outcome, dict) and outcome.get("state") == "done" and state != "done":
+                invalid("false-state")
+            if state == "refused":
+                status = "refused"
+            elif state == "failed" or (state == "tombstoned" and answer.get("ok") is True):
+                status = "failed"
             return answer
 
     peer.PeerDoorClient = Door
@@ -79,6 +113,24 @@ def invoke(slot, blocker):
     if action in ("stop", "retire", "busy-stop"):
         peer._dispatch = pinned_stop
 
+    recover = peer.recover_peer_op
+
+    def recovery(*args, **kwargs):
+        nonlocal status
+        response = recover(*args, **kwargs)
+        # A failed operation and a failed attempt to learn its outcome
+        # are different; trust the client's typed resolution, not stderr.
+        state, body, *_ = response
+        if state == "refused":
+            status = "refused"
+        elif state == "not-executed" or (state == "done" and body.get("state") == "failed"):
+            status = "failed"
+        elif state == "unknown":
+            status = "unknown"
+        return response
+
+    peer.recover_peer_op = recovery
+
     class Deadline(BaseException):
         pass
 
@@ -86,7 +138,7 @@ def invoke(slot, blocker):
         raise Deadline()
 
     signal.signal(signal.SIGALRM, expired)
-    seat, mark, status = None, None, "failed"
+    seat, mark = None, None
     start = time.monotonic_ns()
     signal.setitimer(signal.ITIMER_REAL, 60)
     try:
@@ -96,29 +148,49 @@ def invoke(slot, blocker):
                                                    "--cwd", cwd, "--permission-mode", "default"])
                 s.normalize_spawn_args(args)
                 out = peer.spawn_on(args, op_id=op, op_created=created, target_ref=target)
-                need(out["machine"] == machine and out["project"]["id"] == project and out["cwd"] == cwd
-                     and out["alias"] == alias and str(uuid.UUID(out["session"])) == out["session"]
-                     and out["session"] == out["seat"] and out["session"] != caller and not out.get("not_carried"))
+                check_target(out["machine"] == machine and out["project"]["id"] == project and out["cwd"] == cwd
+                             and out["alias"] == alias and str(uuid.UUID(out["session"])) == out["session"]
+                             and out["session"] == out["seat"] and out["session"] != caller)
+                if out.get("not_carried"):
+                    invalid("false-state")
                 seat = dict(engine=out["session"], alias=alias)
             elif action == "busy-query":
                 state, answer, *_ = peer.recover_peer_op(target, op, created)
-                need(state == "done" and answer == slot["prior"] and len(json.dumps(answer).encode()) >= 256)
+                if state != "done" or answer.get("state") != "done":
+                    raise Unconfirmed()
+                check_target(answer == slot["prior"])
+                if len(json.dumps(answer).encode()) < 256:
+                    invalid("false-state")
             else:
                 engine = slot["engine"]
                 out = peer.stop_remote(machine, slot["mode"], engine, thread_id=engine, project=project,
                                        caller_session=caller)
-                need(out["machine"] == machine and out["session"] == engine == out["thread"]
-                     and out["alias"] == alias and out["mode"] == slot["mode"] and out["purged"] is False)
+                check_target(out["machine"] == machine and out["session"] == engine == out["thread"]
+                             and out["alias"] == alias)
+                if out["mode"] != slot["mode"] or out["purged"] is not False:
+                    invalid("false-state")
         need(calls)
+        # A successful recovery must be a read of this exact claim. A
+        # tombstone race isn't the same workload, even if it finds a winner.
+        if any(kind != "peer-query" for kind in calls[1:]):
+            status = "unknown"
+            raise Unconfirmed()
         mark, status = time.monotonic_ns(), "ok"
     except Deadline:
         status = "timeout"
-    except (Exception, SystemExit):
-        pass
+    except (KeyError, TypeError, ValueError, AttributeError):
+        if calls and not violations:
+            violations.append("false-state")
+            status = "unknown"
+    except (OSError, peer.PeerDoorError, SystemExit, Unconfirmed):
+        pass  # keep the last typed resolution, even if the CLI exits
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
     elapsed = ((mark or time.monotonic_ns()) - start + 999999) // 1000000
-    return dict(barrier=slot["barrier"], opId=op, end=elapsed, outcome=status, seat=seat if mark else None,
+    if elapsed >= 60000:
+        status, mark = "timeout", None
+    return dict(barrier=slot["barrier"], opId=op, end=elapsed, outcome=status, violations=violations,
+                seat=seat if mark else None,
                 contacted=bool(calls), retries=max(0, len(calls)-1))
 
 

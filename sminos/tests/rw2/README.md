@@ -172,9 +172,10 @@ replicated. All controls travel on the original private pipes. A failed
 precondition is not an X1 observation; never repeat an ambiguous action.
 
 - For measured spawn start with the caller alone. For the other four
-  actions prepare a seat via `spawnOn` then target `peer` as above. Only
-  for stop and busy-stop, pass the exact slot's additional `barrier` to
-  `spawnOn`: those synthetic jobs need an already eligible auto ceiling.
+  actions prepare a seat then use target `peer` as above. For retire and
+  busy-query use the original five-field `spawnOn`. For stop and busy-stop
+  use `rpcSetupHalt` with those five fields and the exact slot's additional
+  `barrier`: those synthetic jobs need an already eligible auto ceiling.
   The ordinary halt refuses a default-mode job because it cannot wake it.
   No force, policy change or fallback. Query uses the original spawn claim.
 - Source `rpcPlan {barrier,caller}` returns a private `plan`. Check its
@@ -191,8 +192,13 @@ precondition is not an X1 observation; never repeat an ambiguous action.
   `executor,outcome,violations,holdMs`. The executor lacks `wireBytes`;
   the harness supplies that and `probe`. Validate both independent results,
   including incomplete timelines. Only a successful measured spawn returns
-  a non-null `seat` (engine and alias); attach it on the target, check the
-  listing and replicated seat. The plan, seat and hold stay outside X1.
+  a non-null `seat` (engine and alias); attach it on the target, which
+  checks it against the audited claim. Verify the listing and replicated
+  seat. A successful retry counts only a query of the same claim on the
+  same actors; the carrier witness must still verify continuity. Keep the
+  60 s sender deadline even when settlement comes later. Allow 360 s for
+  `rpcFinish` (330 s observation plus audit) and 450 s for its outer
+  control including attachment. The plan, seat and hold stay outside X1.
   Close both producers, even on failure.
 
 Focused check: `python3 -B -m unittest test_rpc.Pair.test_busy_query`.
