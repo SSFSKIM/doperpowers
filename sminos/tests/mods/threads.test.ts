@@ -202,6 +202,52 @@ describe('the status daemon run keeps', () => {
     expect(runs.length).toBe(1)
   })
 
+  test('a store not listed whole cannot vouch for no file: the command answers, and the files still come back', async () => {
+    const { p, world, runs, answers } = port()
+    p.statusDir = DIR
+    produce(world, 1, undefined)
+    const list = p.spawnsList
+    p.spawnsList = async () => { throw new Error('EAGAIN') }
+    await prime(p)
+    answers.push({ exitCode: 0, stdout: THREADS })
+    await look(p)
+    expect(runs.length).toBe(1)
+    expect(threadsNow().source).toBe('command')
+    // The store still unlisted, a file written: the tick's look takes it.
+    produce(world, 2, answer([row(T1, 'reviewer', 'waiting')]))
+    await tick(p)
+    await settle()
+    expect(threadsNow().source).toBe('file')
+    expect(bandLine(threadsNow().threads)).toBe('threads: reviewer waiting')
+    // A file of the store whose spawner was not read leaves it not whole too.
+    p.spawnsList = list
+    const of = p.spawnerOf
+    p.spawnerOf = async (name) => (name === '0000000000000008.json' ? undefined : of(name))
+    world.files.set('0000000000000008.json', { key: '1:1', spawner: OTHER })
+    world.spawns = 'dir:8:8'
+    produce(world, 3, undefined)
+    answers.push({ exitCode: 0, stdout: answer([]) })
+    await tick(p)
+    await settle()
+    expect(runs.length).toBe(2)
+    expect(threadsNow().threads).toEqual([])
+  })
+
+  test('a file read for a session the process left during the look is not taken', async () => {
+    const { p, world, runs } = port()
+    p.statusDir = DIR
+    produce(world, 1, THREADS)
+    const NEXT = '5eed0000-0000-4000-8000-0000000000b9'
+    const read = p.readText
+    p.readText = async (path) => {
+      if (path.endsWith(`${ME}.json`)) world.session = NEXT
+      return read(path)
+    }
+    await look(p)
+    expect(threadsNow().threads).toBeUndefined()
+    expect(runs.length).toBe(0)
+  })
+
   test("a file whose spawner is another session's is no answer for this one", async () => {
     const { p, world, runs, answers } = port()
     p.statusDir = DIR

@@ -117,6 +117,8 @@ type ThreadsState = {
   /** The spawn store's stat, and each request file seen: its key and its spawner (which a request never changes). */
   spawnsKey?: string
   spawns?: Map<string, { key: string; spawner?: string }>
+  /** The last listing of the store read every file's spawner: what `spawns` holds is the store, not part of it. */
+  spawnsWhole?: boolean
   reading?: Promise<void>
   again: boolean
   againForced?: boolean
@@ -149,7 +151,7 @@ const state: ThreadsState = { readAt: 0, again: false, owed: false, unprimed: fa
 /** Forgets everything (tests). */
 export function resetThreads() {
   Object.assign(state, {
-    port: undefined, session: undefined, threads: undefined, readAt: 0, mark: undefined, file: undefined, source: undefined, spawnsKey: undefined, spawns: undefined,
+    port: undefined, session: undefined, threads: undefined, readAt: 0, mark: undefined, file: undefined, source: undefined, spawnsKey: undefined, spawns: undefined, spawnsWhole: undefined,
     reading: undefined, again: false, againForced: undefined, owed: false, unprimed: false, ticks: 0, failures: 0, heldUntil: 0, paneOpen: false, confirm: undefined,
     composing: undefined, draft: undefined, notice: undefined, told: [],
   })
@@ -189,14 +191,19 @@ const recordOf = (text: string): Record<string, unknown> | undefined => {
   }
 }
 
-/** Whether the spawn store, as last listed, holds a request of `session`'s. */
-const ownRequest = (session: string) => [...(state.spawns?.values() ?? [])].some((f) => f.spawner === session)
+/**
+ * Whether the spawn store may hold a request of `session`'s: one as last listed, or a listing that was not whole
+ * (never taken, failed, or a file's spawner not read), which cannot tell there is none.
+ */
+const ownRequest = (session: string) =>
+  state.spawns === undefined || state.spawnsWhole !== true || [...state.spawns.values()].some((f) => f.spawner === session)
 
 /**
- * The producer's answer for `session` (the header): 'adopted' (taken now), 'same' (what was taken still stands) or
- * 'untrusted' (the command answers).
+ * The producer's answer for `session` (the header): 'adopted' (taken now), 'same' (what was taken still stands),
+ * 'left' (the process left `session` during the look: nothing taken, the tick's `/clear` check reads for its
+ * successor) or 'untrusted' (the command answers).
  */
-export async function fromFiles(port: ThreadsPort, session: string): Promise<'adopted' | 'same' | 'untrusted'> {
+export async function fromFiles(port: ThreadsPort, session: string): Promise<'adopted' | 'same' | 'left' | 'untrusted'> {
   const dir = port.statusDir
   if (dir === undefined) return 'untrusted'
   const markPath = `${dir}/mark.json`
@@ -228,6 +235,7 @@ export async function fromFiles(port: ThreadsPort, session: string): Promise<'ad
     threads = threadsOf(JSON.stringify(f.status), session)
     if (threads === undefined) return 'untrusted'
   }
+  if ((await port.session()) !== session || state.session !== session) return 'left'
   state.file = { key, session, epoch: mark.epoch }
   await adopt(port, threads)
   return 'adopted'
@@ -241,7 +249,9 @@ async function read(port: ThreadsPort, forced: boolean) {
   const session = await port.session()
   adoptSession(port, session)
   try {
-    if ((await fromFiles(port, session)) !== 'untrusted') {
+    const files = await fromFiles(port, session)
+    if (files === 'left') return
+    if (files !== 'untrusted') {
       state.source = 'file'
       state.owed = false
       return
@@ -301,7 +311,13 @@ export async function look(port: ThreadsPort, forced = true): Promise<void> {
 export async function spawnsMoved(port: ThreadsPort, session: string): Promise<boolean> {
   const key = await port.spawnsStat()
   if (key === state.spawnsKey) return false
-  const entries = key === 'absent' ? [] : await port.spawnsList()
+  let entries: SpawnEntry[]
+  try {
+    entries = key === 'absent' ? [] : await port.spawnsList()
+  } catch (error) {
+    state.spawnsWhole = false
+    throw error
+  }
   const first = state.spawns === undefined
   const before = state.spawns ?? new Map<string, { key: string; spawner?: string }>()
   const after = new Map<string, { key: string; spawner?: string }>()
@@ -319,6 +335,7 @@ export async function spawnsMoved(port: ThreadsPort, session: string): Promise<b
     if (spawner === session && (known === undefined || known.key !== e.key)) moved = true
   }
   state.spawns = after
+  state.spawnsWhole = whole
   if (whole) state.spawnsKey = key
   // The first snapshot is the baseline only when it was taken before the start's read (prime); one taken after a
   // failed prime cannot tell what that read covered, so a request of this session's in it reads again.
@@ -351,7 +368,11 @@ export async function tick(port: ThreadsPort) {
       void look(port)
       return
     }
-    const moved = await spawnsMoved(port, session)
+    // A store not listed leaves the files' look standing (an absent file is then not trusted: ownRequest).
+    const moved = await spawnsMoved(port, session).catch((error: unknown) => {
+      port.log(`threads: the spawn store was not listed: ${message(error)}`)
+      return false
+    })
     const every = state.paneOpen ? PANE_EVERY_MS : BACKSTOP_MS
     const due = moved || state.owed || (isLive(state.threads) && (await port.now()) - state.readAt >= every)
     const command = due && state.ticks >= state.heldUntil
