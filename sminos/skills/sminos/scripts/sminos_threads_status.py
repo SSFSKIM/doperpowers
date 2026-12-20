@@ -26,14 +26,17 @@ runs the command, as before. There is no lever: a missing, stale or foreign prod
 - the presence of the spawner (its end removes its file) or of a thread (a local row's state);
 - a seat, a project's registration or the org's directory, and the loop reading its kept resolutions again (a .smns
   or a remote moved, its whole revalidation): every spawner;
-- which transcript a local row's session has and its stat key (its path, a title its in-charge line falls back to),
-  which no fact names: looked at by the beat (transcript_path, from the transcript index), a spawner owed once one
-  appeared, another copy was chosen or the chosen one was written.
+- which transcript a local row's session has (its path) and, for a line that is its title or none, what its title
+  was read at, which no fact names: looked at by the beat (transcript_path, from the transcript index), a spawner
+  owed once one appeared, another copy was chosen or the one the title came from was written.
 A local row is moved by those facts, and a fact the waiter missed is found by the coverage pass (E6), as everywhere
 in the loop. What no local fact covers — a thread on another machine, whose row can move with nothing written here,
 and a row from its request alone, which no view holds yet — is the beat's: every mark interval the rows of each spawner
 showing one are computed again (the design session's ruling of 2026-12-20, which narrowed the beat from every
-spawner), and the mark is stamped by the run that finishes them, or at once when there is none. A run that fails
+spawner), and the mark is stamped by the run that finishes them, or at once when there is none. Behind them all,
+the rolling pass (rolling): each beat takes the spawners computed longest ago, so that every one is computed again
+within ROLL_EVERY (300 s; SMINOS_THREADS_ROLL_EVERY) whatever moved, the bound on any input of rows() the list above
+misses (the design session's ruling of 2026-12-20). A run that fails
 makes the next one whole, held to its pace (the loop's interval, doubling up to SWEEP_EVERY), and stamps nothing
 meanwhile.
 
@@ -59,6 +62,7 @@ so every mod falls back at once. Its files are no input of the projection's: the
 """
 
 import json
+import math
 import os
 import re
 import sys
@@ -167,6 +171,9 @@ class Producer:
         self.spawned = sminos.sibling_module("sminos_spawned")
         self.members = sminos.sibling_module("sminos_members")
         self.mark_every = _seconds("SMINOS_THREADS_MARK_EVERY", 20.0)
+        self.roll_every = _seconds("SMINOS_THREADS_ROLL_EVERY", 300.0)
+        self.computed_at = {}  # spawner → when its rows were last computed (time.monotonic), for the rolling pass
+        self.rolled = 0.0      # the rolling pass's share owed and not yet taken: a fraction of a spawner a beat
         self.written = {}      # spawner → the status its file holds
         self.reads = {}        # spawner → the sessions its last rows read (itself, its threads, their spawns' ids)
         self.by_session = {}   # session → the spawners whose rows read it
@@ -332,6 +339,7 @@ class Producer:
             # the loop's names: a copy that appeared, a newer one in another directory, the chosen one written);
             # the mark stamped by the run that finishes them.
             self._owe(set(self.uncovered), "beat")
+            self._owe(self.rolling(), "roll")
             for spawner, held in self.transcripts.items():
                 for sid, (path, key) in held.items():
                     now = sminos.transcript_path(sid)
@@ -342,6 +350,23 @@ class Producer:
             self.loop.at(time.time() + self.mark_every, ("spawned", "mark"))
         elif what == "retry":
             self.held = 0.0
+
+    def rolling(self):
+        """The rolling pass's share of this beat: the spawners computed longest ago, as many as bring every one
+        round within ROLL_EVERY across the beats (and any not computed within it), so an input of rows() no fact
+        names — the producer does not own that function's inputs, and cannot list them all — is stale at most
+        that long (the design session's ruling of 2026-12-20, E5's rolling backstop as the Task Board's)."""
+        spawners = self.spawners()
+        for s in [s for s in self.computed_at if s not in spawners]:
+            del self.computed_at[s]
+        if not spawners:
+            return set()
+        now = time.monotonic()
+        oldest = sorted(spawners, key=lambda s: self.computed_at.get(s, 0.0))
+        self.rolled = min(self.rolled + len(oldest) * self.mark_every / self.roll_every, float(len(oldest)))
+        share = math.floor(self.rolled)
+        self.rolled -= share
+        return set(oldest[:share]) | {s for s in oldest if now - self.computed_at.get(s, 0.0) >= self.roll_every}
 
     # ------------------------------------------------ the work
 
@@ -445,6 +470,7 @@ class Producer:
         self.drawn = {}
         rows = self.spawned.rows(s, cwd=str(live.get("cwd") or "")) if live is not None else []
         self.stats["computed"] += 1
+        self.computed_at[s] = time.monotonic()
         reads = {s} | {r["session"] for r in rows if r.get("session")}
         reads |= {t for spawner, t in self.requests.values() if spawner == s}
         # The sessions a row was built from besides its own (_member reads its alias and in-charge line along

@@ -111,5 +111,7 @@ class Bench(R.Rig):
                   os.getloadavg(), S, T, E, t1 - t0, cpu, beats,
                   cpu / max(beats, 1), cpu / 1000 / (t1 - t0) * 100, f1["computed"] - f0["computed"],
                   f1["writes"] - f0["writes"], f1["lastMs"], bool(os.environ.get("M10_REMOTE"))))
+        by = {k: f1["by"].get(k, 0) - f0["by"].get(k, 0) for k in set(f1["by"]) | set(f0["by"])}
+        print("computed in the window, by what owed them: %s" % ", ".join("%s %d" % kv for kv in sorted(by.items()) if kv[1]))
 
 unittest.main(defaultTest="Bench", verbosity=1)

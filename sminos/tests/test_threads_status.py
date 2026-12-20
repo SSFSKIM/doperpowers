@@ -439,6 +439,7 @@ class ProducerSteps(unittest.TestCase):
         self.lead, self.worker = str(uuid.uuid4()), str(uuid.uuid4())
         self.loop = FakeLoop(live={self.lead})
         self.p = TS.Producer(self.loop)
+        self.p.roll_every = 1e9   # the rolling pass is its own case's
         self.calls, self.failing, self.rows_local = [], False, True
         self.transcript = os.path.join(self.home, "t.jsonl")
         open(self.transcript, "w").close()
@@ -607,6 +608,30 @@ class ProducerSteps(unittest.TestCase):
         self.assertEqual(told.call_count, 2, "a kept resolution dropped")
         sminos_loop.Loop.relocated(loop, {sid: {"cwd": "/after"}})
         self.assertEqual(told.call_count, 2, "and nothing when nothing moved")
+
+    def test_the_rolling_pass_brings_every_spawner_round_within_its_interval_spread_across_beats(self):
+        """Behind the facts, every spawner is computed again within ROLL_EVERY (an input of rows() no fact names
+        is stale that long at most), a share of them a beat rather than all at one."""
+        spawners = [str(uuid.uuid4()) for _ in range(6)]
+        self.loop.p.sessions.live_of = lambda sids: {s: {"cwd": "/"} for s in sids}
+        for i, s in enumerate(spawners):
+            self.write_request(spawner=s, worker=str(uuid.uuid4()), rid="%016d" % i)
+        self.p.begin()
+        self.p.roll_every = self.p.mark_every * 3   # every spawner round within three beats
+        seen, per_beat = set(), []
+        for _ in range(3):
+            got = self.beat_computes()
+            per_beat.append(len(got))
+            seen |= set(got)
+        self.assertEqual(seen, set(spawners))
+        self.assertEqual(per_beat, [2, 2, 2], "spread across the beats")
+        for s in spawners[:5]:
+            self.p.computed_at[s] = time.monotonic()   # moved by facts meanwhile
+        got = self.beat_computes()
+        self.assertEqual((len(got), spawners[5] in got), (2, True), "the one computed longest ago among the share")
+        self.p.roll_every = 1e9
+        self.p.computed_at[spawners[0]] = time.monotonic() - 2e9
+        self.assertIn(spawners[0], self.beat_computes(), "and any not computed within the interval")
 
     def test_resolutions_read_again_owe_every_spawner(self):
         self.write_request()
