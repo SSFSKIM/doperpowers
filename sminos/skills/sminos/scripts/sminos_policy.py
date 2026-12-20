@@ -140,16 +140,28 @@ def outside_origin(e, fresh=False):
     return not (head and sminos.is_self(head, sminos.writer_session(e.get("writer") or ""), fresh))
 
 
+_INSTALLS = {}
+
+
 def plugin_installs():
     """Where the engine installs plugins on this machine: `plugins/` of the
-    default config dir and of each config dir a session's hook recorded."""
-    dirs = {sminos.config_dir({})} | set(sminos.recorded_config_dirs().values())
-    return [os.path.join(os.path.realpath(d), "plugins") for d in dirs if d]
+    default config dir and of each config dir a session's hook recorded,
+    each as written and as it resolves (a `plugins` that is a link
+    included). Resolved once for a set of dirs: asked on every tick."""
+    dirs = tuple(sorted({sminos.config_dir({})} | {d for d in sminos.recorded_config_dirs().values() if d}))
+    held = _INSTALLS.get(dirs)
+    if held is None:
+        roots = [os.path.join(os.path.abspath(d), "plugins") for d in dirs]
+        held = list(dict.fromkeys(roots + [os.path.realpath(r) for r in roots]))
+        _INSTALLS.clear()
+        _INSTALLS[dirs] = held
+    return held
 
 
 def under_any(path, roots):
-    real = os.path.realpath(path)
-    return any(real == r or real.startswith(r + os.sep) for r in roots)
+    """Whether `path`, as given (the caller resolves it where it holds the
+    resolved form), is one of `roots` or beneath one."""
+    return any(path == r or path.startswith(r + os.sep) for r in roots)
 
 
 def known_checkouts(project, here=None, *, safe=None):
@@ -171,11 +183,10 @@ def known_checkouts(project, here=None, *, safe=None):
     installs = plugin_installs()
 
     def usable(path):
-        if under_any(path, installs):
+        # The privacy guard first (safe, read_refused): the install check reads no file system.
+        if not (safe(path) if safe else not sminos.read_refused(path) and os.path.isdir(path)):
             return False
-        if safe:
-            return safe(path)
-        return not sminos.read_refused(path) and os.path.isdir(path)
+        return not under_any(os.path.abspath(path), installs)
 
     paths = []
     if sminos.project_kind(project) != "machine":
@@ -328,11 +339,13 @@ def peer_checkouts(project=None):
             paths.extend(os.path.join(base, n) for n in sorted(os.listdir(base)) if not n.startswith("."))
         except OSError:
             pass
-    out = {}
+    out, installs = {}, plugin_installs()
     for path in dict.fromkeys(paths):
         if not safe_peer_path(path):
             continue
         real = os.path.realpath(path)
+        if under_any(real, installs):   # a base's child that links into a marketplace clone, say (known_checkouts)
+            continue
         proj = sminos.resolve_project(real, fresh=True)
         if proj is None or sminos.guessed(proj) or (project is not None and proj.id != project.id):
             continue

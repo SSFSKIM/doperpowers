@@ -244,6 +244,17 @@ class PluginInstalls(unittest.TestCase):
             self.assertEqual(policy.known_checkouts(sminos.make_project(pid, "dp", "", clone)), [])
             sminos.forget_caches()
             self.assertEqual(paths(policy.known_checkouts(sminos.make_project(pid, "dp", "", plain))), [plain])
+            # A plugins/ that is a link elsewhere is one too, by what it resolves to.
+            alt = os.path.join(T, "alt-config")
+            os.makedirs(os.path.join(T, "alt-plugins", "marketplaces", "dp"), exist_ok=True)
+            os.makedirs(alt, exist_ok=True)
+            if not os.path.lexists(os.path.join(alt, "plugins")):
+                os.symlink(os.path.join(T, "alt-plugins"), os.path.join(alt, "plugins"))
+            policy._INSTALLS.clear()
+            with mock.patch.object(sminos, "recorded_config_dirs", return_value={"s": alt}):
+                self.assertTrue(policy.under_any(os.path.realpath(os.path.join(T, "alt-plugins", "marketplaces", "dp")),
+                                                 policy.plugin_installs()))
+            policy._INSTALLS.clear()
         finally:
             sminos.forget_caches()
 
