@@ -10,11 +10,24 @@ import { sayReport } from './message-row'
  * pane (`/threads`, or a press on the line) with a row a thread and the person's actions on it. The model's own
  * tools (MessageAgent, StopThread) are untouched: everything here is the person's choice.
  *
- * **Which threads**: `sminos list --spawned --json` (sminos_spawned.py): those whose spawn request names this
- * session as its spawner, and members whose record's origin does. A `list` call, so `daemon run`'s executor
- * serves it (the thin path) where its code is the CLI's.
+ * **Which threads**: `sminos list --spawned --json`'s answer (sminos_spawned.py): those whose spawn request names
+ * this session as its spawner, and members whose record's origin does.
  *
- * **When the mod reads it.** Never awaited by a hook; one read at a time, one more after it for any asked meanwhile.
+ * **The status `daemon run` keeps** (the events spec's M10, E8's row "per-spawner threads status file"; its producer
+ * sminos_threads_status.py): each look first stats `$SMINOS_HOME/daemon/threads-status/mark.json` and this session's
+ * `<session>.json` beside it, in-process, reading each only when its stat moved, and takes the file's `status` as
+ * the answer while all of these hold: the mark names a protocol this mod reads (SUPPORTED), the file's `v` and
+ * `epoch` are the mark's and its `spawner` this session, and the mark's `pass` is at most MARK_FRESH_MS old. No
+ * file under a trusted mark is an answer too, of no threads (the producer keeps one only for a spawner with a row),
+ * unless a spawn request of this session's is in the store: that is a spawn the producer has not written yet, or a
+ * session it does not hold live, and the command answers. It starts no process then, and the timer's look is the
+ * files' every tick. When any fails (no producer, another protocol, a stopped or stale one) the look is the
+ * command's below, run at once as the files stop being trusted, and it comes back to the files when all hold
+ * again. `SMINOS_THREADS_FILES=0` keeps the command alone. The answer is the same either way: the producer builds
+ * it with the command's own function.
+ *
+ * **When the mod reads the command** (the files not trusted). Never awaited by a hook; one read at a time, one more
+ * after it for any asked meanwhile.
  * - at the start, once;
  * - on a TICK_MS timer, when a spawn request of this session's was written or settled (spawnsMoved: one `$.fs.stat`
  *   of `$SMINOS_HOME/spawns`, and only when it moved a listing compared, each file not seen before read once for its
@@ -41,12 +54,9 @@ import { sayReport } from './message-row'
  * link on the terminal, its path copied on a surface that draws only `https:` links) and `sminos watch <session>`
  * copied for a terminal.
  *
- * **What a read costs** (measured on a machine of ~100 members in the caller's project, 2026-12-20): 0.3–0.45 s
- * in the verb, ~0.5 s wall and CPU on the CLI's own path, the view of the project (view_of) most of it; served,
- * the interpreter's start and import go. A session that spawned nothing reads once at its start and again only
- * when the spawn store moves; one with a live thread, once a message reaches it, every 10 s while its pane is open,
- * else every 3 min. The daemon keeping this status (as daemon/tasks-status for the Task Board) is the home this
- * read gives way to: sminos-dianosis's redesign.
+ * **What a read costs.** The files: two `$.fs.stat` a look, a read only of what moved. The command (measured on a
+ * machine of ~100 members in the caller's project, 2026-12-20): 0.3–0.45 s in the verb, ~0.5 s wall and CPU on the
+ * CLI's own path, the view of the project (view_of) most of it.
  *
  * A session marked `SMNS_INTERNAL` runs none of it.
  */
@@ -60,6 +70,10 @@ export const INBOX_GAP_MS = 10_000
 /** A prompt's origins that are a message another session sent this one. */
 const DELIVERED = new Set(['peer', 'peer-send-message', 'projects-relay', 'unclassified'])
 export const BACKOFF_MAX_TICKS = 60
+/** The protocols of the producer's files this mod reads (sminos_threads_status.PROTOCOL). */
+export const SUPPORTED = new Set([1])
+/** The oldest a mark's `pass` may be for its files to be trusted (the producer stamps it every 20 s). */
+export const MARK_FRESH_MS = 60_000
 const READ_TIMEOUT_MS = 15_000
 const ACT_TIMEOUT_MS = 120_000
 /** The tools whose result can change what the view shows. */
@@ -82,6 +96,11 @@ export type ThreadsPort = {
   spawnsList: () => Promise<SpawnEntry[]>
   spawnerOf: (name: string) => Promise<string | undefined>
   now: () => Promise<number>
+  /** The producer's directory (daemon/threads-status), or undefined where its files are not to be read. */
+  statusDir?: string
+  /** A file's stat as one string, `absent` where it is not there; and its text. */
+  statOf: (path: string) => Promise<string>
+  readText: (path: string) => Promise<string>
   redraw: () => void
   log: (text: string) => void
 }
@@ -98,10 +117,18 @@ type ThreadsState = {
   /** The spawn store's stat, and each request file seen: its key and its spawner (which a request never changes). */
   spawnsKey?: string
   spawns?: Map<string, { key: string; spawner?: string }>
+  /** The last listing of the store read every file's spawner: what `spawns` holds is the store, not part of it. */
+  spawnsWhole?: boolean
   reading?: Promise<void>
   again: boolean
+  againForced?: boolean
   /** prime() could not list the store: the first snapshot taken later is no baseline the start's read covered. */
   unprimed: boolean
+  /** The producer's mark as last read, by its stat; the session's file last adopted (`absent` for none). */
+  mark?: { key: string; v?: number; epoch?: string; pass?: number }
+  file?: { key: string; session: string; epoch: string }
+  /** Where the answer last adopted came from: the files falling out of trust run the command at once. */
+  source?: 'file' | 'command'
   /** A read failed and none has answered since: the timer reads again once its hold is over, whatever else holds. */
   owed: boolean
   ticks: number
@@ -124,8 +151,8 @@ const state: ThreadsState = { readAt: 0, again: false, owed: false, unprimed: fa
 /** Forgets everything (tests). */
 export function resetThreads() {
   Object.assign(state, {
-    port: undefined, session: undefined, threads: undefined, readAt: 0, spawnsKey: undefined, spawns: undefined,
-    reading: undefined, again: false, owed: false, unprimed: false, ticks: 0, failures: 0, heldUntil: 0, paneOpen: false, confirm: undefined,
+    port: undefined, session: undefined, threads: undefined, readAt: 0, mark: undefined, file: undefined, source: undefined, spawnsKey: undefined, spawns: undefined, spawnsWhole: undefined,
+    reading: undefined, again: false, againForced: undefined, owed: false, unprimed: false, ticks: 0, failures: 0, heldUntil: 0, paneOpen: false, confirm: undefined,
     composing: undefined, draft: undefined, notice: undefined, told: [],
   })
 }
@@ -147,10 +174,95 @@ function adoptSession(port: ThreadsPort, session: string) {
   if (had) port.redraw()
 }
 
-async function read(port: ThreadsPort) {
+/** An answer taken, from the files or the command: drawn again when it changed (or while the pane is open). */
+async function adopt(port: ThreadsPort, threads: Thread[]) {
+  state.readAt = await port.now()
+  const before = JSON.stringify(state.threads)
+  state.threads = threads
+  if (JSON.stringify(threads) !== before || state.paneOpen) port.redraw()
+}
+
+const recordOf = (text: string): Record<string, unknown> | undefined => {
   try {
-    const session = await port.session()
-    adoptSession(port, session)
+    const v: unknown = JSON.parse(text)
+    return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Whether the spawn store may hold a request of `session`'s: one as last listed, or a listing that was not whole
+ * (never taken, failed, or a file's spawner not read), which cannot tell there is none.
+ */
+const ownRequest = (session: string) =>
+  state.spawns === undefined || state.spawnsWhole !== true || [...state.spawns.values()].some((f) => f.spawner === session)
+
+/**
+ * The producer's answer for `session` (the header): 'adopted' (taken now), 'same' (what was taken still stands),
+ * 'left' (the process left `session` during the look: nothing taken, the tick's `/clear` check reads for its
+ * successor) or 'untrusted' (the command answers).
+ */
+export async function fromFiles(port: ThreadsPort, session: string): Promise<'adopted' | 'same' | 'left' | 'untrusted'> {
+  const dir = port.statusDir
+  if (dir === undefined) return 'untrusted'
+  const markPath = `${dir}/mark.json`
+  const markKey = await port.statOf(markPath)
+  if (markKey === 'absent') return 'untrusted'
+  if (state.mark?.key !== markKey) {
+    const m = recordOf(await port.readText(markPath).catch(() => ''))
+    state.mark = {
+      key: markKey,
+      v: typeof m?.v === 'number' ? m.v : undefined,
+      epoch: typeof m?.epoch === 'string' ? m.epoch : undefined,
+      pass: typeof m?.pass === 'number' ? m.pass : undefined,
+    }
+  }
+  const mark = state.mark
+  if (mark.v === undefined || !SUPPORTED.has(mark.v) || mark.epoch === undefined || mark.pass === undefined) return 'untrusted'
+  if ((await port.now()) - mark.pass > MARK_FRESH_MS) return 'untrusted'
+  const path = `${dir}/${session}.json`
+  const key = await port.statOf(path)
+  const held = state.file
+  if (key === 'absent' && ownRequest(session)) return 'untrusted'
+  if (state.source === 'file' && held !== undefined && held.key === key && held.session === session && held.epoch === mark.epoch) {
+    return 'same'
+  }
+  let threads: Thread[] | undefined = []
+  if (key !== 'absent') {
+    const f = recordOf(await port.readText(path).catch(() => ''))
+    if (f === undefined || f.v !== mark.v || f.epoch !== mark.epoch || f.spawner !== session) return 'untrusted'
+    threads = threadsOf(JSON.stringify(f.status), session)
+    if (threads === undefined) return 'untrusted'
+  }
+  if ((await port.session()) !== session || state.session !== session) return 'left'
+  state.file = { key, session, epoch: mark.epoch }
+  await adopt(port, threads)
+  return 'adopted'
+}
+
+/**
+ * One look: the producer's files while they are trusted; else the command, when `forced` (a trigger, or the
+ * timer's reason: above) or at once as the files stop being trusted.
+ */
+async function read(port: ThreadsPort, forced: boolean) {
+  const session = await port.session()
+  adoptSession(port, session)
+  try {
+    const files = await fromFiles(port, session)
+    if (files === 'left') return
+    if (files !== 'untrusted') {
+      state.source = 'file'
+      state.owed = false
+      return
+    }
+  } catch (error) {
+    port.log(`threads: the threads' status files were not read: ${message(error)}`)
+  }
+  const wasFile = state.source === 'file'
+  state.source = 'command'
+  if (!forced && !wasFile) return
+  try {
     const out = await port.run(['list', '--spawned', '--json'], { timeoutMs: READ_TIMEOUT_MS })
     const threads = out.exitCode === 0 ? threadsOf(out.stdout, session) : undefined
     if (threads === undefined) {
@@ -161,10 +273,7 @@ async function read(port: ThreadsPort) {
     state.owed = false
     // An answer for a session the process has left since (a `/clear` during the read) is no answer for its successor.
     if ((await port.session()) !== session || state.session !== session) return
-    state.readAt = await port.now()
-    const before = JSON.stringify(state.threads)
-    state.threads = threads
-    if (JSON.stringify(threads) !== before || state.paneOpen) port.redraw()
+    await adopt(port, threads)
   } catch (error) {
     state.failures += 1
     state.owed = true
@@ -174,19 +283,22 @@ async function read(port: ThreadsPort) {
   }
 }
 
-/** One read (above): one at a time, one more after it for any asked meanwhile. */
-export async function look(port: ThreadsPort): Promise<void> {
+/** One read (above): one at a time, one more after it for any asked meanwhile (forced if any of them was). */
+export async function look(port: ThreadsPort, forced = true): Promise<void> {
   if (state.reading !== undefined) {
     state.again = true
+    state.againForced = (state.againForced ?? false) || forced
     return state.reading
   }
-  const reading = read(port)
+  const reading = read(port, forced).catch((error: unknown) => port.log(`threads: a look failed: ${message(error)}`))
   state.reading = reading
   await reading
   state.reading = undefined
   if (state.again) {
+    const againForced = state.againForced ?? false
     state.again = false
-    await look(port)
+    state.againForced = undefined
+    await look(port, againForced)
   }
 }
 
@@ -199,7 +311,13 @@ export async function look(port: ThreadsPort): Promise<void> {
 export async function spawnsMoved(port: ThreadsPort, session: string): Promise<boolean> {
   const key = await port.spawnsStat()
   if (key === state.spawnsKey) return false
-  const entries = key === 'absent' ? [] : await port.spawnsList()
+  let entries: SpawnEntry[]
+  try {
+    entries = key === 'absent' ? [] : await port.spawnsList()
+  } catch (error) {
+    state.spawnsWhole = false
+    throw error
+  }
   const first = state.spawns === undefined
   const before = state.spawns ?? new Map<string, { key: string; spawner?: string }>()
   const after = new Map<string, { key: string; spawner?: string }>()
@@ -217,6 +335,7 @@ export async function spawnsMoved(port: ThreadsPort, session: string): Promise<b
     if (spawner === session && (known === undefined || known.key !== e.key)) moved = true
   }
   state.spawns = after
+  state.spawnsWhole = whole
   if (whole) state.spawnsKey = key
   // The first snapshot is the baseline only when it was taken before the start's read (prime); one taken after a
   // failed prime cannot tell what that read covered, so a request of this session's in it reads again.
@@ -235,12 +354,13 @@ export async function prime(port: ThreadsPort) {
 }
 
 /**
- * The timer's tick: a read when the session changed (a `/clear`), when a request of this session's moved in the
- * spawn store, or when a live view's interval has passed.
+ * The timer's tick: the files' look every tick (two stats); the command when the session changed (a `/clear`),
+ * when a request of this session's moved in the spawn store, when a read is owed, or when a live view's interval
+ * has passed, never while a failure holds it.
  */
 export async function tick(port: ThreadsPort) {
   state.ticks += 1
-  if (state.ticks < state.heldUntil || state.reading !== undefined) return
+  if (state.reading !== undefined) return
   try {
     const session = await port.session()
     if (state.session !== undefined && session !== state.session) {
@@ -248,9 +368,16 @@ export async function tick(port: ThreadsPort) {
       void look(port)
       return
     }
-    const moved = await spawnsMoved(port, session)
+    // A store not listed leaves the files' look standing (an absent file is then not trusted: ownRequest).
+    const moved = await spawnsMoved(port, session).catch((error: unknown) => {
+      port.log(`threads: the spawn store was not listed: ${message(error)}`)
+      return false
+    })
     const every = state.paneOpen ? PANE_EVERY_MS : BACKSTOP_MS
-    if (moved || state.owed || (isLive(state.threads) && (await port.now()) - state.readAt >= every)) void look(port)
+    const due = moved || state.owed || (isLive(state.threads) && (await port.now()) - state.readAt >= every)
+    const command = due && state.ticks >= state.heldUntil
+    // The files' look costs two stats; with none to read (SMINOS_THREADS_FILES=0) a tick with no reason reads nothing.
+    if (command || port.statusDir !== undefined) void look(port, command)
   } catch (error) {
     port.log(`threads: the tick failed: ${message(error)}`)
   }
@@ -347,7 +474,7 @@ async function sminosHome($: EngineInterface): Promise<string> {
   return own || `${(await $.env.get('HOME')) ?? ''}/.claude/sminos`
 }
 
-function portOf($: EngineInterface, home: string): ThreadsPort {
+function portOf($: EngineInterface, home: string, files: boolean): ThreadsPort {
   const command = `${$.plugin.root}/skills/sminos/scripts/sminos`
   return {
     run: async (args, init = {}) =>
@@ -368,6 +495,13 @@ function portOf($: EngineInterface, home: string): ThreadsPort {
       return typeof spawner === 'string' ? spawner : undefined
     },
     now: () => $.clock.now(),
+    statusDir: files ? `${home}/daemon/threads-status` : undefined,
+    statOf: (path) =>
+      $.fs.stat(path).then(
+        (st) => `${st.kind}:${st.size}:${st.mtimeMs}`,
+        () => 'absent',
+      ),
+    readText: (path) => $.fs.read(path),
     redraw: () => $.ui.invalidate('ui.render'),
     log: (text) => $.ui.log(text, { to: 'debug' }),
   }
@@ -496,7 +630,7 @@ export function registerThreads(on: On) {
     await $.command.register({ name: COMMAND, description: 'Show the threads this session spawned, and act on them', immediate: true })
       .catch((error: unknown) => $.ui.log(`threads: /${COMMAND} was not registered (${message(error)})`, { to: 'debug' }))
     if (state.port === undefined) {
-      const port = portOf($, await sminosHome($))
+      const port = portOf($, await sminosHome($), (await $.env.get('SMINOS_THREADS_FILES')) !== '0')
       state.port = port
       $.clock.every(TICK_MS, () => void tick(port))
     }
