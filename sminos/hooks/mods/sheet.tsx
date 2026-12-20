@@ -3,6 +3,7 @@ import type { EngineInterface, On, ToolDescribeResult } from 'claude-code'
 import type { AskSnapshot, SheetKept } from '../../types/sminos'
 import { askChoiceMade, deferAskToChoice, readTodayAsks, yieldAsk } from './ask'
 import { isUnbound } from './bridge-state'
+import { runCli } from './run'
 import {
   DESCRIPTION,
   FALLBACK_KEYS,
@@ -3098,8 +3099,8 @@ async function sminosHome($: EngineInterface): Promise<string> {
 function portOf($: EngineInterface): Port {
   const command = `${$.plugin.root}/skills/sminos/scripts/sminos`
   return {
-    run: (args, stdin, timeoutMs) => $.process.run([command, ...args], { ...(stdin !== undefined && { stdin }), timeoutMs: timeoutMs ?? STEP_TIMEOUT_MS }),
-    exec: (argv) => $.process.run(argv, { timeoutMs: STEP_TIMEOUT_MS }),
+    run: (args, stdin, timeoutMs) => runCli($, [command, ...args], { ...(stdin !== undefined && { stdin }), timeoutMs: timeoutMs ?? STEP_TIMEOUT_MS }),
+    exec: (argv) => runCli($, argv, { timeoutMs: STEP_TIMEOUT_MS }),
     transcript: () => $.session.info().then((info) => (info.transcriptPath === '' ? undefined : info.transcriptPath), () => undefined),
     enginePid: () =>
       $.process.hookEnv().then(

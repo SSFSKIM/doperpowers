@@ -169,6 +169,9 @@ def local_org_fresh():
         return None, "daemon/org.json is not available yet — waiting for hub presence"
     if not isinstance(org, dict) or not isinstance(org.get("machines"), list):
         return None, "daemon/org.json has no machine directory yet"
+    if "hub_connected" not in org:
+        # An endpoint older than peer presence (MAWS#1180) sends its org frame without the field, connected or not.
+        return None, "this machine's mawsd endpoint does not report hub presence (it predates peer relay: update mawsd)"
     if org.get("hub_connected") is not True:
         return None, "local endpoint is disconnected from the hub — remote machine presence is stale/unavailable"
     return org, ""

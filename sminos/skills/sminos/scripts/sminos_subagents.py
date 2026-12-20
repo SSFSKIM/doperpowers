@@ -397,7 +397,7 @@ def read_tail(path, opener=False):
 def live_background(path, main=None):
     """The background shells and monitors this loop started that the rows do not end, [{taskId, kind,
     description, command, startedAt}]: each start found by its id, then every row of the loop's naming that task
-    read through the desk's ledger (sminos_jobs.task_rows); a task they leave running is then asked of `main` (a
+    read through the desk's ledger (sminos_jobs.task_rows_by); a task they leave running is then asked of `main` (a
     LoopStops of the main loop), whose TaskStops, bridge stop notes and queued notices end it with no
     notification in this loop's rows."""
     mm = _open_map(path)
@@ -408,9 +408,10 @@ def live_background(path, main=None):
     finally:
         mm.close()
     out = []
+    rows = jobs.task_rows_by(path, tasks)
     for task in tasks:
         ledger = jobs.Ledger()
-        ledger.feed(jobs.task_rows(path, task))
+        ledger.feed(rows[task])
         for j in ledger.jobs_body(True):
             if j["taskId"] != task or j["status"] != "running":
                 continue

@@ -2,6 +2,7 @@ import type { EngineInterface, On } from 'claude-code'
 
 import { AGENT_ID, attribute, notification, statusOf, taskBandLine } from './tasks-model'
 import type { Status } from './tasks-model'
+import { runCli } from './run'
 
 /**
  * The Task Board's side in a session (child B1 of
@@ -300,7 +301,7 @@ function portOf($: EngineInterface, home: string, files: boolean, remote = false
       () => 'absent',
     )
   return {
-    run: (args) => $.process.run([command, ...args], { timeoutMs: RUN_TIMEOUT_MS }),
+    run: (args) => runCli($, [command, ...args], { timeoutMs: RUN_TIMEOUT_MS }),
     stat: () => statOf(store),
     statOf,
     readText: (path) => $.fs.read(path),

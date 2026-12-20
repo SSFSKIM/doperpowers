@@ -183,6 +183,15 @@ class SayTest(Thin):
                         self.assertTrue(wait_for(lambda: sum(body in f for f in self.inbox(sid)) == 2, 10))
                     else:
                         self.assertFalse(any(body in f for f in self.inbox(sid)))
+        # --json is served too: its one object, the session its tag reached (MessageAgent's read).
+        before = len(self.traced())
+        code, out, err = self.run_cli("say", "--json", "--to", "@beta", "@all literal json", sid=a,
+                                      env={"SMINOS_THIN": "1"})
+        rows = self.traced()[before:]
+        self.assertEqual([(r["verb"], r["served"]) for r in rows], [("say", True)], rows)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual([(r["to"], r["session"], r["failed"]) for r in json.loads(out)["recipients"]],
+                         [("@beta", b, False)])
 
     def test_a_persons_say_is_today_s(self):
         """No session in the caller's environment: a person's words, served as today's."""
@@ -504,7 +513,7 @@ class ContextTest(Thin):
         self.opened("beta", inbox=True)
         self.start_daemon()
         for argv in (("who",), ("who", "--session"), ("who", "beta"), ("list",), ("list", "--json"),
-                     ("list", "--here"), ("who", "no-such-one")):
+                     ("list", "--here"), ("who", "no-such-one"), ("say", "--help"), ("who", "-h"), ("list", "--help")):
             for sid in (a, None):
                 with self.subTest(argv=argv, session=bool(sid)):
                     got = self.run_cli(*argv, sid=sid)

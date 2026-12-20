@@ -3,6 +3,7 @@ import type { EngineInterface } from 'claude-code'
 import { message, moveFields, state } from './bridge-state'
 import type { Moved, Submission } from './bridge-state'
 import { emit } from './bridge-stream'
+import { runCli } from './run'
 
 /**
  * A session that left this process (#682). On 2.1.333, ← ("for agents") in
@@ -101,7 +102,7 @@ export async function lookUpSuccessor($: EngineInterface) {
   m.isLooking = true
   let found: { session?: unknown; alias?: unknown; short?: unknown } | undefined
   try {
-    const r = await $.process.run([`${$.plugin.root}/skills/sminos/scripts/sminos`, 'who', '--thread', session], { timeoutMs: MOVED_LOOKUP_MS })
+    const r = await runCli($, [`${$.plugin.root}/skills/sminos/scripts/sminos`, 'who', '--thread', session], { timeoutMs: MOVED_LOOKUP_MS })
     if (r.exitCode === 0) {
       found = JSON.parse(r.stdout) as typeof found
     }

@@ -19,8 +19,12 @@ export const SEND_MESSAGE_AGENT_TOOL = 'SendMessage'
 export const TOOLS_MARK = 'sminos_tools'
 
 /** One-sentence pointer appended to native `Agent` description via `tool.describe`. */
-export const AGENT_POINTER =
-  'For a persistent peer session that outlives this task or needs ongoing interaction with your human partner, use SpawnThread instead.'
+/**
+ * When SpawnThread fits, as its `whenToUse`: the engine shows it after a deferred tool's name where a session lists
+ * those lines. The description says what the tool does, and nothing of when to use it.
+ */
+export const SPAWN_THREAD_USE =
+  'When work should go on after your task ends, run on another enrolled machine, or carry on directly with your human partner.'
 
 export const SPAWN_THREAD_SCHEMA = {
   type: 'object',
@@ -80,7 +84,7 @@ export const AGENT_REGISTRY_SCHEMA = {
     },
     filter: {
       type: 'string',
-      description: 'Case-insensitive whitespace-separated keyword filter over alias, short id, repo, branch, and work.',
+      description: 'Case-insensitive whitespace-separated keyword filter over alias, short id, repo, branch, and work (for subagents: id, name, type, model, and task).',
     },
   },
   additionalProperties: false,
@@ -122,13 +126,14 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
   {
     name: SPAWN_THREAD_TOOL,
     description:
-      'Spawn a persistent peer session rather than a short-lived subagent. ' +
-      'Use for a persistent teammate or work that needs ongoing interaction with your human partner; use Agent for bounded tasks that report back to you. ' +
-      'Returns an @address, or an accepted request id whose outcome arrives by message (check before retrying an unknown outcome).',
+      'Spawn a persistent agent thread on the machine of your choice. ' +
+      'Returns its @address, or an accepted request id whose outcome arrives later by message.',
     mcp: false,
     inputSchema: SPAWN_THREAD_SCHEMA as unknown as Record<string, unknown>,
     isConcurrencySafe: true,
-    isDeferred: false,
+    isDeferred: true,
+    searchHint: 'spawn start new persistent thread session peer teammate another machine host remote',
+    whenToUse: SPAWN_THREAD_USE,
     title: 'Spawn thread',
   },
   {
@@ -150,7 +155,7 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
     inputSchema: AGENT_REGISTRY_SCHEMA as unknown as Record<string, unknown>,
     isReadOnly: true,
     isConcurrencySafe: true,
-    isDeferred: true,
+    isDeferred: false,
     searchHint: 'list agents subagents threads sessions peers channels who self registry (replaces ListAgents)',
     whenToUse: 'List reachable threads, your subagents, declared channels, or inspect @<tag>/self addresses for MessageAgent and StopThread.',
     title: 'Agent registry',

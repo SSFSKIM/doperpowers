@@ -15,7 +15,8 @@ Scopes:
   when narrowed by `host` or `filter`).
 - `"org"`: every project in the org.
 - `"channels"`: declared channels with leads and member addresses.
-- `"subagents"`: caller's own subagents (`list --subagents`).
+- `"subagents"`: caller's own subagents (`list --subagents`); with `filter`,
+  every one whose id, name, type, model or task holds each word, whatever its state.
 - `"self"`: this session's identity, `@address`, project, machine, channels,
   and commit attribution line.
 - `"@<tag>"`: inspect one thread (`who` status/summary/reachability) plus its
@@ -123,8 +124,8 @@ def pick(got):
                 refuse('include "stopped" only applies to threads; use "all" to include retired channels')
             return "channels"
         if low == "subagents":
-            if has_host or has_filter:
-                refuse('scope "subagents" cannot be combined with host or filter')
+            if has_host:
+                refuse('scope "subagents" cannot be combined with host')
             if include == "stopped":
                 refuse('include "stopped" only applies to threads; use "all" to include all finished subagents')
             return "subagents"
@@ -173,8 +174,10 @@ def subagents_argv(include_all=False, member=""):
     return argv
 
 
-def run(argv):
+def run(argv, words=()):
     a = sminos.build_parser().parse_args(argv)
+    if words:
+        a.words = list(words)
     a.fn(a)
 
 
@@ -304,7 +307,7 @@ def answer(view, got, sid):
     elif view == "channels":
         print_channels(include_retired=include_all)
     elif view == "subagents":
-        run(subagents_argv(include_all=include_all))
+        run(subagents_argv(include_all=include_all), words=got.get("words", ()))
     elif view == "thread":
         inspect_thread(got["scope"][0], include_all=include_all)
     elif view == "org":

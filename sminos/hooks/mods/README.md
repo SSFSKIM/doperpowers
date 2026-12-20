@@ -1061,15 +1061,20 @@ tool is known once a session has loaded the plugin.
 
 ## tools (`tools.tsx`, `tools-schema.tsx`, `message-row.tsx`)
 
-Adds six top-level non-MCP tools in `tool.list` (`SpawnThread` and `MessageAgent`
-eager; `AgentRegistry`, `ListEnv`, `SearchThreads`, and `StopThread` deferred,
-removing built-in `ListAgents` atomically), hides native
-`SendMessage` via `tool.offer` while delegating local subagent/teammate
+Adds six top-level non-MCP tools in `tool.list` (`MessageAgent` and `AgentRegistry`
+eager; `SpawnThread`, `ListEnv`, `SearchThreads`, and `StopThread` deferred,
+removing built-in `ListAgents` atomically), lists native `SendMessage` in no
+loop (`tool.offer` for `list`) while delegating local subagent/teammate
 deliveries through `$.agent.call({ tool: 'SendMessage' })` to preserve
-sender attribution and ended-subagent revival, hides `SpawnThread` and
-`StopThread` from `Explore`/`Plan`, appends a one-sentence `SpawnThread`
-pointer to `Agent` via `tool.describe`, and sets `sminos_tools: true` on
-`classic.SessionStart` for `sminos guide`.
+sender attribution and ended-subagent revival, and still runs a SendMessage
+call a model makes (`for: 'call'`: a loop whose list predates the hiding
+lists it, and refusing it stranded one), hides `SpawnThread` and
+`StopThread` from `Explore`/`Plan`, names `MessageAgent` where the engine's
+`Agent` text names `SendMessage` (`tool.describe`), and sets `sminos_tools: true` on
+`classic.SessionStart` for `sminos guide`. Every CLI run of the plugin's mods
+goes through `run.tsx`'s `runCli`, which starts one again in the session's
+root when the session's directory is gone; the bridge's child, a process kept
+for the session, is started as before.
 
 `MessageAgent`'s call draws its own row (`message-row.tsx`): `Message → <who>`
 with what each recipient is (a thread and its project or channel, a
@@ -1077,7 +1082,10 @@ subagent by its own name and task, a broadcast, a log note), each one's
 outcome from the result, and the body's first line; its result row draws
 nothing beside it, and ctrl+o draws the call as the engine does. The
 outcomes are the call's own record, made as it ran (who each local recipient
-is, sminos' verdict for the @ addresses and its line for each), kept for this
-process only. Known limit: a row drawn after a reload or a resume reads the
-result text instead, names local recipients as written, and leaves out an
-outcome it cannot attribute to one recipient.
+is, sminos' verdict for the @ addresses and, from `sminos say --to --json`, each
+address's own entry, by its place among the tags), kept for this process only. A row drawn after a reload or a resume reads the
+result text instead and names a local recipient from the agents the process
+knows as it draws. Known limits: such a row leaves out an outcome it cannot
+attribute to one recipient, and names as written a subagent the process does
+not know (after a resume) and `parent`, whose calling loop the row does not
+carry.

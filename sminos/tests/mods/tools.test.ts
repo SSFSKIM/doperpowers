@@ -2,7 +2,6 @@ import { describe, expect, test, tier } from 'claude-code/testing'
 import type { AgentInfo, EngineInterface, On, ToolInfo } from 'claude-code'
 
 import {
-  AGENT_POINTER,
   AGENT_REGISTRY_TOOL,
   LIST_AGENTS_TOOL,
   LIST_ENV_TOOL,
@@ -19,6 +18,7 @@ import {
   withSminosTools,
 } from '../../hooks/mods/tools-schema'
 import { registerTools, runAgentRegistry, runListEnv, runMessageAgent, runSearchThreads, runSpawnThread, runStopThread } from '../../hooks/mods/tools'
+import { messageView } from '../../hooks/mods/message-row'
 
 tier('user')
 
@@ -118,9 +118,9 @@ describe('tools-schema helpers', () => {
       SEARCH_THREADS_TOOL,
       STOP_THREAD_TOOL,
     ])
-    expect(first.find((t) => t.name === SPAWN_THREAD_TOOL)?.isDeferred).toBe(false)
+    expect(first.find((t) => t.name === SPAWN_THREAD_TOOL)?.isDeferred).toBe(true)
     expect(first.find((t) => t.name === MESSAGE_AGENT_TOOL)?.isDeferred).toBe(false)
-    expect(first.find((t) => t.name === AGENT_REGISTRY_TOOL)?.isDeferred).toBe(true)
+    expect(first.find((t) => t.name === AGENT_REGISTRY_TOOL)?.isDeferred).toBe(false)
     expect(first.find((t) => t.name === AGENT_REGISTRY_TOOL)?.isReadOnly).toBe(true)
     expect(first.find((t) => t.name === LIST_ENV_TOOL)?.isDeferred).toBe(true)
     expect(first.find((t) => t.name === SEARCH_THREADS_TOOL)?.isDeferred).toBe(true)
@@ -198,7 +198,7 @@ describe('tools-schema helpers', () => {
 })
 
 describe('registerTools hooks', () => {
-  test('registers classic.SessionStart TOOLS_MARK, tool.offer hides SendMessage & Explore/Plan Spawn/Stop, tool.describe appends AGENT_POINTER', async () => {
+  test('registers classic.SessionStart TOOLS_MARK, tool.offer lists no SendMessage & hides Explore/Plan Spawn/Stop, tool.describe names MessageAgent', async () => {
     type HookRec = { event: string; matcher?: Record<string, unknown>; fn: (...args: unknown[]) => unknown; onCatch?: (...args: unknown[]) => unknown }
     const hooks: HookRec[] = []
     const on = ((event: string, a: unknown, b?: unknown) => {
@@ -225,9 +225,11 @@ describe('registerTools hooks', () => {
     })
     expect(passed[TOOLS_MARK]).toBe(true)
 
-    // tool.offer hides SendMessage everywhere
+    // tool.offer lists SendMessage in no loop, and runs a call a model makes of it anyway
     const offerSend = hooks.find((h) => h.event === 'tool.offer' && h.matcher?.tool === SEND_MESSAGE_AGENT_TOOL)!
     expect(await offerSend.fn($, { tool: SEND_MESSAGE_AGENT_TOOL, for: 'list' }, async () => ({ isOffered: true }))).toEqual({ isOffered: false })
+    expect(await offerSend.fn($, { tool: SEND_MESSAGE_AGENT_TOOL, for: 'list', agentId: 'a1' }, async () => ({ isOffered: true }))).toEqual({ isOffered: false })
+    expect(await offerSend.fn($, { tool: SEND_MESSAGE_AGENT_TOOL, for: 'call', agentId: 'a1' }, async () => ({ isOffered: true }))).toEqual({ isOffered: true })
 
     // tool.offer hides SpawnThread and StopThread for Explore/Plan, passes through for main/general-purpose
     const offerWrite = hooks.find((h) => h.event === 'tool.offer' && h.matcher?.tool instanceof RegExp)!
@@ -235,12 +237,16 @@ describe('registerTools hooks', () => {
     expect(await offerWrite.fn($, { tool: STOP_THREAD_TOOL, subagentType: 'Plan' }, async () => ({ isOffered: true }))).toEqual({ isOffered: false })
     expect(await offerWrite.fn($, { tool: SPAWN_THREAD_TOOL, subagentType: 'general-purpose' }, async () => ({ isOffered: true }))).toEqual({ isOffered: true })
 
-    // tool.describe appends AGENT_POINTER once
+    // tool.describe leaves Agent's text as it is unless it names SendMessage
     const descAgent = hooks.find((h) => h.event === 'tool.describe' && h.matcher?.tool === 'Agent')!
     const d1 = (await descAgent.fn($, { tool: 'Agent' }, async () => ({ description: 'Spawn subagent.' }))) as { description: string }
-    expect(d1.description).toContain(AGENT_POINTER)
-    const d2 = (await descAgent.fn($, { tool: 'Agent' }, async () => d1)) as { description: string }
-    expect(d2.description).toBe(d1.description)
+    expect(d1.description).toBe('Spawn subagent.')
+    // the engine's own text names the SendMessage no list shows; an agent type's "(or SendMessage)" goes
+    const engine = 'Use SendMessage with the agent\'s ID or name to continue it.\n- doperpowers:advisor: Use MessageAgent (or SendMessage) to follow up.'
+    const d3 = (await descAgent.fn($, { tool: 'Agent' }, async () => ({ description: engine }))) as { description: string }
+    expect(d3.description).toContain("Use MessageAgent with the agent's ID or name to continue it.")
+    expect(d3.description).toContain('Use MessageAgent to follow up.')
+    expect(d3.description).not.toContain('SendMessage')
 
     // every tool.run hook carries a fail-closed .catch
     const runHooks = hooks.filter((h) => h.event === 'tool.run')
@@ -426,6 +432,61 @@ describe('MessageAgent', () => {
     expect(drawn).toContain('" → reviewer"')
     expect(drawn).toContain('" (doperpowers:reviewer-high · \\"Review the diff\\")"')
     expect(drawn).toContain('"queued for its next tool round"')
+
+    // A subagent spawned without a name goes by its task, its kind beside it; main's answer in a person's words.
+    const unnamed = mockEngine({
+      agents: [makeAgent('ada0a29f5443c52d9', { type: 'general-purpose', description: 'Palladion C3 authoring owner' }), makeAgent('caller1', { name: 'caller' })],
+      agentCall: [{ text: '{"success":true,"message":"Resuming agent ada0a29"}' }, { text: '{"success":true,"message":"Message queued for the main conversation\'s next turn."}' }],
+    })
+    const both = { to: ['ada0a29f5443c52d9', 'main'], message: 'pause C3' }
+    await run.fn(unnamed.$, { tool: MESSAGE_AGENT_TOOL, ...both, tool_use_id: 'toolu_unnamed', agentId: 'caller1' }, async () => ({}))
+    const $u = { ...(unnamed.$ as object), ui: { resolve: () => ({ Box: 'Box', Text: 'Text' }) } }
+    const shown = JSON.stringify(await draw.fn($u, { component: 'ToolUse', surface: 'terminal', props: { ...props, tool_use_id: 'toolu_unnamed', input: both } }, async () => null))
+    expect(shown).toContain('"Palladion C3 authoring owner"')
+    expect(shown).toContain('" (general-purpose)"')
+    expect(shown).not.toContain('ada0a29f5443c52d9')
+    expect(shown).toContain('"main session"')
+    expect(shown).toContain('" — queued for its next turn"')
+
+    // A row with no record of its call (a reload, a resume) names a subagent this process still knows the same way,
+    // and one it does not know as written.
+    const reloaded = { to: ['ada0a29f5443c52d9', 'agone0000000000000'], message: 'pause C3' }
+    const unrecorded = JSON.stringify(
+      await draw.fn($u, { component: 'ToolUse', surface: 'terminal', props: { ...props, tool_use_id: 'toolu_unrecorded', input: reloaded, output: '' } }, async () => null),
+    )
+    expect(unrecorded).toContain('"Palladion C3 authoring owner"')
+    expect(unrecorded).toContain('" (general-purpose)"')
+    expect(unrecorded).not.toContain('ada0a29f5443c52d9')
+    expect(unrecorded).toContain('"agone0000000000000"')
+  })
+
+  test('the @ addresses go to sminos with --json, and each takes its own entry of the report however it was spelled', async () => {
+    const report = {
+      recipients: [
+        { to: '@b36e17bf', project: { id: 'p1', name: 'Palladion' }, alias: 'palladion-architecture-design', session: 'b36e17bf-0000-4000-8000-000000000000', status: 'sent', failed: false },
+        { to: '@579e3dc2-2ebb-5c18-9615-ee9b3a81b717/e810b5c8', project: { id: 'p1', name: 'Palladion' }, alias: 'palladion-e4', session: 'e810b5c8-0000-4000-8000-000000000000', status: 'held: stopped, not woken', failed: false },
+        { to: '@nobody', status: null, failed: true, reason: 'no member @nobody in project Palladion' },
+      ],
+      recorded: [{ ref: 'b2291158:12', in: 'Palladion' }],
+      copies: [],
+      notes: [],
+      nothing_sent: false,
+    }
+    const { $, runs } = mockEngine({ proc: [{ exitCode: 5, stdout: JSON.stringify(report) + '\n' }] })
+    const targets = report.recipients.map((r) => r.to)
+    const out = okOf(await runMessageAgent($, { to: targets, message: 'hi', tool_use_id: 'toolu_json' }))
+    expect(runs[0]!.argv).toContain('--json')
+    expect(out).toBe(
+      'recorded b2291158:12 in Palladion\n@b36e17bf → palladion-architecture-design: sent\n' +
+        '@579e3dc2-2ebb-5c18-9615-ee9b3a81b717/e810b5c8 → palladion-e4: held: stopped, not woken\n' +
+        '@nobody: not sent: no member @nobody in project Palladion',
+    )
+    // Read back from that text alone (a row with no record), each line still finds its address by the tag it opens with.
+    const read = messageView({ input: { to: targets, message: 'hi' }, output: out, isRunning: false, isErrored: false })
+    expect(read.recipients.map((r) => r.status)).toEqual(['sent', 'held: stopped, not woken', undefined])
+    // Nothing sent: refused, in the report's words.
+    const none = mockEngine({ proc: [{ exitCode: 4, stdout: JSON.stringify({ ...report, recipients: [report.recipients[2]], recorded: [], nothing_sent: true }) + '\n' }] })
+    expect(denyOf(await runMessageAgent(none.$, { to: '@nobody', message: 'hi' }))).toBe('@nobody: not sent: no member @nobody in project Palladion\nnothing was sent')
   })
 
   test('deduplicates pinned and bare IDs even after the agent leaves the list', async () => {
