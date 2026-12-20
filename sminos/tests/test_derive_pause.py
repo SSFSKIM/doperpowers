@@ -266,14 +266,45 @@ class Pause(Stalls):
         self.assertEqual(forked, [sids[4]], "the probe")
         self.assertIsNotNone(self.pause().get("since"), "an error is no answer: still paused")
 
-    def test_a_probe_that_fails_on_its_own_session_passes_the_probe_on(self):
-        """A probe that tested nothing of the login (an error of no limit) is handed back: the next member probes
-        in the same run, and the one that failed is held out, so one member's trouble never keeps the pause on."""
-        sids, _ = self.stall_three(6)
-        self.modes({"*": "answer", sids[3]: "error", sids[4]: "error"})
+    def an_hour_on(self):
+        """An hour passes: the pause's times and every failed member's stamp move back."""
         self.age_pause(sminos.DERIVE_RETRY + 1)
-        _, out, forked = self.all()
-        self.assertEqual(forked, sids[3:], "two probes failed on their own, the third answered: %s" % out)
+        stamps = os.path.join(os.environ["SMINOS_HOME"], "derive-failed")
+        for name in os.listdir(stamps) if os.path.isdir(stamps) else []:
+            t = os.path.getmtime(os.path.join(stamps, name)) - sminos.DERIVE_RETRY - 1
+            os.utime(os.path.join(stamps, name), (t, t))
+
+    def test_the_probes_go_round_the_members(self):
+        """A member whose every fork times out keeps its place in derive's order, and its hold ends as the next
+        probe falls due: the probe goes to the member probed longest ago, never to it every hour."""
+        sids, _ = self.stall_three(5)
+        probes = []
+        for _ in range(4):
+            self.an_hour_on()
+            _, _, forked = self.all()
+            probes += forked
+        self.assertEqual(probes, sids[:4], "one probe an hour, each to the member probed longest ago, or never")
+        self.modes({"*": "answer"})
+        self.an_hour_on()
+        _, _, forked = self.all()
+        self.assertEqual(forked[0], sids[4], "the fifth hour's probe is the member not yet probed")
+        self.assertEqual(self.pause(), {}, "it answered")
+
+    def test_a_probe_whose_fork_never_started_is_handed_back(self):
+        """A probe for a member whose fork may not start (refused where it works, held) tested nothing: the next
+        member probes in the same run."""
+        sids, _ = self.stall_three(5)
+        self.modes({"*": "answer"})
+        self.age_pause(sminos.DERIVE_RETRY + 1)
+        real = sminos.derive_line
+
+        def derive_line(project, m, prompt):
+            if m.session == sids[3]:
+                raise sminos.DeriveSkipped("a protected folder")
+            return real(project, m, prompt)
+        with mock.patch.object(sminos, "derive_line", derive_line):
+            _, out, forked = self.all()
+        self.assertEqual(forked, [sids[4]], "the probe passed to the next member, which answered: %s" % out)
         self.assertEqual(self.pause(), {})
 
     def test_another_config_dirs_forks_neither_start_nor_end_this_pause(self):

@@ -15943,9 +15943,10 @@ def derive_pause_gate(m):
     pause's probe. A probe is due once DERIVE_RETRY has passed since the
     latest (or since the pause began), and at once when the reset its engines
     reported has passed; it is claimed under the pause's lock, so separate
-    runs start one between them, and handed back (derive_pause_release) when
-    its fork tested nothing of the login. A pause that cannot be read lets
-    the fork go."""
+    runs start one between them, its member noted (`probed`, which
+    derive_probe_order reads, so the probes go round the members), and
+    handed back (derive_pause_release) when its fork never started. A pause
+    that cannot be read lets the fork go."""
     at = time.time()
 
     def step(state):
@@ -15957,7 +15958,10 @@ def derive_pause_gate(m):
             return None, ("forks are paused until %s: the engine reported a usage limit" % _utc(until), None)
         last = float(state.get("probe") or since)
         if at - last >= DERIVE_RETRY or last < until:
-            return {**state, "probe": at}, ("", (at, state.get("probe")))
+            probed = state.get("probed") if isinstance(state.get("probed"), dict) else {}
+            kept = dict(sorted(probed.items(), key=lambda kv: kv[1])[-50:])
+            return {**state, "probe": at, "probed": {**kept, m.session: at}}, \
+                ("", (at, state.get("probe"), m.session, probed.get(m.session)))
         return None, ("forks are paused since %s, the forks of %d members having stalled in a row: the next probe "
                       "in %s" % (_utc(float(since)), len(state.get("streak") or []),
                                  short_age(DERIVE_RETRY - (at - last))), None)
@@ -15968,20 +15972,44 @@ def derive_pause_gate(m):
         return "", None
 
 
+def derive_probe_order(targets):
+    """derive_order's targets, while forks are paused, with the members the
+    pause's probes went to last, the longest ago first: a member that fails
+    every fork of its own (one too large to answer in time keeps its place
+    in derive_order, and its hour's hold ends as the next probe falls due)
+    never takes every probe."""
+    pause = derive_pause_read()
+    probed = pause.get("probed") if pause.get("since") and isinstance(pause.get("probed"), dict) else {}
+    if not probed:
+        return targets
+
+    def when(t):
+        try:
+            return float(probed.get(t[1].session) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    return sorted(targets, key=when)
+
+
 def derive_pause_release(claim):
-    """A probe handed back (derive_pause_gate's claim): its fork never
-    started, or failed on its own session's account (a refusal, an error of
-    no limit), which says nothing of the login, so the next member may probe
-    at once; a member that fails so is held out for DERIVE_RETRY, and the
-    probe moves on past it. Nothing when no later probe replaced it."""
+    """A probe handed back (derive_pause_gate's claim) whose fork never
+    started (held, or refused where it works): it tested nothing of the
+    login, so the next member may probe at once. Nothing when no later probe
+    replaced it."""
     if not claim:
         return
-    at, before = claim
+    at, before, session, probed_before = claim
 
     def step(state):
         if state.get("probe") != at:
             return None, None
         new = {k: v for k, v in state.items() if k != "probe"}
+        probed = dict(new.get("probed") or {})
+        if probed_before:
+            probed[session] = probed_before
+        else:
+            probed.pop(session, None)
+        new["probed"] = probed
         return ({**new, "probe": before} if before else new), None
     try:
         _derive_pause_step(step)
@@ -16066,7 +16094,7 @@ def cmd_derive(a):
     if a.all:
         sweep_pending_names()
         sweep_older("derive-failed", DERIVE_RETRY)
-        targets = derive_order(targets)
+        targets = derive_probe_order(derive_order(targets))
     else:
         targets = [(p, m, False) for p, m in targets]
     if a.compacted:
@@ -16178,7 +16206,7 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
     the stamp. Every fork's outcome is noted for the forks' pause
     (derive_pause_note), and with `held_off` a member is not forked while
     it holds (derive_pause_gate: "paused", said through `said` only as
-    kept). One whose fork may not start where it works (DeriveSkipped) is
+    kept; a probe whose fork never started is handed back). One whose fork may not start where it works (DeriveSkipped) is
     refused, said once in daemon.log. `refreshes_spent`, the run's cap on
     refreshes once it is reached: a member that would be forked is left to
     the next run. `compacted`: derive_refusal's. `said`: --changes'
@@ -16238,9 +16266,7 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
         return "refused"
     except DeriveFailed as e:
         reason = e.reason
-        if not e.stalled:
-            derive_pause_release(probe)
-        elif derive_pause_note(m, True, e.limit) and e.unexplained:
+        if e.stalled and derive_pause_note(m, True, e.limit) and e.unexplained:
             reason += "; possibly a usage limit (every fork timing out)"
         tail = [x for x in (e.stderr or "").splitlines() if x.strip()][-5:]
         sys.stderr.write("sminos: derive %s failed: %s; nothing recorded\n%s" % (
