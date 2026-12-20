@@ -307,6 +307,25 @@ class Pause(Stalls):
         self.assertEqual(forked, [sids[4]], "the probe passed to the next member, which answered: %s" % out)
         self.assertEqual(self.pause(), {})
 
+    def test_a_probe_whose_engine_could_not_start_is_handed_back(self):
+        """The same for a fork whose engine never ran (its member's directory gone, say)."""
+        sids, _ = self.stall_three(5)
+        self.modes({"*": "answer"})
+        self.age_pause(sminos.DERIVE_RETRY + 1)
+        fork = sminos.sibling_module("sminos_fork")
+        real, started = fork.subprocess.Popen, []
+
+        def popen(*a, **kw):
+            started.append(1)
+            if len(started) == 1:
+                raise FileNotFoundError(2, "No such file or directory", kw.get("cwd"))
+            return real(*a, **kw)
+        with mock.patch.object(fork.subprocess, "Popen", popen):
+            _, out, forked = self.all()
+        self.assertIn("the fork did not start", out)
+        self.assertEqual(forked, [sids[4]], "the next member probed, and answered: %s" % out)
+        self.assertEqual(self.pause(), {})
+
     def test_another_config_dirs_forks_neither_start_nor_end_this_pause(self):
         """Forks run on their config dir's login: a limit met under another dir pauses that dir's forks alone."""
         sids = self.members(2)

@@ -15499,12 +15499,12 @@ class DeriveFailed(Exception):
     """A fork that answered no line. `stalled`: it timed out, or its engine
     reported a limit (`limit`, sminos_fork.limit_of), which the forks' pause
     counts (derive_pause_note); `unexplained`: a timeout of which nothing is
-    known."""
+    known; `unstarted`: its engine never ran (its directory gone, say)."""
 
-    def __init__(self, reason, stderr="", stalled=False, limit=None, unexplained=False):
+    def __init__(self, reason, stderr="", stalled=False, limit=None, unexplained=False, unstarted=False):
         super().__init__(reason)
         self.reason, self.stderr = reason, stderr
-        self.stalled, self.limit, self.unexplained = stalled, limit, unexplained
+        self.stalled, self.limit, self.unexplained, self.unstarted = stalled, limit, unexplained, unstarted
 
 
 class DeriveSkipped(Exception):
@@ -15959,8 +15959,8 @@ def derive_pause_gate(m):
         last = float(state.get("probe") or since)
         if at - last >= DERIVE_RETRY or last < until:
             probed = state.get("probed") if isinstance(state.get("probed"), dict) else {}
-            kept = dict(sorted(probed.items(), key=lambda kv: kv[1])[-50:])
-            return {**state, "probe": at, "probed": {**kept, m.session: at}}, \
+            # Every member probed in this pause, at most the machine's members: the pause, and it, end at an answer.
+            return {**state, "probe": at, "probed": {**probed, m.session: at}}, \
                 ("", (at, state.get("probe"), m.session, probed.get(m.session)))
         return None, ("forks are paused since %s, the forks of %d members having stalled in a row: the next probe "
                       "in %s" % (_utc(float(since)), len(state.get("streak") or []),
@@ -15992,10 +15992,10 @@ def derive_probe_order(targets):
 
 
 def derive_pause_release(claim):
-    """A probe handed back (derive_pause_gate's claim) whose fork never
-    started (held, or refused where it works): it tested nothing of the
-    login, so the next member may probe at once. Nothing when no later probe
-    replaced it."""
+    """A probe handed back (derive_pause_gate's claim) whose engine never
+    ran (the fork held, refused where it works, or not started): it tested
+    nothing of the login, so the next member may probe at once. Nothing when
+    no later probe replaced it."""
     if not claim:
         return
     at, before, session, probed_before = claim
@@ -16039,7 +16039,7 @@ def derive_line(project, m, prompt):
                                  effort=DERIVE_EFFORT, timeout=timeout)
     except fork.ForkFailed as e:
         raise DeriveFailed(e.reason, e.stderr, stalled=e.code == "timeout" or bool(e.limit), limit=e.limit,
-                           unexplained=e.unexplained)
+                           unexplained=e.unexplained, unstarted=e.code == "not-started")
     line = answer_line(got.text)
     if not line:
         raise DeriveFailed("the fork answered nothing")
@@ -16266,7 +16266,9 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
         return "refused"
     except DeriveFailed as e:
         reason = e.reason
-        if e.stalled and derive_pause_note(m, True, e.limit) and e.unexplained:
+        if e.unstarted:
+            derive_pause_release(probe)
+        elif e.stalled and derive_pause_note(m, True, e.limit) and e.unexplained:
             reason += "; possibly a usage limit (every fork timing out)"
         tail = [x for x in (e.stderr or "").splitlines() if x.strip()][-5:]
         sys.stderr.write("sminos: derive %s failed: %s; nothing recorded\n%s" % (

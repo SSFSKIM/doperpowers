@@ -69,7 +69,8 @@ class ForkFailed(Exception):
     """A fork that gave no answer. `reason` is one line (at most
     sminos.DERIVE_WHY_MAX characters), `stderr` a headless fork's, `code` the
     bridge's refusal code, or the end's reason (`api-error`, `aborted`,
-    `empty-reply`, `failed`, `nothing-to-fork`), or `timeout`; "" otherwise.
+    `empty-reply`, `failed`, `nothing-to-fork`), `timeout`, or `not-started`
+    (an internal process that never ran its engine); "" otherwise.
     `limit`: the usage or rate limit a headless fork's engine reported
     (limit_of), else None. `unexplained`: a timeout of which nothing is known
     (no limit, no retry, nothing on stderr)."""
@@ -376,7 +377,7 @@ def run_internal(args, *, cwd, env, timeout, stdin_text=None, cleanup=None, what
                                     stdin=subprocess.DEVNULL if stdin_text is None else subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, pass_fds=(gate_r,))
         except OSError as e:
-            raise ForkFailed("the %s did not start: %s" % (what, e))
+            raise ForkFailed("the %s did not start: %s" % (what, e), code="not-started")
         finally:
             os.close(gate_r)
         try:
@@ -387,7 +388,7 @@ def run_internal(args, *, cwd, env, timeout, stdin_text=None, cleanup=None, what
         except BaseException as e:
             _stop(proc)
             if isinstance(e, Exception):
-                raise ForkFailed("its %s could not be marked internal: %s" % (what, e)) from e
+                raise ForkFailed("its %s could not be marked internal: %s" % (what, e), code="not-started") from e
             raise
         os.close(gate_w)
         gate_w = -1
