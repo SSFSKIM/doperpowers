@@ -1843,7 +1843,8 @@ class Commands(unittest.TestCase):
                       ["--tools", "Read,Grep,Glob,Bash"]):
             at = argv.index(flags[0])
             self.assertEqual(argv[at:at + len(flags)], flags)
-        self.assertEqual(argv[-3:], ["--output-format", "json", F.FORK_FRAME + "\n\nThe question:\n\n" + question],
+        self.assertEqual(argv[-4:], ["--verbose", "--output-format", "stream-json",
+                                     F.FORK_FRAME + "\n\nThe question:\n\n" + question],
                          "the frame before the question, the prompt last")
         self.assertIsNone(calls[0]["nocache"], "caching on: a follow-up within the hour reads the fork's own entry")
         self.assertEqual(calls[0]["internal"], "1", "marked internal, as derive's forks are")
