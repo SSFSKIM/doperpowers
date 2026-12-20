@@ -1,0 +1,449 @@
+#!/usr/bin/env python3
+"""The threads each spawner spawned, kept by `daemon run` (sminos_threads_status), M10 of
+docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md (E8's row "per-spawner threads status file"):
+after each step of a spawner's life its file's `status` is what `sminos list --spawned --json` answers for it,
+served by the executor and on today's path alike; it is written only when that moved, removed when the spawner
+stops or has no row left, never made for a session that spawned nothing; the mark is current while the producer is,
+and the tick's loop withdraws it.
+
+The mod's side (trusting the file, falling back to the command) is agent-thread-spawn's (hooks/mods/threads.tsx).
+Hermetic: a real `daemon run` over a temporary HOME and SMINOS_HOME (test_threads.Machine).
+Run: python3 -B sminos/tests/test_threads_status.py
+"""
+import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import uuid
+from unittest import mock
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+# A home under /tmp: macOS's own temporary directory is deep enough that a poke's socket path passes AF_UNIX's
+# 104 bytes (test_thin.py's reason).
+if sys.platform == "darwin" and os.path.isdir("/tmp"):
+    os.environ["TMPDIR"] = "/tmp"
+    tempfile.tempdir = None
+
+from test_threads import SCRIPTS, sminos, threads  # noqa: E402
+from test_threads_stopped import wait_for  # noqa: E402
+from test_loop import CLI, Daemon  # noqa: E402
+
+import sminos_threads_status as TS  # noqa: E402
+import sminos_spawned as SP  # noqa: E402
+
+CLI_MAIN = os.path.join(SCRIPTS, "sminos_cli.py")
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def connectable(path):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(path)
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+class Rig(Daemon):
+    extra = {"SMINOS_THREADS_MARK_EVERY": "1"}
+
+    def setUp(self):
+        super().setUp()
+        self.trace = os.path.join(self.home, "thin-trace.jsonl")
+
+    def start_daemon(self, **env):
+        proc = super().start_daemon(**env)
+        sock = os.path.join(os.environ["SMINOS_HOME"], "daemon", "cli.sock")
+        self.assertTrue(wait_for(lambda: connectable(sock), 30), "the executor serves: %s" % self.daemon_log())
+        return proc
+
+    def command(self, spawner, thin):
+        """`list --spawned --json` as the spawner's mod runs it, served by the executor (`thin`) or on today's path,
+        its `took` aside (the file's `status` has none)."""
+        e = dict(os.environ, CLAUDE_CODE_SESSION_ID=spawner, SMINOS_THIN_TRACE=self.trace)
+        if not thin:
+            e["SMINOS_THIN"] = "0"
+        r = subprocess.run([sys.executable, "-B", CLI_MAIN, "list", "--spawned", "--json"], cwd=self.root, env=e,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        out.pop("took", None)
+        return out
+
+    def served(self):
+        """Whether the last thin call was served by the executor (its trace's last line)."""
+        with open(self.trace) as f:
+            return json.loads(f.read().splitlines()[-1])["served"]
+
+    def file(self, spawner):
+        return read(TS.spawner_path(spawner))
+
+    def mark(self):
+        return read(TS.mark_path())
+
+    def agrees(self, spawner, seconds=10, check=None):
+        """The spawner's file, once it holds what the command answers on today's path now, under the mark's epoch
+        (and `check` holds of it); then the served command's answer is the same."""
+        def same():
+            f, m = self.file(spawner), self.mark()
+            if f is None or m is None or f["epoch"] != m["epoch"] or f["spawner"] != spawner or f["v"] != TS.PROTOCOL:
+                return False
+            if check is not None and not check(f["status"]):
+                return False
+            return f["status"] == self.command(spawner, thin=False)
+        self.assertTrue(wait_for(same, seconds, step=0.2),
+                        "file %s\ncommand %s\n%s" % (self.file(spawner), self.command(spawner, thin=False),
+                                                     self.daemon_log()))
+        f = self.file(spawner)["status"]
+        served = self.command(spawner, thin=True)
+        self.assertTrue(self.served(), "the executor served the command")
+        self.assertEqual(f, served, "served, the command answers what the file holds")
+        return f
+
+    def spawn(self, spawner, thread, alias="worker", machine=None, created=None):
+        """A started spawn request of the spawner's, written as sminos_agent_threads writes one (whole, by rename)."""
+        rid = uuid.uuid4().hex[:16]
+        outcome = {"outcome": "started", "alias": alias, "address": "@" + alias, "session": thread,
+                   "short": thread[:8], "project": self.p.id}
+        if machine:
+            outcome["machine"] = machine
+        d = os.path.join(os.environ["SMINOS_HOME"], "spawns")
+        os.makedirs(d, exist_ok=True)
+        sminos.write_json(os.path.join(d, rid + ".json"),
+                          {"id": rid, "created": created or time.time(), "session": spawner,
+                           "report_to": "@x/" + spawner[:8], "outcome": outcome})
+        return rid
+
+    def row(self, status, sid):
+        return next((t for t in status["threads"] if t["session"] == sid), None)
+
+    def remote_events(self, machine, sid, events):
+        """Events of a session of another machine, as its log arrives here (a mirror's or the hub's write)."""
+        writer = "%s/%s" % (machine, sid)
+        path = sminos.writer_path(self.p, writer)
+        seq = 0
+        if os.path.exists(path):
+            with open(path) as f:
+                seq = max((json.loads(x)["seq"] for x in f if x.strip()), default=0)
+        with open(path, "a") as f:
+            for e in events:
+                seq += 1
+                time.sleep(0.002)
+                f.write(json.dumps({"ts": sminos.now(ms=True), "writer": writer, "seq": seq, "session": sid, **e})
+                        + "\n")
+
+
+class Equality(Rig):
+    def test_a_spawners_file_is_the_commands_answer_through_its_threads_life(self):
+        lead, lead_proc = self.opened("lead", charge="leads")
+        worker, worker_proc = self.opened("worker", charge="works")
+        idle, _ = self.opened("bystander", charge="")
+        self.start_daemon()
+        m = self.mark()
+        self.assertTrue(wait_for(lambda: self.mark() is not None, 10))
+        self.assertIsNone(self.file(lead), "no request yet: no file")
+
+        # A spawn started.
+        self.spawn(lead, worker)
+        s = self.agrees(lead)
+        self.assertEqual([t["session"] for t in s["threads"]], [worker])
+
+        # Working, then idle.
+        self.peer_set(worker_proc, status="busy")
+        busy = self.agrees(lead)["threads"][0]["state"]
+        self.peer_set(worker_proc, status="idle")
+        self.agrees(lead, check=lambda st: self.row(st, worker)["state"] != busy)
+
+        # A say each way, one through a hub project's audience stream (`~<digest>`, which the exchange reads).
+        self.append_say(lead, worker, "please review")
+        self.agrees(lead, check=lambda st: (self.row(st, worker)["exchange"] or {}).get("text") == "please review")
+        self.append_say(worker, lead, "two findings")
+        self.agrees(lead, check=lambda st: (self.row(st, worker)["exchange"] or {}).get("dir") == "in")
+        stream = os.path.join(os.path.dirname(sminos.writer_path(self.p, sminos.writer_id(lead))),
+                              "%s.%s~d1g35t.jsonl" % (sminos.host_name(), lead))
+        with open(stream, "a") as f:
+            f.write(json.dumps({"ts": sminos.now(ms=True), "writer": sminos.writer_id(lead), "seq": 1, "kind": "say",
+                                "from": "lead", "to": [{"session": worker, "alias": "worker"}],
+                                "text": "approved"}) + "\n")
+        self.agrees(lead, check=lambda st: (self.row(st, worker)["exchange"] or {}).get("text") == "approved")
+
+        # An unannounced append before the beat (an older copy's: no poke) that moves the thread's in-charge line.
+        path = sminos.writer_path(self.p, sminos.writer_id(worker))
+        with open(path) as f:
+            seq = max(json.loads(x)["seq"] for x in f if x.strip())
+        with open(path, "a") as f:
+            f.write(json.dumps({"ts": sminos.now(ms=True), "writer": sminos.writer_id(worker), "seq": seq + 1,
+                                "session": worker, "kind": "in-charge", "text": "reviews the change",
+                                "source": "set"}) + "\n")
+        self.agrees(lead, check=lambda st: self.row(st, worker)["charge"] == "reviews the change")
+        # And a rename (the engine's `/rename`: its record names the session anew).
+        self.peer_set(worker_proc, name="reviewer")
+        self.agrees(lead, check=lambda st: self.row(st, worker)["alias"] == "reviewer")
+
+        # Stopped (its process ended), then retired.
+        self.end(worker_proc)
+        self.agrees(lead, check=lambda st: self.row(st, worker)["state"] == "stopped")
+        sminos.lifecycle(self.p, worker, "retired", reason="retired by hand")
+        sminos.forget_caches()
+        self.agrees(lead, check=lambda st: self.row(st, worker)["state"] != "stopped")
+
+        # A thread on another machine: first a row from its request alone, then its member row from its log.
+        far = str(uuid.uuid4())
+        self.spawn(lead, far, alias="far", machine="mini")
+        self.agrees(lead, check=lambda st: self.row(st, far) is not None)
+        self.remote_events("mini", far, [{"kind": "joined", "alias": "far", "name_source": "user", "machine": "mini",
+                                          "cwd": "/w", "worktree": "", "role": "", "seat": "", "by": "",
+                                          "session_kind": "interactive"},
+                                         {"kind": "state", "state": "working"}])
+        self.agrees(lead, check=lambda st: self.row(st, far)["machine"] == "mini" and self.row(st, far)["state"])
+
+        self.assertIsNone(self.file(idle), "a session that spawned nothing has no file")
+
+        # The spawner stopping: its file goes.
+        self.end(lead_proc)
+        self.assertTrue(wait_for(lambda: self.file(lead) is None, 5), self.daemon_log())
+
+    def test_a_thread_continued_under_another_session_and_ended_keeps_its_row_by_former_id(self):
+        """The request names the session the thread started as; the row is its continuation's (the spawn's id is
+        among its former ids), live and then ended."""
+        lead, _ = self.opened("lead", charge="leads")
+        old, old_proc = self.opened("handy", charge="owns the hand-off")
+        self.spawn(lead, old, alias="handy")
+        self.start_daemon()
+        self.agrees(lead)
+        new = str(uuid.uuid4())
+        d = os.path.join(os.environ["HOME"], ".claude", "projects", "p-work")
+        with open(os.path.join(d, old + ".jsonl"), "a") as f:
+            for r in ({"type": "assistant", "uuid": "h-" + old[:4], "message": {
+                    "role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}]}},
+                      {"type": "continued-in", "sessionId": old, "continuedInSessionId": new}):
+                f.write(json.dumps(r) + "\n")
+        self.end(old_proc)
+        _, new_proc = self.session(kind="bg", sid=new, name="handyjob")
+        self.peer_set(new_proc, nameSource="auto")
+        self.transcript(new)
+        s = self.agrees(lead, seconds=20, check=lambda st: self.row(st, new) is not None)
+        self.assertEqual([t["session"] for t in s["threads"]], [new], "one row, the continuation's")
+        self.close(new, new_proc)
+        self.agrees(lead, seconds=20, check=lambda st: self.row(st, new)["state"] not in ("working", "idle"))
+
+
+class Lifecycle(Rig):
+    def test_written_only_when_its_answer_moved_and_the_mark_current(self):
+        lead, _ = self.opened("lead", charge="leads")
+        worker, _ = self.opened("worker", charge="works")
+        self.spawn(lead, worker)
+        self.start_daemon()
+        self.agrees(lead)
+        m = self.mark()
+        self.assertEqual((m["v"], m["pid"], m["every"]), (TS.PROTOCOL, self.dproc.pid, 1.0))
+        before = os.stat(TS.spawner_path(lead)).st_mtime_ns
+        passed = m["pass"]
+        time.sleep(3)
+        self.assertEqual(os.stat(TS.spawner_path(lead)).st_mtime_ns, before, "nothing moved: no write")
+        self.assertGreater(self.mark()["pass"], passed, "and the mark stamped at each beat")
+
+    def test_a_spawner_whose_threads_are_all_pruned_has_no_file(self):
+        lead, _ = self.opened("lead", charge="leads")
+        worker, _ = self.opened("worker", charge="works")
+        rid = self.spawn(lead, worker)
+        self.start_daemon()
+        self.agrees(lead)
+        os.unlink(os.path.join(os.environ["SMINOS_HOME"], "spawns", rid + ".json"))
+        self.assertTrue(wait_for(lambda: self.file(lead) is None, 5), self.daemon_log())
+
+    def test_a_local_rows_change_reaches_the_file_fast(self):
+        """Item: a change that moves a local row reaches the file in under 1 s p95 (here bounded loosely, a loaded
+        CI runner's; the bench reports the figure)."""
+        lead, _ = self.opened("lead", charge="leads")
+        worker, proc = self.opened("worker", charge="works")
+        self.spawn(lead, worker)
+        self.start_daemon(SMINOS_THREADS_MARK_EVERY="60")   # no beat in the window: facts alone
+        self.agrees(lead)
+        took = []
+        for i in range(10):
+            status = "busy" if i % 2 == 0 else "idle"
+            before = self.row(self.file(lead)["status"], worker)["state"]
+            began = time.monotonic()
+            self.peer_set(proc, status=status)
+            self.assertTrue(wait_for(lambda: self.row(self.file(lead)["status"], worker)["state"] != before, 10,
+                                     step=0.01), "moved by its presence, not by a beat")
+            took.append(time.monotonic() - began)
+        took.sort()
+        self.assertLess(took[-1], 3.0, took)
+
+    def test_a_restart_in_place_is_a_new_epoch_and_every_file_written_again(self):
+        scripts = os.path.join(self.home, "scripts")
+        shutil.copytree(SCRIPTS, scripts, ignore=shutil.ignore_patterns("__pycache__"))
+        lead, _ = self.opened("lead", charge="leads")
+        worker, _ = self.opened("worker", charge="works")
+        self.spawn(lead, worker)
+        import test_loop
+        with mock.patch.object(test_loop, "CLI", os.path.join(scripts, "sminos.py")):
+            proc = self.start_daemon()
+        self.agrees(lead)
+        epoch = self.mark()["epoch"]
+        with open(os.path.join(scripts, "zz_m10_new.py"), "w") as f:
+            f.write("# a script added: the code changed\n")
+        self.assertTrue(wait_for(lambda: (self.mark() or {}).get("epoch") not in (None, epoch), 30),
+                        self.daemon_log())
+        self.assertEqual(self.mark()["pid"], proc.pid)
+        self.assertTrue(wait_for(lambda: (self.file(lead) or {}).get("epoch") == self.mark()["epoch"], 10))
+
+
+class TickLoop(Rig):
+    def test_the_ticks_loop_withdraws_the_mark(self):
+        lead, _ = self.opened("lead", charge="leads")
+        worker, _ = self.opened("worker", charge="works")
+        self.spawn(lead, worker)
+        self.start_daemon()
+        self.agrees(lead)
+        self.stop_daemon(self.dproc)
+        self.assertIsNotNone(self.mark(), "a stopped producer leaves its mark to age")
+        e = dict(os.environ, SMINOS_DAEMON_LOOP="tick", SMINOS_SWEEP_EVERY="30")
+        out = open(os.path.join(self.home, "tick.out"), "a")
+        self.addCleanup(out.close)
+        proc = subprocess.Popen([sys.executable, "-B", CLI, "daemon", "run", "--interval", "1"], env=e,
+                                stdout=out, stderr=subprocess.STDOUT)
+        self.addCleanup(self.stop_daemon, proc)
+        self.assertTrue(wait_for(lambda: self.mark() is None, 30), "withdrawn: %s" % self.daemon_log())
+
+
+class FakeLoop:
+    interval, sweep_every = 1.0, 60.0
+
+    def __init__(self, live=()):
+        self.deadlines = {}
+        self.p = mock.Mock()
+        self.p.sessions.live_of = lambda sids: {s: {"cwd": "/"} for s in sids if s in live}
+        self.logs = mock.Mock(projects={})
+        self.owner_thread = None
+
+    def at(self, when, key):
+        self.deadlines[key] = min(when, self.deadlines.get(key, when))
+
+
+class ProducerSteps(unittest.TestCase):
+    """The producer's obligations, its rows stubbed, over a temporary home."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="m10-")
+        self.addCleanup(shutil.rmtree, self.home, True)
+        os.makedirs(os.path.join(self.home, "daemon"))   # daemon run's own, made at its start
+        env = mock.patch.dict(os.environ, {"SMINOS_HOME": self.home})
+        env.start()
+        self.addCleanup(env.stop)
+        logged = mock.patch.object(TS.sminos, "daemon_log", lambda *a: None)
+        logged.start()
+        self.addCleanup(logged.stop)
+        self.lead, self.worker = str(uuid.uuid4()), str(uuid.uuid4())
+        self.loop = FakeLoop(live={self.lead})
+        self.p = TS.Producer(self.loop)
+        self.calls, self.failing = [], False
+
+        def rows(caller, cwd=None):
+            self.calls.append(caller)
+            if self.failing:
+                raise OSError("no space")
+            return [{"session": self.worker, "thread": None, "state": "idle"}] \
+                if any(s == caller for s, _ in self.p.requests.values()) else []
+        self.p.spawned = mock.Mock(rows=rows, PROTOCOL=1, STORE="spawns")
+
+    def write_request(self):
+        d = os.path.join(self.home, "spawns")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, "a" * 16 + ".json")
+        sminos.write_json(path, {"id": "a" * 16, "session": self.lead, "created": 1.0,
+                                 "outcome": {"outcome": "started", "session": self.worker}})
+        return path
+
+    def test_the_beat_finds_a_request_no_fact_announced(self):
+        """An older copy's daemon, or a lost fact: the beat's own look at the store makes the file."""
+        self.p.begin()
+        self.assertIsNone(read(TS.spawner_path(self.lead, self.home)))
+        self.write_request()   # no fact
+        self.p.step()
+        self.assertIsNone(read(TS.spawner_path(self.lead, self.home)), "nothing owed, nothing computed")
+        self.p.due("mark")
+        self.p.step()
+        self.assertEqual(read(TS.spawner_path(self.lead, self.home))["status"]["threads"][0]["session"], self.worker)
+
+    def test_only_the_spawners_a_fact_names_are_computed(self):
+        path = self.write_request()
+        self.p.begin()
+        self.calls.clear()
+        other = str(uuid.uuid4())
+        self.p.fact("log", "/x/log/testhost.%s.jsonl" % other)
+        self.p.presence({other})
+        self.p.step()
+        self.assertEqual(self.calls, [], "a stranger's write and presence move nothing")
+        self.p.fact("log", "/x/log/testhost.%s~d1g35t.jsonl" % self.worker)
+        self.p.step()
+        self.assertEqual(self.calls, [self.lead], "a thread's audience stream moves its spawner")
+        self.calls.clear()
+        self.p.presence({self.worker})
+        self.p.step()
+        self.assertEqual(self.calls, [self.lead])
+        self.calls.clear()
+        self.p.fact("spawn", path)
+        self.p.step()
+        self.assertEqual(self.calls, [self.lead])
+
+    def test_a_failure_is_retried_at_its_pace_whole_and_stamps_nothing(self):
+        self.write_request()
+        self.p.begin()
+        marks = read(TS.mark_path(self.home))["pass"]
+        self.failing = True
+        self.p.presence({self.worker})
+        self.p.step()
+        n = len(self.calls)
+        for _ in range(5):
+            self.p.presence({self.worker})
+            self.p.step()
+        self.assertEqual(len(self.calls), n, "held until the retry")
+        time.sleep(0.01)
+        self.p.due("mark")
+        self.p.step()
+        self.assertEqual(read(TS.mark_path(self.home))["pass"], marks, "no mark while owed")
+        self.failing = False
+        self.p.due("retry")
+        self.p.step()
+        self.assertGreater(read(TS.mark_path(self.home))["pass"], marks, "stamped once current")
+        self.assertFalse(self.p.owed_now())
+
+    def test_a_spawner_no_longer_live_loses_its_file(self):
+        self.write_request()
+        self.p.begin()
+        self.assertIsNotNone(read(TS.spawner_path(self.lead, self.home)))
+        self.loop.p.sessions.live_of = lambda sids: {}
+        self.p.presence({self.lead})
+        self.p.step()
+        self.assertIsNone(read(TS.spawner_path(self.lead, self.home)))
+
+    def test_withdraw_removes_the_mark(self):
+        os.makedirs(TS.status_dir(self.home))
+        with open(TS.mark_path(self.home), "w") as f:
+            f.write("{}")
+        TS.withdraw(self.home)
+        self.assertFalse(os.path.exists(TS.mark_path(self.home)))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

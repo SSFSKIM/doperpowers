@@ -767,6 +767,10 @@ run_suites_d() {
   if python3 -B "$SCRIPT_DIR/test_task_status.py"; then
     pass "the Task Board's status kept by daemon run: task status's answer through the store, the board, a hand-off, sessions, a restart in place, a stopped producer (test_task_status.py)"
   else fail "the Task Board's status kept by daemon run: task status's answer through the store, the board, a hand-off, sessions, a restart in place, a stopped producer (test_task_status.py)"; fi
+  # M10: each spawner's threads (sminos_threads_status).
+  if python3 -B "$SCRIPT_DIR/test_threads_status.py"; then
+    pass "the threads status kept by daemon run: list --spawned's answer, served and today's, through a thread's life, written only when it moved, removed with its spawner, the tick withdrawing its mark (test_threads_status.py)"
+  else fail "the threads status kept by daemon run: list --spawned's answer, served and today's, through a thread's life, written only when it moved, removed with its spawner, the tick withdrawing its mark (test_threads_status.py)"; fi
   # M6: the thin CLI (sminos_thin, sminos_executor).
   if python3 -B "$SCRIPT_DIR/test_thin.py"; then
     pass "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)"

@@ -1,0 +1,388 @@
+"""sminos_threads_status — the threads each session of this machine spawned, kept by `daemon run` (M10 of
+docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md: E8's row "per-spawner threads status file").
+
+The threads mod (hooks/mods/threads.tsx) reads `sminos list --spawned --json` (sminos_spawned) on a timer: a
+fresh process's view of the spawner's project costs 0.3-0.45 s of CPU a call. `daemon run` computes the same
+answer, warm, once something it reads moved, and keeps it where the mod can stat it:
+
+    $SMINOS_HOME/daemon/threads-status/<spawner>.json  {"v": 1, "epoch", "spawner", "status": <the command's answer>}
+    $SMINOS_HOME/daemon/threads-status/mark.json       {"v": 1, "epoch", "pass": <epoch ms>, "pid", "every": <s>}
+
+`status` is `{"v", "session", "threads"}`: what `list --spawned --json` prints for that spawner, its `took` aside,
+built by the command's own function (sminos_spawned.rows under sminos.no_reconcile), so the two cannot drift. A
+spawner's file is written (whole, by rename) only when its answer moved, and exists only while the spawner is a
+live session of this machine with at least one row. The mark is the Task Board's (sminos_task_status) in every
+respect: `epoch` new at every image of `daemon run` (minted at import, so a restart in place has a new one), `pass`
+the last moment the producer was current. The mod trusts a spawner's file while the mark names a protocol it reads,
+the file's epoch is the mark's, its `spawner` is the mod's session and `pass` is at most FRESH_MS old; otherwise it
+runs the command, as before. There is no lever: a missing, stale or foreign producer is the mod's fallback.
+
+**What a row reads, and what moves it** (each a fact the loop has, E3; only the spawners a fact names are computed):
+- the spawn store, `spawns/` (a watched directory, its records written whole by rename): the spawner the record names;
+- an append to a writer file of the spawner's or of a thread's (`<machine>.<session>.jsonl`, an audience stream
+  `~<digest>` too: the exchange reads them), and the member layer's rows of either moving (Logs.subscribe);
+- a session record or a published membership whose origin names a spawner (its by-origin rows), and a thread
+  record of a thread a row shows;
+- the presence of the spawner (its end removes its file) or of a thread (a local row's state);
+- a seat, a project's registration or the org's directory: every spawner.
+Anything a fact missed (a remote row's word no local file announced) is caught by the beat: every MARK_EVERY each
+spawner's rows are computed again, and the mark is stamped by the run that finishes them. A run that fails makes the
+next one whole, held to its pace (the loop's interval, doubling up to SWEEP_EVERY), and stamps nothing meanwhile.
+
+**Warm and fresh** (E7: fresh against every write completed before the run). On the loop's thread the caches the
+rows cross are each read against their file: the spawn records and the exchange's tails by stat key (sminos_spawned),
+registrations and seats by stat key, a project's log through the member layer after a read of its files by stat key
+(sminos.VIEW_SERVED, set around this producer's rows() alone: view_of's rule over those rows, so a moved file costs
+what moved, not the whole log), presence through the projection's session layer. Where the caller's project resolved
+to is the loop's kept resolution, revalidated at its pass (E6's T1 inputs), as everywhere in `daemon run`.
+
+**Never delaying delivery.** The work runs in each batch after the turns, in slices of at most SLICE of the loop's
+thread; what a slice leaves is the next batch's, behind whatever facts came meanwhile. Nothing here blocks.
+
+`daemon run` on the tick's loop (SMINOS_DAEMON_LOOP=tick) keeps no threads status: its mark withdrawn (withdraw),
+so every mod falls back at once. Its files are no input of the projection's: the directory is not watched.
+"""
+
+import json
+import os
+import re
+import sys
+import threading
+import time
+import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import sminos  # noqa: E402
+
+PROTOCOL = 1
+EPOCH = uuid.uuid4().hex   # this image's: a restart in place imports anew
+FRESH_MS = 60000           # the mod's bound on the mark's age, said here for the reader
+MARK = "mark.json"
+SLICE = 0.02               # seconds of the loop's thread a step takes at most; the rest is the next batch's
+# A writer file of a session's own: `<machine>.<session>.jsonl`, or an audience stream `<...>~<digest>.jsonl`.
+WRITER_FILE = re.compile(r"(?:.*\.)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:~[^/]*)?\.jsonl")
+WHOLE = ("seat", "project", "org", "config-dir")   # facts any row may read: every spawner
+
+
+def _seconds(name, default):
+    try:
+        v = float(os.environ.get(name) or default)
+        return v if v > 0 else default
+    except ValueError:
+        return default
+
+
+def status_dir(root=None):
+    return os.path.join(root or sminos.root(), "daemon", "threads-status")
+
+
+def mark_path(root=None):
+    return os.path.join(status_dir(root), MARK)
+
+
+def spawner_path(sid, root=None):
+    return os.path.join(status_dir(root), "%s.json" % sid)
+
+
+def withdraw(root=None):
+    """No producer here (the tick's loop): the mark removed, so every mod falls back at once."""
+    try:
+        os.unlink(mark_path(root))
+    except OSError:
+        pass
+
+
+def _write(path, body):
+    d = os.path.dirname(path)
+    try:
+        os.mkdir(d, 0o700)   # the leaf alone: a home removed under a running daemon is not made again
+    except FileExistsError:
+        pass
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump(body, f, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
+def _unlink(path):
+    try:
+        os.unlink(path)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def _session_of(path):
+    """The session whose own writer file `path` is, or None."""
+    m = WRITER_FILE.fullmatch(os.path.basename(path))
+    return m.group(1) if m else None
+
+
+def _spawner_of_origin(origin):
+    s = origin.get("spawnerSession") if isinstance(origin, dict) else None
+    return s if isinstance(s, str) and sminos.UUID_RE.fullmatch(s) else None
+
+
+class Producer:
+    """daemon run's threads status (the module docstring), on the loop's thread: `fact`, `presence`,
+    `rows_moved` and `due` say what moved; `step`, after each batch's turns, computes what is owed."""
+
+    def __init__(self, loop):
+        self.loop = loop
+        self.spawned = sminos.sibling_module("sminos_spawned")
+        self.members = sminos.sibling_module("sminos_members")
+        self.mark_every = _seconds("SMINOS_THREADS_MARK_EVERY", 20.0)
+        self.written = {}      # spawner → the status its file holds
+        self.reads = {}        # spawner → the sessions its last rows read (itself, its threads, their spawns' ids)
+        self.by_session = {}   # session → the spawners whose rows read it
+        self.by_thread = {}    # thread id → the spawners whose rows show it
+        self.requests = {}     # a started spawn request's path → (its spawner, the session it started)
+        self.origins = {}      # session → the spawner its record or its published membership names
+        self.owed = set()      # spawners whose rows are owed
+        self.whole = True      # every spawner owed (the beat, a failure, a fact any row reads)
+        self.tries = 0         # failed runs in a row (the retry's pace)
+        self.held = 0.0        # no run before this (epoch s): a failure's retry
+        self.stamp_owed = False   # the beat fell: the mark stamped by the run that finishes its work
+        self.passed = None     # epoch ms the producer was last current (the mark's `pass`)
+        self.stats = {"computed": 0, "writes": 0, "removed": 0, "failed": 0, "marks": 0, "lastMs": None,
+                      "slices": 0}
+
+    # ------------------------------------------------ what moved
+
+    def spawners(self):
+        """Every session that may have rows: one a started request names, one an origin names, one with a file."""
+        return {s for s, _ in self.requests.values()} | set(self.origins.values()) | set(self.written)
+
+    def _named(self, sid):
+        """The spawners whose rows a change of `sid` can move."""
+        out = set(self.by_session.get(sid, ()))
+        if sid in self.written or sid in self.origins.values() or any(s == sid for s, _ in self.requests.values()):
+            out.add(sid)
+        return out
+
+    def owed_now(self):
+        return self.whole or bool(self.owed)
+
+    def fact(self, cls, path, kind="changed"):
+        if cls == "spawn":
+            self.request(path)
+        elif cls == "log":
+            sid = _session_of(path)
+            if sid is not None:
+                self.owed |= self._named(sid)
+        elif cls == "session-record":
+            sid = os.path.basename(path)[:-len(".json")]
+            self.origin(sid, self.record_origin(sid))
+            self.owed |= self._named(sid)
+        elif cls == "thread":
+            tid = os.path.basename(path)[:-len(".json")]
+            self.owed |= self.by_thread.get(tid, set())
+            rec = sminos.threads_module().get(tid) or {}
+            for sid in list(rec.get("sessions") or []) + [rec.get("current")]:
+                if isinstance(sid, str):
+                    self.owed |= self.by_session.get(sid, set())
+        elif cls in WHOLE:
+            self.whole = True
+
+    def presence(self, sids):
+        for sid in sids:
+            self.owed |= self._named(sid)
+
+    def rows_moved(self, home, sids):
+        """The member layer's rows of `sids` moved in a project's log (Logs.subscribe): a published membership
+        whose origin names a spawner, and the spawners whose rows read them."""
+        info = self.loop.logs.info(home)
+        for sid in sids:
+            r = info.get(sid) or {}
+            owned = r.get("owned") if isinstance(r.get("owned"), dict) else {}
+            spawner = _spawner_of_origin(owned.get("origin"))
+            if spawner is not None and self.origins.get(sid) != spawner and self.record_origin(sid) is None:
+                self.origin(sid, spawner)
+            self.owed |= self._named(sid)
+
+    def request(self, path):
+        """A spawn request written, settled or pruned: the spawner it names (and named) owed."""
+        rec = None
+        try:
+            rec = sminos.json_at(path)
+        except (OSError, ValueError):
+            pass
+        before = self.requests.pop(path, None)
+        if before is not None:
+            self.owed.add(before[0])
+        if not isinstance(rec, dict) or not isinstance(rec.get("session"), str):
+            return
+        o = rec.get("outcome")
+        if isinstance(o, dict) and o.get("outcome") == "started" and isinstance(o.get("session"), str):
+            self.requests[path] = (rec["session"], o["session"])
+            self.owed.add(rec["session"])
+
+    def record_origin(self, sid):
+        rec = sminos.session_record(sid)
+        if rec is None:
+            return None
+        return _spawner_of_origin(sminos.records_module().spawn_origin(rec)[0])
+
+    def origin(self, sid, spawner):
+        before = self.origins.pop(sid, None)
+        if before is not None:
+            self.owed.add(before)
+        if spawner is not None:
+            self.origins[sid] = spawner
+            self.owed.add(spawner)
+
+    def due(self, what):
+        if what == "mark":
+            # The beat: every spawner's rows again (a remote row no local file announced), the mark stamped by
+            # the run that finishes them.
+            self.whole = True
+            self.stamp_owed = True
+            self.loop.at(time.time() + self.mark_every, ("spawned", "mark"))
+        elif what == "retry":
+            self.held = 0.0
+
+    # ------------------------------------------------ the work
+
+    def begin(self):
+        """At the loop's start: the spawn store, the records' and the logs' origins read, every spawner's rows
+        computed under this image's epoch, then the mark."""
+        self.read_store()
+        try:
+            names = os.listdir(sminos.records_module().records_dir())
+        except OSError:
+            names = []
+        for name in names:
+            if name.endswith(".json") and sminos.UUID_RE.fullmatch(name[:-len(".json")]):
+                spawner = self.record_origin(name[:-len(".json")])
+                if spawner is not None:
+                    self.origins[name[:-len(".json")]] = spawner
+        for home in list(self.loop.logs.projects):
+            self.rows_moved(home, list(self.loop.logs.info(home)))
+        self.whole = True
+        self.step()
+        self.loop.at(time.time() + self.mark_every, ("spawned", "mark"))
+
+    def read_store(self):
+        d = os.path.join(sminos.root(), self.spawned.STORE)
+        try:
+            names = os.listdir(d)
+        except OSError:
+            names = []
+        listed = {os.path.join(d, n) for n in names if n.endswith(".json") and not n.startswith(".")}
+        for path in set(self.requests) - listed:
+            self.request(path)
+        for path in listed:
+            self.request(path)
+
+    def step(self):
+        if not self.owed_now():
+            if self.stamp_owed:
+                self.stamp_owed = False
+                self.stamp()
+            return
+        if time.time() < self.held:
+            return
+        began = time.monotonic()
+        if self.whole:
+            self.whole = False
+            self.read_store()   # the beat's own look at the store, for a request no fact announced
+            try:
+                strays = {n[:-len(".json")] for n in os.listdir(status_dir()) if n.endswith(".json") and n != MARK}
+            except OSError:
+                strays = set()
+            self.owed |= self.spawners() | strays
+        self.stats["slices"] += 1
+        try:
+            sminos.VIEW_SERVED[:] = [self.served]
+            with sminos.no_reconcile():
+                for s in sorted(self.owed):
+                    self.compute(s)
+                    self.owed.discard(s)
+                    if self.owed and time.monotonic() - began > SLICE:
+                        self.loop.at(time.time(), ("spawned", "more"))   # the next batch's, behind its facts
+                        break
+        except Exception as e:  # noqa: BLE001 — owed again, whole, at its pace; no mark meanwhile
+            self.whole = True
+            self.tries += 1
+            self.stats["failed"] += 1
+            sminos.daemon_log("daemon run: the threads status was not computed (%d in a row): %r" % (self.tries, e))
+            self.held = time.time() + min(self.loop.interval * 2 ** min(self.tries - 1, 16), self.loop.sweep_every)
+            self.loop.at(self.held, ("spawned", "retry"))
+            return
+        finally:
+            sminos.VIEW_SERVED[:] = []
+        self.tries, self.held = 0, 0.0
+        self.stats["lastMs"] = round((time.monotonic() - began) * 1000, 2)
+        if not self.owed and (self.passed is None or self.stamp_owed):
+            # Current now: the mark at once at the first run (a start's mods need not wait for the beat), and for
+            # the beat, once its work is done.
+            self.stamp_owed = False
+            self.stamp()
+
+    def compute(self, s):
+        """One spawner's rows, its file written when they moved, removed when it has none or is no live session."""
+        live = self.loop.p.sessions.live_of({s}).get(s)
+        rows = self.spawned.rows(s, cwd=str(live.get("cwd") or "")) if live is not None else []
+        self.stats["computed"] += 1
+        reads = {s} | {r["session"] for r in rows if r.get("session")}
+        reads |= {t for spawner, t in self.requests.values() if spawner == s}
+        self.index(s, reads, {r["thread"] for r in rows if r.get("thread")})
+        if not rows:
+            self.written.pop(s, None)
+            if _unlink(spawner_path(s)):
+                self.stats["removed"] += 1
+            return
+        status = {"v": self.spawned.PROTOCOL, "session": s, "threads": rows}
+        if self.written.get(s) != status:
+            _write(spawner_path(s), {"v": PROTOCOL, "epoch": EPOCH, "spawner": s, "status": status})
+            self.written[s] = status
+            self.stats["writes"] += 1
+
+    def index(self, s, reads, threads):
+        for sid in self.reads.pop(s, ()):
+            held = self.by_session.get(sid)
+            if held is not None:
+                held.discard(s)
+                if not held:
+                    del self.by_session[sid]
+        for tid in [t for t, ss in self.by_thread.items() if s in ss]:
+            self.by_thread[tid].discard(s)
+            if not self.by_thread[tid]:
+                del self.by_thread[tid]
+        if len(reads) > 1 or threads:
+            self.reads[s] = reads
+            for sid in reads:
+                self.by_session.setdefault(sid, set()).add(s)
+            for tid in threads:
+                self.by_thread.setdefault(tid, set()).add(s)
+
+    def served(self, project, titles):
+        """sminos.VIEW_SERVED while this producer's rows run: the View view_of would draw under no_reconcile,
+        from the member layer's rows once the project's files were read by stat key (Logs.sync: fresh against
+        every write completed before it). None — view_of reads the files itself — off the loop's thread, for a
+        channel, or while a file of the project could not be read (the layer keeps what it held; view_of's
+        own read is the command's)."""
+        if threading.get_ident() != self.loop.owner_thread or sminos.is_channel_id(project.id):
+            return None
+        logs = self.loop.logs
+        if not logs.sync(project):
+            return None
+        info = logs.info(project.home)
+        all_seats = sminos.seats()
+        out, rows, retired, ended = sminos.view_parts(project, info, all_seats,
+                                                      sminos.seats_by_session(project, all_seats),
+                                                      sminos._local_sessions(project, all_seats), titles)
+        return sminos.View(out, rows, retired, self.members.ProjectedLog(logs, project), info, 0, ended)
+
+    def stamp(self):
+        """The mark: this producer current now."""
+        try:
+            self.passed = int(time.time() * 1000)
+            _write(mark_path(), {"v": PROTOCOL, "epoch": EPOCH, "pass": self.passed, "pid": os.getpid(),
+                                 "every": self.mark_every})
+            self.stats["marks"] += 1
+        except OSError as e:
+            sminos.daemon_log("daemon run: the threads status's mark was not written: %s" % e)
+
+    def figures(self):
+        return dict(self.stats, owed=self.owed_now(), spawners=len(self.written))

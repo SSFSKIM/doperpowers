@@ -706,6 +706,7 @@ class Loop:
         self.restart = False
         self.owner_thread = None  # the thread the loop runs on, which owns the member layer (install)
         self.tasks = None         # sminos_task_status.Producer: the Task Board's per-session status (M5), at install
+        self.spawned = None       # sminos_threads_status.Producer: each spawner's threads (M10), at install
 
     # ------------------------------------------------ the waiter's side
 
@@ -826,6 +827,8 @@ class Loop:
             self.tasks = status.Producer(self)
         else:
             status.withdraw()
+        self.spawned = sminos.sibling_module("sminos_threads_status").Producer(self)
+        self.logs.subscribe(self.spawned.rows_moved)
         if self.server is not None:
             feed_mod = sminos.sibling_module("sminos_feed")
             self.feed = feed_mod.Producer(self.p.sessions, self.logs, self.members, home=self.p.home,
@@ -975,6 +978,8 @@ class Loop:
         self.started = True
         if self.tasks is not None:
             self.tasks.begin()
+        if self.spawned is not None:
+            self.spawned.begin()
         self.batch([])
         self.stats["firstMs"] = round((time.monotonic() - began) * 1000, 1)
 
@@ -1200,6 +1205,8 @@ class Loop:
                 self.item_failed(item, e)
         if presence and self.tasks is not None:
             self.tasks.presence(presence)
+        if presence and self.spawned is not None:
+            self.spawned.presence(presence)
         if presence:
             # The facts' sessions alone: their records, and whether an internal fork holds each (view_parts'
             # forks), with no walk of every live session (a flip is one session's).
@@ -1291,6 +1298,8 @@ class Loop:
         self.start_side()
         if self.tasks is not None:
             self.tasks.step()
+        if self.spawned is not None:
+            self.spawned.step()   # after the turns, in slices: what it leaves runs behind the next batch's facts
         if self.feed is not None:
             self.feed_flush(presence)
         self.D.mark_tick()
@@ -1350,6 +1359,8 @@ class Loop:
         cls, path = f.cls, f.path
         if self.tasks is not None:
             self.tasks.fact(cls, path)
+        if self.spawned is not None:
+            self.spawned.fact(cls, path, f.kind)
         if cls == "log":
             home = self.logs.project_of(path)
             if home is not None:
@@ -1483,6 +1494,9 @@ class Loop:
         elif what == "tasks":
             if self.tasks is not None:
                 self.tasks.due(key[1])
+        elif what == "spawned":
+            if self.spawned is not None:
+                self.spawned.due(key[1])
         elif what in ("rows", "turns"):
             pass   # the batch takes them (take_rows, the turns' slices)
         elif what == "code":
@@ -2355,4 +2369,5 @@ class Loop:
                 "whole": self.logs.stats.get("whole", 0), "deadlines": len(self.keyed),
                 **({"thin": self.queries.figures()} if self.queries.stats else {}),
                 **({"tasks": {k: v for k, v in self.tasks.figures().items() if k != "marks"}}
-                   if self.tasks is not None else {})}
+                   if self.tasks is not None else {}),
+                **({"spawned": self.spawned.figures()} if self.spawned is not None else {})}

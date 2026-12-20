@@ -783,19 +783,26 @@ _DERIVED = {}        # remote-derived project id → its remote key, as derived 
 _HOMES = set()
 _VIEWS = {}  # project id → View, per invocation; a lifecycle append drops it
 NO_RECONCILE = False
+_RECONCILE = threading.local()   # .off: this thread is inside no_reconcile
+
+
+def reconciling():
+    """Whether a read on this thread may reconcile: not inside no_reconcile.
+    The flag is the thread's own, so `daemon run`'s loop can read a display's
+    rows (sminos_threads_status) while its side thread reconciles a channel."""
+    return not (NO_RECONCILE or getattr(_RECONCILE, "off", False))
 
 
 @contextlib.contextmanager
 def no_reconcile():
     """Discovery sees the recorded roster. Do not share its views with reconciling commands."""
-    global NO_RECONCILE
-    prev = NO_RECONCILE
-    NO_RECONCILE = True
+    prev = getattr(_RECONCILE, "off", False)
+    _RECONCILE.off = True
     _VIEWS.clear()
     try:
         yield
     finally:
-        NO_RECONCILE = prev
+        _RECONCILE.off = prev
         _VIEWS.clear()
 
 
@@ -6520,7 +6527,7 @@ def _reconcile(project, events, local, by_session, all_seats=None, memberships=N
     is read from the cache generation's resolution (seat_project); a move or
     a join it decides is written only if the session's project, resolved
     afresh under the lock, still says so (here_now, retire_moved)."""
-    if NO_RECONCILE:
+    if not reconciling():
         return []
     # `memberships`: _memberships of `events` as the caller holds it (the daemon's projection, which folds them per
     # session: sminos_members.Logs.memberships), so a log no action reads is never read whole here.
@@ -6808,7 +6815,7 @@ def _reconcile_channel(project, events, by_session):
     finished as every finisher does it (sminos_threads.finish: what it
     owes the channel voided, its local steps finished), whatever holds the
     session: it would keep the thread out of its own project."""
-    if NO_RECONCILE:
+    if not reconciling():
         return []
     latest, joined, _, _ = log_memo(events, "memberships", _memberships)
     threads, out = threads_module(), []
@@ -8596,6 +8603,13 @@ def project_view(project):
 # projection's member rows with the tick's own views); empty, nothing.
 VIEW_TAP = []
 
+# [fn(project, titles) → a View or None]: `daemon run`'s threads status (sminos_threads_status), around its own
+# rows() alone, under no_reconcile on the loop's thread: the View view_of would draw from the log as it stands,
+# drawn from the member layer's rows after a read of the project's files by stat key (view_parts' rule over
+# `_projection`'s rows, E1 of the events spec), so a display's read costs what moved and not the whole log. None:
+# view_of reads the files itself. Empty everywhere else.
+VIEW_SERVED = []
+
 
 def view_parts(project, info, all_seats, by_session, local, titles=True, forks=None):
     """(members, seat rows, retired, ended) of a View, from a projection of
@@ -8649,14 +8663,20 @@ def view_of(project, all_seats=None, titles=True):
     view is not cached, so no view that shows lines ever lacks one."""
     if titles and project.id in _VIEWS:
         return _VIEWS[project.id]
-    if not NO_RECONCILE:
+    if VIEW_SERVED and not reconciling():
+        view = VIEW_SERVED[0](project, titles)
+        if view is not None:
+            if titles:
+                _VIEWS[project.id] = view
+            return view
+    if reconciling():
         RECONCILES[0] += 1
     all_seats = seats() if all_seats is None else all_seats
     by_session = seats_by_session(project, all_seats)
     local = _local_sessions(project, all_seats)
     read, events = _store_whole(project, "log", shared=True)
     channel = is_channel_id(project.id)
-    appended = [] if NO_RECONCILE else (
+    appended = [] if not reconciling() else (
         _reconcile_channel(project, events, by_session) if channel
         else _reconcile(project, events, local, by_session, all_seats))
     # Read again: what anyone appended since the read above is in the view — this reconciliation's own
@@ -8750,7 +8770,7 @@ def retired_sessions(project):
 
 def reconcile(project):
     """Join this machine's unrecorded sessions in the project; how many."""
-    if NO_RECONCILE:
+    if not reconciling():
         return 0
     _VIEWS.pop(project.id, None)
     all_seats = seats()
