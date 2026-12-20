@@ -23317,7 +23317,7 @@ def subagents_module():
     return sibling_module("sminos_subagents")
 
 
-SUBAGENT_STATES = "subagents"   # under $SMINOS_HOME: <session>.json, a session's ended subagents' states (sminos_subagents.Memo)
+SUBAGENT_STATES = "subagents"   # under $SMINOS_HOME: <session>.json, a session's ended subagents' states (sminos_subagents.Memo); <session>/, its loops' ledgers (LoopLedger)
 
 
 def subagents_view(session, stall_minutes=None):
@@ -23326,7 +23326,9 @@ def subagents_view(session, stall_minutes=None):
     view read — its transcript, whether its process runs, where the
     lifecycle came from (`engine` with a bridge, else `disk`). The view's
     notes say what could not be read; its ended states are kept under
-    $SMINOS_HOME/subagents/<session>.json (`view.keep()` writes them)."""
+    $SMINOS_HOME/subagents/<session>.json (`view.keep()` writes them), and
+    the ledgers of the loops whose background tasks it read under
+    $SMINOS_HOME/subagents/<session>/ (sminos_subagents.LoopLedger)."""
     V = subagents_module()
     rec = session_running(session)
     tpath = transcript_path(session)

@@ -613,6 +613,141 @@ class DefaultView(unittest.TestCase):
                                  "  c1  general-purpose                   task c1  completed 3m ago"])
 
 
+class LoopLedgers(unittest.TestCase):
+    """A closed turn's background tasks are read through its loop's kept ledger (LoopLedger): the whole file once,
+    then only the lines appended since, so a task started early in a long loop is found however long the file grows;
+    a kept ledger is never used once the file was rewritten, replaced or shrunk."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="sminos-subagents-")
+        self.addCleanup(self.tmp.cleanup)
+        self.s = Session(self.tmp.name)
+        self.cache = os.path.join(self.tmp.name, "registry", "subagents", SID + ".json")
+        self.keep = os.path.splitext(self.cache)[0]
+        self.path = self.s.sub / "agent-w1.jsonl"
+        # The early task, then a long session's worth of tasks that ended every way a row can end one, request
+        # records between them (most of a real transcript's bytes).
+        rows = [Rows.prompt(NOW - 3000), *Rows.bg_bash(NOW - 2990, "t-early", "bsearly")]
+        for i in range(300):
+            t, task = NOW - 2900 + i * 7, "bs%04d" % i
+            rows += Rows.bg_bash(t, "t-%d" % i, task)
+            way = i % 4
+            if way == 0:
+                rows.append(Rows.notification(t + 1, task))
+            elif way == 1:
+                rows += [Rows.call(t + 2, "ts-%d" % i, "TaskStop", {"task_id": task}, msg="m-ts%d" % i),
+                         Rows.result(t + 3, "ts-%d" % i, "stopped", tur={"task_id": task})]
+            elif way == 2:
+                rows.append({"type": "attachment", "uuid": "st-%d" % i, "timestamp": ts(t + 4),
+                             "attachment": {"type": "task_status", "taskId": task, "status": "failed"}})
+            else:
+                rows.append(Rows.notification(t + 5, task, "killed"))
+            rows += [REQUEST] * 6
+        rows.append(Rows.reply(NOW - 580, "launched"))
+        self.s.agent("w1", rows, NOW - 580, meta={"finished": True})
+        self.lines = len(rows)
+        self.fed = []
+        real = V._feed_line
+
+        def counted(ledger, line, _real=real):
+            self.fed.append(line)
+            return _real(ledger, line)
+
+        V._feed_line = counted
+        self.addCleanup(setattr, V, "_feed_line", real)
+
+    def view(self):
+        return self.s.view(cache=self.cache)
+
+    def background(self, cache=True):
+        """The waiting agent's background task ids, and how many lines its loop's read fed."""
+        self.fed.clear()
+        st = (self.view() if cache else self.s.view()).state("w1")
+        return [b["taskId"] for b in st.get("background", ())], len(self.fed)
+
+    def append(self, rows, text=None):
+        with open(self.path, "a") as f:
+            for r in rows:
+                f.write(json.dumps(r, separators=(",", ":")) + "\n")
+            if text is not None:
+                f.write(text)
+        os.utime(self.path, (NOW - 60, NOW - 60))
+
+    def kept_file(self):
+        return V.LoopLedger(str(self.path), self.keep)._file(os.path.realpath(self.path))
+
+    def test_an_early_task_is_found_and_the_next_view_reads_only_what_was_appended(self):
+        self.assertEqual(self.background(), (["bsearly"], self.lines), "the first view reads the whole file")
+        self.assertEqual(os.stat(self.kept_file()).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(self.keep).st_mode & 0o777, 0o700)
+        self.assertEqual(self.background(), (["bsearly"], 0), "nothing appended, nothing read")
+        self.append([Rows.prompt(NOW - 300, "more"), *Rows.bg_bash(NOW - 290, "t-late", "bslate"),
+                     Rows.reply(NOW - 280)])
+        self.assertEqual(self.background(), (["bsearly", "bslate"], 4), "the appended lines alone")
+        self.append([Rows.notification(NOW - 100, "bsearly"), Rows.reply(NOW - 90)])
+        self.assertEqual(self.background(), (["bslate"], 2))
+        self.assertEqual(self.background(cache=False), (["bslate"], self.lines + 6), "the same as a whole read")
+
+    def test_the_kept_ledger_gives_each_task_what_its_own_rows_give_it(self):
+        self.background()
+        self.append([Rows.notification(NOW - 100, "bs0002", "completed")])   # a terminal word after another
+        led = V.LoopLedger(str(self.path), self.keep).read()
+        for job in led.jobs_body(True):
+            own = V.jobs.Ledger()
+            own.feed(V.jobs.task_rows(str(self.path), job["taskId"]))
+            self.assertEqual([job], [j for j in own.jobs_body(True) if j["taskId"] == job["taskId"]], job["taskId"])
+        self.assertEqual(len(led.jobs), 301)
+
+    def test_a_line_not_yet_ended_waits_for_its_end(self):
+        self.background()
+        line = json.dumps(Rows.notification(NOW - 100, "bsearly"), separators=(",", ":"))
+        self.append([], line[:40])
+        self.assertEqual(self.background(), (["bsearly"], 0), "half a line is never read")
+        self.append([], line[40:] + "\n")
+        self.append([Rows.reply(NOW - 90)])
+        self.assertEqual(self.background(), ([], 2))
+
+    def test_a_rewritten_replaced_or_shrunk_file_is_read_again_from_its_first_byte(self):
+        with open(self.path) as f:
+            text = f.read()
+        ended = text.replace('"backgroundTaskId":"bsearly"', '"backgroundTaskId":"bsother"')
+        late = ended.replace('"backgroundTaskId":"bsother"', '"backgroundTaskId":"bsearly"')
+        for how, body in (("rewritten in place, as long", ended), ("replaced", late), ("shrunk", None)):
+            self.background()
+            if how == "replaced":
+                tmp = str(self.path) + ".new"
+                with open(tmp, "w") as f:
+                    f.write(body)
+                os.replace(tmp, self.path)
+            elif how == "shrunk":
+                body = "\n".join(late.split("\n")[:3]) + "\n" + json.dumps(Rows.reply(NOW - 580)) + "\n"
+                with open(self.path, "r+") as f:
+                    f.truncate(0)
+                    f.write(body)
+            else:
+                with open(self.path, "r+") as f:   # the same inode, the same size, other bytes
+                    f.write(body)
+            os.utime(self.path, (NOW - 60, NOW - 60))
+            want = ["bsother"] if how != "shrunk" and body is ended else ["bsearly"]
+            self.assertEqual(self.background(), (want, body.count("\n")), how)
+
+    def test_a_kept_ledger_that_does_not_read_is_read_again(self):
+        self.background()
+        file = self.kept_file()
+        with open(file) as f:
+            good = json.load(f)
+        bad = [("{not json", None), ("[1]", None)]
+        for key, value in (("version", 0), ("path", "/elsewhere.jsonl"), ("ino", 1), ("end", 10 ** 12),
+                           ("crc", good["crc"] ^ 1), ("ledger", {"calls": {}}),
+                           ("ledger", dict(good["ledger"], calls={"x": {"name": "Grep", "at": 1}})),
+                           ("ledger", dict(good["ledger"], by_task={"bsearly": [10 ** 6]}))):
+            bad.append((json.dumps(dict(good, **{key: value})), key))
+        for text, key in bad:
+            with open(file, "w") as f:
+                f.write(text)
+            self.assertEqual(self.background(), (["bsearly"], self.lines), key or text)
+
+
 class Memo(unittest.TestCase):
     """The ended states kept on disk (`cache`): an ended agent's state is final until its own files change, so it
     is read back while their identities hold, the engine's word still first; nothing else is kept."""
@@ -942,11 +1077,15 @@ class Cli(unittest.TestCase):
         self.assertEqual(self.cli("list", "--subagents", "--all"), first, "read back, the same")
         gone = kept / "5a0000ff-0000-4000-8000-0000000000ff.json"
         gone.write_text("{}")
+        (kept / gone.stem).mkdir()
+        (kept / gone.stem / "ledger.json").write_text("{}")
+        (kept / SID).mkdir(exist_ok=True)
         sweep = "import sys; sys.path.insert(0, sys.argv[1]); import sminos_daemon; sminos_daemon.sweep_overrides()"
         r = subprocess.run([sys.executable, "-c", sweep, str(SCRIPTS)], env=self.env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(gone.exists(), "a session whose transcript is gone keeps nothing")
-        self.assertTrue((kept / (SID + ".json")).exists())
+        self.assertFalse((kept / gone.stem).exists(), "nor its loops' ledgers")
+        self.assertTrue((kept / (SID + ".json")).exists() and (kept / SID).is_dir())
 
     def test_a_session_with_no_subagents_says_where_it_looked(self):
         out = self.cli("list", "--subagents", OTHER, session=None)
