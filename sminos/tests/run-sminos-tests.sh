@@ -775,6 +775,10 @@ run_suites_d() {
   if python3 -B "$SCRIPT_DIR/test_thin.py"; then
     pass "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)"
   else fail "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)"; fi
+  # Ticket #911: derive's forks when the engine stalls.
+  if python3 -B "$SCRIPT_DIR/test_derive_pause.py"; then
+    pass "derive's stalled forks: a timeout's reason from the engine's stream, three in a row pause derive --all, one probe an hour, an answer or a reset ends it (test_derive_pause.py)"
+  else fail "derive's stalled forks: a timeout's reason from the engine's stream, three in a row pause derive --all, one probe an hour, an answer or a reset ends it (test_derive_pause.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; run_suites_d; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a
@@ -5840,7 +5844,7 @@ assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "int
 assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "nocache=1" "and is sent uncached: nothing would read the cache it wrote"
 assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "tools=[] mode=[<unset>]" "with no tools and no permission mode: a session with no bridge gets today's fork"
 FORK_ARGV="$(grep -- '--fork-session' "$STUB_STATE/log/calls.log" | tail -1)"
-if grep -Eq -- "^-p --resume $HD --fork-session --session-id [0-9a-f-]{36} --safe-mode --no-session-persistence --model haiku --effort medium --tools  --output-format json You are a fork of this session, started by sminos to say what the session works on" <<<"$FORK_ARGV"; then
+if grep -Eq -- "^-p --resume $HD --fork-session --session-id [0-9a-f-]{36} --safe-mode --no-session-persistence --model haiku --effort medium --tools  --verbose --output-format stream-json You are a fork of this session, started by sminos to say what the session works on" <<<"$FORK_ARGV"; then
   pass "the fork is the headless resume the design names, its id pinned, in safe mode and persisting nothing, the prompt last"
 else fail "the fork is the headless resume the design names, its id pinned, in safe mode and persisting nothing, the prompt last"; echo "    in: $FORK_ARGV"; fi
 assert_equals "$(ls "$SMINOS_HOME/internal" 2>/dev/null | wc -l | tr -d ' ')" "0" "and its marker is removed"
