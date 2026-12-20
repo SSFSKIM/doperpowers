@@ -33,7 +33,8 @@
   (DERIVE_REFUSAL), as Haiku answered the engine's notes on its own
   process, fails the derive and records nothing, the line and summary
   before it kept; a refusal already recorded is never shown back to the
-  fork as the line to keep.
+  fork as the line to keep. The question's words written as a label
+  (`Standing area: …`) are no part of the line, answered or recorded.
 
 Hermetic: test_threads.Machine's temporary HOME and SMINOS_HOME, sessions
 that are `sleep` processes, the headless fork stood in for by a function
@@ -93,6 +94,14 @@ class Reading(unittest.TestCase):
         self.assertEqual(got, sminos.AnswerFields("Owns the parser.", "parser-owner", SUMMARY))
         got = sminos.answer_fields("Owns the parser.<message>%s</message>and words after" % THREE)
         self.assertEqual(got, sminos.AnswerFields("Owns the parser.", None, SUMMARY))
+
+    def test_the_questions_words_as_a_label_are_no_part_of_the_line(self):
+        # As framed forks of a Palladion seat answered, 2026-12-21.
+        got = sminos.answer_fields("Standing area: private render-delivery research in Palladion's performance "
+                                   "project\n" + THREE)
+        self.assertEqual(got.line, "Private render-delivery research in Palladion's performance project")
+        self.assertEqual(sminos.answer_line("Standing areas of the render farm, kept"),
+                         "Standing areas of the render farm, kept")
 
     def test_a_labelled_line_is_never_the_line(self):
         self.assertEqual(sminos.answer_fields("doing: x\nmade: y\nnext: z").line, "")
@@ -270,6 +279,13 @@ class Derive(Deriving):
         self.assertNotIn(refused, prompts[0])
         self.assertNotIn("Its current line is", prompts[0])
         self.assertEqual(self.charge(sid)["text"], "Owns the parser.")
+
+    def test_a_line_recorded_with_the_label_is_offered_to_keep_without_it(self):
+        sid, _ = self.live()
+        sminos.lifecycle(self.p, sid, "in-charge", text="Standing area: private CPU research on light transport",
+                         source="derived")
+        _, _, prompts = self.derive(sid, "Private CPU research on light transport\n" + THREE, "--compacted")
+        self.assertIn(sminos.DERIVE_KEEP % "Private CPU research on light transport", prompts[0])
 
     # ---- acceptance 2: the answer read
 

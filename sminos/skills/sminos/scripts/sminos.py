@@ -15401,6 +15401,10 @@ DERIVE_FRAME = ("You are a fork of this session, started by sminos to say what t
 DERIVE_REFUSAL = re.compile(
     r"\s*(?:sorry\b|I(?:['\u2019]m| am)\s+(?:sorry|not able|unable)\b"
     r"|I\s+(?:can['\u2019]?t|cannot|can not|could(?:n['\u2019]t| not))\b)", re.IGNORECASE)
+# The question's own words, written as a label ahead of the line: framed
+# (DERIVE_FRAME), 3 of 12 forks of one session opened so, and, kept as its
+# line (DERIVE_KEEP), every fork after; 1 of the 2,874 lines before it.
+LINE_LABEL = re.compile(r"\s*(?:the\s+|its\s+)?standing\s+area(?:\s+of\s+work)?\s*[:\u2014\u2013-]\s*", re.IGNORECASE)
 DERIVE_QUESTION = ("In one line of at most 120 characters: what does this session work on in this project — its "
                    "standing area of work, not its latest step? Name the work, not a claim to it: no session owns an area.")
 # A member that has a line is shown it, with the bar for changing it: other
@@ -15628,7 +15632,7 @@ def answer_fields(text):
     def labelled(x):
         return NAME_LINE_RE.match(x) or SUMMARY_LINE_RE.match(x)
 
-    line = (first(lambda x: x.strip() and not labelled(x)) or "").strip()[:DERIVE_LINE_MAX]
+    line = unlabelled((first(lambda x: x.strip() and not labelled(x)) or "").strip())[:DERIVE_LINE_MAX]
     held = first(NAME_LINE_RE.match)
     name = None
     if held is not None:
@@ -15642,6 +15646,16 @@ def answer_fields(text):
         if value:
             summary[label] = value[:SUMMARY_LINE_MAX]
     return AnswerFields(line, name, summary if len(summary) == len(SUMMARY_LABELS) else None)
+
+
+def unlabelled(line):
+    """A line without the question's words as its label (LINE_LABEL):
+    `Standing area: private CPU research on …` is `Private CPU research on …`."""
+    held = LINE_LABEL.match(line)
+    if not held or not line[held.end():].strip():
+        return line
+    rest = line[held.end():].strip()
+    return rest[0].upper() + rest[1:]
 
 
 def unmarked_text(text):
@@ -15770,7 +15784,7 @@ def current_line(project, m):
     included) collapsed: answer_line keeps only an answer's first line, and a
     NUL would make the headless fork's argv raise ValueError."""
     line = m.charge if m.charge_source in ("set", "derived") else ""
-    line = " ".join(line.replace("\x00", "").split())
+    line = unlabelled(" ".join(line.replace("\x00", "").split()))
     # A refusal recorded before DERIVE_REFUSAL is no line to keep: shown as one, the fork kept it ("the current
     # line is that same answer, so it still holds").
     return "" if is_refusal(line) else line
