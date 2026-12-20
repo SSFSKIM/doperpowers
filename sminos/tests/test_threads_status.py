@@ -633,6 +633,36 @@ class ProducerSteps(unittest.TestCase):
         self.p.computed_at[spawners[0]] = time.monotonic() - 2e9
         self.assertIn(spawners[0], self.beat_computes(), "and any not computed within the interval")
 
+    def test_the_rolling_pass_keeps_its_bound_with_facts_off_the_beat(self):
+        """The default periods, beats on time, each spawner also computed by facts at random moments: no spawner
+        goes ROLL_EVERY without a computation, and the pass's share stays a fraction of the fleet a beat."""
+        import random
+        rnd = random.Random(7)
+        for n in (1, 2, 10, 13):
+            p = TS.Producer(self.loop)
+            spawners = [str(uuid.uuid4()) for _ in range(n)]
+            p.known = set(spawners)
+            clock = [1000.0]
+            last = {s: clock[0] for s in spawners}
+            p.computed_at = dict(last)
+            worst, most = 0.0, 0
+            with mock.patch.object(TS.time, "monotonic", lambda: clock[0]):
+                for beat in range(200):
+                    for s in spawners:   # facts between the beats
+                        if rnd.random() < 0.1:
+                            at = clock[0] + rnd.uniform(0, p.mark_every)
+                            worst = max(worst, at - last[s])
+                            last[s] = p.computed_at[s] = at
+                    clock[0] += p.mark_every
+                    taken = p.rolling()
+                    most = max(most, len(taken))
+                    for s in taken:
+                        worst = max(worst, clock[0] - last[s])
+                        last[s] = p.computed_at[s] = clock[0]
+                    p.known = set(spawners)
+            self.assertLessEqual(worst, p.roll_every, "n=%d" % n)
+            self.assertLessEqual(most, max(2, n // 3), "n=%d: spread, %d at one beat" % (n, most))
+
     def test_resolutions_read_again_owe_every_spawner(self):
         self.write_request()
         self.p.begin()

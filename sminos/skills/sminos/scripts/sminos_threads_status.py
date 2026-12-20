@@ -353,7 +353,7 @@ class Producer:
 
     def rolling(self):
         """The rolling pass's share of this beat: the spawners computed longest ago, as many as bring every one
-        round within ROLL_EVERY across the beats (and any not computed within it), so an input of rows() no fact
+        round within ROLL_EVERY across the beats (and any that would not be by the next), so an input of rows() no fact
         names — the producer does not own that function's inputs, and cannot list them all — is stale at most
         that long (the design session's ruling of 2026-12-20, E5's rolling backstop as the Task Board's)."""
         spawners = self.spawners()
@@ -366,7 +366,10 @@ class Producer:
         self.rolled = min(self.rolled + len(oldest) * self.mark_every / self.roll_every, float(len(oldest)))
         share = math.floor(self.rolled)
         self.rolled -= share
-        return set(oldest[:share]) | {s for s in oldest if now - self.computed_at.get(s, 0.0) >= self.roll_every}
+        # And any the next beat would find past ROLL_EVERY, a beat of headroom for a late one (due() schedules the
+        # next from now): the share's rounding, or a spawner computed by a fact off the beat, never stretches it.
+        late = self.roll_every - 2 * self.mark_every
+        return set(oldest[:share]) | {s for s in oldest if now - self.computed_at.get(s, 0.0) >= late}
 
     # ------------------------------------------------ the work
 
