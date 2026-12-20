@@ -26,8 +26,11 @@ setup and log history):
   permanently retires (`mode: "retire"`) finished threads.
 - **Channels (`sminos channel create <name>`, `sminos channel add ...`):**
   create a shared channel for the initiative and place team threads in it
-  (`SpawnThread({ channel: "<name>", ... })`) so peers coordinate directly in
-  one workspace (`sminos chat <name>` reads its history).
+  (`SpawnThread` with `channel: "<name>"`) so peers coordinate directly in one
+  workspace (`sminos chat <name>` reads its history). If this session is not a
+  thread (for example, a MAWS-launched session), reuse an existing channel or
+  have your first spawned peer create it, then add peers and coordinate from
+  outside (`sminos:sminos`).
 
 ## Persistent Threads vs. Subagents
 
@@ -56,7 +59,7 @@ Two entry modes share this same peer-team shape:
   spec has substantial multi-track children (such as `decomposing` children or
   multi-PR subsystems), spawn persistent peer threads in an initiative channel
   to own those tracks against the composite's contracts and acceptance. Retire
-  each finite track's thread (`StopThread({ mode: "retire" })`) once its unit
+  each finite track's thread (`StopThread` with `mode: "retire"`) once its unit
   lands and recomposes.
 - **Exploratory / Horizon (standalone):** when the goal is open-ended (such as
   order-of-magnitude optimization, architecture research, or raising a quality
@@ -66,8 +69,9 @@ Two entry modes share this same peer-team shape:
   (outcomes and frontiers rather than repository directories or finite tickets;
   include an independent research or measurement domain when challenging the
   existing architecture matters). As discoveries prove out and are ready to
-  land in production, promote them into `doperpowers:execspec` or
-  `doperpowers:decomposing`.
+  land in production, settle any unapproved product or design decisions with
+  your human partner (`doperpowers:brainstorming`), then promote them into
+  `doperpowers:execspec` or `doperpowers:decomposing`.
 
 ## Shared Memory and Lifecycle
 
@@ -78,7 +82,9 @@ Two entry modes share this same peer-team shape:
   active coordination (`MessageAgent` to `@<channel>/log` for status notes that
   need no reply).
 - **Waking and retiring:** a persistent thread becomes `idle` or `stopped` when
-  its turn ends and does not self-wake — `MessageAgent` (or input from your
-  human partner) wakes it again. Use `StopThread({ mode: "halt" })` to pause a
-  running thread while keeping it wakeable, and `StopThread({ mode: "retire" })`
-  once a finite track is done so finished seats do not linger.
+  its turn ends and does not self-wake — address a wakeable stopped thread
+  directly with `MessageAgent` (channel broadcasts reach live peers only; see
+  `sminos:sminos` for held deliveries and expiry), or let your human partner
+  wake it. Use `StopThread` with `mode: "halt"` to pause a running thread while
+  keeping it wakeable, and `mode: "retire"` once a finite track is done so
+  finished seats do not linger.
