@@ -5840,7 +5840,7 @@ assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "int
 assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "nocache=1" "and is sent uncached: nothing would read the cache it wrote"
 assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "tools=[] mode=[<unset>]" "with no tools and no permission mode: a session with no bridge gets today's fork"
 FORK_ARGV="$(grep -- '--fork-session' "$STUB_STATE/log/calls.log" | tail -1)"
-if grep -Eq -- "^-p --resume $HD --fork-session --session-id [0-9a-f-]{36} --safe-mode --no-session-persistence --model haiku --effort medium --tools  --output-format json In one line of at most 120 characters: what does this session work on" <<<"$FORK_ARGV"; then
+if grep -Eq -- "^-p --resume $HD --fork-session --session-id [0-9a-f-]{36} --safe-mode --no-session-persistence --model haiku --effort medium --tools  --output-format json You are a fork of this session, started by sminos to say what the session works on" <<<"$FORK_ARGV"; then
   pass "the fork is the headless resume the design names, its id pinned, in safe mode and persisting nothing, the prompt last"
 else fail "the fork is the headless resume the design names, its id pinned, in safe mode and persisting nothing, the prompt last"; echo "    in: $FORK_ARGV"; fi
 assert_equals "$(ls "$SMINOS_HOME/internal" 2>/dev/null | wc -l | tr -d ' ')" "0" "and its marker is removed"
