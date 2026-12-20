@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 
+import runner
 from contract import record, trial
 
 TESTS = Path(__file__).resolve().parents[1]
@@ -45,6 +46,14 @@ def elapsed(start):
 
 def line(obj):
     return (json.dumps(obj) + "\n").encode()
+
+
+class WorkerFailure(RuntimeError):
+    def __init__(self, verb, output):
+        super().__init__("worker-" + verb)
+        # A killed worker may have only a partial final line.
+        lines = (output or b"").split(b"\n")
+        self.witness = json.loads(lines[-2]) if len(lines) > 1 else None
 
 
 class Profile:
@@ -72,12 +81,13 @@ class Profile:
     def call(self, verb, **fields):
         paths = [str(TESTS / "rw2"), str(TESTS), str(TESTS.parent / "skills/sminos/scripts")]
         code = f"import sys; sys.path[:0]={paths!r}; import peer_worker; peer_worker.isolated()"
-        result = subprocess.run([self.home / "bin/python3", "-I", "-B", "-c", code],
+        try:
+            result = runner.run([self.home / "bin/python3", "-I", "-B", "-c", code],
                                 input=line(dict(fields, verb=verb, barrier=self.barrier)),
-                                capture_output=True, timeout=30, cwd=self.repo, env=self.env)
-        if result.returncode:
-            raise RuntimeError("worker-" + verb)
-        return json.loads(result.stdout)
+                                capture_output=True, timeout=30, check=True, cwd=self.repo, env=self.env)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            raise WorkerFailure(verb, exc.stdout) from None
+        return json.loads(result.stdout.splitlines()[-1])
 
 
 class Carrier:
@@ -119,6 +129,8 @@ class Door(socketserver.StreamRequestHandler):
         self.wfile.write(welcome)
         wire = self.rfile.readline()
         rig.carrier.wire += len(wire)
+        if not wire:  # A fixture may only be checking the live welcome.
+            return
         frame = json.loads(wire)
         arrived = time.monotonic_ns()
         queued = rig.slot.locked()
@@ -293,8 +305,12 @@ class Rig:
         self.arm()
         event = self.sender.call("append", caller=self.caller, sid=self.sid, mid=mid, text=self.marker)["event"]
         events = [self.carrier.send(event)] if self.remote else []
-        target = self.target.call("delivery", kind=self.scene, sid=self.sid, caller=self.caller,
-                                  events=events, mid=mid, replyId=reply_id)
+        try:
+            target = self.target.call("delivery", kind=self.scene, sid=self.sid, caller=self.caller,
+                                      events=events, mid=mid, replyId=reply_id)
+        except WorkerFailure as exc:
+            self.witness = exc.witness
+            raise
         self.witness = target
         self.carrier.wire += target.get("inboxBytes", 0)
         if self.scene in ("held", "wake"):
@@ -337,8 +353,10 @@ class Rig:
 
     def packet(self, witness, failed=False):
         end = elapsed(self.start)
-        observed = (witness and witness["barrier"] == self.barrier and
-                    [x[0] for x in witness["marks"]] == self.row["host"])
+        marks = witness["marks"] if witness and witness["barrier"] == self.barrier else []
+        if [name for name, _ in marks] != self.row["host"][:len(marks)]:
+            marks = []
+        observed = len(marks) == len(self.row["host"])
         if not observed and not failed:
             raise RuntimeError("missing-host-evidence")
         if observed:
@@ -353,10 +371,10 @@ class Rig:
                       result=scene["effect"] if self.marks and self.marks[-1][0] == scene["marks"][-1] else "unknown",
                       interventions=dict(retries=0, stalls=stalls, flaps=0, disruptions=0, retypes=0, clicks=0),
                       hops=dict(window="na", route=remote))
-        inbox = "real" if observed else "failed"
-        executor = dict(barrier=witness["barrier"] if observed else self.barrier, clock="host", owner="peer",
-                        marks=witness["marks"] if observed else [],
-                        result=scene["effect"] if observed else "unknown", reads=int(bool(observed and reading)),
+        progress = marks[-1][0] if marks and marks[-1][0] in ("submitted", "entered") else "unknown"
+        inbox = "real" if observed or progress != "unknown" else "failed"
+        executor = dict(barrier=self.barrier, clock="host", owner="peer", marks=marks,
+                        result=scene["effect"] if observed else progress, reads=int(observed and reading),
                         repeated=0, wireBytes=self.carrier.wire,
                         hops=dict(endpoint=remote, daemon="standin", bridge="na", uplink=remote,
                                   inbox=inbox if self.row["hops"]["inbox"] else "na"))

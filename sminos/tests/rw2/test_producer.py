@@ -38,7 +38,8 @@ class Fixture(unittest.TestCase):
         for k in ("HOME", "SMINOS_HOME", "DAEMON_HOME", "MAWS_USER_DATA", "CLAUDE_CONFIG_DIR"):
             env[k] = str(self.poison)
         self.p = subprocess.Popen([sys.executable, "-B", str(HERE / "producer.py")],
-                                  env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                                  env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  text=True, start_new_session=True)
         self.addCleanup(self.close)
         self.seq = 0
         self.args = dict(version=contract.VERSION, catalog=contract.catalog(), userData=str(self.profile),
@@ -46,20 +47,31 @@ class Fixture(unittest.TestCase):
                          member="mem-1", machine="testhost", rl10Path=self.ep.rl10_path())
 
     def bind(self):
+        before = getattr(self, "ep", None)
         self.ep = endpoint_standin.Endpoint(str(self.profile / "mawsd" / "endpoint"))
+        if before:
+            self.ep.identity = dict(before.identity)  # restart, not re-enrollment
         self.ep.start()
         self.addCleanup(self.ep.stop)
 
     def close(self):
-        self.p.stdin.close()
+        import runner
         try:
+            self.p.stdin.close()
             self.assertEqual(self.p.wait(20), 0)
+        except BaseException:
+            # EOF cannot interrupt a request. TERM lets the controller unwind
+            # active launchers, then stop its daemon and detached engine jobs.
+            runner.stop(self.p, timeout=40, group=True)
+            raise
         finally:
             self.p.stdout.close()
         self.assertFalse(self.wrong.hellos)
         self.assertEqual([p.name for p in self.poison.iterdir()], ["endpoint"])
 
     def ask(self, op, fails=False, **fields):
+        if op == "reconnected" or (op == "start" and fields.get("rl10Path")):
+            fields.setdefault("endpoint", dict(pid=os.getpid(), build="endpoint-standin"))
         self.seq += 1
         self.p.stdin.write(json.dumps(dict(id=self.seq, op=op, **fields)) + "\n")
         self.p.stdin.flush()
@@ -167,8 +179,14 @@ class Machine(Fixture):
             self.wait(lambda s: s["held"])
             self.ask("release", barrier=self.barrier)
             buf = b""
+            deadline = time.monotonic() + 10
             while b"\n" not in buf.partition(b"\r\n\r\n")[2]:
-                buf += sock.recv(4096)
+                remaining = deadline - time.monotonic()
+                self.assertGreater(remaining, 0, "snapshot read timed out")
+                sock.settimeout(remaining)
+                data = sock.recv(4096)
+                self.assertTrue(data, "bridge closed before the snapshot")
+                buf += data
             self.wait(lambda s: s["snapshots"])
             answer = self.finish()
             self.assertEqual(answer["wireBytes"], len(request) + len(buf))

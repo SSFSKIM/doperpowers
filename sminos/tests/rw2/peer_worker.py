@@ -24,7 +24,7 @@ def wait_for(read):
     return result
 
 
-def main():
+def main(progress):
     # Loaded only by the isolated interpreter in a fresh scratch profile.
     import sminos as s
     import sminos_peer as peer
@@ -66,6 +66,9 @@ def main():
 
     def mark(name):
         marks.append([name, elapsed(start)])
+        if verb == "delivery" and req["kind"] == "deliver":
+            # The separate answer wait can time out after a verified entry.
+            print(json.dumps(evidence()), file=progress, flush=True)
 
     def evidence(**more):
         return dict(barrier=req["barrier"], marks=marks, **more)
@@ -279,11 +282,6 @@ def main():
         if kind == "deliver":
             mark("submitted")
         wait_for(lambda: s.reply_to(sid, mid)[0])
-        if kind == "deliver":
-            mark("entered")
-        elif kind != "return":
-            mark("effect")
-
         inputs = (state / "inputs" / sid).read_bytes()
         entries = [r for r in s.transcript_rows(sid) if r.get("origin", {}).get("kind") == "peer"
                    and ("id=" + mid + "]") in str(r["message"]["content"])]
@@ -294,6 +292,10 @@ def main():
             calls = [json.loads(line)["argv"] for line in (state / "calls.log").read_text().splitlines()]
             diag["resumes"] = sum(c == ["--bg", "--resume", sid] for c in calls)
             check(diag["resumes"] == 1 and s.live_now(sid), "wake-count")
+        if kind == "deliver":
+            mark("entered")
+        elif kind != "return":
+            mark("effect")
         if kind in ("return", "wake"):
             return evidence(diag=diag, inboxBytes=len(inputs), receipt=[mid, sid, "entered"])
         reply = wait_for(lambda: s.reply_to(sid, mid)[1])
@@ -309,6 +311,7 @@ def main():
 
 
 def isolated():
+    progress = sys.stdout
     with contextlib.redirect_stdout(io.StringIO()):
-        result = main()
+        result = main(progress)
     print(json.dumps(result))

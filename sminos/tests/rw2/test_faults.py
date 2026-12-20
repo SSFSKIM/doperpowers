@@ -62,9 +62,13 @@ class Faults(Fixture):
         state = Path(r["cwd"]).parent / "jobs"
         inbox = state / "inputs" / self.engine
         deadline = time.monotonic() + 20
-        while not inbox.exists() and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
+            # The engine opens the capture before flushing a newline-terminated frame.
+            if inbox.exists() and mid.encode() in inbox.read_bytes().rpartition(b"\n")[0]:
+                break
             time.sleep(.05)
-        self.assertTrue(inbox.exists(), "the daemon did not deliver to the woken inbox")
+        else:
+            self.fail("the daemon did not deliver to the woken inbox")
         calls = [json.loads(line)["argv"] for line in (state / "calls.log").read_text().splitlines()]
         self.assertEqual(sum(c == ["--bg", "--resume", self.engine] for c in calls), 1)
         self.assertEqual(inbox.read_bytes().count(mid.encode()), 1)
@@ -120,6 +124,10 @@ class Faults(Fixture):
             rig.listen(root, stack)
             caller = rig.sender.call("spawn", remote=False, alias="caller", task="caller")["sid"]
             rig.mirror(rig.sender, rig.target, caller)
+            from test_spawn import bind_profile, publish
+            rig.sender.call("project", remote=True, org=peer.org(True, str(rig.target.repo)))
+            bind_profile(rig.sender)
+            publish(rig.sender, caller)
 
             def run(profile, *args):
                 cmd = [sys.executable, "-IB", str(Path(__file__).with_name("spawn.py")), *args]

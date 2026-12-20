@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import string
 
-VERSION = "rw-x2.1"
+VERSION = "rw-x2.2"
 SHA256 = "fbe72b48e8a75ba22b82b9f0d7244609be6de28c6e06f7b97edbb03fda09e09f"
 
 

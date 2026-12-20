@@ -1,179 +1,212 @@
-"""Out-of-band observations; never send a control or a mark on the measured socket."""
-import hashlib
+"""Out-of-band observations; never send a control or mark on the measured socket."""
+import collections
 import json
 import os
-import re
+from pathlib import Path
+import sys
 import threading
 import time
-from pathlib import Path
+import uuid
+
+import proof
 
 ROOT = Path(os.environ["RW2_ROOT"])
+completion = threading.local()
+
+
+def mark(sel, stage, value=0, at=None):
+    proof.mark(ROOT, sel, stage, value, at if at is not None else getattr(completion, "at", None))
+
+
+def active(engine, action=None):
+    return proof.select(ROOT, engine, action)
 
 
 def uplink(u):
-    # Observe the socket this generation actually dialled, not a later reading
-    # of rl10.json after a restart. Fail closed on a changed scratch binding.
     dial = u.rl10.Connection.dial
-    send = u.SocketLane.send
+    handshake = u.rl10.Connection.handshake
     serve = u.serve_link
+    send = u.SocketLane.send
+    init_lane = u.SocketLane.__init__
+
+    def init(lane, conn, put, ended):
+        def posted(item):
+            if item[0] == "sent":
+                # The callback runs later on the main loop. The writer
+                # itself timestamps the completed batch before handing it off.
+                at = time.monotonic_ns()
+                for fn in item[1]:
+                    if hasattr(fn, "rw_done"):
+                        fn.rw_done = at
+            return put(item)
+        init_lane(lane, conn, posted, ended)
+
+    if Path(u.rpc.SMINOS_PEER_CLI[-1]).name != "sminos_peer.py":
+        raise RuntimeError("unexpected peer launcher")
+    u.rpc.SMINOS_PEER_CLI = [sys.executable, "-IB", str(Path(__file__).resolve().parents[1] / "peer_launch.py")]
+
+    def connect(where, *args, **kwargs):
+        socket_path = Path(os.environ["RW2_SOCKET"])
+        descriptor = Path(os.environ["SMINOS_RL10"])
+        if Path(where).resolve() != socket_path or descriptor.resolve() != descriptor:
+            raise OSError("not the fixture socket")
+        version = descriptor.stat().st_mtime_ns
+        conn = dial(where, *args, **kwargs)
+        try:
+            data = proof.load(descriptor)
+            if (not data or version != descriptor.stat().st_mtime_ns or proof.peer_pid(conn.sock) != data["pid"]
+                    or Path(data["socket"]).resolve() != socket_path):
+                raise OSError("endpoint replaced")
+            conn.source = dict(version=version, pid=data["pid"], build=data["build"], connection=uuid.uuid4().hex)
+            conn.subs, conn.queue = {}, collections.defaultdict(collections.deque)
+            return conn
+        except BaseException:
+            conn.close()
+            raise
+
+    def checked(conn, *args, **kwargs):
+        welcome = handshake(conn, *args, **kwargs)
+        if welcome.get("build") != conn.source["build"]:
+            raise OSError("wrong endpoint welcome")
+        return welcome
 
     def serving(link, stream, ended, woken):
         stream.conn.provider = link.feed is not None and link.feed.mode == "provider"
-        return serve(link, stream, ended, woken)
-
-    u.serve_link = serving
-    socket_path = Path(os.environ["RW2_SOCKET"])
-
-    def connect(where, *args, **kwargs):
-        if Path(where).resolve() != socket_path:
-            raise OSError("not the fixture socket")
-        version = os.stat(os.environ["SMINOS_RL10"]).st_mtime_ns
-        conn = dial(where, *args, **kwargs)
-        conn.rw_version = version
-        return conn
+        try:
+            return serve(link, stream, ended, woken)
+        finally:
+            if proof.connection(ROOT) == stream.conn.source["connection"]:
+                (ROOT / "connected").unlink(missing_ok=True)
 
     def enqueue(lane, frames, then=None):
-        snapshots = []
+        # Bind before enqueue. A normal return, including a closed lane,
+        # cannot publish a success. Only the production writer can do that.
+        callbacks = []
         for frame in frames:
-            if frame["t"] == "session":
-                msg = frame["message"]
-                if msg["kind"] == "rows":
-                    sel = active(msg["session"], "rows")
-                    if sel and msg["body"]["rows"]:
-                        mark(sel, "snapshot")
-                if msg["kind"] == "snapshot":
-                    sel = live.get(msg["sub"])
-                    mark(sel, "snapshot")
-                    snapshots.append(sel)
-                elif msg["kind"] == "chunk":
-                    sel = active(msg["session"])
-                    if sel and sel["action"] == "overflow":
-                        size = len(json.dumps(msg, separators=(",", ":"), ensure_ascii=False).encode())
-                        overflow(sel, msg["sub"], msg["body"], size)
-                    elif sel and sel["action"] == "stream":
-                        marker(sel, msg["body"], lane.conn.provider)
-                elif msg["kind"] == "row":
-                    sel = active(msg["session"], "subscribe")
-                    if sel and msg["body"]["row"].get("message", {}).get("content") == [{"type": "text", "text": sel["next"]}]:
-                        if lane.conn.provider:
-                            mark(sel, "provider")
-                        mark(sel, "snapshot")
-                elif msg["kind"] == "raised":
-                    sel = active(msg["session"], "request")
-                    if lane.conn.provider:
-                        mark(sel, "provider")
-                    mark(sel, "snapshot")
+            prepare(lane.conn, frame, callbacks)
 
-        if any(f["t"] == "restated" for f in frames):
-            def ready():
-                with (ROOT / "ready").open("a") as file:
-                    print(lane.conn.rw_version, file=file)
+        # Drain only writes before collection, not a future action.
+        if callbacks:
+            path = ROOT / ("write-" + lane.conn.source["connection"] + "-" + uuid.uuid4().hex)
+            path.touch()
+
+        def completed():
+            completion.at = completed.rw_done
+            try:
+                for callback in callbacks:
+                    callback()
+            finally:
+                completion.at = None
+                path.unlink(missing_ok=True)
                 if then:
                     then()
-            return send(lane, frames, ready)
-        result = send(lane, frames, then)
-        for sel in snapshots:
-            mark(sel, "emit")
-        return result
+
+        completed.rw_done = None
+        return send(lane, frames, completed if callbacks else then)
 
     u.rl10.Connection.dial = staticmethod(connect)
+    u.rl10.Connection.handshake = checked
+    u.serve_link = serving
+    u.SocketLane.__init__ = init
     u.SocketLane.send = enqueue
     stages(u)
 
 
-def bridge(b):
-    if "RW2_SOCKET" in os.environ:
-        return
-    # One request per connection. Count actual HTTP framing and bodies, not
-    # just JSON. Exclude the synthetic mod's event posts and decision polls.
-    setup = b._Handler.setup
-    parse = b._Handler.parse_request
-    decide = b.Bridge.decide
-
-    def counting(h):
-        setup(h)
-        h.external = False
-        h.incoming = 0
-        for method in ("read", "readline"):
-            original = getattr(h.rfile, method)
-
-            def count(*args, _read=original, **kwargs):
-                data = _read(*args, **kwargs)
-                if h.external:
-                    mark(active(h.server.bridge.session), "wire", len(data))
-                else:
-                    h.incoming += len(data)
-                return data
-
-            setattr(h.rfile, method, count)
-        write = h.wfile.write
-
-        def output(data):
-            if not h.external:
-                return write(data)
-            sel = active(h.server.bridge.session)
-            kind = None
-            if h.path == "/events" and data.startswith(b"{"):
-                kind = json.loads(data).get("type")
-            view = sel and sel["action"] == "subscribe" and kind == "snapshot"
-            if view:
-                mark(sel, "firstSnapshot")
-                gate(sel)
-            n = write(data)
-            mark(sel, "wire", n)
-            if sel and sel["action"] == "overflow" and kind == "chunk":
-                overflow(sel, id(h), json.loads(data), n)
-            if sel and sel["action"] == "stream" and kind == "chunk":
-                marker(sel, json.loads(data), False)
-            if view or (sel and sel["action"] == "request" and kind == "raised") or (
-                    sel and sel["action"] == "subscribe" and kind == "row-seen"):
-                mark(sel, "snapshot")
-            return n
-
-        h.wfile.write = output
-
-    def request(h):
-        ok = parse(h)
-        if ok and not (h.command == "POST" and h.path == "/events" or "/wait?" in h.path):
-            h.external = True
-            sel = active(h.server.bridge.session)
-            if sel and ((h.path == "/events" and sel["action"] == "subscribe")
-                        or (h.path.startswith("/command") and sel["action"] in ("send", "steer", "interrupt"))
-                        or (h.path.endswith("/decision") and sel["action"] == "decide")):
-                mark(sel, "receive")
-            if sel and sel["action"] == "audit" and h.path.startswith("/command"):
-                mark(sel, "inflight")
-            mark(sel, "wire", h.incoming)
-        return ok
-
-    def decision(bridge, rid, body):
-        code, answer = decide(bridge, rid, body)
-        if code == 200:
-            mark(active(bridge.session, "decide"), "admit")
-        return code, answer
-
-    b._Handler.setup = counting
-    b._Handler.parse_request = request
-    b.Bridge.decide = decision
+def publication(conn, frame):
+    path = ROOT / ("member-" + frame["session"])
+    if frame.get("gone"):
+        path.unlink(missing_ok=True)
+    else:
+        path.write_text(conn.source["connection"])
 
 
-def active(engine, action=None):
-    if not isinstance(engine, str) or not re.fullmatch("[a-f0-9-]{36}", engine):
-        return None
-    try:
-        selection = json.loads((ROOT / ("arm-" + engine)).read_bytes())
-    except FileNotFoundError:
-        return None
-    if selection["engine"] == engine and (not action or action == selection["action"]):
-        return selection
-    return None
+def readers(conn, engine):
+    main = [key for key, state in conn.subs.items()
+            if state["engine"] == engine and not state["agent"] and state["ready"]]
+    proof.write(ROOT / ("readers-" + engine), dict(main=main, connection=conn.source["connection"]))
 
 
-def mark(selection, stage, size=0, at=None):
-    if selection:
-        stamp = at if at is not None else time.monotonic_ns()
-        with (ROOT / selection["trace"]).open("a") as file:
-            print(stamp, stage, size, file=file)
+def has_position(sel, rows):
+    if not sel.get("continuity"):
+        return True
+    expected = proof.load(ROOT / (sel["trace"] + ".position"))
+    return bool(expected and any(row.get("uuid") == expected and
+                                 row.get("message", {}).get("content") == [{"type": "text", "text": sel["next"]}]
+                                 for row in rows))
+
+
+def output(sel, provider):
+    if provider:
+        mark(sel, "provider")
+    mark(sel, "snapshot")
+    mark(sel, "emit")
+
+
+def notice(engine, requests):
+    sel = active(engine, "request")
+    if sel:
+        rid = proof.load(ROOT / (sel["trace"] + ".request"))
+        if rid and any(r.get("request") == rid and r.get("session", engine) == engine for r in requests):
+            return sel
+
+
+def prepare(conn, frame, done):
+    kind = frame.get("t")
+    source = conn.source["connection"]
+    if kind == "restated":
+        done.append(lambda: proof.write(ROOT / "connected", conn.source))
+    elif kind == "member" and proof.safe(frame.get("session")):
+        done.append(lambda: publication(conn, frame))
+    elif kind == "pending":
+        for item in frame["raised"]:
+            sel = notice(item.get("session"), [item])
+            if sel:
+                done.append(lambda s=sel: output(dict(s, source=source), conn.provider))
+    elif kind == "session":
+        msg = frame["message"]
+        sub, event, engine = msg.get("sub"), msg["kind"], msg.get("session")
+        if not proof.safe(engine):
+            return
+        body = msg["body"]
+        if event == "raised":
+            sel = notice(engine, [body])
+            if sel:
+                done.append(lambda: output(dict(sel, source=source), conn.provider))
+            return
+        reader = conn.subs.get(sub)
+        if not reader or reader["engine"] != engine:
+            return
+        if event == "snapshot":
+            def opened():
+                if conn.subs.get(sub) is reader:
+                    reader["ready"] = True
+                    readers(conn, engine)
+            done.append(opened)
+            sel = reader["arm"]
+            if sel and has_position(sel, body["rows"]):
+                done.append(lambda: output(sel, conn.provider))
+        elif event == "end":
+            conn.subs.pop(sub, None)
+            readers(conn, engine)
+        elif event == "rows":
+            pending = reader["pages"].get(body.get("before"))
+            sel = pending.popleft() if pending else None
+            if sel and body["rows"]:
+                done.append(lambda: output(sel, conn.provider))
+        elif event in ("row", "chunk") and reader["ready"] and not reader["agent"]:
+            sel = active(engine)
+            if not sel:
+                return
+            selected = sel.get("reader") == sub and sel.get("connection") == source
+            same_arm = sel["trace"] == (reader["arm"] or {}).get("trace")
+            if event == "row" and sel.get("continuity") and (selected or same_arm) and has_position(sel, [body["row"]]):
+                done.append(lambda: output(dict(sel, source=source), conn.provider))
+            if event == "chunk" and selected:
+                if sel["action"] == "overflow":
+                    size = len(json.dumps(msg, separators=(",", ":"), ensure_ascii=False).encode())
+                    done.append(lambda: overflow(sel, sub, body, size))
+                elif sel["action"] == "stream" and body.get("chunkIndex") in sel["markers"]:
+                    done.append(lambda: marker(sel, body, conn.provider))
 
 
 bursts = {}
@@ -212,23 +245,78 @@ def gate(selection):
                 time.sleep(.005)
 
 
-# Keys are private subscription ids. A child and its parent can have
-# simultaneous readers; bind the response to the request seen at intake.
-live = {}
-sessions = {}
+def parsed(frame):
+    """Only parse enough to observe. Malformed inputs stay production's to reject."""
+    if not isinstance(frame, dict):
+        return
+    kind = frame.get("t")
+    if kind == "rpc":
+        rpc = frame.get("rpc")
+        if not isinstance(rpc, dict) or not isinstance(rpc.get("args"), dict):
+            return
+        if not proof.safe(rpc["args"].get("session")) or not isinstance(rpc.get("rpc"), str):
+            return
+        op = rpc.get("opId") or rpc.get("nonce")
+        if isinstance(op, str) and op and not rpc.get("peer") and isinstance(rpc.get("nonce"), str):
+            return kind, op, rpc["nonce"]
+    sub = frame.get("sub")
+    if not isinstance(sub, str) or not sub:
+        return
+    if kind == "subscribe" and proof.safe(frame.get("session")) and isinstance(frame.get("agentId"), (str, type(None))):
+        return kind, sub
+    if kind == "rows" and isinstance(frame.get("before"), str) and type(frame.get("limit")) is int:
+        return kind, sub, frame["before"], frame["limit"]
+    if kind == "unsubscribe":
+        return kind, sub
 
 
-def target(frame):
-    if frame.get("t") == "subscribe":
-        sel = active(frame.get("session"), "subscribe")
-        if sel and frame.get("agentId") == sel.get("agent"):
-            return sel
-    if frame.get("t") == "rows":
-        return active(sessions.get(frame.get("sub")), "rows")
-    if frame.get("t") == "rpc":
-        rpc = frame["rpc"]
-        sid = rpc["args"].get("session")
-        return active(sid, rpc["rpc"]) or active(sid, "audit")
+def operation(rpc, op):
+    args = rpc["args"]
+    engine = args["session"]
+    # Even unarmed commands consume their ID, across uplink replacement.
+    fresh = proof.write(ROOT / ("seen-" + proof.digest(op)), True, once=True)
+    sel = active(engine)
+    if not sel or sel["action"] == "audit":
+        return sel
+    if not fresh or rpc["rpc"] != sel["action"] or sel.get("op") not in (None, op):
+        return
+    context = rpc.get("context")
+    if not isinstance(context, dict) or context.get("launch") != sel["launch"] or context.get("session") != engine:
+        return
+    if rpc["rpc"] in ("send", "steer") and args.get("text") not in (sel["marker"], sel["marker"][:-1]):
+        return
+    if rpc["rpc"] == "decide" and (not isinstance(args.get("digest"), dict) or
+                                    args["digest"].get("request") != sel["request"]):
+        return
+    if proof.reserve(ROOT, sel, "op", op):
+        return sel
+
+
+def intake(conn, key, frame, at):
+    kind, identity = key[:2]
+    sel = work = None
+    if kind == "rpc":
+        work = proof.begin(ROOT, frame["rpc"]["args"]["session"])
+        sel = operation(frame["rpc"], identity)
+    elif kind == "subscribe":
+        sel = active(frame["session"], "subscribe")
+        if sel and (frame.get("agentId") != sel.get("agent") or sel.get("sub") not in (None, identity)):
+            sel = None
+    elif kind == "rows":
+        reader = conn.subs.get(identity)
+        if reader and not reader["agent"]:
+            sel = active(reader["engine"], "rows")
+            if sel and (sel.get("reader") != identity or sel.get("connection") != conn.source["connection"]):
+                sel = None
+    if sel:
+        sel = dict(sel, source=conn.source["connection"])
+        if kind == "subscribe":
+            # Keep counting every actual range even if the action can
+            # no longer be attributed to one live reader.
+            proof.reserve(ROOT, sel, "selected-" + sel["source"], identity)
+        mark(sel, "receive", at=at)
+        mark(sel, "socketRead", at=at)
+    conn.queue[key].append((sel, work))
 
 
 def stages(u):
@@ -240,42 +328,76 @@ def stages(u):
     ask = u.plane.Subscription.ask
     claim = u.rpc.Ledger.claim
     page = u.plane.Subscription.page
+    run = u.rpc.Rpcs.run
+    local = threading.local()
+    inflight = {}
 
     def received(conn, *args, **kwargs):
         raw = read(conn, *args, **kwargs)
         if raw and threading.current_thread().name == "rl10-reader":
             at = time.monotonic_ns()
             try:
-                sel = target(json.loads(raw))
-            except (ValueError, KeyError, AttributeError, TypeError):
-                return raw  # leave the product's own rejection untouched
-            if sel:
-                mark(sel, "receive", at=at)
-                mark(sel, "socketRead", at=at)
+                frame = json.loads(raw)
+            except ValueError:
+                return raw
+            key = parsed(frame)
+            if key:
+                intake(conn, key, frame, at)
         return raw
 
     def handler(link, frame, stream):
-        sel = target(frame)
-        sub = frame.get("sub")
-        if frame.get("t") == "subscribe":
-            sessions[sub] = frame.get("session")
-            live[sub] = sel
-        if frame.get("t") == "unsubscribe":
-            sessions.pop(sub, None)
-            live.pop(sub, None)
+        key = parsed(frame)
+        conn = stream.conn
+        if not key or not conn.queue.get(key):
+            return dispatch(link, frame, stream)
+        sel, work = conn.queue[key].popleft()
+        kind, identity = key[:2]
+        if kind == "subscribe":
+            conn.subs[identity] = dict(engine=frame["session"], agent=frame.get("agentId"), ready=False,
+                                       arm=sel, pages=collections.defaultdict(collections.deque))
+            readers(conn, frame["session"])
+        elif kind == "unsubscribe":
+            old = conn.subs.pop(identity, None)
+            if old:
+                readers(conn, old["engine"])
+        elif kind == "rows" and identity in conn.subs:
+            conn.subs[identity]["pages"][key[2]].append(sel)
         if sel:
             if "dispatch" in sel["delay"]:
                 time.sleep(sel["delay"]["dispatch"])
             mark(sel, "dispatch")
-            if link.feed is not None and link.feed.mode == "provider":
+            if conn.provider:
                 mark(sel, "provider")
+        if work and identity not in inflight:
+            inflight[identity] = (sel, work)
+        local.reader = sel
         try:
-            local.reader = sel if frame.get("t") == "subscribe" else None
             return dispatch(link, frame, stream)
         finally:
             local.reader = None
+            if work:
+                # A duplicate/refused call started no worker. Keep the
+                # original intake live until its actual worker finishes.
+                held = inflight.get(identity)
+                if held and held[1] == work and identity not in link.rpcs.flight:
+                    inflight.pop(identity, None)
+                    proof.end(work)
+                elif not held or held[1] != work:
+                    proof.end(work)
 
-    local = threading.local()
+    def worker(rpcs, rpc, facts):
+        key = u.rpc.op_of(rpc)
+        try:
+            return run(rpcs, rpc, facts)
+        finally:
+            proof.end(inflight.pop(key, (None, None))[1])
+
+    def admitted(ledger, op, entry):
+        took = claim(ledger, op, entry)
+        sel = inflight.get(op, (None,))[0]
+        if took and sel and entry.get("session") == sel["engine"] and entry.get("rpc") == sel["action"]:
+            mark(sel, "admit")
+        return took
 
     def created(reader, *args, **kwargs):
         init(reader, *args, **kwargs)
@@ -303,32 +425,32 @@ def stages(u):
         return put(reader, item)
 
     def acquire(sub, path, work):
-        if sub.n is None:
-            sel = live.get(sub.sub)
-            mark(sel, "read")
+        sel = getattr(sub.reader, "selection", None) if sub.n is None else getattr(local, "page", None)
+        if not sel:
+            return ask(sub, path, work)
+        mark(sel, "read")
 
-            def measured(t):
-                answer = work(t)
-                mark(sel, "build")
-                return answer
+        def measured(t):
+            answer = work(t)
+            kind, value = answer
+            if kind in ("built", "page"):
+                rows = value.shown if kind == "built" else value["rows"]
+                key = (sub.session, sub.agent, tuple(row["uuid"] for row in rows))
+                mark(sel, "range", int(proof.digest(key)[:16], 16))
+            mark(sel, "build")
+            return answer
 
-            return ask(sub, path, measured)
-        return ask(sub, path, work)
+        return ask(sub, path, measured)
 
     def older(subscription, before, limit):
-        sel = active(subscription.session, "rows")
-        if sel:
-            key = hashlib.sha256(f"{before}:{limit}".encode()).digest()
-            mark(sel, "range", int.from_bytes(key[:8], "big"))
-            if subscription.bridged and not subscription.ended:
-                mark(sel, "bridged")
-        return page(subscription, before, limit)
-
-    def admitted(ledger, op, entry):
-        took = claim(ledger, op, entry)
-        if took and entry.get("rpc"):
-            mark(active(entry["session"], entry["rpc"]), "admit")
-        return took
+        sel = getattr(local, "reader", None)
+        if sel and subscription.bridged and not subscription.ended:
+            mark(sel, "bridged")
+        local.page = sel
+        try:
+            return page(subscription, before, limit)
+        finally:
+            local.page = None
 
     u.rl10.Connection.read_line = received
     u.Link.dispatch = handler
@@ -338,3 +460,136 @@ def stages(u):
     u.plane.Subscription.ask = acquire
     u.plane.Subscription.page = older
     u.rpc.Ledger.claim = admitted
+    u.rpc.Rpcs.run = worker
+
+
+def bridge(b):
+    # A request's lifetime and the command's lifetime differ: a client
+    # timeout cannot clear the outstanding mod work before its result.
+    remote = "RW2_SOCKET" in os.environ
+    setup, parse, finish = b._Handler.setup, b._Handler.parse_request, b._Handler.finish
+    init, emit, apply = b.Bridge.__init__, b.Bridge.emit, b.Bridge._apply
+    context = threading.local()
+    pending = {}
+
+    def created(bridge, *args, **kwargs):
+        init(bridge, *args, **kwargs)
+        notify = bridge.changed.notify_all
+
+        def published():
+            # Bridge.decide publishes 'decided' under this same lock. The
+            # polling mod must not run before the admission witness.
+            sel = getattr(context, "arm", None)
+            if sel and not remote and sel["action"] == "decide":
+                rid = sel["request"]
+                if (bridge.pending.get(rid) or {}).get("decided"):
+                    mark(sel, "admit")
+            return notify()
+
+        bridge.changed.notify_all = published
+
+    def send(bridge, line):
+        action = {"deliver": "send", "steer": "steer", "interrupt": "interrupt"}.get(line.get("op"))
+        if action and isinstance(line.get("id"), str):
+            cid = line["id"]
+            pending[cid] = proof.begin(ROOT, bridge.session)
+            sel = getattr(context, "arm", None)
+            if sel and sel["action"] == action:
+                op = proof.load(ROOT / (sel["trace"] + ".op"))
+                if not remote or op and (action == "interrupt" or line.get("rpc") == op):
+                    proof.reserve(ROOT, sel, "command", cid)
+        return emit(bridge, line)
+
+    def result(bridge, event, *args, **kwargs):
+        answer = apply(bridge, event, *args, **kwargs)
+        if event.get("type") == "result":
+            proof.end(pending.pop(event.get("id"), None))
+        return answer
+
+    def counting(h):
+        setup(h)
+        h.external = False
+        h.incoming, h.work, h.viewer = 0, None, None
+        if remote:
+            return
+        for method in ("read", "readline"):
+            original = getattr(h.rfile, method)
+
+            def count(*args, _read=original, **kwargs):
+                data = _read(*args, **kwargs)
+                if h.external:
+                    mark(active(h.server.bridge.session), "wire", len(data))
+                else:
+                    h.incoming += len(data)
+                return data
+
+            setattr(h.rfile, method, count)
+        write = h.wfile.write
+
+        def sent(data):
+            if not h.external:
+                return write(data)
+            engine = h.server.bridge.session
+            sel = active(engine)
+            item = json.loads(data) if h.path == "/events" and data.startswith(b"{") else {}
+            kind = item.get("type")
+            if kind == "snapshot":
+                sel = context.arm if context.arm and context.arm["action"] == "subscribe" else sel
+                if sel and sel["action"] == "subscribe" and not sel.get("disk"):
+                    mark(sel, "firstSnapshot")
+                    gate(sel)
+            n = write(data)
+            mark(sel, "wire", n)
+            if not sel or not kind:
+                return n
+            if kind == "chunk" and sel.get("reader") == h.key:
+                if sel["action"] == "stream":
+                    marker(sel, item, False)
+                elif sel["action"] == "overflow":
+                    overflow(sel, h.key, item, n)
+            if sel["action"] == "request" and kind in ("snapshot", "raised"):
+                if notice(engine, [item] if kind == "raised" else item["pending"]):
+                    mark(sel, "snapshot")
+            if sel["action"] == "subscribe" and not sel.get("disk"):
+                uid = proof.load(ROOT / (sel["trace"] + ".position"))
+                if sel.get("continuity"):
+                    if uid and ((kind == "row-seen" and item.get("uuid") == uid) or
+                                (kind == "snapshot" and item.get("cut", {}).get("main") == uid)):
+                        mark(sel, "snapshot")
+                elif kind == "snapshot" and sel == context.arm:
+                    mark(sel, "snapshot")
+            return n
+
+        h.wfile.write = sent
+
+    def request(h):
+        ok = parse(h)
+        if ok and not (h.command == "POST" and h.path == "/events" or "/wait?" in h.path):
+            engine = h.server.bridge.session
+            h.external = True
+            sel = context.arm = active(engine)
+            if h.path.startswith("/command") or h.path.endswith("/decision"):
+                h.work = proof.begin(ROOT, engine)
+                if sel and sel["action"] == "audit":
+                    mark(sel, "inflight")
+            if not remote:
+                if h.path == "/events":
+                    h.key = uuid.uuid4().hex
+                    h.viewer = ROOT / f"viewer-{engine}-{h.key}"
+                    h.viewer.touch()
+                if sel and ((h.path == "/events" and sel["action"] == "subscribe" and not sel.get("disk"))
+                            or (h.path.startswith("/command") and sel["action"] in ("send", "steer", "interrupt"))
+                            or (sel["action"] == "decide" and h.path == f"/requests/{sel['request']}/decision")):
+                    mark(sel, "receive")
+                mark(sel, "wire", h.incoming)
+        return ok
+
+    def closed(h):
+        try:
+            finish(h)
+        finally:
+            proof.end(h.work)
+            proof.end(h.viewer)
+
+    b._Handler.setup, b._Handler.parse_request, b._Handler.finish = counting, request, closed
+    b.Bridge.__init__, b.Bridge.emit, b.Bridge._apply = created, send, result

@@ -5,6 +5,7 @@ import time
 import uuid
 
 import contract
+from observe import proof
 
 VIEWS = ("upgrade", "rollback", "child", "open", "launch", "reopen", "cold-small", "cold-long", "switch", "reattach", "short-drop", "long-drop")
 ACTIONS = {**dict.fromkeys(VIEWS, "subscribe"), "older": "rows", "search": "rows", "wake-attention": "request",
@@ -15,7 +16,7 @@ STAGES = ("receive", "socketRead", "dispatch", "bridgeConnect", "firstSnapshot",
 
 
 class Attempt:
-    def __init__(self, machine, terminal, barrier, hold):
+    def __init__(self, machine, terminal, barrier, hold, op_id=None, sub=None):
         row, ordinal = contract.trial(barrier)
         owner, name = row["scene"]["id"].split("/")
         scene = name.removesuffix("-bulk")
@@ -31,17 +32,27 @@ class Attempt:
             raise ValueError("wrong-target")
         self.barrier, self.row, self.terminal = barrier, row, terminal
         self.endpoint, self.remote = machine.endpoint, machine.remote
+        self.machine = machine
+        self.action = action
+        self.continuity = scene in ("launch", "reopen", "switch", "reattach", "short-drop", "long-drop",
+                                    "upgrade", "rollback")
+        self.disk = not self.remote and scene in ("child", "older", "search")
         self.path = machine.root / uuid.uuid4().hex
         self.arm = machine.root / ("arm-" + terminal.engine)
         self.lock = self.path.with_suffix(".hold")
         self.path.touch()
+        self.offset = terminal.path.stat().st_size
         self.selection = dict(engine=terminal.engine, action=action, trace=self.path.name, hold=hold,
-                              next=contract.record(ordinal, terminal.count), delay=machine.delays.pop(terminal.engine, {}))
+                              op=op_id, sub=sub, marker=terminal.marker, launch=terminal.launch,
+                              request=terminal.request_id, disk=self.disk, continuity=self.continuity,
+                              next=contract.record(ordinal, terminal.count), delay=machine.delays.pop(terminal.engine, {}),
+                              **machine.reader(terminal.engine, sub))
         if scene == "child":
             self.selection["agent"] = terminal.child_id
         if action == "audit":
-            self.machine = machine
             self.before = self.history()
+        elif action == "request" and terminal.request_id:
+            proof.reserve(machine.root, self.selection, "request", terminal.request_id)
         if hold == "snapshot":
             self.lock.touch()
         terminal.arm("reply" if hold == "reply" else None)
@@ -51,32 +62,103 @@ class Attempt:
         self.released = False
 
     def local(self, event, facts):
-        with self.path.open("a") as f:
-            if event == "entered" and facts["action"] != self.selection["action"]:
-                print(time.monotonic_ns(), "mismatch", 0, file=f)
-            print(time.monotonic_ns(), event, int(facts.get("normalized", False)), file=f)
+        if event in ("position", "request"):
+            value = facts.get("uuid") or facts["id"]
+            if proof.reserve(self.machine.root, self.selection, event, value) and event == "request":
+                self.selection["request"] = value
+                proof.write(self.arm, self.selection)
+            return
+        if event == "answered" and getattr(self.terminal.context, "request", None) != self.selection["request"]:
+            self.local("ambiguous", {})
+            return
+        if event in ("admitted", "entered", "held", "interrupted") and self.action != "audit":
+            cmd = getattr(self.terminal.context, "command", None) or {}
+            selected = proof.load(self.path.with_suffix(".command"))
+            if (not selected or selected != cmd.get("id")
+                    or event == "entered" and facts["action"] != self.action):
+                self.local("ambiguous", {})
+                if event == "entered":
+                    self.local("unexpected", facts)
+                return
+        proof.mark(self.machine.root, self.selection, event, int(facts.get("normalized", False)))
 
     def release(self):
         self.lock.unlink(missing_ok=True)
-        self.terminal.release()
-        self.released = True
+        try:
+            self.terminal.release()
+            self.released = True
+        except Exception:
+            self.local("error", {})
+
+    def abandon(self):
+        self.lock.unlink(missing_ok=True)
+        self.arm.unlink(missing_ok=True)
+        self.terminal.release(abandon=True)
 
     def events(self):
-        return sorted((int(t), name, int(n)) for t, name, n in
-                      (line.split() for line in self.path.read_text().splitlines()))
+        out = []
+        current = self.machine.connection
+        # Cross-generation effects are valid only for the selected operation.
+        bound = proof.load(self.path.with_suffix(".op"))
+        for line in self.path.read_text().splitlines():
+            t, name, n, *source = line.split()
+            if not source or source[0] == current or bound:
+                out.append((int(t), name, int(n)))
+        return sorted(out)
+
+    def fault(self, names):
+        if "error" in names or self.terminal.cancelled and not hasattr(self.terminal, "stopped_at"):
+            return "witness"
+        if "ambiguous" in names or self.selection.get("ambiguous") and (
+                self.continuity or self.action == "rows" or self.disk):
+            return "ambiguous"
+        if self.remote and proof.connection(self.machine.root) != self.machine.connection:
+            return "generation"
+        return None
 
     def status(self):
         events = self.events()
         names = [name for _, name, _ in events]
-        if "error" in names:
-            raise ValueError("failed-witness")
-        return dict(barrier=self.barrier, held="held" in names and not self.released,
-                    entered=names.count("entered"), snapshots=names.count("snapshot"),
-                    normalized=sum(n for _, name, n in events if name == "entered"))
+        return dict(barrier=self.barrier, held="held" in names and not self.released, fault=self.fault(names),
+                    entered=names.count("entered") + names.count("unexpected"), snapshots=names.count("snapshot"),
+                    normalized=sum(n for _, name, n in events if name in ("entered", "unexpected")))
+
+    def final(self):
+        # Read back the append-only target after the last status poll.
+        # Never count record zero from the original history.
+        marker, prefix = self.terminal.marker, "[sminos steer from human]\n"
+        entered = normalized = 0
+        fault = self.status()["fault"]
+        try:
+            with self.terminal.path.open("rb") as rows:
+                if rows.seek(0, 2) < self.offset:
+                    raise ValueError("history-replaced")
+                rows.seek(self.offset)
+                for line in rows:
+                    row = json.loads(line)
+                    if row.get("type") != "user" or row.get("sessionId") != self.terminal.engine:
+                        continue
+                    content = row["message"]["content"]
+                    if isinstance(content, list):
+                        if len(content) != 1 or not content[0].get("text", "").startswith(prefix):
+                            continue
+                        content = content[0]["text"][len(prefix):]
+                    if content in (marker, marker[:-1]):
+                        entered += 1
+                        normalized += int(content != marker)
+        except (OSError, ValueError, KeyError):
+            fault = "witness"
+        if self.status()["held"] and fault is None:
+            fault = "witness"
+        if entered > 1:
+            fault = "ambiguous"
+        return dict(entered=entered, normalized=normalized, fault=fault)
 
     def history(self):
         # Compare the entire synthetic transcript, not the presence of a
         # marker (it already occurs at the start of the original history).
+        if proof.busy(self.machine.root, self.terminal.engine):
+            return None
         digest = hashlib.sha256(self.terminal.path.read_bytes()).digest()
         ledger = self.machine.home / "daemon/rpcs.json"
         entries = json.loads(ledger.read_bytes()) if ledger.exists() else {}
@@ -90,9 +172,8 @@ class Attempt:
         # outcome did not arrive is outstanding work at the host.
         start = time.monotonic_ns()
         after = self.history()
-        self.arm.unlink()
         events = self.events()
-        clean = (after and after == self.before and self.terminal.proc.poll() is None
+        clean = (after and after == self.before and not proof.busy(self.machine.root, self.terminal.engine) and self.terminal.proc.poll() is None
                  and not self.terminal.held and not any(event in ("receive", "admitted", "entered", "error", "inflight")
                                                         for _, event, _ in events))
         marks = [["audit", 0]]
@@ -132,17 +213,19 @@ class Attempt:
                 result = effect
             if event in STAGES and (event == "receive" or "receive" in marks):
                 marks.setdefault(event, stamp)
-        if "error" in names or "mismatch" in names or "held" in names and not self.released:
+        if self.fault(names) or "held" in names and not self.released:
             result = "failed"
         hops = dict.fromkeys(("endpoint", "daemon", "uplink", "inbox"), "na")
         hops["bridge"] = "real" if set(names).intersection(
             ("firstSnapshot", "admitted", "raised", "answered", "interrupted", "update", "bridged")) else "skipped"
+        if self.disk and self.machine.reader(self.terminal.engine).get("reader"):
+            hops["bridge"] = "real"
         if self.remote:
             hops.update(endpoint=self.endpoint, daemon="real" if "provider" in names else "skipped",
                         uplink="real" if "dispatch" in marks or "snapshot" in marks else "skipped")
         ranges = [n for _, event, n in events if event == "range"]
-        reads = names.count("read") + len(ranges)
-        repeated = max(0, names.count("read") - 1) + len(ranges) - len(set(ranges))
+        reads = len(ranges)
+        repeated = len(ranges) - len(set(ranges))
         start = marks.get("receive", 0)
         times = [[k, (t - start + 999999) // 1000000] for k, t in marks.items()]
         answer = dict(barrier=self.barrier, clock="host", owner=self.row["scene"]["owner"], marks=times, result=result,

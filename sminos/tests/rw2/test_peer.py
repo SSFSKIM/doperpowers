@@ -95,6 +95,29 @@ class Journeys(unittest.TestCase):
         self.assertEqual(result["executor"]["marks"], [])
         self.assertEqual(result["executor"]["result"], "unknown")
 
+    def test_failed_delivery_keeps_only_verified_target_milestones(self):
+        original = peer.Profile.call
+
+        def fault(profile, verb, **fields):
+            if verb == "delivery" and fields["kind"] == "deliver":
+                if stage == "entered":
+                    (profile.engine / "no-reply").touch()
+                else:
+                    # The transcript will have the frame, but the inbox is ambiguous.
+                    inputs = profile.engine / "inputs"
+                    inputs.mkdir(exist_ok=True)
+                    (inputs / fields["sid"]).write_text(fields["mid"] + "\n")
+            return original(profile, verb, **fields)
+
+        for stage in ("submitted", "entered"):
+            with self.subTest(stage=stage), patch.object(peer.Profile, "call", fault):
+                result = peer.run("5" * 32 + ":peer/deliver:local#0")
+                self.assertEqual(result["outcome"], "failed")
+                self.assertEqual((result["sender"]["result"], result["sender"]["marks"]), ("unknown", []))
+                expected = ["receive", "admit", "submitted"] + (["entered"] if stage == "entered" else [])
+                host = result["executor"]
+                self.assertEqual(([name for name, _ in host["marks"]], host["result"]), (expected, stage))
+
     def test_cannot_price_native_peer_open(self):
         with self.assertRaises(ValueError):
             peer.run("5" * 32 + ":peer/open:local#0")

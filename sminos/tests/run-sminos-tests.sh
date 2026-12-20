@@ -414,9 +414,9 @@ SMINOS_PART="${SMINOS_PART:-all}"
 case "$SMINOS_PART" in all | core | suites | suites-a | suites-b | suites-c | suites-d | channels) ;; *)
   echo "SMINOS_PART is all, core, suites, suites-a, suites-b, suites-c, suites-d or channels" >&2; exit 2 ;; esac
 run_suites_a() {
-  if (cd "$SCRIPT_DIR/rw2" && python3 -B -m unittest test_contract test_terminal test_pace); then
-    pass "RW2: test_contract test_terminal test_pace"
-  else fail "RW2: test_contract test_terminal test_pace"; fi
+  if (cd "$SCRIPT_DIR/rw2" && python3 -B -m unittest test_contract test_terminal test_pace test_cleanup); then
+    pass "RW2: test_contract test_terminal test_pace test_cleanup"
+  else fail "RW2: test_contract test_terminal test_pace test_cleanup"; fi
   if python3 "$SCRIPT_DIR/test_tui_pending_send.py"; then pass "pending TUI sends survive stopped folding (test_tui_pending_send.py)"; else
     fail "pending TUI sends survive stopped folding (test_tui_pending_send.py)"; fi
   if python3 "$SCRIPT_DIR/test_list_fold.py"; then pass "stopped members fold only in text views (test_list_fold.py)"; else
@@ -477,9 +477,9 @@ run_suites_a() {
     fail "the bridge child on events: no idle wakeups, the dialog's observation bound to its dialog, the pushed status line (test_bridge_events.py)"; fi
 }
 run_suites_b() {
-  if (cd "$SCRIPT_DIR/rw2" && python3 -B -m unittest test_producer); then
-    pass "RW2: test_producer"
-  else fail "RW2: test_producer"; fi
+  if (cd "$SCRIPT_DIR/rw2" && python3 -B -m unittest test_producer test_observer); then
+    pass "RW2: test_producer test_observer"
+  else fail "RW2: test_producer test_observer"; fi
   # The child's gate client on MAWS's holder socket and its relay to the mod (O12 M4a), O16's fixture replayed at the
   # child; what only the fix-wave host can show it prints as PENDING.
   if python3 -B "$SCRIPT_DIR/test_holder.py"; then
@@ -545,9 +545,9 @@ run_suites_b() {
   done < <(python3 -B "$SCRIPT_DIR/rl10_conformance.py" "$PLUGIN_ROOT/skills/sminos/scripts" "$SCRIPT_DIR/rl10-conversation.json" 2>&1)
 }
 run_suites_c() {
-  if (cd "$SCRIPT_DIR/rw2" && python3 -B -m unittest test_peer); then
-    pass "RW2: test_peer"
-  else fail "RW2: test_peer"; fi
+  if (cd "$SCRIPT_DIR/rw2" && python3 -B -m unittest test_peer test_spawn); then
+    pass "RW2: test_peer test_spawn"
+  else fail "RW2: test_peer test_spawn"; fi
   if python3 -B "$SCRIPT_DIR/test_worktrees.py"; then pass "managed worktrees (test_worktrees.py)"; else
     fail "managed worktrees (test_worktrees.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_cli_cleanup.py"; then pass "thread CLI contracts (test_cli_cleanup.py)"; else

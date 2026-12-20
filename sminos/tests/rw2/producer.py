@@ -1,9 +1,8 @@
-"""Private rw-x2.1 JSONL controller. One scratch machine per process."""
+"""Private rw-x2.2 JSONL controller. One scratch machine per process."""
 import json
 import os
 from pathlib import Path
 import re
-import signal
 import subprocess
 import sys
 import tempfile
@@ -11,10 +10,13 @@ import time
 import uuid
 
 import contract
+import runner
+from observe import proof
 from attempt import Attempt
 from terminal import Terminal
 from pace import Stream
 
+MISSING = object()
 HERE = Path(__file__).resolve().parent
 TESTS = HERE.parent
 SCRIPTS = TESTS.parent / "skills/sminos/scripts"
@@ -53,7 +55,12 @@ class Producer:
         self.endpoint = "na"
         self.used = set()
 
-    def start(self, version, catalog, sminosHome, userData, claudeConfigDir, rl10Path, machine, member, peerTarget=None):
+    def start(self, **fields):
+        require(not self.temp, "already-started")
+        with runner.rollback(self.close):
+            return self._start(**fields)
+
+    def _start(self, version, catalog, sminosHome, userData, claudeConfigDir, rl10Path, machine, member, peerTarget=None, endpoint=None):
         require(not self.temp and version == contract.VERSION, "wrong-version")
         contract.validate(catalog)
         self.home = scratch(sminosHome)
@@ -64,6 +71,8 @@ class Producer:
                 "unsafe-link")
         require(isinstance(machine, str) and re.fullmatch(r"[\w.-]+", machine))
         self.remote = rl10Path is not None
+        self.owner = member
+        self.connection = None
         require(self.remote == bool(member) and (self.remote or member is None))
         self.peer_target = peerTarget
         if peerTarget is not None:
@@ -73,8 +82,8 @@ class Producer:
         if self.remote:
             self.rl10 = user / "mawsd/endpoint/rl10.json"
             require(Path(rl10Path).resolve() == self.rl10 and self.rl10.is_file(), "wrong-binding")
-            data = json.loads(self.rl10.read_bytes())
-            self.endpoint = "standin" if data["build"] == "endpoint-standin" else "real"
+            data = self.binding(endpoint)
+            self.endpoint = "standin" if endpoint["build"] == "endpoint-standin" else "real"
             sock = Path(data["socket"]).resolve()
             require(sock == self.rl10.with_suffix(".sock") and sock.is_socket(), "wrong-socket")
         self.temp = tempfile.TemporaryDirectory(prefix="rw2-", dir="/tmp")
@@ -103,31 +112,72 @@ class Producer:
             self.daemon = subprocess.Popen([*CLI, "daemon", "run"], start_new_session=True,
                                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                            stderr=subprocess.DEVNULL, env=self.env, cwd=self.cwd)
-            self.reconnected(0)
+            self.reconnected(0, endpoint)
             identity = json.loads((self.home / "daemon/identity.json").read_bytes())
             require(identity["name"] == machine, "wrong-machine")
             if peerTarget:
                 require(identity["org"] == peerTarget["org"] and identity["ref"] != peerTarget["ref"],
                         "wrong-enrollment")
-                self.identity = identity
+            self.identity = identity
         self.run([*CLI, "project", "init", "--name", "workstation"] + (["--hub"] if self.remote else []))
         self.project = json.loads((self.cwd / ".smns").read_bytes())["project"]
+        if self.remote:
+            self.pin()
         return dict(version=contract.VERSION, generation=self.generation, cwd=str(self.cwd), project=self.project)
 
     def run(self, args):
-        return subprocess.run(args, env=self.env, cwd=self.cwd, stdin=subprocess.DEVNULL,
+        return runner.run(args, env=self.env, cwd=self.cwd, stdin=subprocess.DEVNULL,
                               capture_output=True, check=True, timeout=15)
 
-    def reconnected(self, generation):
+    def binding(self, endpoint):
+        require(isinstance(endpoint, dict) and type(endpoint.get("pid")) is int
+                and endpoint["pid"] > 1 and isinstance(endpoint.get("build"), str)
+                and (endpoint["build"] == "endpoint-standin" or re.fullmatch("[0-9a-f]{16}", endpoint["build"])),
+                "unverified-endpoint")
+        require(self.rl10.resolve() == self.rl10, "wrong-binding")
+        data = json.loads(self.rl10.read_bytes())
+        require(all(data[k] == endpoint[k] for k in ("pid", "build"))
+                and Path(data["socket"]).resolve() == self.rl10.with_suffix(".sock"), "wrong-endpoint")
+        return data
+
+    def pin(self):
+        from peer_guard import bind
+        bind(self.root, self.identity, self.version, self.project, self.endpoint, self.env, self.owner)
+
+    def drain(self):
+        # An endpoint can see the bytes before the uplink loop handles the
+        # successful-write callback. Wait off the measured path for its proof.
+        if self.connection:
+            writes = list(self.root.glob("write-" + self.connection + "-*"))
+            until = time.monotonic() + 1
+            while any(path.exists() for path in writes) and time.monotonic() < until:
+                time.sleep(.002)
+
+    def reader(self, engine, wanted=None):
+        self.drain()
+        return proof.reader(self.root, engine, self.connection, wanted)
+
+    def reconnected(self, generation, endpoint):
         require(self.daemon and generation == self.generation, "wrong-generation")
+        self.binding(endpoint)
+        require((endpoint["build"] == "endpoint-standin") == (self.endpoint == "standin"), "changed-provider")
         deadline = time.monotonic() + 25
         while time.monotonic() < deadline:
             require(self.daemon.poll() is None, "daemon-stopped")
             try:
                 version = self.rl10.stat().st_mtime_ns
-                ready = (self.root / "ready").read_text().splitlines()
-                if str(version) in ready and version != getattr(self, "version", None):
-                    self.version = version
+                ready = proof.load(self.root / "connected", {})
+                if ready.get("version") == version and ready["connection"] != self.connection:
+                    self.binding(endpoint)
+                    require(ready["pid"] == endpoint["pid"] and ready["build"] == endpoint["build"],
+                            "wrong-generation")
+                    if generation:
+                        now = json.loads((self.home / "daemon/identity.json").read_bytes())
+                        require(all(now[k] == self.identity[k] for k in ("name", "ref", "org", "enrolled")),
+                                "changed-enrollment")
+                    self.version, self.connection = version, ready["connection"]
+                    if generation:
+                        self.pin()
                     self.generation += 1
                     return dict(generation=self.generation)
             except FileNotFoundError:
@@ -147,23 +197,31 @@ class Producer:
         require(identity == self.identity and self.rl10.stat().st_mtime_ns == self.version
                 and Path(json.loads(self.rl10.read_bytes())["socket"]).resolve() == Path(self.env["RW2_SOCKET"]),
                 "invalidated-initiator")
-        result = subprocess.run([sys.executable, "-IB", str(HERE / "spawn.py"), "on",
+        result = runner.run([sys.executable, "-IB", str(HERE / "spawn.py"), "on",
                                  caller, machine, ref, cwd, project], env=self.env, cwd=self.cwd,
                                 stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=50)
         return json.loads(result.stdout)
 
-    def peer(self, ordinal, engine=None, alias=None):
-        require(type(ordinal) is int and 0 <= ordinal < 40 and (engine is None) == (alias is None))
-        if engine is None:
+    def peer(self, ordinal, engine=MISSING, alias=MISSING):
+        require(type(ordinal) is int and 0 <= ordinal < 40 and (engine is MISSING) == (alias is MISSING))
+        if engine is MISSING:
             caller = next((e for e, t in self.terminals.items() if not t.spawned), None)
             if not caller:
                 caller = self.terminal(ordinal, "small")["engine"]
             args = ["spawn", caller]
         else:
-            require(str(uuid.UUID(engine)) == engine and engine not in self.terminals and alias)
+            require(isinstance(engine, str) and str(uuid.UUID(engine)) == engine and engine not in self.terminals
+                    and isinstance(alias, str) and re.fullmatch("[a-zA-Z0-9_.-]{1,128}", alias))
+            require(self.remote)
+            from peer_guard import verify
+            verify(self.root)
             args = ["attach", engine, alias]
-        pair = json.loads(self.run([sys.executable, "-IB", str(HERE / "spawn.py"), *args]).stdout)
-        return self.attach(ordinal, "small", **pair)
+        with runner.rollback(self.close):
+            pair = json.loads(self.run([sys.executable, "-IB", str(HERE / "spawn.py"), *args]).stdout)
+            if self.remote:
+                from peer_guard import verify
+                verify(self.root)
+            return self.attach(ordinal, "small", **pair)
 
     def attach(self, ordinal, size, engine, alias=None):
         def observed(event, facts):
@@ -174,13 +232,18 @@ class Producer:
         term = Terminal(self.env, self.cwd, engine, ordinal, size, observed)
         term.size, term.alias = size, alias or engine[:8]
         require(not os.path.lexists(term.sock), "bridge-exists")
-        term.start(spawned=alias is not None)
+        with runner.rollback(term.close):
+            term.start(spawned=alias is not None)
+            self.record(term)
         self.terminals[engine] = term
+        return dict(engine=engine, project=self.project, cwd=str(self.cwd), alias=term.alias)
+
+    def record(self, term):
+        engine = term.engine
         payload = dict(hook_event_name="SessionStart", source="startup", session_id=engine,
                        transcript_path=str(term.path), cwd=str(self.cwd))
-        subprocess.run([*CLI, "record"], env=self.env, cwd=self.cwd, check=True, capture_output=True,
+        runner.run([*CLI, "record"], env=self.env, cwd=self.cwd, check=True, capture_output=True,
                        input=json.dumps(payload).encode(), timeout=15)
-        return dict(engine=engine, project=self.project, cwd=str(self.cwd), alias=alias or engine[:8])
 
     def member(self, engine, app, cwd):
         require(cwd == str(self.cwd) and engine not in self.terminals and str(uuid.UUID(engine)) == engine
@@ -228,14 +291,15 @@ class Producer:
         train.thread.join(58)
         if train.thread.is_alive():
             train.close()
+        self.drain()
         result = train.collect()
         train.close()
         del self.trains[engine]
         return result
 
-    def arm(self, barrier, engine, hold):
+    def arm(self, barrier, engine, hold, opId=None, sub=None):
         require(engine not in self.attempts and engine not in self.trains and barrier not in self.used, "already-armed")
-        self.attempts[engine] = Attempt(self, self.terminals[engine], barrier, hold)
+        self.attempts[engine] = Attempt(self, self.terminals[engine], barrier, hold, opId, sub)
         self.used.add(barrier)
         return {}
 
@@ -245,13 +309,22 @@ class Producer:
         if op == "status":
             return dict(generation=self.generation, **attempt.status())
         if op == "release":
-            require(attempt.status()["held"], "not-held")
-            attempt.release()
+            if attempt.status()["held"]:
+                attempt.release()
+            else:
+                attempt.local("error", {})
             return {}
-        result = attempt.finish()
-        attempt.release()
-        del self.attempts[attempt.terminal.engine]
-        return {"executor": result}
+        try:
+            self.drain()
+            with attempt.terminal.lock:
+                evidence = attempt.finish()
+                final = attempt.final()
+                if final["fault"]:
+                    evidence["result"] = "failed"
+                return dict(executor=evidence, final=final)
+        finally:
+            del self.attempts[attempt.terminal.engine]
+            attempt.abandon()
 
     def delay(self, engine, stage, ms):
         require(self.endpoint == "standin" and stage in ("dispatch", "bridge")
@@ -261,7 +334,7 @@ class Producer:
 
     def releaseProbe(self, engine):
         require(engine in self.terminals)
-        result = subprocess.run([*CLI, "release", engine], env=self.env, cwd=self.cwd,
+        result = runner.run([*CLI, "release", engine], env=self.env, cwd=self.cwd,
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
         if result.returncode == 1 and b"lane A" in result.stderr:
             return {"released": False}
@@ -276,7 +349,8 @@ class Producer:
         count = 16384
         trace.touch()
         temp = signal.with_suffix(".tmp")
-        temp.write_text(json.dumps(dict(engine=engine, action="overflow", trace=trace.name, count=count)))
+        temp.write_text(json.dumps(dict(engine=engine, action="overflow", trace=trace.name, count=count,
+                                        **self.reader(engine))))
         temp.replace(signal)
         size = 0
         try:
@@ -321,25 +395,20 @@ class Producer:
         return {}
 
     def close(self):
-        for train in self.trains.values():
-            train.close()
-        for attempt in self.attempts.values():
-            attempt.lock.unlink(missing_ok=True)
-        if self.daemon and self.daemon.poll() is None:
-            self.daemon.terminate()
-            try:
-                self.daemon.wait(12)
-            except subprocess.TimeoutExpired:
-                os.killpg(self.daemon.pid, signal.SIGKILL)
-                self.daemon.wait()
-        for terminal in self.terminals.values():
-            terminal.close()
+        tasks = [train.close for train in self.trains.values()]
+        tasks.extend(attempt.abandon for attempt in self.attempts.values())
+        self.trains.clear()
+        self.attempts.clear()
+        if self.daemon:
+            tasks.append(lambda: runner.stop(self.daemon, timeout=12, group=True))
+        tasks.extend(terminal.close for terminal in self.terminals.values())
+        self.terminals.clear()
         if self.temp:
-            try:
-                self.run([sys.executable, "-IB", str(HERE / "spawn.py"), "cleanup"])
-            finally:
-                self.temp.cleanup()
-                self.temp = None
+            if hasattr(self, "env"):
+                tasks.append(lambda: self.run([sys.executable, "-IB", str(HERE / "spawn.py"), "cleanup"]))
+            tasks.append(self.temp.cleanup)
+            self.temp = None
+        runner.cleanup(*tasks)
         return {}
 
     def handle(self, msg):
@@ -360,6 +429,7 @@ class Producer:
 
 
 def main():
+    runner.install_shutdown()
     p = Producer()
     try:
         for line in sys.stdin:

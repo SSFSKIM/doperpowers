@@ -33,12 +33,17 @@ class Stream:
         self.start = None
         temp = self.arm.with_suffix(".tmp")
         temp.write_text(json.dumps(dict(action="stream", engine=terminal.engine, trace=self.path.name,
-                                        markers=self.markers, ordinal=terminal.ordinal)))
+                                        markers=self.markers, ordinal=terminal.ordinal,
+                                        **machine.reader(terminal.engine))))
         temp.replace(self.arm)
 
     def emit(self):
         self.start = time.monotonic_ns()
-        self.thread.start()
+        try:
+            self.thread.start()
+        except BaseException:
+            self.start = None
+            raise
 
     def run(self):
         try:
@@ -61,9 +66,13 @@ class Stream:
 
     def close(self):
         self.stop.set()
-        if self.start is not None:
-            self.thread.join(12)
-        self.arm.unlink(missing_ok=True)
+        try:
+            if self.thread.is_alive():
+                self.terminal.cancel()
+        finally:
+            if self.thread.ident is not None:
+                self.thread.join()
+            self.arm.unlink(missing_ok=True)
 
     def collect(self):
         verified = False

@@ -4,6 +4,7 @@ The scene supplies the isolated home, session membership and config registration
 Each stand-in uses its own bridge child's live PID for the engine presence record.
 Effects are witnessed here, not inferred from subscription, ACK or RPC outcome.
 """
+import contextlib
 import datetime
 import http.client
 import json
@@ -46,6 +47,10 @@ class Terminal:
         self.lock = threading.RLock()
         self.closing = threading.Event()
         self.threads = []
+        self.sockets = set()
+        self.io_lock = threading.Lock()
+        self.cancelled = False
+        self.context = threading.local()
 
     def _row(self, f, role, content):
         uid = str(uuid.uuid4())
@@ -123,13 +128,23 @@ class Terminal:
                     self.observe("error", {})
 
         thread = threading.Thread(target=run, daemon=True)
-        self.threads.append(thread)
         thread.start()
+        self.threads.append(thread)
+
+    def cancel(self):
+        # A pacing worker can hold self.lock over several bridge calls.
+        # Interrupt the current call without first waiting for that lock.
+        with self.io_lock:
+            self.cancelled = True
+            for sock in self.sockets:
+                with contextlib.suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
 
     def close(self):
         if not self.proc or self.closing.is_set():
             return
         self.closing.set()
+        self.cancel()
         self.proc.terminate()
         try:
             self.proc.wait(5)
@@ -142,10 +157,25 @@ class Terminal:
         if hasattr(self, "presence"):
             self.presence.unlink(missing_ok=True)
 
-    def _exchange(self, route, events=None):
+    @contextlib.contextmanager
+    def _socket(self):
         with socket.socket(socket.AF_UNIX) as s:
+            with self.io_lock:
+                if self.cancelled:
+                    raise OSError("cancelled")
+                self.sockets.add(s)
+            try:
+                yield s
+            finally:
+                with self.io_lock:
+                    self.sockets.remove(s)
+
+    def _exchange(self, route, events=None):
+        with self._socket() as s:
             s.settimeout(10)
             s.connect(self.sock)
+            if self.cancelled:
+                raise OSError("cancelled")
             c = http.client.HTTPConnection("bridge")
             c.sock = s
             if events is None:
@@ -221,13 +251,15 @@ class Terminal:
             self.turn = None
             self._presence("idle")
 
-    def release(self):
+    def release(self, abandon=False):
         with self.lock:
-            if self.hold == "snapshot":
-                self._resync()
-            elif self.held:
-                self._post(self.held)
+            hold, reply = self.hold, self.held
             self.hold = self.held = None
+            if not abandon:
+                if hold == "snapshot":
+                    self._resync()
+                elif reply:
+                    self._post(reply)
 
     def child(self):
         with self.lock:
@@ -259,6 +291,8 @@ class Terminal:
             with self.path.open("a") as f:
                 uid = self._row(f, "assistant", [{"type": "text", "text": text}])
             self.count += 1
+            if self.env.get("RW2_ROOT"):
+                self.observe("position", {"uuid": uid})
             self._post({"type": "row-seen", "uuid": uid, "door": "append", "agentId": None})
             self.observe("update", {})
 
@@ -267,6 +301,8 @@ class Terminal:
             if self.request_id:
                 raise ValueError("request-pending")
             rid = self.request_id = "toolu_" + uuid.uuid4().hex
+            if self.env.get("RW2_ROOT"):
+                self.observe("request", {"id": rid})
             self._presence("waiting")
             self._post({"type": "raised", "request": rid, "tool": "Bash", "agentId": None,
                         "input": {"command": record(self.ordinal, 0)}})
@@ -282,6 +318,7 @@ class Terminal:
                     by = answer["by"]
                     # This is the mod taking the winning decision, before its
                     # settlement can be consumed on another connection.
+                    self.context.request = rid
                     self.observe("answered", {})
                     self._post({"type": "settled", "request": rid, "winner": "other" if by == "cli" else "web",
                                 "outcome": answer["decision"]["behavior"], "by": by})
@@ -292,7 +329,11 @@ class Terminal:
     def _commands(self):
         for line in self.proc.stdout:
             with self.lock:
-                self._command(json.loads(line))
+                self.context.command = json.loads(line)
+                try:
+                    self._command(self.context.command)
+                finally:
+                    self.context.command = None
         if not self.closing.is_set():
             self.observe("error", {})
 

@@ -2,8 +2,8 @@
 
 Test tooling, not an activation or a performance result. MAWS owns
 `docs/doperpowers/specs/2026-12-20-remote-workstation-design.md` (RW1–RW3),
-`docs/doperpowers/specs/2026-12-20-remote-workstation-interfaces.md` (rw-x2.1,
-06d4ef1ab), and `test/support/rw/README.md` (rw-x1.1). Product reference here:
+`docs/doperpowers/specs/2026-12-20-remote-workstation-interfaces.md` (rw-x2.2,
+c717eeb92), and `test/support/rw/README.md` (rw-x1.1). Product reference here:
 ebcf37d2ec259e5837cfafebff9abf4f7415eacc. Ship a compatible MAWS reader first,
 then these fixtures. Pin the exact clean test and product SHAs in the rig, not
 branch names. The approved hardware run and its private manifest are separate.
@@ -14,7 +14,7 @@ From this checkout with Python 3.12 (stdlib), git and ordinary Unix tools:
 
 ```sh
 cd sminos/tests/rw2
-python3 -B -m unittest test_contract test_terminal test_pace test_producer test_faults test_peer
+python3 -B -m unittest test_contract test_terminal test_pace test_producer test_faults test_peer test_spawn test_observer test_cleanup
 RW2_PACED=1 python3 -B test_producer.py Machine.test_paced_stream_across_existing_subscription
 python3 -B peer.py 0123456789abcdef0123456789abcdef:peer/deliver:macos/relay/quick#0
 python3 -B peer.py --release-probe
@@ -70,6 +70,26 @@ socket; RW1 still needs a fresh endpoint-side witness. Close or EOF before
 the launcher removes either directory. Never publish control data, paths,
 frames, diagnostics containing identifiers or a scratch log.
 
+The launcher supplies the process ID and 16-hex build ID independently of
+the endpoint descriptor, **also** after replacement. A private exchange
+(template; replace each angle-bracket field from the trusted runner):
+
+```text
+→ {id:1,op:"start",version:"rw-x2.2",catalog:<X1>,userData:<profile>,sminosHome:<registry>,claudeConfigDir:<engine-store>,rl10Path:<descriptor>,machine:<name>,member:<owner>,endpoint:{pid:<launcher-pid>,build:<pinned-entry-build>}}
+← {id:1,ok:true,version:"rw-x2.2",generation:1,cwd:<checkout>,project:<project>}
+→ {id:2,op:"reconnected",generation:1,endpoint:{pid:<new-pid>,build:<new-entry-build>}}
+← {id:2,ok:true,generation:2}
+```
+
+For an isolated stand-in, the launcher names its actual PID and
+`endpoint-standin`. The controller checks the descriptor, socket peer and
+welcome; a build label alone is not launcher provenance. A stale
+generation, faulty witness or ambiguous selection appears as `status.fault`
+(`generation`, `witness`, `ambiguous`; otherwise null). Still collect
+`finish`: the X1 `executor` is accompanied by `final:{entered,normalized,fault}`.
+Use those counts, not an earlier poll, for replay/duplicate checks. Finishing
+without releasing a held reply abandons it without posting it.
+
 A terminal and an operation carry the same ordinal. Arm before the trigger.
 Independent targets can be armed together. The sender watches the UI and
 checks the expected row IDs, content, order, reachability, owner, absence of
@@ -77,7 +97,7 @@ outstanding work and carrier bytes. This producer reports only its own marks.
 The optional observers in `observe/` wrap the real modules only in fixture
 children; their overhead belongs on both builds. `firstSnapshot` is bridge
 arrival, `queued` the reader handing it to the plane, `read` the build request
-after consumption, `build` worker completion and `emit` output-lane handoff.
+after consumption, `build` worker completion and `emit` successful writer completion.
 A claim is admission; mod entry requires the exact new transcript position.
 `normalized` counts loss of the final LF only. An absence audit compares
 host history and outstanding claims; it cannot prove the sender or endpoint
@@ -112,12 +132,15 @@ paired driver to invoke the two controller commands above over private pipes.
 2. On the initiator, `terminal {ordinal,size:"small"}` returns the caller's
    engine. Issue `spawnOn {caller,machine,ref,cwd,project}` with the same target.
    This waits for the initiator's directory before invoking the real peer
-   client in default permission mode. The target's normal peer executor
+   client in default permission mode. A changed checkout, enrollment or
+   caller publication fails closed at the sending door or target launch. The target's normal peer executor
    checks the carried project, checkout and reply address. A refusal,
    ambiguity or missing listing is not a reason to start a new job.
 3. Pass **both** returned fields to the target: `peer {ordinal,engine,alias}`.
    It verifies the live synthetic job and seat, retains the existing inbox
    and launch history and adds the generated current window and bridge.
-   Only for isolated setup does `peer {ordinal}` spawn from a peer locally.
+   Use `peer {ordinal}` (omit both identifiers, not null) for an isolated
+   peer/open or the target-local deliberate halt in A/resume-send, never as
+   a fallback when paired peer/open fails.
    Select the exact returned listing over the requested native carrier and
    arm the peer/open barrier, not a second peer RPC. Close both controllers.
