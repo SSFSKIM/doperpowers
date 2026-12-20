@@ -333,7 +333,7 @@ def append_verbatim(project, e, spent=(), same=same_uncoded, indexes=None, stats
     if e["seq"] in spent:
         return "spent"
     if e["kind"] in sminos.LIFECYCLE:
-        sminos._VIEWS.pop(project.id, None)
+        sminos.forget_view(project.id)
     path = sminos.writer_path(project, e["writer"])
     with sminos.flocked(os.path.join(os.path.dirname(path), ".sync.lock"), exclusive=False), \
             sminos.flocked(path + ".lock"):
