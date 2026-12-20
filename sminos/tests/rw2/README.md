@@ -38,6 +38,23 @@ python3 -B peer.py --release-probe
   the remaining object is an X1 trial. Never pool it with hardware results.
   The release probe tests held debt and reacquisition by a synthetic B owner,
   not the app's idle timer. Use X2 for peer/open.
+- `peer_local.py` is a separate one-shot control for the ten local X1
+  sender-peer rows, **not** peer/open. Run `python3 -B peer_local.py` once
+  per attempt. Private JSON lines, one request at a time; add an integer
+  `id` to each, echoed with `ok`. Send `{op:"arm",version:"rw-x2.2",barrier}`
+  with the collection-qualified X1 slot; wait for `{ready:true,version,barrier}`.
+  Only `{op:"trigger",barrier}` releases it and returns `{trial}`. Send
+  `{op:"close"}` for cleanup before acknowledgement; EOF also cleans up.
+  A failed control invalidates setup; a non-ok **trial** is evidence.
+  Run `python3 -B test_peer_local.py` for scratch functional checks.
+
+  This uses a fresh actual daemon and local lifecycle authorities, not
+  self-RPC, an endpoint, or a hub. Jobs are scripted. Delivery follows
+  `say --to` through the daemon and real inboxes; bytes count the local
+  CLI socket and inbox frames. A failed wake leaves held debt. A successful
+  wake's push alone does not confirm entry to its sender. Lost-reply
+  discards the send result, restarts the sender and checks the same event
+  via chat after 2 s. Finding the request is not an entry receipt either.
 - The packed X1 export is data, not a second scenario definition. To reproduce
   it, set MAWS to a clean checkout at c4e72377e78ec5d6ce45005c25a7db243709f0f1:
 
