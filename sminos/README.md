@@ -64,9 +64,9 @@ The mods load only where `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set.
 
 ## Where things are
 
-- [`skills/sminos/SKILL.md`](skills/sminos/SKILL.md) — what a member does:
-  find, message and reach the other sessions, in its project and its
-  channels, spawn and retire them.
+- [`skills/sminos/SKILL.md`](skills/sminos/SKILL.md) — what the tools and
+  the session-start text leave out: a thread's lifecycle, held messages,
+  reach, refused remote spawns, and the CLI-only verbs.
 - [`skills/sminos/references/setup.md`](skills/sminos/references/setup.md) —
   a machine's one-time work: a project and its mirror, its place at the desk
   hub, the daemon, the policy.
