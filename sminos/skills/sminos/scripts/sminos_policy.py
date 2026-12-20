@@ -140,6 +140,30 @@ def outside_origin(e, fresh=False):
     return not (head and sminos.is_self(head, sminos.writer_session(e.get("writer") or ""), fresh))
 
 
+_INSTALLS = {}
+
+
+def plugin_installs():
+    """Where the engine installs plugins on this machine: `plugins/` of the
+    default config dir and of each config dir a session's hook recorded,
+    each as written and as it resolves (a `plugins` that is a link
+    included). Resolved once for a set of dirs: asked on every tick."""
+    dirs = tuple(sorted({sminos.config_dir({})} | {d for d in sminos.recorded_config_dirs().values() if d}))
+    held = _INSTALLS.get(dirs)
+    if held is None:
+        roots = [os.path.join(os.path.abspath(d), "plugins") for d in dirs]
+        held = list(dict.fromkeys(roots + [os.path.realpath(r) for r in roots]))
+        _INSTALLS.clear()
+        _INSTALLS[dirs] = held
+    return held
+
+
+def under_any(path, roots):
+    """Whether `path`, as given (the caller resolves it where it holds the
+    resolved form), is one of `roots` or beneath one."""
+    return any(path == r or path.startswith(r + os.sep) for r in roots)
+
+
 def known_checkouts(project, here=None, *, safe=None):
     """[{path, branch}]: the project's root while it is still a directory of
     the project (its .smns still names it), every working directory a
@@ -152,11 +176,17 @@ def known_checkouts(project, here=None, *, safe=None):
     checkout. `here`: {session: the directory it joined from} of those
     sessions, as a reader that just read the project's view holds it (the
     uplink's session plane); else the view is read. Each directory is
-    looked at once, however many sessions joined from it."""
+    looked at once, however many sessions joined from it. A directory under
+    an engine config dir's `plugins/` (a marketplace clone, the plugin
+    cache) is none: an update replaces it whole, so a thread started there
+    loses its directory, and its work would land in an installed plugin."""
+    installs = plugin_installs()
+
     def usable(path):
-        if safe:
-            return safe(path)
-        return not sminos.read_refused(path) and os.path.isdir(path)
+        # The privacy guard first (safe, read_refused): the install check reads no file system.
+        if not (safe(path) if safe else not sminos.read_refused(path) and os.path.isdir(path)):
+            return False
+        return not under_any(os.path.abspath(path), installs)
 
     paths = []
     if sminos.project_kind(project) != "machine":
@@ -309,11 +339,13 @@ def peer_checkouts(project=None):
             paths.extend(os.path.join(base, n) for n in sorted(os.listdir(base)) if not n.startswith("."))
         except OSError:
             pass
-    out = {}
+    out, installs = {}, plugin_installs()
     for path in dict.fromkeys(paths):
         if not safe_peer_path(path):
             continue
         real = os.path.realpath(path)
+        if under_any(real, installs):   # a base's child that links into a marketplace clone, say (known_checkouts)
+            continue
         proj = sminos.resolve_project(real, fresh=True)
         if proj is None or sminos.guessed(proj) or (project is not None and proj.id != project.id):
             continue
