@@ -174,7 +174,8 @@ class Machine(Fixture):
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(10)
             sock.connect(str(self.home / "bridge" / (self.engine + ".sock")))
-            request = b"GET /events HTTP/1.1\r\nHost: fixture\r\nConnection: close\r\n\r\n"
+            request = (f"GET /events HTTP/1.1\r\nHost: fixture\r\nX-MAWS-RW-Watch: {uuid.uuid4()}\r\n"
+                       "Connection: close\r\n\r\n").encode()
             sock.sendall(request)
             self.wait(lambda s: s["held"])
             self.ask("release", barrier=self.barrier)
@@ -292,6 +293,7 @@ class Machine(Fixture):
                      and f["message"]["sub"] == sub, timeout=75)
         observed = self.ask("finishStream", engine=self.engine)
         self.assertEqual((observed["count"], observed["verified"]), (5360, True))
+        self.assertEqual(observed["reader"], sub)
         chunks = [f["message"]["body"]["chunk"]["text"] for f in self.ep.frames("session")
                   if f["message"]["kind"] == "chunk" and f["message"]["sub"] == sub]
         self.assertEqual(chunks, ["00000002%08d" % i for i in range(5360)])

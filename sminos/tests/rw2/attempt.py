@@ -42,11 +42,16 @@ class Attempt:
         self.lock = self.path.with_suffix(".hold")
         self.path.touch()
         self.offset = terminal.path.stat().st_size
+        # A retained upstream may still see the update after the page went
+        # away. Only these scenes can legitimately use an existing page.
+        reuse = (self.disk or action == "rows" or scene in ("switch", "upgrade", "rollback")
+                 or scene == "short-drop" and self.remote)
         self.selection = dict(engine=terminal.engine, action=action, trace=self.path.name, hold=hold,
                               op=op_id, sub=sub, marker=terminal.marker, launch=terminal.launch,
                               request=terminal.request_id, disk=self.disk, continuity=self.continuity,
                               next=contract.record(ordinal, terminal.count), delay=machine.delays.pop(terminal.engine, {}),
-                              **machine.reader(terminal.engine, sub))
+                              attached=scene == "switch",
+                              **(machine.reader(terminal.engine, sub) if reuse else {}))
         if scene == "child":
             self.selection["agent"] = terminal.child_id
         if action == "audit":
@@ -68,9 +73,10 @@ class Attempt:
                 self.selection["request"] = value
                 proof.write(self.arm, self.selection)
             return
-        if event == "answered" and getattr(self.terminal.context, "request", None) != self.selection["request"]:
-            self.local("ambiguous", {})
-            return
+        if event == "answered":
+            if self.action != "decide" or getattr(self.terminal.context, "request", None) != self.selection["request"]:
+                return
+            proof.reserve(self.machine.root, self.selection, "consumed", self.terminal.context.answer)
         if event in ("admitted", "entered", "held", "interrupted") and self.action != "audit":
             cmd = getattr(self.terminal.context, "command", None) or {}
             selected = proof.load(self.path.with_suffix(".command"))
@@ -100,11 +106,41 @@ class Attempt:
         current = self.machine.connection
         # Cross-generation effects are valid only for the selected operation.
         bound = proof.load(self.path.with_suffix(".op"))
-        for line in self.path.read_text().splitlines():
+        # An accepted RPC and the mod's independent consumption can be seen
+        # in either order. The winning worker must be the selected one.
+        lines = self.path.read_text().splitlines()
+        accepted = proof.load(self.path.with_suffix(".accepted"))
+        consumed = proof.load(self.path.with_suffix(".consumed"))
+        fresh = current and self.path.with_suffix(".selected-" + current).exists()
+        for line in lines:
             t, name, n, *source = line.split()
+            if name == "answered" and (not accepted or accepted != consumed):
+                if not accepted and self.arm.exists() and proof.busy(self.machine.root, self.terminal.engine):
+                    continue
+                name = "ambiguous"
             if not source or source[0] == current or bound:
-                out.append((int(t), name, int(n)))
+                if name == "retained":
+                    # A reconnect can open a new subscription after the
+                    # retained one observed the row. Prefer the fresh trace,
+                    # never mix one reader's update with the other's open.
+                    if not fresh:
+                        out.extend((int(t), event, 0) for event in ("snapshot", "emit"))
+                        if int(n):
+                            out.append((int(t), "provider", 0))
+                else:
+                    out.append((int(t), name, int(n)))
         return sorted(out)
+
+    def reader(self):
+        if self.disk:
+            key = self.selection.get("reader")
+            if key and self.machine.reader(self.terminal.engine).get("reader") == key:
+                return key
+            return None
+        key = proof.load(self.path.with_suffix(".reader-" + (self.machine.connection or "local")))
+        if not key and self.continuity and any(name == "snapshot" for _, name, _ in self.events()):
+            return self.selection.get("reader")
+        return key
 
     def fault(self, names):
         if "error" in names or self.terminal.cancelled and not hasattr(self.terminal, "stopped_at"):
@@ -218,7 +254,7 @@ class Attempt:
         hops = dict.fromkeys(("endpoint", "daemon", "uplink", "inbox"), "na")
         hops["bridge"] = "real" if set(names).intersection(
             ("firstSnapshot", "admitted", "raised", "answered", "interrupted", "update", "bridged")) else "skipped"
-        if self.disk and self.machine.reader(self.terminal.engine).get("reader"):
+        if self.disk and self.reader():
             hops["bridge"] = "real"
         if self.remote:
             hops.update(endpoint=self.endpoint, daemon="real" if "provider" in names else "skipped",

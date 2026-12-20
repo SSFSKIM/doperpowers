@@ -82,7 +82,8 @@ def reader(root, engine, conn, wanted=None):
             candidates = current["main"]
     else:
         for path in root.glob("viewer-" + engine + "-*"):
-            candidates.append(path.name.rsplit("-", 1)[1])
+            if key := load(path):
+                candidates.append(key)
     if wanted is not None:
         candidates = [key for key in candidates if key == wanted]
     if len(candidates) != 1:

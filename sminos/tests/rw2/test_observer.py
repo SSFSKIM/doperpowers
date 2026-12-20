@@ -293,3 +293,141 @@ class Reader(Fixture):
         self.ep.send(dict(t="rows", project=self.project, sub=subs[1], before=before, limit=32))
         self.message("rows", subs[1])
         self.assertEqual(self.finish()["result"], "observed")
+
+    def local_events(self, key=None):
+        sock = socket.socket(socket.AF_UNIX)
+        self.addCleanup(sock.close)
+        sock.settimeout(6)
+        sock.connect(str(self.home / "bridge" / (self.engine + ".sock")))
+        header = "X-MAWS-RW-Watch: " + key + "\r\n" if key else ""
+        sock.sendall(("GET /events HTTP/1.1\r\nHost: fixture\r\n" + header + "Connection: close\r\n\r\n").encode())
+        f = sock.makefile("rb")
+        self.addCleanup(f.close)
+        while (line := f.readline()) != b"\r\n":
+            self.assertTrue(line)
+        self.assertEqual(json.loads(f.readline())["type"], "snapshot")
+        return f
+
+    def test_state_is_not_the_page(self):
+        self.terminal(remote=False)
+        self.arm("cold-small", path="local")
+        state = self.local_events()
+        self.assertEqual(self.ask("status", barrier=self.barrier)["snapshots"], 0)
+        key = str(uuid.uuid4())
+        page = self.local_events(key)
+        result = self.ask("finish", barrier=self.barrier)
+        self.assertEqual(result["reader"], key)
+        self.assertEqual(result["executor"]["result"], "observed")
+        self.arm("switch", path="local")
+        self.ask("update", engine=self.engine)
+        for f in (state, page):
+            while json.loads(f.readline())["type"] != "row-seen":
+                pass
+        self.assertEqual(self.wait(lambda s: s["snapshots"])["snapshots"], 1)
+        result = self.ask("finish", barrier=self.barrier)
+        self.assertEqual(result["reader"], key)
+        self.assertEqual(result["executor"]["result"], "observed")
+
+    def test_two_pages_cannot_certify_cold(self):
+        self.terminal(remote=False)
+        self.arm("cold-small", path="local")
+        for _ in range(2):
+            self.local_events(str(uuid.uuid4()))
+        result = self.ask("finish", barrier=self.barrier)
+        self.assertEqual(result["final"]["fault"], "ambiguous")
+        self.assertIsNone(result["reader"])
+
+    def test_retained_subscription_is_not_a_reattach(self):
+        self.terminal()
+        old = self.subscribe()
+        self.message("snapshot", old)
+        self.arm("reattach")
+        self.ask("update", engine=self.engine)
+        self.message("row", old)
+        self.assertEqual(self.finish()["result"], "unknown")
+        self.arm("reopen")
+        self.ask("update", engine=self.engine)
+        self.message("row", old)
+        new = self.subscribe()
+        self.message("snapshot", new)
+        self.assertEqual(self.wait(lambda s: s["snapshots"])["snapshots"], 1)
+        result = self.ask("finish", barrier=self.barrier)
+        self.assertEqual(result["reader"], new)
+        self.assertEqual(result["executor"]["result"], "observed")
+
+    def test_row_follows_held_snapshot_in_writer_order(self):
+        self.terminal()
+        self.arm("reattach", "snapshot")
+        sub = self.subscribe()
+        self.wait(lambda s: s["held"])
+        self.ask("update", engine=self.engine)
+        self.ask("release", barrier=self.barrier)
+        self.message("snapshot", sub)
+        self.message("row", sub)
+        result = self.ask("finish", barrier=self.barrier)
+        self.assertEqual(result["executor"]["result"], "observed")
+        self.assertEqual(result["reader"], sub)
+
+    def test_ping_does_not_start_send_clock(self):
+        self.terminal(remote=False)
+        self.arm("send", path="local")
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(6)
+            sock.connect(str(self.home / "bridge" / (self.engine + ".sock")))
+            body = b'{"op":"ping"}'
+            sock.sendall((f"POST /command?wait=4000 HTTP/1.1\r\nHost: fixture\r\n"
+                          f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode() + body)
+            self.assertIn(b" 200 ", sock.recv(512))
+        self.assertNotIn("receive", dict(self.finish()["marks"]))
+
+    def test_winning_unselected_allow_cannot_certify_selected_deny(self):
+        import hashlib
+        import producer
+        host = producer.Producer()
+        self.addCleanup(host.close)
+        start = host.start(**self.args, endpoint=dict(pid=os.getpid(), build="endpoint-standin"))
+        self.engine = host.terminal(2, "small")["engine"]
+        self.project = start["project"]
+        self.listed()
+        rid = host.request(self.engine)["request"]
+        pending = self.message("raised")["body"]
+        digest = hashlib.sha256(json.dumps(pending["input"], separators=(",", ":")).encode()).hexdigest()
+        args = dict(session=self.engine, digest=dict(session=self.engine, request=rid, tool="Bash", input_sha256=digest))
+        barrier = uuid.uuid4().hex + ":A/answer:macos/relay/quick#2"
+        selected = endpoint_standin.b64url(os.urandom(18))
+        host.arm(barrier, self.engine, None, opId=selected)
+        with host.terminals[self.engine].lock:
+            for decision, op in (("allow", endpoint_standin.b64url(os.urandom(18))), ("deny", selected)):
+                self.ep.rpc("decide", self.project, dict(args, decision=decision), member="a"*32, opId=op)
+                result = self.ep.wait(lambda f: f["t"] == "rpc-result" and f.get("opId") == op, timeout=10)
+            self.assertIn("not-pending", json.dumps(result))
+        self.message("settled")
+        result = host.observe("finish", barrier)
+        self.assertNotEqual(result["executor"]["result"], "settled")
+        self.assertNotIn("effect", dict(result["executor"]["marks"]))
+
+    def test_short_drop_credits_replay_or_replacement_not_both(self):
+        self.terminal()
+        sub = self.subscribe()
+        self.message("snapshot", sub)
+        for replace in (False, True):
+            self.arm("short-drop")
+            self.ask("update", engine=self.engine)
+            self.message("row", sub)
+            if replace:
+                sub = self.subscribe()
+                self.message("snapshot", sub)
+            self.assertEqual(self.wait(lambda s: s["snapshots"])["snapshots"], 1)
+            result = self.ask("finish", barrier=self.barrier)
+            self.assertEqual(result["reader"], sub)
+            self.assertEqual(result["executor"]["result"], "observed")
+
+    def test_local_disk_join_requires_the_same_live_page(self):
+        self.terminal(remote=False)
+        self.local_events()
+        key = str(uuid.uuid4())
+        self.local_events(key)
+        self.arm("older", path="local")
+        result = self.ask("finish", barrier=self.barrier)
+        self.assertEqual(result["reader"], key)
+        self.assertEqual(result["executor"]["result"], "unknown")

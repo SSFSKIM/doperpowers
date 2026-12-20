@@ -318,7 +318,7 @@ class Terminal:
                     by = answer["by"]
                     # This is the mod taking the winning decision, before its
                     # settlement can be consumed on another connection.
-                    self.context.request = rid
+                    self.context.request, self.context.answer = rid, answer
                     self.observe("answered", {})
                     self._post({"type": "settled", "request": rid, "winner": "other" if by == "cli" else "web",
                                 "outcome": answer["decision"]["behavior"], "by": by})

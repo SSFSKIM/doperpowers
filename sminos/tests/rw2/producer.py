@@ -147,11 +147,10 @@ class Producer:
     def drain(self):
         # An endpoint can see the bytes before the uplink loop handles the
         # successful-write callback. Wait off the measured path for its proof.
-        if self.connection:
-            writes = list(self.root.glob("write-" + self.connection + "-*"))
-            until = time.monotonic() + 1
-            while any(path.exists() for path in writes) and time.monotonic() < until:
-                time.sleep(.002)
+        writes = list(self.root.glob("write-" + (self.connection or "local") + "-*"))
+        until = time.monotonic() + 1
+        while any(path.exists() for path in writes) and time.monotonic() < until:
+            time.sleep(.002)
 
     def reader(self, engine, wanted=None):
         self.drain()
@@ -316,12 +315,18 @@ class Producer:
             return {}
         try:
             self.drain()
+            if attempt.remote and attempt.action == "decide":
+                # The mod can consume a decision before its winning RPC
+                # worker reads the 200. Do not race that proof at finish.
+                until = time.monotonic() + 1
+                while proof.busy(self.root, attempt.terminal.engine) and time.monotonic() < until:
+                    time.sleep(.002)
             with attempt.terminal.lock:
                 evidence = attempt.finish()
                 final = attempt.final()
                 if final["fault"]:
                     evidence["result"] = "failed"
-                return dict(executor=evidence, final=final)
+                return dict(executor=evidence, final=final, reader=None if final["fault"] else attempt.reader())
         finally:
             del self.attempts[attempt.terminal.engine]
             attempt.abandon()
@@ -348,9 +353,10 @@ class Producer:
         trace = self.root / uuid.uuid4().hex
         count = 16384
         trace.touch()
+        selected = self.reader(engine)
         temp = signal.with_suffix(".tmp")
         temp.write_text(json.dumps(dict(engine=engine, action="overflow", trace=trace.name, count=count,
-                                        **self.reader(engine))))
+                                        **selected)))
         temp.replace(signal)
         size = 0
         try:
@@ -364,7 +370,8 @@ class Producer:
                 time.sleep(.05)
         finally:
             signal.unlink()
-        return dict(success=size > 2*1024*1024, count=len(term.chunks), bytes=size)
+        return dict(success=size > 2*1024*1024, count=len(term.chunks), bytes=size,
+                    reader=selected.get("reader") if size else None)
 
     def stopProbe(self, engine):
         term = self.terminals[engine]

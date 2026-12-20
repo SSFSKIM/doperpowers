@@ -3,7 +3,7 @@
 Test tooling, not an activation or a performance result. MAWS owns
 `docs/doperpowers/specs/2026-12-20-remote-workstation-design.md` (RW1–RW3),
 `docs/doperpowers/specs/2026-12-20-remote-workstation-interfaces.md` (rw-x2.2,
-c717eeb92), and `test/support/rw/README.md` (rw-x1.1). Product reference here:
+93a21bb0b), and `test/support/rw/README.md` (rw-x1.1). Product reference here:
 ebcf37d2ec259e5837cfafebff9abf4f7415eacc. Ship a compatible MAWS reader first,
 then these fixtures. Pin the exact clean test and product SHAs in the rig, not
 branch names. The approved hardware run and its private manifest are separate.
@@ -90,6 +90,16 @@ generation, faulty witness or ambiguous selection appears as `status.fault`
 Use those counts, not an earlier poll, for replay/duplicate checks. Finishing
 without releasing a held reply abandons it without posting it.
 
+`finish`, `finishStream` and `overflow` also return `reader` on this private
+pipe, never in X1. Match the actual remote `sub` or local page watch ID to
+the requesting page and its received data. Null does not attest a reader.
+Only the Mac test fixture marks its local page `GET /events` with
+`X-MAWS-RW-Watch: <watch UUID>`; an unmarked state stream can establish
+attention, not page delivery. A new view needs a fresh reader. For switch,
+short-gap replay or a build transition, the same reader can supply an update
+if RW1 verifies the intended page (and a replacement vs the pre-transition
+reader). When a reader is known at arm time, `arm` accepts its ID as `sub`.
+
 A terminal and an operation carry the same ordinal. Arm before the trigger.
 Independent targets can be armed together. The sender watches the UI and
 checks the expected row IDs, content, order, reachability, owner, absence of
@@ -109,8 +119,9 @@ Additional controls (all take `engine`):
 
 - `child` returns the synthetic `agent` for an agent-scoped subscription, four
   records. `overflow` writes 16,384 ordered chunks and a final row. It returns
-  `success,count,bytes` for one witnessed output exceeding 2 MiB. Check expiry
-  and a real cursor miss separately. Unreached paced markers have null lag.
+  `success,count,bytes,reader` for one witnessed output exceeding 2 MiB.
+  Match the pre-cut remote reader. Check expiry and a real cursor miss
+  separately; a local unwatch needs a new watch, not an overflow. Unreached paced markers have null lag.
 - `releaseProbe` checks the existing lane A refusal. `stopProbe` on a spawned
   seat runs an intentional halt and checks it is stopped, not retired. Its
   `eligible` refers to the legacy wake mechanism, **not** to user consent.

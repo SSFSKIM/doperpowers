@@ -82,6 +82,7 @@ class Schedule(unittest.TestCase):
         run.count = 5360
         results = run.collect()
         self.assertTrue(results["verified"])
+        self.assertEqual(results["reader"], "sub")
         host = results["executors"]
         self.assertEqual([h["barrier"] for h in host], self.barriers)
         self.assertEqual(host[0]["result"], "unknown")

@@ -31,10 +31,12 @@ class Stream:
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.start = None
+        selected = machine.reader(terminal.engine)
+        self.reader = selected.get("reader")
         temp = self.arm.with_suffix(".tmp")
         temp.write_text(json.dumps(dict(action="stream", engine=terminal.engine, trace=self.path.name,
                                         markers=self.markers, ordinal=terminal.ordinal,
-                                        **machine.reader(terminal.engine))))
+                                        **selected)))
         temp.replace(self.arm)
 
     def emit(self):
@@ -114,4 +116,5 @@ class Stream:
             if not self.remote:
                 witness["wireBytes"] = wire[k]
             executors.append(witness)
-        return dict(executors=executors, count=self.count, verified=verified, lagMs=lags)
+        return dict(executors=executors, count=self.count, verified=verified, lagMs=lags,
+                    reader=self.reader if any("snapshot" in m for m in marks.values()) else None)

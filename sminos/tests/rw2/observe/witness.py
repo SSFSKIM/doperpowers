@@ -135,7 +135,9 @@ def has_position(sel, rows):
                                  for row in rows))
 
 
-def output(sel, provider):
+def output(sel, provider, reader=None):
+    if reader is not None and not proof.reserve(ROOT, sel, "reader-" + sel.get("source", "local"), reader):
+        return
     if provider:
         mark(sel, "provider")
     mark(sel, "snapshot")
@@ -184,7 +186,7 @@ def prepare(conn, frame, done):
             done.append(opened)
             sel = reader["arm"]
             if sel and has_position(sel, body["rows"]):
-                done.append(lambda: output(sel, conn.provider))
+                done.append(lambda: output(sel, conn.provider, sub))
         elif event == "end":
             conn.subs.pop(sub, None)
             readers(conn, engine)
@@ -192,16 +194,25 @@ def prepare(conn, frame, done):
             pending = reader["pages"].get(body.get("before"))
             sel = pending.popleft() if pending else None
             if sel and body["rows"]:
-                done.append(lambda: output(sel, conn.provider))
-        elif event in ("row", "chunk") and reader["ready"] and not reader["agent"]:
+                done.append(lambda: output(sel, conn.provider, sub))
+        elif event in ("row", "chunk") and not reader["agent"]:
             sel = active(engine)
             if not sel:
                 return
             selected = sel.get("reader") == sub and sel.get("connection") == source
             same_arm = sel["trace"] == (reader["arm"] or {}).get("trace")
             if event == "row" and sel.get("continuity") and (selected or same_arm) and has_position(sel, [body["row"]]):
-                done.append(lambda: output(dict(sel, source=source), conn.provider))
-            if event == "chunk" and selected:
+                # Both frames can be queued before the first completion.
+                # Evaluate readiness in successful writer order, not here.
+                def updated():
+                    if reader["ready"]:
+                        evidence = dict(sel, source=source)
+                        if same_arm:
+                            output(evidence, conn.provider, sub)
+                        else:
+                            mark(evidence, "retained", int(conn.provider))
+                done.append(updated)
+            if event == "chunk" and selected and reader["ready"]:
                 if sel["action"] == "overflow":
                     size = len(json.dumps(msg, separators=(",", ":"), ensure_ascii=False).encode())
                     done.append(lambda: overflow(sel, sub, body, size))
@@ -300,7 +311,9 @@ def intake(conn, key, frame, at):
         sel = operation(frame["rpc"], identity)
     elif kind == "subscribe":
         sel = active(frame["session"], "subscribe")
-        if sel and (frame.get("agentId") != sel.get("agent") or sel.get("sub") not in (None, identity)):
+        fresh = proof.write(ROOT / ("sub-" + proof.digest(identity)), True, once=True)
+        if sel and (not fresh or sel.get("attached") or frame.get("agentId") != sel.get("agent")
+                    or sel.get("sub") not in (None, identity)):
             sel = None
     elif kind == "rows":
         reader = conn.subs.get(identity)
@@ -329,6 +342,7 @@ def stages(u):
     claim = u.rpc.Ledger.claim
     page = u.plane.Subscription.page
     run = u.rpc.Rpcs.run
+    decide = u.rpc.decide
     local = threading.local()
     inflight = {}
 
@@ -387,10 +401,22 @@ def stages(u):
 
     def worker(rpcs, rpc, facts):
         key = u.rpc.op_of(rpc)
+        local.operation = inflight.get(key, (None,))[0]
         try:
             return run(rpcs, rpc, facts)
         finally:
+            local.operation = None
             proof.end(inflight.pop(key, (None, None))[1])
+
+    def decided(path, rid, body):
+        # Only a 200 from the bridge returns normally. A competing worker
+        # may have won on the same request, even with identical arguments.
+        result = decide(path, rid, body)
+        sel = getattr(local, "operation", None)
+        if sel and sel["action"] == "decide" and rid == sel["request"]:
+            decision = {k: body[k] for k in ("behavior", "message", "updatedInput", "updatedPermissions") if k in body}
+            proof.reserve(ROOT, sel, "accepted", dict(by=body["by"], decision=decision))
+        return result
 
     def admitted(ledger, op, entry):
         took = claim(ledger, op, entry)
@@ -461,6 +487,7 @@ def stages(u):
     u.plane.Subscription.page = older
     u.rpc.Ledger.claim = admitted
     u.rpc.Rpcs.run = worker
+    u.rpc.decide = decided
 
 
 def bridge(b):
@@ -482,7 +509,10 @@ def bridge(b):
             sel = getattr(context, "arm", None)
             if sel and not remote and sel["action"] == "decide":
                 rid = sel["request"]
-                if (bridge.pending.get(rid) or {}).get("decided"):
+                winner = (bridge.pending.get(rid) or {}).get("decided")
+                if winner and context.path == f"/requests/{rid}/decision":
+                    proof.reserve(ROOT, sel, "accepted", winner)
+                    mark(sel, "receive", at=context.at)
                     mark(sel, "admit")
             return notify()
 
@@ -496,8 +526,13 @@ def bridge(b):
             sel = getattr(context, "arm", None)
             if sel and sel["action"] == action:
                 op = proof.load(ROOT / (sel["trace"] + ".op"))
-                if not remote or op and (action == "interrupt" or line.get("rpc") == op):
-                    proof.reserve(ROOT, sel, "command", cid)
+                if remote:
+                    if op and (action == "interrupt" or line.get("rpc") == op):
+                        proof.reserve(ROOT, sel, "command", cid)
+                elif (sel.get("op") in (None, line.get("rpc")) and
+                      (action == "interrupt" or line.get("text") in (sel["marker"], sel["marker"][:-1])) and
+                      proof.reserve(ROOT, sel, "command", cid)):
+                    mark(sel, "receive", at=context.at)
         return emit(bridge, line)
 
     def result(bridge, event, *args, **kwargs):
@@ -509,7 +544,7 @@ def bridge(b):
     def counting(h):
         setup(h)
         h.external = False
-        h.incoming, h.work, h.viewer = 0, None, None
+        h.incoming, h.work, h.viewer, h.key = 0, None, None, None
         if remote:
             return
         for method in ("read", "readline"):
@@ -533,16 +568,30 @@ def bridge(b):
             sel = active(engine)
             item = json.loads(data) if h.path == "/events" and data.startswith(b"{") else {}
             kind = item.get("type")
-            if kind == "snapshot":
-                sel = context.arm if context.arm and context.arm["action"] == "subscribe" else sel
-                if sel and sel["action"] == "subscribe" and not sel.get("disk"):
-                    mark(sel, "firstSnapshot")
-                    gate(sel)
-            n = write(data)
+            if kind == "snapshot" and h.key and context.arm and context.arm["action"] == "subscribe":
+                sel = context.arm
+                mark(sel, "firstSnapshot")
+                gate(sel)
+            fence = None
+            if kind in ("snapshot", "row-seen", "raised"):
+                fence = ROOT / ("write-local-" + uuid.uuid4().hex)
+                fence.touch()
+            try:
+                n = write(data)
+                completion.at = time.monotonic_ns()
+                return written(engine, sel, item, kind, n)
+            finally:
+                completion.at = None
+                proof.end(fence)
+
+        def written(engine, sel, item, kind, n):
             mark(sel, "wire", n)
+            if kind == "snapshot" and h.key:
+                h.viewer = ROOT / f"viewer-{engine}-{uuid.uuid4().hex}"
+                proof.write(h.viewer, h.key)
             if not sel or not kind:
                 return n
-            if kind == "chunk" and sel.get("reader") == h.key:
+            if kind == "chunk" and h.key and sel.get("reader") == h.key:
                 if sel["action"] == "stream":
                     marker(sel, item, False)
                 elif sel["action"] == "overflow":
@@ -550,14 +599,15 @@ def bridge(b):
             if sel["action"] == "request" and kind in ("snapshot", "raised"):
                 if notice(engine, [item] if kind == "raised" else item["pending"]):
                     mark(sel, "snapshot")
-            if sel["action"] == "subscribe" and not sel.get("disk"):
-                uid = proof.load(ROOT / (sel["trace"] + ".position"))
-                if sel.get("continuity"):
-                    if uid and ((kind == "row-seen" and item.get("uuid") == uid) or
-                                (kind == "snapshot" and item.get("cut", {}).get("main") == uid)):
+            if h.key and sel["action"] == "subscribe" and not sel.get("disk"):
+                same_arm = (context.arm or {}).get("trace") == sel["trace"]
+                if same_arm or sel.get("reader") == h.key:
+                    uid = proof.load(ROOT / (sel["trace"] + ".position"))
+                    current = uid and (kind == "row-seen" and item.get("uuid") == uid or
+                                       kind == "snapshot" and item.get("cut", {}).get("main") == uid)
+                    usable = current if sel["continuity"] else kind == "snapshot"
+                    if usable and proof.reserve(ROOT, sel, "reader-local", h.key):
                         mark(sel, "snapshot")
-                elif kind == "snapshot" and sel == context.arm:
-                    mark(sel, "snapshot")
             return n
 
         h.wfile.write = sent
@@ -567,6 +617,7 @@ def bridge(b):
         if ok and not (h.command == "POST" and h.path == "/events" or "/wait?" in h.path):
             engine = h.server.bridge.session
             h.external = True
+            context.path, context.at = h.path, time.monotonic_ns()
             sel = context.arm = active(engine)
             if h.path.startswith("/command") or h.path.endswith("/decision"):
                 h.work = proof.begin(ROOT, engine)
@@ -574,13 +625,16 @@ def bridge(b):
                     mark(sel, "inflight")
             if not remote:
                 if h.path == "/events":
-                    h.key = uuid.uuid4().hex
-                    h.viewer = ROOT / f"viewer-{engine}-{h.key}"
-                    h.viewer.touch()
-                if sel and ((h.path == "/events" and sel["action"] == "subscribe" and not sel.get("disk"))
-                            or (h.path.startswith("/command") and sel["action"] in ("send", "steer", "interrupt"))
-                            or (sel["action"] == "decide" and h.path == f"/requests/{sel['request']}/decision")):
-                    mark(sel, "receive")
+                    key = h.headers.get("X-MAWS-RW-Watch")
+                    if proof.safe(key) and len(h.headers.get_all("X-MAWS-RW-Watch")) == 1:
+                        h.key = key
+                    fresh = h.key and proof.write(ROOT / ("watch-" + proof.digest(h.key)), True, once=True)
+                    if sel and sel["action"] == "subscribe":
+                        if (not fresh or sel["disk"] or sel["attached"] or sel.get("sub") not in (None, h.key)
+                                or not proof.reserve(ROOT, sel, "selected-local", h.key)):
+                            context.arm = None
+                        else:
+                            mark(sel, "receive", at=context.at)
                 mark(sel, "wire", h.incoming)
         return ok
 

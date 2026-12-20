@@ -191,6 +191,7 @@ class Faults(Fixture):
         self.message("snapshot", sub)
         burst = self.ask("overflow", engine=self.engine)
         self.assertTrue(burst["success"])
+        self.assertEqual(burst["reader"], sub)
         self.assertGreater(burst["bytes"], 2*1024*1024)
         self.message("row", sub)
         self.assertEqual(burst["count"], 16384)
