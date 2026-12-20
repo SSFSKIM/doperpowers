@@ -49,15 +49,6 @@ _REQUESTS = {}   # a spawn request's path → ((ino, size, mtime_ns, ctime_ns), 
 _SAYS = {}       # (writer file, session, budget) → ((ino, size, mtime_ns), _says_to's answer, a hit or None)
 
 
-def _read(path):
-    try:
-        with open(path, "rb") as f:
-            v = json.loads(f.read().decode("utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
-        return None
-    return v if isinstance(v, dict) else None
-
-
 def _request(path):
     """A spawn request's record, read again only once its file's stat identity moved (each is written whole, by
     rename: a new inode; a chmod moves its ctime), or None."""
@@ -69,7 +60,13 @@ def _request(path):
     key = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
     held = _REQUESTS.get(path)
     if held is None or held[0] != key:
-        held = _REQUESTS[path] = (key, _read(path))
+        try:
+            with open(path, "rb") as f:
+                v = json.loads(f.read().decode("utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            _REQUESTS.pop(path, None)   # not read: nothing kept, read again at the next call
+            return None
+        held = _REQUESTS[path] = (key, v if isinstance(v, dict) else None)
     return held[1]
 
 

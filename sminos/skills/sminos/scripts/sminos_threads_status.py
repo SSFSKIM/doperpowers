@@ -110,6 +110,14 @@ def _write(path, body):
     os.replace(tmp, path)
 
 
+def _stat_key(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
 def _unlink(path):
     try:
         os.unlink(path)
@@ -122,6 +130,18 @@ def _session_of(path):
     """The session whose own writer file `path` is, or None."""
     m = WRITER_FILE.fullmatch(os.path.basename(path))
     return m.group(1) if m else None
+
+
+def _timed(fn):
+    """A producer's method whose CPU on the loop's thread counts in its `cpuMs` (facts, the beat, runs, the mark)."""
+    def timed(self, *a, **k):
+        cpu = time.thread_time()
+        try:
+            return fn(self, *a, **k)
+        finally:
+            self.stats["cpuMs"] = round(self.stats["cpuMs"] + (time.thread_time() - cpu) * 1000, 3)
+    timed.__name__, timed.__doc__ = fn.__name__, fn.__doc__
+    return timed
 
 
 def _spawner_of_origin(origin):
@@ -147,6 +167,8 @@ class Producer:
         self.owed = set()      # spawners whose rows are owed
         self.known = None      # spawners(), kept until a request, an origin or a file comes or goes
         self.uncovered = set()  # spawners with a row no local fact covers: the beat's
+        self.transcripts = {}  # spawner → {a local row's transcript: its stat key}: looked at by the beat
+        self.unread = set()    # spawn request files that could not be read: the run fails until they read
         self.whole = True      # every spawner owed (the beat, a failure, a fact any row reads)
         self.tries = 0         # failed runs in a row (the retry's pace)
         self.held = 0.0        # no run before this (epoch s): a failure's retry
@@ -155,7 +177,7 @@ class Producer:
         self.views = {}        # (project id, titles) → (its member layer generation, the View served): kept across
         #                        one run's slices while no fact, presence or row moved (served)
         self.stats = {"computed": 0, "writes": 0, "removed": 0, "failed": 0, "marks": 0, "lastMs": None,
-                      "slices": 0, "cpuMs": 0.0}   # cpuMs: the loop thread's CPU in this producer's runs, in all
+                      "slices": 0, "cpuMs": 0.0, "by": {}}   # by: what owed a computation, counted   # cpuMs: the loop thread's CPU in this producer's runs, in all
 
     # ------------------------------------------------ what moved
 
@@ -172,9 +194,15 @@ class Producer:
             out.add(sid)
         return out
 
+    def _owe(self, spawners, why):
+        if spawners:
+            self.owed |= spawners
+            self.stats["by"][why] = self.stats["by"].get(why, 0) + len(spawners)
+
     def owed_now(self):
         return self.whole or bool(self.owed)
 
+    @_timed
     def fact(self, cls, path):
         self.views.clear()
         try:
@@ -189,26 +217,28 @@ class Producer:
         elif cls == "log":
             sid = _session_of(path)
             if sid is not None:
-                self.owed |= self._named(sid)
+                self._owe(self._named(sid), "log")
         elif cls == "session-record":
             sid = os.path.basename(path)[:-len(".json")]
             self.origin(sid, self.record_origin(sid))
-            self.owed |= self._named(sid)
+            self._owe(self._named(sid), "session-record")
         elif cls == "thread":
             tid = os.path.basename(path)[:-len(".json")]
-            self.owed |= self.by_thread.get(tid, set())
+            self._owe(self.by_thread.get(tid, set()), "thread")
             rec = sminos.threads_module().get(tid) or {}
             for sid in list(rec.get("sessions") or []) + [rec.get("current")]:
                 if isinstance(sid, str):
-                    self.owed |= self.by_session.get(sid, set())
+                    self._owe(self.by_session.get(sid, set()), "thread")
         elif cls in WHOLE:
             self.whole = True
 
+    @_timed
     def presence(self, sids):
         self.views.clear()
         for sid in sids:
-            self.owed |= self._named(sid)
+            self._owe(self._named(sid), "presence")
 
+    @_timed
     def rows_moved(self, home, sids):
         """The member layer's rows of `sids` moved in a project's log (Logs.subscribe, inside its drain): a
         published membership whose origin names a spawner, and the spawners whose rows read them."""
@@ -227,15 +257,21 @@ class Producer:
             spawner = _spawner_of_origin(owned.get("origin"))
             if spawner is not None and self.origins.get(sid) != spawner and self.record_origin(sid) is None:
                 self.origin(sid, spawner)
-            self.owed |= self._named(sid)
+            self._owe(self._named(sid), "rows")
 
     def request(self, path):
-        """A spawn request written, settled or pruned: the spawner it names (and named) owed."""
+        """A spawn request written, settled or pruned: the spawner it names (and named) owed. One that is there
+        and cannot be read is no absence: what it named stands, and runs fail until it reads (step)."""
         rec = None
         try:
             rec = sminos.json_at(path)
-        except (OSError, ValueError):
+        except FileNotFoundError:
             pass
+        except (OSError, ValueError):
+            self.unread.add(path)
+            self.whole = True
+            return
+        self.unread.discard(path)
         before = self.requests.pop(path, None)
         self.known = None
         if before is not None:
@@ -262,11 +298,17 @@ class Producer:
             self.origins[sid] = spawner
             self.owed.add(spawner)
 
+    @_timed
     def due(self, what):
         if what == "mark":
             # The beat: the rows of each spawner that shows one no local fact covers (a thread on another machine,
-            # a row from its request alone) again, the mark stamped by the run that finishes them.
-            self.owed |= self.uncovered
+            # a row from its request alone) again, and of each whose local rows' transcripts moved (what a row
+            # reads of one — its path, a title its in-charge line falls back to — no fact of the loop's names);
+            # the mark stamped by the run that finishes them.
+            self._owe(set(self.uncovered), "beat")
+            for spawner, keys in self.transcripts.items():
+                if any(_stat_key(path) != key for path, key in keys.items()):
+                    self._owe({spawner}, "transcript")
             self.stamp_owed = True
             self.loop.at(time.time() + self.mark_every, ("spawned", "mark"))
         elif what == "retry":
@@ -301,14 +343,15 @@ class Producer:
         d = os.path.join(sminos.root(), self.spawned.STORE)
         try:
             names = os.listdir(d)
-        except OSError:
-            names = []
+        except FileNotFoundError:
+            names = []   # no store yet; one that cannot be listed fails the run (step's retry)
         listed = {os.path.join(d, n) for n in names if n.endswith(".json") and not n.startswith(".")}
         for path in set(self.requests) - listed:
             self.request(path)
         for path in listed:
             self.request(path)
 
+    @_timed
     def step(self):
         if not self.owed_now():
             if self.stamp_owed:
@@ -317,7 +360,7 @@ class Producer:
             return
         if time.time() < self.held:
             return
-        began, cpu = time.monotonic(), time.thread_time()
+        began = time.monotonic()
         self.stats["slices"] += 1
         try:
             if self.whole:
@@ -329,6 +372,10 @@ class Producer:
                 except OSError:
                     strays = set()
                 self.owed |= self.spawners() | strays
+            for path in list(self.unread):
+                self.request(path)
+            if self.unread:
+                raise OSError("spawn request(s) not read: %s" % ", ".join(sorted(self.unread)[:3]))
             sminos.VIEW_SERVED[:] = [self.served]
             with sminos.no_reconcile():
                 for s in sorted(self.owed):
@@ -347,7 +394,6 @@ class Producer:
             return
         finally:
             sminos.VIEW_SERVED[:] = []
-            self.stats["cpuMs"] = round(self.stats["cpuMs"] + (time.thread_time() - cpu) * 1000, 3)
         self.tries, self.held = 0, 0.0
         self.stats["lastMs"] = round((time.monotonic() - began) * 1000, 2)
         if not self.owed:
@@ -365,10 +411,22 @@ class Producer:
         self.stats["computed"] += 1
         reads = {s} | {r["session"] for r in rows if r.get("session")}
         reads |= {t for spawner, t in self.requests.values() if spawner == s}
-        if any(not r.get("local") or r.get("state") is None for r in rows):
-            self.uncovered.add(s)
+        # The sessions a row was built from besides its own (_member reads its alias and in-charge line along
+        # its continuations and its thread's other sessions): their rows moving moves it.
+        shown = {r["session"] for r in rows if r.get("session")}
+        for _, view in list(self.views.values()):
+            for m in list(view.members) + list(view.ended):
+                if m.session in shown:
+                    reads |= {x for x in tuple(m.former) + tuple(m.thread_sessions) if x}
+        if any(not r.get("local") or r.get("state") is None or not r.get("transcript") for r in rows):
+            self.uncovered.add(s)   # a remote row, one from its request alone, a local one with no transcript yet
         else:
             self.uncovered.discard(s)
+        keys = {r["transcript"]: _stat_key(r["transcript"]) for r in rows if r.get("local") and r.get("transcript")}
+        if keys:
+            self.transcripts[s] = keys
+        else:
+            self.transcripts.pop(s, None)
         self.index(s, reads, {r["thread"] for r in rows if r.get("thread")})
         if not rows:
             if self.written.pop(s, None) is not None:
@@ -419,9 +477,16 @@ class Producer:
             return held[1]   # nothing moved since this run's last slice drew it: its files read again above
         info = logs.info(project.home)
         all_seats = sminos.seats()
+        # The loop keeps a peer that left the live set as evidence through its grace (Inputs.lingering), for
+        # reconciliation; a display reads the processes that run, as a fresh process's peer_records does.
+        lingering = getattr(getattr(self.loop, "inputs", None), "lingering", {})
+        local = {}
+        for sid, ev in sminos._local_sessions(project, all_seats).items():
+            ev = {k: v for k, v in ev.items() if not (k == "peer" and sid in lingering)}
+            if ev:
+                local[sid] = ev
         out, rows, retired, ended = sminos.view_parts(project, info, all_seats,
-                                                      sminos.seats_by_session(project, all_seats),
-                                                      sminos._local_sessions(project, all_seats), titles)
+                                                      sminos.seats_by_session(project, all_seats), local, titles)
         view = sminos.View(out, rows, retired, self.members.ProjectedLog(logs, project), info, 0, ended)
         self.views[(project.id, titles)] = (gen, view)
         return view

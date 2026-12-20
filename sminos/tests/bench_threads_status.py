@@ -56,7 +56,8 @@ class Bench(R.Rig):
                 threads.append((sid, t))
         all_ = spawners + [t for _, t in threads]
         for k, sid in enumerate(all_):   # history: states and says, as a long-lived project holds
-            w = sminos.writer_id(sid)
+            # Each session's own writer: a thread on another machine writes under that machine's.
+            w = "mini/%s" % sid if os.environ.get("M10_REMOTE") and k >= S else sminos.writer_id(sid)
             path = sminos.writer_path(self.p, w)
             with open(path) as f:
                 seq = max(json.loads(x)["seq"] for x in f if x.strip())

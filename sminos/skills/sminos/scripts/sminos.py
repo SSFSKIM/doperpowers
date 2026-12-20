@@ -783,7 +783,7 @@ _DERIVED = {}        # remote-derived project id → its remote key, as derived 
 _HOMES = set()
 _VIEWS = {}  # project id → View, per invocation; a lifecycle append drops it
 NO_RECONCILE = False
-_RECONCILE = threading.local()   # .off: this thread is inside no_reconcile
+_RECONCILE = threading.local()   # .off: this thread is inside no_reconcile; .views: that block's own View cache
 
 
 def reconciling():
@@ -793,17 +793,32 @@ def reconciling():
     return not (NO_RECONCILE or getattr(_RECONCILE, "off", False))
 
 
+def _view_cache():
+    """The View cache view_of reads and fills on this thread: inside
+    no_reconcile the block's own, so an unreconciled view never reaches a
+    reconciling reader on another thread (nor theirs this one); else _VIEWS."""
+    own = getattr(_RECONCILE, "views", None)
+    return own if own is not None else _VIEWS
+
+
+def forget_view(pid):
+    """A project's View dropped from every cache this thread reads (a lifecycle append moved it)."""
+    _VIEWS.pop(pid, None)
+    own = getattr(_RECONCILE, "views", None)
+    if own is not None:
+        own.pop(pid, None)
+
+
 @contextlib.contextmanager
 def no_reconcile():
-    """Discovery sees the recorded roster. Do not share its views with reconciling commands."""
-    prev = getattr(_RECONCILE, "off", False)
-    _RECONCILE.off = True
-    _VIEWS.clear()
+    """Discovery sees the recorded roster. Do not share its views with reconciling commands: the block's views
+    are its own (_view_cache), on its own thread."""
+    prev = getattr(_RECONCILE, "off", False), getattr(_RECONCILE, "views", None)
+    _RECONCILE.off, _RECONCILE.views = True, {}
     try:
         yield
     finally:
-        _RECONCILE.off = prev
-        _VIEWS.clear()
+        _RECONCILE.off, _RECONCILE.views = prev
 
 
 def projects_root():
@@ -4149,7 +4164,7 @@ def _append(project, writer, events, skip_src=False, guard=None, store="log", he
     taken anywhere else may disagree with this one).
     Returns the events as written."""
     if any(e["kind"] in LIFECYCLE for e in events):
-        _VIEWS.pop(project.id, None)
+        forget_view(project.id)
     path = store_path(project, store, writer)
     with writer_locks(path, held, lock_until):
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
@@ -8661,13 +8676,14 @@ def view_of(project, all_seats=None, titles=True):
     in-charge line falls back to its transcript's title (the daemon's tick,
     every few seconds, reads no transcript for a line it never shows); such a
     view is not cached, so no view that shows lines ever lacks one."""
-    if titles and project.id in _VIEWS:
-        return _VIEWS[project.id]
+    views = _view_cache()
+    if titles and project.id in views:
+        return views[project.id]
     if VIEW_SERVED and not reconciling():
         view = VIEW_SERVED[0](project, titles)
         if view is not None:
             if titles:
-                _VIEWS[project.id] = view
+                views[project.id] = view
             return view
     if reconciling():
         RECONCILES[0] += 1
@@ -8700,7 +8716,7 @@ def view_of(project, all_seats=None, titles=True):
         # roster is a read of its own.
         view = View([], [], [], events, {}, len(appended))
         if titles:
-            _VIEWS[project.id] = view
+            views[project.id] = view
         if VIEW_TAP:
             VIEW_TAP[0](project, view, sig, all_seats, titles)
         return view
@@ -8716,7 +8732,7 @@ def view_of(project, all_seats=None, titles=True):
     out, rows, retired, ended = view_parts(project, info, all_seats, by_session, local, titles)
     view = View(out, rows, retired, events, info, len(appended), ended)
     if titles:
-        _VIEWS[project.id] = view
+        views[project.id] = view
     if VIEW_TAP:
         VIEW_TAP[0](project, view, sig, all_seats, titles)
     return view
@@ -8772,7 +8788,7 @@ def reconcile(project):
     """Join this machine's unrecorded sessions in the project; how many."""
     if not reconciling():
         return 0
-    _VIEWS.pop(project.id, None)
+    forget_view(project.id)
     all_seats = seats()
     return len(_reconcile(project, log_read(project), _local_sessions(project, all_seats),
                           seats_by_session(project, all_seats), all_seats))
@@ -16639,6 +16655,8 @@ def forget_caches(keep_resolution=False):
     _REPO_REMOTE.clear()
     _HOMES.clear()
     _VIEWS.clear()
+    if getattr(_RECONCILE, "views", None) is not None:
+        _RECONCILE.views.clear()   # this thread's no_reconcile block's views, as old as any
     _ENROLLED.clear()
     _ORG_DIR.clear()
     _LEFT.clear()

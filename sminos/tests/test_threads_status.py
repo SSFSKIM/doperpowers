@@ -126,9 +126,12 @@ class Rig(Daemon):
             outcome["machine"] = machine
         d = os.path.join(os.environ["SMINOS_HOME"], "spawns")
         os.makedirs(d, exist_ok=True)
+        # Settled and acknowledged (`answer: call`), as a SpawnThread whose call returned leaves it: the daemon's
+        # spawn duty has nothing to tell, so it never rewrites the file.
         sminos.write_json(os.path.join(d, rid + ".json"),
-                          {"id": rid, "created": created or time.time(), "session": spawner,
-                           "report_to": "@x/" + spawner[:8], "outcome": outcome})
+                          {"id": rid, "created": created or time.time(), "session": spawner, "project": self.p.id,
+                           "report_to": "@x/" + spawner[:8], "outcome": outcome, "answer": "call",
+                           "settled": time.time()})
         return rid
 
     def row(self, status, sid):
@@ -197,12 +200,15 @@ class Equality(Rig):
         self.peer_set(worker_proc, name="reviewer")
         self.agrees(lead, check=lambda st: self.row(st, worker)["alias"] == "reviewer")
 
-        # Stopped (its process ended), then retired.
+        # Stopped (its process ended, nothing written after it: the loop keeps its evidence through a grace, a
+        # display does not), then retired.
         self.end(worker_proc)
+        began = time.monotonic()
         self.agrees(lead, check=lambda st: self.row(st, worker)["state"] == "stopped")
-        sminos.lifecycle(self.p, worker, "retired", reason="retired by hand")
-        sminos.forget_caches()
-        self.agrees(lead, check=lambda st: self.row(st, worker)["state"] != "stopped")
+        self.assertLess(time.monotonic() - began, 4.0, "its exit, not the grace's end")
+        code, out = self.cli("retire", worker[:8])   # retired by hand, as its person's `sminos retire` does
+        self.assertEqual(code, 0, out)
+        self.agrees(lead, check=lambda st: self.row(st, worker)["state"] not in ("stopped", "idle"))
 
         # A thread on another machine: first a row from its request alone, then its member row from its log.
         far = str(uuid.uuid4())
@@ -246,6 +252,31 @@ class Equality(Rig):
 
 
 class Lifecycle(Rig):
+    extra = {"SMINOS_THREADS_MARK_EVERY": "1", "SMINOS_WAITER_INJECT": "1"}
+
+    def figures(self):
+        """The producer's figures as of now (a pass asked, which writes the status file)."""
+        st = os.path.join(os.environ["SMINOS_HOME"], "daemon", "waiter.json")
+        before = os.stat(st).st_mtime_ns
+        sminos.sibling_module("sminos_projection").send_inject("sweep")
+        wait_for(lambda: os.stat(st).st_mtime_ns != before, 10)
+        return self.loop_figures().get("spawned", {})
+
+    def test_a_title_its_in_charge_line_falls_back_to_reaches_the_file_by_the_beat(self):
+        """A local row's in-charge line falls back to its transcript's title, which no fact of the loop's names:
+        the beat looks at the transcripts of local rows."""
+        lead, _ = self.opened("lead", charge="leads")
+        worker, _ = self.session(name="w-derived")   # no name a person gave, no set line: its title stands in
+        self.transcript(worker)
+        self.reconcile()
+        self.spawn(lead, worker)
+        self.start_daemon()
+        self.agrees(lead)
+        d = os.path.join(os.environ["HOME"], ".claude", "projects", "p-work")
+        with open(os.path.join(d, worker + ".jsonl"), "a") as f:
+            f.write(json.dumps({"type": "ai-title", "sessionId": worker, "aiTitle": "Reviewing the parser"}) + "\n")
+        self.agrees(lead, seconds=10, check=lambda st: self.row(st, worker)["charge"])
+
     def test_written_only_when_its_answer_moved_and_the_mark_current(self):
         lead, _ = self.opened("lead", charge="leads")
         worker, _ = self.opened("worker", charge="works")
@@ -256,8 +287,12 @@ class Lifecycle(Rig):
         self.assertEqual((m["v"], m["pid"], m["every"]), (TS.PROTOCOL, self.dproc.pid, 1.0))
         before = os.stat(TS.spawner_path(lead)).st_mtime_ns
         passed = m["pass"]
+        by = self.figures()["by"]
         time.sleep(3)
         self.assertEqual(os.stat(TS.spawner_path(lead)).st_mtime_ns, before, "nothing moved: no write")
+        f = self.figures()
+        self.assertEqual((f["by"].get("beat"), f["by"].get("transcript")), (by.get("beat"), by.get("transcript")),
+                         "and no beat's recompute: local rows wait for facts: %s" % f)
         self.assertGreater(self.mark()["pass"], passed, "and the mark stamped at each beat")
 
     def test_a_spawner_whose_threads_are_all_pruned_has_no_file(self):
@@ -405,12 +440,15 @@ class ProducerSteps(unittest.TestCase):
         self.loop = FakeLoop(live={self.lead})
         self.p = TS.Producer(self.loop)
         self.calls, self.failing, self.rows_local = [], False, True
+        self.transcript = os.path.join(self.home, "t.jsonl")
+        open(self.transcript, "w").close()
 
         def rows(caller, cwd=None):
             self.calls.append(caller)
             if self.failing:
                 raise OSError("no space")
-            return [{"session": self.worker, "thread": None, "state": "idle", "local": self.rows_local}] \
+            return [{"session": self.worker, "thread": None, "state": "idle", "local": self.rows_local,
+                     "transcript": self.transcript}] \
                 if any(s == caller for s, _ in self.p.requests.values()) else []
         self.p.spawned = mock.Mock(rows=rows, PROTOCOL=1, STORE="spawns")
 
