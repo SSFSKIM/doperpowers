@@ -2,6 +2,7 @@ import type { ApiContentBlock, EngineInterface, On, PluginRenderInput, PromptOri
 
 import { registerEdits } from './edits'
 import { labelOf, registerFolds } from './folds'
+import { BYTES_MAX, blockImages } from './images'
 import { ALL_KEY, CANCEL_KEY, NEXT_KEY, READ_KEY, REPLY_KEY, entryOf, newInbox, registerInbox, rememberReplyTarget, unreadOf } from './inbox'
 import type { Inbox } from './inbox'
 import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED, RELAYED_COMPONENT, REPLY_COMPONENT, blockOf, isMadeUp, readMessage, readRelayed, readReply, relayedRow, rowKey } from './message'
@@ -912,8 +913,9 @@ export function markdownBlocks(text: string): string[] {
  * with any part in code, an escaped opener, or an href the engine would refuse
  * (`pressableLinks` entries past 2048 characters refuse the whole row) stays
  * as written. The target takes one level of parentheses (`app/(auth)/page.tsx`).
+ * An image's `!` is dropped: the picture draws under the block (images.tsx).
  */
-const FILE_LINK = /(?<!\\)\[([^[\]\n]*)\]\(((?:\/|file:\/\/\/)(?:[^()\s]|\([^()\s]*\))*)\)/g
+const FILE_LINK = /(?<!\\)!?\[([^[\]\n]*)\]\(((?:\/|file:\/\/\/)(?:[^()\s]|\([^()\s]*\))*)\)/g
 const HREF_MAX = 2048
 /** nf-cod-file, VS Code's own file glyph, from the terminal's Nerd Font. */
 const FILE_ICON = ''
@@ -2134,20 +2136,32 @@ async function started($: EngineInterface, view: View, signal: AbortSignal, onMa
  * A message's body: markdown as it was written (a table, a list, a code
  * fence), drawn as the surface draws a reply's text (see `markdownBlocks`); on
  * the terminal its file links open in VS Code (see `fileLinks`), each block's
- * under a key of its own (`at`, the body's place among its row's).
+ * under a key of its own (`at`, the body's place among its row's), and the
+ * pictures a block links drawn under it (`blockImages`), within `budget`,
+ * the bytes one drawing may still carry.
  */
-function markdownBody<E extends RenderInput | PluginRenderInput>($: EngineInterface, e: E, body: string, at: string): RenderElement {
+function markdownBody<E extends RenderInput | PluginRenderInput>(
+  $: EngineInterface,
+  e: E,
+  body: string,
+  at: string,
+  budget: { bytes: number } = { bytes: BYTES_MAX },
+): RenderElement {
   const { Box, Markdown } = $.ui.resolve(e)
   return (
     <Box flexDirection="column">
-      {markdownBlocks(body).map((block, j) => {
-        if (e.surface !== 'terminal') return <Markdown text={block} />
+      {markdownBlocks(body).flatMap((block, j) => {
+        const pictures = blockImages($, e, block, budget)
+        if (e.surface !== 'terminal') return [<Markdown text={block} />, ...pictures]
         const { text, targets } = fileLinks(block)
-        return targets.length === 0 ? (
-          <Markdown text={text} />
-        ) : (
-          <Markdown key={`${LINKS}${at}:${j}`} text={text} onLinkPress={() => {}} pressableLinks={targets.slice(0, 256)} />
-        )
+        return [
+          targets.length === 0 ? (
+            <Markdown text={text} />
+          ) : (
+            <Markdown key={`${LINKS}${at}:${j}`} text={text} onLinkPress={() => {}} pressableLinks={targets.slice(0, 256)} />
+          ),
+          ...pictures,
+        ]
       })}
     </Box>
   )
@@ -2381,7 +2395,8 @@ function spanRows<E extends RenderInput | PluginRenderInput>(
 ): RenderElement {
   const { Box, Text } = $.ui.resolve(e)
   const last = spans.length - 1
-  const bodies = spans.map((span, i) => markdownBody($, e, span.text, `${i}`))
+  const budget = { bytes: BYTES_MAX }
+  const bodies = spans.map((span, i) => markdownBody($, e, span.text, `${i}`, budget))
 
   return (
     <Box flexDirection="column" marginTop={1}>
