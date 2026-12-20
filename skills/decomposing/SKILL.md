@@ -241,7 +241,10 @@ here with thin or absent Design sections.
 6. **Board (optional)** — register tickets (`task:tickets`) pointing at this
    composite path + child id for work that outlives sessions (especially
    deferred items).
-7. **Dispatch and tend** — dispatch children by grain; update the Tracking Map
+7. **Dispatch and tend** — dispatch children by grain (for substantial
+   multi-track children such as `decomposing` subsystems, use
+   doperpowers:orchestrating-teams to run them as persistent peer threads in a
+   shared channel); update the Tracking Map
    as children land, and rewrite Design or Cross-Child Contracts only when a
    binding commitment or shared contract actually changes, or a landed child
    leaves a lesson its siblings need (Risks & Mitigations). When every required
