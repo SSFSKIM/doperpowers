@@ -3468,6 +3468,7 @@ def cmd_run(a):
         if not stop:
             # The tick keeps no Task Board status (M5): its mark withdrawn, so every mod runs `task status`.
             sminos.sibling_module("sminos_task_status").withdraw()
+            sminos.sibling_module("sminos_threads_status").withdraw()   # and no threads status (M10)
         while not stop:
             started, nudge = time.time(), nudged_at()
             watch.look(nudge)
@@ -3945,6 +3946,14 @@ def cmd_status(_a):
     if d.get("started"):
         print("derive: last started %s ago%s" % (sminos.short_age(max(0, time.time() - float(d["started"]))),
                                                  ", still running" if derive_running(d) else ""))
+    pause = sminos.derive_pause_read()
+    if pause.get("since"):
+        try:
+            until = float(pause.get("until") or 0)
+            print("derive: forks paused since %s (daemon.log says why)%s" % (
+                sminos._utc(float(pause["since"])), ", until %s" % sminos._utc(until) if until > time.time() else ""))
+        except (TypeError, ValueError):
+            pass
 
 
 # `daemon owed`: what this machine still owes, read beside a running daemon

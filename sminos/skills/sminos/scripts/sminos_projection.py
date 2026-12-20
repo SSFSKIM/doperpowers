@@ -105,7 +105,7 @@ REWRITTEN = ("engine-record",)   # classes written in place: every hint is a re-
 # class, a directory of a kind, or nothing tracked.
 _HOME_DIRS = {"projects": "projects", "threads": "threads", "session-records": "records",
               "config-dirs": "config-dirs", "doors": "doors", "daemon": "daemon", "bridge": "bridge",
-              "tasks": "tasks"}
+              "tasks": "tasks", "spawns": "spawns"}
 NUDGE_MATCH = 0.05      # a touch of daemon/nudge with no poke of this version within this long is an older copy's
 NUDGE_PASS_MIN = 0.5    # its writer pass (known contents of the writer files) at most this often, a trailing one
 
@@ -159,6 +159,10 @@ def _rule(kind, name, is_dir):
         if is_dir:
             return ("dir", "surfaces") if name == "surfaces" else None
         return ("file", "tasks-store") if name == "state.json" else None
+    if kind == "spawns":
+        # The spawn store's requests (sminos_agent_threads, each written whole by rename; its locks and waits are
+        # other names): daemon run's threads status follows them (M10).
+        return ("file", "spawn") if not is_dir and name.endswith(".json") else None
     if kind == "surfaces":
         return ("file", "surface") if not is_dir and name.endswith(".json") else None
     if kind == "daemon":

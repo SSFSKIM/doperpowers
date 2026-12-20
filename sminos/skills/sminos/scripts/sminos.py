@@ -89,8 +89,9 @@ shared log, optional lead, and machine pool.
                    session under a name the engine made up (or one sminos gave it) is also asked for a charge
                    name, handed to its name mod as $SMINOS_HOME/names/<session>.json. --all (the daemon's,
                    every five minutes) derives first lines before refreshes and holds a member whose fork failed
-                   out for an hour; --refreshes caps the members with a line it forks (the daemon passes 2),
-                   oldest line first
+                   out for an hour; once the forks of three members in a row time out or meet a usage limit,
+                   it starts no fork but one an hour (none before a reset the engine named) until one answers;
+                   --refreshes caps the members with a line it forks (the daemon passes 2), oldest line first
     sminos name-due --session <id>                        # the name mod's check: the session's pending
                    name when it is due, else nothing (not for a person to run)
     sminos record                                         # the Stop / SessionStart hook's verb (payload on stdin);
@@ -783,20 +784,42 @@ _DERIVED = {}        # remote-derived project id → its remote key, as derived 
 _HOMES = set()
 _VIEWS = {}  # project id → View, per invocation; a lifecycle append drops it
 NO_RECONCILE = False
+_RECONCILE = threading.local()   # .off: this thread is inside no_reconcile; .views: that block's own View cache
+
+
+def reconciling():
+    """Whether a read on this thread may reconcile: not inside no_reconcile.
+    The flag is the thread's own, so `daemon run`'s loop can read a display's
+    rows (sminos_threads_status) while its side thread reconciles a channel."""
+    return not (NO_RECONCILE or getattr(_RECONCILE, "off", False))
+
+
+def _view_cache():
+    """The View cache view_of reads and fills on this thread: inside
+    no_reconcile the block's own, so an unreconciled view never reaches a
+    reconciling reader on another thread (nor theirs this one); else _VIEWS."""
+    own = getattr(_RECONCILE, "views", None)
+    return own if own is not None else _VIEWS
+
+
+def forget_view(pid):
+    """A project's View dropped from every cache this thread reads (a lifecycle append moved it)."""
+    _VIEWS.pop(pid, None)
+    own = getattr(_RECONCILE, "views", None)
+    if own is not None:
+        own.pop(pid, None)
 
 
 @contextlib.contextmanager
 def no_reconcile():
-    """Discovery sees the recorded roster. Do not share its views with reconciling commands."""
-    global NO_RECONCILE
-    prev = NO_RECONCILE
-    NO_RECONCILE = True
-    _VIEWS.clear()
+    """Discovery sees the recorded roster. Do not share its views with reconciling commands: the block's views
+    are its own (_view_cache), on its own thread."""
+    prev = getattr(_RECONCILE, "off", False), getattr(_RECONCILE, "views", None)
+    _RECONCILE.off, _RECONCILE.views = True, {}
     try:
         yield
     finally:
-        NO_RECONCILE = prev
-        _VIEWS.clear()
+        _RECONCILE.off, _RECONCILE.views = prev
 
 
 def projects_root():
@@ -4142,7 +4165,7 @@ def _append(project, writer, events, skip_src=False, guard=None, store="log", he
     taken anywhere else may disagree with this one).
     Returns the events as written."""
     if any(e["kind"] in LIFECYCLE for e in events):
-        _VIEWS.pop(project.id, None)
+        forget_view(project.id)
     path = store_path(project, store, writer)
     with writer_locks(path, held, lock_until):
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
@@ -6520,7 +6543,7 @@ def _reconcile(project, events, local, by_session, all_seats=None, memberships=N
     is read from the cache generation's resolution (seat_project); a move or
     a join it decides is written only if the session's project, resolved
     afresh under the lock, still says so (here_now, retire_moved)."""
-    if NO_RECONCILE:
+    if not reconciling():
         return []
     # `memberships`: _memberships of `events` as the caller holds it (the daemon's projection, which folds them per
     # session: sminos_members.Logs.memberships), so a log no action reads is never read whole here.
@@ -6808,7 +6831,7 @@ def _reconcile_channel(project, events, by_session):
     finished as every finisher does it (sminos_threads.finish: what it
     owes the channel voided, its local steps finished), whatever holds the
     session: it would keep the thread out of its own project."""
-    if NO_RECONCILE:
+    if not reconciling():
         return []
     latest, joined, _, _ = log_memo(events, "memberships", _memberships)
     threads, out = threads_module(), []
@@ -8596,6 +8619,13 @@ def project_view(project):
 # projection's member rows with the tick's own views); empty, nothing.
 VIEW_TAP = []
 
+# [fn(project, titles) → a View or None]: `daemon run`'s threads status (sminos_threads_status), around its own
+# rows() alone, under no_reconcile on the loop's thread: the View view_of would draw from the log as it stands,
+# drawn from the member layer's rows after a read of the project's files by stat key (view_parts' rule over
+# `_projection`'s rows, E1 of the events spec), so a display's read costs what moved and not the whole log. None:
+# view_of reads the files itself. Empty everywhere else.
+VIEW_SERVED = []
+
 
 def view_parts(project, info, all_seats, by_session, local, titles=True, forks=None):
     """(members, seat rows, retired, ended) of a View, from a projection of
@@ -8647,16 +8677,23 @@ def view_of(project, all_seats=None, titles=True):
     in-charge line falls back to its transcript's title (the daemon's tick,
     every few seconds, reads no transcript for a line it never shows); such a
     view is not cached, so no view that shows lines ever lacks one."""
-    if titles and project.id in _VIEWS:
-        return _VIEWS[project.id]
-    if not NO_RECONCILE:
+    views = _view_cache()
+    if titles and project.id in views:
+        return views[project.id]
+    if VIEW_SERVED and not reconciling():
+        view = VIEW_SERVED[0](project, titles)
+        if view is not None:
+            if titles:
+                views[project.id] = view
+            return view
+    if reconciling():
         RECONCILES[0] += 1
     all_seats = seats() if all_seats is None else all_seats
     by_session = seats_by_session(project, all_seats)
     local = _local_sessions(project, all_seats)
     read, events = _store_whole(project, "log", shared=True)
     channel = is_channel_id(project.id)
-    appended = [] if NO_RECONCILE else (
+    appended = [] if not reconciling() else (
         _reconcile_channel(project, events, by_session) if channel
         else _reconcile(project, events, local, by_session, all_seats))
     # Read again: what anyone appended since the read above is in the view — this reconciliation's own
@@ -8680,7 +8717,7 @@ def view_of(project, all_seats=None, titles=True):
         # roster is a read of its own.
         view = View([], [], [], events, {}, len(appended))
         if titles:
-            _VIEWS[project.id] = view
+            views[project.id] = view
         if VIEW_TAP:
             VIEW_TAP[0](project, view, sig, all_seats, titles)
         return view
@@ -8696,7 +8733,7 @@ def view_of(project, all_seats=None, titles=True):
     out, rows, retired, ended = view_parts(project, info, all_seats, by_session, local, titles)
     view = View(out, rows, retired, events, info, len(appended), ended)
     if titles:
-        _VIEWS[project.id] = view
+        views[project.id] = view
     if VIEW_TAP:
         VIEW_TAP[0](project, view, sig, all_seats, titles)
     return view
@@ -8750,9 +8787,9 @@ def retired_sessions(project):
 
 def reconcile(project):
     """Join this machine's unrecorded sessions in the project; how many."""
-    if NO_RECONCILE:
+    if not reconciling():
         return 0
-    _VIEWS.pop(project.id, None)
+    forget_view(project.id)
     all_seats = seats()
     return len(_reconcile(project, log_read(project), _local_sessions(project, all_seats),
                           seats_by_session(project, all_seats), all_seats))
@@ -15363,6 +15400,19 @@ DERIVE_LINE_MAX = 120
 # daemon runs it every five minutes, and a fork that timed out tends to time
 # out again); a derive that names the member does not wait.
 DERIVE_RETRY = 3600
+# `derive --all` starts no fork once forks of this many different members
+# stalled in a row (timed out, or their engine reported a limit) with no
+# answer between them, until one answers: one probe fork every DERIVE_RETRY,
+# or none until the reset its engine reported (derive_pause_note,
+# derive_pause_gate). A limit of the account the forks run under made every
+# fork time out from 2026-12-17 to 12-19 and again from 12-20 (ticket #911):
+# about 1,000 forks over 45 hours, each holding a `claude` for its two
+# minutes. Three: a run forks its first lines and at most two refreshes, and
+# a member whose fork failed is held out an hour, so three members span two
+# runs at least, and one member's own trouble (a conversation too large to
+# answer in time) never pauses the others.
+DERIVE_PAUSE_AFTER = 3
+DERIVE_PAUSE = "derive-pause"   # under daemon/: the forks' pause, one for each engine config dir (derive_pause_path)
 # A failed fork's line carries why, cut to this many characters.
 DERIVE_WHY_MAX = 200
 
@@ -15446,9 +15496,15 @@ def cmd_charge(a):
 
 
 class DeriveFailed(Exception):
-    def __init__(self, reason, stderr=""):
+    """A fork that answered no line. `stalled`: it timed out, or its engine
+    reported a limit (`limit`, sminos_fork.limit_of), which the forks' pause
+    counts (derive_pause_note); `unexplained`: a timeout of which nothing is
+    known; `unstarted`: its engine never ran (its directory gone, say)."""
+
+    def __init__(self, reason, stderr="", stalled=False, limit=None, unexplained=False, unstarted=False):
         super().__init__(reason)
         self.reason, self.stderr = reason, stderr
+        self.stalled, self.limit, self.unexplained, self.unstarted = stalled, limit, unexplained, unstarted
 
 
 class DeriveSkipped(Exception):
@@ -15784,6 +15840,183 @@ def derive_failed_mark(session, failed):
         warn("the failed derive of %s could not be %s: %s" % (session[:8], "stamped" if failed else "cleared", e))
 
 
+def derive_pause_path():
+    """The forks' pause of this process's engine config dir, shared by every
+    derive on the machine that runs under it: a fork runs on its dir's
+    credentials, so a limit is that login's (no derive forks a session of
+    another dir, foreign_config), and another dir's forks neither start nor
+    end its pause."""
+    key = hashlib.sha1(os.path.realpath(config_dir()).encode()).hexdigest()[:16]
+    return os.path.join(root(), "daemon", DERIVE_PAUSE, key + ".json")
+
+
+def derive_pause_read():
+    """The forks' pause as kept, {} when there is none: `streak`, the members
+    whose forks stalled since the last answer ({session, alias, at}, oldest
+    first, each member once); `since`, when the pause began; `until`, the
+    reset its engines reported; `probe`, when its latest probe started."""
+    try:
+        with open(derive_pause_path()) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _derive_pause_step(step):
+    """`step(state)` under the pause's lock, returning (the new state, or None
+    to leave it; a result): the new state written by atomic replace, {}
+    removing it. Returns the result. OSError as the files raise it."""
+    path = derive_pause_path()
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with flocked(path[:-len(".json")] + ".lock"):
+        state = derive_pause_read()
+        new, result = step(state)
+        if new is not None and new != state:
+            if new:
+                write_json(path, new)
+            elif os.path.exists(path):
+                os.unlink(path)
+    return result
+
+
+def _utc(t):
+    return time.strftime("%Y-%m-%d %H:%MZ", time.gmtime(t))
+
+
+def derive_pause_note(m, stalled, limit=None):
+    """A fork's outcome, from any derive (a member's own and the compaction
+    hook's included): one that answered (`stalled` False) ends the pause and
+    the streak; one that stalled (timed out, or its engine reported a limit)
+    adds its member to the streak, and DERIVE_PAUSE_AFTER different members
+    in it, or a `limit` whose reset is still ahead, pause derive --all's
+    forks. A pause that begins or ends is said once in daemon.log. Returns
+    whether forks are paused after it; one that cannot be kept is warned of
+    and reads as not."""
+    at = time.time()
+    if not stalled and not os.path.exists(derive_pause_path()):
+        return False
+    said = []
+
+    def step(state):
+        if not stalled:
+            if state.get("since"):
+                said.append("derive: the fork of %s answered: derive --all forks again (paused since %s)"
+                            % (m.alias, _utc(float(state["since"]))))
+            return {}, False
+        streak = [x for x in state.get("streak") or [] if isinstance(x, dict) and x.get("session") != m.session]
+        streak = (streak + [{"session": m.session, "alias": m.alias, "at": at}])[-10:]
+        new = {**state, "streak": streak}
+        if limit and limit.get("resets") and limit["resets"] > at:
+            new["until"] = limit["resets"]
+        ahead = float(new.get("until") or 0) > at
+        if not new.get("since") and (len(streak) >= DERIVE_PAUSE_AFTER or ahead):
+            new["since"] = at
+            fork = sibling_module("sminos_fork")
+            if ahead:
+                said.append("derive: the fork of %s met %s: derive --all starts no fork until then, then one an "
+                            "hour until one answers" % (m.alias, fork.limit_words(limit) if limit and limit.get(
+                                "resets") else "a usage limit until %s" % _utc(float(new["until"]))))
+            else:
+                said.append("derive: the forks of %d members in a row stalled (%s): %s; derive --all starts no "
+                            "fork until one answers, with one probe fork an hour"
+                            % (len(streak), ", ".join(x.get("alias") or "?" for x in streak),
+                               "the last met " + fork.limit_words(limit) if limit else
+                               "possibly a usage limit (every fork timing out)"))
+        return new, bool(new.get("since"))
+    try:
+        paused = _derive_pause_step(step)
+    except (OSError, TypeError, ValueError) as e:
+        warn("the forks' pause could not be kept: %s" % e)
+        return False
+    for line in said:
+        try:
+            daemon_log(line)
+        except OSError:
+            pass
+    return paused
+
+
+def derive_pause_gate(m):
+    """(why derive --all may not fork member `m` now, "" when it may; the
+    probe it claimed, or None): forks are not paused, or this fork is the
+    pause's probe. A probe is due once DERIVE_RETRY has passed since the
+    latest (or since the pause began), and at once when the reset its engines
+    reported has passed; it is claimed under the pause's lock, so separate
+    runs start one between them, its member noted (`probed`, which
+    derive_probe_order reads, so the probes go round the members), and
+    handed back (derive_pause_release) when its fork never started. A pause
+    that cannot be read lets the fork go."""
+    at = time.time()
+
+    def step(state):
+        since = state.get("since")
+        if not since:
+            return None, ("", None)
+        until = float(state.get("until") or 0)
+        if until > at:
+            return None, ("forks are paused until %s: the engine reported a usage limit" % _utc(until), None)
+        last = float(state.get("probe") or since)
+        if at - last >= DERIVE_RETRY or last < until:
+            probed = state.get("probed") if isinstance(state.get("probed"), dict) else {}
+            # Every member probed in this pause, at most the machine's members: the pause, and it, end at an answer.
+            return {**state, "probe": at, "probed": {**probed, m.session: at}}, \
+                ("", (at, state.get("probe"), m.session, probed.get(m.session)))
+        return None, ("forks are paused since %s, the forks of %d members having stalled in a row: the next probe "
+                      "in %s" % (_utc(float(since)), len(state.get("streak") or []),
+                                 short_age(DERIVE_RETRY - (at - last))), None)
+    try:
+        return _derive_pause_step(step)
+    except (OSError, TypeError, ValueError) as e:
+        warn("the forks' pause could not be read: %s" % e)
+        return "", None
+
+
+def derive_probe_order(targets):
+    """derive_order's targets, while forks are paused, with the members the
+    pause's probes went to last, the longest ago first: a member that fails
+    every fork of its own (one too large to answer in time keeps its place
+    in derive_order, and its hour's hold ends as the next probe falls due)
+    never takes every probe."""
+    pause = derive_pause_read()
+    probed = pause.get("probed") if pause.get("since") and isinstance(pause.get("probed"), dict) else {}
+    if not probed:
+        return targets
+
+    def when(t):
+        try:
+            return float(probed.get(t[1].session) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    return sorted(targets, key=when)
+
+
+def derive_pause_release(claim):
+    """A probe handed back (derive_pause_gate's claim) whose engine never
+    ran (the fork held, refused where it works, or not started): it tested
+    nothing of the login, so the next member may probe at once. Nothing when
+    no later probe replaced it."""
+    if not claim:
+        return
+    at, before, session, probed_before = claim
+
+    def step(state):
+        if state.get("probe") != at:
+            return None, None
+        new = {k: v for k, v in state.items() if k != "probe"}
+        probed = dict(new.get("probed") or {})
+        if probed_before:
+            probed[session] = probed_before
+        else:
+            probed.pop(session, None)
+        new["probed"] = probed
+        return ({**new, "probe": before} if before else new), None
+    try:
+        _derive_pause_step(step)
+    except (OSError, TypeError, ValueError) as e:
+        warn("the forks' probe could not be handed back: %s" % e)
+
+
 def derive_line(project, m, prompt):
     """Ask the member's session `prompt` through a headless fork on
     DERIVE_MODEL and return (line, answer): its one-line answer (answer_line)
@@ -15805,7 +16038,8 @@ def derive_line(project, m, prompt):
         got = fork.headless_fork(project, m, prompt, tools=False, cache=False, model=DERIVE_MODEL,
                                  effort=DERIVE_EFFORT, timeout=timeout)
     except fork.ForkFailed as e:
-        raise DeriveFailed(e.reason, e.stderr)
+        raise DeriveFailed(e.reason, e.stderr, stalled=e.code == "timeout" or bool(e.limit), limit=e.limit,
+                           unexplained=e.unexplained, unstarted=e.code == "not-started")
     line = answer_line(got.text)
     if not line:
         raise DeriveFailed("the fork answered nothing")
@@ -15827,7 +16061,9 @@ def cmd_derive(a):
     the member just compacted, so its `now:` status is cleared and the
     pacing rules are waived. --all: every local member of every
     project known here, as the daemon runs it every five minutes, but a
-    member whose fork failed within the hour (DERIVE_RETRY); first lines
+    member whose fork failed within the hour (DERIVE_RETRY), and no fork
+    while the forks' pause holds (DERIVE_PAUSE_AFTER; a member's own derive
+    is not held by it, and its outcome counts toward it); first lines
     before refreshes (derive_order). --refreshes N (the daemon's): at most N
     members that already have a derived line are forked, so a run, whose
     forks go one after another, never holds a first line back for long.
@@ -15858,7 +16094,7 @@ def cmd_derive(a):
     if a.all:
         sweep_pending_names()
         sweep_older("derive-failed", DERIVE_RETRY)
-        targets = derive_order(targets)
+        targets = derive_probe_order(derive_order(targets))
     else:
         targets = [(p, m, False) for p, m in targets]
     if a.compacted:
@@ -15933,11 +16169,14 @@ class RefusalsSaid:
         self.before = before if isinstance(before, dict) else {}
         self.now, self.quiet = {}, 0
 
-    def say(self, project, m, why):
+    def keep(self, project, m, why):
+        """The member's reason, kept as this run's: whether the last run gave it too."""
         key = "%s %s" % (project.id, m.session or "alias:" + m.alias)
-        reason = re.sub(r"\d[\d,.]*[a-z]*", "#", why)
-        self.now[key] = reason
-        if self.before.get(key) == reason:
+        self.now[key] = re.sub(r"\d[\d,.]*[a-z]*", "#", why)
+        return self.before.get(key) == self.now[key]
+
+    def say(self, project, m, why):
+        if self.keep(project, m, why):
             self.quiet += 1
         else:
             print("%s: not derived — %s" % (m.alias, why))
@@ -15964,12 +16203,16 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
     on the in-charge event and is handed to the session (hand_name). A
     failed fork is stamped, and with `held_off` (--all) the member is not
     forked again until DERIVE_RETRY has passed; a derive that succeeds clears
-    the stamp. One whose fork may not start where it works (DeriveSkipped) is
+    the stamp. Every fork's outcome is noted for the forks' pause
+    (derive_pause_note), and with `held_off` a member is not forked while
+    it holds (derive_pause_gate: "paused", said through `said` only as
+    kept; a probe whose fork never started is handed back). One whose fork may not start where it works (DeriveSkipped) is
     refused, said once in daemon.log. `refreshes_spent`, the run's cap on
     refreshes once it is reached: a member that would be forked is left to
     the next run. `compacted`: derive_refusal's. `said`: --changes'
     RefusalsSaid, through which a refusal is said. Returns
-    "refused", "deferred", "derived", or "failed" (nothing recorded)."""
+    "refused", "deferred", "paused", "derived", or "failed" (nothing
+    recorded)."""
     why = derive_refusal(project, m, compacted=compacted)
     if not why and held_off:
         age = derive_failed_age(m.session)
@@ -15988,14 +16231,25 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
     if refreshes_spent is not None:
         refused("left to the next run, which refreshes at most %d" % refreshes_spent)
         return "deferred"
+    probe = None
+    if held_off:
+        paused, probe = derive_pause_gate(m)
+        if paused:
+            if said is not None:
+                said.keep(project, m, paused)   # daemon.log said the pause once
+            else:
+                print("%s: not derived — %s" % (m.alias, paused))
+            return "paused"
     naming = charge_naming(project, m)
     try:
         line, answer = derive_line(project, m, derive_prompt(naming, current_line(project, m)))
     except DeriveHeld as e:
         # As derive_refusal's hold: refused, nothing stamped, so its reopening derives it at the next run.
+        derive_pause_release(probe)
         refused(str(e))
         return "refused"
     except DeriveSkipped as e:
+        derive_pause_release(probe)
         # Said once per session (daemon.log), not with every run's refusals.
         said = "derive %s (%s): no fork started, nothing recorded: %s" % (m.alias, m.session[:8], e)
         if not said_once(project.id, "unforked-" + m.session):
@@ -16011,12 +16265,18 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
             derive_failed_mark(m.session, True)
         return "refused"
     except DeriveFailed as e:
+        reason = e.reason
+        if e.unstarted:
+            derive_pause_release(probe)
+        elif e.stalled and derive_pause_note(m, True, e.limit) and e.unexplained:
+            reason += "; possibly a usage limit (every fork timing out)"
         tail = [x for x in (e.stderr or "").splitlines() if x.strip()][-5:]
         sys.stderr.write("sminos: derive %s failed: %s; nothing recorded\n%s" % (
-            m.alias, e.reason, "".join("    %s\n" % x for x in tail)))
+            m.alias, reason, "".join("    %s\n" % x for x in tail)))
         derive_failed_mark(m.session, True)
         return "failed"
     derive_failed_mark(m.session, False)
+    derive_pause_note(m, False)
     name = why_not = ""
     if naming:
         rec = running_now(m.session)
@@ -16619,6 +16879,8 @@ def forget_caches(keep_resolution=False):
     _REPO_REMOTE.clear()
     _HOMES.clear()
     _VIEWS.clear()
+    if getattr(_RECONCILE, "views", None) is not None:
+        _RECONCILE.views.clear()   # this thread's no_reconcile block's views, as old as any
     _ENROLLED.clear()
     _ORG_DIR.clear()
     _LEFT.clear()
@@ -24458,8 +24720,11 @@ def guide_text(session, launch, source="", title="", tools=False):
         tool_lines if tools else cli_lines) + join + [
         "Peers are equals. Work is divided among sessions so that each keeps one area's details in its context,"
         " not to give any session authority over an area: no session needs another's consent, and none can withhold it."
-        " When another session may know an area better than you do, ask it for advice; the decision stays yours."
-        " When you change an area another session works in, tell it, so what it holds stays true.",
+        " Work your human partner gave you is yours: start it without announcing it to peers or first checking who"
+        " else is around (a ticket's claim on its board still applies). Reach a peer when you need something from it"
+        " (advice on an area it knows better, a fact or a resource it holds; the decision stays yours), or when it"
+        " needs something from you: a change of yours makes what it holds untrue, or you found what it must know"
+        " before it finishes. Tell that session, not everyone.",
     ] + ([TASK_BOARD_LINE] if task_plugin_installed(launch) else []) + list(filter(None, [board_line(session, source)])))
 
 
@@ -25636,6 +25901,30 @@ def verb_usage(verb):
     return "\n".join(out)
 
 
+# Words sessions type for a verb sminos names otherwise, and where each goes.
+_GUESS_LOG = "A log is read with `sminos chat [<project>|<channel>]` (-n N tails it)."
+_GUESS_SELF = "The AgentRegistry tool with scope \"self\" shows your alias, id and address."
+_GUESS_SAY = "A message is sent with the MessageAgent tool, or `sminos say`."
+GUESSED_VERBS = {
+    "log": _GUESS_LOG, "logs": _GUESS_LOG, "history": _GUESS_LOG, "messages": _GUESS_LOG,
+    "inbox": "A message to you reaches you by itself; `sminos chat [<project>|<channel>]` reads a log again.",
+    "whoami": _GUESS_SELF, "me": _GUESS_SELF, "self": _GUESS_SELF,
+    "message": _GUESS_SAY, "msg": _GUESS_SAY, "tell": _GUESS_SAY,
+    "hosts": "`sminos machines` lists the org's machines; the ListEnv tool, the ones a thread can be spawned on.",
+}
+
+
+def unknown_verb(word, verbs):
+    """The line for a first word no verb answers: where a guessed word goes, else the public verbs nearest it."""
+    import difflib
+    hint = GUESSED_VERBS.get(word.lower())
+    if not hint:
+        near = difflib.get_close_matches(word.lower(), sorted(verbs), n=3, cutoff=0.6)
+        hint = ("Did you mean %s?" % (", ".join(near[:-1]) + " or " + near[-1] if len(near) > 1 else near[0])
+                if near else "")
+    return "sminos: unknown verb %r. %s`sminos help` lists every verb." % (word, hint + " " if hint else "")
+
+
 class Given(argparse.Action):
     """A flag's value stored as argparse stores it, and the flag's dest added
     to `given` however empty its value (`--in=`, `--project=`, `--machine=,`):
@@ -26195,11 +26484,20 @@ def main(argv=None):
     if not argv or argv[0] in ("-h", "--help", "help"):
         usage()
         sys.exit(0 if argv else EXIT_USAGE)
-    if "-h" in head or "--help" in head:
+    text = verb_usage(argv[0]) if "-h" in head or "--help" in head else None
+    if text:
         # A verb's help: its lines of `sminos help` (the verbs' parsers take no -h of their own).
-        print(verb_usage(argv[0]) or (__doc__ or "").strip())
+        print(text)
         return
     parser = _PARSER[0] if _PARSER else build_parser()
+    verbs = next(x for x in parser._actions if isinstance(x, argparse._SubParsersAction)).choices
+    if not argv[0].startswith("-") and argv[0] not in dict.keys(verbs):
+        # argparse would print every public verb; say what was meant instead (a private verb still runs).
+        print(unknown_verb(argv[0], list(verbs)), file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+    if text is not None:
+        print((__doc__ or "").strip())   # a verb with no lines of its own in `sminos help`
+        return
     try:
         a = parser.parse_args(argv)
     except SystemExit:

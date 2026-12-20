@@ -779,10 +779,18 @@ run_suites_d() {
   if python3 -B "$SCRIPT_DIR/test_task_status.py"; then
     pass "the Task Board's status kept by daemon run: task status's answer through the store, the board, a hand-off, sessions, a restart in place, a stopped producer (test_task_status.py)"
   else fail "the Task Board's status kept by daemon run: task status's answer through the store, the board, a hand-off, sessions, a restart in place, a stopped producer (test_task_status.py)"; fi
+  # M10: each spawner's threads (sminos_threads_status).
+  if python3 -B "$SCRIPT_DIR/test_threads_status.py"; then
+    pass "the threads status kept by daemon run: list --spawned's answer, served and today's, through a thread's life, written only when it moved, removed with its spawner, the tick withdrawing its mark (test_threads_status.py)"
+  else fail "the threads status kept by daemon run: list --spawned's answer, served and today's, through a thread's life, written only when it moved, removed with its spawner, the tick withdrawing its mark (test_threads_status.py)"; fi
   # M6: the thin CLI (sminos_thin, sminos_executor).
   if python3 -B "$SCRIPT_DIR/test_thin.py"; then
     pass "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)"
   else fail "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)"; fi
+  # Ticket #911: derive's forks when the engine stalls.
+  if python3 -B "$SCRIPT_DIR/test_derive_pause.py"; then
+    pass "derive's stalled forks: a timeout's reason from the engine's stream, three in a row pause derive --all, one probe an hour, an answer or a reset ends it (test_derive_pause.py)"
+  else fail "derive's stalled forks: a timeout's reason from the engine's stream, three in a row pause derive --all, one probe an hour, an answer or a reset ends it (test_derive_pause.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; run_suites_d; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a
@@ -885,13 +893,21 @@ run "$SMINOS" help; assert_rc 0 "$RC" "help exits 0"; assert_contains "$OUT" "sm
 for verb in post board topology view groups mark leave listen log; do   # `join` came back: a session declaring its project
   run "$SMINOS" "$verb"
   assert_rc 2 "$RC" "removed $verb is a usage error"
-  assert_contains "$OUT" 'usage: sminos' "removed $verb shows usage"
+  assert_contains "$OUT" "sminos: unknown verb '$verb'." "removed $verb is named unknown"
+  assert_not_contains "$OUT" "{spawn," "removed $verb is not answered with every verb"
 done
 run "$SMINOS" --help
 for verb in post board topology view groups mark leave listen log; do
   assert_not_contains "$OUT" "sminos $verb" "--help omits removed $verb"
 done
 run "$SMINOS" bogus; assert_rc 2 "$RC" "unknown command is a usage error"
+assert_contains "$OUT" "\`sminos help\` lists every verb." "an unknown verb points at help"
+run "$SMINOS" log; assert_contains "$OUT" "is read with \`sminos chat" "the removed log verb points at chat"
+run "$SMINOS" whoami; assert_contains "$OUT" 'scope "self"' "whoami points at AgentRegistry self"
+run "$SMINOS" chta; assert_contains "$OUT" "Did you mean chat, chart or charge?" "a mistyped verb is given the nearest"
+run "$SMINOS" chta --help; assert_rc 2 "$RC" "an unknown verb's --help is a usage error"
+assert_contains "$OUT" "unknown verb 'chta'" "an unknown verb's --help names it unknown"
+run "$SMINOS" env --help; assert_rc 0 "$RC" "a private verb's --help still prints help"
 run "$SMINOS" seat; assert_rc 2 "$RC" "bare 'seat' is a usage error"
 
 # ---- 2) migration ------------------------------------------------------------
@@ -5838,7 +5854,7 @@ assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "int
 assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "nocache=1" "and is sent uncached: nothing would read the cache it wrote"
 assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "tools=[] mode=[<unset>]" "with no tools and no permission mode: a session with no bridge gets today's fork"
 FORK_ARGV="$(grep -- '--fork-session' "$STUB_STATE/log/calls.log" | tail -1)"
-if grep -Eq -- "^-p --resume $HD --fork-session --session-id [0-9a-f-]{36} --safe-mode --no-session-persistence --model haiku --effort medium --tools  --output-format json In one line of at most 120 characters: what does this session work on" <<<"$FORK_ARGV"; then
+if grep -Eq -- "^-p --resume $HD --fork-session --session-id [0-9a-f-]{36} --safe-mode --no-session-persistence --model haiku --effort medium --tools  --verbose --output-format stream-json In one line of at most 120 characters: what does this session work on" <<<"$FORK_ARGV"; then
   pass "the fork is the headless resume the design names, its id pinned, in safe mode and persisting nothing, the prompt last"
 else fail "the fork is the headless resume the design names, its id pinned, in safe mode and persisting nothing, the prompt last"; echo "    in: $FORK_ARGV"; fi
 assert_equals "$(ls "$SMINOS_HOME/internal" 2>/dev/null | wc -l | tr -d ' ')" "0" "and its marker is removed"
