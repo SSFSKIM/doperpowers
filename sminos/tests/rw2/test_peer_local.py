@@ -138,6 +138,64 @@ control.Local.stamps = withheld
         self.assertNotIn("verified", dict(trial["executor"]["marks"]))
         self.assertEqual(trial["executor"]["hops"]["daemon"], "failed")
 
+    def test_lost_reply_recovers_at_cut_plus_two_without_waiting_for_entry(self):
+        trial = self.fault("lost-reply", """
+queried = control.threading.Event()
+entered, invoke = control.Local.entered, control.Local.cli
+def delayed_entry(local, sid, event):
+    if not queried.wait(6):
+        raise OSError("sender waited for the target")
+    return entered(local, sid, event)
+def query(local, sid, *args, **kwargs):
+    if args[0] == "chat":
+        control.require(control.time.monotonic() - local.cut >= 2)
+    report = invoke(local, sid, *args, **kwargs)
+    if args[0] == "chat":
+        queried.set()
+    return report
+control.Local.entered, control.Local.cli = delayed_entry, query
+""")
+        self.assertEqual(trial["outcome"], "unknown", trial)
+        self.assertEqual(trial["executor"]["reads"], 1)
+        self.assertEqual(trial["executor"]["result"], "entered")
+        self.assertEqual(trial["sender"]["result"], "unknown")
+        self.assertNotIn("reported", dict(trial["sender"]["marks"]))
+
+    def test_lost_reply_requires_the_same_claim(self):
+        trial = self.fault("lost-reply", """
+invoke = control.Local.cli
+def other(local, sid, *args, **kwargs):
+    report = invoke(local, sid, *args, **kwargs)
+    return dict(report, seq=report["seq"] + 1) if args[0] == "chat" else report
+control.Local.cli = other
+""")
+        self.assertEqual(trial["outcome"], "failed")
+        self.assertEqual(trial["executor"]["result"], "entered")
+
+    def test_answer_is_observed_while_responder_status_is_pending(self):
+        for status, expected in (("return report", "ok"), ("raise ValueError('lost output')", "failed")):
+            with self.subTest(status=status):
+                trial = self.fault("deliver", f"""
+observed = control.threading.Event()
+entered, invoke = control.Local.entered, control.Local.cli
+def entry(local, sid, event):
+    row = entered(local, sid, event)
+    if sid == local.caller:
+        observed.set()
+    return row
+def slow_status(local, sid, *args, **kwargs):
+    report = invoke(local, sid, *args, **kwargs)
+    if sid == local.sid:
+        if not observed.wait(4):
+            raise OSError("reply observation waited for responder status")
+        {status}
+    return report
+control.Local.entered, control.Local.cli = entry, slow_status
+""")
+                self.assertEqual(trial["outcome"], expected, trial)
+                self.assertEqual(trial["executor"]["result"], "answered")
+                self.assertEqual(trial["sender"]["result"], "answered")
+
     def test_reply_precedes_failed_sender_return(self):
         trial = self.fault("deliver", """
 invoke = control.Local.cli
