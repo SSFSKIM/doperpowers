@@ -38,6 +38,7 @@ class Terminal:
         self.env, self.cwd, self.engine = env, str(cwd), engine
         self.ordinal, self.observe = ordinal, observe
         self.count = {"small": 32, "long": 32768}[size]
+        self.older = {}
         self.launch = secrets.token_urlsafe(16)
         self.sock = str(root / "bridge" / (engine + ".sock"))
         self.path = self.config / "projects" / re.sub("[^a-zA-Z0-9]", "-", self.cwd) / (engine + ".jsonl")
@@ -86,10 +87,10 @@ class Terminal:
         with self.path.open("a" if spawned else "x") as f:
             for j in range(self.count):
                 text = record(self.ordinal, j)
-                if j % 2:
-                    self._row(f, "assistant", [{"type": "text", "text": text}])
-                else:
-                    self._row(f, "user", text)
+                content = [{"type": "text", "text": text}] if j % 2 else text
+                uid = self._row(f, "assistant" if j % 2 else "user", content)
+                if 24544 <= j <= 24575:
+                    self.older[uid] = content
         # Only the RW2 producer supplies the witness on the child's PYTHONPATH.
         flags = "-B" if self.env.get("RW2_ROOT") else "-IB"
         self.proc = subprocess.Popen([sys.executable, flags, str(CLI), "bridge", "--session", self.engine,

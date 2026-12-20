@@ -326,7 +326,10 @@ class Producer:
                 final = attempt.final()
                 if final["fault"]:
                     evidence["result"] = "failed"
-                return dict(executor=evidence, final=final, reader=None if final["fault"] else attempt.reader())
+                reader = None if final["fault"] else attempt.reader()
+                complete = reader is not None and "older" in attempt.selection and any(
+                    name == "older" for _, name, _ in attempt.events())
+                return dict(executor=evidence, final=final, reader=reader, olderComplete=complete)
         finally:
             del self.attempts[attempt.terminal.engine]
             attempt.abandon()

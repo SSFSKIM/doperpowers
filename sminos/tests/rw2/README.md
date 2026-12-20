@@ -100,6 +100,12 @@ short-gap replay or a build transition, the same reader can supply an update
 if RW1 verifies the intended page (and a replacement vs the pre-transition
 reader). When a reader is known at arm time, `arm` accepts its ID as `sub`.
 
+Every `finish` also returns `olderComplete`. True requires all 32 intended
+records (24544–24575), by ID and content, written in one or more page
+responses on the selected remote reader during `A/older` or `A/long-drop`.
+A failed follow-up page does not erase the earlier long-gap current view.
+For local history the field stays false: verify disk acquisition in RW1.
+
 A terminal and an operation carry the same ordinal. Arm before the trigger.
 Independent targets can be armed together. The sender watches the UI and
 checks the expected row IDs, content, order, reachability, owner, absence of

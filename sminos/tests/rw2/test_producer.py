@@ -119,6 +119,13 @@ class Fixture(unittest.TestCase):
                             and f["message"].get("sub") == sub and f["message"]["session"] == self.engine,
                             timeout=20)["message"]
 
+    def cursor(self, record):
+        # A synthetic client that knows the requested cursor independently
+        # of the producer's coverage witness.
+        import itertools
+        with next(self.config.glob(f"projects/*/{self.engine}.jsonl")).open("rb") as f:
+            return json.loads(next(itertools.islice(f, record, None)))["uuid"]
+
     def finish(self):
         answer = self.ask("finish", barrier=self.barrier)["executor"]
         self.assertEqual(answer["barrier"], self.barrier)

@@ -281,7 +281,8 @@ class Reader(Fixture):
         self.terminal("long")
         subs = [self.subscribe(), self.subscribe()]
         for sub in subs:
-            before = self.message("snapshot", sub)["body"]["rows"][-1]["uuid"]
+            self.message("snapshot", sub)
+        before = self.cursor(24576)
         self.arm("older")
         self.ep.send(dict(t="rows", project=self.project, sub=subs[0], before=before, limit=32))
         self.message("rows", subs[0])
@@ -430,4 +431,55 @@ class Reader(Fixture):
         self.arm("older", path="local")
         result = self.ask("finish", barrier=self.barrier)
         self.assertEqual(result["reader"], key)
+        self.assertFalse(result["olderComplete"])
         self.assertEqual(result["executor"]["result"], "unknown")
+
+
+class Window(Fixture):
+    def page(self, sub, end, length):
+        cursor = self.cursor(end)
+
+        def matches():
+            return [f["message"]["body"] for f in self.ep.frames("session")
+                    if f["message"]["kind"] == "rows" and f["message"]["sub"] == sub
+                    and f["message"]["body"]["before"] == cursor]
+        previous = len(matches())
+        self.ep.send(dict(t="rows", project=self.project, sub=sub, before=cursor, limit=length))
+        self.ep.wait_until(lambda: len(matches()) > previous, timeout=10)
+        self.assertEqual(len(matches()[-1]["rows"]), length)
+
+    def test_split_window_requires_every_position_on_the_selected_reader(self):
+        self.terminal("long")
+        first, second = self.subscribe(), self.subscribe()
+        self.message("snapshot", first)
+        self.message("snapshot", second)
+        for complete in (False, True):
+            barrier = uuid.uuid4().hex + ":A/older:macos/relay/quick#2"
+            self.ask("arm", barrier=barrier, engine=self.engine, hold=None, sub=first)
+            self.page(first, 32736, 32)  # irrelevant range
+            self.page(first, 24576, 16)
+            self.page(first, 24576, 16)  # repeats cannot complete the window
+            self.page(second, 24560, 16)
+            self.assertEqual(self.ask("status", barrier=barrier)["snapshots"], 0)
+            if complete:
+                self.page(first, 24560, 16)
+            result = self.ask("finish", barrier=barrier)
+            self.assertEqual(result["olderComplete"], complete)
+            self.assertEqual(result["executor"]["result"], "observed" if complete else "unknown")
+            self.assertEqual(result["executor"]["repeated"], 1)
+            self.assertEqual(result["reader"], first if complete else None)
+
+    def test_long_gap_keeps_current_even_when_follow_up_page_fails(self):
+        self.terminal("long")
+        for complete in (False, True):
+            self.arm("long-drop")
+            self.ask("update", engine=self.engine)
+            sub = self.subscribe()
+            self.message("snapshot", sub)
+            self.page(sub, 24576, 32 if complete else 31)
+            result = self.ask("finish", barrier=self.barrier)
+            self.assertEqual(result["executor"]["result"], "observed")
+            self.assertIn("snapshot", dict(result["executor"]["marks"]))
+            self.assertEqual(result["reader"], sub)
+            self.assertEqual(result["olderComplete"], complete)
+            self.assertEqual(result["executor"]["reads"], 2)

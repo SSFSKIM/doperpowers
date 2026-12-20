@@ -91,7 +91,8 @@ class Faults(Fixture):
         self.terminal("long")
         child = self.ask("child", engine=self.engine)["agent"]
         sub = self.subscribe()
-        before = self.message("snapshot", sub)["body"]["rows"][-1]["uuid"]
+        self.message("snapshot", sub)
+        before = self.cursor(24576)
         self.arm("older")
         self.ep.send(dict(t="rows", project=self.project, sub=sub, before=before, limit=32))
         self.assertEqual(len(self.message("rows", sub)["body"]["rows"]), 32)

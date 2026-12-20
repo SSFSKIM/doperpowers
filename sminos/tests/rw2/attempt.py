@@ -52,6 +52,8 @@ class Attempt:
                               next=contract.record(ordinal, terminal.count), delay=machine.delays.pop(terminal.engine, {}),
                               attached=scene == "switch",
                               **(machine.reader(terminal.engine, sub) if reuse else {}))
+        if self.remote and scene in ("older", "long-drop"):
+            self.selection["older"] = terminal.older
         if scene == "child":
             self.selection["agent"] = terminal.child_id
         if action == "audit":

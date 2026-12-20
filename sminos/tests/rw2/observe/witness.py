@@ -152,6 +152,33 @@ def notice(engine, requests):
             return sel
 
 
+def page_written(sel, reader, sub, body, provider):
+    if "older" not in sel:
+        return output(sel, provider, sub)
+    # Count only completed writes on this subscription in this attempt.
+    # A repeated half-page, another sub's rows, or an off-chain copy cannot
+    # complete the union. A long gap keeps its earlier synchronization mark.
+    if not reader["ready"] or not sel["older"]:
+        return
+    if sel["continuity"] and proof.load(ROOT / (sel["trace"] + ".reader-" + sel["source"])) != sub:
+        return
+    if reader.get("window") != sel["trace"]:
+        reader.update(window=sel["trace"], covered=set())
+    covered = reader["covered"]
+    if len(covered) == len(sel["older"]):
+        return
+    excluded = set(body.get("offChain", ()))
+    for row in body["rows"]:
+        uid = row["uuid"]
+        if (uid in sel["older"] and uid not in excluded and row.get("sessionId") == sel["engine"]
+                and row.get("message", {}).get("content") == sel["older"][uid]):
+            covered.add(uid)
+    if len(covered) == len(sel["older"]):
+        mark(sel, "older")
+        if not sel["continuity"]:
+            output(sel, provider, sub)
+
+
 def prepare(conn, frame, done):
     kind = frame.get("t")
     source = conn.source["connection"]
@@ -194,7 +221,7 @@ def prepare(conn, frame, done):
             pending = reader["pages"].get(body.get("before"))
             sel = pending.popleft() if pending else None
             if sel and body["rows"]:
-                done.append(lambda: output(sel, conn.provider, sub))
+                done.append(lambda: page_written(sel, reader, sub, body, conn.provider))
         elif event in ("row", "chunk") and not reader["agent"]:
             sel = active(engine)
             if not sel:
@@ -318,9 +345,14 @@ def intake(conn, key, frame, at):
     elif kind == "rows":
         reader = conn.subs.get(identity)
         if reader and not reader["agent"]:
-            sel = active(reader["engine"], "rows")
-            if sel and (sel.get("reader") != identity or sel.get("connection") != conn.source["connection"]):
-                sel = None
+            attempt = active(reader["engine"])
+            if attempt and attempt["action"] == "rows":
+                if attempt.get("reader") == identity and attempt.get("connection") == conn.source["connection"]:
+                    sel = attempt
+            elif attempt and "older" in attempt and (reader["arm"] or {}).get("trace") == attempt["trace"]:
+                # The replacement subscription itself supplies a long-gap
+                # follow-up page. Never borrow the retained pre-cut reader.
+                sel = attempt
     if sel:
         sel = dict(sel, source=conn.source["connection"])
         if kind == "subscribe":
