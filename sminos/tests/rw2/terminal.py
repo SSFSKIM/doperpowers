@@ -41,6 +41,7 @@ class Terminal:
         self.sock = str(root / "bridge" / (engine + ".sock"))
         self.path = self.config / "projects" / re.sub("[^a-zA-Z0-9]", "-", self.cwd) / (engine + ".jsonl")
         self.last = self.proc = self.turn = self.request_id = None
+        self.child_id = None
         self.hold = self.held = None
         self.lock = threading.RLock()
         self.closing = threading.Event()
@@ -193,6 +194,20 @@ class Terminal:
             self.chunks.append(text)
             self.observe("chunk", {"index": index})
 
+    def burst(self, count):
+        with self.lock:
+            self.arm("stream")
+            for start in range(1, count, 64):
+                batch = []
+                for i in range(start, min(start+64, count)):
+                    text = f"{self.ordinal:08d}{i:08d}"
+                    batch.append(dict(type="chunk", **self._step(), chunkIndex=i,
+                                      chunk=dict(kind="text", index=0, text=text)))
+                    self.chunks.append(text)
+                self._post(*batch)
+                time.sleep(.005)  # let the bridge and plane drain their queues
+            self.end_stream()
+
     def end_stream(self):
         with self.lock:
             if not self.turn:
@@ -213,6 +228,30 @@ class Terminal:
             elif self.held:
                 self._post(self.held)
             self.hold = self.held = None
+
+    def child(self):
+        with self.lock:
+            if self.child_id:
+                raise ValueError("child-already-created")
+            agent = self.child_id = "a" + uuid.uuid4().hex[:16]
+            folder = self.path.with_suffix("") / "subagents"
+            folder.mkdir(parents=True, exist_ok=True)
+            base = folder / ("agent-" + agent)
+            info = dict(agentId=agent, parentAgentId=None, subagentType="general-purpose",
+                        description="Generated child", background=True, toolUseId="toolu_" + agent)
+            base.with_suffix(".meta.json").write_text(json.dumps(info))
+            self._post(dict(type="agent", phase="spawn", **info))
+            previous = None
+            with base.with_suffix(".jsonl").open("x") as f:
+                for j in range(4):
+                    uid = str(uuid.uuid4())
+                    row = dict(uuid=uid, parentUuid=previous, agentId=agent, sessionId=self.engine,
+                               isSidechain=True, cwd=self.cwd, type="user",
+                               message=dict(role="user", content=record(self.ordinal, j)))
+                    print(json.dumps(row), file=f)
+                    previous = uid
+            self._post(dict(type="row-seen", agentId=agent, uuid=previous, door="append"))
+            return agent
 
     def update(self):
         with self.lock:
@@ -308,7 +347,7 @@ class Terminal:
         content = [{"type": "text", "text": "[sminos steer from human]\n" + text}] if steer else text
         with self.path.open("a") as f:
             uid = self._row(f, "user", content)
-        self.observe("entered", {} if text == self.marker else {"normalized": True})
+        self.observe("entered", {"action": "steer" if steer else "send", "normalized": text != self.marker})
         events = [{"type": "row-seen", "uuid": uid, "door": "note" if steer else "append", "agentId": None}]
         if steer:
             reply["result"] = {"row": uid}

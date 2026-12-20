@@ -1,8 +1,10 @@
 """Out-of-band observations; never send a control or a mark on the measured socket."""
+import hashlib
 import json
+import os
+import re
 import threading
 import time
-import os
 from pathlib import Path
 
 ROOT = Path(os.environ["RW2_ROOT"])
@@ -31,13 +33,25 @@ def uplink(u):
         return conn
 
     def enqueue(lane, frames, then=None):
+        snapshots = []
         for frame in frames:
             if frame["t"] == "session":
                 msg = frame["message"]
+                if msg["kind"] == "rows":
+                    sel = active(msg["session"], "rows")
+                    if sel and msg["body"]["rows"]:
+                        mark(sel, "snapshot")
                 if msg["kind"] == "snapshot":
-                    sel = active(msg["session"], "subscribe")
+                    sel = live.get(msg["sub"])
                     mark(sel, "snapshot")
-                    mark(sel, "emit")
+                    snapshots.append(sel)
+                elif msg["kind"] == "chunk":
+                    sel = active(msg["session"])
+                    if sel and sel["action"] == "overflow":
+                        size = len(json.dumps(msg, separators=(",", ":"), ensure_ascii=False).encode())
+                        overflow(sel, msg["sub"], msg["body"], size)
+                    elif sel and sel["action"] == "stream":
+                        marker(sel, msg["body"], lane.conn.provider)
                 elif msg["kind"] == "row":
                     sel = active(msg["session"], "subscribe")
                     if sel and msg["body"]["row"].get("message", {}).get("content") == [{"type": "text", "text": sel["next"]}]:
@@ -57,7 +71,10 @@ def uplink(u):
                 if then:
                     then()
             return send(lane, frames, ready)
-        return send(lane, frames, then)
+        result = send(lane, frames, then)
+        for sel in snapshots:
+            mark(sel, "emit")
+        return result
 
     u.rl10.Connection.dial = staticmethod(connect)
     u.SocketLane.send = enqueue
@@ -104,6 +121,10 @@ def bridge(b):
                 gate(sel)
             n = write(data)
             mark(sel, "wire", n)
+            if sel and sel["action"] == "overflow" and kind == "chunk":
+                overflow(sel, id(h), json.loads(data), n)
+            if sel and sel["action"] == "stream" and kind == "chunk":
+                marker(sel, json.loads(data), False)
             if view or (sel and sel["action"] == "request" and kind == "raised") or (
                     sel and sel["action"] == "subscribe" and kind == "row-seen"):
                 mark(sel, "snapshot")
@@ -120,6 +141,8 @@ def bridge(b):
                         or (h.path.startswith("/command") and sel["action"] in ("send", "steer", "interrupt"))
                         or (h.path.endswith("/decision") and sel["action"] == "decide")):
                 mark(sel, "receive")
+            if sel and sel["action"] == "audit" and h.path.startswith("/command"):
+                mark(sel, "inflight")
             mark(sel, "wire", h.incoming)
         return ok
 
@@ -135,8 +158,10 @@ def bridge(b):
 
 
 def active(engine, action=None):
+    if not isinstance(engine, str) or not re.fullmatch("[a-f0-9-]{36}", engine):
+        return None
     try:
-        selection = json.loads((ROOT / "arm").read_bytes())
+        selection = json.loads((ROOT / ("arm-" + engine)).read_bytes())
     except FileNotFoundError:
         return None
     if selection["engine"] == engine and (not action or action == selection["action"]):
@@ -144,11 +169,34 @@ def active(engine, action=None):
     return None
 
 
-def mark(selection, stage, size=0):
+def mark(selection, stage, size=0, at=None):
     if selection:
-        stamp = time.monotonic_ns()
+        stamp = at if at is not None else time.monotonic_ns()
         with (ROOT / selection["trace"]).open("a") as file:
             print(stamp, stage, size, file=file)
+
+
+bursts = {}
+
+
+def overflow(sel, sub, body, size):
+    key = (sel["trace"], sub)
+    count, total = bursts.get(key, (0, 0))
+    if body.get("chunkIndex") != count:
+        return
+    if count + 1 == sel["count"]:
+        mark(sel, "burst", total + size)
+        bursts.pop(key, None)
+    else:
+        bursts[key] = (count + 1, total + size)
+
+
+def marker(sel, body, provider):
+    i = body.get("chunkIndex")
+    if sel and i in sel["markers"] and body["chunk"].get("text") == f"{sel['ordinal']:08d}{i:08d}":
+        if provider:
+            mark(sel, "provider", i)
+        mark(sel, "snapshot", i)
 
 
 def gate(selection):
@@ -164,43 +212,77 @@ def gate(selection):
                 time.sleep(.005)
 
 
+# Keys are private subscription ids. A child and its parent can have
+# simultaneous readers; bind the response to the request seen at intake.
+live = {}
+sessions = {}
+
+
 def target(frame):
-    if frame.get("t") == "subscribe" and not frame.get("agentId"):
-        return active(frame.get("session"), "subscribe")
+    if frame.get("t") == "subscribe":
+        sel = active(frame.get("session"), "subscribe")
+        if sel and frame.get("agentId") == sel.get("agent"):
+            return sel
+    if frame.get("t") == "rows":
+        return active(sessions.get(frame.get("sub")), "rows")
     if frame.get("t") == "rpc":
         rpc = frame["rpc"]
-        return active(rpc["args"].get("session"), rpc["rpc"])
+        sid = rpc["args"].get("session")
+        return active(sid, rpc["rpc"]) or active(sid, "audit")
 
 
 def stages(u):
     read = u.rl10.Connection.read_line
     dispatch = u.Link.dispatch
+    init = u.plane.BridgeReader.__init__
     stream = u.plane.BridgeReader.stream
     put = u.plane.BridgeReader.put
     ask = u.plane.Subscription.ask
     claim = u.rpc.Ledger.claim
+    page = u.plane.Subscription.page
 
     def received(conn, *args, **kwargs):
         raw = read(conn, *args, **kwargs)
         if raw and threading.current_thread().name == "rl10-reader":
-            frame = json.loads(raw)
-            sel = target(frame)
+            at = time.monotonic_ns()
+            try:
+                sel = target(json.loads(raw))
+            except (ValueError, KeyError, AttributeError, TypeError):
+                return raw  # leave the product's own rejection untouched
             if sel:
-                mark(sel, "receive")
-                mark(sel, "socketRead")
+                mark(sel, "receive", at=at)
+                mark(sel, "socketRead", at=at)
         return raw
 
     def handler(link, frame, stream):
         sel = target(frame)
+        sub = frame.get("sub")
+        if frame.get("t") == "subscribe":
+            sessions[sub] = frame.get("session")
+            live[sub] = sel
+        if frame.get("t") == "unsubscribe":
+            sessions.pop(sub, None)
+            live.pop(sub, None)
         if sel:
+            if "dispatch" in sel["delay"]:
+                time.sleep(sel["delay"]["dispatch"])
             mark(sel, "dispatch")
             if link.feed is not None and link.feed.mode == "provider":
                 mark(sel, "provider")
-        return dispatch(link, frame, stream)
+        try:
+            local.reader = sel if frame.get("t") == "subscribe" else None
+            return dispatch(link, frame, stream)
+        finally:
+            local.reader = None
+
+    local = threading.local()
+
+    def created(reader, *args, **kwargs):
+        init(reader, *args, **kwargs)
+        reader.selection = getattr(local, "reader", None)
 
     def first(reader, conn, redial_until):
-        selection = active(Path(reader.path).stem, "subscribe")
-        reader.selection = selection
+        selection = reader.selection
         connect = conn.connect
 
         def connected():
@@ -213,6 +295,8 @@ def stages(u):
     def deliver(reader, item):
         if item[0] == "line" and item[1].get("type") == "snapshot":
             selection = getattr(reader, "selection", None)
+            if selection and "bridge" in selection["delay"]:
+                time.sleep(selection["delay"]["bridge"])
             mark(selection, "firstSnapshot")
             gate(selection)
             mark(selection, "queued")
@@ -220,7 +304,7 @@ def stages(u):
 
     def acquire(sub, path, work):
         if sub.n is None:
-            sel = active(sub.session, "subscribe")
+            sel = live.get(sub.sub)
             mark(sel, "read")
 
             def measured(t):
@@ -231,6 +315,15 @@ def stages(u):
             return ask(sub, path, measured)
         return ask(sub, path, work)
 
+    def older(subscription, before, limit):
+        sel = active(subscription.session, "rows")
+        if sel:
+            key = hashlib.sha256(f"{before}:{limit}".encode()).digest()
+            mark(sel, "range", int.from_bytes(key[:8], "big"))
+            if subscription.bridged and not subscription.ended:
+                mark(sel, "bridged")
+        return page(subscription, before, limit)
+
     def admitted(ledger, op, entry):
         took = claim(ledger, op, entry)
         if took and entry.get("rpc"):
@@ -239,7 +332,9 @@ def stages(u):
 
     u.rl10.Connection.read_line = received
     u.Link.dispatch = handler
+    u.plane.BridgeReader.__init__ = created
     u.plane.BridgeReader.stream = first
     u.plane.BridgeReader.put = deliver
     u.plane.Subscription.ask = acquire
+    u.plane.Subscription.page = older
     u.rpc.Ledger.claim = admitted

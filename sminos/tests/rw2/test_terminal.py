@@ -117,7 +117,7 @@ class TerminalTest(unittest.TestCase):
         t.arm("reply")
         reply = pool.submit(self.command, t, **cmd)
         self.event("admitted")
-        self.event("entered")
+        self.event("entered", {"action": "send", "normalized": False})
         self.event("held")
         delivered = [json.loads(stream.readline()) for _ in range(2)]
         self.assertEqual([(e["key"], e["outcome"]) for e in delivered], [(key, "submitted"), (key, "entered")])
@@ -189,7 +189,7 @@ class TerminalTest(unittest.TestCase):
         self.assertFalse(self.command(t, op="steer", text=steer["text"] + " ")["ok"])
         answer = self.command(t, **steer)
         self.event("admitted")
-        self.event("entered", {"normalized": True})
+        self.event("entered", {"action": "steer", "normalized": True})
         last = json.loads(Path(t.path).read_text().splitlines()[-1])
         self.assertEqual(last["uuid"], answer["result"]["row"])
         self.assertEqual(last["message"]["content"][0]["text"], "[sminos steer from human]\n" + steer["text"])

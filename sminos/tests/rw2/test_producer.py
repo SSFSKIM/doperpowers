@@ -19,7 +19,7 @@ sys.path.insert(0, str(HERE.parent))
 import endpoint_standin
 
 
-class Machine(unittest.TestCase):
+class Fixture(unittest.TestCase):
     def setUp(self):
         def scratch(prefix):
             tmp = tempfile.TemporaryDirectory(prefix=prefix, dir="/tmp")
@@ -114,6 +114,8 @@ class Machine(unittest.TestCase):
         self.assertNotIn(contract.record(2, 0)[:-1], json.dumps(answer))
         return answer
 
+
+class Machine(Fixture):
     def test_snapshot_gated_separately_from_subscribe_and_send_recovery(self):
         self.terminal()
         self.arm("cold-small", "snapshot")
@@ -259,6 +261,26 @@ class Machine(unittest.TestCase):
         result = self.finish()
         self.assertEqual((result["owner"], result["result"]), ("peer", "observed"))
 
+    @unittest.skipUnless(os.environ.get("RW2_PACED") == "1", "real 53.6 s paced train")
+    def test_paced_stream_across_existing_subscription(self):
+        self.terminal()
+        sub = self.subscribe()
+        self.message("snapshot", sub)
+        head = uuid.uuid4().hex + ":A/stream:macos/relay/quick#"
+        barriers = [head + str(i) for i in range(20, 30)]
+        self.ask("armStream", engine=self.engine, barriers=barriers)
+        self.ask("emit", engine=self.engine)
+        self.ep.wait(lambda f: f["t"] == "session" and f["message"]["kind"] == "row"
+                     and f["message"]["sub"] == sub, timeout=75)
+        observed = self.ask("finishStream", engine=self.engine)
+        self.assertEqual((observed["count"], observed["verified"]), (5360, True))
+        chunks = [f["message"]["body"]["chunk"]["text"] for f in self.ep.frames("session")
+                  if f["message"]["kind"] == "chunk" and f["message"]["sub"] == sub]
+        self.assertEqual(chunks, ["00000002%08d" % i for i in range(5360)])
+        for expected, executor in zip(barriers, observed["executors"], strict=True):
+            self.assertEqual((executor["barrier"], executor["result"]), (expected, "observed"))
+            self.assertEqual(executor["hops"]["daemon"], "real")
+
     def test_reject_ambient_or_inconsistent_bindings(self):
         for extra in ({"catalog": {}}, {"version": "future"}, {"rl10Path": None},
                       {"sminosHome": str(self.poison)}, {"rl10Path": self.wrong.rl10_path()},
@@ -266,6 +288,10 @@ class Machine(unittest.TestCase):
             error = self.ask("start", fails=True, **{**self.args, **extra})
             self.assertRegex(error["error"], "^[a-z-]+$")
         self.assertFalse(self.ep.hellos)
+        # An innocently named configuration root must not redirect new
+        # transcripts, presence or the daemon's project registry elsewhere.
+        (self.config / "projects").symlink_to(self.poison)
+        self.ask("start", fails=True, **self.args)
 
     def test_supervised_feed_restart_and_eof(self):
         r = self.ask("start", **self.args)
