@@ -632,10 +632,13 @@ class ProducerSteps(unittest.TestCase):
         self.assertIn(spawners[0], self.beat_computes(), "and any not computed within the interval")
         ended = spawners[5]
         self.loop.p.sessions.live_of = lambda sids: {s: {"cwd": "/"} for s in sids if s != ended}
+        self.p.computed_at[ended] = time.monotonic() - 2e9
+        self.assertIn(ended, self.p.rolling(), "ended, its file still there: the pass's (its compute removes it)")
         self.p.presence({ended})
         self.p.step()
+        self.assertIsNone(read(TS.spawner_path(ended, self.home)))
         self.p.computed_at[ended] = time.monotonic() - 2e9
-        self.assertNotIn(ended, self.beat_computes(), "a spawner that ended, its file gone, is no pass's")
+        self.assertNotIn(ended, self.p.rolling(), "its file gone: no pass's (a request outlives its spawner)")
 
     def test_the_rolling_pass_keeps_its_bound_with_facts_off_the_beat(self):
         """The default periods, beats on time, each spawner also computed by facts at random moments: no spawner
