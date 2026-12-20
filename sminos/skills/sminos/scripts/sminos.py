@@ -75,6 +75,9 @@ shared log, optional lead, and machine pool.
                    held and not woken
     sminos chat     [<project>|<channel>] [-n N] [--since TS] [--kind K] [--json]   # no flags: unread, advancing
                    the cursor (in a channel, the thread's)
+    sminos chat     [<project>|<channel>] <ref> [--json]  # one message again, by the ref its frame's head
+                   names (`[sminos chat MAWS b93055dd:1253 from …]`) or its `<writer>:<seq>`: a message to you
+                   reaches you by itself, so this is for one a compaction left out of your context
     sminos chat     [<project>] --host [-n N] [--since TS] [--json]       # what the members sent their human
     sminos charge   [<member>] "<one line>"               # what the member works on, until its next
                    derived line: the line is derived in the background (derive), so sessions are not taught this
@@ -13590,6 +13593,13 @@ def cmd_chat(a):
     asked for."""
     if a.n is not None and a.n < 1:
         die("chat -n must be positive")
+    if not a.ref and CHAT_REF_RE.fullmatch(a.project) and registered_channel(a.project) is None \
+            and find_project(a.project, required=False) is None:
+        a.project, a.ref = "", a.project   # a log's name that reads as a ref is still the log's
+    if a.ref and not CHAT_REF_RE.fullmatch(a.ref):
+        die("chat: %r is no message ref (a frame's `<writer>:<seq>`, e.g. b93055dd:1253)" % a.ref)
+    if a.ref and (a.host or a.n is not None or a.since is not None or a.kind):
+        die("chat <ref> reads that one message; it takes no --host, -n, --since or --kind")
     if a.host and a.kind:
         die("chat --host reads the host kinds (%s); it takes no --kind" % ", ".join(HOST_KINDS))
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
@@ -13612,6 +13622,10 @@ def cmd_chat(a):
               lambda e, label: moved_line(e, events) if is_moved(e) else chat_line(e, label(e)))
 
 
+# A message's ref as a frame's head names it (`[sminos chat <log> <ref> from …]`, event_ref).
+CHAT_REF_RE = re.compile(r"\S+:[1-9][0-9]*")
+
+
 def chat_read(log, a, events, pool, key, unread, line):
     """A chat read's window, its cursor's advance and what it prints, over
     a project's log (cmd_chat) and a channel's (sminos_channels.chat) alike:
@@ -13619,9 +13633,23 @@ def chat_read(log, a, events, pool, key, unread, line):
     cursor; else what is above the cursor kept under `key` and not the
     reader's own (`unread`), at most 30, then +N earlier, the cursor moved
     past every event of `events`. `line(e, label)` is an event's line,
-    `label` sender_labels(log)."""
+    `label` sender_labels(log). A ref (`chat <log> <ref>`, as a frame's head
+    names it) reads that one message of `events`, whatever its kind, and
+    moves no cursor."""
     earlier = 0
-    if a.since is not None:
+    if getattr(a, "ref", ""):
+        # A frame's ref drops a stream's suffix (event_ref), and each stream numbers its own events: the writer
+        # whole (`<writer>:<seq>`) names one where the short names several.
+        window = [e for e in events if "%s:%d" % (e["writer"], e["seq"]) == a.ref] or \
+            [e for e in events if event_ref(e) == a.ref]
+        if not window:
+            die("no message %s in %s's log here" % (a.ref, log.name), EXIT_UNKNOWN)
+        if len(window) > 1:
+            die("%s names %d events of %s's log; name one by its writer whole: %s" % (
+                a.ref, len(window), log.name, ", ".join("%s:%d" % (e["writer"], e["seq"]) for e in window)),
+                EXIT_USAGE)
+        head = a.ref
+    elif a.since is not None:
         since = normalize_ts(a.since)
         window, head = [e for e in pool if e["ts"] >= since], "since %s" % a.since
     elif a.n is not None:
@@ -23390,8 +23418,15 @@ def cmd_subagents(a):
     # Every agent's state only where the output carries it: the default view derives the live ones alone.
     counts = view.counts() if a.json or (a.all and a.done is None) else None
     ended = []
+    # AgentRegistry's filter (sminos_registry), set on the parsed arguments, never on the command line: every agent of
+    # the tree whose id, name, type, model or task holds each word, as flat rows.
+    words = [w.lower() for w in getattr(a, "words", None) or []]
     if a.done is not None:
         agents = view.done(a.done)
+    elif words:
+        agents = [dict(e, depth=0) for e in view.tree(every=True)
+                  if all(w in " ".join(str(e.get(k) or "") for k in ("agentId", "name", "type", "model", "description")).lower()
+                         for w in words)]
     else:
         agents = view.tree(every=a.all or a.json, depth=a.depth)
         if counts is None:
@@ -23434,15 +23469,18 @@ def cmd_subagents(a):
     else:
         header = V.counts_line(counts) if a.all else V.active_line(view.active_counts())
         print((whose + " " if not inspection else "  ") + header
-              + ("" if scope["live"] else " — the session runs no process"))
+              + ("" if scope["live"] else " — the session runs no process")
+              + (", those matching %r, whatever their state:" % " ".join(words) if words else ""))
         lines = V.tree_lines(agents, ended)
         if lines:
             print("\n".join(lines))
+        elif words and view.agents:
+            print("  (none matches)")
         elif not view.agents:
             print("  (no subagents in session %s: %s)" % (session[:8], view.dir or "no transcript"))
         else:
             print("  (none is live)")
-        done = 0 if a.all else view.done_count(ended)
+        done = 0 if a.all or words else view.done_count(ended)
         if done:
             print("  %s — sminos list --subagents%s --done 10" % (V.done_line(done), " " + member if member else ""))
     for n in view.notes:
@@ -24438,9 +24476,13 @@ def _roster_past(until):
     return until is not None and roster_clock() > until
 
 
-def _roster_note(out, key, way, ts, alias, sid=""):
-    """One exchange counted in a roster's rows: its time for its way, the latest's alias and session kept."""
+def _roster_note(out, key, way, ts, alias, sid="", heard=None):
+    """One exchange counted in a roster's rows: its time for its way, the latest's alias and session kept, and
+    for the latest message in, where it is (`heard`: its project log, writer, seq and the recipient session of
+    the reader's lineage it named), when it is in a project's log."""
     row = out.setdefault(key, {"in": "", "out": "", "at": "", "alias": "", "session": ""})
+    if way == "in" and ts >= row["in"]:
+        row["heard"] = heard
     row[way] = max(row[way], ts)
     if ts >= row["at"]:
         row["at"], row["alias"], row["session"] = ts, alias, sid or row["session"]
@@ -24493,7 +24535,9 @@ def _roster_exchanges(session, projects):
                         _roster_note(out, key, "out", e["ts"], str(r.get("alias") or ""), r["session"])
             elif sender and any(r["session"] in mine for r in to):
                 seen.add(ref)
-                _roster_note(out, (str(e.get("from_project") or p.id), sender), "in", e["ts"], str(e.get("from") or ""))
+                reader = next(r["session"] for r in to if r["session"] in mine)
+                _roster_note(out, (str(e.get("from_project") or p.id), sender), "in", e["ts"], str(e.get("from") or ""),
+                             heard=(p, e["writer"], e["seq"], reader))
     return out, {"thread": thread, "stated": stated, "seen": seen}
 
 
@@ -24760,6 +24804,18 @@ def _roster_when(ts):
     return "%s%sZ, %s ago" % (day, ts[11:16], ago)
 
 
+def _roster_unanswered(heard):
+    """What a roster says of a peer's last message the reader has not answered, for a reader whose compaction
+    may have dropped it: the read that shows it again, by its log's id (a name may be shared or need quoting)
+    and its writer whole. Whether it reached the reader is not said: the delivery record's prefix moves past a
+    refusal or a hold too, a revoked event is owed to no one, and a predecessor's debt is not carried. Just
+    "unanswered" where the message is a channel's."""
+    if heard is None:
+        return ", unanswered"
+    log, writer, seq, _reader = heard
+    return ", unanswered (`sminos chat %s %s:%d` shows it again)" % (log.id, writer, seq)
+
+
 def roster_text(session, launch):
     """The roster a session reads after a compaction or a resume, below its
     guidance: the members it exchanged sminos messages with, newest exchange
@@ -24851,7 +24907,8 @@ def roster_text(session, launch):
         row["in"], row["out"] = max(rows[k]["in"] for k in peer["keys"]), max(rows[k]["out"] for k in peer["keys"])
         when = last(row)
         way = "it wrote you" if row["in"] == when else "you wrote it"
-        tail = "last: %s %s%s" % (way, _roster_when(when), ", unanswered" if row["in"] > row["out"] else "")
+        heard = max((rows[k] for k in peer["keys"]), key=lambda r: r["in"]).get("heard")
+        tail = "last: %s %s%s" % (way, _roster_when(when), _roster_unanswered(heard) if row["in"] > row["out"] else "")
         if now is None and thread:
             where = "no project known here holds its thread now, no tag reaches it" if peer["complete"] \
                 else "where its thread is now was not read in time, no tag given"
@@ -25561,6 +25618,21 @@ def usage():
     print((__doc__ or "").strip())
 
 
+def verb_usage(verb):
+    """The lines of `sminos help` for `verb`: each `    sminos <verb> …` entry
+    with the lines indented under it; "" for a word that heads none."""
+    out, keep = [], False
+    for line in (__doc__ or "").split("\n"):
+        entry = re.match(r"    sminos (\S+)", line)
+        if entry:
+            keep = entry.group(1) == verb
+        elif not line.startswith("    "):
+            keep = False   # an entry's lines and an example's body are indented; a blank line ends either
+        if keep:
+            out.append(line)
+    return "\n".join(out)
+
+
 class Given(argparse.Action):
     """A flag's value stored as argparse stores it, and the flag's dest added
     to `given` however empty its value (`--in=`, `--project=`, `--machine=,`):
@@ -25703,6 +25775,7 @@ def build_parser():
 
     chat = sub.add_parser("chat", add_help=False)
     chat.add_argument("project", nargs="?", default="")
+    chat.add_argument("ref", nargs="?", default="")
     chat.add_argument("-n", type=int, default=None)
     chat.add_argument("--since", default=None)
     chat.add_argument("--kind", action="append", default=None)
@@ -26118,6 +26191,10 @@ def main(argv=None):
     if not argv or argv[0] in ("-h", "--help", "help"):
         usage()
         sys.exit(0 if argv else EXIT_USAGE)
+    if "-h" in head or "--help" in head:
+        # A verb's help: its lines of `sminos help` (the verbs' parsers take no -h of their own).
+        print(verb_usage(argv[0]) or (__doc__ or "").strip())
+        return
     parser = _PARSER[0] if _PARSER else build_parser()
     try:
         a = parser.parse_args(argv)

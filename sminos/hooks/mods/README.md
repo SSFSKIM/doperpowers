@@ -1071,10 +1071,10 @@ call a model makes (`for: 'call'`: a loop whose list predates the hiding
 lists it, and refusing it stranded one), hides `SpawnThread` and
 `StopThread` from `Explore`/`Plan`, names `MessageAgent` where the engine's
 `Agent` text names `SendMessage` (`tool.describe`), and sets `sminos_tools: true` on
-`classic.SessionStart` for `sminos guide`. The tools', the ask's, the Task Board's,
-the address's and the name's CLI runs go through `run.tsx`'s `runCli`, which
-starts one again in the session's root when the session's directory is gone
-(the question sheet and the bridge run their own).
+`classic.SessionStart` for `sminos guide`. Every CLI run of the plugin's mods
+goes through `run.tsx`'s `runCli`, which starts one again in the session's
+root when the session's directory is gone; the bridge's child, a process kept
+for the session, is started as before.
 
 `MessageAgent`'s call draws its own row (`message-row.tsx`): `Message → <who>`
 with what each recipient is (a thread and its project or channel, a
@@ -1083,6 +1083,9 @@ outcome from the result, and the body's first line; its result row draws
 nothing beside it, and ctrl+o draws the call as the engine does. The
 outcomes are the call's own record, made as it ran (who each local recipient
 is, sminos' verdict for the @ addresses and, from `sminos say --to --json`, each
-address's own entry, by its place among the tags), kept for this process only. Known limit: a row drawn after a reload or a resume reads the
-result text instead, names local recipients as written, and leaves out an
-outcome it cannot attribute to one recipient.
+address's own entry, by its place among the tags), kept for this process only. A row drawn after a reload or a resume reads the
+result text instead and names a local recipient from the agents the process
+knows as it draws. Known limits: such a row leaves out an outcome it cannot
+attribute to one recipient, and names as written a subagent the process does
+not know (after a resume) and `parent`, whose calling loop the row does not
+carry.

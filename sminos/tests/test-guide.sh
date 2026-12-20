@@ -369,6 +369,26 @@ line() { grep -F "$1 [" <<<"$roster"; }
 assert_contains "$(line peer-a)" "@peer-a " "a peer in its project is reached by its alias"
 assert_contains "$(line peer-a)" "it wrote you" "the last exchange's direction"
 assert_contains "$(line peer-a)" "unanswered" "a message to the session it has not answered"
+assert_contains "$(line peer-a)" "unanswered (\`sminos chat " "an unanswered message names the read that shows it again"
+# Once delivered, a compaction may have left it out of the summary: the roster says so, with the read that shows it.
+python3 - "$SCRIPTS" "$REPO" "$ME" "$A" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import sminos
+p = sminos.resolve_project(sys.argv[2])
+w = "alpha/" + sys.argv[4]
+seq = max(e["seq"] for e in sminos.log_read(p) if e["writer"] == w and e["kind"] == "say")
+os.makedirs(os.path.join(p.home, "delivered"), exist_ok=True)
+sminos.write_json(os.path.join(p.home, "delivered", sys.argv[3] + ".json"), {w: {"settled": seq}})
+PY
+guide "$compact"
+roster="$(sed -n '/who you exchanged sminos messages with/,$p' <<<"$OUT")"
+REPO_ID="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["project"])' "$REPO/.smns")"
+assert_contains "$(line peer-a)" "unanswered (\`sminos chat $REPO_ID alpha/$A:" \
+  "and claims nothing of its delivery either way, its log by id and its writer whole"
+assert_not_contains "$(line peer-a)" "owed" "nor that it is still owed"
+run_ref="$(grep -oE "sminos chat $REPO_ID alpha/$A:[0-9]+" <<<"$(line peer-a)" | head -1)"
+assert_contains "$(CLAUDE_CODE_SESSION_ID=$ME "$SMINOS" chat ${run_ref#sminos chat } 2>&1)" "peer-a" "and that read works"
 assert_contains "$(line peer-b)" "teamproj on beta, busy" "another machine's peer, with its project, machine and state"
 assert_contains "$(line peer-b)" 'works on: "the CI gate"' "and its in-charge line"
 assert_contains "$(line peer-b)" "you wrote it" "the session's own reply is the last exchange"
@@ -614,7 +634,8 @@ else
     done
   }
   LAUNCHER="$SMINOS"
-  ours="$(rosters)"
+  # Since sminos 1.116.0 an unanswered message names the read that shows it again; the base said "unanswered" alone.
+  ours="$(rosters | sed -E 's/, unanswered \(`[^`]*` shows it again\)/, unanswered/')"
   LAUNCHER="$T/base/sminos/skills/sminos/scripts/sminos"
   # The base's label was `in charge:`; sminos 1.77.0 renamed it `works on:` (the owner's ruling that peers are equals).
   base="$(rosters | sed 's/, in charge: "/, works on: "/')"

@@ -362,6 +362,17 @@ class ListEnvStalenessAndReadinessTest(PeerRpcBase):
             self.assertIn("disconnected", rows[1]["why"])
             self.assertTrue(any("disconnected" in n for n in notes))
 
+        # 1b. An endpoint that sends no hub_connected at all predates peer presence: said so, not "disconnected".
+        sminos.write_json(sminos.org_path(), {"projects": [], "machines": [
+            {"name": "mac-b", "online": True, "endpoint_peer_rpc": True, "sminos_peer_rpc": True,
+             "read_only": False, "allow_peer_rpc": True, "ceiling": "auto", "owner_eligible": True},
+        ]})
+        with mock.patch.object(sat, "daemon_runs", return_value=True):
+            _, rows, notes = sat.hosts_view(sid)
+            self.assertFalse(rows[1]["start"])
+            self.assertIn("does not report hub presence", rows[1]["why"])
+            self.assertFalse(any("disconnected" in n for n in notes))
+
         # 2. daemon not running -> stale note
         sminos.write_json(sminos.org_path(), {"hub_connected": True, "projects": [], "machines": []})
         with mock.patch.object(sat, "daemon_runs", return_value=False):

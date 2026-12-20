@@ -18,7 +18,7 @@ import {
   withSminosTools,
 } from './tools-schema'
 import type { Delivery, Recipient, SayReport, SayVerdict } from './message-row'
-import { addressed, cut, localOutcome, messageRow, messageView, reportOutcomes, reportText, sayOutcomes, sayReport } from './message-row'
+import { addressed, cut, localOutcome, messageRow, messageView, plain, reportOutcomes, reportText, sayOutcomes, sayReport } from './message-row'
 import { runCli } from './run'
 
 /**
@@ -271,6 +271,27 @@ function localRecipient(raw: string, agentId: string | null, agents: AgentInfo[]
   // A subagent spawned without a name is known by its task, as its own row shows it; its id says nothing to a person.
   if (agent.name === undefined) return task === undefined ? { name: raw, detail: agent.type } : { name: task, detail: agent.type }
   return { name: agent.name, detail: task === undefined ? agent.type : `${agent.type} · "${task}"` }
+}
+
+/**
+ * A local recipient of a row with no record, named from the agents this
+ * process knows now: by id, teammate address or a name one agent holds, as
+ * the call would have resolved it. `parent` needs the calling loop, which
+ * the row does not carry.
+ */
+export function knownLocal(agents: AgentInfo[]): (raw: string) => Recipient {
+  return (raw) => {
+    if (raw === 'main') return localRecipient(raw, null, agents)
+    if (raw === 'parent') return plain(raw)
+    // resolveLocalEndpoint's order: the spelling as written, then without a resume pin.
+    const base = raw.replace(/\s+\[[a-z0-9]+\]$/i, '').trim()
+    for (const address of base === raw ? [raw] : [raw, base]) {
+      const byName = agents.filter((a) => a.name === address)
+      const agent = agents.find((a) => a.id === address) ?? agents.find((a) => a.teammateId === address) ?? (byName.length === 1 ? byName[0] : undefined)
+      if (agent !== undefined) return localRecipient(raw, agent.id, agents)
+    }
+    return plain(raw)
+  }
 }
 
 /** The engine's SendMessage answer when it says the message was not delivered (`{"success":false,"message":…}`). */
@@ -867,7 +888,12 @@ export function registerTools(on: On) {
     if (e.props.tool !== MESSAGE_AGENT_TOOL || e.props.isExpanded === true) {
       return next(e)
     }
-    return messageRow($, e, messageView(e.props, deliveries.get(e.props.tool_use_id)))
+    const delivery = deliveries.get(e.props.tool_use_id)
+    const input = e.props.input as { to?: unknown } | null
+    const tos = typeof input?.to === 'string' ? [input.to] : Array.isArray(input?.to) ? input.to : []
+    const hasLocal = tos.some((t) => typeof t === 'string' && !t.trim().startsWith('@') && t.trim() !== 'main')
+    const named = delivery === undefined && hasLocal ? knownLocal(await $.agent.list()) : undefined
+    return messageRow($, e, messageView(e.props, delivery, named))
   })
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
     if (e.props.tool !== MESSAGE_AGENT_TOOL || e.props.isExpanded === true) {
