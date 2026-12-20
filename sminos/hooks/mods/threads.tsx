@@ -3,6 +3,7 @@ import type { EngineInterface, On } from 'claude-code'
 import { bandLine, exchangeLine, isLive, nameOf, threadsOf } from './threads-model'
 import type { Thread } from './threads-model'
 import { runCli } from './run'
+import { sayReport } from './message-row'
 
 /**
  * The threads this session spawned, shown to the person: a line above the prompt while any is not retired, and a
@@ -37,7 +38,7 @@ import { runCli } from './run'
  * session never receives them): a message typed in the pane (`say --to <address>`; the model is told, with its next prompt, what
  * the person sent as it, so a reply to that is not a surprise), or one put in the prompt for Claude to send; halt
  * and retire (`stop-thread`), each behind a second press; for a thread on this machine, its transcript (a `file:`
- * link on the terminal, its path copied on a surface that draws only `https:` links) and `sminos watch @<short>`
+ * link on the terminal, its path copied on a surface that draws only `https:` links) and `sminos watch <session>`
  * copied for a terminal.
  *
  * **What a read costs** (measured on a machine of ~100 members in the caller's project, 2026-12-20): 0.3–0.45 s
@@ -99,6 +100,8 @@ type ThreadsState = {
   spawns?: Map<string, { key: string; spawner?: string }>
   reading?: Promise<void>
   again: boolean
+  /** A read failed and none has answered since: the timer reads again once its hold is over, whatever else holds. */
+  owed: boolean
   ticks: number
   failures: number
   heldUntil: number
@@ -114,13 +117,13 @@ type ThreadsState = {
   told: { session: string; text: string }[]
 }
 
-const state: ThreadsState = { readAt: 0, again: false, ticks: 0, failures: 0, heldUntil: 0, paneOpen: false, told: [] }
+const state: ThreadsState = { readAt: 0, again: false, owed: false, ticks: 0, failures: 0, heldUntil: 0, paneOpen: false, told: [] }
 
 /** Forgets everything (tests). */
 export function resetThreads() {
   Object.assign(state, {
     port: undefined, session: undefined, threads: undefined, readAt: 0, spawnsKey: undefined, spawns: undefined,
-    reading: undefined, again: false, ticks: 0, failures: 0, heldUntil: 0, paneOpen: false, confirm: undefined,
+    reading: undefined, again: false, owed: false, ticks: 0, failures: 0, heldUntil: 0, paneOpen: false, confirm: undefined,
     composing: undefined, draft: undefined, notice: undefined, told: [],
   })
 }
@@ -153,6 +156,7 @@ async function read(port: ThreadsPort) {
     }
     state.failures = 0
     state.heldUntil = 0
+    state.owed = false
     // An answer for a session the process has left since (a `/clear` during the read) is no answer for its successor.
     if ((await port.session()) !== session || state.session !== session) return
     state.readAt = await port.now()
@@ -161,6 +165,7 @@ async function read(port: ThreadsPort) {
     if (JSON.stringify(threads) !== before || state.paneOpen) port.redraw()
   } catch (error) {
     state.failures += 1
+    state.owed = true
     const hold = Math.min(2 ** (state.failures - 1), BACKOFF_MAX_TICKS)
     state.heldUntil = state.ticks + hold
     port.log(`threads: the spawned threads were not read (${state.failures} in a row; the timer's next in ${hold} ticks): ${message(error)}`)
@@ -187,7 +192,7 @@ export async function look(port: ThreadsPort): Promise<void> {
  * Whether the spawn store moved for `session`: a request of its own written or settled since the store was last
  * looked at. Every session on the machine shares the store, so a move alone is no reason for the full read: the
  * listing's entries are compared, and only a request file not seen before is read, for its spawner. The first look
- * learns the store and answers false (the start's read covered it).
+ * learns the store and answers false: prime() makes it before the start's read, which covers what it saw.
  */
 export async function spawnsMoved(port: ThreadsPort, session: string): Promise<boolean> {
   const key = await port.spawnsStat()
@@ -208,6 +213,15 @@ export async function spawnsMoved(port: ThreadsPort, session: string): Promise<b
   return moved && !first
 }
 
+/** The store learned before the start's read, so a request settling after that read is a move the timer sees. */
+export async function prime(port: ThreadsPort) {
+  try {
+    await spawnsMoved(port, await port.session())
+  } catch (error) {
+    port.log(`threads: the spawn store was not listed: ${message(error)}`)
+  }
+}
+
 /**
  * The timer's tick: a read when the session changed (a `/clear`), when a request of this session's moved in the
  * spawn store, or when a live view's interval has passed.
@@ -224,7 +238,7 @@ export async function tick(port: ThreadsPort) {
     }
     const moved = await spawnsMoved(port, session)
     const every = state.paneOpen ? PANE_EVERY_MS : BACKSTOP_MS
-    if (moved || (isLive(state.threads) && (await port.now()) - state.readAt >= every)) void look(port)
+    if (moved || state.owed || (isLive(state.threads) && (await port.now()) - state.readAt >= every)) void look(port)
   } catch (error) {
     port.log(`threads: the tick failed: ${message(error)}`)
   }
@@ -250,7 +264,11 @@ async function current(port: ThreadsPort): Promise<boolean> {
   return false
 }
 
-/** Sends `text` to a thread as this session; the model hears of it with its next prompt. */
+/**
+ * Sends `text` to a thread as this session (`say --to --json`, MessageAgent's contract): the pane says what sminos
+ * said of the recipient (sent, held, pending, uncertain), and the model hears of it with its next prompt whenever a
+ * write was accepted, a delivery still uncertain included, so a retry is the person's informed choice.
+ */
 export async function send(port: ThreadsPort, t: Thread, text: string) {
   const body = text.trim()
   if (body === '' || t.target === '' || !(await current(port))) return
@@ -260,18 +278,22 @@ export async function send(port: ThreadsPort, t: Thread, text: string) {
   state.notice = `sending to ${nameOf(t)}…`
   port.redraw()
   try {
-    const r = await port.run(['say', '--require-session', '--to', t.target, '--', '-'], { stdin: body, timeoutMs: ACT_TIMEOUT_MS })
-    if (r.exitCode === 0) {
-      state.notice = `sent to ${nameOf(t)}`
+    const r = await port.run(['say', '--require-session', '--json', '--to', t.target, '--', '-'], { stdin: body, timeoutMs: ACT_TIMEOUT_MS })
+    const report = sayReport(r.stdout)
+    const entry = report?.recipients[0]
+    const accepted = report !== undefined ? !report.nothing_sent : r.exitCode === 0
+    const said = entry?.status ?? entry?.reason ?? (firstLine(r.stderr || r.stdout) || `exit ${r.exitCode}`)
+    // The identity the tag resolved to, where it is not the thread the row shows: said, never hidden.
+    const other = entry?.session !== undefined && entry.session !== t.session ? ` (it reached ${entry.alias ?? entry.session}, not ${t.alias})` : ''
+    state.notice = accepted ? `${nameOf(t)}: ${said}${other}` : `not sent to ${nameOf(t)}: ${said}`
+    if (accepted) {
       state.told.push({
         session,
-        text: `The person sent this message to the thread ${t.alias} (${t.target}) from the threads pane, as this session; a reply from it answers this:\n${body}`,
+        text: `The person sent this message to the thread ${t.alias} (${t.target}) from the threads pane, as this session (sminos: ${said}); a reply from it answers this:\n${body}`,
       })
-    } else {
-      state.notice = `not sent to ${nameOf(t)}: ${firstLine(r.stderr || r.stdout) || `exit ${r.exitCode}`}`
     }
   } catch (error) {
-    state.notice = `not sent to ${nameOf(t)}: ${message(error)}`
+    state.notice = `${nameOf(t)}: the send's outcome is not known (${message(error)}); look before sending again`
   }
   port.redraw()
   void look(port)
@@ -337,9 +359,10 @@ function portOf($: EngineInterface, home: string): ThreadsPort {
 }
 
 async function openPane($: EngineInterface) {
+  const opened = await $.ui.open({ id: PANE, title: 'Threads' })
   state.paneOpen = true
-  await $.ui.open({ id: PANE, title: 'Threads' })
   trigger()
+  return opened
 }
 
 /** The line above the prompt: beneath the tasks' line, above what the hooks beneath drew; a press opens the pane. */
@@ -424,8 +447,8 @@ function paneTree($: EngineInterface, kit: ReturnType<EngineInterface['ui']['res
                   onPress={() => { state.confirm = { kind: 'halt', session: t.session }; redraw() }} />}
                 {reach && <Button key={`retire:${t.session}`} label="retire"
                   onPress={() => { state.confirm = { kind: 'retire', session: t.session }; redraw() }} />}
-                {/* `@short` names it from any terminal here; an alias resolves in the asker's project alone. */}
-                {t.local && <Button key={`watch:${t.session}`} dimColor label="watch" onPress={(press) => copy(press.surface, `sminos watch @${t.session.slice(0, 8)}`)} />}
+                {/* The session in full, bare: watch takes it from any terminal here and follows a hand-off. */}
+                {t.local && <Button key={`watch:${t.session}`} dimColor label="watch" onPress={(press) => copy(press.surface, `sminos watch ${t.session}`)} />}
                 {/* A terminal opens a file: link; a remote surface draws only https: ones, so there the path is copied. */}
                 {t.transcript !== null && (surface === 'terminal'
                   ? <Link href={`file://${encodeURI(t.transcript)}`} label="transcript" />
@@ -464,7 +487,8 @@ export function registerThreads(on: On) {
     }
     // A reload keeps the pane up: the engine's record says so.
     state.paneOpen = (await $.ui.panes().catch(() => [])).some((p) => p.id === PANE)
-    void look(state.port)
+    const port = state.port
+    void prime(port).then(() => look(port))
     return result
   }).catch((_$, e, next) => next(e))
 

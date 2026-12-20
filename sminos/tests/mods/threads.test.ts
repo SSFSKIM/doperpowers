@@ -3,7 +3,7 @@ import { describe, expect, mock, test, tier } from 'claude-code/testing'
 import { bandLine, exchangeLine, shownState, threadsOf } from '../../hooks/mods/threads-model'
 import type { Thread } from '../../hooks/mods/threads-model'
 import {
-  BACKSTOP_MS, INBOX_GAP_MS, PANE, PANE_EVERY_MS, delivered, look, resetThreads, send, stop, takeTold, threadsNow, tick,
+  BACKSTOP_MS, INBOX_GAP_MS, PANE, PANE_EVERY_MS, delivered, look, prime, resetThreads, send, stop, takeTold, threadsNow, tick,
 } from '../../hooks/mods/threads'
 import type { ThreadsPort } from '../../hooks/mods/threads'
 
@@ -22,6 +22,9 @@ const row = (session: string, alias: string, state: string | null, extra: Record
   machine: 'here-mac', local: true, state, charge: `doing ${alias}'s part`, spawned: 1, exchange: null, transcript: null, ...extra,
 })
 const answer = (threads: unknown[], session = ME) => JSON.stringify({ v: 1, session, threads, took: 0.1 })
+/** `say --json`'s report for one recipient. */
+const said = (session: string, alias: string, status: string, extra: Record<string, unknown> = {}) =>
+  JSON.stringify({ recipients: [{ to: `@${session}`, alias, session, status, failed: false }], recorded: [], copies: [], notes: [], nothing_sent: false, ...extra })
 
 const THREADS = answer([
   row(T1, 'reviewer', 'busy', { exchange: { dir: 'in', ts: '2026-12-20T10:00:00Z', text: '@proj/5eed0000 reviewer → main: two findings' }, transcript: '/t/reviewer one.jsonl' }),
@@ -183,19 +186,70 @@ describe('when the view reads', () => {
   })
 })
 
+describe('reads the timer owes', () => {
+  test('a failed read with no live row is read again once its hold is over', async () => {
+    const { p, runs, answers } = port()
+    answers.push({ exitCode: 1, stderr: 'loaded' })
+    await look(p)
+    expect(threadsNow().threads).toBeUndefined()
+    answers.push({ exitCode: 0, stdout: THREADS })
+    await tick(p)
+    await settle()
+    expect(runs.length).toBe(2)
+    expect(bandLine(threadsNow().threads)).toBe('threads: reviewer busy · mini/builder idle · 1 stopped')
+    // Answered: nothing more is owed.
+    await tick(p)
+    await settle()
+    expect(runs.length).toBe(2)
+  })
+
+  test("a request settling after the start's read is a move the first tick sees", async () => {
+    const { p, world, runs, answers } = port()
+    world.files.set('0000000000000005.json', { key: '1:1', spawner: ME })
+    await prime(p)
+    answers.push({ exitCode: 0, stdout: answer([]) })
+    await look(p)
+    world.spawns = 'dir:9:9'
+    world.files.set('0000000000000005.json', { key: '2:2', spawner: ME })
+    answers.push({ exitCode: 0, stdout: THREADS })
+    await tick(p)
+    await settle()
+    expect(runs.length).toBe(2)
+  })
+})
+
 describe("the person's actions", () => {
   test('a message goes as this session, and the model reads what was sent with its next prompt', async () => {
     const { p, runs, answers } = port()
     answers.push({ exitCode: 0, stdout: THREADS })
     await look(p)
     const t = threadsNow().threads![0]!
-    answers.push({ exitCode: 0 }, { exitCode: 0, stdout: THREADS })
+    answers.push({ exitCode: 0, stdout: said(T1, 'reviewer', 'sent') }, { exitCode: 0, stdout: THREADS })
     await send(p, t, ' look at L42 ')
-    expect(runs[1]).toEqual({ args: ['say', '--require-session', '--to', `@${T1}`, '--', '-'], stdin: 'look at L42' })
-    expect(threadsNow().notice).toBe('sent to reviewer')
+    expect(runs[1]).toEqual({ args: ['say', '--require-session', '--json', '--to', `@${T1}`, '--', '-'], stdin: 'look at L42' })
+    expect(threadsNow().notice).toBe('reviewer: sent')
     const told = takeTold(ME)
     expect(told.length).toBe(1)
     expect(told[0]).toContain('look at L42')
+    expect(takeTold(ME)).toEqual([])
+    await settle()
+    // A write accepted whose delivery is uncertain (exit 5) is said as sminos said it, and the model still hears of it;
+    // a tag that reached another session says so.
+    answers.push({ exitCode: 5, stdout: said(T1, 'reviewer', 'delivery uncertain (EPIPE)') }, { exitCode: 0, stdout: THREADS })
+    await send(p, t, 'again')
+    await settle()
+    expect(threadsNow().notice).toBe('reviewer: delivery uncertain (EPIPE)')
+    expect(takeTold(ME).length).toBe(1)
+    answers.push({ exitCode: 0, stdout: said(T3, 'impostor', 'sent') }, { exitCode: 0, stdout: THREADS })
+    await send(p, t, 'third')
+    await settle()
+    expect(threadsNow().notice).toBe('reviewer: sent (it reached impostor, not reviewer)')
+    takeTold(ME)
+    // Nothing sent: said, and no note.
+    answers.push({ exitCode: 1, stdout: JSON.stringify({ recipients: [{ to: `@${T1}`, status: null, failed: true, reason: 'no such member' }], recorded: [], copies: [], notes: [], nothing_sent: true }) }, { exitCode: 0, stdout: THREADS })
+    await send(p, t, 'fourth')
+    await settle()
+    expect(threadsNow().notice).toBe('not sent to reviewer: no such member')
     expect(takeTold(ME)).toEqual([])
   })
 
@@ -220,8 +274,9 @@ describe("the person's actions", () => {
     answers.push({ exitCode: 0, stdout: THREADS })
     await look(p)
     const t = threadsNow().threads![0]!
-    answers.push({ exitCode: 0 }, { exitCode: 0, stdout: THREADS })
+    answers.push({ exitCode: 0, stdout: said(T1, 'reviewer', 'sent') }, { exitCode: 0, stdout: THREADS })
     await send(p, t, 'before the clear')
+    await settle()
     threadsNow().confirm = { kind: 'retire', session: T1 }
     threadsNow().draft = 'half typed'
     const NEXT = '5eed0000-0000-4000-8000-0000000000b9'
@@ -317,7 +372,7 @@ describe('the drawings', () => {
       expect(runs.some((r) => r.argv.join(' ') === `stop-thread --mode halt -- @${T1}`)).toBe(true)
       await pane.press({ key: `msg:${T1}` })
       await pane.input({ key: `compose:${T1}`, text: 'ship it', kind: 'submit' })
-      expect(runs.find((r) => r.argv[0] === 'say')).toEqual({ argv: ['say', '--require-session', '--to', `@${T1}`, '--', '-'], stdin: 'ship it' })
+      expect(runs.find((r) => r.argv[0] === 'say')).toEqual({ argv: ['say', '--require-session', '--json', '--to', `@${T1}`, '--', '-'], stdin: 'ship it' })
       runs.length = 0
       await pane.unmount()
     }

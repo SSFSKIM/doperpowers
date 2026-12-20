@@ -1075,14 +1075,15 @@ choice.
   this session, as the model's tools would, and name the thread by its
   session in full (`@<uuid>`), so an alias another session takes since never
   receives them; a thread nothing reaches (its spawn said so) offers none: **message** focuses a field whose
-  text goes by `sminos say --to <address>`, and the model reads what was sent
-  with its next prompt (a `prompt.submit` context entry), so the thread's
-  reply is no surprise; **via Claude** puts `Message <alias> (MessageAgent to
+  text goes by `sminos say --json --to @<uuid>`, the pane saying what sminos
+  said of the recipient (sent, held, pending, uncertain), and whenever a write
+  was accepted the model reads what was sent with its next prompt (a
+  `prompt.submit` context entry), so the thread's reply is no surprise; **via Claude** puts `Message <alias> (MessageAgent to
   @<uuid>): ` in the prompt instead; **halt** (not on a stopped thread) and **retire**
   (`sminos stop-thread`) each ask for a second press; a thread on this
   machine offers its transcript (a `file:` link on the terminal; its path
   copied on a surface that draws only `https:` links) and **watch**, which
-  copies `sminos watch @<short>` for a terminal. The outcome of the last
+  copies `sminos watch <session>` for a terminal. The outcome of the last
   action heads the pane, sminos's own words where it refused.
 - **When it reads**, never inside a hook's own time: at the start; on a 5 s
   timer when a spawn request of this session's was written or settled (one
@@ -1099,7 +1100,8 @@ choice.
   delivery: a thread's report), at most every 10 s, and on the timer every
   10 s while the pane is open, else every 3 min. One read at a time; a
   failure keeps the last answer and holds the timer for a doubling number of
-  ticks, up to five minutes.
+  ticks, up to five minutes, after which it is read again whatever else
+  holds.
 
 A read costs 0.3–0.45 s in the verb (the project's view, view_of, most of it)
 and about 0.5 s on the CLI's own path, measured on a machine with ~100
