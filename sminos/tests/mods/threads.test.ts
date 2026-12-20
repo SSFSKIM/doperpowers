@@ -218,6 +218,35 @@ describe('reads the timer owes', () => {
   })
 })
 
+test('a store listing that fails at the start, or a file not yet readable, never hides a request of this session', async () => {
+  const { p, world, runs, answers } = port()
+  const list = p.spawnsList
+  p.spawnsList = async () => { throw new Error('EAGAIN') }
+  await prime(p)
+  answers.push({ exitCode: 0, stdout: answer([]) })
+  await look(p)
+  p.spawnsList = list
+  // The request settled while the store could not be listed: the first snapshot that can be taken reads again.
+  world.files.set('0000000000000006.json', { key: '2:2', spawner: ME })
+  answers.push({ exitCode: 0, stdout: THREADS })
+  await tick(p)
+  await settle()
+  expect(runs.length).toBe(2)
+  // A file whose spawner cannot be read yet is read again at the next tick, and its request then moves the view.
+  const of = p.spawnerOf
+  p.spawnerOf = async (name) => (name === '0000000000000007.json' ? undefined : of(name))
+  world.spawns = 'dir:7:7'
+  world.files.set('0000000000000007.json', { key: '1:1', spawner: ME })
+  await tick(p)
+  await settle()
+  expect(runs.length).toBe(2)
+  p.spawnerOf = of
+  answers.push({ exitCode: 0, stdout: THREADS })
+  await tick(p)
+  await settle()
+  expect(runs.length).toBe(3)
+})
+
 describe("the person's actions", () => {
   test('a message goes as this session, and the model reads what was sent with its next prompt', async () => {
     const { p, runs, answers } = port()
@@ -243,8 +272,8 @@ describe("the person's actions", () => {
     answers.push({ exitCode: 0, stdout: said(T3, 'impostor', 'sent') }, { exitCode: 0, stdout: THREADS })
     await send(p, t, 'third')
     await settle()
-    expect(threadsNow().notice).toBe('reviewer: sent (it reached impostor, not reviewer)')
-    takeTold(ME)
+    expect(threadsNow().notice).toBe(`reviewer: sent (it reached impostor (@${T3}), not reviewer)`)
+    expect(takeTold(ME)[0]).toContain(`sminos delivered it to impostor (@${T3})`)
     // Nothing sent: said, and no note.
     answers.push({ exitCode: 1, stdout: JSON.stringify({ recipients: [{ to: `@${T1}`, status: null, failed: true, reason: 'no such member' }], recorded: [], copies: [], notes: [], nothing_sent: true }) }, { exitCode: 0, stdout: THREADS })
     await send(p, t, 'fourth')

@@ -100,6 +100,8 @@ type ThreadsState = {
   spawns?: Map<string, { key: string; spawner?: string }>
   reading?: Promise<void>
   again: boolean
+  /** prime() could not list the store: the first snapshot taken later is no baseline the start's read covered. */
+  unprimed: boolean
   /** A read failed and none has answered since: the timer reads again once its hold is over, whatever else holds. */
   owed: boolean
   ticks: number
@@ -117,13 +119,13 @@ type ThreadsState = {
   told: { session: string; text: string }[]
 }
 
-const state: ThreadsState = { readAt: 0, again: false, owed: false, ticks: 0, failures: 0, heldUntil: 0, paneOpen: false, told: [] }
+const state: ThreadsState = { readAt: 0, again: false, owed: false, unprimed: false, ticks: 0, failures: 0, heldUntil: 0, paneOpen: false, told: [] }
 
 /** Forgets everything (tests). */
 export function resetThreads() {
   Object.assign(state, {
     port: undefined, session: undefined, threads: undefined, readAt: 0, spawnsKey: undefined, spawns: undefined,
-    reading: undefined, again: false, owed: false, ticks: 0, failures: 0, heldUntil: 0, paneOpen: false, confirm: undefined,
+    reading: undefined, again: false, owed: false, unprimed: false, ticks: 0, failures: 0, heldUntil: 0, paneOpen: false, confirm: undefined,
     composing: undefined, draft: undefined, notice: undefined, told: [],
   })
 }
@@ -197,20 +199,29 @@ export async function look(port: ThreadsPort): Promise<void> {
 export async function spawnsMoved(port: ThreadsPort, session: string): Promise<boolean> {
   const key = await port.spawnsStat()
   if (key === state.spawnsKey) return false
-  state.spawnsKey = key
   const entries = key === 'absent' ? [] : await port.spawnsList()
   const first = state.spawns === undefined
   const before = state.spawns ?? new Map<string, { key: string; spawner?: string }>()
   const after = new Map<string, { key: string; spawner?: string }>()
   let moved = false
+  let whole = true
   for (const e of entries) {
     const known = before.get(e.name)
-    const spawner = known !== undefined ? known.spawner : await port.spawnerOf(e.name).catch(() => undefined)
+    const spawner = known?.spawner ?? (await port.spawnerOf(e.name).catch(() => undefined))
+    // A file not read (mid-write, or refused) is left out, and the store's key not taken: the next tick reads it again.
+    if (spawner === undefined) {
+      whole = false
+      continue
+    }
     after.set(e.name, { key: e.key, spawner })
     if (spawner === session && (known === undefined || known.key !== e.key)) moved = true
   }
   state.spawns = after
-  return moved && !first
+  if (whole) state.spawnsKey = key
+  // The first snapshot is the baseline only when it was taken before the start's read (prime); one taken after a
+  // failed prime cannot tell what that read covered, so a request of this session's in it reads again.
+  if (first) return state.unprimed && [...after.values()].some((f) => f.spawner === session)
+  return moved
 }
 
 /** The store learned before the start's read, so a request settling after that read is a move the timer sees. */
@@ -218,6 +229,7 @@ export async function prime(port: ThreadsPort) {
   try {
     await spawnsMoved(port, await port.session())
   } catch (error) {
+    state.unprimed = true
     port.log(`threads: the spawn store was not listed: ${message(error)}`)
   }
 }
@@ -284,12 +296,15 @@ export async function send(port: ThreadsPort, t: Thread, text: string) {
     const accepted = report !== undefined ? !report.nothing_sent : r.exitCode === 0
     const said = entry?.status ?? entry?.reason ?? (firstLine(r.stderr || r.stdout) || `exit ${r.exitCode}`)
     // The identity the tag resolved to, where it is not the thread the row shows: said, never hidden.
-    const other = entry?.session !== undefined && entry.session !== t.session ? ` (it reached ${entry.alias ?? entry.session}, not ${t.alias})` : ''
+    const reached = entry?.session !== undefined && entry.session !== t.session ? `${entry.alias ?? 'another session'} (@${entry.session})` : undefined
+    const other = reached !== undefined ? ` (it reached ${reached}, not ${t.alias})` : ''
     state.notice = accepted ? `${nameOf(t)}: ${said}${other}` : `not sent to ${nameOf(t)}: ${said}`
     if (accepted) {
       state.told.push({
         session,
-        text: `The person sent this message to the thread ${t.alias} (${t.target}) from the threads pane, as this session (sminos: ${said}); a reply from it answers this:\n${body}`,
+        text: reached === undefined
+          ? `The person sent this message to the thread ${t.alias} (${t.target}) from the threads pane, as this session (sminos: ${said}); a reply from it answers this:\n${body}`
+          : `The person sent this message from the threads pane, as this session, to the thread ${t.alias} (${t.target}); sminos delivered it to ${reached} (${said}), whose reply answers this:\n${body}`,
       })
     }
   } catch (error) {
