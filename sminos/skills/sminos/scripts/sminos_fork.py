@@ -69,11 +69,15 @@ class ForkFailed(Exception):
     """A fork that gave no answer. `reason` is one line (at most
     sminos.DERIVE_WHY_MAX characters), `stderr` a headless fork's, `code` the
     bridge's refusal code, or the end's reason (`api-error`, `aborted`,
-    `empty-reply`, `failed`, `nothing-to-fork`), or `timeout`; "" otherwise."""
+    `empty-reply`, `failed`, `nothing-to-fork`), or `timeout`; "" otherwise.
+    `limit`: the usage or rate limit a headless fork's engine reported
+    (limit_of), else None. `unexplained`: a timeout of which nothing is known
+    (no limit, no retry, nothing on stderr)."""
 
-    def __init__(self, reason, stderr="", code=""):
+    def __init__(self, reason, stderr="", code="", limit=None, unexplained=False):
         super().__init__(reason)
         self.reason, self.stderr, self.code = reason, stderr, code
+        self.limit, self.unexplained = limit, unexplained
 
 
 def _usage(u):
@@ -240,6 +244,99 @@ def fork_failure(obj, err):
     return text[:S.DERIVE_WHY_MAX]
 
 
+# What a headless fork's engine says while it runs, on stdout as stream-json
+# (`--output-format stream-json --verbose`; the Agent SDK's SDKMessage types):
+# `system/init` as its turn starts, a `system/api_retry` before each retry of
+# a failed request (attempt, max_retries, retry_delay_ms, error_status: null
+# for a connection error, error: `rate_limit`, `overloaded`, ...), a
+# `rate_limit_event` whenever a subscription's limit state changes
+# (rate_limit_info: status `allowed` | `allowed_warning` | `rejected`,
+# resetsAt in epoch seconds, rateLimitType `five_hour`, `seven_day`, ...),
+# and its result last. `--output-format json` prints the result alone, at
+# the end, and nothing on stderr while the engine retries a refused request
+# or waits on a limit, so a fork killed at its timeout left no reason
+# (2026-12-17 to 12-20, every derive fork on the owner's Mac under a usage
+# limit, ticket #911).
+class EngineSaid(NamedTuple):
+    started: bool   # its turn started (system/init)
+    retry: dict     # the last api_retry frame, {} for none
+    limit: dict     # the latest rate_limit_info, when it refused requests (status rejected); {} otherwise
+    result: dict    # its result: the last `result` line, else the last JSON object; None for none
+
+
+def engine_said(out):
+    """What a headless fork's stdout says (EngineSaid): stream-json frames,
+    or the one result `--output-format json` prints."""
+    started, retry, limit, result, last = False, {}, {}, None, None
+    for raw in (out or "").splitlines():
+        raw = raw.strip()
+        if not raw.startswith("{"):
+            continue
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        last, kind = d, d.get("type")
+        if kind == "system" and d.get("subtype") == "init":
+            started = True
+        elif kind == "system" and d.get("subtype") == "api_retry":
+            retry = d
+        elif kind == "rate_limit_event":
+            info = d.get("rate_limit_info")
+            limit = info if isinstance(info, dict) and info.get("status") == "rejected" else {}
+        elif kind == "result":
+            result = d
+    return EngineSaid(started, retry, limit, result if result is not None else last)
+
+
+def limit_of(said):
+    """The limit a fork's engine reported, or None: {"resets": epoch seconds
+    or None, "kind": the rate limit's type, or `rate_limit` for a refused
+    request (HTTP 429) of no stated window}. A rate_limit_info that refused
+    requests names its window and, when it knows, its reset; an api_retry or
+    an error result on a 429 says only that a limit was met."""
+    info = said.limit
+    if info:
+        resets = info.get("resetsAt")
+        ok = isinstance(resets, (int, float)) and not isinstance(resets, bool) and resets > 0
+        return {"resets": float(resets) if ok else None, "kind": str(info.get("rateLimitType") or "rate_limit")}
+    retry, result = said.retry, said.result or {}
+    if retry.get("error_status") == 429 or retry.get("error") == "rate_limit" or \
+            (result.get("is_error") and result.get("api_error_status") == 429):
+        return {"resets": None, "kind": "rate_limit"}
+    return None
+
+
+def limit_words(limit):
+    """A limit as the log says it: `a usage limit (five_hour) until
+    2026-12-20 15:00Z`, `a rate limit (HTTP 429)`."""
+    until = (" until %s" % time.strftime("%Y-%m-%d %H:%MZ", time.gmtime(limit["resets"]))) if limit["resets"] else ""
+    what = "a rate limit (HTTP 429)" if limit["kind"] == "rate_limit" else "a usage limit (%s)" % limit["kind"]
+    return what + until
+
+
+def waited_on(said):
+    """What a stream-json fork killed at its timeout was doing, as far as its
+    engine said: a limit, a retry, a turn started with nothing after it, or
+    nothing printed at all."""
+    limit = limit_of(said)
+    if limit and limit["resets"]:
+        return "the engine reported %s" % limit_words(limit)
+    r = said.retry
+    if r:
+        status = r.get("error_status")
+        return "the engine was retrying its request (%s%s, attempt %s of %s)" % (
+            "HTTP %s " % status if status is not None else "a connection error, ", r.get("error") or "unknown",
+            r.get("attempt", "?"), r.get("max_retries", "?"))
+    if limit:
+        return "the engine reported %s" % limit_words(limit)
+    if said.started:
+        return "the engine started its turn and reported no reply, retry or limit"
+    return "the engine printed nothing: its turn never started"
+
+
 # The gate an internal process starts behind: the shell waits on fd N for the
 # release line and execs the engine only after a successful read, so a parent
 # that died or failed before marking it (end of file on the gate) starts nothing.
@@ -253,16 +350,19 @@ def _stop(proc):
 
 
 def run_internal(args, *, cwd, env, timeout, stdin_text=None, cleanup=None, what="fork"):
-    """Run `args` (a `claude -p … --output-format json` call) as an internal
+    """Run `args` (a `claude -p … --output-format json` or `stream-json`
+    call) as an internal
     process: started behind GATE, its pid marked internal under
     $SMINOS_HOME/internal/ before the release, so the record hook
     (SMNS_INTERNAL in `env`) and reconciliation never take it for a member;
     then run to its end or `timeout`, `stdin_text` on its standard input
     (none: /dev/null). Any failure between the start and the release kills
-    and reaps the child before ForkFailed. Its JSON result, read from the
-    last `{` line of its stdout, is returned when it exited 0, reported no
+    and reaps the child before ForkFailed. Its JSON result (engine_said: its
+    last `result` line) is returned when it exited 0, reported no
     error and answered something; ForkFailed otherwise, `what` naming it in
-    the reason. Whatever the outcome, `cleanup(result or None)` removes
+    the reason, with the limit its engine reported (limit_of). A stream-json
+    call killed at its timeout says what its engine was doing (waited_on).
+    Whatever the outcome, `cleanup(result or None)` removes
     what the engine wrote anyway (the caller knows where: a transcript under
     the id it minted), and the marker is removed after it, even when the
     cleanup raises."""
@@ -295,10 +395,14 @@ def run_internal(args, *, cwd, env, timeout, stdin_text=None, cleanup=None, what
             out, err = proc.communicate(input=stdin_text, timeout=timeout)
         except subprocess.TimeoutExpired:
             proc.kill()
-            out, err = proc.communicate()
-            why = fork_failure(None, err)
-            raise ForkFailed("the %s timed out after %ds%s" % (what, timeout, ": " + why if why else ""), err,
-                             code="timeout")
+            out, err = proc.communicate()   # what it wrote before the kill included
+            said = engine_said(out)
+            limit = limit_of(said)
+            told = fork_failure(None, err)
+            why = "; ".join(x for x in ((waited_on(said) if "stream-json" in args else ""), told) if x)
+            raise ForkFailed(_line("the %s timed out after %ds%s" % (what, timeout, ": " + why if why else "")), err,
+                             code="timeout", limit=limit,
+                             unexplained=not (limit or said.retry or told))
         except BaseException:
             # An interrupt (or anything) mid-wait: the engine is stopped and reaped before its transcript and
             # its marker are removed, never left running unmarked.
@@ -308,18 +412,12 @@ def run_internal(args, *, cwd, env, timeout, stdin_text=None, cleanup=None, what
                 if pipe is not None:
                     pipe.close()
             raise
-        for raw in reversed((out or "").splitlines()):
-            if raw.strip().startswith("{"):
-                try:
-                    d = json.loads(raw)
-                except ValueError:
-                    continue
-                if isinstance(d, dict):
-                    obj = d
-                    break
+        said = engine_said(out)
+        obj = said.result
         if proc.returncode != 0 or obj is None or obj.get("is_error"):
             why = fork_failure(obj, err)
-            raise ForkFailed("the %s failed (exit %d)%s" % (what, proc.returncode, ": " + why if why else ""), err)
+            raise ForkFailed("the %s failed (exit %d)%s" % (what, proc.returncode, ": " + why if why else ""), err,
+                             limit=limit_of(said))
         if not str(obj.get("result") or "").strip():
             raise ForkFailed("the %s answered nothing" % what, err, code="empty-reply")
         return obj
@@ -345,7 +443,9 @@ def headless_fork(project, m, prompt, *, tools, cache, timeout, model=None, effo
     outcome. `tools` False offers it none (`--tools ""`), True the read-only
     set under auto mode; `cache` False sends it uncached
     (DISABLE_PROMPT_CACHING). `model` and `effort`, where given, are the
-    engine's --model and --effort; else it answers as the session runs. The
+    engine's --model and --effort; else it answers as the session runs. Its
+    output is stream-json, so a fork killed at its timeout leaves what its
+    engine was waiting on (EngineSaid). The
     prompt comes last: `--tools` takes several values and would swallow a
     prompt right after it."""
     fork = str(uuidlib.uuid4())
@@ -359,7 +459,7 @@ def headless_fork(project, m, prompt, *, tools, cache, timeout, model=None, effo
     args += ["--model", model] if model else []
     args += ["--effort", effort] if effort else []
     args += ["--permission-mode", "auto", "--tools", HEADLESS_TOOLS] if tools else ["--tools", ""]
-    args += ["--output-format", "json", prompt]
+    args += ["--verbose", "--output-format", "stream-json", prompt]
 
     def cleanup(obj):
         # The minted id, and the one its result names (an engine that ignored --session-id), looked up as the
