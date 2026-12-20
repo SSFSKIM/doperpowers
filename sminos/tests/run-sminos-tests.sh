@@ -877,13 +877,21 @@ run "$SMINOS" help; assert_rc 0 "$RC" "help exits 0"; assert_contains "$OUT" "sm
 for verb in post board topology view groups mark leave listen log; do   # `join` came back: a session declaring its project
   run "$SMINOS" "$verb"
   assert_rc 2 "$RC" "removed $verb is a usage error"
-  assert_contains "$OUT" 'usage: sminos' "removed $verb shows usage"
+  assert_contains "$OUT" "sminos: unknown verb '$verb'." "removed $verb is named unknown"
+  assert_not_contains "$OUT" "{spawn," "removed $verb is not answered with every verb"
 done
 run "$SMINOS" --help
 for verb in post board topology view groups mark leave listen log; do
   assert_not_contains "$OUT" "sminos $verb" "--help omits removed $verb"
 done
 run "$SMINOS" bogus; assert_rc 2 "$RC" "unknown command is a usage error"
+assert_contains "$OUT" "\`sminos help\` lists every verb." "an unknown verb points at help"
+run "$SMINOS" log; assert_contains "$OUT" "is read with \`sminos chat" "the removed log verb points at chat"
+run "$SMINOS" whoami; assert_contains "$OUT" 'scope "self"' "whoami points at AgentRegistry self"
+run "$SMINOS" chta; assert_contains "$OUT" "Did you mean chat, chart or charge?" "a mistyped verb is given the nearest"
+run "$SMINOS" chta --help; assert_rc 2 "$RC" "an unknown verb's --help is a usage error"
+assert_contains "$OUT" "unknown verb 'chta'" "an unknown verb's --help names it unknown"
+run "$SMINOS" env --help; assert_rc 0 "$RC" "a private verb's --help still prints help"
 run "$SMINOS" seat; assert_rc 2 "$RC" "bare 'seat' is a usage error"
 
 # ---- 2) migration ------------------------------------------------------------

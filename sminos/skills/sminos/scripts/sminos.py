@@ -25674,6 +25674,30 @@ def verb_usage(verb):
     return "\n".join(out)
 
 
+# Words sessions type for a verb sminos names otherwise, and where each goes.
+_GUESS_LOG = "A log is read with `sminos chat [<project>|<channel>]` (-n N tails it)."
+_GUESS_SELF = "The AgentRegistry tool with scope \"self\" shows your alias, id and address."
+_GUESS_SAY = "A message is sent with the MessageAgent tool, or `sminos say`."
+GUESSED_VERBS = {
+    "log": _GUESS_LOG, "logs": _GUESS_LOG, "history": _GUESS_LOG, "messages": _GUESS_LOG,
+    "inbox": "A message to you reaches you by itself; `sminos chat [<project>|<channel>]` reads a log again.",
+    "whoami": _GUESS_SELF, "me": _GUESS_SELF, "self": _GUESS_SELF,
+    "message": _GUESS_SAY, "msg": _GUESS_SAY, "tell": _GUESS_SAY,
+    "hosts": "`sminos machines` lists the org's machines; the ListEnv tool, the ones a thread can be spawned on.",
+}
+
+
+def unknown_verb(word, verbs):
+    """The line for a first word no verb answers: where a guessed word goes, else the public verbs nearest it."""
+    import difflib
+    hint = GUESSED_VERBS.get(word.lower())
+    if not hint:
+        near = difflib.get_close_matches(word.lower(), sorted(verbs), n=3, cutoff=0.6)
+        hint = ("Did you mean %s?" % (", ".join(near[:-1]) + " or " + near[-1] if len(near) > 1 else near[0])
+                if near else "")
+    return "sminos: unknown verb %r. %s`sminos help` lists every verb." % (word, hint + " " if hint else "")
+
+
 class Given(argparse.Action):
     """A flag's value stored as argparse stores it, and the flag's dest added
     to `given` however empty its value (`--in=`, `--project=`, `--machine=,`):
@@ -26233,11 +26257,20 @@ def main(argv=None):
     if not argv or argv[0] in ("-h", "--help", "help"):
         usage()
         sys.exit(0 if argv else EXIT_USAGE)
-    if "-h" in head or "--help" in head:
+    text = verb_usage(argv[0]) if "-h" in head or "--help" in head else None
+    if text:
         # A verb's help: its lines of `sminos help` (the verbs' parsers take no -h of their own).
-        print(verb_usage(argv[0]) or (__doc__ or "").strip())
+        print(text)
         return
     parser = _PARSER[0] if _PARSER else build_parser()
+    verbs = next(x for x in parser._actions if isinstance(x, argparse._SubParsersAction)).choices
+    if not argv[0].startswith("-") and argv[0] not in dict.keys(verbs):
+        # argparse would print every public verb; say what was meant instead (a private verb still runs).
+        print(unknown_verb(argv[0], list(verbs)), file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+    if text is not None:
+        print((__doc__ or "").strip())   # a verb with no lines of its own in `sminos help`
+        return
     try:
         a = parser.parse_args(argv)
     except SystemExit:
