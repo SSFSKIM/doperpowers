@@ -413,18 +413,24 @@ def _feed_line(ledger, line):
         ledger.add(row)
 
 
-def _ends_crc(f, end):
-    """The CRC-32 of the first and the last TAIL_CHECK bytes of `f` before `end` (each byte once), None when the
-    file no longer holds them."""
-    crc = 0
-    for start, stop in ((0, min(end, TAIL_CHECK)), (max(TAIL_CHECK, end - TAIL_CHECK), end)):
-        if start >= stop:
-            continue
+def _ends(f, end):
+    """(the first, the last) up to TAIL_CHECK bytes of `f` before `end`, None when the file no longer holds them."""
+    out = []
+    for start in (0, max(0, end - TAIL_CHECK)):
         f.seek(start)
-        data = f.read(stop - start)
-        if len(data) != stop - start:
+        size = min(end, TAIL_CHECK)
+        data = f.read(size)
+        if len(data) != size:
             return None
-        crc = zlib.crc32(data, crc)
+        out.append(data)
+    return tuple(out)
+
+
+def _ends_crc(head, last, end):
+    """The CRC-32 of the first and the last TAIL_CHECK bytes before `end` (each byte once), from `_ends`'s two."""
+    crc = zlib.crc32(head)
+    if end > TAIL_CHECK:
+        crc = zlib.crc32(last[len(last) - (end - max(TAIL_CHECK, end - TAIL_CHECK)):], crc)
     return crc
 
 
@@ -481,10 +487,13 @@ class LoopLedger:
             return None
         end, crc = d.get("end"), d.get("crc")
         if isinstance(end, bool) or not isinstance(end, int) or not 0 <= end <= st.st_size \
-                or isinstance(crc, bool) or not isinstance(crc, int) or _ends_crc(f, end) != crc:
+                or isinstance(crc, bool) or not isinstance(crc, int):
+            return None
+        ends = _ends(f, end)
+        if ends is None or _ends_crc(*ends, end) != crc:
             return None
         led = _ledger_from(d.get("ledger"))
-        return None if led is None else (led, end)
+        return None if led is None else (led, end, *ends)
 
     def _save(self, file, real, st, end, crc, ledger):
         tmp = None
@@ -504,7 +513,10 @@ class LoopLedger:
                 os.unlink(tmp)
 
     def read(self):
-        """The loop's ledger as of its last whole line, or None when the file cannot be read."""
+        """The loop's ledger as of its last whole line, then a last line with no end yet when it is a whole record
+        (fed to the ledger returned, never to the one kept), or None when the file cannot be read. What is kept is
+        checked by the very bytes the ledger was fed: a file rewritten while it was read leaves a kept ledger that
+        its next read does not use."""
         try:
             f = open(self.path, "rb")
         except OSError:
@@ -514,7 +526,7 @@ class LoopLedger:
             real = os.path.realpath(self.path)
             file = self._file(real) if self.keep else None
             kept = self._load(file, real, st, f) if file else None
-            ledger, end = kept or (jobs.Ledger(), 0)
+            ledger, end, head, last = kept or (jobs.Ledger(), 0, b"", b"")
             begun = end if kept else None
             f.seek(end)
             carry = b""
@@ -529,12 +541,16 @@ class LoopLedger:
                     continue
                 for line in data[:cut].split(b"\n"):
                     _feed_line(ledger, line)
+                read = data[:cut + 1]
+                if len(head) < TAIL_CHECK:
+                    head = (head + read[:TAIL_CHECK])[:TAIL_CHECK]
+                last = (last + read[-TAIL_CHECK:])[-TAIL_CHECK:]
                 end += cut + 1
                 carry = data[cut + 1:]
             if file and end != begun:
-                crc = _ends_crc(f, end)
-                if crc is not None:
-                    self._save(file, real, st, end, crc, ledger)
+                self._save(file, real, st, end, _ends_crc(head, last, end), ledger)
+        if carry:
+            _feed_line(ledger, carry)
         return ledger
 
 

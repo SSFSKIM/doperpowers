@@ -702,10 +702,18 @@ class LoopLedgers(unittest.TestCase):
         self.background()
         line = json.dumps(Rows.notification(NOW - 100, "bsearly"), separators=(",", ":"))
         self.append([], line[:40])
-        self.assertEqual(self.background(), (["bsearly"], 0), "half a line is never read")
+        self.assertEqual(self.background(), (["bsearly"], 1), "half a line is tried, never taken")
         self.append([], line[40:] + "\n")
         self.append([Rows.reply(NOW - 90)])
         self.assertEqual(self.background(), ([], 2))
+
+    def test_a_whole_last_record_with_no_end_yet_counts_and_is_kept_only_once_ended(self):
+        self.background()
+        self.append([Rows.notification(NOW - 100, "bsearly")], json.dumps(Rows.reply(NOW - 90)))
+        self.assertEqual(self.background(), ([], 2), "the reply, whole, closes the turn before its newline")
+        self.append([], "\n")
+        self.assertEqual(self.background(), ([], 1), "kept up to the notification: the reply read once more")
+        self.assertEqual(self.background(), ([], 0))
 
     def test_a_rewritten_replaced_or_shrunk_file_is_read_again_from_its_first_byte(self):
         with open(self.path) as f:
@@ -730,6 +738,23 @@ class LoopLedgers(unittest.TestCase):
             os.utime(self.path, (NOW - 60, NOW - 60))
             want = ["bsother"] if how != "shrunk" and body is ended else ["bsearly"]
             self.assertEqual(self.background(), (want, body.count("\n")), how)
+
+    def test_a_file_rewritten_while_it_is_read_is_read_again_next_time(self):
+        with open(self.path) as f:
+            other = f.read().replace('"backgroundTaskId":"bsearly"', '"backgroundTaskId":"bsother"')
+        fed = V._feed_line
+
+        def rewriting(ledger, line):
+            if V._feed_line is rewriting:
+                V._feed_line = fed
+                with open(self.path, "r+") as f:   # the same inode and size, after the read took the first block
+                    f.write(other)
+                os.utime(self.path, (NOW - 580, NOW - 580))
+            return fed(ledger, line)
+
+        V._feed_line = rewriting
+        self.assertEqual(self.background(), (["bsearly"], self.lines), "this read folds what it read")
+        self.assertEqual(self.background(), (["bsother"], self.lines), "the kept checksum is of the bytes folded")
 
     def test_a_kept_ledger_that_does_not_read_is_read_again(self):
         self.background()
