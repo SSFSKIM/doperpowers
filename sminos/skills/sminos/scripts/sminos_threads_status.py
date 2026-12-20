@@ -354,10 +354,14 @@ class Producer:
         """The rolling pass's share of this beat: the spawners computed longest ago, as many as bring every one
         round within ROLL_EVERY across the beats (and any that would not be by the next), so an input of rows() no fact
         names — the producer does not own that function's inputs, and cannot list them all — is stale at most
-        that long (the design session's ruling of 2026-12-20, E5's rolling backstop as the Task Board's)."""
+        that long (the design session's ruling of 2026-12-20, E5's rolling backstop as the Task Board's). Only a
+        spawner with a file or a live session is any pass's: another one's answer is no file, which its end's
+        presence already gave it (a request outlives its spawner by days)."""
         spawners = self.spawners()
         for s in [s for s in self.computed_at if s not in spawners]:
             del self.computed_at[s]
+        live = self.loop.p.sessions.live_of(set(spawners))
+        spawners = [s for s in spawners if s in live or s in self.written]
         if not spawners:
             return set()
         now = time.monotonic()

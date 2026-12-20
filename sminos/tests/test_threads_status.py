@@ -630,12 +630,19 @@ class ProducerSteps(unittest.TestCase):
         self.p.roll_every = 1e9
         self.p.computed_at[spawners[0]] = time.monotonic() - 2e9
         self.assertIn(spawners[0], self.beat_computes(), "and any not computed within the interval")
+        ended = spawners[5]
+        self.loop.p.sessions.live_of = lambda sids: {s: {"cwd": "/"} for s in sids if s != ended}
+        self.p.presence({ended})
+        self.p.step()
+        self.p.computed_at[ended] = time.monotonic() - 2e9
+        self.assertNotIn(ended, self.beat_computes(), "a spawner that ended, its file gone, is no pass's")
 
     def test_the_rolling_pass_keeps_its_bound_with_facts_off_the_beat(self):
         """The default periods, beats on time, each spawner also computed by facts at random moments: no spawner
         goes ROLL_EVERY without a computation, and the pass's share stays a fraction of the fleet a beat."""
         import random
         rnd = random.Random(7)
+        self.loop.p.sessions.live_of = lambda sids: {s: {"cwd": "/"} for s in sids}
         for n in (1, 2, 10, 13):
             p = TS.Producer(self.loop)
             spawners = [str(uuid.uuid4()) for _ in range(n)]
