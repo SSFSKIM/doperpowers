@@ -34,6 +34,9 @@ import { runCli } from './run'
  *   and `resume-agent.ts` alias handling).
  * - `tool.offer` hides `SpawnThread` and `StopThread` from built-in `Explore` / `Plan` loops.
  * - `tool.describe` names `MessageAgent` where native `Agent`'s text names `SendMessage`.
+ * - A model's own `SendMessage` to an @ address or several recipients (engines that still let it call SendMessage) is
+ *   refused at `tool.call` with the MessageAgent call to make instead, and SendMessage's text points sminos sends at
+ *   MessageAgent (`tool.describe`).
  * - `classic.SessionStart` attaches `sminos_tools: true` so `sminos guide` teaches these tools.
  * - Every `tool.run` hook carries a `.catch` handler that fails closed with `{ deny }`.
  */
@@ -386,13 +389,60 @@ function sayResult(r: { exitCode: number; stdout: string; stderr: string }): { k
   return { kind: 'partial', text: text || `sminos say ended with uncertain status (exit ${r.exitCode})` }
 }
 
+const SEND_MESSAGE_NOTE =
+  'For sminos @ addresses (a thread, a channel, a `[sminos chat …]` frame\'s reply tag), broadcasts and logs, use MessageAgent: SendMessage refuses them.'
+/**
+ * The refusal of a model's SendMessage to sminos recipients, naming the MessageAgent call to make instead: the engine's
+ * SendMessage takes one local name. The recipients are given as MessageAgent takes them (a list as an array).
+ */
+export function sendMessageRefusal(to: unknown): string {
+  const parsed = jsonList(to) ?? (Array.isArray(to) ? to : undefined)
+  // A lone recipient is given as a string: MessageAgent takes a broadcast or log only so.
+  const listed = parsed?.length === 1 ? String(parsed[0]).trim() : parsed
+  const shown = JSON.stringify(listed ?? (typeof to === 'string' ? to.trim() : to))
+  return `SendMessage reaches local agents only. Call MessageAgent with { to: ${shown}, message: <the same message> } instead.`
+}
+
+/** Whether a SendMessage `to` names more than one local agent's bare name: an @ address, an array, or a JSON array string. */
+export function peerBound(to: unknown): boolean {
+  if (Array.isArray(to) || jsonList(to) !== undefined) return true
+  return typeof to === 'string' && to.trim().startsWith('@')
+}
+
+/** A string that is a JSON array of strings, as that array; anything else, undefined. */
+export function jsonList(to: unknown): string[] | undefined {
+  if (typeof to !== 'string' || !/^\s*\[/.test(to)) return undefined
+  try {
+    const parsed: unknown = JSON.parse(to)
+    return Array.isArray(parsed) && parsed.length > 0 && parsed.every((t) => typeof t === 'string') ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** A local recipient spelled as a cross-session address without its `@` (`<project>/<short>`), when no local agent has that name. */
+function unmarkedAddress(raw: string, agents: AgentInfo[]): string | undefined {
+  if (!raw.includes('/')) return undefined
+  const base = raw.replace(/\s+\[[a-z0-9]+\]$/i, '').trim()
+  if (agents.some((a) => [a.id, a.teammateId, a.name].some((n) => n === raw || n === base))) return undefined
+  return `MessageAgent: "${raw}" is no local agent; a session or channel address starts with @ (to: "@${raw}").`
+}
+
+/** The engine's refusal of a recipient that is not one local name, said in MessageAgent's terms. */
+function explainBareName(msg: string, raw: string): string {
+  if (!/bare teammate name/i.test(msg)) return msg
+  return `"${raw}" is not a local agent name. Give a session or channel with @ (to: "@<alias>" or "@<project>/<short>"), and several recipients as an array, not a string.`
+}
+
 export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) {
   if (typeof e.message !== 'string' || e.message.trim() === '') {
     return { deny: 'MessageAgent requires a non-empty message body.' }
   }
   const body = e.message
 
-  const rawList = typeof e.to === 'string' ? [e.to] : Array.isArray(e.to) ? e.to : null
+  // A model that encodes the list as a JSON string (`"[\"@a\", \"@b\"]"`) means the list.
+  const to = jsonList(e.to) ?? e.to
+  const rawList = typeof to === 'string' ? [to] : Array.isArray(to) ? to : null
   if (rawList === null || rawList.length === 0) {
     return { deny: 'MessageAgent: `to` must be a non-empty string or array of recipient strings.' }
   }
@@ -405,7 +455,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
   }
 
   // Single-string broadcast / passive-log destinations (`@all`, `@<ch-or-proj>/all`, `@here`, `@org`, `@log`, `@<ch>/log`).
-  if (typeof e.to === 'string') {
+  if (typeof to === 'string') {
     const special = parseSpecialDestination(normalized[0]!)
     if (special !== null) {
       const session = await validSessionId($)
@@ -487,6 +537,10 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
   const localAgentIds = new Set<string | null>() // null is the main loop
   const agentOf = new Map<string, string | null>() // each local recipient as written -> the loop it reaches
   for (const raw of localRaw) {
+    const unmarked = unmarkedAddress(raw, agents)
+    if (unmarked !== undefined) {
+      return { deny: unmarked }
+    }
     const resolved = resolveLocalEndpoint(raw, agents, e.agentId)
     if ('error' in resolved) {
       return { deny: resolved.error }
@@ -538,7 +592,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
       continue
     }
     if (call.deny !== undefined) {
-      let msg = call.deny
+      let msg = explainBareName(call.deny, item.raw)
       if (item.raw !== 'parent' && item.raw !== 'main' && /No agent named/i.test(msg)) {
         msg += await sminosHintForBareName($, session, item.raw)
       }
@@ -546,7 +600,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
       localOutcomes.set(item.agentId, { status: cut(msg), isFailed: true })
     } else if (call.isError) {
       const rawErr = call.text ?? (typeof call.result === 'string' ? call.result : JSON.stringify(call.result))
-      let msg = rawErr || 'SendMessage failed'
+      let msg = explainBareName(rawErr || 'SendMessage failed', item.raw)
       if (item.raw !== 'parent' && item.raw !== 'main' && /No agent named/i.test(msg)) {
         msg += await sminosHintForBareName($, session, item.raw)
       }
@@ -870,6 +924,13 @@ export function registerTools(on: On) {
   // call left such a loop with no way to send (a nested subagent's search found SendMessage, never MessageAgent).
   on('tool.offer', { tool: SEND_MESSAGE_AGENT_TOOL }, (_$, e) => ({ isOffered: e.for === 'call' }))
 
+  // A SendMessage to an @ address, or to several, is refused with the MessageAgent call to make: the engine's SendMessage
+  // takes one local name, and Claude Code's own frame around a peer's message says to reply with SendMessage. A bare
+  // name goes on to the engine, MessageAgent's own local delivery included.
+  on('tool.call', { tool: SEND_MESSAGE_AGENT_TOOL }, (_$, e, next) =>
+    peerBound((e as unknown as MessageAgentInput).to) ? { deny: sendMessageRefusal((e as unknown as MessageAgentInput).to) } : next(e),
+  )
+
   // Hide SpawnThread and StopThread from built-in read-only Explore / Plan loops.
   on('tool.offer', { tool: new RegExp(`^(?:${SPAWN_THREAD_TOOL}|${STOP_THREAD_TOOL})$`) }, (_$, e, next) =>
     e.subagentType === 'Explore' || e.subagentType === 'Plan' ? { isOffered: false } : next(e),
@@ -882,6 +943,12 @@ export function registerTools(on: On) {
     return description === d.description ? d : { ...d, description }
   })
 
+  // SendMessage's own text teaches cross-session sends by name and by a frame's `from`; sminos's go through MessageAgent.
+  on('tool.describe', { tool: SEND_MESSAGE_AGENT_TOOL }, async (_$, e, next) => {
+    const d = await next(e)
+    return d.description.includes(SEND_MESSAGE_NOTE) ? d : { ...d, description: `${d.description}\n\n${SEND_MESSAGE_NOTE}` }
+  })
+
   // MessageAgent's row names who the message went to and what became of it for each (message-row.tsx); its result row
   // draws nothing beside it. ctrl+o (`isExpanded`) shows the call as the engine draws it.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
@@ -890,7 +957,8 @@ export function registerTools(on: On) {
     }
     const delivery = deliveries.get(e.props.tool_use_id)
     const input = e.props.input as { to?: unknown } | null
-    const tos = typeof input?.to === 'string' ? [input.to] : Array.isArray(input?.to) ? input.to : []
+    const listed = jsonList(input?.to)
+    const tos = listed ?? (typeof input?.to === 'string' ? [input.to] : Array.isArray(input?.to) ? input.to : [])
     const hasLocal = tos.some((t) => typeof t === 'string' && !t.trim().startsWith('@') && t.trim() !== 'main')
     const named = delivery === undefined && hasLocal ? knownLocal(await $.agent.list()) : undefined
     return messageRow($, e, messageView(e.props, delivery, named))

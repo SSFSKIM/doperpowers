@@ -3952,6 +3952,14 @@ def cmd_status(_a):
     if d.get("started"):
         print("derive: last started %s ago%s" % (sminos.short_age(max(0, time.time() - float(d["started"]))),
                                                  ", still running" if derive_running(d) else ""))
+    pause = sminos.derive_pause_read()
+    if pause.get("since"):
+        try:
+            until = float(pause.get("until") or 0)
+            print("derive: forks paused since %s (daemon.log says why)%s" % (
+                sminos._utc(float(pause["since"])), ", until %s" % sminos._utc(until) if until > time.time() else ""))
+        except (TypeError, ValueError):
+            pass
 
 
 # `daemon owed`: what this machine still owes, read beside a running daemon
