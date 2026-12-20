@@ -5,7 +5,7 @@ import uuid
 
 import contract
 
-VIEWS = ("launch", "reopen", "cold-small", "cold-long", "switch", "reattach", "short-drop", "long-drop")
+VIEWS = ("open", "launch", "reopen", "cold-small", "cold-long", "switch", "reattach", "short-drop", "long-drop")
 ACTIONS = {**dict.fromkeys(VIEWS, "subscribe"), "notice": "request", "settle": "decide",
            "send": "send", "lost-reply": "send", "steer": "steer", "stop": "interrupt", "answer": "decide"}
 STAGES = ("receive", "socketRead", "dispatch", "bridgeConnect", "firstSnapshot", "queued",
@@ -18,7 +18,8 @@ class Attempt:
         owner, name = row["scene"]["id"].split("/")
         scene = name.removesuffix("-bulk")
         action = ACTIONS[scene]
-        if (owner != "A" or row["hops"]["uplink"] != machine.remote or ordinal != terminal.ordinal
+        if (owner not in ("A", "peer") or (owner == "peer") != terminal.spawned
+                or row["hops"]["uplink"] != machine.remote or ordinal != terminal.ordinal
                 or (scene.startswith("cold-") and scene[5:] != terminal.size)
                 or hold not in (None, "snapshot", "reply")
                 or (hold == "snapshot" and action != "subscribe")
@@ -30,7 +31,8 @@ class Attempt:
         self.arm = machine.root / "arm"
         self.lock = self.path.with_suffix(".hold")
         self.path.touch()
-        self.selection = dict(engine=terminal.engine, action=action, trace=self.path.name, hold=hold)
+        self.selection = dict(engine=terminal.engine, action=action, trace=self.path.name, hold=hold,
+                              next=contract.record(ordinal, terminal.count))
         if hold == "snapshot":
             self.lock.touch()
         terminal.arm("reply" if hold == "reply" else None)
@@ -83,14 +85,14 @@ class Attempt:
             result = "failed"
         hops = dict.fromkeys(("endpoint", "daemon", "uplink", "inbox"), "na")
         hops["bridge"] = "real" if set(names).intersection(
-            ("firstSnapshot", "admitted", "raised", "answered", "interrupted")) else "skipped"
+            ("firstSnapshot", "admitted", "raised", "answered", "interrupted", "update")) else "skipped"
         if self.remote:
             hops.update(endpoint=self.endpoint, daemon="real" if "provider" in names else "skipped",
                         uplink="real" if "dispatch" in marks or "snapshot" in marks else "skipped")
         reads = names.count("read")
         start = marks.get("receive", 0)
         times = [[k, (t - start + 999999) // 1000000] for k, t in marks.items()]
-        answer = dict(barrier=self.barrier, clock="host", owner="A", marks=times, result=result,
+        answer = dict(barrier=self.barrier, clock="host", owner=self.row["scene"]["owner"], marks=times, result=result,
                       reads=reads, repeated=max(0, reads - 1), hops=hops)
         if not self.remote:
             answer["wireBytes"] = sum(n for _, event, n in events if event == "wire")

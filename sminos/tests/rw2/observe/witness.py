@@ -13,6 +13,13 @@ def uplink(u):
     # of rl10.json after a restart. Fail closed on a changed scratch binding.
     dial = u.rl10.Connection.dial
     send = u.SocketLane.send
+    serve = u.serve_link
+
+    def serving(link, stream, ended, woken):
+        stream.conn.provider = link.feed is not None and link.feed.mode == "provider"
+        return serve(link, stream, ended, woken)
+
+    u.serve_link = serving
     socket_path = Path(os.environ["RW2_SOCKET"])
 
     def connect(where, *args, **kwargs):
@@ -31,8 +38,17 @@ def uplink(u):
                     sel = active(msg["session"], "subscribe")
                     mark(sel, "snapshot")
                     mark(sel, "emit")
+                elif msg["kind"] == "row":
+                    sel = active(msg["session"], "subscribe")
+                    if sel and msg["body"]["row"].get("message", {}).get("content") == [{"type": "text", "text": sel["next"]}]:
+                        if lane.conn.provider:
+                            mark(sel, "provider")
+                        mark(sel, "snapshot")
                 elif msg["kind"] == "raised":
-                    mark(active(msg["session"], "request"), "snapshot")
+                    sel = active(msg["session"], "request")
+                    if lane.conn.provider:
+                        mark(sel, "provider")
+                    mark(sel, "snapshot")
 
         if any(f["t"] == "restated" for f in frames):
             def ready():
@@ -49,7 +65,73 @@ def uplink(u):
 
 
 def bridge(b):
-    pass
+    if "RW2_SOCKET" in os.environ:
+        return
+    # One request per connection. Count actual HTTP framing and bodies, not
+    # just JSON. Exclude the synthetic mod's event posts and decision polls.
+    setup = b._Handler.setup
+    parse = b._Handler.parse_request
+    decide = b.Bridge.decide
+
+    def counting(h):
+        setup(h)
+        h.external = False
+        h.incoming = 0
+        for method in ("read", "readline"):
+            original = getattr(h.rfile, method)
+
+            def count(*args, _read=original, **kwargs):
+                data = _read(*args, **kwargs)
+                if h.external:
+                    mark(active(h.server.bridge.session), "wire", len(data))
+                else:
+                    h.incoming += len(data)
+                return data
+
+            setattr(h.rfile, method, count)
+        write = h.wfile.write
+
+        def output(data):
+            if not h.external:
+                return write(data)
+            sel = active(h.server.bridge.session)
+            kind = None
+            if h.path == "/events" and data.startswith(b"{"):
+                kind = json.loads(data).get("type")
+            view = sel and sel["action"] == "subscribe" and kind == "snapshot"
+            if view:
+                mark(sel, "firstSnapshot")
+                gate(sel)
+            n = write(data)
+            mark(sel, "wire", n)
+            if view or (sel and sel["action"] == "request" and kind == "raised") or (
+                    sel and sel["action"] == "subscribe" and kind == "row-seen"):
+                mark(sel, "snapshot")
+            return n
+
+        h.wfile.write = output
+
+    def request(h):
+        ok = parse(h)
+        if ok and not (h.command == "POST" and h.path == "/events" or "/wait?" in h.path):
+            h.external = True
+            sel = active(h.server.bridge.session)
+            if sel and ((h.path == "/events" and sel["action"] == "subscribe")
+                        or (h.path.startswith("/command") and sel["action"] in ("send", "steer", "interrupt"))
+                        or (h.path.endswith("/decision") and sel["action"] == "decide")):
+                mark(sel, "receive")
+            mark(sel, "wire", h.incoming)
+        return ok
+
+    def decision(bridge, rid, body):
+        code, answer = decide(bridge, rid, body)
+        if code == 200:
+            mark(active(bridge.session, "decide"), "admit")
+        return code, answer
+
+    b._Handler.setup = counting
+    b._Handler.parse_request = request
+    b.Bridge.decide = decision
 
 
 def active(engine, action=None):

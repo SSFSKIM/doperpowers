@@ -1,5 +1,7 @@
 """X2 across the real process boundary. Endpoint is a stand-in, never the user's."""
+import hashlib
 import json
+import socket
 import os
 from pathlib import Path
 import select
@@ -151,6 +153,111 @@ class Machine(unittest.TestCase):
         answer = self.finish()
         self.assertEqual(answer["result"], "entered")
         self.assertTrue({"receive", "admit", "effect"} <= set(dict(answer["marks"])))
+
+    def test_local_only_bridge_bytes(self):
+        self.terminal(remote=False)
+        self.arm("cold-small", "snapshot", path="local")
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(10)
+            sock.connect(str(self.home / "bridge" / (self.engine + ".sock")))
+            request = b"GET /events HTTP/1.1\r\nHost: fixture\r\nConnection: close\r\n\r\n"
+            sock.sendall(request)
+            self.wait(lambda s: s["held"])
+            self.ask("release", barrier=self.barrier)
+            buf = b""
+            while b"\n" not in buf.partition(b"\r\n\r\n")[2]:
+                buf += sock.recv(4096)
+            self.wait(lambda s: s["snapshots"])
+            answer = self.finish()
+            self.assertEqual(answer["wireBytes"], len(request) + len(buf))
+            self.assertEqual(answer["hops"], dict(endpoint="na", daemon="na", bridge="real",
+                                                   uplink="na", inbox="na"))
+            self.assertEqual(answer["result"], "observed")
+        self.assertFalse(self.ep.hellos)
+
+    def test_actual_b_member_not_a_terminal(self):
+        r = self.ask("start", **self.args)
+        engine, app = str(uuid.uuid4()), "app-" + uuid.uuid4().hex
+        self.ask("member", engine=engine, app=app, cwd=str(self.poison), fails=True)
+        self.ask("member", engine=engine, app=app, cwd=r["cwd"], fails=True)
+        sessions = self.config / "sessions"
+        sessions.mkdir(exist_ok=True)
+        path = sessions / (str(os.getpid()) + ".json")
+        path.write_text(json.dumps(dict(pid=os.getpid(), cwd=r["cwd"], kind="interactive", sessionId=engine,
+                                        entrypoint="sdk-ts", name=app, nameSource="user")))
+        self.ask("member", engine=engine, app=app, cwd=r["cwd"])
+        self.ep.wait_until(lambda: self.ep.members.get(engine, {}).get("lane") == "B", timeout=15)
+        m = self.ep.members[engine]
+        self.assertEqual((m["alias"], m["project"], m["owners"]), (app, r["project"], ["@machine"]))
+
+    def test_unopened_attention_reaches_endpoint_then_settles(self):
+        self.terminal()
+        self.arm("notice")
+        rid = self.ask("request", engine=self.engine)["request"]
+        pending = self.message("raised")["body"]
+        self.assertEqual((pending["request"], pending["input"]), (rid, {"command": contract.record(2, 0)}))
+        info = self.finish()
+        self.assertEqual(info["result"], "pending")
+        self.assertNotIn("read", dict(info["marks"]))
+        self.assertEqual(info["hops"]["daemon"], "real")
+        digest = hashlib.sha256(json.dumps(pending["input"], separators=(",", ":")).encode()).hexdigest()
+        args = dict(session=self.engine, decision="allow",
+                    digest=dict(session=self.engine, request=rid, tool="Bash", input_sha256=digest))
+        self.arm("answer")
+        self.ep.rpc("decide", self.project, args, member="a"*32)
+        settled = self.message("settled")
+        self.assertEqual(settled["body"]["request"], rid)
+        self.assertEqual(self.finish()["result"], "settled")
+        self.assertFalse(any(f["message"]["kind"] == "snapshot" for f in self.ep.frames("session")))
+
+    def test_long_latest_and_running_controls(self):
+        self.terminal("long")
+        self.arm("cold-long")
+        sub = self.subscribe()
+        body = self.message("snapshot", sub)["body"]
+        self.assertTrue(body["more"])
+        for j, row in enumerate(reversed(body["rows"][:32]), 32768-32):
+            self.assertIn(contract.record(2, j)[:-1], json.dumps(row))
+        self.assertEqual(self.finish()["result"], "observed")
+        self.ask("stream", engine=self.engine)
+        self.arm("steer")
+        self.ep.rpc("steer", self.project, dict(session=self.engine, text=contract.record(2, 0)[:-1]))
+        self.assertEqual(self.wait(lambda x: x["entered"])["normalized"], 1)
+        self.assertEqual(self.finish()["result"], "steered")
+        self.arm("stop")
+        action = self.ep.rpc("interrupt", self.project, dict(session=self.engine))
+        self.ep.wait(lambda f: f["t"] == "rpc-result" and f.get("opId") == action["opId"], timeout=10)
+        self.assertEqual(self.finish()["result"], "interrupted")
+
+    def test_warm_control_only_after_continuity_row(self):
+        self.terminal()
+        sub = self.subscribe()
+        self.message("snapshot", sub)
+        self.arm("switch")
+        self.ask("update", engine=self.engine)
+        self.assertIn(contract.record(2, 32)[:-1], json.dumps(self.message("row", sub)))
+        evidence = self.finish()
+        self.assertEqual(evidence["result"], "observed")
+        self.assertEqual(evidence["reads"], 0)
+        self.assertEqual(evidence["hops"]["bridge"], "real")
+        self.assertEqual(evidence["hops"]["daemon"], "real")
+
+    def test_open_only_the_spawned_listing(self):
+        self.terminal()
+        caller = self.engine
+        peer = self.ask("peer", ordinal=2)
+        self.engine = peer["engine"]
+        self.assertNotEqual(self.engine, caller)
+        self.listed()
+        self.assertEqual(self.ep.members[self.engine]["alias"], peer["alias"])
+        self.barrier = uuid.uuid4().hex + ":peer/open:macos/relay/quick#2"
+        self.ask("arm", barrier=self.barrier, engine=caller, hold=None, fails=True)
+        self.ask("arm", barrier=self.barrier, engine=self.engine, hold=None)
+        rows = self.message("snapshot", self.subscribe())["body"]["rows"]
+        self.assertEqual(rows[0]["sessionId"], self.engine)
+        self.assertIn(contract.record(2,31)[:-1], json.dumps(rows[0]))
+        result = self.finish()
+        self.assertEqual((result["owner"], result["result"]), ("peer", "observed"))
 
     def test_reject_ambient_or_inconsistent_bindings(self):
         for extra in ({"catalog": {}}, {"version": "future"}, {"rl10Path": None},

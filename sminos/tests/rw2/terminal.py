@@ -59,6 +59,8 @@ class Terminal:
         return uid
 
     def _presence(self, status):
+        if self.spawned:
+            return  # The actual background process holds this session and inbox.
         path = self.config / "sessions" / ("%d.json" % self.pid)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
@@ -67,9 +69,15 @@ class Terminal:
         tmp.replace(path)
         self.presence = path
 
-    def start(self):
+    def start(self, spawned=False):
+        self.spawned = spawned
+        if spawned:
+            # Same job, project and transcript. Keep the launch turn before the generated window.
+            with self.path.open() as f:
+                for line in f:
+                    self.last = json.loads(line)["uuid"]
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("x") as f:
+        with self.path.open("a" if spawned else "x") as f:
             for j in range(self.count):
                 text = record(self.ordinal, j)
                 if j % 2:
@@ -233,11 +241,13 @@ class Terminal:
             if answer:
                 with self.lock:
                     by = answer["by"]
+                    # This is the mod taking the winning decision, before its
+                    # settlement can be consumed on another connection.
+                    self.observe("answered", {})
                     self._post({"type": "settled", "request": rid, "winner": "other" if by == "cli" else "web",
                                 "outcome": answer["decision"]["behavior"], "by": by})
                     self.request_id = None
                     self._presence("busy" if self.turn else "idle")
-                    self.observe("answered", {})
                 return
 
     def _commands(self):

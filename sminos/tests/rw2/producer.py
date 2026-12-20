@@ -79,6 +79,13 @@ class Producer:
                         PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1",
                         PYTHONPATH=str(HERE / "observe"), RW2_ROOT=str(self.root),
                         SMINOS_RL10=str(self.rl10 if self.remote else self.root / "offline"))
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        (bindir / "claude").symlink_to(TESTS / "wake_engine.py")
+        state = self.root / "jobs"
+        state.mkdir()
+        self.env.update(PATH=str(bindir) + os.pathsep + self.env["PATH"], WAKE_ENGINE_STATE=str(state),
+                        WAKE_ENGINE_MAX_LIFE="600", SMINOS_CHECKOUTS_DIR=str(self.root))
         self.run(["git", "init", "-q"])
         if self.remote:
             self.env.update(RW2_SOCKET=str(sock))
@@ -115,7 +122,22 @@ class Producer:
 
     def terminal(self, ordinal, size):
         require(type(ordinal) is int and 0 <= ordinal < 40 and size in ("small", "long"))
-        engine = str(uuid.uuid4())
+        return self.attach(ordinal, size, str(uuid.uuid4()))
+
+    def peer(self, ordinal, engine=None, alias=None):
+        require(type(ordinal) is int and 0 <= ordinal < 40 and (engine is None) == (alias is None))
+        if engine is None:
+            caller = next((e for e, t in self.terminals.items() if not t.spawned), None)
+            if not caller:
+                caller = self.terminal(ordinal, "small")["engine"]
+            args = ["spawn", caller]
+        else:
+            require(str(uuid.UUID(engine)) == engine and engine not in self.terminals and alias)
+            args = ["attach", engine, alias]
+        pair = json.loads(self.run([sys.executable, "-IB", str(HERE / "spawn.py"), *args]).stdout)
+        return self.attach(ordinal, "small", **pair)
+
+    def attach(self, ordinal, size, engine, alias=None):
 
         def observed(event, facts):
             attempt = self.attempt
@@ -125,12 +147,29 @@ class Producer:
         term = Terminal(self.env, self.cwd, engine, ordinal, size, observed)
         self.terminals[engine] = term
         term.size = size
-        term.start()
+        require(not os.path.lexists(term.sock), "bridge-exists")
+        term.start(spawned=alias is not None)
         payload = dict(hook_event_name="SessionStart", source="startup", session_id=engine,
                        transcript_path=str(term.path), cwd=str(self.cwd))
         subprocess.run([*CLI, "record"], env=self.env, cwd=self.cwd, check=True, capture_output=True,
                        input=json.dumps(payload).encode(), timeout=15)
-        return dict(engine=engine, project=self.project, cwd=str(self.cwd), alias=engine[:8])
+        return dict(engine=engine, project=self.project, cwd=str(self.cwd), alias=alias or engine[:8])
+
+    def member(self, engine, app, cwd):
+        require(cwd == str(self.cwd) and engine not in self.terminals and str(uuid.UUID(engine)) == engine
+                and re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", app), "wrong-member")
+        self.run([sys.executable, "-IB", str(HERE / "member.py"), engine, app])
+        return {}
+
+    def request(self, engine):
+        attempt = self.attempt
+        if attempt and engine == attempt.terminal.engine and attempt.selection["action"] == "request":
+            attempt.local("receive", {})
+        return {"request": self.terminals[engine].request()}
+
+    def stream(self, engine):
+        self.terminals[engine].arm("stream")
+        return {}
 
     def arm(self, barrier, engine, hold):
         require(not self.attempt and barrier not in self.used, "already-armed")
@@ -162,7 +201,11 @@ class Producer:
         for terminal in self.terminals.values():
             terminal.close()
         if self.temp:
-            self.temp.cleanup()
+            try:
+                self.run([sys.executable, "-IB", str(HERE / "spawn.py"), "cleanup"])
+            finally:
+                self.temp.cleanup()
+                self.temp = None
         return {}
 
     def handle(self, msg):
@@ -170,9 +213,12 @@ class Producer:
         if op in ("status", "release", "finish"):
             return self.observe(op, **msg)
         if op == "update":
-            self.terminals[msg["engine"]].update()
+            t = self.terminals[msg["engine"]]
+            if self.attempt and self.attempt.terminal == t and self.attempt.selection["action"] == "subscribe":
+                self.attempt.local("receive", {})
+            t.update()
             return {}
-        require(op in ("start", "reconnected", "close", "arm", "terminal"))
+        require(op in ("start", "reconnected", "close", "arm", "terminal", "request", "member", "stream", "peer"))
         return getattr(self, op)(**msg)
 
 
