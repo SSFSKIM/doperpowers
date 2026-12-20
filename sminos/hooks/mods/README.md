@@ -1085,40 +1085,50 @@ choice.
   copied on a surface that draws only `https:` links) and **watch**, which
   copies `sminos watch <session>` for a terminal. The outcome of the last
   action heads the pane, sminos's own words where it refused.
-- **When it reads**, never inside a hook's own time: at the start; on a 5 s
-  timer when a spawn request of this session's was written or settled (one
-  `$.fs.stat` of `$SMINOS_HOME/spawns`; when it moved, the listing compared
-  and each file not seen before read once for its spawner, since the store is
-  every session's), and when the session changed (a `/clear`: the old
-  session's rows, a pending press, a draft and its notes are dropped, a read
-  begun before it is discarded, and a press before the next read is
-  refused); at once after
-  this session's SpawnThread, StopThread or MessageAgent returns, after a
-  Bash call naming a sminos verb that spawns, says or stops, at the pane's
-  opening and after its own actions; while a thread is not retired, when a
-  message from another session reaches this one (a prompt whose origin is a
-  delivery: a thread's report), at most every 10 s, and on the timer every
-  10 s while the pane is open, else every 3 min. One read at a time; a
-  failure keeps the last answer and holds the timer for a doubling number of
-  ticks, up to five minutes, after which it is read again whatever else
-  holds.
+- **The status `daemon run` keeps** is the answer first (the events spec's
+  M10, E8's row "per-spawner threads status file"; its producer
+  `sminos_threads_status.py`): each look stats
+  `$SMINOS_HOME/daemon/threads-status/mark.json` and this session's
+  `<session>.json` in-process, reads either only when its stat moved, and
+  takes the file's `status` (the command's answer, built by the command's
+  own function) while the mark names a protocol the mod reads, the file's
+  `v` and `epoch` are the mark's, its `spawner` is this session and the
+  mark's `pass` is at most 60 s old. No file under such a mark is no
+  threads, unless a spawn request of this session's is in the store (a spawn
+  the producer has not written yet, or a session it does not hold live): the
+  command answers then. While the files hold, the timer's look is theirs
+  every 5 s and no process starts: the producer keeps a local thread's state
+  and the exchange within a second, a remote thread's within its 20 s beat.
+  `SMINOS_THREADS_FILES=0` keeps the command alone.
+- **When it reads the command** (the files not trusted, or switched off),
+  never inside a hook's own time: at once as the files stop being trusted;
+  at the start; on a 5 s timer when a spawn request of this session's was
+  written or settled (one `$.fs.stat` of `$SMINOS_HOME/spawns`; when it
+  moved, the listing compared and each file not seen before read once for
+  its spawner, since the store is every session's), and when the session
+  changed (a `/clear`: the old session's rows, a pending press, a draft and
+  its notes are dropped, a read begun before it is discarded, and a press
+  before the next read is refused); at once after this session's
+  SpawnThread, StopThread or MessageAgent returns, after a Bash call naming
+  a sminos verb that spawns, says or stops, at the pane's opening and after
+  its own actions; while a thread is not retired, when a message from
+  another session reaches this one (a prompt whose origin is a delivery: a
+  thread's report), at most every 10 s, and on the timer every 10 s while
+  the pane is open, else every 3 min. One read at a time; a failure keeps
+  the last answer and holds the timer for a doubling number of ticks, up to
+  five minutes, after which it is read again whatever else holds.
 
-A read costs 0.3–0.45 s in the verb (the project's view, view_of, most of it)
-and about 0.5 s on the CLI's own path, measured on a machine with ~100
-members in the caller's project; a `list` call, `daemon run`'s executor serves
-it where its code is the CLI's, without the interpreter's start and import.
-A session that spawned nothing costs one read at its start. The state of a
-thread is not kept by the daemon yet: what moves it (the engine's session
-files) writes nothing the mod could stat cheaply, and polling it is what the
-daemon's idle bar (`sminos-idle`) is measured against, so the band's state
-word may lag up to the 3 min backstop where nothing above fires. A
-daemon-kept per-spawner status, as `daemon/tasks-status/` is for the Task
-Board, is the home this read gives way to. Where function hooks are off none of this
+The command costs 0.3–0.45 s in the verb (the project's view, view_of, most
+of it) and about 0.5 s on the CLI's own path, measured on a machine with
+~100 members in the caller's project; a `list` call, `daemon run`'s executor
+serves it where its code is the CLI's. With the producer's files trusted a
+session reads none of it, its start included. Where function hooks are off none of this
 runs, and a session marked `SMNS_INTERNAL` registers none of it. Known
 limit: what the person sent waits for the model's next prompt in the
 module's memory, so a reload of sminos between the send and that prompt
 loses the note (the message itself was sent). Tests
-`tests/mods/threads.test.ts`; `tests/test_list_spawned.py` for the verb.
+`tests/mods/threads.test.ts`; `tests/test_list_spawned.py` for the verb; the
+producer's equality with the command, `tests/test_threads_status.py`.
 
 ## Developing
 
