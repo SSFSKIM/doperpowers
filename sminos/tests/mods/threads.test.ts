@@ -3,7 +3,7 @@ import { describe, expect, mock, test, tier } from 'claude-code/testing'
 import { bandLine, exchangeLine, shownState, threadsOf } from '../../hooks/mods/threads-model'
 import type { Thread } from '../../hooks/mods/threads-model'
 import {
-  BACKSTOP_MS, INBOX_GAP_MS, PANE, PANE_EVERY_MS, delivered, look, prime, resetThreads, send, stop, takeTold, threadsNow, tick,
+  BACKSTOP_MS, INBOX_GAP_MS, MARK_FRESH_MS, PANE, PANE_EVERY_MS, delivered, look, prime, resetThreads, send, stop, takeTold, threadsNow, tick,
 } from '../../hooks/mods/threads'
 import type { ThreadsPort } from '../../hooks/mods/threads'
 
@@ -70,7 +70,7 @@ describe('the answer and the line', () => {
 
 /** Microtask turns, so a read a tick started in the background settles. */
 const settle = async () => {
-  for (let i = 0; i < 50; i++) await Promise.resolve()
+  for (let i = 0; i < 200; i++) await Promise.resolve()
 }
 
 /** A port of plain records: the command answers what the test queues. */
@@ -81,6 +81,9 @@ function port() {
     // The store's request files: name → its key and spawner; `opened` counts the files read for their spawner.
     files: new Map<string, { key: string; spawner: string }>([['0000000000000001.json', { key: '1:1', spawner: OTHER }]]),
     opened: 0,
+    // The producer's files (daemon/threads-status) by path: their text and a stat key; `reads` counts their reads.
+    status: new Map<string, { key: string; text: string }>(),
+    reads: 0,
   }
   const runs: { args: string[]; stdin?: string }[] = []
   const answers: ({ exitCode: number; stdout?: string; stderr?: string } | Error)[] = []
@@ -100,11 +103,116 @@ function port() {
       return world.files.get(name)?.spawner
     },
     now: async () => world.now,
+    statOf: async (path) => world.status.get(path)?.key ?? 'absent',
+    readText: async (path) => {
+      world.reads += 1
+      const f = world.status.get(path)
+      if (f === undefined) throw new Error('ENOENT')
+      return f.text
+    },
     redraw: () => void (world.redraws += 1),
     log: (t) => void logs.push(t),
   }
   return { p, world, runs, answers, logs }
 }
+
+const DIR = '/h/daemon/threads-status'
+
+/** The producer's mark and this session's file, as `daemon run` writes them (sminos_threads_status). */
+function produce(world: ReturnType<typeof port>['world'], n: number, status: string | undefined, mark: { epoch?: string; pass?: number; v?: number } = {}) {
+  world.status.set(`${DIR}/mark.json`, { key: `m${n}`, text: JSON.stringify({ v: 1, epoch: 'e1', pass: world.now, pid: 9, every: 20, ...mark }) })
+  if (status === undefined) world.status.delete(`${DIR}/${ME}.json`)
+  else world.status.set(`${DIR}/${ME}.json`, { key: `f${n}`, text: JSON.stringify({ v: 1, epoch: mark.epoch ?? 'e1', spawner: ME, status: JSON.parse(status) }) })
+}
+
+describe('the status daemon run keeps', () => {
+  test('a trusted file is the answer, no process started; read again only when its stat moved', async () => {
+    const { p, world, runs } = port()
+    p.statusDir = DIR
+    produce(world, 1, THREADS)
+    await look(p)
+    expect(runs.length).toBe(0)
+    expect(bandLine(threadsNow().threads)).toBe('threads: reviewer busy · mini/builder idle · 1 stopped')
+    const reads = world.reads
+    await tick(p)
+    await settle()
+    expect(world.reads).toBe(reads)
+    produce(world, 2, answer([row(T1, 'reviewer', 'idle')]), { pass: world.now })
+    await tick(p)
+    await settle()
+    expect(runs.length).toBe(0)
+    expect(bandLine(threadsNow().threads)).toBe('threads: reviewer idle')
+  })
+
+  test("no file under a trusted mark is no threads, unless a request of this session's is in the store", async () => {
+    const { p, world, runs, answers } = port()
+    p.statusDir = DIR
+    produce(world, 1, undefined)
+    await prime(p)
+    await look(p)
+    expect(runs.length).toBe(0)
+    expect(threadsNow().threads).toEqual([])
+    // A spawn the producer has not written yet: the command answers.
+    world.spawns = 'dir:5:5'
+    world.files.set('0000000000000009.json', { key: '1:1', spawner: ME })
+    answers.push({ exitCode: 0, stdout: THREADS })
+    await tick(p)
+    await settle()
+    expect(runs.map((r) => r.args[0])).toEqual(['list'])
+    // Its file written: back to the files.
+    produce(world, 2, THREADS)
+    await tick(p)
+    await settle()
+    expect(runs.length).toBe(1)
+    expect(threadsNow().source).toBe('file')
+  })
+
+  test('a stale, foreign or unknown producer: the command at once, then its own cadence; back to the files when they hold', async () => {
+    const { p, world, runs, answers } = port()
+    p.statusDir = DIR
+    produce(world, 1, THREADS)
+    await look(p)
+    expect(runs.length).toBe(0)
+    // The mark goes stale: the command runs at once, then only for its own reasons.
+    world.now += MARK_FRESH_MS + 1
+    answers.push({ exitCode: 0, stdout: THREADS })
+    await tick(p)
+    await settle()
+    expect(runs.length).toBe(1)
+    await tick(p)
+    await settle()
+    expect(runs.length).toBe(1)
+    // Another epoch's file, another protocol's mark: untrusted alike.
+    produce(world, 2, THREADS, { epoch: 'e2' })
+    world.status.set(`${DIR}/${ME}.json`, { key: 'f9', text: JSON.stringify({ v: 1, epoch: 'e1', spawner: ME, status: JSON.parse(THREADS) }) })
+    await tick(p)
+    await settle()
+    expect(threadsNow().source).toBe('command')
+    produce(world, 3, THREADS, { v: 2 })
+    await tick(p)
+    await settle()
+    expect(threadsNow().source).toBe('command')
+    expect(runs.length).toBe(1)
+    // A fresh mark of a protocol it reads: the files again, with no process.
+    produce(world, 4, answer([row(T1, 'reviewer', 'waiting')]))
+    await tick(p)
+    await settle()
+    expect(threadsNow().source).toBe('file')
+    expect(bandLine(threadsNow().threads)).toBe('threads: reviewer waiting')
+    expect(runs.length).toBe(1)
+  })
+
+  test("a file whose spawner is another session's is no answer for this one", async () => {
+    const { p, world, runs, answers } = port()
+    p.statusDir = DIR
+    produce(world, 1, THREADS)
+    world.status.set(`${DIR}/${ME}.json`, { key: 'f1', text: JSON.stringify({ v: 1, epoch: 'e1', spawner: OTHER, status: JSON.parse(THREADS) }) })
+    answers.push({ exitCode: 0, stdout: answer([]) })
+    await look(p)
+    expect(runs.length).toBe(1)
+    expect(threadsNow().threads).toEqual([])
+  })
+})
 
 describe('when the view reads', () => {
   test('a tick reads when the spawn store moved; while a thread is live, a message from another session, the pane\'s interval while it is open, the backstop else', async () => {
@@ -294,7 +402,7 @@ describe("the person's actions", () => {
     expect(takeTold(ME)).toEqual([])
     answers.push({ exitCode: 0 }, { exitCode: 0, stdout: THREADS })
     await stop(p, t, 'retire')
-    expect(runs.at(-2)?.args).toEqual(['stop-thread', '--mode', 'retire', '--', `@${T2}`])
+    expect(runs.filter((r) => r.args[0] === 'stop-thread').at(-1)?.args).toEqual(['stop-thread', '--mode', 'retire', '--', `@${T2}`])
     expect(threadsNow().notice).toBe('mini/builder retired')
   })
 
