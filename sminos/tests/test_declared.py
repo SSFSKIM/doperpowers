@@ -227,6 +227,27 @@ class Declared(unittest.TestCase):
         self.assertEqual(sminos.registration(MINTED)["root"], self.plain)
 
 
+class PluginInstalls(unittest.TestCase):
+    """A directory under the engine's plugins/ (a marketplace clone, as a daemon run from one roots its project
+    there) is no checkout a spawn may run in: an update replaces it whole."""
+
+    def test_a_project_rooted_in_a_marketplace_clone_offers_no_checkout_there(self):
+        pid = "7a1c0e55-0000-4000-8000-00000000c10e"
+        clone = os.path.join(os.environ["HOME"], ".claude", "plugins", "marketplaces", "dp")
+        plain = folder("dp-checkout")
+        for d in (clone, plain):
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, ".smns"), "w") as f:
+                json.dump({"project": pid, "name": "dp"}, f)
+        sminos.forget_caches()
+        try:
+            self.assertEqual(policy.known_checkouts(sminos.make_project(pid, "dp", "", clone)), [])
+            sminos.forget_caches()
+            self.assertEqual(paths(policy.known_checkouts(sminos.make_project(pid, "dp", "", plain))), [plain])
+        finally:
+            sminos.forget_caches()
+
+
 class NoLocations(unittest.TestCase):
     """An org file with no `locations` declares nothing (constraint 1)."""
 

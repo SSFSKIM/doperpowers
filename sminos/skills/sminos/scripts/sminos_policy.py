@@ -140,6 +140,18 @@ def outside_origin(e, fresh=False):
     return not (head and sminos.is_self(head, sminos.writer_session(e.get("writer") or ""), fresh))
 
 
+def plugin_installs():
+    """Where the engine installs plugins on this machine: `plugins/` of the
+    default config dir and of each config dir a session's hook recorded."""
+    dirs = {sminos.config_dir({})} | set(sminos.recorded_config_dirs().values())
+    return [os.path.join(os.path.realpath(d), "plugins") for d in dirs if d]
+
+
+def under_any(path, roots):
+    real = os.path.realpath(path)
+    return any(real == r or real.startswith(r + os.sep) for r in roots)
+
+
 def known_checkouts(project, here=None, *, safe=None):
     """[{path, branch}]: the project's root while it is still a directory of
     the project (its .smns still names it), every working directory a
@@ -152,8 +164,15 @@ def known_checkouts(project, here=None, *, safe=None):
     checkout. `here`: {session: the directory it joined from} of those
     sessions, as a reader that just read the project's view holds it (the
     uplink's session plane); else the view is read. Each directory is
-    looked at once, however many sessions joined from it."""
+    looked at once, however many sessions joined from it. A directory under
+    an engine config dir's `plugins/` (a marketplace clone, the plugin
+    cache) is none: an update replaces it whole, so a thread started there
+    loses its directory, and its work would land in an installed plugin."""
+    installs = plugin_installs()
+
     def usable(path):
+        if under_any(path, installs):
+            return False
         if safe:
             return safe(path)
         return not sminos.read_refused(path) and os.path.isdir(path)
