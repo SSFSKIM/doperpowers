@@ -164,6 +164,27 @@ def under_any(path, roots):
     return any(path == r or path.startswith(r + os.sep) for r in roots)
 
 
+def plugin_install(path):
+    """Whether `path`, as written, is under an engine config dir's
+    `plugins/` on this machine (plugin_installs, which holds each root as
+    written and as it resolves): never a checkout (known_checkouts says
+    why), so never a declared location either (sminos.declared_here).
+    Reads no file system: the path may be in a protected folder
+    (sminos.read_refused), and a declared location's is already canonical."""
+    return under_any(os.path.abspath(path), plugin_installs())
+
+
+def install_shaped(path):
+    """Whether another machine's `path` is under an engine config dir's
+    `plugins/` as engines lay one out by default (`.claude/plugins/…`), or
+    under one of this machine's (plugin_install's roots, as written): what
+    this machine can tell of another's installs from a path alone, for a
+    location that machine's directory record still lists (ListEnv)."""
+    parts = os.path.normpath(path).split(os.sep)
+    return any(a == ".claude" and b == "plugins" for a, b in zip(parts, parts[1:])) \
+        or under_any(os.path.normpath(path), plugin_installs())
+
+
 def known_checkouts(project, here=None, *, safe=None):
     """[{path, branch}]: the project's root while it is still a directory of
     the project (its .smns still names it), every working directory a

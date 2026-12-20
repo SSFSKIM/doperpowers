@@ -1619,9 +1619,16 @@ def _declared(raw):
 def declared_here(pid=None):
     """This machine's declared locations (_declared) from the kept org file,
     on an enrolled machine — of project `pid` alone when given — [] where
-    the file holds none."""
+    the file holds none. A location under an engine config dir's `plugins/`
+    (a marketplace clone, the plugin cache: sminos_policy.plugin_install)
+    is none, whatever declared it: it is never registered as the project's
+    root (register_declared), a checkout (known_checkouts) or a reason to
+    hold the project."""
     d = org_directory() if enrollment() is not None else None
-    return [x for x in (d["declared"] or ()) if pid is None or x.project == pid] if d else []
+    if not d or not d["declared"]:
+        return []
+    install = sibling_module("sminos_policy").plugin_install
+    return [x for x in d["declared"] if (pid is None or x.project == pid) and not install(x.path)]
 
 
 def register_declared():
@@ -2769,9 +2776,14 @@ def kept_root(project, held):
     project's own and, as the directories are now, still resolves to this
     very project (another clone of the repository, another checkout of the
     .smns, its name and hub the same), or one this process may not read
-    (read_refused); else the project's own."""
+    (read_refused); else the project's own. A registered root under an
+    engine config dir's `plugins/` (sminos_policy.plugin_install) never
+    stands: an update replaces it whole, so the next registration from a
+    checkout takes its place."""
     root = str(held.get("root") or "") if isinstance(held, dict) else ""
     if not project.root or not root or root == project.root:
+        return project.root
+    if sibling_module("sminos_policy").plugin_install(root):
         return project.root
     if read_refused(root):
         return root   # a registered root this process may not read stands as registered
@@ -23811,10 +23823,10 @@ def cmd_list(a):
     (View.ended: a session its human opened, another machine's) is a row
     only with --all or --state retired, in text and in --json alike: they
     have no horizon, so they are not counted among the hidden; --here ends with the live sessions that
-    are no member (other_live_sessions). Inside a session, the list says who
-    the caller is and ends with one cheap line on its subagents
-    (subagent_summary_line); with --subagents or --done it is the subagent
-    view alone (cmd_subagents)."""
+    are no member (other_live_sessions). A list that shows no row says so
+    (empty_line). Inside a session, the list says who the caller is and ends
+    with one cheap line on its subagents (subagent_summary_line); with
+    --subagents or --done it is the subagent view alone (cmd_subagents)."""
     if a.subagents is not None or a.done is not None:
         cmd_subagents(a)
         return
@@ -23875,7 +23887,7 @@ def cmd_list(a):
                                        if p.id in scope and row_matches(m, p, a, words)])
         sections, hidden = [], 0   # a channel's section folds none
     elif not sections and not loose:
-        print("(no members in %s)" % (", ".join(p.name for p in projects) if projects else "any project known here"))
+        print(empty_line(a, projects, picked, words, hidden))
     if len(sections) == 1:
         print(sections[0][0].name)
         print_rows([row_cells(m, of=sections[0][0]) for m in sections[0][1]])
@@ -23899,11 +23911,30 @@ def cmd_list(a):
         channels_module().section(rows)
     for n in notes:
         print("note: " + n)
-    if me:
+    # AgentRegistry's default view (sminos_registry) follows the list with the subagent view, which opens with the
+    # same self line: it sets `footer` on the parsed arguments, never on the command line.
+    if me and getattr(a, "footer", True):
         print(self_line(me))
         line = subagent_summary_line(me["session"])
         if line:
             print(line)
+
+
+def empty_line(a, projects, picked, words, hidden):
+    """What a text list that shows no row says: the projects it read by
+    name when they were the caller's or named; a widened list (any filter,
+    --org) names none of the projects it read, which are every one known
+    here, but what found nothing — the words, the other filters, or that no
+    project holds a member. "shown" when rows matched but are folded: the
+    `+N hidden` line follows."""
+    if picked or not (a.org or words or a.machine or a.state or a.here or getattr(a, "channel", None)):
+        return "(no members in %s)" % (", ".join(p.name for p in projects) if projects else "any project known here")
+    who = "no member shown" if hidden else "no member"
+    if words:
+        return '(%s matches "%s")' % (who, " ".join(words))
+    if a.machine or a.state or a.here:
+        return "(%s matches the filters)" % who
+    return "(%s in any project known here)" % who
 
 
 def named_channels(a):
