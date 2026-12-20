@@ -286,7 +286,7 @@ class Derive(Deriving):
         sminos.lifecycle(self.p, sid, "in-charge", text="Standing area: private CPU research on light transport",
                          source="derived")
         _, _, prompts = self.derive(sid, "Private CPU research on light transport\n" + THREE, "--compacted")
-        self.assertIn(sminos.DERIVE_KEEP % "Private CPU research on light transport", prompts[0])
+        self.assertIn(sminos.DERIVE_KEEP % "private CPU research on light transport", prompts[0])
 
     # ---- acceptance 2: the answer read
 
