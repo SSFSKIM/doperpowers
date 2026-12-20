@@ -15378,6 +15378,34 @@ def chat_host(project, a):
 # took 1.3 s and 2.9 s: the daemon's processes ran in launchd's lower
 # scheduling band, which a loaded machine starves (the plist's ProcessType).
 
+# The fork's frame, ahead of the question. A headless fork's engine follows
+# the prompt with notes on its own process — no tools that run commands or
+# read files, the session's MCP servers disconnected, its instruction files
+# gone, and, where the fork starts elsewhere than the session last ran, a new
+# working directory — and Haiku read without this frame takes them for the
+# session's state and answers about them ("I can't answer this: my tools have
+# been removed"): 5 of 5 forks of one Palladion seat on 2026-12-21, 0 of 5
+# with it; 21 of the 2,874 distinct derived lines on the owner's MacBook were
+# such answers. DERIVE_REFUSAL keeps one that slips through off the record.
+DERIVE_FRAME = ("You are a fork of this session, started by sminos to say what the session works on, from the "
+                "conversation above. Answer from the conversation alone: it needs no tools and no files, and nothing "
+                "you answer reaches the session. Notes that follow this question about the working directory, tools, "
+                "MCP servers or instruction files describe this fork, not the session, which runs as before: answer "
+                "as if they were not there.")
+# An answer that is a refusal, not a line of work: one that opens with the
+# fork saying it cannot or is not able to answer, or apologising. A line of
+# work names the work (DERIVE_QUESTION) and never opens so; an "I run …" or
+# "I'm the …" line, as older derives wrote, is a line of work and is kept.
+# Matched against the 2,874 distinct derived lines on the owner's MacBook
+# (2026-12-21): all 21 refusals among them, and none of the 590 other lines
+# that open with "I" (tests/test_summary.py's Refusal holds a sample of both).
+DERIVE_REFUSAL = re.compile(
+    r"\s*(?:sorry\b|I(?:['\u2019]m| am)\s+(?:sorry|not able|unable)\b"
+    r"|I\s+(?:can['\u2019]?t|cannot|can not|could(?:n['\u2019]t| not))\b)", re.IGNORECASE)
+# The question's own words, written as a label ahead of the line: framed
+# (DERIVE_FRAME), 3 of 12 forks of one session opened so, and, kept as its
+# line (DERIVE_KEEP), every fork after; 1 of the 2,874 lines before it.
+LINE_LABEL = re.compile(r"\s*(?:the\s+|its\s+)?standing\s+area(?:\s+of\s+work)?\s*[:\u2014\u2013-]\s*", re.IGNORECASE)
 DERIVE_QUESTION = ("In one line of at most 120 characters: what does this session work on in this project — its "
                    "standing area of work, not its latest step? Name the work, not a claim to it: no session owns an area.")
 # A member that has a line is shown it, with the bar for changing it: other
@@ -15624,7 +15652,7 @@ def answer_fields(text):
     def labelled(x):
         return NAME_LINE_RE.match(x) or SUMMARY_LINE_RE.match(x)
 
-    line = (first(lambda x: x.strip() and not labelled(x)) or "").strip()[:DERIVE_LINE_MAX]
+    line = unlabelled((first(lambda x: x.strip() and not labelled(x)) or "").strip())[:DERIVE_LINE_MAX]
     held = first(NAME_LINE_RE.match)
     name = None
     if held is not None:
@@ -15638,6 +15666,15 @@ def answer_fields(text):
         if value:
             summary[label] = value[:SUMMARY_LINE_MAX]
     return AnswerFields(line, name, summary if len(summary) == len(SUMMARY_LABELS) else None)
+
+
+def unlabelled(line):
+    """A line without the question's words as its label (LINE_LABEL):
+    `Standing area: private CPU research on …` is `private CPU research on …`,
+    its case kept (a name such as `iOS` or `sminos.py` may open it)."""
+    held = LINE_LABEL.match(line)
+    rest = line[held.end():].strip() if held else ""
+    return rest or line
 
 
 def unmarked_text(text):
@@ -15743,12 +15780,13 @@ def charge_naming(project, m):
 
 
 def derive_prompt(naming, current=""):
-    """The derive prompt: the question, the member's `current` line to keep
-    (DERIVE_KEEP) when it has one, and, where it may be named (a
+    """The derive prompt: the fork's frame (DERIVE_FRAME), the question,
+    the member's `current` line to keep (DERIVE_KEEP) when it has one, and,
+    where it may be named (a
     ChargeNaming), the ask for a charge name with the line, the taken list
     naming only what could be answered (the kept form); then, on every
     prompt, the ask for the summary (SUMMARY_ASK)."""
-    question = DERIVE_QUESTION + (DERIVE_KEEP % current if current else "")
+    question = DERIVE_FRAME + "\n" + DERIVE_QUESTION + (DERIVE_KEEP % current if current else "")
     if naming is None:
         return "%s\n%s\nAnswer with these four lines only." % (question, SUMMARY_ASK)
     shown = sorted(t for t in naming.taken if CHARGE_NAME_RE.fullmatch(t) and len(t) <= CHARGE_NAME_MAX)
@@ -15765,7 +15803,15 @@ def current_line(project, m):
     included) collapsed: answer_line keeps only an answer's first line, and a
     NUL would make the headless fork's argv raise ValueError."""
     line = m.charge if m.charge_source in ("set", "derived") else ""
-    return " ".join(line.replace("\x00", "").split())
+    line = unlabelled(" ".join(line.replace("\x00", "").split()))
+    # A refusal recorded before DERIVE_REFUSAL is no line to keep: shown as one, the fork kept it ("the current
+    # line is that same answer, so it still holds").
+    return "" if is_refusal(line) else line
+
+
+def is_refusal(line):
+    """Whether a derive's answer line is the fork refusing (DERIVE_REFUSAL), not a line of work."""
+    return bool(DERIVE_REFUSAL.match(line))
 
 
 def pending_name_path(session):
@@ -16043,6 +16089,9 @@ def derive_line(project, m, prompt):
     line = answer_line(got.text)
     if not line:
         raise DeriveFailed("the fork answered nothing")
+    if is_refusal(line):
+        # Nothing recorded, the line and summary before it kept: a refusal's summary lines are no surer than it.
+        raise DeriveFailed(("the fork refused: " + line)[:DERIVE_WHY_MAX])
     _derive_said(m, got)
     return line, got.text
 
