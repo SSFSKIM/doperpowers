@@ -40,6 +40,13 @@ PROTOCOL = 1
 STORE = "spawns"
 EXCHANGE_BUDGET = 256 << 10   # bytes read back from the end of one writer's file for the latest say
 TEXT_MAX = 400
+SAYS_KEPT = 4096              # _SAYS's entries at most, the least recently asked dropped first
+
+# Kept beyond a cache generation, by forget_caches' rule: each entry keyed on the stat identity of the very file
+# read and checked at every use, so a served CLI's fork or a forget never answers from a file that moved. `daemon
+# run` (sminos_threads_status) asks for every spawner's rows at each 20 s beat; most of what they read is unchanged.
+_REQUESTS = {}   # a spawn request's path → ((ino, size, mtime_ns, ctime_ns), its record or None): the store's files
+_SAYS = {}       # (writer file, session, budget) → ((ino, size, mtime_ns), _says_to's answer, a hit or None)
 
 
 def _read(path):
@@ -51,18 +58,35 @@ def _read(path):
     return v if isinstance(v, dict) else None
 
 
+def _request(path):
+    """A spawn request's record, read again only once its file's stat identity moved (each is written whole, by
+    rename: a new inode; a chmod moves its ctime), or None."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        _REQUESTS.pop(path, None)
+        return None
+    key = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    held = _REQUESTS.get(path)
+    if held is None or held[0] != key:
+        held = _REQUESTS[path] = (key, _read(path))
+    return held[1]
+
+
 def spawn_requests(caller, root=None):
     """The caller's settled `started` spawn requests, newest first: (created, outcome) each."""
     d = os.path.join(root or sminos.root(), STORE)
     try:
         names = os.listdir(d)
     except OSError:
-        return []
+        names = []
+    listed = [os.path.join(d, n) for n in names if n.endswith(".json")]   # the listing's order: a tie's
+    for path in set(_REQUESTS) - set(listed):
+        if os.path.dirname(path) == d:
+            del _REQUESTS[path]   # pruned: what is kept is bounded by the store as it is
     out = []
-    for name in names:
-        if not name.endswith(".json"):
-            continue
-        rec = _read(os.path.join(d, name))
+    for path in listed:
+        rec = _request(path)
         if rec is None or rec.get("session") != caller:
             continue
         o = rec.get("outcome")
@@ -74,25 +98,41 @@ def spawn_requests(caller, root=None):
 
 
 def _says_to(path, writer_session, to_session, budget=EXCHANGE_BUDGET):
-    """The latest `say` in a writer's file addressed to `to_session`, or None."""
+    """The latest `say` in a writer's file addressed to `to_session`, or None; kept (_SAYS), a None too, while
+    the file's stat identity holds: writer files only grow, so an append moves it. Read it, never change it."""
     try:
         f = open(path, "rb")
     except OSError:
+        _SAYS.pop((path, to_session, budget), None)
         return None
     with f:
-        end = f.seek(0, os.SEEK_END)
-        for _at, line in sminos._lines_backward(f, end, budget):
-            if b'"say"' not in line or to_session.encode() not in line:
-                continue
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(e, dict) or e.get("kind") != "say":
-                continue
-            tos = e.get("to") if isinstance(e.get("to"), list) else []
-            if any(isinstance(t, dict) and t.get("session") == to_session for t in tos):
-                return e
+        st = os.fstat(f.fileno())
+        key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        memo = (path, to_session, budget)
+        held = _SAYS.pop(memo, None)
+        if held is not None and held[0] == key:
+            _SAYS[memo] = held   # the most recently asked last
+            return held[1]
+        found = _latest_say(f, st.st_size, to_session, budget)
+    _SAYS[memo] = (key, found)
+    while len(_SAYS) > SAYS_KEPT:
+        del _SAYS[next(iter(_SAYS))]
+    return found
+
+
+def _latest_say(f, end, to_session, budget):
+    for _at, line in sminos._lines_backward(f, end, budget):
+        if b'"say"' not in line or to_session.encode() not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or e.get("kind") != "say":
+            continue
+        tos = e.get("to") if isinstance(e.get("to"), list) else []
+        if any(isinstance(t, dict) and t.get("session") == to_session for t in tos):
+            return e
     return None
 
 
