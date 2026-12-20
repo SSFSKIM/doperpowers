@@ -18,6 +18,7 @@ REVIEWER = "5eed0000-0000-4000-8000-0000000000c1"
 ORPHAN = "5eed0000-0000-4000-8000-0000000000c2"
 STRANGER = "5eed0000-0000-4000-8000-0000000000c3"
 BY_ORIGIN = "5eed0000-0000-4000-8000-0000000000c4"
+CUT_OFF = "5eed0000-0000-4000-8000-0000000000c5"
 
 
 class ListSpawned(unittest.TestCase):
@@ -49,7 +50,11 @@ class ListSpawned(unittest.TestCase):
                                            "session": ORPHAN, "short": ORPHAN[:8], "project": cls.pid, "machine": "mini"}),
                 ("c" * 16, OTHER, 300.0, {"outcome": "started", "alias": "stranger", "session": STRANGER,
                                           "short": STRANGER[:8], "project": cls.pid}),
-                ("d" * 16, CALLER, 400.0, {"outcome": "refused", "reason": "no"})):
+                ("d" * 16, CALLER, 400.0, {"outcome": "refused", "reason": "no"}),
+                # Started where nothing said from here reaches it (remote_started's `unreachable`): no address.
+                ("e" * 16, CALLER, 50.0, {"outcome": "started", "alias": "cut", "address": "", "session": CUT_OFF,
+                                          "short": CUT_OFF[:8], "project": cls.pid, "machine": "mini",
+                                          "unreachable": "not carried"})):
             (spawns / (rid + ".json")).write_text(json.dumps(
                 {"id": rid, "created": created, "session": session, "report_to": "@x/" + session[:8], "outcome": outcome}))
         # A member whose record names the caller as its spawner, with no spawn request.
@@ -60,8 +65,8 @@ class ListSpawned(unittest.TestCase):
         log = reg / "projects" / cls.pid / "log"
         log.mkdir(parents=True, exist_ok=True)
 
-        def say(writer, to, ts, text, seq):
-            path = log / ("testhost.%s.jsonl" % writer)
+        def say(writer, to, ts, text, seq, stream=""):
+            path = log / ("testhost.%s%s.jsonl" % (writer, stream))
             with open(path, "a") as f:
                 f.write(json.dumps({"ts": ts, "writer": "testhost/" + writer, "seq": seq, "kind": "say", "from": "x",
                                     "to": [{"session": to, "alias": "y"}], "text": text}) + "\n")
@@ -69,6 +74,8 @@ class ListSpawned(unittest.TestCase):
         say(REVIEWER, CALLER, "2026-12-20T10:03:00.000Z", "@x/5eed0000 two findings", 1)
         say(REVIEWER, OTHER, "2026-12-20T10:04:00.000Z", "to someone else", 2)
         say(CALLER, ORPHAN, "2026-12-20T09:00:00.000Z", "hello far", 2)
+        # A hub project's audience stream of the caller's: the latest to the reviewer is there.
+        say(CALLER, REVIEWER, "2026-12-20T10:06:00.000Z", "@alice approved this", 3, stream="~d1g35t")
 
     @classmethod
     def cli(cls, *args, session=None):
@@ -82,18 +89,28 @@ class ListSpawned(unittest.TestCase):
         out = json.loads(self.cli("list", "--spawned", "--json", session=CALLER))
         self.assertEqual((out["v"], out["session"]), (1, CALLER))
         by = {t["session"]: t for t in out["threads"]}
-        self.assertEqual(set(by), {REVIEWER, ORPHAN, BY_ORIGIN})
+        self.assertEqual(set(by), {REVIEWER, ORPHAN, CUT_OFF, BY_ORIGIN})
         # Newest spawn first; a member found by its origin after them.
-        self.assertEqual([t["session"] for t in out["threads"]], [ORPHAN, REVIEWER, BY_ORIGIN])
+        self.assertEqual([t["session"] for t in out["threads"]], [ORPHAN, REVIEWER, CUT_OFF, BY_ORIGIN])
+        self.assertEqual((by[CUT_OFF]["address"], by[CUT_OFF]["target"]), ("", ""))
         r = by[REVIEWER]
-        self.assertEqual((r["alias"], r["address"], r["project"], r["local"]), ("reviewer", "@reviewer", "proj", True))
+        self.assertEqual((r["alias"], r["address"], r["target"], r["project"], r["local"]),
+                         ("reviewer", "@reviewer", "@" + REVIEWER, "proj", True))
         self.assertIsNotNone(r["state"])
-        # The latest say between them either way, not the reviewer's say to another session.
-        self.assertEqual(r["exchange"], {"dir": "in", "ts": "2026-12-20T10:03:00.000Z", "text": "@x/5eed0000 two findings"})
+        self.assertNotIn("state_age", r)
+        # The latest say between them either way, an audience stream's included; not the reviewer's to another.
+        self.assertEqual(r["exchange"], {"dir": "out", "ts": "2026-12-20T10:06:00.000Z", "text": "@alice approved this"})
         far = by[ORPHAN]
         self.assertEqual((far["state"], far["machine"], far["local"], far["project"]), (None, "mini", False, None))
-        self.assertEqual(far["exchange"]["dir"], "out")
+        self.assertEqual((far["exchange"]["dir"], far["target"]), ("out", "@" + ORPHAN))
         self.assertEqual(by[BY_ORIGIN]["address"], "@" + BY_ORIGIN[:8])
+
+    def test_a_read_reconciles_nothing(self):
+        """A display's read writes no event: every log file is as it was."""
+        log = self.home / "registry" / "projects" / self.pid / "log"
+        before = {p.name: p.stat().st_size for p in log.iterdir()}
+        self.cli("list", "--spawned", "--json", session=CALLER)
+        self.assertEqual({p.name: p.stat().st_size for p in log.iterdir()}, before)
 
     def test_another_session_sees_its_own(self):
         out = json.loads(self.cli("list", "--spawned", "--json", session=OTHER))

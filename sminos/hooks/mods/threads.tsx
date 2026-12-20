@@ -15,8 +15,11 @@ import { runCli } from './run'
  *
  * **When the mod reads it.** Never awaited by a hook; one read at a time, one more after it for any asked meanwhile.
  * - at the start, once;
- * - on a TICK_MS timer, when one `$.fs.stat` of `$SMINOS_HOME/spawns` moved since the last read (a spawn request
- *   written, or settled);
+ * - on a TICK_MS timer, when a spawn request of this session's was written or settled (spawnsMoved: one `$.fs.stat`
+ *   of `$SMINOS_HOME/spawns`, and only when it moved a listing compared, each file not seen before read once for its
+ *   spawner: the store is every session's), or when the session changed (a `/clear`, which raises no
+ *   `session.start`: the old session's rows, press, draft and notes are dropped, a read begun before it discarded,
+ *   and a press before the next read refused);
  * - after this session's SpawnThread, StopThread or MessageAgent call returns, a Bash call naming a `sminos` verb
  *   that spawns, says or stops, the pane's opening and its own actions: at once;
  * - while a thread is not retired, when a message from another session reaches this one (a prompt whose origin is a
@@ -30,7 +33,8 @@ import { runCli } from './run'
  * retrying each tick is the load).
  *
  * **The person's actions**, each through `runCli` as this session (`CLAUDE_CODE_SESSION_ID`), as the model's
- * tools run them: a message typed in the pane (`say --to <address>`; the model is told, with its next prompt, what
+ * tools run them, naming the thread by its session in full (`target`, `@<uuid>`: an alias taken since by another
+ * session never receives them): a message typed in the pane (`say --to <address>`; the model is told, with its next prompt, what
  * the person sent as it, so a reply to that is not a surprise), or one put in the prompt for Claude to send; halt
  * and retire (`stop-thread`), each behind a second press; for a thread on this machine, its transcript (a `file:`
  * link on the terminal, its path copied on a surface that draws only `https:` links) and `sminos watch @<short>`
@@ -64,12 +68,18 @@ const VERBS = /\bsminos(?:\.py)?\s+(?:[^|;&\n]*\s)?(?:spawn|say|halt|retire|remo
 
 type Run = (args: string[], init?: { stdin?: string; timeoutMs?: number }) => Promise<{ exitCode: number; stdout: string; stderr: string }>
 
+/** One spawn request's file as the directory lists it: its name and `size:mtime`. */
+export type SpawnEntry = { name: string; key: string }
+
 /** What the mod reaches the engine through: closures made in its `session.start` hook (portOf); a test hands its own. */
 export type ThreadsPort = {
   run: Run
   session: () => Promise<string>
   /** The spawn store's stat as one string, `absent` where it is not there. */
   spawnsStat: () => Promise<string>
+  /** The spawn store's `<rid>.json` files; and the spawner a request names (its `session`), or undefined. */
+  spawnsList: () => Promise<SpawnEntry[]>
+  spawnerOf: (name: string) => Promise<string | undefined>
   now: () => Promise<number>
   redraw: () => void
   log: (text: string) => void
@@ -79,10 +89,14 @@ type Pending = { kind: 'halt' | 'retire'; session: string }
 
 type ThreadsState = {
   port?: ThreadsPort
+  /** The session the view is of: a `/clear` hands the process another, and everything below is the old one's. */
+  session?: string
   threads?: Thread[]
-  /** When the last read that answered was taken, and the store's stat it was taken against. */
+  /** When the last read that answered was taken. */
   readAt: number
+  /** The spawn store's stat, and each request file seen: its key and its spawner (which a request never changes). */
   spawnsKey?: string
+  spawns?: Map<string, { key: string; spawner?: string }>
   reading?: Promise<void>
   again: boolean
   ticks: number
@@ -96,8 +110,8 @@ type ThreadsState = {
   draft?: string
   /** The last action's outcome, drawn at the pane's head. */
   notice?: string
-  /** What the person sent as this session, for the model's next prompt. */
-  told: string[]
+  /** What the person sent, for the next prompt of the session it was sent as. */
+  told: { session: string; text: string }[]
 }
 
 const state: ThreadsState = { readAt: 0, again: false, ticks: 0, failures: 0, heldUntil: 0, paneOpen: false, told: [] }
@@ -105,9 +119,9 @@ const state: ThreadsState = { readAt: 0, again: false, ticks: 0, failures: 0, he
 /** Forgets everything (tests). */
 export function resetThreads() {
   Object.assign(state, {
-    port: undefined, threads: undefined, readAt: 0, spawnsKey: undefined, reading: undefined, again: false,
-    ticks: 0, failures: 0, heldUntil: 0, paneOpen: false, confirm: undefined, composing: undefined, draft: undefined, notice: undefined,
-    told: [],
+    port: undefined, session: undefined, threads: undefined, readAt: 0, spawnsKey: undefined, spawns: undefined,
+    reading: undefined, again: false, ticks: 0, failures: 0, heldUntil: 0, paneOpen: false, confirm: undefined,
+    composing: undefined, draft: undefined, notice: undefined, told: [],
   })
 }
 
@@ -117,9 +131,21 @@ export const threadsNow = () => state
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const firstLine = (text: string) => text.trim().split('\n')[0]?.slice(0, 300) ?? ''
 
+/**
+ * The view taken to `session`: what it held of another session (a `/clear`'s predecessor) is dropped, the rows, a
+ * pending press and a draft with it; what was told for that session stays its own (takeTold).
+ */
+function adoptSession(port: ThreadsPort, session: string) {
+  if (state.session === session) return
+  const had = state.session !== undefined
+  Object.assign(state, { session, threads: undefined, readAt: 0, confirm: undefined, composing: undefined, draft: undefined, notice: undefined })
+  if (had) port.redraw()
+}
+
 async function read(port: ThreadsPort) {
   try {
-    const [session, key] = await Promise.all([port.session(), port.spawnsStat()])
+    const session = await port.session()
+    adoptSession(port, session)
     const out = await port.run(['list', '--spawned', '--json'], { timeoutMs: READ_TIMEOUT_MS })
     const threads = out.exitCode === 0 ? threadsOf(out.stdout, session) : undefined
     if (threads === undefined) {
@@ -127,7 +153,8 @@ async function read(port: ThreadsPort) {
     }
     state.failures = 0
     state.heldUntil = 0
-    state.spawnsKey = key
+    // An answer for a session the process has left since (a `/clear` during the read) is no answer for its successor.
+    if ((await port.session()) !== session || state.session !== session) return
     state.readAt = await port.now()
     const before = JSON.stringify(state.threads)
     state.threads = threads
@@ -156,14 +183,51 @@ export async function look(port: ThreadsPort): Promise<void> {
   }
 }
 
-/** The timer's tick: a read when the spawn store moved, or when a live view's interval has passed. */
+/**
+ * Whether the spawn store moved for `session`: a request of its own written or settled since the store was last
+ * looked at. Every session on the machine shares the store, so a move alone is no reason for the full read: the
+ * listing's entries are compared, and only a request file not seen before is read, for its spawner. The first look
+ * learns the store and answers false (the start's read covered it).
+ */
+export async function spawnsMoved(port: ThreadsPort, session: string): Promise<boolean> {
+  const key = await port.spawnsStat()
+  if (key === state.spawnsKey) return false
+  state.spawnsKey = key
+  const entries = key === 'absent' ? [] : await port.spawnsList()
+  const first = state.spawns === undefined
+  const before = state.spawns ?? new Map<string, { key: string; spawner?: string }>()
+  const after = new Map<string, { key: string; spawner?: string }>()
+  let moved = false
+  for (const e of entries) {
+    const known = before.get(e.name)
+    const spawner = known !== undefined ? known.spawner : await port.spawnerOf(e.name).catch(() => undefined)
+    after.set(e.name, { key: e.key, spawner })
+    if (spawner === session && (known === undefined || known.key !== e.key)) moved = true
+  }
+  state.spawns = after
+  return moved && !first
+}
+
+/**
+ * The timer's tick: a read when the session changed (a `/clear`), when a request of this session's moved in the
+ * spawn store, or when a live view's interval has passed.
+ */
 export async function tick(port: ThreadsPort) {
   state.ticks += 1
   if (state.ticks < state.heldUntil || state.reading !== undefined) return
-  const key = await port.spawnsStat().catch(() => 'absent')
-  const every = state.paneOpen ? PANE_EVERY_MS : BACKSTOP_MS
-  const due = isLive(state.threads) && (await port.now()) - state.readAt >= every
-  if (key !== state.spawnsKey || due) void look(port)
+  try {
+    const session = await port.session()
+    if (state.session !== undefined && session !== state.session) {
+      adoptSession(port, session)
+      void look(port)
+      return
+    }
+    const moved = await spawnsMoved(port, session)
+    const every = state.paneOpen ? PANE_EVERY_MS : BACKSTOP_MS
+    if (moved || (isLive(state.threads) && (await port.now()) - state.readAt >= every)) void look(port)
+  } catch (error) {
+    port.log(`threads: the tick failed: ${message(error)}`)
+  }
 }
 
 const trigger = () => {
@@ -177,21 +241,32 @@ export async function delivered(port: ThreadsPort) {
 
 // ------------------------------------------------------------------ the person's actions
 
+/** Whether the view is still of the session the process is: a press between a `/clear` and the next read is refused. */
+async function current(port: ThreadsPort): Promise<boolean> {
+  if ((await port.session()) === state.session) return true
+  state.notice = 'this session changed (a /clear): read again, then act'
+  port.redraw()
+  void look(port)
+  return false
+}
+
 /** Sends `text` to a thread as this session; the model hears of it with its next prompt. */
 export async function send(port: ThreadsPort, t: Thread, text: string) {
   const body = text.trim()
-  if (body === '') return
+  if (body === '' || t.target === '' || !(await current(port))) return
+  const session = state.session as string
   state.composing = undefined
   state.draft = undefined
   state.notice = `sending to ${nameOf(t)}…`
   port.redraw()
   try {
-    const r = await port.run(['say', '--require-session', '--to', t.address, '--', '-'], { stdin: body, timeoutMs: ACT_TIMEOUT_MS })
+    const r = await port.run(['say', '--require-session', '--to', t.target, '--', '-'], { stdin: body, timeoutMs: ACT_TIMEOUT_MS })
     if (r.exitCode === 0) {
       state.notice = `sent to ${nameOf(t)}`
-      state.told.push(
-        `The person sent this message to the thread ${t.alias} (${t.address}) from the threads pane, as this session; a reply from it answers this:\n${body}`,
-      )
+      state.told.push({
+        session,
+        text: `The person sent this message to the thread ${t.alias} (${t.target}) from the threads pane, as this session; a reply from it answers this:\n${body}`,
+      })
     } else {
       state.notice = `not sent to ${nameOf(t)}: ${firstLine(r.stderr || r.stdout) || `exit ${r.exitCode}`}`
     }
@@ -205,10 +280,11 @@ export async function send(port: ThreadsPort, t: Thread, text: string) {
 /** Halts or retires a thread (its second press). */
 export async function stop(port: ThreadsPort, t: Thread, kind: 'halt' | 'retire') {
   state.confirm = undefined
+  if (t.target === '' || !(await current(port))) return
   state.notice = `${kind === 'halt' ? 'halting' : 'retiring'} ${nameOf(t)}…`
   port.redraw()
   try {
-    const r = await port.run(['stop-thread', '--mode', kind, '--', t.address], { timeoutMs: ACT_TIMEOUT_MS })
+    const r = await port.run(['stop-thread', '--mode', kind, '--', t.target], { timeoutMs: ACT_TIMEOUT_MS })
     state.notice = r.exitCode === 0
       ? `${nameOf(t)} ${kind === 'halt' ? 'halted' : 'retired'}`
       : `${nameOf(t)} not ${kind === 'halt' ? 'halted' : 'retired'}: ${firstLine(r.stderr || r.stdout) || `exit ${r.exitCode}`}`
@@ -219,9 +295,9 @@ export async function stop(port: ThreadsPort, t: Thread, kind: 'halt' | 'retire'
   void look(port)
 }
 
-/** The notes the model reads with its next prompt, taken once. */
-export function takeTold(): string[] {
-  const told = state.told
+/** The notes the model of `session` reads with its next prompt, taken once; another session's are dropped. */
+export function takeTold(session: string): string[] {
+  const told = state.told.filter((t) => t.session === session).map((t) => t.text)
   state.told = []
   return told
 }
@@ -245,6 +321,15 @@ function portOf($: EngineInterface, home: string): ThreadsPort {
         (s) => `${s.kind}:${s.size}:${s.mtimeMs}`,
         () => 'absent',
       ),
+    spawnsList: async () =>
+      (await $.fs.list(`${home}/spawns`))
+        .filter((e) => e.kind === 'file' && /^[0-9a-f]{16}\.json$/.test(e.name))
+        .map((e) => ({ name: e.name, key: `${e.size}:${e.mtimeMs}` })),
+    spawnerOf: async (name) => {
+      const v: unknown = JSON.parse(await $.fs.read(`${home}/spawns/${name}`))
+      const spawner = typeof v === 'object' && v !== null ? (v as { session?: unknown }).session : undefined
+      return typeof spawner === 'string' ? spawner : undefined
+    },
     now: () => $.clock.now(),
     redraw: () => $.ui.invalidate('ui.render'),
     log: (text) => $.ui.log(text, { to: 'debug' }),
@@ -309,7 +394,7 @@ function paneTree($: EngineInterface, kit: ReturnType<EngineInterface['ui']['res
       {state.threads !== undefined && shown.length === 0 && <Text dimColor>No thread this session spawned is running or stopped.</Text>}
       {shown.map((t) => {
         const ex = exchangeLine(t.exchange, now)
-        const reach = t.address !== ''
+        const reach = t.target !== ''
         const confirming = state.confirm?.session === t.session ? state.confirm : undefined
         return (
           <Box key={`row:${t.session}`} flexDirection="column">
@@ -319,7 +404,7 @@ function paneTree($: EngineInterface, kit: ReturnType<EngineInterface['ui']['res
               <Text color={t.state === 'busy' ? 'success' : t.state === 'waiting' ? 'warning' : t.state === 'unreachable' ? 'error' : undefined} dimColor={t.state === 'stopped'}>
                 {t.state}
               </Text>
-              {reach && <Text dimColor>{t.address}</Text>}
+              {t.address !== '' && <Text dimColor>{t.address}</Text>}
             </Box>
             {t.charge !== '' && t.charge !== t.alias && <Text wrap="truncate-end">  works on: {t.charge}</Text>}
             <Text dimColor wrap="truncate-end">  {ex ?? 'no exchange with this session found'}</Text>
@@ -334,7 +419,7 @@ function paneTree($: EngineInterface, kit: ReturnType<EngineInterface['ui']['res
               <Box gap="sm" flexWrap="wrap" paddingLeft={2}>
                 {reach && <Button key={`msg:${t.session}`} label="message" onPress={() => void compose(t)} />}
                 {reach && <Button key={`draft:${t.session}`} dimColor label="via Claude"
-                  onPress={() => void $.prompt.fill({ text: `Message ${t.address} (MessageAgent): `, mode: 'insert' })} />}
+                  onPress={() => void $.prompt.fill({ text: `Message ${t.alias} (MessageAgent to ${t.target}): `, mode: 'insert' })} />}
                 {reach && t.state !== 'stopped' && <Button key={`halt:${t.session}`} label="halt"
                   onPress={() => { state.confirm = { kind: 'halt', session: t.session }; redraw() }} />}
                 {reach && <Button key={`retire:${t.session}`} label="retire"
@@ -411,9 +496,10 @@ export function registerThreads(on: On) {
   })
   // What the person sent as this session reaches the model with its next prompt, whatever its origin; a message
   // another session sent (a thread's report) asks for a read.
-  on('prompt.submit', { text: /^/ }, (_$, e, next) => {
+  on('prompt.submit', { text: /^/ }, async ($, e, next) => {
     if (state.port !== undefined && DELIVERED.has(e.origin?.kind ?? '')) void delivered(state.port)
     if (state.told.length === 0) return next(e)
-    return next({ ...e, context: [...(e.context ?? []), ...takeTold()] })
+    const told = takeTold(await $.session.id())
+    return told.length === 0 ? next(e) : next({ ...e, context: [...(e.context ?? []), ...told] })
   }).catch((_$, e, next) => next(e))
 }

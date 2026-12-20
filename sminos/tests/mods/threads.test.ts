@@ -15,10 +15,11 @@ const T1 = '5eed0000-0000-4000-8000-0000000000c1'
 const T2 = '5eed0000-0000-4000-8000-0000000000c2'
 const T3 = '5eed0000-0000-4000-8000-0000000000c3'
 const T4 = '5eed0000-0000-4000-8000-0000000000c4'
+const OTHER = '5eed0000-0000-4000-8000-0000000000b2'
 
 const row = (session: string, alias: string, state: string | null, extra: Record<string, unknown> = {}) => ({
-  alias, address: `@${alias}`, session, short: session.slice(0, 8), thread: session, project: 'proj', machine: 'here-mac',
-  local: true, state, state_age: 3, charge: `doing ${alias}'s part`, spawned: 1, exchange: null, transcript: null, ...extra,
+  alias, address: `@${alias}`, target: `@${session}`, session, short: session.slice(0, 8), thread: session, project: 'proj',
+  machine: 'here-mac', local: true, state, charge: `doing ${alias}'s part`, spawned: 1, exchange: null, transcript: null, ...extra,
 })
 const answer = (threads: unknown[], session = ME) => JSON.stringify({ v: 1, session, threads, took: 0.1 })
 
@@ -50,12 +51,15 @@ describe('the answer and the line', () => {
     expect(bandLine(threadsOf(answer([row(T1, 'a', 'gone'), row(T2, 'b', null)]), ME))).toBe('threads: 2 unreachable')
   })
 
-  test('a thread no view holds keeps its address from the short id; the exchange drops the address the text opens with', () => {
-    const [t] = threadsOf(answer([{ ...row(T1, 'r', null), address: '' }]), ME) as Thread[]
-    expect(t?.address).toBe('@5eed0000')
+  test('actions name the session in full, none where nothing reaches the thread; the exchange is the text as said', () => {
+    const [t, cut] = threadsOf(answer([row(T1, 'r', 'idle'), { ...row(T2, 'c', null), address: '', target: '' }]), ME) as Thread[]
+    expect([t?.address, t?.target]).toEqual(['@r', `@${T1}`])
+    expect([cut?.address, cut?.target]).toEqual(['', ''])
+    // A target that is no full session id is none.
+    expect(threadsOf(answer([{ ...row(T1, 'r', 'idle'), target: '@reviewer' }]), ME)?.[0]?.target).toBe('')
     const now = Date.parse('2026-12-20T10:05:00Z')
-    expect(exchangeLine({ dir: 'in', ts: '2026-12-20T10:00:00Z', text: '@proj/5eed0000 reviewer → main: two\nfindings' }, now))
-      .toBe('← 5m ago: reviewer → main: two findings')
+    expect(exchangeLine({ dir: 'in', ts: '2026-12-20T10:00:00Z', text: '@alice approved\nthis' }, now))
+      .toBe('← 5m ago: @alice approved this')
     expect(exchangeLine({ dir: 'out', ts: 'garbage', text: 'hi' }, now)).toBe('→: hi')
     expect(exchangeLine(null, now)).toBeUndefined()
   })
@@ -69,7 +73,12 @@ const settle = async () => {
 /** A port of plain records: the command answers what the test queues. */
 function port() {
   resetThreads()
-  const world = { now: 1_800_000_000_000, spawns: 'dir:1:1', redraws: 0 }
+  const world = {
+    now: 1_800_000_000_000, spawns: 'dir:1:1', redraws: 0, session: ME,
+    // The store's request files: name → its key and spawner; `opened` counts the files read for their spawner.
+    files: new Map<string, { key: string; spawner: string }>([['0000000000000001.json', { key: '1:1', spawner: OTHER }]]),
+    opened: 0,
+  }
   const runs: { args: string[]; stdin?: string }[] = []
   const answers: ({ exitCode: number; stdout?: string; stderr?: string } | Error)[] = []
   const logs: string[] = []
@@ -80,8 +89,13 @@ function port() {
       if (a instanceof Error) throw a
       return { exitCode: a.exitCode, stdout: a.stdout ?? '', stderr: a.stderr ?? '' }
     },
-    session: async () => ME,
+    session: async () => world.session,
     spawnsStat: async () => world.spawns,
+    spawnsList: async () => [...world.files].map(([name, f]) => ({ name, key: f.key })),
+    spawnerOf: async (name) => {
+      world.opened += 1
+      return world.files.get(name)?.spawner
+    },
     now: async () => world.now,
     redraw: () => void (world.redraws += 1),
     log: (t) => void logs.push(t),
@@ -97,11 +111,27 @@ describe('when the view reads', () => {
     expect(runs.map((r) => r.args)).toEqual([['list', '--spawned', '--json']])
     await tick(p)
     expect(runs.length).toBe(1)
+    // Another session's request moving the store reads nothing; one of this session's does.
+    world.spawns = 'dir:1:2'
+    world.files.set('0000000000000002.json', { key: '1:1', spawner: OTHER })
+    await tick(p)
+    await settle()
+    expect(runs.length).toBe(1)
     world.spawns = 'dir:2:2'
+    world.files.set('0000000000000003.json', { key: '1:1', spawner: ME })
     answers.push({ exitCode: 0, stdout: THREADS })
     await tick(p)
     await settle()
     expect(runs.length).toBe(2)
+    // Its settling (the same file rewritten) reads again; each file was opened once for its spawner.
+    world.spawns = 'dir:2:3'
+    world.files.set('0000000000000003.json', { key: '2:2', spawner: ME })
+    answers.push({ exitCode: 0, stdout: THREADS })
+    await tick(p)
+    await settle()
+    expect(runs.length).toBe(3)
+    expect(world.opened).toBe(3)
+    runs.length = 2
     // The pane closed, the pane's interval is no reason; a message from another session is, past its gap.
     world.now += PANE_EVERY_MS
     await tick(p)
@@ -136,12 +166,15 @@ describe('when the view reads', () => {
     await tick(p)
     expect(runs.length).toBe(1)
     answers.push({ exitCode: 0, stdout: THREADS })
+    await tick(p)
     world.spawns = 'dir:3:3'
+    world.files.set('0000000000000004.json', { key: '1:1', spawner: ME })
     await tick(p)
     await settle()
     expect(runs.length).toBe(2)
     answers.push({ exitCode: 1, stderr: 'refused' })
     world.spawns = 'dir:4:4'
+    world.files.set('0000000000000004.json', { key: '2:2', spawner: ME })
     await tick(p)
     await settle()
     expect(runs.length).toBe(3)
@@ -158,12 +191,12 @@ describe("the person's actions", () => {
     const t = threadsNow().threads![0]!
     answers.push({ exitCode: 0 }, { exitCode: 0, stdout: THREADS })
     await send(p, t, ' look at L42 ')
-    expect(runs[1]).toEqual({ args: ['say', '--require-session', '--to', '@reviewer', '--', '-'], stdin: 'look at L42' })
+    expect(runs[1]).toEqual({ args: ['say', '--require-session', '--to', `@${T1}`, '--', '-'], stdin: 'look at L42' })
     expect(threadsNow().notice).toBe('sent to reviewer')
-    const told = takeTold()
+    const told = takeTold(ME)
     expect(told.length).toBe(1)
     expect(told[0]).toContain('look at L42')
-    expect(takeTold()).toEqual([])
+    expect(takeTold(ME)).toEqual([])
   })
 
   test('a refused message says why and tells the model nothing; halt and retire run stop-thread', async () => {
@@ -173,12 +206,43 @@ describe("the person's actions", () => {
     const t = threadsNow().threads![1]!
     answers.push({ exitCode: 3, stderr: 'no such member\nmore' }, { exitCode: 0, stdout: THREADS })
     await send(p, t, 'hi')
+    await settle()
     expect(threadsNow().notice).toBe('not sent to mini/builder: no such member')
-    expect(takeTold()).toEqual([])
+    expect(takeTold(ME)).toEqual([])
     answers.push({ exitCode: 0 }, { exitCode: 0, stdout: THREADS })
     await stop(p, t, 'retire')
-    expect(runs.at(-2)?.args).toEqual(['stop-thread', '--mode', 'retire', '--', '@builder'])
+    expect(runs.at(-2)?.args).toEqual(['stop-thread', '--mode', 'retire', '--', `@${T2}`])
     expect(threadsNow().notice).toBe('mini/builder retired')
+  })
+
+  test('a /clear: the old rows, press and draft dropped, a press refused until the next read, a read begun before it discarded, the old session\'s note never the new one\'s', async () => {
+    const { p, world, runs, answers } = port()
+    answers.push({ exitCode: 0, stdout: THREADS })
+    await look(p)
+    const t = threadsNow().threads![0]!
+    answers.push({ exitCode: 0 }, { exitCode: 0, stdout: THREADS })
+    await send(p, t, 'before the clear')
+    threadsNow().confirm = { kind: 'retire', session: T1 }
+    threadsNow().draft = 'half typed'
+    const NEXT = '5eed0000-0000-4000-8000-0000000000b9'
+    world.session = NEXT
+    // A press before the tick sees it: refused, and a read asked.
+    answers.push({ exitCode: 0, stdout: answer([], NEXT) })
+    const before = runs.length
+    await stop(p, t, 'retire')
+    await settle()
+    expect(runs.slice(before).map((r) => r.args[0])).toEqual(['list'])
+    expect(threadsNow().session).toBe(NEXT)
+    expect(threadsNow().threads).toEqual([])
+    expect([threadsNow().confirm, threadsNow().draft]).toEqual([undefined, undefined])
+    expect(takeTold(NEXT)).toEqual([])
+    // A read begun for the old session whose answer comes after the clear is dropped.
+    world.session = ME
+    answers.push({ exitCode: 0, stdout: THREADS })
+    const reading = look(p)
+    world.session = NEXT
+    await reading
+    expect(threadsNow().threads).toBeUndefined()
   })
 })
 
@@ -236,7 +300,7 @@ describe('the drawings', () => {
       expect(await pane.find({ type: 'Text', text: 'reviewer' })).toBeDefined()
       expect(await pane.find({ type: 'Text', text: 'mini' })).toBeDefined()
       expect(await pane.find({ type: 'Text', text: /works on: doing reviewer's part/ })).toBeDefined()
-      expect(await pane.find({ type: 'Text', text: /← 5m ago: reviewer → main: two findings/ })).toBeDefined()
+      expect(await pane.find({ type: 'Text', text: /← 5m ago: @proj\/5eed0000 reviewer → main: two findings/ })).toBeDefined()
       expect(await pane.find(surface === 'terminal' ? { type: 'Link', text: 'transcript' } : { type: 'Button', key: `transcript:${T1}` })).toBeDefined()
       expect(await pane.find({ type: 'Text', text: 'gone-one' })).toBeUndefined()
       expect(await pane.find({ type: 'Text', text: '1 retired' })).toBeDefined()
@@ -250,10 +314,10 @@ describe('the drawings', () => {
       expect(await pane.find({ type: 'Button', key: `retire:${T1}` })).toBeDefined()
       await pane.press({ key: `halt:${T1}` })
       await pane.press({ key: `yes:${T1}` })
-      expect(runs.some((r) => r.argv.join(' ') === 'stop-thread --mode halt -- @reviewer')).toBe(true)
+      expect(runs.some((r) => r.argv.join(' ') === `stop-thread --mode halt -- @${T1}`)).toBe(true)
       await pane.press({ key: `msg:${T1}` })
       await pane.input({ key: `compose:${T1}`, text: 'ship it', kind: 'submit' })
-      expect(runs.find((r) => r.argv[0] === 'say')).toEqual({ argv: ['say', '--require-session', '--to', '@reviewer', '--', '-'], stdin: 'ship it' })
+      expect(runs.find((r) => r.argv[0] === 'say')).toEqual({ argv: ['say', '--require-session', '--to', `@${T1}`, '--', '-'], stdin: 'ship it' })
       runs.length = 0
       await pane.unmount()
     }

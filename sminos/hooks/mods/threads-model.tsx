@@ -11,8 +11,10 @@ export type Exchange = { dir: 'in' | 'out'; ts: string; text: string }
 
 export type Thread = {
   alias: string
-  /** What `say --to` and `stop-thread` take: the spawn's reaching address, else `@short`; '' where nothing reaches it. */
+  /** The address the spawn gave (shown); '' for none. */
   address: string
+  /** What the actions name: `@<session in full>`, which no alias taken since can shadow; '' where nothing reaches it. */
+  target: string
   session: string
   machine: string
   local: boolean
@@ -61,7 +63,8 @@ export function threadsOf(stdout: string, session: string): Thread[] | undefined
       : null
     out.push({
       alias: oneLine(t.alias),
-      address: str(t.address) || (typeof t.short === 'string' && t.short ? `@${t.short}` : ''),
+      address: str(t.address),
+      target: /^@[0-9a-f-]{36}$/.test(str(t.target)) ? str(t.target) : '',
       session: t.session,
       machine: oneLine(str(t.machine)),
       local: t.local === true,
@@ -119,14 +122,11 @@ export function age(ms: number): string {
   return `${s}s`
 }
 
-/**
- * The last exchange as one line: `← 5m ago: <text>` (from the thread) or `→ 5m ago: <text>` (to it), the
- * address a say's text opens with left out; undefined for none.
- */
+/** The last exchange as one line: `← 5m ago: <text>` (from the thread) or `→ 5m ago: <text>` (to it); undefined for none. */
 export function exchangeLine(ex: Exchange | null, now: number): string | undefined {
   if (ex === null) return undefined
   const at = Date.parse(ex.ts)
   const when = Number.isNaN(at) ? '' : ` ${age(now - at)} ago`
-  const text = oneLine(ex.text).replace(/^@\S+\s+/, '')
+  const text = oneLine(ex.text)
   return `${ex.dir === 'in' ? '←' : '→'}${when}: ${text}`
 }

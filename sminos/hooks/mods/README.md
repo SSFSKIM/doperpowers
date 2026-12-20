@@ -1051,13 +1051,16 @@ choice.
   (`skills/sminos/scripts/sminos_spawned.py`): those whose spawn request
   (`$SMINOS_HOME/spawns/<rid>.json`, written by `spawn --thread`, SpawnThread's
   and a subagent's of this session alike) names this session as its spawner,
-  settled `started`; and, in the projects those are in and the session's own,
+  settled `started` (read under `no_reconcile`: a display's read writes
+  nothing); and, in the projects those are in and the session's own,
   a member whose record's `origin.spawnerSession` is this session (a `sminos
   spawn` from its shell, or a thread whose request was pruned, seven days after
   it settled). A peer the session only talked to, or a channel member, is none
   of them. Each row is the member row `list --json` gives (the state word
-  AgentRegistry shows) and the latest `say` between the session and the
-  thread, either way, from the tails of the two writers' files (256 KiB each).
+  AgentRegistry shows; a retired thread from the view's ended rows) and the
+  latest `say` between the session and the thread, either way, from the tails
+  of the two writers' files, their audience streams in a hub project included
+  (256 KiB each).
 - **The line above the prompt**, beneath the tasks': `threads: reviewer busy ·
   mini/builder idle · 1 stopped`: each waiting, busy or idle thread by name
   (its machine first when it is not this one; four at most, then `n more
@@ -1069,18 +1072,26 @@ choice.
 - **The pane**, `/threads` (runs mid-turn) or the line: a row a thread not
   retired (alias, machine, state, address, what it works on, the last
   exchange and how long ago), then how many are retired. Its actions run as
-  this session, as the model's tools would: **message** focuses a field whose
+  this session, as the model's tools would, and name the thread by its
+  session in full (`@<uuid>`), so an alias another session takes since never
+  receives them; a thread nothing reaches (its spawn said so) offers none: **message** focuses a field whose
   text goes by `sminos say --to <address>`, and the model reads what was sent
   with its next prompt (a `prompt.submit` context entry), so the thread's
-  reply is no surprise; **via Claude** puts `Message <address> (MessageAgent): `
-  in the prompt instead; **halt** (not on a stopped thread) and **retire**
+  reply is no surprise; **via Claude** puts `Message <alias> (MessageAgent to
+  @<uuid>): ` in the prompt instead; **halt** (not on a stopped thread) and **retire**
   (`sminos stop-thread`) each ask for a second press; a thread on this
   machine offers its transcript (a `file:` link on the terminal; its path
   copied on a surface that draws only `https:` links) and **watch**, which
   copies `sminos watch @<short>` for a terminal. The outcome of the last
   action heads the pane, sminos's own words where it refused.
 - **When it reads**, never inside a hook's own time: at the start; on a 5 s
-  timer when one `$.fs.stat` of `$SMINOS_HOME/spawns` moved; at once after
+  timer when a spawn request of this session's was written or settled (one
+  `$.fs.stat` of `$SMINOS_HOME/spawns`; when it moved, the listing compared
+  and each file not seen before read once for its spawner, since the store is
+  every session's), and when the session changed (a `/clear`: the old
+  session's rows, a pending press, a draft and its notes are dropped, a read
+  begun before it is discarded, and a press before the next read is
+  refused); at once after
   this session's SpawnThread, StopThread or MessageAgent returns, after a
   Bash call naming a sminos verb that spawns, says or stops, at the pane's
   opening and after its own actions; while a thread is not retired, when a
@@ -1101,7 +1112,10 @@ daemon's idle bar (`sminos-idle`) is measured against, so the band's state
 word may lag up to the 3 min backstop where nothing above fires. A
 daemon-kept per-spawner status, as `daemon/tasks-status/` is for the Task
 Board, is the home this read gives way to. Where function hooks are off none of this
-runs, and a session marked `SMNS_INTERNAL` registers none of it. Tests
+runs, and a session marked `SMNS_INTERNAL` registers none of it. Known
+limit: what the person sent waits for the model's next prompt in the
+module's memory, so a reload of sminos between the send and that prompt
+loses the note (the message itself was sent). Tests
 `tests/mods/threads.test.ts`; `tests/test_list_spawned.py` for the verb.
 
 ## Developing

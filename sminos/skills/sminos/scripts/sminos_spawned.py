@@ -14,10 +14,13 @@ pruned, KEPT after it settled). A peer the session only talked to, a channel
 member, is none of them.
 
 Each row is the thread's member row as `list --json` gives it (view_of's
-rule, the same state word AgentRegistry shows), cut to what the mod draws,
+rule under no_reconcile, the same state word AgentRegistry shows; a retired
+thread from the view's ended rows), cut to what the mod draws, its `target`
+the session in full (`@<uuid>`: what the pane's actions name, which no alias
+taken since can shadow),
 and `exchange`: the latest `say` between the caller and the thread, either
-way, from the tails of the two writers' files in the projects the thread and
-the caller are in (EXCHANGE_BUDGET bytes of each at most: an exchange older
+way, from the tails of the two writers' files (their audience streams in a
+hub project too) in the projects the thread and the caller are in (EXCHANGE_BUDGET bytes of each at most: an exchange older
 than that is not looked for). A thread no view here holds yet (another
 machine's whose events have not arrived, a launch not yet joined) is a row
 with state null, from its spawn record alone.
@@ -93,21 +96,29 @@ def _says_to(path, writer_session, to_session, budget=EXCHANGE_BUDGET):
     return None
 
 
+def _writer_files(project, writer, names):
+    """A writer's files in a project's log: its plain stream and, in a hub project, each audience stream
+    (`<machine>.<session>~<digest>.jsonl`, sminos_audience), from the log directory's listing `names`."""
+    stem = writer.replace("/", ".")
+    d = os.path.dirname(sminos.writer_path(project, writer))
+    return [os.path.join(d, n) for n in names if n == stem + ".jsonl" or (n.startswith(stem + "~") and n.endswith(".jsonl"))]
+
+
 def exchange(caller, caller_host, thread_session, thread_host, projects):
     """The latest say between the caller and the thread in `projects`: {dir: out|in, ts, text}, or None."""
     best = None
     for p in projects:
+        try:
+            names = os.listdir(os.path.dirname(sminos.writer_path(p, "x/x")))
+        except OSError:
+            continue
         for direction, writer, to in (("out", "%s/%s" % (caller_host, caller), thread_session),
                                       ("in", "%s/%s" % (thread_host, thread_session), caller)):
-            e = _says_to(sminos.writer_path(p, writer), writer.split("/", 1)[1], to)
-            if e is not None and (best is None or str(e.get("ts") or "") > best["ts"]):
-                best = {"dir": direction, "ts": str(e.get("ts") or ""), "text": str(e.get("text") or "")[:TEXT_MAX]}
+            for path in _writer_files(p, writer, names):
+                e = _says_to(path, writer.split("/", 1)[1], to)
+                if e is not None and (best is None or str(e.get("ts") or "") > best["ts"]):
+                    best = {"dir": direction, "ts": str(e.get("ts") or ""), "text": str(e.get("text") or "")[:TEXT_MAX]}
     return best
-
-
-def _matches(row, sessions):
-    return row.get("session") in sessions or row.get("thread") in sessions or \
-        any(s in sessions for s in row.get("former") or ())
 
 
 def rows(caller):
@@ -119,9 +130,9 @@ def rows(caller):
     for p in ([mine] if mine is not None else []) + [sminos.known_project(pid) for pid in pids]:
         if p is not None and p.id not in {q.id for q in projects}:
             projects.append(p)
-    members = []   # (project, member_json)
+    members = []   # (project, Member): the view's rows and its ended threads, which a retired one is among
     for p in projects:
-        for m in sminos.project_rows(p):
+        for m in sminos.project_rows(p) + list(sminos.view_of(p).ended):
             if m.session or m.thread:
                 members.append((p, m))
     out, taken = [], set()
@@ -131,24 +142,29 @@ def rows(caller):
         transcript = sminos.transcript_path(d["session"]) if d.get("local") and d.get("session") else ""
         thread_host = d.get("machine") or host
         ex = exchange(caller, host, d["session"], thread_host, projects) if d.get("session") else None
+        # `target` is what an action names: the session in full, which no alias taken since can shadow.
         return {"alias": d["alias"], "address": spawned.get("address") or ("@%s" % d["short"] if d.get("short") else ""),
+                "target": "@%s" % d["session"] if d.get("session") else "",
                 "session": d["session"], "short": d.get("short"), "thread": d.get("thread"),
                 "project": d.get("project"), "machine": d.get("machine"), "local": bool(d.get("local")),
-                "state": d.get("state"), "state_age": d.get("state_age"), "charge": d.get("charge") or "",
+                "state": d.get("state"), "charge": d.get("charge") or "",
                 "spawned": created, "exchange": ex, "transcript": transcript or None}
 
     for created, o in requests:
-        sessions = {o["session"]}
+        sid = o["session"]
         hit = next(((p, m) for p, m in members if (m.session, m.thread) not in taken
-                    and _matches({"session": m.session, "thread": m.thread, "former": m.former}, sessions)), None)
+                    and (m.session == sid or sid in sminos.former_ids(m))), None)
         if hit is not None:
             taken.add((hit[1].session, hit[1].thread))
             out.append(row_of(hit[0], hit[1], created, o))
             continue
         machine = o.get("machine") or (host if not o.get("host") else o.get("host"))
+        # No view holds it yet: reached by its session only where its spawn gave an address (an outcome that said
+        # nothing reaches it gives none).
         out.append({"alias": o.get("alias") or o["session"][:8], "address": o.get("address") or "",
+                    "target": "@%s" % o["session"] if o.get("address") else "",
                     "session": o["session"], "short": o["session"][:8], "thread": None, "project": None,
-                    "machine": machine, "local": machine == host, "state": None, "state_age": None, "charge": "",
+                    "machine": machine, "local": machine == host, "state": None, "charge": "",
                     "spawned": created, "exchange": exchange(caller, host, o["session"], machine, projects),
                     "transcript": None})
     for p, m in members:
@@ -169,7 +185,10 @@ def cmd_spawned(a):
         print("sminos list --spawned: run it from inside a session (CLAUDE_CODE_SESSION_ID)", file=sys.stderr)
         sys.exit(sminos.EXIT_USAGE)
     began = time.time()
-    body = {"v": PROTOCOL, "session": caller, "threads": rows(caller), "took": round(time.time() - began, 3)}
+    # A read for a display, never a reconciliation: no join, retirement or hand-off written on its behalf.
+    with sminos.no_reconcile():
+        threads = rows(caller)
+    body = {"v": PROTOCOL, "session": caller, "threads": threads, "took": round(time.time() - began, 3)}
     if getattr(a, "json", False):
         print(json.dumps(body, separators=(",", ":")))
         return
