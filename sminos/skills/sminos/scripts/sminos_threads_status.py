@@ -25,15 +25,21 @@ runs the command, as before. There is no lever: a missing, stale or foreign prod
   record of a thread a row shows;
 - the presence of the spawner (its end removes its file) or of a thread (a local row's state);
 - a seat, a project's registration or the org's directory: every spawner.
-Anything a fact missed (a remote row's word no local file announced) is caught by the beat: every MARK_EVERY each
-spawner's rows are computed again, and the mark is stamped by the run that finishes them. A run that fails makes the
-next one whole, held to its pace (the loop's interval, doubling up to SWEEP_EVERY), and stamps nothing meanwhile.
+A local row is moved by those facts, and a fact the waiter missed is found by the coverage pass (E6), as everywhere
+in the loop. What no local fact covers — a thread on another machine, whose row can move with nothing written here,
+and a row from its request alone, which no view holds yet — is the beat's: every MARK_EVERY the rows of each spawner
+showing one are computed again (the design session's ruling of 2026-12-20, which narrowed the beat from every
+spawner), and the mark is stamped by the run that finishes them, or at once when there is none. A run that fails
+makes the next one whole, held to its pace (the loop's interval, doubling up to SWEEP_EVERY), and stamps nothing
+meanwhile.
 
 **Warm and fresh** (E7: fresh against every write completed before the run). On the loop's thread the caches the
 rows cross are each read against their file: the spawn records and the exchange's tails by stat key (sminos_spawned),
 registrations and seats by stat key, a project's log through the member layer after a read of its files by stat key
 (sminos.VIEW_SERVED, set around this producer's rows() alone: view_of's rule over those rows, so a moved file costs
-what moved, not the whole log), presence through the projection's session layer. Where the caller's project resolved
+what moved, not the whole log; a View drawn is kept for the run's later slices while no fact, presence or row
+moved and the project's generation holds, its files still read by stat key at each), presence through the
+projection's session layer. Where the caller's project resolved
 to is the loop's kept resolution, revalidated at its pass (E6's T1 inputs), as everywhere in `daemon run`.
 
 **Never delaying delivery.** The work runs in each batch after the turns, in slices of at most SLICE of the loop's
@@ -139,11 +145,15 @@ class Producer:
         self.requests = {}     # a started spawn request's path → (its spawner, the session it started)
         self.origins = {}      # session → the spawner its record or its published membership names
         self.owed = set()      # spawners whose rows are owed
+        self.known = None      # spawners(), kept until a request, an origin or a file comes or goes
+        self.uncovered = set()  # spawners with a row no local fact covers: the beat's
         self.whole = True      # every spawner owed (the beat, a failure, a fact any row reads)
         self.tries = 0         # failed runs in a row (the retry's pace)
         self.held = 0.0        # no run before this (epoch s): a failure's retry
         self.stamp_owed = False   # the beat fell: the mark stamped by the run that finishes its work
         self.passed = None     # epoch ms the producer was last current (the mark's `pass`)
+        self.views = {}        # (project id, titles) → (its member layer generation, the View served): kept across
+        #                        one run's slices while no fact, presence or row moved (served)
         self.stats = {"computed": 0, "writes": 0, "removed": 0, "failed": 0, "marks": 0, "lastMs": None,
                       "slices": 0, "cpuMs": 0.0}   # cpuMs: the loop thread's CPU in this producer's runs, in all
 
@@ -151,12 +161,14 @@ class Producer:
 
     def spawners(self):
         """Every session that may have rows: one a started request names, one an origin names, one with a file."""
-        return {s for s, _ in self.requests.values()} | set(self.origins.values()) | set(self.written)
+        if self.known is None:
+            self.known = {s for s, _ in self.requests.values()} | set(self.origins.values()) | set(self.written)
+        return self.known
 
     def _named(self, sid):
         """The spawners whose rows a change of `sid` can move."""
         out = set(self.by_session.get(sid, ()))
-        if sid in self.written or sid in self.origins.values() or any(s == sid for s, _ in self.requests.values()):
+        if sid in self.spawners():
             out.add(sid)
         return out
 
@@ -164,6 +176,7 @@ class Producer:
         return self.whole or bool(self.owed)
 
     def fact(self, cls, path):
+        self.views.clear()
         try:
             self._fact(cls, path)
         except Exception as e:  # noqa: BLE001 — never the loop's: what it named is the next run's, whole
@@ -192,12 +205,14 @@ class Producer:
             self.whole = True
 
     def presence(self, sids):
+        self.views.clear()
         for sid in sids:
             self.owed |= self._named(sid)
 
     def rows_moved(self, home, sids):
         """The member layer's rows of `sids` moved in a project's log (Logs.subscribe, inside its drain): a
         published membership whose origin names a spawner, and the spawners whose rows read them."""
+        self.views.clear()
         try:
             self._rows_moved(home, sids)
         except Exception as e:  # noqa: BLE001 — never the drain's: the next run is whole
@@ -222,6 +237,7 @@ class Producer:
         except (OSError, ValueError):
             pass
         before = self.requests.pop(path, None)
+        self.known = None
         if before is not None:
             self.owed.add(before[0])
         if not isinstance(rec, dict) or not isinstance(rec.get("session"), str):
@@ -239,6 +255,7 @@ class Producer:
 
     def origin(self, sid, spawner):
         before = self.origins.pop(sid, None)
+        self.known = None
         if before is not None:
             self.owed.add(before)
         if spawner is not None:
@@ -247,9 +264,9 @@ class Producer:
 
     def due(self, what):
         if what == "mark":
-            # The beat: every spawner's rows again (a remote row no local file announced), the mark stamped by
-            # the run that finishes them.
-            self.whole = True
+            # The beat: the rows of each spawner that shows one no local fact covers (a thread on another machine,
+            # a row from its request alone) again, the mark stamped by the run that finishes them.
+            self.owed |= self.uncovered
             self.stamp_owed = True
             self.loop.at(time.time() + self.mark_every, ("spawned", "mark"))
         elif what == "retry":
@@ -271,6 +288,7 @@ class Producer:
                     spawner = self.record_origin(name[:-len(".json")])
                     if spawner is not None:
                         self.origins[name[:-len(".json")]] = spawner
+                        self.known = None
             for home in list(self.loop.logs.projects):
                 self._rows_moved(home, list(self.loop.logs.info(home)))
         except Exception as e:  # noqa: BLE001 — never the loop's start: the beat reads the store again
@@ -304,7 +322,8 @@ class Producer:
         try:
             if self.whole:
                 self.whole = False
-                self.read_store()   # the beat's own look at the store, for a request no fact announced
+                self.views.clear()   # every row derived afresh
+                self.read_store()
                 try:
                     strays = {n[:-len(".json")] for n in os.listdir(status_dir()) if n.endswith(".json") and n != MARK}
                 except OSError:
@@ -331,6 +350,8 @@ class Producer:
             self.stats["cpuMs"] = round(self.stats["cpuMs"] + (time.thread_time() - cpu) * 1000, 3)
         self.tries, self.held = 0, 0.0
         self.stats["lastMs"] = round((time.monotonic() - began) * 1000, 2)
+        if not self.owed:
+            self.views.clear()   # kept within a run alone
         if not self.owed and (self.passed is None or self.stamp_owed):
             # Current now: the mark at once at the first run (a start's mods need not wait for the beat), and for
             # the beat, once its work is done.
@@ -344,15 +365,22 @@ class Producer:
         self.stats["computed"] += 1
         reads = {s} | {r["session"] for r in rows if r.get("session")}
         reads |= {t for spawner, t in self.requests.values() if spawner == s}
+        if any(not r.get("local") or r.get("state") is None for r in rows):
+            self.uncovered.add(s)
+        else:
+            self.uncovered.discard(s)
         self.index(s, reads, {r["thread"] for r in rows if r.get("thread")})
         if not rows:
-            self.written.pop(s, None)
+            if self.written.pop(s, None) is not None:
+                self.known = None
             if _unlink(spawner_path(s)):
                 self.stats["removed"] += 1
             return
         status = {"v": self.spawned.PROTOCOL, "session": s, "threads": rows}
         if self.written.get(s) != status:
             _write(spawner_path(s), {"v": PROTOCOL, "epoch": EPOCH, "spawner": s, "status": status})
+            if s not in self.written:
+                self.known = None
             self.written[s] = status
             self.stats["writes"] += 1
 
@@ -385,12 +413,18 @@ class Producer:
         logs = self.loop.logs
         if not logs.sync(project):
             return None
+        gen = logs.generation(project.home)
+        held = self.views.get((project.id, titles))
+        if held is not None and held[0] == gen:
+            return held[1]   # nothing moved since this run's last slice drew it: its files read again above
         info = logs.info(project.home)
         all_seats = sminos.seats()
         out, rows, retired, ended = sminos.view_parts(project, info, all_seats,
                                                       sminos.seats_by_session(project, all_seats),
                                                       sminos._local_sessions(project, all_seats), titles)
-        return sminos.View(out, rows, retired, self.members.ProjectedLog(logs, project), info, 0, ended)
+        view = sminos.View(out, rows, retired, self.members.ProjectedLog(logs, project), info, 0, ended)
+        self.views[(project.id, titles)] = (gen, view)
+        return view
 
     def stamp(self):
         """The mark: this producer current now."""

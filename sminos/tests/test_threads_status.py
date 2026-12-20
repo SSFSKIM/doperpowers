@@ -308,6 +308,54 @@ class Lifecycle(Rig):
         self.assertTrue(wait_for(lambda: (self.file(lead) or {}).get("epoch") == self.mark()["epoch"], 10))
 
 
+class Coverage(Rig):
+    extra = {"SMINOS_THREADS_MARK_EVERY": "1", "SMINOS_WAITER_INJECT": "1"}
+
+    def test_a_request_the_waiter_missed_is_found_by_the_coverage_pass(self):
+        """A request written while the waiter heard nothing (a watch that died silently): no beat recomputes a
+        local spawner, and the coverage pass (E6) finds the file, as it finds any write a hint missed."""
+        lead, _ = self.opened("lead", charge="leads")
+        worker, _ = self.opened("worker", charge="works")
+        projection = sminos.sibling_module("sminos_projection")
+        self.start_daemon()
+        os.makedirs(os.path.join(os.environ["SMINOS_HOME"], "spawns"), exist_ok=True)
+        time.sleep(0.5)
+        projection.send_inject("deaf", 3.0)
+        time.sleep(0.3)
+        self.spawn(lead, worker)
+        time.sleep(2.0)
+        self.assertIsNone(self.file(lead), "missed by the waiter, and no beat for a local spawner")
+        time.sleep(1.0)
+        projection.send_inject("sweep")
+        self.agrees(lead, seconds=10)
+
+
+class NoReconcile(unittest.TestCase):
+    def test_no_reconcile_is_the_calling_threads_own_and_nests(self):
+        """daemon run's loop reads a display's rows under no_reconcile while its side thread reconciles channels:
+        the flag is the thread's (sminos.reconciling)."""
+        import threading
+        seen = {}
+        inside, done = threading.Event(), threading.Event()
+
+        def other():
+            inside.wait(5)
+            seen["other"] = sminos.reconciling()
+            done.set()
+        t = threading.Thread(target=other)
+        t.start()
+        self.assertTrue(sminos.reconciling())
+        with sminos.no_reconcile():
+            with sminos.no_reconcile():
+                self.assertFalse(sminos.reconciling())
+            self.assertFalse(sminos.reconciling(), "nested: still inside the outer")
+            inside.set()
+            done.wait(5)
+        t.join(5)
+        self.assertTrue(seen["other"], "another thread still reconciles meanwhile")
+        self.assertTrue(sminos.reconciling())
+
+
 class TickLoop(Rig):
     def test_the_ticks_loop_withdraws_the_mark(self):
         lead, _ = self.opened("lead", charge="leads")
@@ -356,13 +404,13 @@ class ProducerSteps(unittest.TestCase):
         self.lead, self.worker = str(uuid.uuid4()), str(uuid.uuid4())
         self.loop = FakeLoop(live={self.lead})
         self.p = TS.Producer(self.loop)
-        self.calls, self.failing = [], False
+        self.calls, self.failing, self.rows_local = [], False, True
 
         def rows(caller, cwd=None):
             self.calls.append(caller)
             if self.failing:
                 raise OSError("no space")
-            return [{"session": self.worker, "thread": None, "state": "idle"}] \
+            return [{"session": self.worker, "thread": None, "state": "idle", "local": self.rows_local}] \
                 if any(s == caller for s, _ in self.p.requests.values()) else []
         self.p.spawned = mock.Mock(rows=rows, PROTOCOL=1, STORE="spawns")
 
@@ -374,16 +422,23 @@ class ProducerSteps(unittest.TestCase):
                                  "outcome": {"outcome": "started", "session": self.worker}})
         return path
 
-    def test_the_beat_finds_a_request_no_fact_announced(self):
-        """An older copy's daemon, or a lost fact: the beat's own look at the store makes the file."""
+    def test_the_beat_computes_only_a_spawner_with_a_row_no_local_fact_covers(self):
+        """The design session's ruling: a local row moves by facts (and the coverage pass); the beat recomputes a
+        spawner only while it shows a thread on another machine or a row from its request alone."""
+        self.write_request()
         self.p.begin()
-        self.assertIsNone(read(TS.spawner_path(self.lead, self.home)))
-        self.write_request()   # no fact
-        self.p.step()
-        self.assertIsNone(read(TS.spawner_path(self.lead, self.home)), "nothing owed, nothing computed")
+        self.calls.clear()
         self.p.due("mark")
         self.p.step()
-        self.assertEqual(read(TS.spawner_path(self.lead, self.home))["status"]["threads"][0]["session"], self.worker)
+        self.assertEqual(self.calls, [], "local rows alone: the beat computes nothing")
+        self.assertIsNotNone(read(TS.mark_path(self.home)), "and the mark is stamped all the same")
+        self.rows_local = False
+        self.p.presence({self.worker})
+        self.p.step()
+        self.calls.clear()
+        self.p.due("mark")
+        self.p.step()
+        self.assertEqual(self.calls, [self.lead], "a remote row: recomputed at each beat")
 
     def test_only_the_spawners_a_fact_names_are_computed(self):
         path = self.write_request()
