@@ -145,7 +145,7 @@ class Producer:
         self.stamp_owed = False   # the beat fell: the mark stamped by the run that finishes its work
         self.passed = None     # epoch ms the producer was last current (the mark's `pass`)
         self.stats = {"computed": 0, "writes": 0, "removed": 0, "failed": 0, "marks": 0, "lastMs": None,
-                      "slices": 0}
+                      "slices": 0, "cpuMs": 0.0}   # cpuMs: the loop thread's CPU in this producer's runs, in all
 
     # ------------------------------------------------ what moved
 
@@ -163,7 +163,14 @@ class Producer:
     def owed_now(self):
         return self.whole or bool(self.owed)
 
-    def fact(self, cls, path, kind="changed"):
+    def fact(self, cls, path):
+        try:
+            self._fact(cls, path)
+        except Exception as e:  # noqa: BLE001 — never the loop's: what it named is the next run's, whole
+            self.whole = True
+            sminos.daemon_log("daemon run: the threads status could not read a fact (%s): %r" % (path, e))
+
+    def _fact(self, cls, path):
         if cls == "spawn":
             self.request(path)
         elif cls == "log":
@@ -189,8 +196,15 @@ class Producer:
             self.owed |= self._named(sid)
 
     def rows_moved(self, home, sids):
-        """The member layer's rows of `sids` moved in a project's log (Logs.subscribe): a published membership
-        whose origin names a spawner, and the spawners whose rows read them."""
+        """The member layer's rows of `sids` moved in a project's log (Logs.subscribe, inside its drain): a
+        published membership whose origin names a spawner, and the spawners whose rows read them."""
+        try:
+            self._rows_moved(home, sids)
+        except Exception as e:  # noqa: BLE001 — never the drain's: the next run is whole
+            self.whole = True
+            sminos.daemon_log("daemon run: the threads status could not read moved rows: %r" % (e,))
+
+    def _rows_moved(self, home, sids):
         info = self.loop.logs.info(home)
         for sid in sids:
             r = info.get(sid) or {}
@@ -246,18 +260,21 @@ class Producer:
     def begin(self):
         """At the loop's start: the spawn store, the records' and the logs' origins read, every spawner's rows
         computed under this image's epoch, then the mark."""
-        self.read_store()
         try:
-            names = os.listdir(sminos.records_module().records_dir())
-        except OSError:
-            names = []
-        for name in names:
-            if name.endswith(".json") and sminos.UUID_RE.fullmatch(name[:-len(".json")]):
-                spawner = self.record_origin(name[:-len(".json")])
-                if spawner is not None:
-                    self.origins[name[:-len(".json")]] = spawner
-        for home in list(self.loop.logs.projects):
-            self.rows_moved(home, list(self.loop.logs.info(home)))
+            self.read_store()
+            try:
+                names = os.listdir(sminos.records_module().records_dir())
+            except OSError:
+                names = []
+            for name in names:
+                if name.endswith(".json") and sminos.UUID_RE.fullmatch(name[:-len(".json")]):
+                    spawner = self.record_origin(name[:-len(".json")])
+                    if spawner is not None:
+                        self.origins[name[:-len(".json")]] = spawner
+            for home in list(self.loop.logs.projects):
+                self._rows_moved(home, list(self.loop.logs.info(home)))
+        except Exception as e:  # noqa: BLE001 — never the loop's start: the beat reads the store again
+            sminos.daemon_log("daemon run: the threads status's origins were not read: %r" % (e,))
         self.whole = True
         self.step()
         self.loop.at(time.time() + self.mark_every, ("spawned", "mark"))
@@ -282,17 +299,17 @@ class Producer:
             return
         if time.time() < self.held:
             return
-        began = time.monotonic()
-        if self.whole:
-            self.whole = False
-            self.read_store()   # the beat's own look at the store, for a request no fact announced
-            try:
-                strays = {n[:-len(".json")] for n in os.listdir(status_dir()) if n.endswith(".json") and n != MARK}
-            except OSError:
-                strays = set()
-            self.owed |= self.spawners() | strays
+        began, cpu = time.monotonic(), time.thread_time()
         self.stats["slices"] += 1
         try:
+            if self.whole:
+                self.whole = False
+                self.read_store()   # the beat's own look at the store, for a request no fact announced
+                try:
+                    strays = {n[:-len(".json")] for n in os.listdir(status_dir()) if n.endswith(".json") and n != MARK}
+                except OSError:
+                    strays = set()
+                self.owed |= self.spawners() | strays
             sminos.VIEW_SERVED[:] = [self.served]
             with sminos.no_reconcile():
                 for s in sorted(self.owed):
@@ -311,6 +328,7 @@ class Producer:
             return
         finally:
             sminos.VIEW_SERVED[:] = []
+            self.stats["cpuMs"] = round(self.stats["cpuMs"] + (time.thread_time() - cpu) * 1000, 3)
         self.tries, self.held = 0, 0.0
         self.stats["lastMs"] = round((time.monotonic() - began) * 1000, 2)
         if not self.owed and (self.passed is None or self.stamp_owed):

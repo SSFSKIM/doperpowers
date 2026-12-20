@@ -1360,7 +1360,7 @@ class Loop:
         if self.tasks is not None:
             self.tasks.fact(cls, path)
         if self.spawned is not None:
-            self.spawned.fact(cls, path, f.kind)
+            self.spawned.fact(cls, path)
         if cls == "log":
             home = self.logs.project_of(path)
             if home is not None:
