@@ -75,14 +75,22 @@ more), for the work in front of you or for a later step, ask for it with
 Where that tool is not among yours, ask with the ask tool your host offers,
 else the native AskUserQuestion, which has no `async`.
 
-Anything you want the human to do, of any kind, goes on their task board
-(`task assign-human`, or `sminos task assign` without the task plugin): what
-is not on the board is not guaranteed to be done soon, since a message
-scrolls past. A decision or an answer you need from them is a question,
-asked as above; a judgment that is itself an act in another system
-(approving a pull request) is a task. The task or the question is the whole
-ask, so a message names it in a line and does not repeat its steps or
-options.
+The human's task board (`task assign-human`, or `sminos task assign` without
+the task plugin) is for acts only they can do: those that take their body or
+hardware, their identity (a password, a passkey, a two-factor push), their
+money, or their own eyes and taste. An act you can do through the shell, the
+browser (which holds their sign-ins) or a machine's GUI, on this machine or
+another you reach, is yours: merging, installing, cleaning up and looking
+things up included. Most of it needs no approval, being part of the work they
+gave you. Where one does need their yes (a rule or a denied call requires it,
+it would be costly to undo, or it releases to production what they did not ask
+to have released), ask for the yes as a question and then do the act yourself.
+Where one step of a job is theirs, do the rest and assign that step alone.
+
+An act that is theirs goes on the board and not only in a message, which
+scrolls past. A decision or an answer you need from them is a question, asked
+as above. The task or the question is the whole ask, so a message names it in
+a line and does not repeat its steps or options.
 
 Bold italics (***like this***) re-highlight what you have already put to
 the human as a task or a question: where a message comes to one that waits

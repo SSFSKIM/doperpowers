@@ -99,7 +99,7 @@ The `task` command (`task/`): tickets on a repository's GitHub board, and the ve
 | Skill | What it does |
 |---|---|
 | [`tickets`](../task/skills/tickets/SKILL.md) | The ticket board, a repository's backlog in its GitHub issues: what its labels, claims and record block mean, what the `task` verbs do and refuse, and what is trusted on a public board |
-| [`human-tasks`](../task/skills/human-tasks/SKILL.md) | The human's task board: where everything an agent wants the human to do goes, its classes, the verbs that assign and change one, and how what they did comes back |
+| [`human-tasks`](../task/skills/human-tasks/SKILL.md) | The human's task board: where an act only the human can do goes, its classes, the verbs that assign and change one, and how what they did comes back |
 
 ## to-human
 
