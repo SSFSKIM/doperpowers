@@ -27,7 +27,7 @@ never on by default.
 ## Progress
 
 - [ ] Owner approval of this spec (approved baseline commit).
-- [ ] Architectural spec review folded.
+- [x] (2026-12-21) Architectural spec review folded (adversarial-reviewer; sminos-dianosis on placement).
 - [ ] Store and verbs in sminos, `task mine` forwarding, compaction re-injection, nudge mod; whole-branch review.
 
 ## Design
@@ -50,11 +50,17 @@ matching sminos verb, and sminos owns the store and the thread resolution.
 - **Why not a ticket on the GitHub board:** in-flight work stays off the board
   (`task/skills/tickets/SKILL.md`), and a network round trip per checkbox is not lightweight.
 
-**One file per thread**, under `$SMINOS_HOME` (exact path left to the executor), never inside
-the human board's `tasks/state.json`.
+**The sminos side is its own verb family**, `sminos mine …`, not part of `sminos task …`.
+`sminos task` is the human's Task Board, and keeping the two apart keeps them distinct in help
+text and in agents' heads.
+
+**One file per thread**, at `$SMINOS_HOME/checklists/<thread>.json`, never inside the human
+board's `tasks/state.json`.
 - The checklist is private to its thread and shares nothing with the human board's door,
   outcomes or published types (`sminos/types/tasks/`). Folding it in would put every checkbox
   write under that board's lock and its versioned contract.
+- The directory stays outside the ones daemon run's projection watches (`_HOME_DIRS` in
+  `sminos_projection.py`). Otherwise every checkbox edit would wake the daemon's loop.
 - Writes take the file's own lock and replace it whole, as the human board does. Readers take
   no lock.
 
@@ -62,8 +68,36 @@ the human board's `tasks/state.json`.
 "move" is a move between projects, not machines (`moved_here` in
 `sminos/skills/sminos/scripts/sminos.py`).
 
-**Retention.** The file goes when its thread ends (retired, or the three-day rule for stopped
-threads), by the sweep sminos already runs for ended threads.
+**Who may write.** A write resolves the caller's session to the thread it is the **current,
+settled** occupant of (`sminos_threads.thread_of`, from `CLAUDE_CODE_SESSION_ID`). Each of the
+following is refused with an exit and a one-line reason, and nothing is written:
+- a provisional occupant, such as a background job that joined under its own id and has not yet
+  been absorbed into the thread it continues;
+- a former session of a thread;
+- a session with no thread, such as a member MAWS launched.
+
+The reason: a provisional thread's file would be orphaned or collide when the hand-off absorbs
+it (`sminos.py`'s absorption deletes the provisional record), and the next `done 1` would land
+on the other list's `#1`. Reads (`list`) need no settled occupant.
+
+There is no session-to-thread environment variable and no pointer file, because a hand-off
+changes a session's thread and a cached pointer goes stale. Each call resolves the thread
+afresh.
+
+**Retention follows the thread record, not its end.** An end is reversible: returning a session
+and refilling a seat lift the end on the same thread id.
+- A thread's file is kept as long as its thread record exists, ended or not.
+- The file is deleted only once the record is gone for good: purged, never merely ended or set
+  aside as an archived human thread whose session can come back.
+- The deleter is an hourly daemon duty beside `sweep_tasks` (`sminos_daemon.py`, via
+  `override_duty`), not a hook in `sminos_threads.finish`, whose path is intricate. A missed
+  purge costs at most an hour of a stale file.
+- The duty takes the file's lock and rechecks the record under it before deleting. An
+  unreadable record is never treated as a purge.
+- Ids are never reused within a file's life, so a transcript's old `done 1` cannot close new
+  work.
+
+**Other cases.**
 - A `/clear` starts a new thread (sminos's lifecycle), so it starts a new, empty list.
 - A subagent's calls write its session's thread's list, as a subagent's ticket claim is its
   session's.
@@ -76,8 +110,12 @@ task mine start N [N ...]                                  # pending -> in_progr
 task mine done N [N ...] [--note "..."]                    # -> done
 task mine drop N [N ...] [--note "..."]                    # -> dropped (no longer needed); never deleted
 task mine edit N [--subject "..."] [--note "..."]
-task mine list [--all] [@thread]                           # open items; --all adds done and dropped
+task mine list [--all] [--notes] [@thread]                 # open items; --all adds done and dropped
 ```
+
+`--notes` appends each item's note to its line as ` — <note>`. That is the only way to read a
+note, and it is how a checkpoint or a drop reason is recovered after a compaction or a
+hand-off. The re-injection (D3) prints no notes, so injected lines stay short.
 
 **Items.** An item is an integer id (per thread, never reused), a one-line subject, an optional
 one-line note, a status (`pending`, `in_progress`, `done`, `dropped`) and its times.
@@ -133,7 +171,29 @@ cost is a read of the thread's list when it might nudge. It nudges in two cases:
   This case nudges at most once per compaction segment.
 
 The second case is the only way the nudge reaches a session that has never used the list, so a
-light session that never compacts is never nudged.
+light session that never compacts is never nudged. A fresh occupant that inherits open items
+(for example after a seat fill) falls under the first case and can be nudged without having
+called `task mine` itself. That is intended: the open work is its thread's.
+
+**The counter and the eligibility belong to the active main conversation, not to the process.**
+- They are keyed by the session id the main loop is running. A `/clear` or an in-session
+  `/resume` reuses the process with another conversation, and must start from zero with no
+  compaction credited.
+- They count only the main loop's own tool calls. Subagents and internal forks
+  (`SMNS_INTERNAL`) don't count and are never nudged.
+- A nudge counts as spent only when it is attached to a result the main model will see. An
+  interrupted call, a denied call or a subagent's result does not spend the
+  once-per-compaction nudge. `ask.tsx`'s delivery rule is the precedent.
+- A cold restart of the process may forget the counter, but an in-process plugin reload keeps
+  it.
+
+**The nudge only names a command the session can run.** Before nudging, the mod confirms both:
+- a `task` CLI that has `mine` is on the PATH (the sminos plugin is standalone, and the
+  existing guide checks for the task plugin before naming its CLI);
+- the session is the settled occupant of a thread on this machine.
+
+An unavailable CLI, an unresolved thread, a timeout or a read error leaves it silent. A failure
+is never read as "the list is empty".
 
 **N defaults to 40** and an environment variable can change it. The native reminder's interval
 of about 10 calls produced 108 reminders in C5, and the model ignored most of them. 40 is a
@@ -163,13 +223,21 @@ A later UI can read the same store through `task mine list @thread`.
 ### Architectural notes (provisional)
 
 - `sminos` is under an event-driven redesign of its daemon, uplink and CLI (thread
-  `sminos-dianosis`, doperpowers). Check with it where the new verbs and the store belong
-  before writing them, so the checklist does not land on a CLI path being replaced.
+  `sminos-dianosis`, doperpowers). That redesign's M9 removes only rollback levers and polling
+  paths, so no verb family and no `$SMINOS_HOME` path used here collides with it (its answer of
+  2026-12-21).
 - `task` is Python 3.9 standard library only and imports nothing of sminos.
   `sminos_client.find()` is how it finds the CLI, and `human.py`'s forwarding is the pattern to
   copy. That includes passing the body through byte for byte and keeping sminos's exit codes.
-- Latency target: under 0.3 s for a `task mine` call. `sminos who` takes about 0.1 s here.
-  `task list --human` takes 1.6 s, so do not copy whatever makes that slow.
+- Latency target: under 0.3 s for a `task mine` call. On this Mac, importing sminos takes about
+  185 ms and `thread_of` about 99 ms (it scans the live thread records), so a cold process is
+  just over the target.
+  - The route under it is the thin path: add the `mine` verbs to `sminos_thin.VERBS`, so daemon
+    run's executor serves them from a child with sminos already imported, for about 40 ms plus
+    the lookup.
+  - That puts the verbs in E7's served set, so `test_thin.py`'s byte-for-byte case must cover
+    them. Tell the sminos daemon redesign's thread (`sminos-dianosis`) when it lands.
+  - `task list --human` takes 1.6 s, so don't copy its path.
 - The function-hook traps in `hooks/mods/CLAUDE.md` apply. One unmatched registration of an
   event per module: the nudge shares `tool.call` with other sminos mods, so it either takes a
   matcher (Bash and every tool, since it counts all of them) or folds into an existing
@@ -188,10 +256,14 @@ branch.
    ```
    `task mine done 1` followed by `task mine list` shows only `#2`, and `task mine list --all`
    shows both.
-2. **Kept by the thread.** A hand-off of the thread to a background job (a new session id for
-   the same thread) runs `task mine list` and gets the same open items. A test with sminos's
-   stand-in can show this: two session ids bound to one thread read one list, and a session of
-   another thread reads an empty one.
+2. **Kept by the thread, through a real hand-off.**
+   - Exercise the job-joins-first lifecycle (`sminos/tests/test_threads.py`'s hand-off case), not
+     only two static bindings.
+   - While the job is a provisional occupant, `task mine add` is refused with its one-line
+     reason and writes nothing.
+   - Once the job is absorbed, `task mine list` shows the predecessor's open items unchanged,
+     with notes readable by `--notes`, and `done 1` closes the predecessor's `#1`.
+   - A session of another thread reads an empty list.
 3. **Read-only for others.** From another thread, `task mine list @<first thread>` prints the
    first thread's open items, and `task mine done 2` there changes only the caller's own list.
 4. **Re-injection.** `/compact` in a session with open items brings the header and the open
@@ -203,11 +275,20 @@ branch.
    - A `task mine` call resets the count.
    - With no items and no compaction, 500 tool calls carry no nudge.
    - With no items after a compaction, exactly one nudge in that segment.
-6. **Cost.** `task mine list` returns in under 0.3 s (`time task mine list`). A session that
-   never calls `task mine` and never compacts has none of this feature's text in its context
-   beyond the one `task --help` line, if it reads that.
-7. **Retention.** When a thread is retired (or swept by the three-day rule), its checklist file
-   is gone after sminos's next sweep.
+   - After a `/clear` or in-session `/resume` that follows a compaction, the new conversation
+     gets no nudge.
+   - A subagent's result or an interrupted call at the threshold neither carries nor spends
+     the nudge.
+   - With no `task` CLI that has `mine`, or no settled thread, there is no nudge even after
+     compaction.
+6. **Cost.** `task mine list` returns in under 0.3 s (`time task mine list`, on the thin path).
+   A session whose thread has no items and that never compacts has none of this feature's text
+   in its context, beyond the one `task --help` line if it reads that.
+7. **Retention.**
+   - An ended thread whose session returns, or whose seat is refilled, finds its list and its
+     next id intact, both before and after the hourly duty has run.
+   - A purged thread's file is gone after the next hourly duty.
+   - A record that can't be read during the duty leaves the file in place.
 8. Existing gates stay green: `task/tests/run.sh`, sminos's tests, `tests/mods/run-mods-tests.sh`
    and the `mods-types` gate. Each changed plugin gets its version bump
    (`scripts/bump-version.sh --plugin task|sminos`).
