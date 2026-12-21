@@ -28,7 +28,10 @@ never on by default.
 
 - [ ] Owner approval of this spec (approved baseline commit).
 - [x] (2026-12-21) Architectural spec review folded (adversarial-reviewer; sminos-dianosis on placement).
-- [ ] Store and verbs in sminos, `task mine` forwarding, compaction re-injection, nudge mod; whole-branch review.
+- [x] (2026-12-21) Store and verbs in sminos (`sminos_mine.py`), `task mine` forwarding, compaction re-injection
+  (`smns-mine.sh`), nudge mod (`mine.tsx`), `mine` on the thin path, the hourly duty.
+- [x] (2026-12-21) Whole-branch review (medium) folded.
+- [ ] Pull request.
 
 ## Design
 
@@ -75,6 +78,16 @@ following is refused with an exit and a one-line reason, and nothing is written:
   been absorbed into the thread it continues;
 - a former session of a thread;
 - a session with no thread, such as a member MAWS launched.
+
+sminos has no predicate named "provisional"; the one this feature uses is
+`sminos_mine.provisional`: the session's own record is one an absorption could take
+(`sminos_threads.absorbable`), its process is a background job, the record is no older than the
+process (so a woken thread's own process is not provisional), and either another live thread's
+session hands the job on in its transcript (read every call, never aged out, since the
+reconciliation that absorbs it can come late) or the process is younger than `spawner_bound`
+(the bound sminos already waits for a spawn's child, here for a late hand-off record). Past that,
+a job no transcript names is a thread of its own. A thread with an open `advance` or `absorb`
+entry is unsettled too, and every write checks its occupant again under the file's lock.
 
 The reason: a provisional thread's file would be orphaned or collide when the hand-off absorbs
 it (`sminos.py`'s absorption deletes the provisional record), and the next `done 1` would land
@@ -188,8 +201,11 @@ called `task mine` itself. That is intended: the open work is its thread's.
   it.
 
 **The nudge only names a command the session can run.** Before nudging, the mod confirms both:
-- a `task` CLI that has `mine` is on the PATH (the sminos plugin is standalone, and the
-  existing guide checks for the task plugin before naming its CLI);
+- a `task` CLI that has `mine` is installed for the session (the sminos plugin is standalone).
+  This is the guide's check for the task plugin (`sminos.task_plugin_path`: the engine's
+  installed-plugins registry and `enabledPlugins`), plus `cli/mine.py` in that copy, read by
+  `sminos mine status`. A PATH lookup cannot stand in: a hook's or a mod's PATH is not the Bash
+  tool's, which alone carries the plugins' `bin/`;
 - the session is the settled occupant of a thread on this machine.
 
 An unavailable CLI, an unresolved thread, a timeout or a read error leaves it silent. A failure
@@ -299,4 +315,23 @@ then `doperpowers:review-code` at `medium` on the finished branch.
 
 ## Outcomes & Retrospective
 
-Pending.
+Built as designed (2026-12-21), on branch `task-mine`:
+- `sminos_mine.py` holds the store, the verbs, `remind` (D3), `status` (the nudge's read) and the
+  hourly duty (`sminos_daemon.sweep_checklists`, beside `sweep_tasks`); `mine` is on the thin
+  path. `task/cli/mine.py` forwards, reached through a fast path at the top of `main.py` that
+  loads none of the ticket board's modules. `smns-mine.sh` re-injects; `mine.tsx` nudges.
+- Measured: a served `sminos mine list` takes a median 0.071 s in a 31-thread test home
+  (0.141 s on today's path); `task`'s front adds about 0.04 s. On this Mac, with the installed
+  daemon still serving the older code, the branch's unserved `sminos mine list` takes 0.20 s and
+  `task mine list` 0.29 to 0.38 s on a loaded machine. Item 6's served figure on the real
+  machine waits for the plugins to be installed from the branch.
+- Settled in execution: what "provisional occupant" means (D1); that the nudge's CLI check is the
+  guide's installed-plugin check plus `mine` and a runnable `bin/task` (D4), since no hook or mod
+  can read the Bash tool's PATH; that `start` refuses a done or dropped item (no reopen verb).
+- The medium review found the writer's identity checked only before the lock, an open
+  absorption read as settled, and the age bound standing in for a late reconciliation; all three
+  are fixed and tested. Its call to restore the baseline's deletion at a thread's end was
+  dismissed: the retention rule here is the design session's revision after the architectural
+  review, not an execution change.
+- The nudge's timing is pinned by mod tests against a stand-in engine only; no live session has
+  exercised it (`tests/mods/live-*-check.py` would).
