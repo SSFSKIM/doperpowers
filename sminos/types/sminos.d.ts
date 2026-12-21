@@ -236,6 +236,18 @@ export type ReceiptReport =
 export type StoppedReceipt = { session: string; id: string; attempt: number; bodiless?: boolean }
 
 /**
+ * `mine`: the checklist nudge's count (hooks/mods/mine.tsx; the thread
+ * checklist spec's D4), kept so that the module that loads after a reload
+ * goes on counting. `session` is the main conversation it counts for (another
+ * id starts over), `count` the main loop's tool calls since the last
+ * `task mine` call or nudge, `compacted` that this conversation has been
+ * through a compaction, `nudged` that the current segment's nudge for an
+ * empty list was given. A cold restart forgets it. Only sminos writes or
+ * reads it.
+ */
+export type MineKept = { shape: 1; session: string; count: number; compacted: boolean; nudged: boolean }
+
+/**
  * `bridgeSeat` (hooks/mods/bridge.tsx): the tier sminos sits in, as the
  * bridge's own `state.get` hook answers the bridge's read of it, a hook
  * hearing a call another hook of its plugin makes. Never stored, and answered
@@ -243,6 +255,6 @@ export type StoppedReceipt = { session: string; id: string; attempt: number; bod
  */
 declare module 'claude-code' {
   interface PluginState {
-    sminos: { ask: AskSnapshot; btw: string[]; bridgeAsk: BridgeAskKept; media: MediaSnapshot; lane: LaneVerdictKept; launch: LaunchKept; mode: ModeKept; holder: HolderKept; bridgeSeat: Tier; sheet: SheetKept }
+    sminos: { ask: AskSnapshot; btw: string[]; bridgeAsk: BridgeAskKept; media: MediaSnapshot; lane: LaneVerdictKept; launch: LaunchKept; mode: ModeKept; holder: HolderKept; bridgeSeat: Tier; sheet: SheetKept; mine: MineKept }
   }
 }

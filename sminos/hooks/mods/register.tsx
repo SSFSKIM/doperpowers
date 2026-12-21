@@ -4,6 +4,7 @@ import { registerAddress } from './address'
 import { registerAsk, registerAskBand } from './ask'
 import { registerBackticks } from './backticks'
 import { registerBridge } from './bridge'
+import { registerMine } from './mine'
 import { registerName } from './name'
 import { registerSheet, registerSheetBand } from './sheet'
 import { registerTaskAttribution, registerTaskBand, registerTasks } from './tasks'
@@ -45,6 +46,8 @@ export function register(on: On) {
   registerTasks(on)
   registerThreads(on)
   registerAsk(on)
+  // Inside the ask, so a call the ask's latch refuses is not counted, and the ask's held answers ride beside the nudge.
+  registerMine(on)
   registerAddress(on)
   registerName(on)
 }
