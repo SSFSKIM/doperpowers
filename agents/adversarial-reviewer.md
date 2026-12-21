@@ -1,7 +1,7 @@
 ---
 name: adversarial-reviewer
 description: Challenge reviewer for a design, plan, spec, or change: tries to break confidence in it along a named focus. Read-only.
-model: astra
+model: opus
 effort: high
 autoCompactWindow: 483000
 color: red

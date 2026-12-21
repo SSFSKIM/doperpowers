@@ -37,7 +37,7 @@ Reread the spec with fresh eyes: contradictions, ambiguous binding commitments, 
 
 ## 3. Architectural spec review
 
-Report the committed spec path, then dispatch **one** focused independent spec review, routed by center of gravity: a technical or invariant-heavy spec goes to `doperpowers:adversarial-reviewer` with the spec path and its purpose; a design-heavy or still-open spec goes to a general-purpose subagent (`model: fable`) with brief context and the spec path.
+Report the committed spec path, then dispatch **one** focused independent spec review, routed by center of gravity: a technical or invariant-heavy spec goes to `doperpowers:adversarial-reviewer` with the spec path and its purpose; a design-heavy or still-open spec goes to a general-purpose subagent (`model: opus`) with brief context and the spec path.
 
 Scope the brief strictly to **binding commitments, invariants, failure modes, security/data-loss/concurrency hazards, cross-boundary contracts, acceptance-to-purpose coverage, codebase accuracy, and (where the spec phases work) phase seams and invalid intermediate states** — never omitted local implementation details or reversible mechanisms. Do not run a separate buildability review loop on execution sections.
 
