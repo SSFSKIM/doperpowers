@@ -153,12 +153,14 @@ class HandOffTest(MineCase):
         self.young(job)
         theirs = threads.thread_of(job)
         self.assertEqual((theirs["opened"], theirs["sessions"]), ("human", [job]), "the job's own record first")
-        code, out = self.mine(job, "add", "stray")
-        self.assertEqual(code, 3, out)
-        self.assertIn("not yet absorbed", out)
-        self.assertFalse(os.path.exists(self.file_of(theirs["thread"])), "nothing written for the job's own record")
-        self.assertEqual(self.ok(job, "status", "--session", job, "--json").strip(),
-                         json.dumps({"v": 1, "settled": False, "open": 0, "cli": False}))
+        # The bound as shipped (120 s): the suite's runner shortens the poll it is made of.
+        with mock.patch.dict(os.environ, {"SMINOS_UUID_POLL": "30", "SMINOS_POLL_INTERVAL": "2"}):
+            code, out = self.mine(job, "add", "stray")
+            self.assertEqual(code, 3, out)
+            self.assertIn("not yet absorbed", out)
+            self.assertFalse(os.path.exists(self.file_of(theirs["thread"])), "nothing written for the job's own record")
+            self.assertEqual(self.ok(job, "status", "--session", job, "--json").strip(),
+                             json.dumps({"v": 1, "settled": False, "open": 0, "cli": False}))
         # The engine's hand-off record, late; the old process exits; the reconciliation absorbs the job's record.
         self.handoff_transcript(old, job)
         self.end(oproc)
