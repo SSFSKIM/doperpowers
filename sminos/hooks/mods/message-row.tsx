@@ -162,7 +162,8 @@ export function sayOutcomes(targets: readonly string[], text: string, verdict: S
   }
   const reason = verdict === 'deny' ? refusalOf(text) : verdict === 'thrown' ? cut(text) || 'no answer' : undefined
   const outcomes = lines.flatMap((line) => /^[^:]+: (.+)$/.exec(line)?.[1] ?? [])
-  const sent = outcomes.filter((outcome) => outcome === 'sent').length
+  // `sent (delivered by a concurrent delivery)`: a push another deliverer made, its frame seen in the conversation.
+  const sent = outcomes.filter((outcome) => outcome === 'sent' || outcome.startsWith('sent (')).length
   const unconfirmed = outcomes.filter((outcome) => FAILED_STATUS.test(outcome)).length
   const out: Recipient[] = targets.map((raw, at) => {
     const { match: _match, special, ...recipient } = addressed(raw)
@@ -240,7 +241,7 @@ export function reportOutcomes(targets: readonly string[], report: SayReport): R
     const entry = report.recipients[at]!
     const status = entry.status ?? `not sent: ${entry.reason ?? 'nothing was said of it'}`
     // The CLI's `failed` is what makes its exit partial; a row also marks what the sender cannot count on that the
-    // exit lets pass (taken by another delivery, `not in <alias>'s conversation yet`), as a row read from text does.
+    // exit lets pass (taken by another delivery, `not found in <alias>'s conversation yet`), as a row read from text does.
     const isFailed = entry.failed || FAILED_STATUS.test(status)
     return { ...reportRecipient(raw, entry), status: cut(status), ...(isFailed && { isFailed: true as const }) }
   })

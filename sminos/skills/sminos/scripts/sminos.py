@@ -4720,7 +4720,7 @@ def settled_already(project, session, writer, seq):
 DELIVERED_ELSEWHERE = "delivered by a concurrent delivery"
 # Said as what is known, not as "could not be confirmed", which senders read as "may not have arrived" and sent their
 # message again: a frame landing late is the common case, and a resend then arrives as a second copy.
-SETTLED_UNSEEN = "taken by another delivery, not in %s's conversation yet (it can land late, or that delivery held " \
+SETTLED_UNSEEN = "taken by another delivery, not found in %s's conversation yet (it can land late, or that delivery held " \
     "it or found the session stopped); no deliverer owes it now, so a resend is a second copy if this one lands"
 # How long a sender looks again for a frame another deliverer settled: that deliverer marks it settled once its push
 # is answered, and the engine writes the row a moment later. One window per call (main resets it), shared by every
