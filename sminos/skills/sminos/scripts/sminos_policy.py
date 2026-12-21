@@ -147,12 +147,14 @@ def plugin_installs():
     """Where the engine installs plugins on this machine: `plugins/` of the
     default config dir and of each config dir a session's hook recorded,
     each as written and as it resolves (a `plugins` that is a link
-    included). Resolved once for a set of dirs: asked on every tick."""
+    included). Resolved once for a set of dirs: asked on every tick. A
+    root in a protected folder (sminos.withheld) is not resolved: it is held
+    as written alone."""
     dirs = tuple(sorted({sminos.config_dir({})} | {d for d in sminos.recorded_config_dirs().values() if d}))
     held = _INSTALLS.get(dirs)
     if held is None:
         roots = [os.path.join(os.path.abspath(d), "plugins") for d in dirs]
-        held = list(dict.fromkeys(roots + [os.path.realpath(r) for r in roots]))
+        held = list(dict.fromkeys(roots + [os.path.realpath(r) for r in roots if not sminos.withheld(r)]))
         _INSTALLS.clear()
         _INSTALLS[dirs] = held
     return held

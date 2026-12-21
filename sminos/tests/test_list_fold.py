@@ -97,8 +97,10 @@ class ListFold(unittest.TestCase):
             self.assertEqual({row["state"] for row in rows}, {"stopped", "retired", "gone", "vacant"})
 
     def test_the_keyword_list_shares_fold_options(self):
-        self.assertNotIn("stopped-seat", self.cli("list", "--org", "stopped-seat"))
-        self.assertIn("stopped-seat", self.cli("list", "--org", "stopped-seat", "--stopped"))
+        folded = self.cli("list", "--org", "stopped-seat")
+        self.assertNotIn("stopped-seat [", folded)   # no row: the line says none is shown, naming the words
+        self.assertTrue(folded.startswith('(no member shown matches "stopped-seat")\n+1 hidden'), folded)
+        self.assertIn("stopped-seat [", self.cli("list", "--org", "stopped-seat", "--stopped"))
 
     def test_visibility_options_do_not_widen_default_scope(self):
         for command in ("list", "chart"):

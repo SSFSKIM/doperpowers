@@ -231,6 +231,10 @@ class PluginInstalls(unittest.TestCase):
     """A directory under the engine's plugins/ (a marketplace clone, as a daemon run from one roots its project
     there) is no checkout a spawn may run in: an update replaces it whole."""
 
+    @classmethod
+    def setUpClass(cls):
+        Declared.setUpClass()   # enrolled, as declared locations need, when this class runs alone
+
     def test_a_project_rooted_in_a_marketplace_clone_offers_no_checkout_there(self):
         pid = "7a1c0e55-0000-4000-8000-00000000c10e"
         clone = os.path.join(os.environ["HOME"], ".claude", "plugins", "marketplaces", "dp")
