@@ -622,6 +622,39 @@ describe('rows off the window', () => {
     expect(searches).toContainEqual(sessionPlaceArgs('s1', '/tmp/to-human-places.test'))
   })
 
+  test('at the foot, old hidden work waits for scrollback; the tail, fresh output and other surfaces do not', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    on('ui.render', (_, e) => ({ type: 'Text', children: [String((e.props as { text?: string }).text ?? e.component)] }))
+    const viewport = { columns: 100, rows: 12, isFullscreen: true }
+    const message = (requestId: string, text: string, surface: 'terminal' | 'desktop' = 'terminal') =>
+      $.ui.mount({ plugin: PLUGIN, surface, viewport, component: 'AssistantMessage', requestId, props: { text, isFirstOfReply: true } })
+    await message('first', '<message>First.</message>')
+    const head = await message('head', 'Old run.')
+    const inside = await message('inside', 'Old notes.')
+    const desktop = await message('inside', 'Old notes.', 'desktop')
+    await message('second', '<message>Second.</message>')
+    for (let i = 0; i < viewport.rows; i++) await message('row' + i, 'More notes.')
+    const tail = await message('tail', 'Latest notes.')
+    const props = {
+      hasSurvey: false, isWorking: false, isCollapsed: false, maxRows: 5, bodyColumns: 80,
+      scroll: { offset: 0, bodyRows: 5 }, view: { isScrolledBack: false },
+    }
+    const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', viewport, component: 'AbovePrompt', props })
+    await band.press({ key: 'to-human-mode' })
+    expect(await head.find({ type: 'Text', text: 'Old run.' })).toBeDefined()
+    expect(await inside.find({ type: 'Text', text: 'Old notes.' })).toBeUndefined()
+    expect(await desktop.find({ type: 'Text', text: 'Old notes.' })).toBeDefined()
+    expect(await tail.find({ type: 'Text', text: 'Latest notes.' })).toBeDefined()
+    const fresh = await message('fresh', 'Arrived during full view.')
+    expect(await fresh.find({ type: 'Text', text: 'Arrived during full view.' })).toBeDefined()
+    await band.redraw({ ...props, view: { isScrolledBack: true } })
+    expect(await inside.find({ type: 'Text', text: 'Old notes.' })).toBeDefined()
+    await band.press({ key: 'to-human-mode' })
+    expect(await head.find({ type: 'Button', text: 'working record' })).toBeDefined()
+    expect(await inside.find({ type: 'Text', text: 'Old notes.' })).toBeUndefined()
+  })
+
   // The kit's mounted rows do not say where the transcript scrolls, so the
   // hooks are called as the engine would call them.
   test("a fold brings the run's first row into view only when its top is out of the window, by the requestId it draws under", async () => {
