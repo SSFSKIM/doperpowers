@@ -24727,7 +24727,7 @@ def guide_text(session, launch, source="", title="", tools=False):
         "Use your sminos tools to coordinate (no Bash quoting needed):",
         '  MessageAgent    replaces SendMessage ({ to, message }): local ("parent", "main", subagent id/name),'
         ' cross-session ("@alias", "@project/short", "@channel/alias", "@project/<uuid>.<agent>", or array),'
-        ' broadcast ("@all", "@<channel-or-project>/all", "@here", "@org"), or passive log ("@log", "@<channel>/log").'
+        ' or broadcast ("@all", "@<channel-or-project>/all", "@here", "@org").'
         ' Reply to incoming peer frames with MessageAgent({ to: "<@tag>", message: "..." }).',
         "  SpawnThread     (deferred) spawns a persistent agent thread on the machine of your choice (optional name,"
         " host, cwd, channel, model, effort).",
@@ -24747,12 +24747,10 @@ def guide_text(session, launch, source="", title="", tools=False):
         "  %s list --subagents   your subagents (--done N: finished ones, resumed by SendMessage to the agentId);"
         " these two replace ListAgents: use them instead" % cli,
         "  %s who <commit|PR> the session a commit or PR names in its Sminos-Session line, and how to reach it" % cli,
-        '  %s say --log "..."   recorded in your project\'s log; wakes no one:'
-        " status nobody must act on goes here" % cli,
         '  %s say --to @<short> "..."   reaches that session wherever it runs, as does @<project>/<alias>;'
         " a bare @alias reaches your project and the channels you are in (inline @tags work too)" % cli,
-        '  %s say --in <channel> --broadcast|--log "..."   said in a channel (or --to @<channel>/<alias>);'
-        " --broadcast reaches its live members, --log prompts no one.%s" % (cli, make),
+        '  %s say --in <channel> --broadcast "..."   said in a channel, to its live members'
+        " (or --to @<channel>/<alias>).%s" % (cli, make),
         '  %s say --broadcast --org|--project P|--machine M|--here "..."   wakes every live session list shows'
         " with the same flags (they combine) but you" % cli,
         "  %s say --to @<short> - <<'EOF'   the text on stdin, as written: for text with backticks, quotes, $ or"

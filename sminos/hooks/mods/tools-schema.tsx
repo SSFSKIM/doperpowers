@@ -50,11 +50,10 @@ export const MESSAGE_AGENT_SCHEMA = {
     to: {
       anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
       description:
-        'Recipient(s) or broadcast/log destination. ' +
+        'Recipient(s) or broadcast destination. ' +
         'Local (no "@"): "parent", "main", or a local subagent name/id or teammate name. ' +
         'Cross-session ("@"): @alias, @project/alias, @channel/alias, @short, or @project/<uuid>.<agentId> (array for multiple recipients). ' +
-        'Broadcast (single string, wakes live peers excluding self): "@all" (this project), "@<channel-or-project>/all", "@here" (this machine), "@org" (entire org). ' +
-        'Passive log note (single string, wakes no one): "@log" (this project) or "@<channel>/log".',
+        'Broadcast (single string, wakes live peers excluding self): "@all" (this project), "@<channel-or-project>/all", "@here" (this machine), "@org" (entire org).',
     },
     message: { type: 'string', description: 'Opaque message body (never scanned for @tags; safe for markdown, code, or leading @mentions).' },
   },
@@ -139,7 +138,7 @@ export const SMINOS_TOOL_ENTRIES: ToolInfo[] = [
   {
     name: MESSAGE_AGENT_TOOL,
     description:
-      'Send an opaque message to local subagents/teammates, peer sessions, broadcasts, or passive logs (replaces SendMessage; body is never scanned for @tags).',
+      'Send an opaque message to local subagents/teammates, peer sessions, or broadcasts (replaces SendMessage; body is never scanned for @tags).',
     mcp: false,
     inputSchema: MESSAGE_AGENT_SCHEMA as unknown as Record<string, unknown>,
     isConcurrencySafe: true,
@@ -237,7 +236,14 @@ export type SpecialDestination =
   | { kind: 'broadcast'; mode: 'named'; target: string }
   | { kind: 'log'; channel: string }
 
-/** Parse a single-string broadcast or passive-log destination in `to` (unquoted, without #short). */
+/**
+ * What a call to `@log` or `@<channel>/log` is refused with. These took a note into a log until 2026-12-22; no session
+ * reads a log, so it was a message to nobody. `parseSpecialDestination` knows them still, for the refusal and for old rows.
+ */
+export const logRefusal = (raw: string) =>
+  `MessageAgent: "${raw}" reaches no one, since no session reads a log. Message the sessions that need this, or write it in a document they read.`
+
+/** Parse a single-string broadcast destination in `to`, or one of the former log destinations (unquoted, without #short). */
 export function parseSpecialDestination(raw: string): SpecialDestination | null {
   if (!raw.startsWith('@') || raw.includes('"') || raw.includes('#')) {
     return null
@@ -281,8 +287,12 @@ export function validateSminosTarget(raw: string): string | null {
   if (hasUnquotedWhitespace(raw)) {
     return `MessageAgent: "${raw}" contains whitespace; pass multiple recipients as an array, e.g. to: ["@a", "@b"].`
   }
-  if (parseSpecialDestination(raw) !== null) {
-    return `MessageAgent: broadcast/log destination "${raw}" must be passed as a single \`to\` string, not inside a recipient array.`
+  const special = parseSpecialDestination(raw)
+  if (special?.kind === 'log') {
+    return logRefusal(raw)
+  }
+  if (special !== null) {
+    return `MessageAgent: broadcast destination "${raw}" must be passed as a single \`to\` string, not inside a recipient array.`
   }
   let name = raw.slice(1)
   const qualified = hasQualifier(raw)
@@ -314,7 +324,7 @@ export function validateSminosTarget(raw: string): string | null {
     return `MessageAgent: "${raw}" is a broadcast target; pass to: "@all" or "@<channel-or-project>/all" alone.`
   }
   if (qualified && !isQuoted && !hasShortPin && lowerName === 'log') {
-    return `MessageAgent: "${raw}" uses reserved /log; channel logs require an ASCII channel name (<=64 chars) as a single \`to\` string, or pin an individual recipient with #short or quotes.`
+    return `MessageAgent: "${raw}" uses reserved /log; pin an individual recipient of that name with #short or quotes.`
   }
   return null
 }

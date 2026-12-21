@@ -122,7 +122,7 @@ assert_equals "$named" "${named%%$'\n'*}
 assert_contains "$OUT" "  sminos say --to @<short> - <<'EOF'   the text on stdin, as written" "it names the stdin form for text a shell would change"
 assert_contains "$OUT" "  sminos list --subagents   your subagents (--done N: finished ones, resumed by SendMessage to the agentId); these two replace ListAgents: use them instead" \
   "it names the subagent view, and says the two replace ListAgents"
-for verb in "list" "--here" "--org" "list --subagents" "--done N" "replace ListAgents" "who <commit|PR>" 'say --log "..."' "wakes no one" 'say --to @<short> "..."' "@<project>/<alias>" \
+for verb in "list" "--here" "--org" "list --subagents" "--done N" "replace ListAgents" "who <commit|PR>" 'say --to @<short> "..."' "@<project>/<alias>" \
     "say --broadcast --org|--project P|--machine M|--here" "join <project>"; do
   assert_contains "$OUT" "$verb" "it names $verb"
 done
@@ -131,11 +131,10 @@ assert_contains "$first" "You are a thread: a member still when this process end
 assert_contains "$OUT" "a bare @alias reaches your project and the channels you are in" \
   "a bare tag is said to reach the project and the channels the session is in (CH2's M10)"
 assert_not_contains "$OUT" "reaches only your project" "never that a bare tag reaches only the project"
-assert_contains "$OUT" '  sminos say --in <channel> --broadcast|--log "..."   said in a channel (or --to @<channel>/<alias>)' \
-  "it names the channel modes and how to target one member"
+assert_contains "$OUT" '  sminos say --in <channel> --broadcast "..."   said in a channel, to its live members (or --to @<channel>/<alias>)' \
+  "it names how to reach a channel and one member of it"
 assert_not_contains "$OUT" '@<alias>|' "no quoted body offers alternatives a copy would keep as an invalid tag"
-assert_contains "$OUT" "--broadcast reaches its live members, --log prompts no one" \
-  "the guide distinguishes channel delivery from logging"
+assert_not_contains "$OUT" "--log" "and offers no note in a log, which no session reads"
 assert_contains "$OUT" '`sminos channel create <name>`, then `sminos channel add <name> <thread>...`, each thread as <project>/<alias> or its short' \
   "and how one is made, each command whole"
 assert_not_contains "$OUT" "Your thread is in the channel" "a thread in no channel is given no channel line"
@@ -153,7 +152,7 @@ PY
 guide "$(payload "$S1" "$STRAY" "$TX")"
 assert_contains "$(head -1 <<<"$OUT")" "new-7e [1a000001]" "a lane B session is still guided"
 assert_not_contains "$OUT" "You are a thread" "and is not told it is a thread"
-assert_contains "$OUT" '  sminos say --in <channel> --broadcast|--log "..."' "it may still say into a channel, as one not in it"
+assert_contains "$OUT" '  sminos say --in <channel> --broadcast "..."' "it may still say into a channel, as one not in it"
 assert_not_contains "$OUT" "channel create" "and is not offered to make one, which needs a thread (H10)"
 assert_not_contains "$OUT" "channel add" "nor to place threads in one"
 if [ -e "$T/rec.kept" ]; then mv "$T/rec.kept" "$REC"; else rm "$REC"; fi

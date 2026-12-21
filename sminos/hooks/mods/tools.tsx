@@ -12,6 +12,7 @@ import {
   STOP_THREAD_TOOL,
   TOOLS_MARK,
   formatSearchResult,
+  logRefusal,
   parseSpecialDestination,
   parseSubagentAddress,
   validateSminosTarget,
@@ -347,11 +348,10 @@ async function sminosHintForBareName($: EngineInterface, session: string, bareNa
     return ''
   }
   const lower = bareName.toLowerCase()
-  if (lower === 'all' || lower === 'here' || lower === 'org' || lower === 'log') {
-    const kind = lower === 'log' ? 'passive log note' : 'sminos broadcast'
-    return ` (for a ${kind}, retry MessageAgent with to: "@${lower}")`
+  if (lower === 'all' || lower === 'here' || lower === 'org') {
+    return ` (for a sminos broadcast, retry MessageAgent with to: "@${lower}")`
   }
-  if (!session) {
+  if (!session || lower === 'log') {
     return ''
   }
   try {
@@ -390,14 +390,14 @@ function sayResult(r: { exitCode: number; stdout: string; stderr: string }): { k
 }
 
 const SEND_MESSAGE_NOTE =
-  'For sminos @ addresses (a thread, a channel, a `[sminos chat …]` frame\'s reply tag), broadcasts and logs, use MessageAgent: SendMessage refuses them.'
+  'For sminos @ addresses (a thread, a channel, a `[sminos chat …]` frame\'s reply tag) and broadcasts, use MessageAgent: SendMessage refuses them.'
 /**
  * The refusal of a model's SendMessage to sminos recipients, naming the MessageAgent call to make instead: the engine's
  * SendMessage takes one local name. The recipients are given as MessageAgent takes them (a list as an array).
  */
 export function sendMessageRefusal(to: unknown): string {
   const parsed = jsonList(to) ?? (Array.isArray(to) ? to : undefined)
-  // A lone recipient is given as a string: MessageAgent takes a broadcast or log only so.
+  // A lone recipient is given as a string: MessageAgent takes a broadcast only so.
   const listed = parsed?.length === 1 ? String(parsed[0]).trim() : parsed
   const shown = JSON.stringify(listed ?? (typeof to === 'string' ? to.trim() : to))
   return `SendMessage reaches local agents only. Call MessageAgent with { to: ${shown}, message: <the same message> } instead.`
@@ -454,36 +454,27 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
     normalized.push(item.trim())
   }
 
-  // Single-string broadcast / passive-log destinations (`@all`, `@<ch-or-proj>/all`, `@here`, `@org`, `@log`, `@<ch>/log`).
+  // Single-string broadcast destinations (`@all`, `@<ch-or-proj>/all`, `@here`, `@org`); `@log` and `@<ch>/log` are refused.
   if (typeof to === 'string') {
     const special = parseSpecialDestination(normalized[0]!)
+    if (special?.kind === 'log') {
+      return { deny: logRefusal(normalized[0]!) }
+    }
     if (special !== null) {
       const session = await validSessionId($)
       if (!session) {
-        const what = special.kind === 'broadcast' ? 'broadcast' : 'log'
-        return { deny: `MessageAgent ${what} requires a valid sminos session UUID.` }
+        return { deny: 'MessageAgent broadcast requires a valid sminos session UUID.' }
       }
-      const argv = [cli($), 'say', '--require-session']
-      if (special.kind === 'log') {
-        argv.push('--log')
-        if (e.agentId !== undefined) {
-          argv.push('--from-agent', e.agentId)
-        }
-        if (special.channel !== '') {
-          argv.push(`--in=${special.channel}`)
-        }
-      } else {
-        argv.push('--broadcast')
-        if (e.agentId !== undefined) {
-          argv.push('--from-agent', e.agentId)
-        }
-        if (special.mode === 'org') {
-          argv.push('--org')
-        } else if (special.mode === 'here') {
-          argv.push('--here')
-        } else if (special.mode === 'named') {
-          argv.push(`--broadcast-in=${special.target}`)
-        }
+      const argv = [cli($), 'say', '--require-session', '--broadcast']
+      if (e.agentId !== undefined) {
+        argv.push('--from-agent', e.agentId)
+      }
+      if (special.mode === 'org') {
+        argv.push('--org')
+      } else if (special.mode === 'here') {
+        argv.push('--here')
+      } else if (special.mode === 'named') {
+        argv.push(`--broadcast-in=${special.target}`)
       }
       argv.push('--', '-')
       try {
@@ -497,9 +488,8 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
         return res.kind === 'deny' ? { deny: res.text } : { result: res.text }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        const effect = special.kind === 'broadcast' ? 'The broadcast may already have been delivered' : 'The note may already have been recorded'
         noteDelivery(e.tool_use_id, sayOutcomes([normalized[0]!], msg, 'thrown'), true)
-        return { result: `Outcome uncertain: ${msg}. ${effect}: sent again, it may arrive twice.` }
+        return { result: `Outcome uncertain: ${msg}. The broadcast may already have been delivered: sent again, it may arrive twice.` }
       }
     }
   }
@@ -868,7 +858,7 @@ export async function runStopThread($: EngineInterface, e: StopThreadInput) {
     ['org', 'here', 'all', 'log'].includes(target.toLowerCase()) ||
     parseSpecialDestination(target) !== null
   ) {
-    return { deny: `StopThread stops one thread, not a scope or broadcast/log destination (${target}).` }
+    return { deny: `StopThread stops one thread, not a scope or broadcast destination (${target}).` }
   }
   if (parseSubagentAddress(target) !== null) {
     return { deny: `StopThread stops threads, not subagents (${target}); use TaskStop for local subagents.` }
