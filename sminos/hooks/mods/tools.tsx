@@ -499,7 +499,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
         const msg = err instanceof Error ? err.message : String(err)
         const effect = special.kind === 'broadcast' ? 'The broadcast may already have been delivered' : 'The note may already have been recorded'
         noteDelivery(e.tool_use_id, sayOutcomes([normalized[0]!], msg, 'thrown'), true)
-        return { result: `Outcome uncertain: ${msg}. ${effect}. Inspect the log before retrying.` }
+        return { result: `Outcome uncertain: ${msg}. ${effect}: sent again, it may arrive twice.` }
       }
     }
   }

@@ -622,7 +622,7 @@ describe('MessageAgent', () => {
       expect('deny' in response).toBe(false)
       const result = okOf(response)
       expect(result).toMatch(/may .*?(recorded|delivered)/i)
-      expect(result).toMatch(/log before retry/i)
+      expect(result).toMatch(/may arrive twice/)
     })
   }
 

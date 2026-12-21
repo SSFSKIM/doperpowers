@@ -111,8 +111,8 @@ On an idle notice, down the VM when its work is done, or tell the person
 why it stays. Where the thread is held, ended or gone, the notice goes
 to its project's live sessions, or with none to the project's log; a VM
 without sminos only logs it on the host. The VM also copies each notice,
-where it can, into the channels its own view of the pools puts it in
-(`sminos chat <channel>`): addressed to no one, so a copy there is no
+where it can, into the channels its own view of the pools puts it in:
+addressed to no one, so a copy there is no
 sign the owner was told, and read by everyone who reads the channel,
 unpushed repositories included; downing the VM stays the owning
 thread's decision. `sminos channel show <channel>` shows what this Mac's

@@ -381,7 +381,7 @@ class ReplyRows(unittest.TestCase):
 
     def test_a_wake_naming_the_first_frame_of_a_batch_starts_the_reply_to_its_second(self):
         """One push carries every owed event of its writer, and the wake names the row's first frame line alone."""
-        chat = sminos.compose_chat_frame("proj", "testhost/human:3", "human", "@you", 0, "earlier words")
+        chat = sminos.compose_chat_frame("proj", "testhost/human:3", "human", "@you", "earlier words")
         batch = "%s\n\n%s" % (chat, self.FRAME)
         for name, before, wake in (("after a stop", [], inboxed(wake_text("stopped", chat.split("\n", 1)[0]))),
                                    ("as the turn ended", [said("theirs")],
@@ -1076,12 +1076,12 @@ class Round5(Verbs):
         b = self.chat(writer + "~" + "b" * 16, 1, "later words")
         self.assertEqual(sminos.event_ref(a), sminos.event_ref(b))
         self.noted(sid, [a, b])
-        self.append(sid, sminos.compose_chat_frame(self.p.name, sminos.event_ref(a), "bee", "@you", 0, a["text"]))
+        self.append(sid, sminos.compose_chat_frame(self.p.name, sminos.event_ref(a), "bee", "@you", a["text"]))
         self.assertTrue(sminos.frame_landed(self.p, sid, a))
         self.assertFalse(sminos.frame_landed(self.p, sid, b), "the same head with another text")
         c = self.chat(writer + "~" + "c" * 16, 1, "first words")
         self.noted(sid, [a, b, c])
-        self.append(sid, sminos.compose_chat_frame(self.p.name, sminos.event_ref(a), "bee", "@you", 0, a["text"]))
+        self.append(sid, sminos.compose_chat_frame(self.p.name, sminos.event_ref(a), "bee", "@you", a["text"]))
         self.assertFalse(sminos.frame_landed(self.p, sid, a), "a frame another event's would show the same")
 
 
@@ -1144,7 +1144,7 @@ class FrameBoundaries(Verbs):
     def test_a_chat_frame_is_evidence_only_where_a_push_puts_it(self):
         tid, sid = self.human_thread()
         e = self.chat("testhost/%s" % uuidlib.uuid4(), 3, "the words")
-        frame = sminos.compose_chat_frame(self.p.name, sminos.event_ref(e), "bee", "@you", 0, e["text"])
+        frame = sminos.compose_chat_frame(self.p.name, sminos.event_ref(e), "bee", "@you", e["text"])
         for name, row, counts in self.cases(frame):
             with self.subTest(row=name):
                 self.assertEqual(self.landed(sid, e, row), counts)
@@ -1197,7 +1197,7 @@ class SettledRelook(Verbs):
         self.addCleanup(sminos._SETTLE_BY.__setitem__, 0, None)
 
     def frame(self, e):
-        return inboxed(sminos.compose_chat_frame(self.p.name, sminos.event_ref(e), "bee", "@you", 0, e["text"]))
+        return inboxed(sminos.compose_chat_frame(self.p.name, sminos.event_ref(e), "bee", "@you", e["text"]))
 
     def test_a_frame_written_after_the_settlement_is_found_and_one_already_there_costs_no_wait(self):
         tid, sid = self.human_thread()

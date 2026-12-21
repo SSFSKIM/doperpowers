@@ -66,8 +66,8 @@ per writer, so two machines never write one file. With a `remote` in
 repository on a reachable host works) and no hub, `log/` is a git mirror
 of it, and members on the project's other machines appear in `list`
 with `@<machine>`. Without a daemon, a message reaches a local member
-only at the moment it is sent; one that failed waits for the recipient's
-next `chat`.
+only at the moment it is sent; one that failed is pushed with the next
+message sent to that member, or once a daemon runs.
 
 **The import is one-way.** The first sminos call on a machine imports
 the per-host family chats (`chats/<host-seat-id>.jsonl`) into their

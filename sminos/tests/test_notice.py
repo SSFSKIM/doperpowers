@@ -247,7 +247,7 @@ class Shown(Notices):
     def test_the_frames_first_line_names_the_notice_sender_and_one_ref(self):
         sid, _ = self.session()
         e = self.notice(sid, "devcloud on vm: idle 3d")
-        first = sminos.frame_of(self.p, e, sminos.log_read(self.p), sid, {}).split("\n", 1)[0]
+        first = sminos.frame_of(self.p, e).split("\n", 1)[0]
         m = re.fullmatch(r"\[sminos chat (\S+) (\S+) from devcloud@testhost → @you(?: \| unread \d+)?\]", first)
         self.assertIsNotNone(m, first)
         self.assertEqual(m.group(1), self.p.name)
@@ -258,7 +258,7 @@ class Shown(Notices):
         e = sminos.log_append(self.p, HUMAN, "human", **{"from": "human", "to": [{"session": sid, "alias": "x"}],
                                                          "text": "devcloud on vm: with an id", "notice": "devcloud",
                                                          "msg_id": "abc12345"})
-        frame = sminos.frame_of(self.p, e, sminos.log_read(self.p), sid, {})
+        frame = sminos.frame_of(self.p, e)
         self.assertTrue(frame.startswith("[sminos chat %s %s from devcloud@testhost → @you"
                                          % (self.p.name, sminos.event_ref(e))), frame)
         self.assertNotIn("[sminos message from", frame)
@@ -271,14 +271,14 @@ class Shown(Notices):
             self.assertTrue(sminos.frame_landed(self.p, sid, e), "the chat frame, found by its head and its text")
         self.assertEqual(seen, [(" %s from " % sminos.event_ref(e)).encode()], "looked for as a chat frame")
         unmarked = dict(e, notice="")
-        self.assertTrue(sminos.frame_of(self.p, unmarked, sminos.log_read(self.p), sid, {}).startswith(
+        self.assertTrue(sminos.frame_of(self.p, unmarked).startswith(
             "[sminos message from human id=abc12345]"), "an unmarked one keeps a send's frame")
 
     def test_the_label_follows_the_sender_as_sender_labels_gives_it(self):
         sid, _ = self.session()
         e = self.notice(sid, "with a label")
         with mock.patch.object(sminos, "sender_labels", lambda project: lambda x: " (unverified)"):
-            first = sminos.frame_of(self.p, e, sminos.log_read(self.p), sid, {}).split("\n", 1)[0]
+            first = sminos.frame_of(self.p, e).split("\n", 1)[0]
         self.assertTrue(first.startswith("[sminos chat %s %s from devcloud@testhost (unverified) → @you"
                                          % (self.p.name, sminos.event_ref(e))), first)
 
@@ -311,7 +311,7 @@ class LiveAlone(Notices):
         self.assertEqual(how, "sent")
         [e] = self.events("for whoever runs")
         self.assertEqual((e.get("wake"), e.get("addressed"), e["notice"]), (True, True, "tasks"))
-        first = sminos.frame_of(self.p, e, sminos.log_read(self.p), sid, {}).split("\n", 1)[0]
+        first = sminos.frame_of(self.p, e).split("\n", 1)[0]
         self.assertIn(" from tasks@testhost → @you", first)
         alias = e["to"][0]["alias"]
         self.assertEqual(sminos.target_label(e), "@" + alias)
@@ -327,7 +327,7 @@ class LiveAlone(Notices):
             with self.subTest(fields=fields):
                 e = dict(event(**{"wake": True, **fields}))
                 self.assertEqual(sminos.target_label(e), label)
-                frame = sminos.frame_of(self.p, e, [e], sid, {})
+                frame = sminos.frame_of(self.p, e)
                 self.assertIn(" → %s" % label, frame.split("\n", 1)[0])
 
     def test_say_notice_at_all_with_one_live_member_reads_at_all_as_before(self):
@@ -344,7 +344,7 @@ class LiveAlone(Notices):
                                  (True, [sid], None, program), "an unscoped notice for the live alone, to one")
                 self.assertNotIn("addressed", e, "no verb of say writes board_notice's mark")
                 self.assertEqual(sminos.target_label(e), "@all")
-                frame = sminos.frame_of(self.p, e, sminos.log_read(self.p), sid, {})
+                frame = sminos.frame_of(self.p, e)
                 self.assertIn(" → @all", frame.split("\n", 1)[0])
                 code, out = self.cli("chat", "-n", "5")
                 self.assertIn("%s@testhost → @all  @all %s" % (program, text), out)
@@ -364,7 +364,7 @@ class Route(Notices):
             self.addCleanup(p.stop)
 
     def push(self, sid, e, words):
-        frame = sminos.frame_of(self.p, e, sminos.log_read(self.p), sid, {})
+        frame = sminos.frame_of(self.p, e)
         control.push_live(sminos.peer_for_session(sid), sid, frame, e, self.p.id, words=words)
         return frame
 
@@ -397,7 +397,7 @@ class Route(Notices):
         sid = str(uuidlib.uuid4())
         received = self.terminal(sid)
         e = self.notice(sid, "devcloud on vm: with a receipt")
-        frame = sminos.frame_of(self.p, e, sminos.log_read(self.p), sid, {})
+        frame = sminos.frame_of(self.p, e)
         marker = sminos.holder_module().marker("a" * 24 + "." + "b" * 16, 1)
         control.push_live(sminos.peer_for_session(sid), sid, frame, e, self.p.id, words=True, marker=marker)
         [got] = self.received(received)

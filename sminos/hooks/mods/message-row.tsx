@@ -171,13 +171,13 @@ export function sayOutcomes(targets: readonly string[], text: string, verdict: S
     if (special === 'broadcast') {
       // What the lines say, each counted: a broadcast's run can exit clean beside an unconfirmed delivery, or not.
       const counted = [sent > 0 ? `sent to ${sent}` : undefined, unconfirmed > 0 ? `${unconfirmed} not confirmed` : undefined].filter((part) => part !== undefined).join(', ')
-      if (verdict === 'partial') return { ...recipient, status: sent > 0 ? `partly delivered (${counted}): check the log` : 'not delivered: check the log', isFailed: true }
+      if (verdict === 'partial') return { ...recipient, status: sent > 0 ? `partly delivered (${counted})` : 'not delivered', isFailed: true }
       if (counted !== '') return { ...recipient, status: counted, ...(unconfirmed > 0 && { isFailed: true as const }) }
       return verdict === 'ok' ? { ...recipient, status: 'recorded' } : recipient
     }
     if (special === 'log') {
       if (verdict === 'ok') return { ...recipient, status: 'noted' }
-      return verdict === 'partial' ? { ...recipient, status: 'may not be noted: check the log', isFailed: true } : recipient
+      return verdict === 'partial' ? { ...recipient, status: 'may not be noted', isFailed: true } : recipient
     }
     const line = take(at)
     return line === undefined ? recipient : { ...recipient, status: cut(line), ...(FAILED_STATUS.test(line) && { isFailed: true as const }) }

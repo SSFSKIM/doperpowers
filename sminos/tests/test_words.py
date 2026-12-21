@@ -473,7 +473,7 @@ class Label(Machine):
         self.p = self.project("hp", hub=True)
 
     def frame(self, e):
-        return sminos.frame_of(self.p, e, [e], S1, {}).split("\n")[0]
+        return sminos.frame_of(self.p, e).split("\n")[0]
 
     def say(self, seq, signer=MACHINE_K, owners=None):
         return self.arrive(self.p, OTHER, seq, kind="say", sender="peer", text="hello", signer=signer, owners=owners)
