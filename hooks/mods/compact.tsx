@@ -119,7 +119,7 @@ export function compactGuidance(threshold: number | undefined, gate: ContextGate
     `The harness compacts on its own ${own}, a backstop rather than the plan. When you face a moment you think is the right time to compact, compact with mcp__doperpowers__compact (alone, then end your turn), unasked and mid-turn included.`,
     `From ${n(gate.floor)} tokens on you see your context's size ${cadence}, as a line like ${example}: a reading, not a request; it needs no reply.`,
     '',
-    'A right time is a clean checkpoint your summary can carry the work across. Under ~350k, compact once the work at hand is done or little of substance remains; from 350k on, at any reasonable checkpoint.',
+    'A right time is a clean checkpoint your summary can carry the work across. Under ~300k, compact once the work at hand is done or little of substance remains; from 300k on, at any reasonable checkpoint.',
     'Not during an active design discussion whose state is the conversation itself (wait until written down), or while a question, decision, subagent, or job you need to judge is pending.',
     '',
     "Every compaction (manual or auto, main session or subagent) summarizes the conversation for your next self, so nothing needs saving beforehand: no note to yourself on disk, no state restated in the call's arguments.",
@@ -284,6 +284,16 @@ async function dueLine($: EngineInterface, tokens: number | undefined): Promise<
 }
 
 /**
+ * The transcript's mark of a context line the model was handed: a dim
+ * notice the model never reads and the to-human view cannot fold (no
+ * plugin's render hook sees a `$.ui.log` row), so the person sees where
+ * each line went in.
+ */
+export function markText(line: string): string {
+  return `compact · the model was told ${line}`
+}
+
+/**
  * Session start: registers the tool. Only a session with a person at the
  * prompt gets it: a headless (-p / SDK) session has no compactor a plugin
  * can call.
@@ -419,6 +429,8 @@ export function registerCompact(on: On) {
           const stored = await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: line }] } })
           if (stored.deny !== undefined) {
             $.ui.log(`compact: the context line was refused · ${stored.deny}`, { to: 'debug' })
+          } else {
+            $.ui.log(markText(line))
           }
         }
       } catch (error) {
@@ -477,7 +489,14 @@ export function registerCompact(on: On) {
     } catch (error) {
       $.ui.log(`compact: no context line on a prompt · ${message(error)}`, { to: 'debug' })
     }
-    return next(line === undefined ? e : { ...e, context: [...(e.context ?? []), line] })
+    if (line === undefined) {
+      return next(e)
+    }
+    const result = await next({ ...e, context: [...(e.context ?? []), line] })
+    if (result.drop === undefined) {
+      $.ui.log(markText(line))
+    }
+    return result
   }).catch((_, e, next) => next(e))
 
   // Guidance rides server instructions while the tool waits behind ToolSearch.
