@@ -45,10 +45,10 @@ Registered as `doperpowers:<name>` and dispatched by the skills above, or by the
 | [`reviewer-low`](../agents/reviewer-low.md) | sol, high | `review-code`'s low rung: a small, low-stakes diff |
 | [`reviewer-medium`](../agents/reviewer-medium.md) | astra, medium | The default rung for a focused diff |
 | [`reviewer-high`](../agents/reviewer-high.md) | astra, high | A focused diff whose stakes warrant the frontier model |
-| [`adversarial-reviewer`](../agents/adversarial-reviewer.md) | astra, high | Tries to break confidence in a design, spec or change along a named focus |
+| [`adversarial-reviewer`](../agents/adversarial-reviewer.md) | opus, high | Tries to break confidence in a design, spec or change along a named focus |
 | [`critique`](../agents/critique.md) | astra, high | Attacks a matured design and its reasoning, then debates the session until the disagreement converges |
 | [`plan-executor`](../agents/plan-executor.md) | opus, high | Autonomous track owner that runs a settled execspec spec (or composite child) on behalf of the design session, building directly and delegating bounded parallel or context-shielded workers as needed |
-| [`advisor`](../agents/advisor.md) | astra, high (or fable) | Independent frontier advisor consulted mid-work (after orientation before an approach crystallizes, before a costly or hard-to-reverse decision, when stuck, or when weighing a change of approach): reads the repository and primary sources directly and returns a clear recommendation |
+| [`advisor`](../agents/advisor.md) | astra, high (or opus) | Independent frontier advisor consulted mid-work (after orientation before an approach crystallizes, before a costly or hard-to-reverse decision, when stuck, or when weighing a change of approach): reads the repository and primary sources directly and returns a clear recommendation |
 
 `sol` and `astra` are another model family, served to its maintainer through a local gateway; elsewhere, change the `model:` lines in the agent definitions and the `LADDER` in [`review-code`'s panel workflow](../skills/review-code/workflows/code-review.js), which pins them itself (its `deriverModel`, `finderModel` and `verifierModel` arguments override a lane per call). Reviewers are read-only and cannot start a review of their own.
 
