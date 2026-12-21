@@ -1193,6 +1193,8 @@ class SettledRelook(Verbs):
         p = mock.patch.object(sminos, "SETTLE_LOOK_S", 0.6)
         p.start()
         self.addCleanup(p.stop)
+        sminos._SETTLE_BY[0] = None   # each test a call of its own, as main starts one
+        self.addCleanup(sminos._SETTLE_BY.__setitem__, 0, None)
 
     def frame(self, e):
         return inboxed(sminos.compose_chat_frame(self.p.name, sminos.event_ref(e), "bee", "@you", 0, e["text"]))
@@ -1222,13 +1224,41 @@ class SettledRelook(Verbs):
         t = time.monotonic()
         for sid in sids:
             self.assertEqual(sminos.settled_words(self.p, sid, e, "x"), (False, sminos.SETTLED_UNSEEN % "x"))
+        sminos.note_transcripts(sids[1:])   # another group of the same call, noted again before its appends
+        for sid in sids:
+            self.assertEqual(sminos.settled_words(self.p, sid, e, "x"), (False, sminos.SETTLED_UNSEEN % "x"))
         took = time.monotonic() - t
         self.assertGreaterEqual(took, 0.6)
-        self.assertLess(took, 1.2, "one window for the call, not one per recipient")
-        sminos.note_transcripts(sids)
+        self.assertLess(took, 1.2, "one window for the call, not one per recipient or group")
+        with mock.patch.object(sminos, "build_parser", side_effect=SystemExit(0)), \
+                mock.patch.object(sminos, "_PARSER", []):
+            with self.assertRaises(SystemExit):
+                sminos.main(["say", "x"])
         t = time.monotonic()
         sminos.settled_words(self.p, sids[0], e, "x")
         self.assertGreaterEqual(time.monotonic() - t, 0.6, "the next call gets a window of its own")
+
+    def test_a_late_frame_another_event_could_show_since_confirms_nothing(self):
+        """The probe is read off the log before the wait: a later event of another stream with the same reference
+        and words makes the frame one that cannot be told from the other's."""
+        tid, sid = self.human_thread()
+        writer = "testhost/%s" % uuidlib.uuid4()
+        a = self.chat(writer + "~" + "a" * 16, 1, "same words")
+        b = self.chat(writer + "~" + "b" * 16, 1, "same words")
+        events = [a]
+        self.noted(sid)
+        log = mock.patch.object(sminos, "log_read", lambda project, *x, **k: list(events))
+        log.start()
+        self.addCleanup(log.stop)
+
+        def later():
+            events.append(b)
+            with open(sminos.transcript_now(sid), "a") as f:
+                f.write(json.dumps(self.frame(b)) + "\n")
+        timer = threading.Timer(0.2, later)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        self.assertEqual(sminos.settled_words(self.p, sid, a, "x"), (False, sminos.SETTLED_UNSEEN % "x"))
 
 
 class WakePayload(unittest.TestCase):

@@ -4723,8 +4723,8 @@ DELIVERED_ELSEWHERE = "delivered by a concurrent delivery"
 SETTLED_UNSEEN = "taken by another delivery, not in %s's conversation yet (it can land late, or that delivery held " \
     "it or found the session stopped); no deliverer owes it now, so a resend is a second copy if this one lands"
 # How long a sender looks again for a frame another deliverer settled: that deliverer marks it settled once its push
-# is answered, and the engine writes the row a moment later. One window per call, shared by all its recipients
-# (settled_words), so an @all waits it at most once.
+# is answered, and the engine writes the row a moment later. One window per call (main resets it), shared by every
+# recipient of every group the call delivers to, so a call waits it at most once.
 SETTLE_LOOK_S = 1.5
 SETTLE_POLL_S = 0.05
 _SETTLE_BY = [None]
@@ -4739,9 +4739,7 @@ TRANSCRIPT_AT = {}
 def note_transcripts(sessions):
     """Note where each session's transcript ends now, just before this call
     appends a message for it (a stat of the indexed path; nothing read): a
-    process that sends again notes again, and gets its own re-look window
-    (settled_words)."""
-    _SETTLE_BY[0] = None
+    process that sends again notes again."""
     for session in sessions:
         path = transcript_path(session)
         try:
@@ -4878,22 +4876,24 @@ def settled_words(project, session, e, alias):
     and no absence of one. The settlement can come before the engine writes
     the frame's row, so a miss looks again until the call's one window
     (SETTLE_LOOK_S, from its first miss) ends: a found frame costs no wait,
-    and every recipient after the first waits only what is left of it."""
+    and every recipient after the first waits only what is left of it. A
+    late hit is judged again with the log as it is then (frame_landed): an
+    event appended meanwhile can make the frame one that cannot be told
+    from another's."""
     probe = frame_probe(project, e)
     if probe is None:
         return False, SETTLED_UNSEEN % alias
     if _transcript_holds(session, *probe):
         return True, DELIVERED_ELSEWHERE
-    now = time.monotonic()
-    if _SETTLE_BY[0] is None or now > _SETTLE_BY[0] + 30:   # a process that sends again later gets its own window
-        _SETTLE_BY[0] = now + SETTLE_LOOK_S
+    if _SETTLE_BY[0] is None:
+        _SETTLE_BY[0] = time.monotonic() + SETTLE_LOOK_S
     while True:
         left = _SETTLE_BY[0] - time.monotonic()
         if left <= 0:
             return False, SETTLED_UNSEEN % alias
         time.sleep(min(SETTLE_POLL_S, left))
         if _transcript_holds(session, *probe):
-            return True, DELIVERED_ELSEWHERE
+            return (True, DELIVERED_ELSEWHERE) if frame_landed(project, session, e) else (False, SETTLED_UNSEEN % alias)
 
 
 def settled_sent(project, session, e, alias):
@@ -26597,6 +26597,7 @@ def stdin_body(a):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    _SETTLE_BY[0] = None   # one re-look window per call, however many groups it delivers to (settled_words)
     head = argv[:argv.index("--")] if "--" in argv else argv
     if argv[:1] == ["task"] and ("-h" in head or "--help" in head):
         # A Task Board verb's help, ahead of the parser (argparse's REMAINDER takes no leading option) and of the
