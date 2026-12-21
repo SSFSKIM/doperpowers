@@ -277,7 +277,11 @@ window where client data, a setting or an experiment set one, as
 estimated locally, no request sent), less the 20k output reserve and 13k
 headroom: 867k on a 900k window, 467k on 500k, 167k on 200k. A window that
 cannot be read gives the size alone. The terminal draws neither form, and
-the to-human report view folds a plugin's note into nothing.
+the to-human report view folds a plugin's note into nothing, so each line
+handed over (an append not refused, a prompt not dropped) is marked for the
+person by a `$.ui.log` line, `compact · the model was told (context: …)`: a
+dim system notice the model never reads, which passes through no plugin's
+render hook, so the report view cannot fold it either.
 
 The gate is `CONTEXT_GATE`: floor 150k, step 50k; a jump past several
 marks is one line. The marks start over when a main-conversation

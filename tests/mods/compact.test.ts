@@ -103,7 +103,7 @@ describe('texts', () => {
       'The harness compacts on its own at about 967,000 tokens, a backstop rather than the plan. When you face a moment you think is the right time to compact, compact with mcp__doperpowers__compact (alone, then end your turn)',
     )
     expect(compactGuidance(undefined)).toContain("compacts on its own near the window's end")
-    expect(guidance).toContain('Under ~350k, compact once the work at hand is done or little of substance remains; from 350k on, at any reasonable checkpoint.')
+    expect(guidance).toContain('Under ~300k, compact once the work at hand is done or little of substance remains; from 300k on, at any reasonable checkpoint.')
     expect(guidance).toContain('Not during an active design discussion whose state is the conversation itself')
     // In the guidance, not only the description: the tool waits behind ToolSearch, and a note is written before it loads.
     expect(guidance).toContain('so nothing needs saving beforehand: no note to yourself on disk')
@@ -384,6 +384,11 @@ function harness(
     calls
       .filter((c) => c.op === 'session.append')
       .map((c) => (c.args as { message: { content: { text: string }[] } }).message.content.map((b) => b.text).join(''))
+  /** The marks the person sees in the transcript (`ui.log` lines not sent to the debug log). */
+  const marks = () =>
+    calls
+      .filter((c) => c.op === 'ui.log' && typeof c.args === 'string' && c.args.startsWith('compact · '))
+      .map((c) => c.args as string)
   const registered = () => calls.filter((c) => c.op === 'tool.register').map((c) => (c.args as { name: string }).name)
   /**
    * A prompt the person types at the terminal, over the turn `turnId` (none:
@@ -421,7 +426,7 @@ function harness(
   }
   const sessionCompact = (e: Record<string, unknown>, beneath: Record<string, unknown> = { messages: [], tokensBefore: 362_400, tokensAfter: 20_000 }) =>
     find('session.compact', e).handler($, e, async () => beneath) as Promise<Record<string, unknown>>
-  return { calls, call, begin, step, end, turn, enter, submitted, lines, typed, passed, prompt, attach, sessionCompact, mod, engine, settle, registered, state, queue, hooks }
+  return { calls, call, begin, step, end, turn, enter, submitted, lines, marks, typed, passed, prompt, attach, sessionCompact, mod, engine, settle, registered, state, queue, hooks }
 }
 
 describe('registerCompact', () => {
@@ -522,6 +527,7 @@ describe('registerCompact', () => {
     expect(h.lines()).toEqual(['(context: 152k/467k)', '(context: 312k/467k)'])
     const append = h.calls.find((c) => c.op === 'session.append')!.args
     expect(append).toEqual({ message: { type: 'user', content: [{ type: 'text', text: '(context: 152k/467k)' }] } })
+    expect(h.marks()).toEqual(['compact · the model was told (context: 152k/467k)', 'compact · the model was told (context: 312k/467k)'])
   })
 
   test("the step's own answer passes through untouched", async () => {
@@ -540,6 +546,7 @@ describe('registerCompact', () => {
     expect(await h.prompt(230_000, 'composer')).not.toHaveProperty('context')
     expect((await h.prompt(251_000, 'peer', 't')).context).toEqual(['(context: 251k/967k)'])
     expect(h.lines()).toEqual([])
+    expect(h.marks()).toEqual(['compact · the model was told (context: 205k/967k)', 'compact · the model was told (context: 251k/967k)'])
   })
 
   test("a prompt's own context from above is kept, the line after it", async () => {
