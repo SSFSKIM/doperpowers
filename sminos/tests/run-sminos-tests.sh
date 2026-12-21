@@ -677,6 +677,9 @@ run_suites_d() {
   else fail "the Task Board: the store, the door, the start line, the target and a /clear's pair (test_tasks.py)"; fi
   if "$SCRIPT_DIR/test-tasks-hook.sh"; then pass "the Task Board's SessionStart hook: printed first, marked after (test-tasks-hook.sh)"; else
     fail "the Task Board's SessionStart hook: printed first, marked after (test-tasks-hook.sh)"; fi
+  if python3 -B "$SCRIPT_DIR/test_mine.py"; then
+    pass "a thread's checklist: the verbs, whose list through a hand-off, another thread's read, the compaction's hook, the nudge's status, retention (test_mine.py)"
+  else fail "a thread's checklist: the verbs, whose list through a hand-off, another thread's read, the compaction's hook, the nudge's status, retention (test_mine.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_tasks_telling.py"; then
     pass "the Task Board telling the asker: the table, the notice, the tell, a due sending, the ended line, the hourly duty (test_tasks_telling.py)"
   else fail "the Task Board telling the asker: the table, the notice, the tell, a due sending, the ended line, the hourly duty (test_tasks_telling.py)"; fi

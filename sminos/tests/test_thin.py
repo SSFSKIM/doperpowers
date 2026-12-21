@@ -522,6 +522,28 @@ class ContextTest(Thin):
                     self.assertEqual((got[0], norm(got[1]), norm(got[2])), (today[0], norm(today[1]), norm(today[2])))
                     self.assertEqual(got[1].count("\n"), today[1].count("\n"))
 
+    def test_mine_is_served_and_byte_for_byte_today_s(self):
+        """`mine` (a thread's checklist, its spec's latency target) is on the served list: each form, a write's
+        refusal and another thread's read print and exit as today's path does, and a write served and one of
+        today's go to the one store."""
+        a, _ = self.opened("alpha", inbox=True)
+        b, _ = self.opened("beta", inbox=True)
+        self.start_daemon()
+        got = self.run_cli("mine", "add", "Port reader", "Write golden tests", sid=a)
+        self.assertTrue(self.last_trace().get("served"), self.traced())
+        self.assertEqual(got, (0, "#1 [pending] Port reader\n#2 [pending] Write golden tests\n", ""))
+        self.assertEqual(self.run_cli("mine", "start", "1", sid=a, thin=False)[:2], (0, "#1 [in_progress] Port reader\n"))
+        for argv, sid in ((("mine", "list"), a), (("mine", "list", "--all", "--notes"), a), (("mine", "list"), b),
+                          (("mine", "list", "@alpha"), b), (("mine", "done", "9"), a), (("mine", "add", "x"), None),
+                          (("mine", "--help"), a), (("mine", "bogus"), a),
+                          (("mine", "status", "--session", a, "--json"), None)):
+            with self.subTest(argv=argv, session=bool(sid)):
+                got = self.run_cli(*argv, sid=sid)
+                self.assertTrue(self.last_trace().get("served"), self.traced())
+                today = self.run_cli(*argv, sid=sid, thin=False)
+                self.assertEqual(got, today)
+        self.assertEqual(self.run_cli("mine", "add", "third", sid=a)[:2], (0, "#3 [pending] third\n"))
+
     def test_a_closed_stdin_is_the_childs_closed_stdin(self):
         """The caller's descriptors as they were before its socket took the lowest free number."""
         a, _ = self.opened("alpha", inbox=True)

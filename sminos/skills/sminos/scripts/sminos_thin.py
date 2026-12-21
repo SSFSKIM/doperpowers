@@ -1,7 +1,8 @@
 """sminos_thin — the CLI's own half of the thin path (the events spec's E7, M6:
 docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md).
 
-`sminos_cli.py` asks `call` first for the common verbs (VERBS). It imports
+`sminos_cli.py` asks `call` first for the common verbs (VERBS; `mine`, a thread's checklist, is there for its
+latency: the thread checklist spec's 0.3 s, docs/doperpowers/specs/2026-12-21-thread-checklist-design.md). It imports
 nothing of sminos.py: Python's startup and these few standard modules are
 the whole cost of a call that `daemon run`'s executor serves
 (sminos_executor). The executor runs today's verb, today's code, in the
@@ -46,7 +47,7 @@ import time
 
 PROTOCOL = 1
 SOCKET = "cli.sock"
-VERBS = ("say", "who", "list", "record")
+VERBS = ("say", "who", "list", "record", "mine")
 READY_WAIT = 2.0          # seconds for `ready`: past it the call is today's (the child acts on nothing before `go`)
 EXIT_UNKNOWN = 4          # sminos.EXIT_UNKNOWN
 LINE_MAX = 1 << 16       # an answer longer than this is no answer
