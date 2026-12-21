@@ -2,13 +2,22 @@
 destinations: tickets on a repository's GitHub board, and tasks on the
 human's board, which sminos keeps on the machine. A form of the human's board
 (`human.form`) is recognized first and run as `sminos task` (`human.py`);
-every other form is the ticket board's and goes through the parser here."""
-import argparse
-import json
-import pathlib
+every other form is the ticket board's and goes through the parser here.
+
+`task mine ...` (the thread's checklist, `mine.py`) is answered first of all,
+before the ticket board's modules are imported, to keep that call fast; it
+never reaches the parser."""
 import sys
 
 sys.dont_write_bytecode = True
+
+if __name__ == "__main__" and sys.argv[1:2] == ["mine"]:
+    import mine
+    sys.exit(mine.run(sys.argv[2:]))
+
+import argparse  # noqa: E402
+import json  # noqa: E402
+import pathlib  # noqa: E402
 
 import claiming  # noqa: E402
 import human  # noqa: E402
@@ -18,6 +27,8 @@ from common import FAILED, USAGE, Stop  # noqa: E402
 from github import GitHubError  # noqa: E402
 from record import ValueNotOneLine  # noqa: E402
 
+MINE_LINE = ("task mine: your thread's own checklist of long-horizon standing work (task mine --help); not for work a "
+             "spec, plan or PR already tracks.\n")
 PLUGIN = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -43,9 +54,9 @@ def issue_number(text):
 class Parser(argparse.ArgumentParser):
     def format_help(self):
         # `task --help` (and a bare `task`) opens with the human's board's help text, ahead of the ticket board's
-        # verbs (human.py's docstring says why); a verb's own help is its own.
+        # verbs (human.py's docstring says why), then the checklist's one line (mine.py); a verb's own help is its own.
         text = super().format_help()
-        return human.HELP + "\n" + text if self.prog == "task" else text
+        return human.HELP + "\n" + MINE_LINE + "\n" + text if self.prog == "task" else text
 
     def error(self, message):
         self.print_usage(sys.stderr)

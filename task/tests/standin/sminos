@@ -12,9 +12,10 @@ State ($TASK_SMINOS_STATE):
              every `sminos task <verb>` answers (nothing printed and exit 0 by
              default; "signal" ends it by that signal instead; "sleep" ends it
              that many seconds after it printed)
+  mine       the same, for every `sminos mine <verb>` (the thread's checklist)
 
 Each call is appended to $TASK_SMINOS_LOG as {"argv": [...], "session": ...};
-a `task` call also as "stdin": its standard input whole, base64.
+a `task` or `mine` call also as "stdin": its standard input whole, base64.
 """
 import base64
 import json
@@ -29,13 +30,13 @@ def main(argv):
     session = os.environ.get("CLAUDE_CODE_SESSION_ID")
     log = os.environ.get("TASK_SMINOS_LOG")
     entry = {"argv": argv, "session": session}
-    if argv[:1] == ["task"]:
+    if argv[:1] in (["task"], ["mine"]):
         entry["stdin"] = base64.b64encode(sys.stdin.buffer.read()).decode()
     if log:
         with open(log, "a") as f:
             f.write(json.dumps(entry) + "\n")
-    if argv[:1] == ["task"]:
-        answer = s.get("task", {})
+    if argv[:1] in (["task"], ["mine"]):
+        answer = s.get(argv[0], {})
         sys.stdout.write(answer.get("stdout", ""))
         sys.stderr.write(answer.get("stderr", ""))
         sys.stdout.flush()
