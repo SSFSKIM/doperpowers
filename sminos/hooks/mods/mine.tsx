@@ -30,9 +30,16 @@ import { runCli } from './run'
  * CLI with `mine` is there, and it has open items or the segment's nudge is
  * unspent (case 2, once per segment).
  *
- * **Spent only when seen.** A deny or a call the interrupt cut (`next.signal.aborted`)
- * leaves the count at N, so the next main call reads again and carries it
- * (ask.tsx's delivery rule). On a result the model sees, any other outcome —
+ * **One read at a time.** The engine runs a batch's calls concurrently, so the
+ * call that starts the read holds a claim (module memory, not kept): another
+ * main call past N meanwhile counts and starts none. A `task mine` reset, a
+ * compaction or another session id drops the claim, and an answer whose claim
+ * was dropped is discarded: it neither nudges nor touches the count.
+ *
+ * **Spent only when seen.** A deny or a call the interrupt cut (`next.signal.aborted`,
+ * checked again once the read answers, since it may take seconds after a quick
+ * call) releases the claim and leaves the count at N, so the next main call
+ * reads again and carries it (ask.tsx's delivery rule). On a result the model sees, any other outcome —
  * nothing to nudge, a failed or timed-out read, another shape — starts the count
  * over, so the read comes at most once per N calls; a failure never spends the
  * segment's nudge.
@@ -53,6 +60,8 @@ type Mine = {
   internal?: boolean
   every?: number
   home?: string
+  /** The threshold read in flight, by identity; dropped (undefined) by whatever invalidates its answer. */
+  claim?: object
 }
 
 let mine: Mine = {}
@@ -88,7 +97,10 @@ async function load($: EngineInterface) {
 /** The state for the conversation the main loop runs now: started over when its id is not the kept one. */
 async function current($: EngineInterface): Promise<MineKept> {
   const session = await $.session.id()
-  if (mine.kept === undefined || mine.kept.session !== session) mine.kept = freshKept(session)
+  if (mine.kept === undefined || mine.kept.session !== session) {
+    mine.kept = freshKept(session)
+    mine.claim = undefined
+  }
   return mine.kept
 }
 
@@ -108,28 +120,38 @@ async function readStatus($: EngineInterface, session: string): Promise<MineStat
   }
 }
 
-/** Before the call: count it, and at N start the read (none when nothing is to be read; boxed, so awaiting this does not wait for it). */
-async function before($: EngineInterface, e: { tool?: unknown; command?: unknown }): Promise<{ read: Promise<MineStatus | undefined> } | undefined> {
+type Claimed = { read: Promise<MineStatus | undefined>; claim: object; kept: MineKept }
+
+/** Before the call: count it, and at N claim and start the read (none when nothing is to be read or a read is claimed; boxed, so awaiting this does not wait for it). */
+async function before($: EngineInterface, e: { tool?: unknown; command?: unknown }): Promise<Claimed | undefined> {
   await load($)
   if (mine.internal) return undefined
   const kept = await current($)
   if (e.tool === 'Bash' && typeof e.command === 'string' && runsTaskMine(e.command)) {
     kept.count = 0
+    mine.claim = undefined
     save($)
     return undefined
   }
   kept.count += 1
-  if (kept.count < (mine.every ?? 40)) {
+  if (kept.count < (mine.every ?? 40) || mine.claim !== undefined) {
     save($)
     return undefined
   }
+  // Claimed before the check below awaits, so a concurrent call sees it.
+  const claim = {}
+  mine.claim = claim
   if (!segmentOpen(kept) && !(await $.fs.exists(`${mine.home}/checklists`).catch(() => true))) {
-    kept.count = 0
-    save($)
+    if (mine.claim === claim) {
+      mine.claim = undefined
+      kept.count = 0
+      save($)
+    }
     return undefined
   }
+  if (mine.claim !== claim) return undefined
   save($)
-  return { read: readStatus($, kept.session) }
+  return { read: readStatus($, kept.session), claim, kept }
 }
 
 /** The nudge (above): counts every main-loop call, carries the line on a result the model sees. */
@@ -137,16 +159,25 @@ export function registerMine(on: On) {
   // A matcher every call meets: the module's one unmatched tool.call is the ask's.
   on('tool.call', { tool: /^/ }, async ($, e, next) => {
     if (next.origin.plugin !== 'engine' || e.agentId !== undefined) return next(e)
-    let read: Promise<MineStatus | undefined> | undefined
+    let claimed: Claimed | undefined
     try {
-      read = (await before($, e as { tool?: unknown; command?: unknown }))?.read
+      claimed = await before($, e as { tool?: unknown; command?: unknown })
     } catch (error) {
       $.ui.log(`mine: the call was not counted: ${message(error)}`, { to: 'debug' })
     }
     const result = await next(e)
-    const kept = mine.kept
-    if (read === undefined || kept === undefined || result.deny !== undefined || next.signal.aborted) return result
-    const status = await read
+    if (claimed === undefined) return result
+    const { claim, kept } = claimed
+    // Not seen: the claim goes, the count stays at N for the next main call.
+    if (result.deny !== undefined || next.signal.aborted) {
+      if (mine.claim === claim) mine.claim = undefined
+      return result
+    }
+    const status = await claimed.read
+    if (mine.claim !== claim) return result
+    mine.claim = undefined
+    // The read may answer seconds after a quick call: an interrupt meanwhile is not seen either.
+    if (next.signal.aborted) return result
     if (status !== undefined && wantsNudge(status, kept)) {
       kept.count = 0
       if (status.open === 0) kept.nudged = true
@@ -168,6 +199,7 @@ export function registerMine(on: On) {
           kept.compacted = true
           kept.nudged = false
           kept.count = 0
+          mine.claim = undefined
           save($)
         }
       } catch (error) {

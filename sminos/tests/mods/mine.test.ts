@@ -65,7 +65,7 @@ function harness(options: { env?: Record<string, string>; store?: Map<string, un
   }
   /** One tool call through the mod's tool.call hook; what the model's loop would receive. */
   const order: string[] = []
-  const call = async (c: { tool?: string; command?: string; agentId?: string; plugin?: string; deny?: boolean; aborted?: boolean } = {}) => {
+  const call = async (c: { tool?: string; command?: string; agentId?: string; plugin?: string; deny?: boolean; aborted?: boolean; signal?: { aborted: boolean } } = {}) => {
     const hook = hooks.find((h) => h.event === 'tool.call')!
     const e: Record<string, unknown> = { tool: c.tool ?? (c.command === undefined ? 'Read' : 'Bash'), ...(c.command !== undefined && { command: c.command }), ...(c.agentId !== undefined && { agentId: c.agentId }) }
     const next = Object.assign(async () => {
@@ -73,7 +73,7 @@ function harness(options: { env?: Record<string, string>; store?: Map<string, un
       return c.deny ? { deny: 'refused' } : { result: 'ok' }
     }, {
       origin: { plugin: c.plugin ?? 'engine' },
-      signal: { aborted: c.aborted === true },
+      signal: c.signal ?? { aborted: c.aborted === true },
     })
     const result = (await hook.handler($, e, next)) as { context?: string[]; deny?: string }
     await settle()
@@ -207,6 +207,67 @@ describe('mine: the nudge (thread checklist spec, D4; acceptance 5)', () => {
     expect(await h.calls(1, { agentId: 'a1' })).toBe(0)
     expect(await h.calls(1)).toBe(1)
     expect(await h.calls(39)).toBe(0)
+  })
+
+  test('parallel main calls past N start one read and carry at most one nudge', async () => {
+    let open = () => undefined as void
+    const h = harness({ gate: new Promise<void>((resolve) => (open = resolve)) })
+    await h.calls(39)
+    const batch = [h.call(), h.call(), h.call()]
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    expect(h.runs).toHaveLength(1)
+    open()
+    expect((await Promise.all(batch)).map(h.nudged).reduce((a, b) => a + b)).toBe(1)
+    expect(await h.calls(39)).toBe(0)
+    expect(await h.calls(1)).toBe(1)
+    expect(h.runs).toHaveLength(2)
+  })
+
+  test('an answer that comes after a task mine reset or a compaction neither nudges nor touches the count', async () => {
+    for (const between of ['task mine', 'compaction'] as const) {
+      let open = () => undefined as void
+      const h = harness({ gate: new Promise<void>((resolve) => (open = resolve)) })
+      await h.calls(39)
+      const pending = h.call()
+      for (let i = 0; i < 20; i++) await Promise.resolve()
+      if (between === 'task mine') await h.call({ command: 'task mine list' })
+      else await h.compact()
+      await h.calls(5)
+      open()
+      expect([between, h.nudged(await pending)]).toEqual([between, 0])
+      // The count runs on from the reset: five calls already, 34 more to N.
+      expect([between, await h.calls(34)]).toEqual([between, 0])
+      expect([between, await h.calls(1)]).toEqual([between, 1])
+    }
+  })
+
+  test('an interrupt during the read neither carries nor spends it; the next main call does', async () => {
+    let open = () => undefined as void
+    const h = harness({ gate: new Promise<void>((resolve) => (open = resolve)) })
+    await h.calls(39)
+    const signal = { aborted: false }
+    const pending = h.call({ signal })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    signal.aborted = true
+    open()
+    expect(h.nudged(await pending)).toBe(0)
+    expect(await h.calls(1)).toBe(1)
+    expect(await h.calls(39)).toBe(0)
+  })
+
+  test('an interrupt during the read does not spend the segment\'s nudge', async () => {
+    let open = () => undefined as void
+    const h = harness({ checklists: false, answer: status({ open: 0 }), gate: new Promise<void>((resolve) => (open = resolve)) })
+    await h.compact()
+    await h.calls(39)
+    const signal = { aborted: false }
+    const pending = h.call({ signal })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    signal.aborted = true
+    open()
+    expect(h.nudged(await pending)).toBe(0)
+    expect(await h.calls(1)).toBe(1)
+    expect(await h.calls(100)).toBe(0)
   })
 
   test('the once-per-segment nudge is not spent by an interrupted call', async () => {
