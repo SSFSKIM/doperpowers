@@ -278,6 +278,9 @@ export function parseSpecialDestination(raw: string): SpecialDestination | null 
   return null
 }
 
+/** Whether `raw` is one of the former log destinations. */
+export const isLogDestination = (raw: string) => parseSpecialDestination(raw)?.kind === 'log'
+
 /** Validate one atomic --to recipient before any local member of a mixed batch gets the message. */
 export function validateSminosTarget(raw: string): string | null {
   const invalid = `MessageAgent: invalid recipient "${raw}"; expected @alias, @short, @project/alias, or @channel/alias.`

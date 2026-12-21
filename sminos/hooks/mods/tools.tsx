@@ -12,6 +12,7 @@ import {
   STOP_THREAD_TOOL,
   TOOLS_MARK,
   formatSearchResult,
+  isLogDestination,
   logRefusal,
   parseSpecialDestination,
   parseSubagentAddress,
@@ -393,12 +394,15 @@ const SEND_MESSAGE_NOTE =
   'For sminos @ addresses (a thread, a channel, a `[sminos chat …]` frame\'s reply tag) and broadcasts, use MessageAgent: SendMessage refuses them.'
 /**
  * The refusal of a model's SendMessage to sminos recipients, naming the MessageAgent call to make instead: the engine's
- * SendMessage takes one local name. The recipients are given as MessageAgent takes them (a list as an array).
+ * SendMessage takes one local name. The recipients are given as MessageAgent takes them (a list as an array). A former log
+ * destination among them, which MessageAgent refuses too, is answered with that refusal.
  */
 export function sendMessageRefusal(to: unknown): string {
   const parsed = jsonList(to) ?? (Array.isArray(to) ? to : undefined)
   // A lone recipient is given as a string: MessageAgent takes a broadcast only so.
   const listed = parsed?.length === 1 ? String(parsed[0]).trim() : parsed
+  const log = (parsed ?? [to]).map((t) => String(t).trim()).find(isLogDestination)
+  if (log !== undefined) return logRefusal(log)
   const shown = JSON.stringify(listed ?? (typeof to === 'string' ? to.trim() : to))
   return `SendMessage reaches local agents only. Call MessageAgent with { to: ${shown}, message: <the same message> } instead.`
 }
@@ -425,6 +429,7 @@ function unmarkedAddress(raw: string, agents: AgentInfo[]): string | undefined {
   if (!raw.includes('/')) return undefined
   const base = raw.replace(/\s+\[[a-z0-9]+\]$/i, '').trim()
   if (agents.some((a) => [a.id, a.teammateId, a.name].some((n) => n === raw || n === base))) return undefined
+  if (isLogDestination(`@${raw}`)) return logRefusal(`@${raw}`)
   return `MessageAgent: "${raw}" is no local agent; a session or channel address starts with @ (to: "@${raw}").`
 }
 

@@ -17,7 +17,7 @@ import {
   parseSubagentAddress,
   withSminosTools,
 } from '../../hooks/mods/tools-schema'
-import { registerTools, runAgentRegistry, runListEnv, runMessageAgent, runSearchThreads, runSpawnThread, runStopThread } from '../../hooks/mods/tools'
+import { registerTools, runAgentRegistry, runListEnv, runMessageAgent, runSearchThreads, runSpawnThread, runStopThread, sendMessageRefusal } from '../../hooks/mods/tools'
 import { messageView } from '../../hooks/mods/message-row'
 
 tier('user')
@@ -631,6 +631,12 @@ describe('MessageAgent', () => {
     }
     expect(runs.length).toBe(0)
     expect(calls.length).toBe(0)
+    // Nor is a call sent from one refusal to the other.
+    expect(denyOf(await runMessageAgent($, { to: 'ops/log', message: 'note' }))).toContain('reaches no one')
+    for (const to of ['@log', '@ops/log', ['@log'], '["@lead", "@ops/log"]']) {
+      expect(sendMessageRefusal(to)).toContain('reaches no one')
+    }
+    expect(sendMessageRefusal('@ops/all')).toContain('Call MessageAgent')
   })
 
   test('routes @all, @<channel-or-project>/all, @here and @org through `to` and handles partial vs zero-write exits', async () => {
