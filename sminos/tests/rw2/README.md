@@ -38,6 +38,26 @@ python3 -B peer.py --release-probe
   the remaining object is an X1 trial. Never pool it with hardware results.
   The release probe tests held debt and reacquisition by a synthetic B owner,
   not the app's idle timer. Use X2 for peer/open.
+- `peer_local.py` is a separate one-shot control for the ten local X1
+  sender-peer rows, **not** peer/open. Run `python3 -B peer_local.py` once
+  per attempt. Private JSON lines, one request at a time; add an integer
+  `id` to each, echoed with `ok`. Send `{op:"arm",version:"rw-x2.2",barrier}`
+  with the collection-qualified X1 slot; wait for `{ready:true,version,barrier}`.
+  Only `{op:"trigger",barrier}` releases it and returns `{trial}`. Send
+  `{op:"close"}` for cleanup before acknowledgement; EOF also cleans up.
+  A failed control invalidates setup; a non-ok **trial** is evidence.
+  Run `python3 -B test_peer_local.py` for scratch functional checks.
+
+  This uses a fresh actual daemon and local lifecycle authorities, not
+  self-RPC, an endpoint, or a hub. Jobs are scripted. Delivery follows
+  `say --to` through the daemon and real inboxes; bytes count the local
+  CLI socket and inbox frames. The held control explicitly halts an
+  approval-mode job and checks the daemon's hold and outstanding debt.
+  Wake starts from an eligible synthetic idle exit. Ordinary deliberate
+  halt still allows automatic wake instead of requiring explicit resume;
+  test that gap off clock. A push alone does not confirm entry. Lost-reply
+  discards the send result, restarts the sender and checks the same event
+  via chat after 2 s. Finding the request is not an entry receipt either.
 - The packed X1 export is data, not a second scenario definition. To reproduce
   it, set MAWS to a clean checkout at c4e72377e78ec5d6ce45005c25a7db243709f0f1:
 
@@ -161,3 +181,53 @@ paired driver to invoke the two controller commands above over private pipes.
    a fallback when paired peer/open fails.
    Select the exact returned listing over the requested native carrier and
    arm the peer/open barrier, not a second peer RPC. Close both controllers.
+
+## Two-producer peer RPC slots (private rw-x2.2 extension)
+
+One fresh pair per remote X1 `peer-rpc` slot, both on the same enrolled
+scratch org. This is not `peer.py`, a local control or a measurement by
+itself. Use the paired peer/open bindings above, with the target's exact
+checkout already declared through MAWS and the caller's membership
+replicated. All controls travel on the original private pipes. A failed
+precondition is not an X1 observation; never repeat an ambiguous action.
+
+- For measured spawn start with the caller alone. For the other four
+  actions prepare a seat then use target `peer` as above. For retire and
+  busy-query use the original five-field `spawnOn`. For stop and busy-stop
+  use `rpcSetupHalt` with those five fields and the exact slot's additional
+  `barrier`: those synthetic jobs need an already eligible auto ceiling.
+  The ordinary halt refuses a default-mode job because it cannot wake it.
+  No force, policy change or fallback. Query uses the original spawn claim.
+- Source `rpcPlan {barrier,caller}` returns a private `plan`. Check its
+  barrier, source and target refs, caller, project and seat against the
+  original bindings. Pass the whole object to target `rpcArm {plan}`.
+  Calibrate the actual carrier before contention; do not warm cold spawn
+  with the subject probe.
+- For busy only: source `rpcBusy {barrier}`, then target `rpcHeld {barrier}`.
+  Both acknowledge the barrier. An actual unrelated launch gates itself
+  for two seconds. Target `blockerLeadMs` measures from its receipt of that
+  launch to the start of the hold, rounded down on the same monotonic clock
+  (receipt ≤ admission ≤ hold start). Both it and `holdMs` are null outside
+  busy slots. Verify the foreground operation reached the same relay slot
+  during the hold; time spent starting the blocker isn't contention.
+- Source `rpcInvoke {barrier}` returns `sender,end,outcome,violations,seat`.
+  End the carrier observation there. Target `rpcFinish {barrier}` returns
+  `executor,outcome,violations,holdMs,blockerLeadMs,confirmedSeat`. The executor lacks
+  `wireBytes`; the harness supplies that and `probe`. Validate both independent
+  results, including incomplete timelines. The sender's `seat` and target's
+  `confirmedSeat` are each `{engine,alias}` only for a measured spawn proven
+  on that side, null otherwise. A lost reply can leave only the target's
+  proof. Compare both before attachment: never substitute the target's
+  seat for a missing or mismatched sender receipt. Attach the matching seat
+  on the target and verify the listing and replicated seat. A successful
+  retry counts only a query of the same claim on the same actors; the
+  carrier witness must still verify continuity. Keep the
+  60 s sender deadline even when settlement comes later. Allow 360 s for
+  `rpcFinish` (330 s observation plus audit) and 450 s for its outer
+  control including attachment. The plan, seats and gate times stay outside X1.
+  Close both producers, even on failure.
+
+Focused check: `python3 -B -m unittest test_rpc.Pair.test_busy_query`.
+The module connects two real supervised daemons over private stand-in
+endpoints and a serialized test door. It cannot establish relay behavior,
+calibration, hardware results or live agency.

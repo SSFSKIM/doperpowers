@@ -28,6 +28,10 @@ def main():
         if not (project and project.id == pin["project"] and not sminos.guessed(project)
                 and not sminos.not_carried(project, pin["identity"]["org"])):
             raise ValueError("wrong-target-project")
+        # Keep a synthetic seat alive across admission, the 60s sender
+        # window and a late executor audit. This is wake_engine's own
+        # normal backstop; explicit teardown still owns the job.
+        os.environ["WAKE_ENGINE_MAX_LIFE"] = "900"
         return launch(args, cwd, settings)
 
     sminos.run_claude_bg = guarded
