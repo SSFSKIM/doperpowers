@@ -31,7 +31,7 @@ never on by default.
 - [x] (2026-12-21) Store and verbs in sminos (`sminos_mine.py`), `task mine` forwarding, compaction re-injection
   (`smns-mine.sh`), nudge mod (`mine.tsx`), `mine` on the thin path, the hourly duty.
 - [x] (2026-12-21) Whole-branch review (medium) folded.
-- [ ] Pull request.
+- [x] (2026-12-21) Pull request: https://github.com/SSFSKIM/doperpowers/pull/943 (not merged).
 
 ## Design
 
