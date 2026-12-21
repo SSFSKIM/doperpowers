@@ -109,7 +109,9 @@ export function describeCompact(): string {
  */
 export function compactGuidance(threshold: number | undefined, gate: ContextGate = CONTEXT_GATE): string {
   const own = threshold === undefined ? "near the window's end" : `at about ${n(threshold)} tokens`
-  const example = contextLine(Math.max(gate.floor, 250_000), threshold)
+  // The example a mark the window can reach: 250k, or the first mark where 250k is past the threshold.
+  const sample = Math.max(gate.floor, 250_000)
+  const example = contextLine(threshold !== undefined && sample > threshold ? gate.floor : sample, threshold)
   const cadence = gate.step === 0 ? 'as it grows' : `at each ${n(gate.step)} more`
   return [
     'mcp__doperpowers__compact compacts your own context (main conversation only; subagents and forks cannot).',
@@ -452,7 +454,8 @@ export function registerCompact(on: On) {
   // the person never sees: the first request of the turn it starts (or of
   // the running turn it is delivered into) is where it lands. After a
   // compaction the engine has no figure until the next response, so the
-  // resume prompt and a prompt held over the compaction carry none.
+  // resume prompt and a prompt held over the compaction carry none, nor does
+  // one whose hold ran out while the compaction was still running.
   on('prompt.submit', { text: /^/ }, async ($, e, next) => {
     if (e.origin.kind === 'composer' && e.turnId !== undefined && held !== undefined) {
       const left = next.budget.remainingMs - HOLD_SPARE_MS
@@ -462,6 +465,11 @@ export function registerCompact(on: On) {
         ...(Number.isFinite(left) ? [new Promise<void>((resolve) => (timer = $.clock.after(Math.max(0, left), resolve)))] : []),
       ])
       timer?.cancel()
+    }
+    // A hold that ran out with the compaction still under way: the figure is
+    // the conversation's from before it, which the prompt will not run on.
+    if (held !== undefined) {
+      return next(e)
     }
     let line: string | undefined
     try {

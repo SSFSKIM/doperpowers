@@ -120,6 +120,8 @@ describe('texts', () => {
     expect(compactGuidance(undefined)).toContain('(context: 250k)')
     expect(compactGuidance(967_000, { floor: 0, step: 0 })).toContain("From 0 tokens on you see your context's size as it grows")
     expect(compactGuidance(967_000, { floor: 400_000, step: 50_000 })).toContain('(context: 400k/967k)')
+    // A window whose threshold is under 250k shows its first mark.
+    expect(compactGuidance(167_000)).toContain('(context: 150k/167k)')
   })
 
   test("the guidance takes the place of the engine's line under the plugin's heading, and only there", async () => {
@@ -392,9 +394,9 @@ function harness(
   const typed = (text: string, turnId?: string, remainingMs = 10_000) => {
     const e = { text, origin: { kind: 'composer' }, wait: false, ...(turnId !== undefined && { turnId }) }
     const next = Object.assign(
-      async (down: { text: string }) => {
+      async (down: { text: string; context?: string[] }) => {
         calls.push({ op: 'typed passed', args: down.text })
-        return { text: down.text, origin: e.origin }
+        return down
       },
       { budget: { ms: 10_000, remainingMs } },
     )
@@ -740,6 +742,23 @@ describe('registerCompact', () => {
     await held
     expect(h.passed()).toEqual(['a long final reply'])
     expect(h.calls.some((c) => c.op === 'session.compact')).toBe(false)
+  })
+
+  test('a prompt whose hold runs out while the compaction runs carries no line from before it', async () => {
+    let finish = () => {}
+    const h = harness({ tokens: 300_000, compact: () => new Promise((resolve) => (finish = () => resolve({ messages: [], tokensBefore: 300_000, tokensAfter: 20_000 }))) })
+    await h.mod.start(h.engine, start(true))
+    await h.begin()
+    await h.call({ tool: COMPACT, tool_use_id: 't1' })
+    const ending = h.end()
+    await h.settle()
+    expect(h.calls.some((c) => c.op === 'session.compact')).toBe(true)
+    // The hook's budget runs out with the compaction still under way, a mark due.
+    const held = (await h.typed('a long final reply', 't', HOLD_SPARE_MS + 50)) as { context?: string[] }
+    expect(h.passed()).toEqual(['a long final reply'])
+    expect(held).not.toHaveProperty('context')
+    finish()
+    await ending
   })
 
   test('a held prompt goes when the turn ends without an answer, and the request with it', async () => {
