@@ -1228,7 +1228,7 @@ class Words(WordsRig):
         # The fast path pushes nothing: it says the endpoint decides, or, when the uplink on the projection was
         # told of the append and had it asked and delivered before the verb looked again, that another settled it.
         self.assertTrue("rover: recorded; the endpoint decides its delivery" in r.stdout
-                        or "rover: settled by another delivery" in r.stdout, r.stdout)
+                        or "rover: taken by another delivery" in r.stdout, r.stdout)
         ep.wait(lambda f: f["t"] == "words?")
         wait_for(lambda: self.bridge)
         received = ep.frames()
