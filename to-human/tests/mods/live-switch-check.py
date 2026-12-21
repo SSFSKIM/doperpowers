@@ -39,7 +39,14 @@ def history(live, path):
         for turn in range(30, 40):
             row("user", f"Prompt {turn}")
             for i in range(40):
-                row("assistant", [dict(type="text", text=f"scratch-{turn}-{i} Working notes.")])
+                if live.args.mixed and i % 4 != 3:
+                    call = "toolu_" + str(uuid.uuid4())
+                    tool = "Bash" if i % 4 else "MessageAgent"
+                    args = dict(command="echo ok") if tool == "Bash" else dict(to="@peer", message=f"Peer note {turn}.{i}.")
+                    row("assistant", [dict(type="tool_use", id=call, name=tool, input=args)])
+                    row("user", [dict(type="tool_result", tool_use_id=call, content="ok", is_error=False)])
+                else:
+                    row("assistant", [dict(type="text", text=f"scratch-{turn}-{i} Working notes.")])
             call = "toolu_" + str(uuid.uuid4())
             row("assistant", [dict(type="tool_use", id=call, name="mcp__to-human__message",
                                    input=dict(text=f"Finished {turn}. **No issues** to report.", final=True))])
@@ -113,6 +120,11 @@ def check_switch(live):
     assert sorted(partial)[1] <= 2, f"report refills a message at a time: {partial}"
 
 
+def check_mixed(live):
+    live.args.mixed = True
+    check_switch(live)
+
+
 def check_anchor(live):
     resume(live)
     # A reader away from the bottom stays at the newest message they saw.
@@ -123,6 +135,21 @@ def check_anchor(live):
     assert earlier in settle(live, "report only")[-1][0], live.pane()
     click(live, "report only")
     assert earlier in settle(live, "full transcript")[-1][0], live.pane()
+
+
+def check_inside(live):
+    resume(live)
+    click(live, "full transcript")
+    settle(live, "report only")
+    for _ in range(12):
+        live.keys("PageUp")
+        frame = settle(live, "report only")[-1]
+        if not frame[0] and frame[1] and frame[1][-1].startswith("37-"):
+            break
+    assert not frame[0] and frame[1][-1].startswith("37-"), frame
+    click(live, "report only")
+    report = settle(live, "full transcript")[-1]
+    assert len(report[0]) >= 4 and "37" in report[0], report
 
 
 def check_resize(live):
@@ -165,12 +192,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--to-human", default=str(REPO / "to-human"))
     parser.add_argument("--keep", action="store_true")
-    checks = [check_switch, check_anchor, check_resize, check_scroll, check_export]
+    checks = [check_switch, check_mixed, check_anchor, check_inside, check_resize, check_scroll, check_export]
     parser.add_argument("case", nargs="?", choices=[fn.__name__[6:] for fn in checks])
     args = parser.parse_args()
     for check in checks:
         if args.case and check.__name__ != "check_" + args.case:
             continue
+        args.mixed = False
         session = RELOAD["Live"](args)
         try:
             check(session)

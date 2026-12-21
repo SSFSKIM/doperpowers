@@ -1055,6 +1055,28 @@ function olderInteriors(view: View, rows: number): Set<string> {
   return older
 }
 
+/**
+ * Keep the newest message whose end the person could see. Collapsing
+ * from inside a long run, keep its closing message instead (or its own
+ * button when there's none); otherwise the window can stay mostly empty
+ * where the run was.
+ */
+function switchAnchor(view: View, collapsing: boolean): string | undefined {
+  const { order, rowOf, shown } = view
+  const message = order.findLast((id) => {
+    const part = shown.get(id)
+    return rowOf.get(id) === 'marked' && part != null && part.last === part.of - 1
+  })
+  if (message !== undefined || !collapsing) return message
+  const record = order.findLast((id) => rowOf.get(id) === 'record' && shown.get(id) != null)
+  if (record === undefined) return undefined
+  const head = runStart(order, rowOf, record)
+  if (view.unfolded.has(head)) return undefined
+  const after = order[order.indexOf(runEnd(order, rowOf, record)) + 1]
+  if (after !== undefined && rowOf.get(after) === 'marked') return after
+  return view.requestIds.get(head) ?? head
+}
+
 /** A scroll, a larger window, ctrl+o and /export need more than the tail. */
 function revealHistory($: EngineInterface, view: View) {
   if (view.deferred.size === 0) return
@@ -1063,12 +1085,14 @@ function revealHistory($: EngineInterface, view: View) {
 }
 
 /** Notes where a row stood in the window as it drew (`View.shown`). */
-function note($: EngineInterface, view: View, id: string, props: { onScreen?: Shown; isExpanded?: boolean }, nonempty: boolean) {
+function note($: EngineInterface, view: View, id: string, e: { viewport?: { rows: number }; props: { onScreen?: Shown; isExpanded?: boolean } }, nonempty: boolean) {
+  const { props } = e
   if (nonempty) view.nonempty.add(id)
   else view.nonempty.delete(id)
-  // A height-only resize need not redraw the band. The positive-height
-  // rows re-entering the window tell us when more history is needed.
-  if (props.isExpanded || (props.onScreen != null && view.shown.get(id) === null)) revealHistory($, view)
+  // A height-only resize need not redraw the band. Rows crossing the
+  // edge report the new size. Visibility alone is not a scroll: a tool
+  // can briefly enter the window while the tail itself is expanding.
+  if (props.isExpanded || (e.viewport?.rows ?? 0) > view.footRows) revealHistory($, view)
   if (props.onScreen !== undefined) {
     view.shown.set(id, props.onScreen)
   }
@@ -1106,6 +1130,8 @@ export type View = {
   folded?: string
   /** Where each row stood in the window when it last drew, as its `onScreen` said; only the fullscreen transcript says. */
   shown: Map<string, Shown>
+  /** Main terminal height while following the bottom, zero otherwise. */
+  footRows: number
   /** Fold interiors outside the initial fullscreen window (olderInteriors). */
   deferred: Set<string>
   /** Rows known to occupy at least a line in full mode. */
@@ -1156,6 +1182,7 @@ export const newView = (isFolding: () => boolean): View => {
     requestIds: new Map(),
     heldBy: new Map(),
     shown: new Map(),
+    footRows: 0,
     deferred: new Set(),
     nonempty: new Set(),
     errors: new Set(),
@@ -2632,12 +2659,11 @@ export function registerToHuman(on: On) {
   const view = newView(() => hasSeenMark && !isFullTranscript)
   const { unfolded, isFolding } = view
   // From the band, not a button closure: either band site can draw it.
-  let footRows = 0
   let scrolledBack = false
 
   function isDeferred(e: RenderInput, id: string): boolean {
     return view.deferred.has(id) && e.surface === 'terminal' && e.viewport?.isFullscreen === true &&
-      !('isExpanded' in e.props && e.props.isExpanded) && !('onScreen' in e.props && e.props.onScreen != null)
+      !('isExpanded' in e.props && e.props.isExpanded)
   }
 
   // The messages the person was sent and which they have read (inbox.tsx), drawn on each message and in the band.
@@ -2757,7 +2783,7 @@ export function registerToHuman(on: On) {
       view.deferred.clear()
       view.nonempty.clear()
       scrolledBack = false
-      footRows = 0
+      view.footRows = 0
       view.order.length = 0
       view.rowOf.clear()
       view.place.clear()
@@ -2888,7 +2914,7 @@ export function registerToHuman(on: On) {
       }
       return isQueued && kind === 'mixed' ? answers() : next(e)
     }
-    note($, view, e.requestId, e.props, kind === 'user')
+    note($, view, e.requestId, e, kind === 'user')
     see($, view, e.requestId, kind)
     if (kind === 'record' && isDeferred(e, e.requestId)) {
       const { Box } = $.ui.resolve(e)
@@ -2975,7 +3001,7 @@ export function registerToHuman(on: On) {
     }
     const parsed = parse(e.props.text)
     const isError = view.errors.has(keyOf(e.requestId))
-    note($, view, e.requestId, e.props, !e.props.isSummary && e.props.text.trim() !== '')
+    note($, view, e.requestId, e, !e.props.isSummary && e.props.text.trim() !== '')
     see($, view, e.requestId, isError ? 'marked' : parsed.spans.length === 0 ? 'record' : parsed.hasRecord ? 'mixed' : 'marked')
 
     if (parsed.spans.length > 0 && !hasSeenMark) {
@@ -3083,7 +3109,7 @@ export function registerToHuman(on: On) {
     if (read && e.props.tool === MESSAGE_TOOL && groupOf.get(e.requestId) === undefined) {
       const message = readMessage(e.props.input)
       const text = message?.text.trim() ?? ''
-      note($, view, e.requestId, e.props, text !== '')
+      note($, view, e.requestId, e, text !== '')
       see($, view, e.requestId, 'marked')
       if (text !== '' && !hasSeenMark) {
         hasSeenMark = true
@@ -3102,7 +3128,7 @@ export function registerToHuman(on: On) {
     if (group === undefined) {
       // Most tools can be drawn empty by a lower hook (notably edits);
       // sminos always gives a standalone MessageAgent call a line.
-      note($, view, e.requestId, e.props, e.props.tool === 'MessageAgent')
+      note($, view, e.requestId, e, e.props.tool === 'MessageAgent')
       see($, view, e.requestId, read ? 'marked' : 'record')
     }
     if (!read && isDeferred(e, group ?? e.requestId)) {
@@ -3181,7 +3207,7 @@ export function registerToHuman(on: On) {
     } else {
       expanded.delete(id)
     }
-    note($, view, id, e.props, calls.length > 0 && !e.props.isExpanded)
+    note($, view, id, e, calls.length > 0 && !e.props.isExpanded)
     // A group can let a call go: a resume's first frame groups every call of
     // a turn, a message's included, then draws the message as a row of its
     // own. A call let go stands in no group, or its row is the engine's; one
@@ -3306,8 +3332,8 @@ export function registerToHuman(on: On) {
       const main = e.viewport?.isFullscreen && e.props.view.agentId === undefined ? e.viewport : undefined
       scrolledBack = main !== undefined && e.props.view.isScrolledBack === true
       const rows = main && e.props.view.isScrolledBack === false ? main.rows : 0
-      if (rows !== footRows) revealHistory($, view)
-      footRows = rows
+      if (rows !== view.footRows) revealHistory($, view)
+      view.footRows = rows
     }
     if (!hasSeenMark || e.props.hasSurvey) {
       return next(e)
@@ -3402,16 +3428,11 @@ export function registerToHuman(on: On) {
     if (await native($, e, setting)) return next(e)
     // Away from the foot, keep the newest visible message with the work
     // leading up to it. At the foot the terminal owns the scroll position.
-    const anchor = e.surface === 'terminal' && scrolledBack
-      ? view.order.findLast((id) => {
-          const shown = view.shown.get(id)
-          return view.rowOf.get(id) === 'marked' && shown != null && shown.last === shown.of - 1
-        })
-      : undefined
+    const anchor = e.surface === 'terminal' && scrolledBack ? switchAnchor(view, isFullTranscript) : undefined
     const result = await next(e)
     view.deferred.clear()
-    if (isFullTranscript && e.surface === 'terminal' && footRows > 0) {
-      view.deferred = olderInteriors(view, footRows)
+    if (isFullTranscript && e.surface === 'terminal' && view.footRows > 0) {
+      view.deferred = olderInteriors(view, view.footRows)
     }
     $.ui.invalidate('ui.render')
     if (anchor !== undefined) await $.ui.scroll({ to: { requestId: anchor }, block: 'end' })
