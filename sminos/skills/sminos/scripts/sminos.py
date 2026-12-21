@@ -4718,7 +4718,16 @@ def settled_already(project, session, writer, seq):
 # frame in the conversation; a settlement alone proves none, since a stale hold, an @all whose recipient stopped and
 # a refusal settle too.
 DELIVERED_ELSEWHERE = "delivered by a concurrent delivery"
-SETTLED_UNSEEN = "settled by another delivery, which could not be confirmed to have reached %s"
+# Said as what is known, not as "could not be confirmed", which senders read as "may not have arrived" and sent their
+# message again: a frame landing late is the common case, and a resend then arrives as a second copy.
+SETTLED_UNSEEN = "taken by another delivery, not in %s's conversation yet (it can land late, or that delivery held " \
+    "it or found the session stopped); no deliverer owes it now, so a resend is a second copy if this one lands"
+# How long a sender looks again for a frame another deliverer settled: that deliverer marks it settled once its push
+# is answered, and the engine writes the row a moment later. One window per call, shared by all its recipients
+# (settled_words), so an @all waits it at most once.
+SETTLE_LOOK_S = 1.5
+SETTLE_POLL_S = 0.05
+_SETTLE_BY = [None]
 
 
 # Where each recipient's transcript ended as this call found it, before it appended its message
@@ -4730,7 +4739,9 @@ TRANSCRIPT_AT = {}
 def note_transcripts(sessions):
     """Note where each session's transcript ends now, just before this call
     appends a message for it (a stat of the indexed path; nothing read): a
-    process that sends again notes again."""
+    process that sends again notes again, and gets its own re-look window
+    (settled_words)."""
+    _SETTLE_BY[0] = None
     for session in sessions:
         path = transcript_path(session)
         try:
@@ -4742,7 +4753,8 @@ def note_transcripts(sessions):
 
 def frame_landed(project, session, e):
     """Whether the event's frame is in the session's conversation, at one
-    look over what it gained during this call (_transcript_holds), and only
+    look over what it gained during this call (_transcript_holds; the probe,
+    frame_probe), and only
     where a push puts a frame: the first thing its row delivers
     (_delivered_text), a frame quoted anywhere else being none. A send's
     is known by its head, which names its id; a chat event's by its head and
@@ -4755,27 +4767,35 @@ def frame_landed(project, session, e):
     another in one push of several is not told from a quote either, and
     claims none. A machine's notice is always a chat frame (frame_of), a
     `msg_id` on it included."""
+    probe = frame_probe(project, e)
+    return probe is not None and _transcript_holds(session, *probe)
+
+
+def frame_probe(project, e):
+    """(needle, holds) that find the event's frame in a transcript
+    (_transcript_holds), or None where no frame of it can be told from
+    another's (frame_landed): read off the log once, so a re-look reads the
+    transcript alone."""
     if e.get("msg_id") and not notice_of(e):
         framed = re.compile(r"\[sminos message from [^\n]* id=%s\](?:\n|$)" % re.escape(e["msg_id"]))
-        return _transcript_holds(session, ("id=%s]" % e["msg_id"]).encode(),
-                                 lambda text: framed.match(text) is not None)
+        return ("id=%s]" % e["msg_id"]).encode(), lambda text: framed.match(text) is not None
     ref, body = event_ref(e), sender_text(str(e.get("text") or ""))
     if any(x.get("kind") in CHAT_KINDS and (x.get("writer"), x.get("seq")) != (e["writer"], e["seq"])
            and event_ref(x) == ref and sender_text(str(x.get("text") or "")).startswith(body)
            for x in log_read(project) if x.get("writer") is not None and x.get("seq") is not None):
-        return False
+        return None
     namesakes = [p for p in known_logs() if p.name == project.name and p.id != project.id
                  and (is_channel_id(p.id) or is_channel_id(project.id))]
     if any(x.get("kind") in CHAT_KINDS and event_ref(x) == ref and sender_text(str(x.get("text") or "")).startswith(body)
            for p in namesakes for x in log_read(p) if x.get("writer") is not None and x.get("seq") is not None):
-        return False
+        return None
     head = re.compile(r"\[sminos chat %s %s from [^\n]*\]\n" % (re.escape(project.name), re.escape(ref)))
 
     def holds(text):
         m = head.match(text)
         return m is not None and text.startswith(body, m.end()) \
             and text[m.end() + len(body):m.end() + len(body) + 1] in ("", "\n")
-    return _transcript_holds(session, (" %s from " % ref).encode(), holds)
+    return (" %s from " % ref).encode(), holds
 
 
 # What a push puts before its frame: a receipt's marker (sminos_holder_deliveries.MARKER), and on the inbox the
@@ -4791,7 +4811,12 @@ def _delivered_text(row):
     supervisor's `reply` (of human origin, queued and marked to skip slash
     commands, 2.1.330). A prompt its human typed, at once or queued behind a
     turn, and a row that names no origin, are none: a frame pasted at its
-    start is no push. A receipt's marker before the frame is passed over."""
+    start is no push. A receipt's marker before the frame is passed over.
+    A push that reaches a session mid-turn is the engine's queued command,
+    an attachment row with its prompt and origin, read the same way."""
+    queued = row.get("attachment") if row.get("type") == "attachment" else None
+    if isinstance(queued, dict) and queued.get("type") == "queued_command":
+        row = {"type": "user", "message": {"content": queued.get("prompt")}, "origin": queued.get("origin")}
     text = _prompt_text(row)
     origin = row.get("origin") if isinstance(row.get("origin"), dict) else {}
     kind = origin.get("kind")
@@ -4850,10 +4875,25 @@ def settled_words(project, session, e, alias):
     """(pushed, what is said) of an event another deliverer settled first
     (settled_already): DELIVERED_ELSEWHERE when its frame is in the
     conversation (frame_landed), else SETTLED_UNSEEN, which claims no push
-    and no absence of one."""
-    if frame_landed(project, session, e):
+    and no absence of one. The settlement can come before the engine writes
+    the frame's row, so a miss looks again until the call's one window
+    (SETTLE_LOOK_S, from its first miss) ends: a found frame costs no wait,
+    and every recipient after the first waits only what is left of it."""
+    probe = frame_probe(project, e)
+    if probe is None:
+        return False, SETTLED_UNSEEN % alias
+    if _transcript_holds(session, *probe):
         return True, DELIVERED_ELSEWHERE
-    return False, SETTLED_UNSEEN % alias
+    now = time.monotonic()
+    if _SETTLE_BY[0] is None or now > _SETTLE_BY[0] + 30:   # a process that sends again later gets its own window
+        _SETTLE_BY[0] = now + SETTLE_LOOK_S
+    while True:
+        left = _SETTLE_BY[0] - time.monotonic()
+        if left <= 0:
+            return False, SETTLED_UNSEEN % alias
+        time.sleep(min(SETTLE_POLL_S, left))
+        if _transcript_holds(session, *probe):
+            return True, DELIVERED_ELSEWHERE
 
 
 def settled_sent(project, session, e, alias):

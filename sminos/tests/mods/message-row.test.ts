@@ -35,6 +35,9 @@ describe('sayOutcomes: what sminos said of each @ address', () => {
 
   test('outcomes sminos writes that are no confirmed delivery', () => {
     expect(sayOutcomes(['@a', '@b'], 'a: pending behind an earlier undelivered message (failed: inbox)\nb: settled by another delivery, which could not be confirmed to have reached b', 'partial').map((r) => r.isFailed)).toEqual([true, true])
+    const unseen = "c: taken by another delivery, not in c's conversation yet (it can land late, or that delivery held it or found the session stopped); no deliverer owes it now, so a resend is a second copy if this one lands"
+    expect(sayOutcomes(['@c'], unseen, 'ok').map((r) => r.isFailed)).toEqual([true])
+    expect(sayOutcomes(['@all'], `${unseen}\nd: sent`, 'ok').map((r) => r.status)).toEqual(['sent to 1, 1 not confirmed'])
   })
 
   test('two addresses ending in one alias get no outcome: sminos writes a project\'s lines together, not in the call\'s order', () => {

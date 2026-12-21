@@ -55,9 +55,10 @@ const STATUS_MAX = 160
 
 /**
  * A sminos outcome that is no confirmed delivery: refused (there or here), not recorded, uncertain, owed with a
- * question mark, pending behind an undelivered one, settled elsewhere unconfirmed.
+ * question mark, pending behind an undelivered one, settled elsewhere and not seen in the recipient's conversation
+ * (`could not be confirmed` is the older CLIs' word for it, still read from a resumed transcript's rows).
  */
-const FAILED_STATUS = /^(?:not |refused|nothing|delivery uncertain|uncertain|sent\?|failed)|refuses it|admits nothing|pending behind|could not be confirmed|failed: /
+const FAILED_STATUS = /^(?:not |refused|nothing|delivery uncertain|uncertain|sent\?|failed)|refuses it|admits nothing|pending behind|could not be confirmed|conversation yet|failed: /
 
 export function cut(text: string, max = STATUS_MAX): string {
   const chars = Array.from(text.replace(/\s+/g, ' ').trim())
@@ -239,7 +240,7 @@ export function reportOutcomes(targets: readonly string[], report: SayReport): R
     const entry = report.recipients[at]!
     const status = entry.status ?? `not sent: ${entry.reason ?? 'nothing was said of it'}`
     // The CLI's `failed` is what makes its exit partial; a row also marks what the sender cannot count on that the
-    // exit lets pass (`settled by another delivery, which could not be confirmed`), as a row read from text does.
+    // exit lets pass (taken by another delivery, `not in <alias>'s conversation yet`), as a row read from text does.
     const isFailed = entry.failed || FAILED_STATUS.test(status)
     return { ...reportRecipient(raw, entry), status: cut(status), ...(isFailed && { isFailed: true as const }) }
   })
