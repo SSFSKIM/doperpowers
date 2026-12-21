@@ -65,11 +65,12 @@ function harness(options: { env?: Record<string, string>; store?: Map<string, un
   }
   /** One tool call through the mod's tool.call hook; what the model's loop would receive. */
   const order: string[] = []
-  const call = async (c: { tool?: string; command?: string; agentId?: string; plugin?: string; deny?: boolean; aborted?: boolean; signal?: { aborted: boolean } } = {}) => {
+  const call = async (c: { tool?: string; command?: string; agentId?: string; plugin?: string; deny?: boolean; throws?: boolean; aborted?: boolean; signal?: { aborted: boolean } } = {}) => {
     const hook = hooks.find((h) => h.event === 'tool.call')!
     const e: Record<string, unknown> = { tool: c.tool ?? (c.command === undefined ? 'Read' : 'Bash'), ...(c.command !== undefined && { command: c.command }), ...(c.agentId !== undefined && { agentId: c.agentId }) }
     const next = Object.assign(async () => {
       order.push('call')
+      if (c.throws) throw new Error('dispatch failed')
       return c.deny ? { deny: 'refused' } : { result: 'ok' }
     }, {
       origin: { plugin: c.plugin ?? 'engine' },
@@ -207,6 +208,13 @@ describe('mine: the nudge (thread checklist spec, D4; acceptance 5)', () => {
     expect(await h.calls(1, { agentId: 'a1' })).toBe(0)
     expect(await h.calls(1)).toBe(1)
     expect(await h.calls(39)).toBe(0)
+  })
+
+  test('a dispatch that throws at the threshold leaves no claim: the next main call reads and carries it', async () => {
+    const h = harness()
+    await h.calls(39)
+    await expect(h.call({ throws: true })).rejects.toThrow('dispatch failed')
+    expect(await h.calls(1)).toBe(1)
   })
 
   test('parallel main calls past N start one read and carry at most one nudge', async () => {

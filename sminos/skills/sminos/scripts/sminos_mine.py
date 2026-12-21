@@ -110,11 +110,16 @@ def _still_writer(tid, session):
     a record that is there and does not read, (3) for one gone (the duty deletes under this lock, so a writer that
     resolved the thread before a purge resurrects nothing)."""
     t = threads()
-    rec = t.get(tid)
-    if rec is None:
+    if t.get(tid) is None:
         if t.unreadable(tid):
             raise Refused(EXIT_FAIL, "thread %s's record cannot be read: nothing written" % tid[:8])
         raise Refused(EXIT_REFUSED, "thread %s's record is gone: its checklist is no longer kept" % tid[:8])
+    # The session's thread resolved again, as writer() did: an absorption begun meanwhile makes another record
+    # the one thread_of selects (its open entry), before the job's own record is marked reserved.
+    rec = t.thread_of(session, fresh=True)
+    if rec is None or rec["thread"] != tid:
+        raise Refused(EXIT_REFUSED, "this session's thread changed while it waited for the checklist's lock: "
+                                    "nothing written; run it again")
     why = unsettled(rec, session)
     if why:
         raise Refused(EXIT_REFUSED, why)

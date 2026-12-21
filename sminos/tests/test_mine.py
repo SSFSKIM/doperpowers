@@ -206,6 +206,31 @@ class HandOffTest(MineCase):
         self.assertIn("still being recorded", out)
         self.assertFalse(os.path.exists(self.file_of(tid)))
 
+    def test_an_absorption_begun_while_the_writer_waited_writes_nothing(self):
+        """Both records present, the absorbing one's entry open, the job's own not yet reserved."""
+        old, _, tid = self.member(name="absorber")
+        job = str(uuidlib.uuid4())
+        _, jproc = self.session(kind="bg", sid=job, name="lonejob")
+        self.reconcile()
+        self.peer_set(jproc, startedAt=int(time.time() * 1000) - 3600 * 1000)
+        theirs = threads.thread_of(job)["thread"]
+        self.assertNotEqual(theirs, tid)
+        self.ok(job, "add", "its own")
+        before = self.text(theirs)
+        path = threads._human_path(tid)
+        with open(path) as f:
+            raw = json.load(f)
+        raw["current"], raw["sessions"] = job, raw["sessions"] + [job]
+        raw["pending"] = {"id": "f" * 32, "op": "absorb", "at": sminos.now(), "project": self.p.id, "events": []}
+        with open(path, "w") as f:
+            json.dump(raw, f)
+        threads._FILES.clear()
+        sminos.forget_caches()
+        with self.assertRaises(mine.Refused) as got:
+            mine.change(theirs, job, lambda s: s["items"].clear())
+        self.assertEqual(got.exception.code, 3)
+        self.assertEqual(self.text(theirs), before)
+
     def test_a_woken_threads_own_process_is_no_provisional_occupant(self):
         sid, proc, tid = self.member(name="sleeper")
         rec = threads.get(tid)

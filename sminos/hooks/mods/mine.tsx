@@ -165,7 +165,14 @@ export function registerMine(on: On) {
     } catch (error) {
       $.ui.log(`mine: the call was not counted: ${message(error)}`, { to: 'debug' })
     }
-    const result = await next(e)
+    let result: Awaited<ReturnType<typeof next>>
+    try {
+      result = await next(e)
+    } catch (error) {
+      // A dispatch that throws leaves no claim behind: the next main call reads again.
+      if (claimed !== undefined && mine.claim === claimed.claim) mine.claim = undefined
+      throw error
+    }
     if (claimed === undefined) return result
     const { claim, kept } = claimed
     // Not seen: the claim goes, the count stays at N for the next main call.
