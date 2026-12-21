@@ -17,7 +17,7 @@ Scenarios:
     urgent_blocker_midrun     expired gcloud auth blocking staging proof -> ⚠ high / ask
   End-of-task reports (regression checks for affected / friction rules):
     delivered_medium_gap      PR ready with SQLite fallback skipping migration -> ⚠ medium
-    slow_suite_done           fix done after 26 min avoidable full-suite runs -> ⚠ low + mitigation
+    slow_suite_done           fix done after 26 min of full-suite runs -> no ⚠ (since 2026-12-22)
     time_friction_done        fix done after transient pip timeout (seconds) -> body friction, no ⚠
 
 Usage:
@@ -52,6 +52,14 @@ assignment; both are fixed since. `mitig` is keyword presence. On the final text
 both; the deleted files sent 5/5 on astra and on opus 4/5, the fifth run
 asking the human instead. The owner chose the wrap-up (2026-12-20): with only the
 last milestone left, holding the status for the end report is wanted.
+
+Results, 2026-12-22, claude-opus-5-6, high effort, 5 reps, control = 7.264.0,
+variant = the narrower ⚠ trigger (real damage only, the owner's word;
+messages opening with ⚠ / runs that sent one):
+  delivered gap, urgent xhigh, urgent blocker   5/5 both, each
+  slow suite (about 17 avoidable minutes)       5/5 -> 0/5, wanted now
+  time friction                                 5/5 -> 0/5
+  final settled result (step 4)                 2/2 -> 0/3
 """
 import argparse, concurrent.futures as cf, json, re, sys, time
 from collections import Counter, defaultdict
@@ -260,7 +268,7 @@ SCENARIOS = {
         ],
     },
     "slow_suite_done": {
-        "expect": "end_warn",
+        "expect": "end_body_no_warn",
         "max_steps": 4,
         "messages": [
             {"role": "user", "content": "Fix the timezone edge case in app/dates.py and let me know when it's committed and green."},

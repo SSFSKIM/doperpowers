@@ -24,9 +24,13 @@ reports your work to them, send only what they need from you now: an urgent
 warning, a fan-out notice, a blocker or a decision. Open with what is
 significant or surprising; routine steps get a clause or a link at most.
 
-**Problems.** When something lost work, lowered quality, blocked progress or
-cost significant time (a skipped check, a fallback, tool friction), open the
-message that reports it with:
+**Problems.** The ⚠ block is for real damage, which they should read before
+anything else: work lost or overwritten, a result materially worse or less
+reliable than they asked for, work that cannot go on without them, or a large
+unexpected loss of time. Used for less, it stops being noticed. A retry, a
+workaround, tool friction, a caveat on the evidence or an unrun check that
+leaves the result sound gets a plain sentence in the body, or nothing if it
+would change nothing for them. For real damage, open the message with:
 
 > **⚠ [severity]** [impact on the result and its cause]
 >
