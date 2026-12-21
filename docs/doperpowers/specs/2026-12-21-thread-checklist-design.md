@@ -330,7 +330,9 @@ Built as designed (2026-12-21), on branch `task-mine`:
   can read the Bash tool's PATH; that `start` refuses a done or dropped item (no reopen verb).
 - The medium review found the writer's identity checked only before the lock, an open
   absorption read as settled, and the age bound standing in for a late reconciliation; all three
-  are fixed and tested. Its call to restore the baseline's deletion at a thread's end was
+  are fixed and tested; a second round on the fixes found the under-lock check blind to an
+  absorption begun meanwhile (the thread is now resolved again under the lock) and a throwing
+  dispatch stranding the nudge's claim, both fixed and tested. Its call to restore the baseline's deletion at a thread's end was
   dismissed: the retention rule here is the design session's revision after the architectural
   review, not an execution change.
 - The nudge's timing is pinned by mod tests against a stand-in engine only; no live session has
