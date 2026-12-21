@@ -698,7 +698,12 @@ class ModCliDoorsTest(unittest.TestCase):
                     {"name": "mac-mini", "ref": "ref_mini_00000000000001", "online": True, "seen": sminos.now(),
                      "endpoint_peer_rpc": True, "sminos_peer_rpc": True, "read_only": False, "allow_peer_rpc": True,
                      "ceiling": "auto", "owner_eligible": True,
-                     "checkouts": [{"id": self.proj.id, "name": "alpha", "path": "/Users/new/Developer/GitHub/alpha"}]},
+                     # A marketplace clone listed first, as the mini's directory record listed one: never shown.
+                     "checkouts": [{"id": self.proj.id, "name": "alpha",
+                                    "path": "/Users/new/.claude/plugins/marketplaces/alpha"},
+                                   {"id": "proj-beta", "name": "beta",
+                                    "path": "/Users/new/.claude/plugins/cache/beta/1.0.0"},
+                                   {"id": self.proj.id, "name": "alpha", "path": "/Users/new/Developer/GitHub/alpha"}]},
                     {"name": "vm-live", "ref": "ref_vmlive_000000000001", "online": True, "seen": sminos.now(),
                      "endpoint_peer_rpc": True, "sminos_peer_rpc": True, "read_only": False, "allow_peer_rpc": True,
                      "ceiling": "bypassPermissions", "owner_eligible": True, "checkouts": []},
@@ -730,7 +735,8 @@ class ModCliDoorsTest(unittest.TestCase):
             out = sat.env_text(self.caller_sid)
             self.assertNotIn("(a new VM)", out)
             self.assertIn("mac-mini", out)
-            self.assertIn("/Users/new/Developer/GitHub/alpha", out)
+            self.assertIn("declared checkout for alpha: /Users/new/Developer/GitHub/alpha", out)
+            self.assertNotIn("/.claude/plugins/", out)
             self.assertIn("vm-live", out)
             self.assertIn("vm-down", out)
             self.assertIn("vm-disabled", out)
@@ -1019,6 +1025,48 @@ class ModCliDoorsTest(unittest.TestCase):
             with self.subTest(expected=expected), mock.patch.object(
                     sminos, "addresses_session", side_effect=lambda tag, sid: tag in (expected, "@" + sid)):
                 self.assertEqual(sminos.row_address(member, self.proj), expected)
+
+    def test_registry_org_filter_names_no_empty_project_and_default_view_says_self_once(self):
+        for pid, name in (("proj-empty-one", "empty-one"), ("proj-empty-two", "empty-two")):
+            os.makedirs(os.path.join(sminos.projects_root(), pid, "log"), exist_ok=True)
+            sminos.write_json(os.path.join(sminos.projects_root(), pid, "project.json"),
+                              {"project": pid, "name": name, "remote": "", "root": ""})
+        sminos.forget_caches()
+        rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps({"scope": "org", "filter": "zzq-nothing"}))
+        self.assertEqual(rc, 0, msg=err)
+        self.assertEqual(out.splitlines()[0], '(no member matches "zzq-nothing")')
+        self.assertNotIn("empty-one", out)
+        self.assertNotIn("alpha", out.splitlines()[0])
+        # The rows a filter matches, and no line about the projects that hold none.
+        rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps({"scope": "org", "filter": self.caller_alias}))
+        self.assertEqual(rc, 0, msg=err)
+        self.assertIn("@%s" % self.caller_alias, out)
+        self.assertNotIn("no member", out)
+        self.assertNotIn("empty-", out)
+        # A matching row that is folded: the line says none is shown, and the count follows.
+        folded = str(uuid.uuid4())
+        sminos.lifecycle(self.proj, folded, "joined",
+                         **sminos.joined_fields("folded-worker", "session", self.proj_dir, "", "", "", "", "human",
+                                                session=folded))
+        sminos.forget_caches()   # no process runs it: it folds
+        rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps({"scope": "org", "filter": "folded-worker"}))
+        self.assertEqual(rc, 0, msg=err)
+        self.assertEqual(out.splitlines()[:2], ['(no member shown matches "folded-worker")',
+                                                "+1 hidden (stopped, retired, gone) — sminos list --stopped shows "
+                                                "stopped; --all shows all"])
+        # A named project with no member is still named: the caller picked it.
+        rc, out, err = self.run_cli("registry", "-", stdin_text=json.dumps({"scope": "empty-one"}))
+        self.assertEqual(rc, 0, msg=err)
+        self.assertEqual(out.splitlines()[0], "(no members in empty-one)")
+
+        # The default view: the threads, then the subagent view, which says who the caller is; list's own footer
+        # (the same self line and a subagent summary) is not printed before it.
+        rc, out, err = self.run_cli("registry", "-", stdin_text="{}")
+        self.assertEqual(rc, 0, msg=err)
+        self_line = "you: %s [%s]" % (self.caller_alias, self.caller_sid[:8])
+        self.assertEqual(out.count(self_line), 1, out)
+        self.assertNotIn("— sminos list --subagents\n", out)
+        self.assertIn("subagents [", out)
 
     def test_registry_views_and_validation(self):
         # scope: self

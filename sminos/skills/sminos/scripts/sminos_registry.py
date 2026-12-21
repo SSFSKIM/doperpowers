@@ -174,10 +174,11 @@ def subagents_argv(include_all=False, member=""):
     return argv
 
 
-def run(argv, words=()):
+def run(argv, words=(), footer=True):
     a = sminos.build_parser().parse_args(argv)
     if words:
         a.words = list(words)
+    a.footer = footer   # False: the subagent view follows, opening with the self line list would end with
     a.fn(a)
 
 
@@ -318,5 +319,5 @@ def answer(view, got, sid):
     elif view == "threads":
         run(list_argv(got))
     else:
-        run(list_argv(got))
+        run(list_argv(got), footer=False)
         _print_subagents_quiet(include_all=include_all)

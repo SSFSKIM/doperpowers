@@ -301,12 +301,19 @@ def caller_spawn_refusal(sid, *, home=..., runs=None):
 
 
 def _usable_checkouts(entry):
+    """The checkouts a machine's directory record lists that a spawn there
+    could run in: none `missing` or `replaced`, and none under an engine
+    config dir's `plugins/` (sminos_policy.install_shaped), which that
+    machine's own known_checkouts never offers, whatever its endpoint still
+    lists."""
     raw = entry.get("checkouts")
     if not isinstance(raw, list):
         return []
+    install = sminos.sibling_module("sminos_policy").install_shaped
     out = []
     for item in raw:
-        if isinstance(item, dict) and not item.get("state") and isinstance(item.get("path"), str) and item["path"]:
+        if isinstance(item, dict) and not item.get("state") and isinstance(item.get("path"), str) and item["path"] \
+                and not install(item["path"]):
             out.append({
                 "id": str(item.get("id") or item.get("project") or ""),
                 "name": str(item.get("name") or ""),
