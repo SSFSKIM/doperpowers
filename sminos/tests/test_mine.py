@@ -75,8 +75,10 @@ class VerbsTest(MineCase):
     def test_refusals_write_nothing(self):
         sid, _, tid = self.member(name="refuser")
         self.ok(sid, "add", "one")
+        self.ok(sid, "add", "two")
+        self.ok(sid, "done", "2")
         before = self.text(tid)
-        for argv, code in ((("done", "1", "9"), 3), (("add", ""), 2), (("add", "two\nlines"), 2),
+        for argv, code in ((("done", "1", "9"), 3), (("start", "1", "2"), 3), (("add", ""), 2), (("add", "two\nlines"), 2),
                            (("start", "x"), 2), (("edit", "1"), 2), (("bogus",), 2), ((), 2)):
             with self.subTest(argv=argv):
                 got, out = self.mine(sid, *argv)
@@ -172,6 +174,38 @@ class HandOffTest(MineCase):
         other, _, _ = self.member(name="bystander")
         self.assertEqual(self.ok(other, "list"), "")
 
+    def test_a_job_an_exited_predecessor_hands_on_stays_provisional_past_the_bound(self):
+        """The reconciliation that absorbs it may come late: the transcript's hand-off, not the job's age, decides."""
+        old, oproc, tid = self.member(name="slowpoke")
+        job = str(uuidlib.uuid4())
+        _, jproc = self.session(kind="bg", sid=job, name="slowjob")
+        self.reconcile()
+        self.peer_set(jproc, startedAt=int(time.time() * 1000) - 3600 * 1000)   # an hour old: past the bound
+        self.assertEqual(self.ok(job, "add", "its own, before any hand-off"), "#1 [pending] its own, before any hand-off\n")
+        self.handoff_transcript(old, job)
+        self.end(oproc)
+        code, out = self.mine(job, "add", "stray")
+        self.assertEqual(code, 3, out)
+        self.assertIn("not yet absorbed", out)
+
+    def test_an_open_absorption_on_the_thread_is_unsettled(self):
+        old, _, tid = self.member(name="absorbing")
+        job = str(uuidlib.uuid4())
+        path = threads._human_path(tid)
+        with open(path) as f:
+            raw = json.load(f)
+        raw["current"], raw["sessions"] = job, raw["sessions"] + [job]
+        raw["pending"] = {"id": "e" * 32, "op": "absorb", "at": sminos.now(), "project": self.p.id, "events": []}
+        with open(path, "w") as f:
+            json.dump(raw, f)
+        threads._FILES.clear()
+        sminos.forget_caches()
+        self.assertEqual(threads.thread_of(job, fresh=True)["thread"], tid)
+        code, out = self.mine(job, "add", "early")
+        self.assertEqual(code, 3, out)
+        self.assertIn("still being recorded", out)
+        self.assertFalse(os.path.exists(self.file_of(tid)))
+
     def test_a_woken_threads_own_process_is_no_provisional_occupant(self):
         sid, proc, tid = self.member(name="sleeper")
         rec = threads.get(tid)
@@ -213,6 +247,11 @@ class RemindStatusTest(MineCase):
         status = lambda: json.loads(self.ok(None, "status", "--session", sid, "--json"))  # noqa: E731
         self.assertEqual(status(), {"v": 1, "settled": True, "open": 1, "cli": False}, "an older task: no mine")
         open(os.path.join(plugin, "cli", "mine.py"), "w").close()
+        self.assertEqual(status(), {"v": 1, "settled": True, "open": 1, "cli": False}, "no launcher that runs")
+        os.makedirs(os.path.join(plugin, "bin"))
+        with open(os.path.join(plugin, "bin", "task"), "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(os.path.join(plugin, "bin", "task"), 0o755)
         self.assertEqual(status(), {"v": 1, "settled": True, "open": 1, "cli": True})
 
 
@@ -257,10 +296,33 @@ class RetentionTest(MineCase):
         sid, _, tid = self.member(name="late-writer")
         self.ok(sid, "add", "a")
         # The duty deleted the record and the file between this writer's resolution and its lock.
-        with mock.patch.object(mine, "_exists", return_value=False):
-            code, out = self.mine(sid, "add", "b")
-        self.assertEqual(code, 3, out)
-        self.assertEqual(self.ok(sid, "list"), "#1 [pending] a\n")
+        os.unlink(threads._human_path(tid))
+        os.unlink(self.file_of(tid))
+        threads._FILES.clear()
+        sminos.forget_caches()
+        with self.assertRaises(mine.Refused) as got:
+            mine.change(tid, sid, lambda s: s["items"].append({"id": 9}))
+        self.assertEqual(got.exception.code, 3)
+        self.assertFalse(os.path.exists(self.file_of(tid)), "nothing resurrected")
+
+    def test_a_writer_whose_thread_moved_on_while_it_waited_writes_nothing(self):
+        sid, _, tid = self.member(name="waited")
+        self.ok(sid, "add", "a")
+        before = self.text(tid)
+        path = threads._human_path(tid)
+        with open(path) as f:
+            raw = json.load(f)
+        successor = str(uuidlib.uuid4())
+        raw["current"], raw["sessions"] = successor, raw["sessions"] + [successor]
+        with open(path, "w") as f:
+            json.dump(raw, f)
+        threads._FILES.clear()
+        sminos.forget_caches()
+        with self.assertRaises(mine.Refused) as got:
+            mine.change(tid, sid, lambda s: s["items"].clear())
+        self.assertEqual(got.exception.code, 3)
+        self.assertIn("former session", got.exception.message)
+        self.assertEqual(self.text(tid), before)
 
 
 HOOK = os.path.join(os.path.dirname(HERE), "hooks", "smns-mine.sh")

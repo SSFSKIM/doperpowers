@@ -11,9 +11,10 @@ whole, so one read is one state. A file that is there and does not read is an er
 are the file's `next`, never reused within its life, so a transcript's old `done 1` cannot close new work.
 
 Who writes (D1). A write resolves CLAUDE_CODE_SESSION_ID to the thread it is the current, settled occupant of
-(writer), afresh each call (a hand-off changes a session's thread, so nothing is cached). Refused, exit 3, nothing
-written: no session; a session of no thread (lane B, one MAWS launched); a former session of a thread; a record
-an absorption holds (reservation); and a provisional occupant (provisional): a background job's own record, made at
+(writer), afresh each call (a hand-off changes a session's thread, so nothing is cached), and checks it again under
+the file's lock (_still_writer). Refused, exit 3, nothing written: no session; a session of no thread (lane B, one
+MAWS launched); a former session of a thread; a hand-off or absorption of the thread still open (unsettled); a
+record an absorption holds (reservation); and a provisional occupant (provisional): a background job's own record, made at
 its join, that the thread it continues has not absorbed yet, whose list would be orphaned by the absorption and
 whose ids would collide with the other list's. A read (`list`) needs no settled occupant, and `list @thread` reads
 any thread this machine resolves, read-only: every writing verb works the caller's own list.
@@ -103,20 +104,30 @@ def read_list(tid):
     return s
 
 
-def _exists(tid):
-    """Whether the thread's record is there (a file that does not read counts: never taken for a purge)."""
+def _still_writer(tid, session):
+    """Under the file's lock: the thread's record read again, and `session` still its settled occupant (a hand-off
+    or a refill while the call waited for the lock moves the list to another session); Refused otherwise, (1) for
+    a record that is there and does not read, (3) for one gone (the duty deletes under this lock, so a writer that
+    resolved the thread before a purge resurrects nothing)."""
     t = threads()
-    return t.get(tid) is not None or t.unreadable(tid)
+    rec = t.get(tid)
+    if rec is None:
+        if t.unreadable(tid):
+            raise Refused(EXIT_FAIL, "thread %s's record cannot be read: nothing written" % tid[:8])
+        raise Refused(EXIT_REFUSED, "thread %s's record is gone: its checklist is no longer kept" % tid[:8])
+    why = unsettled(rec, session)
+    if why:
+        raise Refused(EXIT_REFUSED, why)
 
 
-def change(tid, mutate):
-    """mutate(list) under the file's lock, the file replaced after; what mutate returns. Refused (3) when the
-    thread's record is gone by then, (1) for a file of a newer version, (75) past LOCK_WAIT."""
+def change(tid, session, mutate):
+    """mutate(list) under the file's lock, the file replaced after; what mutate returns. Refused when `session` is
+    no longer the thread's settled occupant by then (_still_writer), (1) for a file of a newer version, (75) past
+    LOCK_WAIT."""
     os.makedirs(store_dir(), mode=0o700, exist_ok=True)
     try:
         with sminos.flocked(lock_of(tid), lock_until=time.time() + LOCK_WAIT):
-            if not _exists(tid):
-                raise Refused(EXIT_REFUSED, "thread %s's record is gone: its checklist is no longer kept" % tid[:8])
+            _still_writer(tid, session)
             s = read_list(tid)
             if s is not None and s["v"] > V:
                 raise Refused(EXIT_FAIL, "the checklist of thread %s is of version %d, newer than this sminos "
@@ -141,13 +152,25 @@ def _epoch(stamp):
     return None
 
 
+def handed_on(session):
+    """Whether another live thread's current session hands `session` on (its transcript's continued-in names it:
+    sminos.continued_in): a hand-off the reconciliation has still to record, whatever became of that session's
+    process (running, exiting or gone), so its absorption of `session`'s own record is still to come."""
+    t = threads()
+    for rec in t.all_threads():
+        cur = rec["current"]
+        if cur and cur != session and not t.record_ended(rec) and sminos.continued_in(cur) == session:
+            return True
+    return False
+
+
 def provisional(record, session):
     """Whether `session` is a provisional occupant of `record`: the record a background job got of its own at its
     join (sminos_threads.absorbable: human-opened, not ended, that one session, no open entry), made for this very
     process (not older than its start: a woken thread's record is), while the thread it continues may still absorb
-    it: a predecessor whose transcript hands it on is there (sminos.predecessor), or the process is younger than
-    the bound a late hand-off is waited for (sminos_threads.spawner_bound, as awaits_seat waits for a spawn's
-    child). Past that bound a job no hand-off named is a thread of its own."""
+    it: another thread's session hands it on (handed_on, read every time, never aged out), or the process is
+    younger than the bound a late hand-off record is waited for (sminos_threads.spawner_bound, as awaits_seat waits
+    for a spawn's child). Past that bound a job no transcript names is a thread of its own."""
     t = threads()
     if not t.absorbable(record, session):
         return False
@@ -157,10 +180,29 @@ def provisional(record, session):
     started, created = sminos.process_started(peer), _epoch(record.get("created"))
     if started is not None and created is not None and created < started - CREATED_SLACK:
         return False
-    project = sminos.record_project(peer)
-    if project is not None and sminos.predecessor(project, session)[0]:
+    if handed_on(session):
         return True
     return started is not None and time.time() - started < t.spawner_bound()
+
+
+# The open entries that change whose a thread is: until finished (and an absorption can still be undone, finish),
+# the session they make current is not settled.
+UNSETTLING = ("advance", "absorb")
+
+
+def unsettled(rec, session):
+    """Why `session` is not the settled occupant of the thread `rec`, "" when it is: a former session; a record an
+    absorption holds (a reservation); a hand-off or absorption of the thread still open; a provisional occupant."""
+    t = threads()
+    if rec["current"] != session:
+        return ("this session is a former session of thread %s, which went on in %s: only its current session "
+                "writes its checklist" % (rec["thread"][:8], rec["current"][:8] or "none"))
+    if (rec.get("pending") or {}).get("op") in UNSETTLING:
+        return "a hand-off of thread %s is still being recorded: try again in a moment" % rec["thread"][:8]
+    if t.reservation(rec) or provisional(rec, session):
+        return ("this session is a background job not yet absorbed into the thread it continues, whose checklist "
+                "it will write: try again in a minute")
+    return ""
 
 
 def writer(session):
@@ -173,13 +215,9 @@ def writer(session):
     if rec is None:
         raise Refused(EXIT_REFUSED, "this session is no thread of this machine (a session sminos does not keep "
                                     "as a thread, such as one MAWS launched): it has no checklist")
-    if rec["current"] != session:
-        raise Refused(EXIT_REFUSED, "this session is a former session of thread %s, which went on in %s: only "
-                                    "its current session writes its checklist" % (rec["thread"][:8],
-                                                                                  rec["current"][:8] or "none"))
-    if t.reservation(rec) or provisional(rec, session):
-        raise Refused(EXIT_REFUSED, "this session is a background job not yet absorbed into the thread it "
-                                    "continues, whose checklist it will write: try again in a minute")
+    why = unsettled(rec, session)
+    if why:
+        raise Refused(EXIT_REFUSED, why)
     return rec
 
 
@@ -312,7 +350,7 @@ def _add(a, session):
             s["items"].append(item)
             made.append(item)
         return made
-    return change(rec["thread"], mutate)
+    return change(rec["thread"], session, mutate)
 
 
 def _set(a, session, verb):
@@ -324,6 +362,11 @@ def _set(a, session, verb):
         missing = [n for n in a.ids if n not in by_id]
         if missing:
             raise Refused(EXIT_REFUSED, "no item %s in this thread's checklist" % ", ".join("#%d" % n for n in missing))
+        closed = [n for n in a.ids if verb == "start" and by_id[n]["status"] in CLOSED]
+        if closed:
+            raise Refused(EXIT_REFUSED, "%s %s closed (done or dropped), so not started again; add it anew if the "
+                                        "work is back" % (", ".join("#%d" % n for n in closed),
+                                                          "is" if len(closed) == 1 else "are"))
         at, done = sminos.now(), []
         for n in dict.fromkeys(a.ids):
             item = by_id[n]
@@ -333,7 +376,7 @@ def _set(a, session, verb):
             item["updated"] = at
             done.append(item)
         return done
-    return change(rec["thread"], mutate)
+    return change(rec["thread"], session, mutate)
 
 
 def _edit(a, session):
@@ -355,7 +398,7 @@ def _edit(a, session):
             item["note"] = note
         item["updated"] = sminos.now()
         return [item]
-    return change(rec["thread"], mutate)
+    return change(rec["thread"], session, mutate)
 
 
 def _list(a, session):
@@ -393,9 +436,11 @@ def status(session):
 
 def task_mine_installed(launch):
     """Whether the task plugin the engine loads for a session launched in `launch` (sminos.task_plugin_path, the
-    guide's check) is a copy that has `mine`."""
+    guide's check) is a copy that has `mine` and whose launcher (`bin/task`, what the engine puts on the Bash
+    tool's PATH) runs. The Bash tool's own PATH cannot be read from here (a hook's or a mod's is not it)."""
     root = sminos.task_plugin_path(launch)
-    return bool(root) and os.path.isfile(os.path.join(root, "cli", "mine.py"))
+    return bool(root) and os.path.isfile(os.path.join(root, "cli", "mine.py")) and os.access(
+        os.path.join(root, "bin", "task"), os.X_OK)
 
 
 def run(argv):
