@@ -19,8 +19,8 @@ loudly, in a terminal session with the plugin:
 It spends model calls (haiku, short prompts, four to six compactions), so
 no suite runs it: run it by hand with the model gateway's keys in the
 environment. Isolation is sminos/tests/mods/live-bridge-check.py's, as in
-live-compact-offer-check.py, whose transcript readers it uses; the offer is
-kept out of the way with a floor no session this small reaches.
+live-compact-context-check.py, whose transcript readers it uses; the context
+line is kept out of the way with a floor no session this small reaches.
 
     tests/mods/live-compact-race-check.py [--keep]
 """
@@ -43,7 +43,7 @@ def load(name, path):
     return module
 
 
-OC = load("live_compact_offer_check", os.path.join(HERE, "live-compact-offer-check.py"))
+OC = load("live_compact_context_check", os.path.join(HERE, "live-compact-context-check.py"))
 LB = OC.LB
 wait_for = LB.wait_for
 COMPACT = OC.COMPACT
@@ -62,7 +62,7 @@ ASK = ("This is a test of the compact tool. Call mcp__doperpowers__compact now, 
        "Say done. When it returns, %s")
 
 
-class Race(OC.Offer):
+class Race(OC.Context):
     def setup(self):
         LB.Live.setup(self)
         self.doperpowers = os.path.join(self.root, "doperpowers")
@@ -70,7 +70,7 @@ class Race(OC.Offer):
         with open(os.path.join(self.cfg, "settings.json"), "w") as f:
             json.dump({"permissions": {"allow": [COMPACT]}}, f)
         with open(self.envfile, "a") as f:
-            f.write("export DOPERPOWERS_COMPACT_OFFER_FLOOR=100000000\n")
+            f.write("export DOPERPOWERS_COMPACT_CONTEXT_FLOOR=100000000\n")
 
     def compact_result(self, since):
         return self.seen(lambda e: e.get("type") == "tool" and e.get("phase") == "result"
