@@ -2632,6 +2632,7 @@ def override_duty():
     sweep_holder_deliveries()
     sweep_cleared()
     sweep_tasks()
+    sweep_checklists()
 
 
 def spawn_duty():
@@ -2652,6 +2653,17 @@ def sweep_tasks():
         problems = [getattr(e, "message", None) or "%s: %s" % (type(e).__name__, e)]
     for why in problems:
         sminos.daemon_log("tasks: %s" % why)
+
+
+def sweep_checklists():
+    """The threads' checklists' hourly duty (sminos_mine.hourly): a file whose thread's record is gone for good
+    deleted. Each problem it reports, and any exception, is a line in daemon.log."""
+    try:
+        problems = sminos.sibling_module("sminos_mine").hourly()
+    except Exception as e:   # the checklists' own failure is no other duty's
+        problems = ["checklists: %s: %s" % (type(e).__name__, e)]
+    for why in problems:
+        sminos.daemon_log(why)
 
 
 def _cleared_notes():

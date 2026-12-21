@@ -124,6 +124,9 @@ shared log, optional lead, and machine pool.
     sminos sheet    remove <member>|--session <id>       # a stopped session's sheet (refused while it runs)
     sminos task     assign|revise|withdraw|done|reopen|comment|list|show|waiting|decline|defer|undefer|dismiss ...
                    # the human's task board on this machine
+    sminos mine     add "subject"... [--note N] | start N... | done|drop N... [--note N]
+                   | edit N [--subject S] [--note N] | list [--all] [--notes] [@thread]
+                   # this thread's own checklist (`task mine` runs it); @thread reads another's, read-only
     sminos bridge   --session <id>                        # the bridge mod's child (not for a person to run)
     sminos project  init [--name N] [--remote URL] [--hub] | show [DIR] | attach [DIR]
                    # --hub: the project syncs through the desk hub of this machine's org, never git
@@ -24599,7 +24602,13 @@ def _git_root(path, stop="/"):
 
 def task_plugin_installed(launch, env=None):
     """Whether the engine loads the task plugin for a session launched in
-    `launch`: installed, as its registry of installed plugins says
+    `launch` (task_plugin_path)."""
+    return task_plugin_path(launch, env) is not None
+
+
+def task_plugin_path(launch, env=None):
+    """The directory of the task plugin the engine loads for a session
+    launched in `launch`, None for none: installed, as its registry of installed plugins says
     (`installed_plugins.json` in its plugin home: CLAUDE_CODE_PLUGIN_CACHE_DIR,
     else `plugins/` in the config dir), by a record that applies there, and
     not turned off by `enabledPlugins`.
@@ -24619,8 +24628,9 @@ def task_plugin_installed(launch, env=None):
     2.1.332: a `--plugin-dir` plugin's command was not on its own
     SessionStart hook's PATH), and a `task` found on PATH may be another
     program of that name. Anything unreadable or malformed in these files
-    (an entry, a path, a whole file) answers False, never an error: the
-    line is optional and the guide does not depend on it."""
+    (an entry, a path, a whole file) answers None, never an error: the
+    line is optional and the guide does not depend on it. The first record
+    that applies is the copy answered."""
     env = os.environ if env is None else env
 
     def read(path):
@@ -24634,7 +24644,7 @@ def task_plugin_installed(launch, env=None):
         plugins = read(os.path.join(home, "installed_plugins.json")).get("plugins")
         entries = plugins.get(TASK_PLUGIN) if isinstance(plugins, dict) else None
         if not isinstance(entries, list):
-            return False
+            return None
         enabled = None
         for settings in (os.path.join(config_dir(env), "settings.json"),
                          os.path.join(launch, ".claude", "settings.json"),
@@ -24643,26 +24653,26 @@ def task_plugin_installed(launch, env=None):
             if isinstance(layer, dict) and isinstance(layer.get(TASK_PLUGIN), bool):
                 enabled = layer[TASK_PLUGIN]
         if enabled is False:
-            return False
+            return None
         here = os.path.normpath(launch)
         root = _git_root(here)
         for e in entries:
             if not isinstance(e, dict) or not isinstance(e.get("installPath"), str):
                 continue
             if e.get("scope") in ("user", "managed"):
-                return True
+                return e["installPath"]
             where = e.get("projectPath")
             if not isinstance(where, str) or not where:
                 continue
             where = os.path.normpath(where)
             if where == here:
-                return True
+                return e["installPath"]
             if root is not None and (where == root or where.startswith(root.rstrip(os.sep) + os.sep)) \
                     and _git_root(where, root) == root:
-                return True
-        return False
+                return e["installPath"]
+        return None
     except (OSError, ValueError, TypeError):
-        return False
+        return None
 
 
 BOARD_LAPSED = {"ended": "released when your thread ended", "taken-over": "taken over by another session",
@@ -25845,6 +25855,15 @@ def cmd_task(a):
     tasks_module().cmd_task(a)
 
 
+def mine_module():
+    """A thread's own checklist (sminos_mine)."""
+    return sibling_module("sminos_mine")
+
+
+def cmd_mine(a):
+    mine_module().cmd_mine(a)
+
+
 def cmd_bridge(a):
     bridge_module().cmd_bridge(a)
 
@@ -26371,6 +26390,11 @@ def build_parser():
     tk.add_argument("argv", nargs=argparse.REMAINDER)
     tk.set_defaults(fn=cmd_task)
 
+    # A thread's own checklist (sminos_mine): the module parses its own verbs.
+    mi = sub.add_parser("mine", add_help=False)
+    mi.add_argument("argv", nargs=argparse.REMAINDER)
+    mi.set_defaults(fn=cmd_mine)
+
     wa = sub.add_parser("watch", add_help=False)
     wa.add_argument("member")
     wa.add_argument("--json", action="store_true")
@@ -26653,6 +26677,11 @@ def main(argv=None):
         # migration, which takes a lock and writes. Their one write is the store's (text `show`'s `seen`, the hook's
         # steps).
         cmd_task(a)
+        return
+    if a.cmd == "mine" and not mine_module().needs_registry(a.argv):
+        # A thread's own checklist: its store is its own (sminos_mine), so no call waits on the registry's lock or
+        # migrates; `list @name` resolves the name as `who --thread` does, after the migration below.
+        cmd_mine(a)
         return
     if a.cmd == "guide":
         # A SessionStart hook's: the record hook beside it migrates, bounded;

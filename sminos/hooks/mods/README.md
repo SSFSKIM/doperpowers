@@ -2,7 +2,7 @@
 
 Function hooks of the sminos plugin: one module (`register.tsx`, named by
 `hooks/hooks.json` under `modules`) that registers the bridge, the backtick guard, the sminos tools (`tools.tsx`), the
-sheet's band, the tasks' band, the threads' band, the ask's band, the question sheet, the tasks' and threads' reads, the ask, the address and the name, in that order. The engine loads it only where
+sheet's band, the tasks' band, the threads' band, the ask's band, the question sheet, the tasks' and threads' reads, the ask, the checklist nudge, the address and the name, in that order. The engine loads it only where
 `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set and ignores it elsewhere; the
 shell hooks beside this folder (`smns-record.sh`, `smns-guide.sh`) run
 everywhere.
@@ -1129,6 +1129,32 @@ module's memory, so a reload of sminos between the send and that prompt
 loses the note (the message itself was sent). Tests
 `tests/mods/threads.test.ts`; `tests/test_list_spawned.py` for the verb; the
 producer's equality with the command, `tests/test_threads_status.py`.
+
+## mine (`mine.tsx`, `mine-model.tsx`)
+
+The thread checklist's nudge (`docs/doperpowers/specs/2026-12-21-thread-checklist-design.md`,
+D4): a line naming `task mine`, appended to a tool result's context, only in
+a long-horizon thread. It counts the main loop's own tool calls, per main
+conversation (a `/clear` or a `/resume` starts over); a Bash call running
+`task mine` and a nudge set the count to zero. At N calls (40,
+`SMINOS_MINE_NUDGE_EVERY` to change it) it reads `sminos mine status --session
+<id> --json` and nudges when the session is its thread's settled occupant, a
+`task` CLI with `mine` is installed, and the thread has open items, or the
+conversation has been through a compaction and not been nudged since (once
+per compaction). With no `<sminos home>/checklists` and no unspent
+compaction it reads nothing, so a light session starts no process. The
+compaction is `classic.SessionStart` with source `compact` and no
+`agent_id`, the trigger of the re-injection hook: it fires only once a
+compaction stands. The nudge is spent only on a result the main model sees
+(not a deny, not an interrupted call); a failed or slow read (5 s) is
+silent and spends nothing. The count lives in `$.state` (`mine`), so a
+reload keeps it and a restart forgets it. Inside the ask in
+`register.tsx`. Tests `tests/mods/mine.test.ts`.
+
+Limits: no nudge without function hooks (the list and its re-injection
+still work); the CLI check is the status verb's, of what is installed for
+the session, not of the Bash tool's PATH; a subagent's `task mine` call
+does not reset the main loop's count.
 
 ## Developing
 

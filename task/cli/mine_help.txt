@@ -1,0 +1,7 @@
+task mine: your thread's own checklist of standing long-horizon work. sminos keeps it for the thread, so it survives compaction, a seat fill and a hand-off, and its open items come back after a compaction. Not for single tasks a spec, plan or PR already tracks.
+  task mine add "subject" ["subject" ...] [--note "..."]   add items; prints each with its id
+  task mine start N [N ...]                                 mark in progress
+  task mine done N [N ...] [--note "..."]                   mark done
+  task mine drop N [N ...] [--note "..."]                   no longer needed (kept, never deleted)
+  task mine edit N [--subject "..."] [--note "..."]
+  task mine list [--all] [--notes] [@thread]                open items; --all adds done and dropped, --notes each note; @thread reads another thread's list, read-only

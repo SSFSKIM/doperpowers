@@ -15,6 +15,7 @@ A sixth plugin in this marketplace (versioned on its own: `scripts/bump-version.
 - `cli/migrate.py`: the one-time relabel (`migrate plan`, `migrate apply`); `cli/legacy.py`: what the old board left in a body.
 - `cli/sminos_client.py`: what `task` asks sminos.
 - `cli/human.py`: the human's board's verbs, recognized before anything of the ticket board and run as `sminos task`.
+- `cli/mine.py` and `cli/mine_help.txt`: `task mine <verb>`, the thread's own checklist, run as `sminos mine` (the human board's pattern) and answered at the top of `cli/main.py` before the ticket board's modules load, so a call stays under 0.3 s; why: `docs/doperpowers/specs/2026-12-21-thread-checklist-design.md`.
 - `skills/tickets/SKILL.md`: what agents are told of the ticket board (the ticket board spec's M4: what the board and its verbs are, and the hazards that were observed or are structural; no sequence). `tests/skill-checks/run.py` runs its checks, the same sessions without the skill and with it; they are paid model sessions and never part of the gate.
 - `cli/human_help.txt` and `skills/human-tasks/SKILL.md`: what agents are told of the human's board, the Task Board's B5 words as passed (`docs/doperpowers/plans/2026-11-27-task-board-b5-words.md`, with their evidence), widened by the owner on 2026-12-04 to any act (that file's last section).
 

@@ -88,6 +88,7 @@ The project family, standalone: nothing of doperpowers' is needed for it to run.
 | address | Ends every commit and PR a session writes with its `Sminos-Session:` line, which `sminos who` reads back |
 | backtick guard | Refuses a Bash call that would hand `sminos` a backtick the shell runs (a code span in a double-quoted message), and says how to send the text verbatim on stdin |
 | task board | `sminos task`: a session assigns the human a task (blocking, needed, optional) and goes on; the human lists, reads, comments, completes, declines or defers it from a terminal, and any session that has done a task's act marks it done or reopens it; of each such act the asker is told at once by a notice (a stopped thread woken as the human chose), and its next start names it again, a `/clear`'s successor included; the human's reopen and dismissal (a task closed as done already), and a session's done or reopen of its own task, tell nobody; a subagent's task names the subagent, and a session's terminal counts its open tasks above the prompt and raises a notification for a new blocking one |
+| thread checklist | `sminos mine` (run as `task mine`): a long-horizon thread's own short checklist, kept for the thread through compactions, seat fills and hand-offs; after a compaction its open items come back into context, and a session whose thread has open items, or that has compacted, is nudged at most every 40 tool calls to keep it |
 | threads view | A session's person sees the threads it spawned: a line above the prompt (`threads: reviewer busy · mini/builder idle · 1 stopped`) while any is not retired, and `/threads` (or a press on the line) opens a pane with each one's machine, state, what it works on and its last exchange with the session, where the person messages, halts or retires it, or opens its transcript |
 | clear | Records the session a `/clear` left, so the new session takes its alias and the one left goes by its short id |
 | names | Renames a session with a generated name after what it is in charge of, its line (and its summary) derived again at every compaction |
@@ -95,7 +96,7 @@ The project family, standalone: nothing of doperpowers' is needed for it to run.
 
 ## task
 
-The `task` command (`task/`): tickets on a repository's GitHub board, and the verbs of sminos's task board for the human (`task assign-human`, `task list --human`, …), which run `sminos task`.
+The `task` command (`task/`): tickets on a repository's GitHub board, and the verbs of sminos's task board for the human (`task assign-human`, `task list --human`, …), which run `sminos task`, and a thread's own checklist (`task mine`), which runs `sminos mine`.
 
 | Skill | What it does |
 |---|---|
