@@ -92,8 +92,8 @@ def of_push(push, member):
     if push.startswith("failed"):
         return "failed", "given up after %d attempts: %s" % (sminos.DELIVERY_ATTEMPTS, push[len("failed:"):])
     if member.seat is None:
-        return "recorded", ("the session is not running here (closed, or its membership ended): it is pushed "
-                            "nothing, and reads the log when it is back")
+        return "recorded", ("the session is not running here (closed, or its membership ended): the message is "
+                            "recorded, and was not pushed to it")
     return "recorded", "the seat is not live and was not resumed for it (retired, holding another session, or an @all)"
 
 
@@ -368,8 +368,8 @@ def report_held(project, sid, events):
         return report_one(project, Outbox(project), sid, events, refuse=False, reason=held_reason(sid))
 
 
-ENDED = ("the session's thread has ended (retired, or stopped past the period): it is pushed nothing, and reads "
-         "the log if it returns")
+ENDED = ("the session's thread has ended (retired, or stopped past the period): the message is "
+         "recorded, and is not pushed to it if it returns")
 
 
 def settle_ended(project, sid, lock_until=None, until=None, end=None, absent=False, release=None):
