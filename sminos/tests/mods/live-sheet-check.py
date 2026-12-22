@@ -75,9 +75,9 @@ place, and back in its own session the sheet again. A resumed conversation is of
 it, not as it stands registered (measured on 2.1.355), so the tool answers a call in either form: resume-form resumes
 under the sheet a session that asked through today's tool and one that never asked, prints the form each is offered, and
 calls in both forms. The closing run's (2026-12-23), scripted too, with no model call: typed-fork: `/fork` typed in a
-session with questions open: the copy starts with an empty sheet, the first request it makes of a model says so, and the
-first id it asks under is past every id that request's conversation holds; the original's questions stay its own, and an
-answer to one reaches the original alone. pressed: a press's line (C10), its question bound, pressed some minutes before
+session with questions open: the copy starts with an empty sheet and, prompted by a person, is told so in the first
+request it makes of a model; the first id it asks under is past every id that request's conversation holds; the
+original's questions stay its own, and an answer to one reaches the original alone. pressed: a press's line (C10), its question bound, pressed some minutes before
 `sminos sheet put` appended it to a stopped session's record: resumed, the envelope says it was answered when it was
 pressed and not when it was appended, once. The question sheet's C9 (plan
 docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md, M2): html-preview, in a session of its own: the model,
@@ -3101,59 +3101,82 @@ class Sheet(LB.Live):
         finally:
             model.close()
 
+    def attach(self, name, job):
+        """A background session opened in a terminal of its own, as a person opens it: `claude attach <id>`."""
+        inner = "set -e; . %s; cd %s; exec claude attach %s" % tuple(shlex.quote(v) for v in (self.envfile, self.work, job))
+        subprocess.run(self.tmux + ["new-session", "-d", "-s", name, "-x", "200", "-y", "50",
+                                    "env -i /bin/bash --noprofile --norc -c %s" % shlex.quote(inner)], check=True)
+        wait_for("%s's prompt" % name, 30, lambda: "for shortcuts" in self.pane_of(name))
+        time.sleep(1.0)
+
     def case_typed_fork(self):
-        """`/fork` typed in X with two questions open: the background host makes the copy, whose prompts come through its
-        bridge, as a desk's do."""
+        """`/fork` typed in X with two questions open, twice: the background host makes each copy, which waits for a
+        prompt. The first gets it as a person gives it, typed in the copy opened by `claude attach`; the second through
+        its bridge, as a desk sends one, for which the engine raises sminos's module no `prompt.submit`, so what waits for
+        a route waits for the first tool result: noted, not judged."""
         model, env = self.scripted()
-        name, job, copy = "typed-fork", None, None
+        name, copies = "typed-fork", []
         try:
             self.surface_is(True)
             x = self.open(name, env=env)
             for _ in range(2):
                 self.turn(model, name, x, "RUN-sheet")
             asked = [q["id"] for q in (self.show(x) or {}).get("open", [])]
-            before = set(self.jobs())
-            self.say(name, "/fork")
-            job, state = wait_for("the fork's job", 30, lambda: next(
-                ((j, s) for j, s in self.jobs().items() if j not in before), None))
-            copy = state["sessionId"]
-            wait_for("the copy's record", 30, lambda: self.has_record(copy))
-            wait_for("the copy's bridge", 60, lambda: self.ping(copy))
-            empty = (self.show(copy) or {}).get("open")
-            t0 = time.time()
-            self.prompt_to(copy, "RUN-sheet")
-            wait_for("the copy's question", 60, lambda: (self.read_state(copy) or {}).get("questions"))
-            self.idle(copy, 60)
-            # The scripted model answers no other session now, so every request since is the copy's.
-            sent = model.since(t0)
-            first = json.dumps(sent[0]["messages"]) if sent else ""
-            results = [text_of(b.get("content")) for m in (sent[0]["messages"] if sent else []) if isinstance(m.get("content"), list)
-                       for b in m["content"] if b.get("type") == "tool_result"]
-            held = sorted({int(n) for r in results for n in re.findall(r"\bq(\d+)\b", r)})
-            got = [r for _, r in self.calls(copy) if r]
-            added = re.match(r"Added q(\d+)\.", got[-1] if got else "")
-            own = [q["id"] for q in (self.show(copy) or {}).get("open", [])]
-            self.check("typed-fork: /fork typed with questions open: the copy's sheet starts empty",
-                       asked == ["q1", "q2"] and copy != x and empty == [], "X's open %s; the copy %s; its open %s" % (asked, copy, empty))
-            told = [t for t in self.first_contexts(copy) if t.startswith(COPY_LINE)]
-            self.check("typed-fork: the copy's first context says so, in the first request it makes of a model",
-                       first.count(COPY_LINE) == 1 and len(told) == 1,
-                       "%d in the first of %d requests; the context %r" % (first.count(COPY_LINE), len(sent), told))
-            self.check("typed-fork: the first id the copy asks under is past every id its conversation holds",
-                       held and added and int(added.group(1)) > held[-1] and own == ["q" + added.group(1)],
-                       "the conversation holds %s; the results in the copy %s; its open %s" % (["q%d" % n for n in held], got, own))
+            for way in ("typed in it", "through its bridge"):
+                before = set(self.jobs())
+                self.say(name, "/fork")
+                job, state = wait_for("the fork's job", 30, lambda: next(
+                    ((j, s) for j, s in self.jobs().items() if j not in before), None))
+                copy = state["sessionId"]
+                copies.append((job, copy))
+                wait_for("the copy's record", 30, lambda: self.has_record(copy))
+                wait_for("the copy's bridge", 60, lambda: self.ping(copy))
+                empty = (self.show(copy) or {}).get("open")
+                typed = way == "typed in it"
+                if typed:
+                    self.attach("the-copy", job)
+                t0 = time.time()
+                if typed:
+                    self.say("the-copy", "RUN-sheet")
+                else:
+                    self.prompt_to(copy, "RUN-sheet")
+                wait_for("the copy's question", 60, lambda: (self.read_state(copy) or {}).get("questions"))
+                self.idle(copy, 60)
+                if typed:
+                    self.close("the-copy")
+                # The scripted model answers no other session now, so every request since is the copy's.
+                sent = model.since(t0)
+                telling = [json.dumps(b["messages"]).count(COPY_LINE) for b in sent]
+                results = [text_of(b.get("content")) for m in (sent[0]["messages"] if sent else []) if isinstance(m.get("content"), list)
+                           for b in m["content"] if b.get("type") == "tool_result"]
+                held = sorted({int(n) for r in results for n in re.findall(r"\bq(\d+)\b", r)})
+                got = [r for _, r in self.calls(copy) if r]
+                added = re.match(r"Added q(\d+)\.", got[-1] if got else "")
+                own = [q["id"] for q in (self.show(copy) or {}).get("open", [])]
+                told = [(k, t) for _, k, t, _ in self.envelopes(copy) if COPY_LINE in t]
+                self.check("typed-fork (%s): /fork typed with questions open: the copy's sheet starts empty, and it is told so once" % way,
+                           asked == ["q1", "q2"] and copy != x and empty == [] and len(told) == 1 and telling and telling[-1] == 1,
+                           "X's open %s; the copy %s; its open %s; told %r" % (asked, copy, empty, told))
+                line = "the line in each of the copy's requests %s (its first turn's), by the route %s" % (telling, [k for k, _ in told])
+                if typed:
+                    self.check("typed-fork (%s): the first request the copy makes of a model says so" % way, telling[:1] == [1], line)
+                else:
+                    self.note("typed-fork (%s): when the copy is told" % way, line)
+                self.check("typed-fork (%s): the first id the copy asks under is past every id its conversation holds" % way,
+                           held and added and int(added.group(1)) > held[-1] and own == ["q" + added.group(1)],
+                           "the conversation holds %s; the results in the copy %s; its open %s" % (["q%d" % n for n in held], got, own))
             r = self.cli("sheet", "answer", "--session", x, "q1", "--pick", "Pear")
             key = ((json.loads(r.stdout) if r.returncode == 0 else {}).get("results") or [{}])[0].get("key", "-")
             landed = self.landed(x, [key], 60)
             self.idle(x, 60)
-            in_x, in_copy = self.carrying(x, key), self.carrying(copy, key)
+            in_x, in_copies = self.carrying(x, key), [self.carrying(c, key) for _, c in copies]
             still = [q["id"] for q in (self.show(x) or {}).get("open", [])]
-            self.check("typed-fork: an answer to the original's question reaches the original once and never the copy",
-                       landed and len(in_x) == 1 and not in_copy and still == ["q2"]
-                       and [q["id"] for q in (self.show(copy) or {}).get("open", [])] == own,
-                       "X's rows %r; the copy's %d; X's open %s" % ([t[:200] for _, t, _ in in_x], len(in_copy), still))
+            theirs = [[q["id"] for q in (self.show(c) or {}).get("open", [])] for _, c in copies]
+            self.check("typed-fork: an answer to the original's question reaches the original once and never a copy",
+                       landed and len(in_x) == 1 and in_copies == [[], []] and still == ["q2"] and theirs == [["q3"], ["q3"]],
+                       "X's rows %r; the copies' %s; X's open %s; the copies' %s" % ([t[:200] for _, t, _ in in_x], in_copies, still, theirs))
         finally:
-            if job is not None:
+            for job, copy in copies:
                 self.stop_job(job, copy)
             self.close(name)
             model.close()
