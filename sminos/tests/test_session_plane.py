@@ -59,6 +59,7 @@ import bench_open  # noqa: E402
 import bench_rig  # noqa: E402
 import dx4_consumer  # noqa: E402
 import endpoint_standin  # noqa: E402
+import engine_records  # noqa: E402
 import fake_session  # noqa: E402
 import sminos_plane as plane  # noqa: E402
 
@@ -1724,7 +1725,7 @@ class StaleSocket(unittest.TestCase):
     def open(self, sub, wait):
         """Subscribes and pumps up to `wait` s for its snapshot: the messages, and how long it took. The plane's
         records are the engine's as they are now, as the feed gives them."""
-        self.p.live = plane.Records().scan()
+        self.p.live = engine_records.Records().scan()
         started = time.monotonic()
         out = self.p.subscribe(self.project, {"session": self.sid, "agentId": None, "sub": sub})
         return self.until_snapshot(sub, out, wait), time.monotonic() - started
@@ -1834,9 +1835,9 @@ class ConfigDirSession(unittest.TestCase):
         plane.sminos.forget_caches()   # a new cache generation, as the plane's next members read begins one
         self.p = plane.Plane("testhost", lambda: None, transcripts=plane.Transcripts(), disk=plane.Disk())
         self.p.here = {PROJECT: {self.sid: self.fake.dir}}
-        # The engine's records as a reader of them reads them (sminos_plane.Records, the presence shadow's), and
+        # The engine's records as a reader of them reads them (engine_records.Records, the tests' reader), and
         # the plane's `live` from it, as the feed would give it.
-        self.records = plane.Records()
+        self.records = engine_records.Records()
         self.p.live = self.records.scan()
         self.project = types.SimpleNamespace(id=PROJECT, name="configured", home=tempfile.mkdtemp(dir=T))
 
@@ -3331,7 +3332,7 @@ class FixtureOutput(unittest.TestCase):
                     p = plane.Plane("testhost", lambda: None, transcripts=plane.Transcripts(), disk=plane.Disk())
                     try:
                         p.here = {PROJECT: {self.SID: self.LAUNCH}}
-                        p.live = plane.Records().scan()   # the engine's records, as the feed gives them
+                        p.live = engine_records.Records().scan()   # the engine's records, as the feed gives them
                         out = p.subscribe(types.SimpleNamespace(id=PROJECT, name="fixture", home=tempfile.mkdtemp(dir=T)),
                                           {"session": self.SID, "agentId": None, "sub": "fx"})
                         self.pump(p, lambda ms: any(m["kind"] == "snapshot" for m in out + ms))
@@ -4280,7 +4281,9 @@ class Warmer(unittest.TestCase):
 
 
 class Lifecycle(unittest.TestCase):
-    """The engine's records as presence reads them, and the machine's policy."""
+    """The engine's records as the tests' reader reads them (engine_records,
+    what test_projection holds the projection's presence equal to), and the
+    machine's policy."""
 
     def setUp(self):
         self.sid = new_session()
@@ -4293,7 +4296,7 @@ class Lifecycle(unittest.TestCase):
         os.unlink(self.path)
 
     def test_a_record_left_behind_whose_pid_is_reused(self):
-        records = plane.Records()
+        records = engine_records.Records()
         alive, start = [True], ["Thu Oct 15 09:52:25 2026"]
         with mock.patch.object(plane.sminos, "pid_alive", lambda _pid: alive[0]), \
                 mock.patch.object(plane.sminos, "read_proc_start", lambda _pid: start[0]):
@@ -4309,7 +4312,7 @@ class Lifecycle(unittest.TestCase):
             rec = json.load(f)
         with open(self.path, "w") as f:
             json.dump(dict(rec, spare=True), f)
-        records = plane.Records()
+        records = engine_records.Records()
         with mock.patch.object(plane.sminos, "pid_alive", lambda _pid: True), \
                 mock.patch.object(plane.sminos, "read_proc_start", lambda _pid: rec["procStart"]):
             self.assertNotIn(self.sid, records.scan(), "a spare holds no session")
@@ -4322,7 +4325,7 @@ class Lifecycle(unittest.TestCase):
         both, only its start time changed. The identity is read again within
         IDENTITY_EVERY, so the stale session leaves within that bound."""
         clock = Clock()
-        records = plane.Records(clock=clock)
+        records = engine_records.Records(clock=clock)
         start, reads = ["Thu Oct 15 09:52:25 2026"], []
 
         def read_proc_start(pid):
@@ -4336,7 +4339,7 @@ class Lifecycle(unittest.TestCase):
             clock.advance(0.2)
             self.assertIn(self.sid, records.scan(), "within the bound the identity is not read again")
             self.assertEqual(len(reads), 1, "the start time is not read at every poll")
-            clock.advance(plane.IDENTITY_EVERY)
+            clock.advance(engine_records.IDENTITY_EVERY)
             self.assertNotIn(self.sid, records.scan(), "past the bound the pid's start time is read again")
             self.assertEqual(len(reads), 2)
 

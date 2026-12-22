@@ -202,7 +202,7 @@ class UplinkState(Machine):
         self.hl.notices_owed = False
         calls = Calls()
         with calls.counting():
-            link.upload_pass(self.hl, None)
+            link.upload_pass(self.hl)
         kinds = [f.get("t") for f in link.log_lane.sent]
         self.assertIn("events", kinds, "a fresh draw uploaded")
         self.assertIn("session", kinds, "and the host pass sent")
@@ -1221,7 +1221,7 @@ class WriterNames(Machine):
             self.assertLessEqual(len(sminos._WRITER_SESSION), 3)
         self.assertEqual(sminos.stream_of(None), (None, None))
 
-    def test_a_hot_look_reads_no_name_again(self):
+    def test_a_look_again_reads_no_name_again(self):
         p = self.project("work")
         for sid in (S1, S2, S3, S4):
             self.write_lines(p, "testhost/" + sid, [{"seq": 1, "kind": "say", "ts": "2026-11-12T00:00:00.000Z"}])
@@ -1230,13 +1230,10 @@ class WriterNames(Machine):
         hl = hublog.HubLog(p, {"key": None, "machine": "testhost"})
         whole = hl.writers(own=True)
         self.assertEqual(len(whole), 4)
-        with mock.patch.object(hl, "hot", wraps=hl.hot) as hot:
-            hl.writers(own=True, live=set())
-        self.assertEqual(hot.call_count, 4, "a hot look, its listing kept")
         stream_re = mock.Mock(wraps=sminos.STREAM_RE)
         uuid_re = mock.Mock(wraps=sminos.UUID_RE)
         with mock.patch.object(sminos, "STREAM_RE", stream_re), mock.patch.object(sminos, "UUID_RE", uuid_re):
-            got = [hl.writers(own=True, live=set()) for _ in range(3)]
+            got = [hl.writers(own=True) for _ in range(3)]
         self.assertEqual(got, [whole] * 3)
         self.assertEqual((stream_re.fullmatch.call_count, uuid_re.fullmatch.call_count), (0, 0))
 

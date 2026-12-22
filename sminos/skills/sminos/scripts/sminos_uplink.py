@@ -21,7 +21,7 @@ the session plane's, the members', the requests' and the RPC results — so
 an endpoint slow to read stops neither the pump nor the reader; and the
 process's main thread, which does every sminos call and never waits on
 the network. sminos's per-invocation caches are module globals no second
-thread may share, and a git phase of the tick loop, a derivation, or this
+thread may share, and a git phase of `daemon run`, a derivation, or this
 process's own delivery never holds the reader up. The main thread takes
 whatever is queued as one batch, then runs once (Link.step): a burst from
 the endpoint costs one run, not one a frame. The lane's continuations come
@@ -1954,7 +1954,7 @@ class Link:
             self.unsettled[key] = line
             log(line)
 
-    def upload_pass(self, hl, live):
+    def upload_pass(self, hl):
         """One open project's turn of the upload pass: its uploads, its
         delivery outcomes, its notices and its host events. uplink.json is
         read once for the upload's fresh draw and the host pass's cursor:
@@ -1966,7 +1966,7 @@ class Link:
         # registration that leaves the hub leaves the scan's set.
         held = self.held_back(hl, quick=True)
         if not held:
-            self.upload(hl, live, state, checked=True)
+            self.upload(hl, state, checked=True)
         self.deliveries(hl)
         hl.show_notices()   # what the hub withheld, told its sending session (P5 O18 D5)
         if not held:
@@ -2111,7 +2111,7 @@ class Link:
                     % (hl.project.name, self.cred["org"], why))
         return bool(why)
 
-    def upload(self, hl, live=None, state=None, checked=False):
+    def upload(self, hl, state=None, checked=False):
         """The project's uploads queued, each its own entry, as far as the log
         lane holds less than UPLOAD_AHEAD unsent: the rest go on a later pass,
         so a long backlog paces itself instead of filling the lane past its
@@ -2127,10 +2127,10 @@ class Link:
         pid = hl.project.id
         while self.log_lane.queued() < UPLOAD_AHEAD:
             retained = getattr(hl, "drawing", None) is not None
-            got = hl.next_upload(live, state)
+            got = hl.next_upload(state)
             state = None   # a later draw in this call reads it as it is then
             if got is None:
-                if retained and hl.owes_upload(live):
+                if retained and hl.owes_upload():
                     continue   # a draw kept from an earlier pass ended: what was appended since is drawn afresh
                 self.window_deferred(pid, waiting=False)
                 return
@@ -2155,7 +2155,7 @@ class Link:
         # Stopped at the window: whether anything waits behind it, told by the writers' last seqs, never by a
         # draw (the draw left where it stopped goes on at the next pass), so the window's figures say a deferral
         # only when an upload really waits for room (the events spec's M4).
-        if hl.owes_upload(live):
+        if hl.owes_upload():
             self.window_deferred(pid)
         else:
             hl.undraw()   # the draw kept is spent: the next pass draws afresh, whatever is appended meanwhile
@@ -3686,9 +3686,10 @@ class Link:
             profile.after_pass()
 
     def react_passes(self, w, ran):
-        """react's passes, in tick_passes' order: the member set first, every
-        hello, upload and host message after it; the plane; the words asks
-        behind the upload pass."""
+        """react's passes, in order: the member set first, and while it is
+        unsent every scan, hello, upload and host message is held behind it
+        (owed); then the scan, the projects' upload passes; the plane; the
+        words asks behind the upload pass."""
         now = time.time()
         held = True
         if w.whole:
@@ -3740,7 +3741,7 @@ class Link:
                 if held:
                     self.defer(("project", pid))
                     continue
-                self.upload_pass(self.logs[pid], None)
+                self.upload_pass(self.logs[pid])
             self.failing = ""
         except EndStream:
             raise
@@ -3795,7 +3796,7 @@ class Link:
                 log("the session plane failed: %r" % e)
 
     def scan_now(self):
-        """tick_passes' scan, on the projection: the hub projects known here
+        """The scan, on the projection: the hub projects known here
         looked over (registrations, the org's directory, the leaving counts,
         each one's consent at its files), a new one opened, one gone ending
         the stream, and the machine's presence."""

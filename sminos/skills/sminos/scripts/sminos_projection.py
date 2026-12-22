@@ -30,8 +30,9 @@ facts (E1–E3 and E6 of docs/doperpowers/specs/2026-12-13-sminos-on-events-desi
 - **Sessions** (E1's session layer, E2's process exits): each engine record
   read when its fact comes, each process incarnation (pid and recorded
   start) watched for its exit, and from them the presence facts: `live()`
-  is the record of each session whose process runs, the answer of today's
-  reader (`sminos_plane.Records.scan`; presence_view is the comparison).
+  is the record of each session whose process runs, what a reader of
+  every record answers (the tests' `engine_records.Records.scan`;
+  presence_view is the comparison).
   An exit is never taken alone: the incarnation is read again (pid alive,
   the same process) and one still there is `unconfirmed`, read again on a
   backoff. A torn record keeps its last good reading for TORN_TRIES
@@ -91,7 +92,7 @@ LIST_WHOLE = 10         # the pass lists every directory, whatever its key, at l
 REPAIR_SETTLE = 0.05    # an overflow's repair starts this long after it, so a burst is one
 REPAIR_MIN = 1.0        # repairs start at most this often; a later overflow gets a trailing one
 HOT_FILES = 256         # macOS: writer files with a watch of their own, the most recently active
-HOT_FOR = 600.0         # a writer changed this recently is hot at the baseline (the uplink's HOT_FOR)
+HOT_FOR = 600.0         # a writer changed this recently is hot at the baseline
 RECORD_WATCHES = 1024   # macOS: engine records watched at most; more is degraded coverage
 FD_RESERVE = 128        # descriptors left to the rest of the process
 TORN_TRIES = 6          # a torn record keeps its last reading this many re-reads
@@ -1046,7 +1047,7 @@ class Sessions:
     def live(self):
         """{session: record}: the record of every session whose process runs, a
         spare's left out, the newest (updatedAt) of a session with two (as
-        sminos_plane.Records.scan answers)."""
+        a reader of every record answers)."""
         with self.lock:
             return dict(self._live)
 
@@ -1692,7 +1693,7 @@ def send_inject(what, seconds=None, root=None):
 
 
 def presence_view(live):
-    """{session: (pid, the record's presence fields)}: what a presence comparison with today's reader
-    (`sminos_plane.Records.scan`) holds equal."""
+    """{session: (pid, the record's presence fields)}: what a presence comparison with a reader of every
+    record (the tests' `engine_records.Records.scan`) holds equal."""
     import sminos_plane as plane
     return {sid: (rec.get("pid"), plane.record_body(rec)) for sid, rec in live.items()}
