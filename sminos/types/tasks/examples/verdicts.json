@@ -394,5 +394,14 @@
   "reason": "key-reused",
   "v": 1,
   "verdict": "refused"
+ },
+ {
+  "act": "undefer",
+  "key": "5eed0000-0000-4000-8000-00000000c310",
+  "revision": 1,
+  "state": "open",
+  "task": "t2",
+  "v": 1,
+  "verdict": "stale"
  }
 ]

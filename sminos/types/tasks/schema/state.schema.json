@@ -88,6 +88,17 @@
      ],
      "type": "string"
     },
+    "press": {
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
+    },
     "seq": {
      "minimum": 1,
      "type": "integer"
@@ -225,6 +236,17 @@
       }
      ]
     },
+    "press": {
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
+    },
     "seq": {
      "minimum": 1,
      "type": "integer"
@@ -256,6 +278,17 @@
     },
     "outcome": {
      "$ref": "#/$defs/outcomeKey"
+    },
+    "press": {
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
     },
     "seq": {
      "minimum": 1,
@@ -440,6 +473,17 @@
      ],
      "type": "string"
     },
+    "press": {
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
+    },
     "retold": {
      "oneOf": [
       {
@@ -513,6 +557,17 @@
    "properties": {
     "at": {
      "$ref": "#/$defs/time"
+    },
+    "press": {
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
     },
     "seq": {
      "minimum": 1,
@@ -1312,6 +1367,7 @@
       "act": {
        "enum": [
         "defer",
+        "undefer",
         "dismiss"
        ],
        "type": "string"

@@ -215,5 +215,131 @@
   "task": "t2",
   "text": "",
   "v": 1
+ },
+ {
+  "act": "done",
+  "key": "5eed0000-0000-4000-8000-00000000c300",
+  "press": {
+   "at": "2026-11-27T16:07:30.250Z"
+  },
+  "revision": 1,
+  "task": "t2",
+  "text": "rotated",
+  "v": 1,
+  "wake": null
+ },
+ {
+  "act": "decline",
+  "key": "5eed0000-0000-4000-8000-00000000c301",
+  "press": {
+   "at": "2026-11-27T16:07:30.250Z"
+  },
+  "revision": 1,
+  "task": "t2",
+  "text": "not mine to rotate",
+  "v": 1,
+  "wake": null
+ },
+ {
+  "act": "comment",
+  "key": "5eed0000-0000-4000-8000-00000000c302",
+  "press": {
+   "at": "2026-11-27T16:07:30.250Z"
+  },
+  "task": "t2",
+  "text": "which key?",
+  "v": 1,
+  "wake": null
+ },
+ {
+  "act": "comment",
+  "files": [
+   {
+    "id": "4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7",
+    "name": "shot.png"
+   }
+  ],
+  "key": "5eed0000-0000-4000-8000-00000000c072",
+  "press": {
+   "at": "2026-11-27T16:07:30.250Z"
+  },
+  "task": "t1",
+  "text": "this is what I see",
+  "v": 1,
+  "wake": null
+ },
+ {
+  "act": "reopen",
+  "key": "5eed0000-0000-4000-8000-00000000c303",
+  "press": {
+   "at": "2026-11-27T16:20:00.000Z"
+  },
+  "revision": 2,
+  "task": "t1",
+  "text": "the console still asks for a login",
+  "v": 1
+ },
+ {
+  "act": "dismiss",
+  "key": "5eed0000-0000-4000-8000-00000000c304",
+  "press": {
+   "at": "2026-11-27T16:07:30.250Z"
+  },
+  "revision": 1,
+  "task": "t2",
+  "text": "already merged",
+  "v": 1
+ },
+ {
+  "act": "defer",
+  "deferral": null,
+  "key": "5eed0000-0000-4000-8000-00000000c305",
+  "press": {
+   "at": "2026-11-27T16:07:30.250Z"
+  },
+  "revision": 1,
+  "task": "t2",
+  "text": "after the release",
+  "until": "2099-12-10",
+  "v": 1,
+  "wake": null
+ },
+ {
+  "act": "undefer",
+  "deferral": "t2.1",
+  "key": "5eed0000-0000-4000-8000-00000000c306",
+  "press": {
+   "at": "2026-11-27T16:07:30.250Z"
+  },
+  "task": "t2",
+  "v": 1
+ },
+ {
+  "act": "seen",
+  "key": "5eed0000-0000-4000-8000-00000000c307",
+  "press": {
+   "at": "2026-11-27T16:07:30.250Z"
+  },
+  "seq": 2,
+  "task": "t2",
+  "v": 1
+ },
+ {
+  "act": "defer",
+  "deferral": "t2.1",
+  "key": "5eed0000-0000-4000-8000-00000000c317",
+  "revision": 1,
+  "task": "t2",
+  "text": "after the holidays",
+  "until": "2099-12-24",
+  "v": 1,
+  "wake": null
+ },
+ {
+  "act": "undefer",
+  "deferral": null,
+  "key": "5eed0000-0000-4000-8000-00000000c312",
+  "task": "t2",
+  "v": 1
  }
 ]

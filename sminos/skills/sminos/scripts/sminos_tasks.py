@@ -22,6 +22,8 @@ sminos/types/tasks/, written by sminos/tests/tasks-contract.gen.py and never by 
     bind(store, session) -> bool                      # in place: binds the pairs naming this session to its thread
     bind_step(session, wait=LOCK_WAIT) -> None        # the same as a step of its own, when one waits
     apply_line(line, memo=None) -> verdict            # one of the door's lines, checked, in a step of its own
+    kept_answer(store, line) -> verdict | None        # what the door keeps for a line, applying nothing (`kept`)
+    press_of(x), acted_at(x)                          # when the act a record is of was pressed, and its time as told
     settle_made(told, task id, key, target)           # the sending of an outcome a step just made (door_line's, B8)
     closer_of(session), closer_reads(x), closing_entry(x)   # who closed a task, and its one shape (B8's §43)
     notice_text(clause, task id, outcome, agent=None) # the notice, in the form its outcome carries (X6; B6's §24)
@@ -118,6 +120,18 @@ session `reopen` is any session's, no longer the asker's alone; another session'
 kind with no words and no wake, marked `form` 6, which its comment names. The human's `dismiss` closes an open task
 as done with nobody told: `closed.dismissed`, the same record in `closings`, no outcome. A closing with no `by` is
 the human's. Neither notice quotes the session's words: a notice is written with the machine's reach.
+
+A press (the hosted store's H6, this repository's #723). An act pressed where the task's machine could not be reached
+waits, for days at most, and is then handed to the door. Any of the human's lines may carry `press` ({at}: when it was
+pressed), and each record the act makes (the outcome, the human's comment, the closing, the reopen, the deferral)
+keeps it beside its own `at` (_acted), never later than that `at`: another machine's clock can run ahead of this
+one's. `at` and `seq` stay the step's own, and everything ordered, counted or ended by a time rests on them
+(changed_at, _holds, closed_lately, the hourly prune, a sending's `since`), so an old press moves nothing in the record
+and shortens nothing; what a person or the asker reads as the act's time is the pressed one (acted_at). It is no part
+of a line's digest: the same line with a time, with another or with none is one press. A `defer` or an `undefer` may
+name the deferral it was drawn over (`deferral`: its outcome's key, or null for none), and is `stale` where another
+stands (_another_deferral), so a press that waited undoes no newer deferral. `kept` says what the door keeps for each
+line and applies nothing.
 """
 
 import argparse
@@ -142,7 +156,7 @@ links = sminos.sibling_module("sminos_task_links")
 
 V = 1
 VERSION = 1                 # the store's contract version this module writes (X1)
-SET = 11                    # the published set this module implements, which every reader's answer says (X3)
+SET = 12                    # the published set this module implements, which every reader's answer says (X3)
 FORM = 2                    # the form of the notice an outcome this door makes takes (`form`; B6's W9)
 FORM_FILES = 3              # ... where the act carries files (B7's Y16)
 FORM_DEFER = 4              # ... where the act is a deferral (B8's L8)
@@ -187,6 +201,11 @@ LINE_FIELDS = {
 }
 KIND = {"done": "done", "decline": "declined", "comment": "comment"}
 FILES_ACTS = ("done", "decline", "comment")     # the acts whose line may also carry `files` (B7's Y11)
+OPTIONAL_FIELDS = {     # a field a line may carry or leave out -> the acts whose line may
+    "files": FILES_ACTS,
+    "press": tuple(act for act in LINE_FIELDS if act not in ("shown", "tell")),   # the human's: those are a deliverer's
+    "deferral": ("defer", "undefer"),
+}
 
 NOTICE = {      # the first form, B1's, word for word: an outcome made before the set's version 6
     "asker": "[tasks v1] The human %s, a task you assigned. Read it: sminos task show %s",
@@ -213,6 +232,7 @@ FORK = ("This conversation is a fork: the tasks the conversation it was forked f
 IN_SESSION = ("this act is the human's, and an agent's session does not make it for them: the human acts from a "
               "terminal that is no session, or from a surface (CLAUDE_CODE_SESSION_ID is set here). A session that "
               "has done a task's act marks it done with: sminos task done <id> --note \"what was done\"")
+NEWER = "the store is of version %d, newer than this sminos writes (%d): update the sminos plugin"
 NEEDS_SESSION = "only a session assigns and changes a task for the human (CLAUDE_CODE_SESSION_ID is not set)"
 
 
@@ -322,8 +342,7 @@ def step(change, create=False, wait=LOCK_WAIT, again=None):
             _leftovers(d)
             state = read_state()
             if state is not None and newer(state):
-                raise Refused(EXIT_FAIL, "the store is of version %d, newer than this sminos writes (%d): update "
-                                         "the sminos plugin" % (state["version"], VERSION))
+                raise Refused(EXIT_FAIL, NEWER % (state["version"], VERSION))
             if state is None:
                 if not create:
                     return change(None)
@@ -463,19 +482,41 @@ def _stamp_reads(ts):
     return True
 
 
+def press_of(x):
+    """When the act `x` records was pressed, `{"at"}`, where its line said and it reads; else None: `x`'s own `at`."""
+    p = x.get("press") if isinstance(x, dict) else None
+    return {"at": p["at"]} if isinstance(p, dict) and _stamp_reads(p.get("at")) else None
+
+
+def with_press(x):
+    """A reopen's or a deferral's record as the readers give it: as stored, but its `press` only where it reads."""
+    if not isinstance(x, dict) or "press" not in x:
+        return x
+    pressed = press_of(x)
+    return {k: pressed if k == "press" else v for k, v in x.items() if k != "press" or pressed is not None}
+
+
+def acted_at(x):
+    """The time of the act `x` records, as a person and the asker are told it: when it was pressed, else its `at`."""
+    pressed = press_of(x)
+    return pressed["at"] if pressed is not None else x["at"]
+
+
 def closing_entry(x):
     """An entry of a task's `closings` as every reader gives it (§43; MAWS's model reads it alike), or None: a done's
     closing with an integer `seq` from 1, an `at` in the store's form that is a real time (_stamp_reads) and a `text`
     of at most TEXT_MAX characters with no lone surrogate, that is a dismissal (`dismissed` true) or a session's done (`by` reads). A
-    dismissal wins where both are there and is given without `by` (its note is the human's); a session's done without
-    `dismissed`. Anything else is passed over, so the reader's schema takes every entry given and `show` prints it."""
+    dismissal wins where both are there and is given without `by` (its note is the human's), with its `press` where that
+    reads (press_of); a session's done without `dismissed`. Anything else is passed over, so the reader's schema takes
+    every entry given and `show` prints it."""
     if not (isinstance(x, dict) and x.get("how") == "done" and type(x.get("seq")) is int and x["seq"] >= 1
             and _stamp_reads(x.get("at")) and isinstance(x.get("text"), str) and len(x["text"]) <= TEXT_MAX
             and _no_surrogate(x["text"])):
         return None
     out = {"how": "done", "seq": x["seq"], "at": x["at"], "text": x["text"]}
     if x.get("dismissed") is True:
-        return dict(out, dismissed=True)
+        pressed = press_of(x)
+        return dict(out, dismissed=True, **({"press": pressed} if pressed is not None else {}))
     by = by_of(x)
     return dict(out, by=by) if by is not None else None
 
@@ -817,9 +858,16 @@ def _a_day(s):
 
 
 def deferred_of(task, day):
-    """The deferral that stands on `task` on the date `day`, as stored, or None (B8's L3): the task is open, its
-    record reads, no outcome of a done or a decline and no reopen came after it (an older writer closes a deferred
-    task and leaves the record), and its day is null or after `day`. Nothing is written when the day comes."""
+    """The deferral that stands on `task` on the date `day`, as stored, or None (B8's L3): the task's last one
+    (last_deferral) where its day is null or after `day`. Nothing is written when the day comes."""
+    d = last_deferral(task)
+    return d if d is not None and (d["until"] is None or d["until"] > day) else None
+
+
+def last_deferral(task):
+    """The deferral the task's record holds, its day come or not, as stored, or None: the task is open, the record
+    reads, and no outcome of a done or a decline and no reopen came after it (an older writer closes a deferred task
+    and leaves the record)."""
     d = task.get("deferred") if isinstance(task, dict) else None
     if not (task.get("state") == "open" and isinstance(d, dict) and type(d.get("seq")) is int and "until" in d
             and isinstance(d.get("at"), str) and isinstance(d.get("text"), str)
@@ -832,7 +880,7 @@ def deferred_of(task, day):
     later += [r for r in task.get("reopens") or [] if isinstance(r, dict)]
     if any(type(x.get("seq")) is int and x["seq"] > d["seq"] for x in later):
         return None
-    return d if until is None or until > day else None
+    return d
 
 
 def deferral_of(outcome):
@@ -962,10 +1010,11 @@ def _refuse_constant(name):
 
 
 def check_line(obj, where="the line"):
-    """The line when it is one of §3's, else Refused (2): every field its act lists and no other but `files`, which
-    a done, a decline and a comment may also carry (B7's §29: 1 to 8 entries, each exactly an id and a name, the
-    names distinct), each of its type exactly (a boolean is no integer and an integer no boolean, as JSON Schema
-    reads them). A comment's text may be empty where it carries files, and only there."""
+    """The line when it is one of §3's, else Refused (2): every field its act lists and no other but those it may also
+    carry (OPTIONAL_FIELDS), each of its type exactly (a boolean is no integer and an integer no boolean, as JSON
+    Schema reads them). `files`: 1 to 8 entries, each exactly an id and a name, the names distinct (B7's §29); a
+    comment's text may be empty where it carries them, and only there. `press`: exactly `at`, a time in the store's
+    form. `deferral`: an outcome's key, or null."""
     def bad(why):
         raise Refused(EXIT_USAGE, "%s: %s" % (where, why))
     if not isinstance(obj, dict):
@@ -974,7 +1023,7 @@ def check_line(obj, where="the line"):
     if not isinstance(act, str) or act not in LINE_FIELDS:
         bad("act is one of %s" % ", ".join(LINE_FIELDS))
     fields = LINE_FIELDS[act]
-    extra = sorted(set(obj) - set(fields) - ({"files"} if act in FILES_ACTS else set()))
+    extra = sorted(set(obj) - set(fields) - {f for f, acts in OPTIONAL_FIELDS.items() if act in acts})
     missing = [f for f in fields if f not in obj]
     if extra or missing:
         bad("a %s line has %s" % (act, "no field %s" % ", ".join(extra) if extra else "a %s" % ", ".join(missing)))
@@ -1007,6 +1056,12 @@ def check_line(obj, where="the line"):
                 % files.FILE_NAME_MAX)
         if len({f["name"] for f in fs}) != len(fs):
             bad("a file's name stands once in files")
+    if "press" in obj and not (isinstance(obj["press"], dict) and set(obj["press"]) == {"at"}
+                               and _stamp_reads(obj["press"]["at"])):
+        bad("press is exactly {at}, a time that exists, YYYY-MM-DDTHH:MM:SS.mmmZ")
+    if "deferral" in obj and not (obj["deferral"] is None or isinstance(obj["deferral"], str)
+                                  and OUTCOME_KEY.fullmatch(obj["deferral"])):
+        bad("deferral is null or an outcome's key, t<n>.<m>")
     if "until" in obj and not (obj["until"] is None or _a_day(obj["until"])):
         bad("until is null or a date, YYYY-MM-DD, that the calendar has")
     if "wake" in obj and not (obj["wake"] is None or type(obj["wake"]) is bool):
@@ -1043,8 +1098,22 @@ def read_lines(raw):
 
 
 def digest(line):
-    return hashlib.sha256(json.dumps(line, sort_keys=True, ensure_ascii=False,
+    """What makes two lines the same line under a key: the whole line but `press`. A press is handed again with a time
+    the machine reads afresh, and one an older door applied had none; neither is another act."""
+    said = {k: v for k, v in line.items() if k != "press"}
+    return hashlib.sha256(json.dumps(said, sort_keys=True, ensure_ascii=False,
                                      separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def kept_answer(state, line):
+    """What the store's `applied` answers `line`, applying nothing: the verdict kept under its key where the kept
+    digest is the line's, `refused` (key-reused) where it is another's, None where nothing is kept under the key."""
+    prior = state["applied"].get(line["key"])
+    if not isinstance(prior, dict):
+        return None
+    if prior.get("digest") == digest(line) and isinstance(prior.get("verdict"), dict):
+        return prior["verdict"]
+    return {"v": V, "key": line["key"], "act": line["act"], "verdict": "refused", "reason": "key-reused"}
 
 
 MADE = []   # the sendings the last apply_line made due, (task id, key, the target that decided it) each
@@ -1085,15 +1154,12 @@ def apply_line(line, memo=None):
     def change(st):
         s = st.state
         _memo_for(s, memo)
-        dg = digest(line)
-        prior = s["applied"].get(key)
-        if isinstance(prior, dict):
-            if prior.get("digest") == dg and isinstance(prior.get("verdict"), dict):
-                return prior["verdict"]
-            return dict(head, verdict="refused", reason="key-reused")   # answers a key kept: not kept itself
+        answer = kept_answer(s, line)
+        if answer is not None:
+            return answer       # a key-reused answers a key kept: it is not kept itself
         verdict = judged(st, s)
         # The first verdict, whatever it was, is the key's: the same line again answers it and changes nothing.
-        s["applied"][key] = {"task": tid, "at": st.at, "digest": dg, "verdict": verdict}
+        s["applied"][key] = {"task": tid, "at": st.at, "digest": digest(line), "verdict": verdict}
         st.changed = True
         return verdict
 
@@ -1105,7 +1171,7 @@ def apply_line(line, memo=None):
         if act == "reopen":
             return _reopen(st, t, line, head, where)
         if act == "undefer":
-            return _undefer(st, t, head, where)
+            return _undefer(st, t, line, head, where)
         if act == "dismiss":
             if t["state"] != "open":
                 return dict(head, verdict="closed", **where)
@@ -1115,7 +1181,7 @@ def apply_line(line, memo=None):
         if act == "defer":
             if t["state"] != "open":
                 return dict(head, verdict="closed", **where)
-            if line["revision"] != t["revision"]:
+            if line["revision"] != t["revision"] or _another_deferral(t, line, today(st.now)):
                 return dict(head, verdict="stale", **where)
             if line["until"] is not None and line["until"] <= today(st.now):
                 return dict(head, verdict="refused", reason="until-past")
@@ -1165,6 +1231,27 @@ def _outcome(t, k):
     return next((o for o in t.get("outcomes") or [] if o.get("key") == k), None)
 
 
+def _acted(st, line):
+    """The step's `seq` and time, as each record of the human's act begins, and where the line says when it was pressed
+    that beside them, never later than the step: a time ahead of this machine's clock is another clock's error."""
+    out = {"seq": st.seq, "at": st.at}
+    if "press" in line:
+        out["press"] = {"at": min(line["press"]["at"], st.at)}      # one form of a time: its strings order as times do
+    return out
+
+
+def _another_deferral(t, line, day):
+    """Whether a `defer` or an `undefer` names, as the deferral it was drawn over, another than stands on `day` (none
+    among them); False for a line that names nothing. One whose day has come is no decision any more: it answers to
+    its own key and to null alike."""
+    if "deferral" not in line:
+        return False
+    named, last = line["deferral"], last_deferral(t)
+    if named is None:
+        return deferred_of(t, day) is not None
+    return last is None or last["outcome"] != named
+
+
 def _reopen(st, t, line, head, where):
     """The human's `reopen` (B6's §23), its checks in the door's order after the key's: a task that is open answers
     `open`; one closed at another revision than the line's, `stale` (a closed task's revision moves only by a
@@ -1184,7 +1271,7 @@ def _reopen(st, t, line, head, where):
     t["revision"] += 1
     _ends_deferral(t)
     t["reopens"] = (t.get("reopens") if isinstance(t.get("reopens"), list) else []) + [
-        {"seq": st.seq, "at": st.at, "text": line["text"], "was": was}]
+        {**_acted(st, line), "text": line["text"], "was": was}]
     t["updatedAt"] = st.at
     return dict(head, verdict="applied", task=t["id"], revision=t["revision"], state="open")
 
@@ -1202,10 +1289,10 @@ def _defer(st, t, line, target, head):
     `comments`, `agentSeq` and `seenSeq` are not touched."""
     t["acts"] = t["acts"] + 1
     okey = "%s.%d" % (t["id"], t["acts"])
-    outcome = {"key": okey, "seq": st.seq, "kind": "comment", "at": st.at, "revision": t["revision"],
+    outcome = {"key": okey, **_acted(st, line), "kind": "comment", "revision": t["revision"],
                "text": line["text"], "wake": line["wake"] is True, "shown": None, "send": None, "endedLine": None,
                "form": FORM_DEFER, "deferred": {"until": line["until"]}}
-    t["deferred"] = {"seq": st.seq, "at": st.at, "until": line["until"], "text": line["text"], "outcome": okey}
+    t["deferred"] = {**_acted(st, line), "until": line["until"], "text": line["text"], "outcome": okey}
     t["updatedAt"] = st.at
     told = told_of(target, t, line, outcome)
     if told in ("now", "wake"):
@@ -1214,11 +1301,14 @@ def _defer(st, t, line, target, head):
     return dict(head, verdict="applied", task=t["id"], revision=t["revision"], state="open", outcome=okey, told=told)
 
 
-def _undefer(st, t, head, where):
-    """The human's `undefer` (B8's L6): `closed` for a task not open, `open` for one with no deferral standing,
-    else `deferred` set to null and the step's time its last change. No outcome, nothing due, nothing in MADE."""
+def _undefer(st, t, line, head, where):
+    """The human's `undefer` (B8's L6): `closed` for a task not open, `stale` for a line that names another deferral
+    than stands, `open` for a task with none standing, else `deferred` set to null and the step's time its last change.
+    No outcome, nothing due, nothing in MADE, and so no record that would keep a `press`."""
     if t["state"] != "open":
         return dict(head, verdict="closed", **where)
+    if _another_deferral(t, line, today(st.now)):
+        return dict(head, verdict="stale", **where)
     if deferred_of(t, today(st.now)) is None:
         return dict(head, verdict="open", **where)
     t["deferred"] = None
@@ -1231,7 +1321,7 @@ def _dismiss(st, t, line, head):
     marked `dismissed` with the note and the same record appended to `closings`, a deferral ended. No outcome, nothing
     due, nothing in MADE: nobody is told. `acts`, `outcomes`, `comments`, `revision`, `agentSeq` and `seenSeq` are not
     touched."""
-    closing = {"how": "done", "seq": st.seq, "at": st.at, "text": line["text"], "dismissed": True}
+    closing = {"how": "done", **_acted(st, line), "text": line["text"], "dismissed": True}
     _closes(t, closing, kept=True)
     t["updatedAt"] = st.at
     return dict(head, verdict="applied", task=t["id"], revision=t["revision"], state="done")
@@ -1303,16 +1393,16 @@ def _act(st, t, line, kind, target, head, records=None):
     okey = "%s.%d" % (t["id"], t["acts"])
     wake = line["wake"] if line["wake"] is not None else t.get("class") == "blocking"
     if kind == "comment":
-        entry = {"n": len(t["comments"]) + 1, "seq": st.seq, "by": "human", "at": st.at, "text": line["text"],
+        entry = {"n": len(t["comments"]) + 1, **_acted(st, line), "by": "human", "text": line["text"],
                  "outcome": okey}
         if records and not line["text"]:
             entry.update(text=wordless_text(len(records)), wordless=True)
         t["comments"].append(entry)
     else:
         t["state"] = kind
-        t["closed"] = {"how": kind, "seq": st.seq, "at": st.at, "text": line["text"]}
+        t["closed"] = {"how": kind, **_acted(st, line), "text": line["text"]}
         _ends_deferral(t)
-    outcome = {"key": okey, "seq": st.seq, "kind": kind, "at": st.at, "revision": t["revision"],
+    outcome = {"key": okey, **_acted(st, line), "kind": kind, "revision": t["revision"],
                "text": line["text"], "wake": wake, "shown": None, "send": None, "endedLine": None,
                "form": FORM_FILES if records else FORM}
     if records:
@@ -1712,6 +1802,13 @@ def local_time(ts):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t is not None else str(ts)
 
 
+def acted_words(x):
+    """acted_at as a person reads it; where the board recorded the act at another minute, that beside it, since a
+    task's history stands in the order the board recorded it."""
+    said, recorded = local_time(acted_at(x)), local_time(x["at"])
+    return said if said == recorded else "%s (applied %s)" % (said, recorded)
+
+
 def project_name(pid):
     """The name of the project `pid` as this machine knows it, raw; None when it is unknown here or has no name of
     its own (a registration with none reads as its id)."""
@@ -1795,10 +1892,10 @@ def reader_outcome(o, memo=None):
     """An outcome as the readers give it: `retold` always there, null where no tell reopened it (an outcome has the
     field in the store only once it is set, and none written before the tell existed has it), `form` always,
     `files` always, `deferred` always, null but on a deferral's, `by` always, the session that made it where it
-    reads and null otherwise, the human's acts among them (B8), and `delivery` always, what became of its notice
-    (B10: delivery_of, through `memo`)."""
-    return {**o, "retold": o.get("retold"), "form": form_of(o), "files": files_of(o),
-            "deferred": deferral_of(o), "by": by_of(o), "delivery": delivery_of(o, memo)} if isinstance(o, dict) else o
+    reads and null otherwise, the human's acts among them (B8), `delivery` always, what became of its notice
+    (B10: delivery_of, through `memo`), and `press` always, when it was pressed or null (press_of)."""
+    return {**o, "retold": o.get("retold"), "form": form_of(o), "files": files_of(o), "deferred": deferral_of(o),
+            "by": by_of(o), "delivery": delivery_of(o, memo), "press": press_of(o)} if isinstance(o, dict) else o
 
 
 PUSHED_AS = {"sent": "delivered", "sent?": "delivered", "woken": "woken", "woken?": "woken"}   # sminos's PUSHED
@@ -1852,24 +1949,25 @@ def delivery_of(o, memo=None):
 
 
 def reader_closed(c):
-    """A task's `closed` as the readers give it (B8's §43): as stored, but its `by` only where it reads and its
-    `dismissed` only where it is true."""
+    """A task's `closed` as the readers give it (B8's §43): as stored, but its `by` and its `press` only where they
+    read and its `dismissed` only where it is true."""
     if not isinstance(c, dict):
         return c
     drop = {"by"} if by_of(c) is None else set()
     if c.get("dismissed") is not True:
         drop.add("dismissed")
-    return {k: v for k, v in c.items() if k not in drop}
+    return with_press({k: v for k, v in c.items() if k not in drop})
 
 
 def reader_comment(c, outcomes):
     """A comment as the readers give it: `files` always, an agent's its own, a human's those of the outcome its
-    `outcome` names (B7's Y4), so a surface joins nothing; `links` always, an agent's its own, a human's none (B9)."""
+    `outcome` names (B7's Y4), so a surface joins nothing; `links` always, an agent's its own, a human's none (B9);
+    `press` always, null but on a human's that was pressed."""
     if not isinstance(c, dict):
         return c
     if c.get("by") == "human":
-        return {**c, "files": files_of(outcomes.get(c.get("outcome"))), "links": []}
-    return {**c, "files": files_of(c), "links": links_of(c)}
+        return {**c, "files": files_of(outcomes.get(c.get("outcome"))), "links": [], "press": press_of(c)}
+    return {**c, "files": files_of(c), "links": links_of(c), "press": press_of(c)}
 
 
 def changed_at(t):
@@ -1890,7 +1988,7 @@ def reader_task(state, t, memo, day=None):
     """A task as the readers give it; its `deferred` the deferral that stands on `day` (the machine's date by
     default), or null (B8's L3)."""
     out = dict(t)
-    out["deferred"] = deferred_of(t, today() if day is None else day)
+    out["deferred"] = with_press(deferred_of(t, today() if day is None else day))
     if isinstance(t.get("outcomes"), list):
         out["outcomes"] = [reader_outcome(o, memo) for o in t["outcomes"]]
     if isinstance(t.get("comments"), list):
@@ -1898,7 +1996,7 @@ def reader_task(state, t, memo, day=None):
         out["comments"] = [reader_comment(c, by_key) for c in t["comments"]]
     out["files"] = files_of(t)
     out["links"] = links_of(t)
-    out["reopens"] = t.get("reopens") if isinstance(t.get("reopens"), list) else []
+    out["reopens"] = [with_press(r) for r in t.get("reopens")] if isinstance(t.get("reopens"), list) else []
     out["closed"] = reader_closed(t.get("closed"))
     out["closings"] = closings_of(t)
     out["updatedAt"] = changed_at(t)
@@ -1996,14 +2094,14 @@ def history(t):
         kind = told_kind(o)
         if kind == "deferred":
             until = o["deferred"].get("until")
-            lines.append((o["seq"], "deferred  %s  %s%s" % (local_time(o["at"]), "until %s" % safe(until) if until
+            lines.append((o["seq"], "deferred  %s  %s%s" % (acted_words(o), "until %s" % safe(until) if until
                                                            else "no date", said)))
         elif kind in ("session-done", "session-reopen"):
             lines.append((o["seq"], "%s  %s  by %s%s" % ("done" if kind == "session-done" else "reopened",
                                                          local_time(o["at"]), _who(o["by"]), said)))
         else:
             w = {"done": "done", "declined": "declined", "comment": "commented"}[o["kind"]]
-            lines.append((o["seq"], "%s  %s%s" % (w, local_time(o["at"]), said)))
+            lines.append((o["seq"], "%s  %s%s" % (w, acted_words(o), said)))
         lines += [(o["seq"], "  file  " + file_words(f)) for f in files_of(o)]
         told = sent_words(o)
         if told:
@@ -2011,7 +2109,7 @@ def history(t):
     for c in closings_of(t):
         said = '  "%s"' % safe(c["text"]) if c["text"] else ""
         if c.get("dismissed"):
-            lines.append((c["seq"], "dismissed  %s%s" % (local_time(c["at"]), said)))
+            lines.append((c["seq"], "dismissed  %s%s" % (acted_words(c), said)))
         else:
             lines.append((c["seq"], "done  %s  by %s%s" % (local_time(c["at"]), _who(c["by"]), said)))
     reopens = [r for r in (t.get("reopens") or []) if isinstance(r, dict)]
@@ -2022,7 +2120,7 @@ def history(t):
             lines.append((c["seq"], "withdrawn  %s%s" % (local_time(c["at"]), said)))
     for r in reopens:
         said = '  "%s"' % safe(r["text"]) if r.get("text") else ""
-        lines.append((r["seq"], "reopened  %s%s" % (local_time(r["at"]), said)))
+        lines.append((r["seq"], "reopened  %s%s" % (acted_words(r), said)))
     return [text for _, text in sorted(lines, key=lambda x: x[0])]
 
 
@@ -2087,7 +2185,7 @@ class _Parser(argparse.ArgumentParser):
 
 LINKS_COPIED = "a file it links by a path is copied to the board"   # B9's §50
 USAGE = ("usage: sminos task assign|revise|comment|withdraw|reopen|show|list|waiting|done|decline|defer|undefer|"
-         "dismiss|act|stage|file ... (sminos help)")
+         "dismiss|act|kept|stage|file ... (sminos help)")
 
 
 def parser():
@@ -2218,6 +2316,8 @@ def parser():
     key(o)
     verb("act", "the door: acts as JSON lines on standard input (the human's done, decline, comment, reopen, defer, "
          "undefer and dismiss; a surface's seen; a deliverer's shown and tell), a verdict a line on standard output")
+    verb("kept", "what the door keeps for lines given as act takes them, applying nothing: for each, the verdict first "
+         "given to that line, refused (key-reused) where the key is another line's, or not-kept")
     o = verb("stage", "copy a file into the board's store and print its id; a surface's, before the human's act that "
              "names it")
     o.add_argument("source", nargs="?", default="-", metavar="F|-", help="the file, or standard input for - (the "
@@ -3174,6 +3274,23 @@ def cmd_act(_a):
     return 0
 
 
+def cmd_kept(_a):
+    """`sminos task kept`: for each line on standard input, checked as the door checks it, what the door keeps for it
+    (kept_answer), or `not-kept`. A surface that must fetch a press's files before it hands the line over asks this
+    first, so a press already applied is answered and never made twice. It takes no lock, applies and keeps nothing,
+    sends nothing, and looks for no file a line names. It answers for the door: a session is refused (3), and so is a
+    store the door would refuse (1)."""
+    refuse_session()
+    lines = read_lines(sys.stdin.buffer.read() if sys.stdin is not None else b"")
+    state = _reader_state()
+    if newer(state):
+        raise Refused(EXIT_FAIL, NEWER % (state["version"], VERSION))
+    for line in lines:
+        print(verdict_line(kept_answer(state, line)
+                           or {"v": V, "key": line["key"], "act": line["act"], "verdict": "not-kept"}))
+    return 0
+
+
 def _reader_state():
     state = read_state()
     return state if state is not None else new_state()
@@ -3258,14 +3375,14 @@ def cmd_waiting(a):
             rows.append({"key": o["key"], "task": t["id"], "state": t["state"], "kind": o["kind"], "seq": o["seq"],
                          "at": o["at"], "wake": o["wake"], "shown": o.get("shown"), "send": o.get("send"),
                          "retold": o.get("retold"), "form": form_of(o), "deferred": deferral_of(o),
-                         "by": by_of(o), "target": target, "told_kind": told_kind(o)})
+                         "by": by_of(o), "press": press_of(o), "target": target, "told_kind": told_kind(o)})
     rows.sort(key=lambda r: (r["seq"], r["key"]))
     said = [(r, r.pop("told_kind")) for r in rows]
     if a.json:
         print(jline({"v": V, "set": SET, "seq": state["seq"], "waiting": rows}))
         return 0
     for r, kind in said:
-        print("%s  %s  %s" % (r["key"], word(kind, r["task"]), local_time(r["at"])))
+        print("%s  %s  %s" % (r["key"], word(kind, r["task"]), acted_words(r)))
     return 0
 
 
@@ -3439,6 +3556,7 @@ def status_answer(session, state, memo, day, board):
 VERBS = {"assign": cmd_assign, "revise": cmd_revise, "comment": cmd_comment, "withdraw": cmd_withdraw,
          "reopen": cmd_reopen, "show": cmd_show, "list": cmd_list, "waiting": cmd_waiting,
          "done": lambda a: cmd_done(a, "done"), "decline": lambda a: cmd_done(a, "decline"), "act": cmd_act,
+         "kept": cmd_kept,
          "defer": cmd_defer, "undefer": cmd_undefer, "dismiss": cmd_dismiss,
          "remind": cmd_remind, "shown": cmd_shown, "status": cmd_status, "stage": cmd_stage, "file": cmd_file}
 
@@ -3450,7 +3568,7 @@ def run(argv):
     a = parser().parse_args(argv)
     if a.op not in VERBS:
         raise Refused(EXIT_USAGE, USAGE)
-    if a.op not in ("remind", "shown", "stage", "file"):
+    if a.op not in ("remind", "shown", "stage", "file", "kept"):
         _fresh_engine()
     return VERBS[a.op](a) or 0
 

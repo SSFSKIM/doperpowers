@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "kept"
+ ],
+ "covers": "what the door keeps for four lines: the verdict first given to this line, whatever time it carries now; key-reused for another line under that key; not-kept for one it has not met, whose file is not staged, and for one of a task it does not hold. Nothing is applied, kept or sent",
+ "exit": 0,
+ "name": "kept",
+ "now": "2026-11-27T16:50:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c300\",\"act\":\"done\",\"task\":\"t2\",\"revision\":1,\"text\":\"rotated\",\"wake\":null,\"press\":{\"at\":\"2026-11-27T16:09:00.000Z\"}}\n{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c300\",\"act\":\"done\",\"task\":\"t2\",\"revision\":1,\"text\":\"rotated twice\",\"wake\":null,\"press\":{\"at\":\"2026-11-27T16:07:30.250Z\"}}\n{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c321\",\"act\":\"comment\",\"task\":\"t1\",\"text\":\"see this\",\"wake\":null,\"files\":[{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"shot.png\"}]}\n{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c322\",\"act\":\"dismiss\",\"task\":\"t9\",\"revision\":1,\"text\":\"\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c300\",\"act\":\"done\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":1,\"state\":\"done\",\"outcome\":\"t2.1\",\"told\":\"next-start\"}\n{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c300\",\"act\":\"done\",\"verdict\":\"refused\",\"reason\":\"key-reused\"}\n{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c321\",\"act\":\"comment\",\"verdict\":\"not-kept\"}\n{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c322\",\"act\":\"dismiss\",\"verdict\":\"not-kept\"}\n",
+ "world": null
+}

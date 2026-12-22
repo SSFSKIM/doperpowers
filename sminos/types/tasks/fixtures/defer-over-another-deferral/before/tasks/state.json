@@ -1,0 +1,141 @@
+{
+ "applied": {
+  "5eed0000-0000-4000-8000-00000000c080": {
+   "at": "2026-11-27T16:10:00.000Z",
+   "digest": "7cf556815c166723583e723aeab227b44e9188d2d29e7ca27e60c1bec5922611",
+   "task": "t2",
+   "verdict": {
+    "act": "defer",
+    "key": "5eed0000-0000-4000-8000-00000000c080",
+    "outcome": "t2.1",
+    "revision": 1,
+    "state": "open",
+    "task": "t2",
+    "told": "next-start",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
+  "5eed0000-0000-4000-8000-00000000c084": {
+   "at": "2026-11-27T16:15:00.000Z",
+   "digest": "19e9583229d3891c9d9880134336d334b6d6551ec509473b58f950024b3f55c6",
+   "task": "t2",
+   "verdict": {
+    "act": "defer",
+    "key": "5eed0000-0000-4000-8000-00000000c084",
+    "outcome": "t2.2",
+    "revision": 1,
+    "state": "open",
+    "task": "t2",
+    "told": "next-start",
+    "v": 1,
+    "verdict": "applied"
+   }
+  }
+ },
+ "nextId": 3,
+ "seq": 4,
+ "successors": {},
+ "tasks": {
+  "t1": {
+   "acts": 0,
+   "agentSeq": 1,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": "7d000000-0000-4000-8000-0000000000b1"
+    }
+   ],
+   "body": "Open the console and sign in. Done when the dashboard loads.",
+   "born": 1,
+   "class": "blocking",
+   "closed": null,
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t1",
+   "outcomes": [],
+   "project": null,
+   "revision": 1,
+   "seenSeq": 1,
+   "state": "open",
+   "tags": [],
+   "title": "Log in to the console",
+   "updatedAt": "2026-11-27T16:00:00.000Z"
+  },
+  "t2": {
+   "acts": 2,
+   "agentSeq": 2,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": "7d000000-0000-4000-8000-0000000000b1"
+    }
+   ],
+   "body": "",
+   "born": 2,
+   "class": "needed",
+   "closed": null,
+   "comments": [],
+   "createdAt": "2026-11-27T16:05:00.000Z",
+   "deferred": {
+    "at": "2026-11-27T16:15:00.000Z",
+    "outcome": "t2.2",
+    "seq": 4,
+    "text": "after the holidays",
+    "until": "2099-12-24"
+   },
+   "due": "2027-01-05",
+   "id": "t2",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:10:00.000Z",
+     "deferred": {
+      "until": "2099-12-10"
+     },
+     "endedLine": null,
+     "form": 4,
+     "key": "t2.1",
+     "kind": "comment",
+     "revision": 1,
+     "send": null,
+     "seq": 3,
+     "shown": null,
+     "text": "after the release",
+     "wake": false
+    },
+    {
+     "at": "2026-11-27T16:15:00.000Z",
+     "deferred": {
+      "until": "2099-12-24"
+     },
+     "endedLine": null,
+     "form": 4,
+     "key": "t2.2",
+     "kind": "comment",
+     "revision": 1,
+     "send": null,
+     "seq": 4,
+     "shown": null,
+     "text": "after the holidays",
+     "wake": false
+    }
+   ],
+   "project": null,
+   "revision": 1,
+   "seenSeq": 2,
+   "state": "open",
+   "tags": [
+    "keys"
+   ],
+   "title": "Rotate the signing key",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
+  }
+ },
+ "v": 1,
+ "version": 1
+}

@@ -1,0 +1,175 @@
+{
+ "applied": {
+  "5eed0000-0000-4000-8000-00000000c323": {
+   "at": "2026-11-27T16:20:00.000Z",
+   "digest": "844adad9757d06b7983053c91f6af4130bcd6a6c3fba8131875c667b4190733b",
+   "task": "t2",
+   "verdict": {
+    "act": "dismiss",
+    "key": "5eed0000-0000-4000-8000-00000000c323",
+    "revision": 1,
+    "state": "done",
+    "task": "t2",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
+  "5eed0000-0000-4000-8000-00000000c324": {
+   "at": "2026-11-27T16:25:00.000Z",
+   "digest": "78351c7fbb3f42a941fe220c08b13a3eddd00a662dc75d4aee4f8662b19a5cdd",
+   "task": "t2",
+   "verdict": {
+    "act": "reopen",
+    "key": "5eed0000-0000-4000-8000-00000000c324",
+    "revision": 2,
+    "state": "open",
+    "task": "t2",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
+  "5eed0000-0000-4000-8000-00000000c325": {
+   "at": "2026-11-27T16:30:00.000Z",
+   "digest": "d17bbf8b072ba913b56cb04837a1eab22d525c2aa2cda5d3421ee588581e432a",
+   "task": "t2",
+   "verdict": {
+    "act": "defer",
+    "key": "5eed0000-0000-4000-8000-00000000c325",
+    "outcome": "t2.1",
+    "revision": 2,
+    "state": "open",
+    "task": "t2",
+    "told": "next-start",
+    "v": 1,
+    "verdict": "applied"
+   }
+  }
+ },
+ "nextId": 3,
+ "seq": 5,
+ "successors": {},
+ "tasks": {
+  "t1": {
+   "acts": 0,
+   "agentSeq": 1,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": null
+    }
+   ],
+   "body": "Open the console and sign in. Done when the dashboard loads.",
+   "born": 1,
+   "class": "blocking",
+   "closed": null,
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t1",
+   "outcomes": [],
+   "project": null,
+   "revision": 1,
+   "seenSeq": 1,
+   "state": "open",
+   "tags": [],
+   "title": "Log in to the console",
+   "updatedAt": "2026-11-27T16:00:00.000Z"
+  },
+  "t2": {
+   "acts": 1,
+   "agentSeq": 2,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": null
+    }
+   ],
+   "body": "",
+   "born": 2,
+   "class": "needed",
+   "closed": null,
+   "closings": [
+    {
+     "at": "2026-11-27T16:20:00.000Z",
+     "dismissed": true,
+     "how": "done",
+     "press": {
+      "at": "2026-11-27T16:07:30.250Z"
+     },
+     "seq": 3,
+     "text": "already merged"
+    }
+   ],
+   "comments": [],
+   "createdAt": "2026-11-27T16:05:00.000Z",
+   "deferred": {
+    "at": "2026-11-27T16:30:00.000Z",
+    "outcome": "t2.1",
+    "press": {
+     "at": "2026-11-27T16:14:00.000Z"
+    },
+    "seq": 5,
+    "text": "after the release",
+    "until": "2099-12-10"
+   },
+   "due": "2027-01-05",
+   "id": "t2",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:30:00.000Z",
+     "deferred": {
+      "until": "2099-12-10"
+     },
+     "endedLine": null,
+     "form": 4,
+     "key": "t2.1",
+     "kind": "comment",
+     "press": {
+      "at": "2026-11-27T16:14:00.000Z"
+     },
+     "revision": 2,
+     "send": null,
+     "seq": 5,
+     "shown": null,
+     "text": "after the release",
+     "wake": false
+    }
+   ],
+   "project": null,
+   "reopens": [
+    {
+     "at": "2026-11-27T16:25:00.000Z",
+     "press": {
+      "at": "2026-11-27T16:12:00.000Z"
+     },
+     "seq": 4,
+     "text": "the console still asks for a login",
+     "was": {
+      "at": "2026-11-27T16:20:00.000Z",
+      "dismissed": true,
+      "how": "done",
+      "press": {
+       "at": "2026-11-27T16:07:30.250Z"
+      },
+      "seq": 3,
+      "text": "already merged"
+     }
+    }
+   ],
+   "revision": 2,
+   "seenSeq": 2,
+   "state": "open",
+   "tags": [
+    "keys"
+   ],
+   "title": "Rotate the signing key",
+   "updatedAt": "2026-11-27T16:30:00.000Z"
+  }
+ },
+ "v": 1,
+ "version": 1
+}

@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a done pressed at 16:07 and applied at 16:45: the closing and the outcome keep `press` beside the step's `at`, and seq, updatedAt and the key's entry are the step's",
+ "exit": 0,
+ "name": "press-done",
+ "now": "2026-11-27T16:45:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c300\",\"act\":\"done\",\"task\":\"t2\",\"revision\":1,\"text\":\"rotated\",\"wake\":null,\"press\":{\"at\":\"2026-11-27T16:07:30.250Z\"}}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c300\",\"act\":\"done\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":1,\"state\":\"done\",\"outcome\":\"t2.1\",\"told\":\"next-start\"}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [],
+  "running": []
+ }
+}
