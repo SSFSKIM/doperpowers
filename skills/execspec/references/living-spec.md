@@ -46,10 +46,12 @@ significant time to a non-obvious trap — without this sentence?*
 contract call as `TBD` is a defect. Leaving reversible local implementation choices open for
 execution is intentional, not a placeholder.
 
-## Core sections
+## What every spec answers
 
-Form fits the problem (tables for state machines, JSON for schemas, prose for concepts),
-with five parts every spec carries because downstream readers look for them:
+Five things readers of any spec come looking for, whoever wrote it. The names are the usual
+headings, which other skills and agents refer to; everything else about the form follows the
+work: which sections exist beyond these, their order and depth, whether something is a table,
+a state machine, a schema or prose. A small spec may answer several in one short passage.
 
 1. **`## Purpose`** — user-visible outcome first: what someone can do after this change that
    they could not before, and how to see it working. What it delivers is behavior that can be
@@ -62,15 +64,16 @@ with five parts every spec carries because downstream readers look for them:
    condition on it, spec review completed) and major phases or PRs landed (with PR number or
    commit SHA). Not commit-by-commit bookkeeping, and never a timestamped log of cross-session
    messages, review rounds, intermediate timings, or rulings — those belong in commit
-   messages, PR bodies, or `## Outcomes & Retrospective` (timestamped message logs in
-   `Progress` alone have grown past 100 KB on multi-day tracks). If a unit stops partway
+   messages and PR bodies (timestamped message logs in `Progress` alone have grown past
+   100 KB on multi-day tracks). If a unit stops partway
    (pause or handoff), split its item into one line for what is done and one for
    what remains so a recovering session sees the true state.
 
        - [x] (2026-12-06) Approved baseline (<sha7>); architectural spec review folded.
        - [ ] Core implementation and whole-branch review.
 
-3. **`## Design` (or `## Architecture & Binding Commitments`)** — core architecture,
+3. **`## Design` (or `## Architecture & Binding Commitments`; `## Roadmap` when the route is
+   open, below)** — core architecture,
    non-negotiables, and cross-boundary contracts, with reasoning beside each decision (why
    this over what a reader with the code would otherwise pick; a seriously weighed rejected
    alternative in a clause; a product/taste call stated directly as a product requirement and
@@ -89,9 +92,53 @@ with five parts every spec carries because downstream readers look for them:
    items at their stated stage before closing, and states explicitly any check the
    environment cannot run.
 5. **`## Outcomes & Retrospective`** — one line (`Pending`) until finish; after whole-branch
-   review, summarize what was achieved against Purpose, what remains, and lessons learned.
+   review, a short close: what was achieved against Purpose, what remains, and lessons
+   learned, with the few figures that show it. Per-milestone accounts and measurement tables
+   go in the PR or a ledger it links; kept here, they become the largest part of the document.
 
-## Optional: phasing and checkpoints (only when needed)
+## When the route is open
+
+Some work has a clear end state and no known route to it: raising a performance or quality
+ceiling, reworking an architecture, any effort whose next step depends on what the last one
+found. Its spec is this same document. `Purpose` states the goal and the end state, and
+`Acceptance` how reaching it is observed on the real system; both hold still. `## Roadmap`
+stands where a settled spec has its design, and is rewritten as the work teaches.
+
+Its form follows the work. Whatever the form, someone choosing the next piece of work should
+be able to see from it what stands between here and the end state, what is being tried and
+why, and where to go when that finishes. Patterns to choose from, combine or replace:
+
+- *Critical path:* the few things that block the end state, who has each, and whose answer
+  releases anything on hold. Fits when much depends on a few pieces.
+- *Opportunity map:* directions toward the goal with what each might buy, started or not.
+  Fits raising a ceiling, where stopping early is the usual failure.
+- *Open questions:* what must be learned, in the order the answers unlock each other. Fits
+  research and architecture whose shape is unknown.
+- *Ladder:* intermediate states of the real system, each usable and nearer the end state.
+  Fits a long migration or a capability that grows.
+- *Domains:* a standing area per owner, with its current attempt and next ones. Fits a team.
+
+Three things are easily lost over a long effort, and worth writing down in any of these forms:
+
+- **What a result would change.** For an attempt, the decision that hangs on it, the cheapest
+  check that could rule it out, and the check on the real system that would confirm it.
+  Without these, attempts drift toward whatever is easiest to measure.
+- **What ends a temporary limit** (no hardware yet, private branch only), beside who set it
+  and why. A limit written without its end is carried from summary to summary until it reads
+  as the goal.
+- **What was ruled out**, in a line with its reason and a link.
+
+Architecture that is already binding keeps a `## Design` section, or a link to the spec that
+holds it. A composite spec whose Tracking Map already answers what comes next is the roadmap
+for its own work; an open effort beside it links to it.
+
+Keep it short enough to read whole each time work is chosen, on a branch every participant
+reads: on an experiment's branch it is lost when the work moves on. Reread it before choosing
+or assigning work, after a compaction (the summary names its path), and when your human
+partner asks what is next or why work stopped. Rewrite it when an attempt closes, a hold or
+limit changes, or the direction does.
+
+## Patterns: phasing and checkpoints (only when needed)
 
 Most specs execute continuously without a phase split. Name optional coarse phases (`### Phase 1 — <title>`, `### M1 — <title>`, etc.) **only** when an irreversible foundation (such as a schema or protocol cutover) warrants an intermediate `doperpowers:review-code` checkpoint or separate landing before downstream work builds on it, or when disjoint parallel seams are worth calling out up front. Work too large for one accountable track belongs in `doperpowers:decomposing` as separate children.
 
@@ -170,7 +217,7 @@ tech-debt tracker, a lesson to `## Outcomes & Retrospective`.
 When course changes — a ruling, a review finding, a discovery — rewrite every section the
 change touches so the document reads as if it had always said this: the rule and its reason,
 with nothing in it that a reader who never saw the earlier text could tell had changed. Who
-ruled, when, in whose words, and what the text said before go in the commit message, the
+ruled, when, and what the text said before go in the commit message, the
 change committed apart from code (`git log -- <spec>`,
 `git diff --word-diff <approved-commit> -- <spec>`). Every executor and reviewer reads the
 whole document, and a superseded statement left standing, or a sentence that tells its own
@@ -184,9 +231,11 @@ or withdrawal narratives ("proposed X, second run showed Y, withdrew X, ruled Z"
 `Progress`, a decision entry, or an active phase's bullets. Keep only the rule that holds now
 and its reason in a line or two (including any rejected alternative and its measured cause as
 one clause so later sessions do not retry dead ends); put detailed benchmark tables and
-measurement protocols in `## Outcomes & Retrospective` or a spike ledger under
-`docs/doperpowers/ledgers/`, and leave the sequence of attempts and rulings to commit messages
+measurement protocols in a ledger under `docs/doperpowers/ledgers/`, and leave the sequence of attempts and rulings to commit messages
 and the PR.
+An update also takes out what it leaves with nothing to govern: a landed phase's detail, a
+resolved unknown, a status that describes finished work. A spec that only gains text ends up
+too long for the readers it is for.
 Keep decision ids (`C5`, `X8`) stable across rewrites when code or other docs cite them; a
 withdrawn id is not reused.
 

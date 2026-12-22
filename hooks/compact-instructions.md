@@ -4,6 +4,5 @@ These instructions override the summary template above where they differ:
   read-only external inputs or workflow-required records like an execution
   ledger — by path and line range or symbol instead of pasting full code
   snippets; include exact text only where it cannot be re-read.
-- Keep session state in this summary — no ad-hoc note or running log to
-  yourself on disk. If one exists, carry its still-open state here instead of
-  pointing your next self to read or append to it.
+- Keep session state in this summary; do not write scratch files to disk as
+  notes to yourself.

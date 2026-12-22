@@ -106,8 +106,7 @@ describe('texts', () => {
     expect(guidance).toContain('Under ~300k, compact once the work at hand is done or little of substance remains; from 300k on, at any reasonable checkpoint.')
     expect(guidance).toContain('Not during an active design discussion whose state is the conversation itself')
     // In the guidance, not only the description: the tool waits behind ToolSearch, and a note is written before it loads.
-    expect(guidance).toContain('so nothing needs saving beforehand: no note to yourself on disk')
-    expect(guidance).toContain('Do not keep ad-hoc memory, status, or pending logs on disk across resets')
+    expect(guidance).toContain('so nothing needs saving beforehand: do not write scratch files to disk as notes to yourself')
     expect(guidance).not.toContain('ToolSearch')
     expect(guidance).not.toContain('offer')
     expect(guidance).not.toContain('Not compacting')
