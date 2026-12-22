@@ -1,7 +1,7 @@
 import type { EngineInterface, On, ToolDescribeResult } from 'claude-code'
 
 import type { AskSnapshot, SheetKept } from '../../types/sminos'
-import { askChoiceMade, conversationAsks, deferAskToChoice, readTodayAsks, serveAsk, yieldAsk } from './ask'
+import { askChoiceMade, conversationAsks, conversationGoesOn, deferAskToChoice, readTodayAsks, sentOver, serveAsk, yieldAsk } from './ask'
 import type { HeldMessage } from './ask'
 import { isUnbound } from './bridge-state'
 import { runCli } from './run'
@@ -3491,6 +3491,10 @@ export function registerSheet(on: On) {
   // drain that composes the context M4 hands the model.
   on('classic.SessionStart', { hook_event_name: 'SessionStart' }, async ($, e, next) => {
     const port = sheet.port
+    if (e.source !== 'compact') {
+      conversationGoesOn(e.source === 'resume' || e.source === 'fork')
+      if (e.source === 'resume' || e.source === 'fork') $.ui.invalidate('tool.describe')
+    }
     if (sheet.kept === undefined && e.source !== 'compact') {
       // The choice is still being made: its session.start orders this start, and may be waiting for its source.
       sheet.early = { source: e.source, session: e.session_id, transcript: e.transcript_path }
@@ -3547,12 +3551,12 @@ export function registerSheet(on: On) {
   // The tool inline, under the sheet's description; the built-in withdrawn.
   on('tool.describe', { tool: SHEET_TOOL }, async (_, e, next) => {
     const described = await next(e)
-    return isSheetChosen() ? ({ ...described, description: DESCRIPTION, isDeferred: false } as ToolDescribeResult) : described
+    return isSheetChosen() ? sentOver({ ...described, description: DESCRIPTION, isDeferred: false } as ToolDescribeResult) : described
   })
   on('tool.describe', { tool: 'AskUserQuestion' }, async (_, e, next) => {
     const described = await next(e)
     sheet.wasBuiltinDescribed = true
-    return isSheetChosen() && sheet.isWithdrawing ? ({ description: WITHDRAWN, isDeferred: true } as ToolDescribeResult) : described
+    return isSheetChosen() && sheet.isWithdrawing ? sentOver({ description: WITHDRAWN, isDeferred: true }) : described
   })
 
   // The tool's own call. Elsewhere today's tool answers it.

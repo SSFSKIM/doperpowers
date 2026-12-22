@@ -180,7 +180,9 @@ describe('a /resume inside a running process', () => {
     expect(before).toBe('today')
     expect(choiceOf(h)).toMatchObject({ choice: 'sheet', runner: 'terminal', session: S2, started: S2 })
     expect(schema(h)).toEqual(sheet)
-    expect(await h.describe(SHEET_TOOL, 'x')).toEqual({ description: DESCRIPTION, isDeferred: false })
+    // Sent over the form the conversation recorded: the engine offers a resumed one what it recorded otherwise.
+    expect(await h.describe(SHEET_TOOL, 'x')).toEqual({ description: DESCRIPTION, isDeferred: false, breakPromptCache: true })
+    expect(await h.describe('AskUserQuestion', 'x')).toMatchObject({ breakPromptCache: true })
     expect(await withdrawnBy(h)).toBe(WITHDRAWN)
     expect(starts(h).map((s) => [s.session, s.start?.source])).toEqual([[S2, 'resume']])
     await h.hop()

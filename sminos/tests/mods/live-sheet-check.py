@@ -2939,10 +2939,11 @@ class Sheet(LB.Live):
                 except TimeoutError:
                     kept = []
                 chose = [l[CHOICE.search(l).start():] for l in self.copy_log(y, t0)[0].splitlines() if CHOICE.search(l)]
+                # What names Y under sheet/ is at most the evidence that its start chose today's tool (N13).
                 self.check("today-move (%s): a surface alive now, its successor keeps today's tool and the question, and has no "
                            "record" % label,
                            chose == ["sheet: today: a moved conversation's open questions are in today's tool"]
-                           and kept == held and not self.named(y),
+                           and kept == held and self.named(y) in ([], [os.path.join(".today", y)]),
                            "choice %s; open %s (X's %s); %s" % (chose, kept, held, self.named(y)))
                 if i == 0 and kept:
                     code, out = LB.request(os.path.join(self.smh, "bridge", y + ".sock"), "POST", "/requests/%s/decision" % kept[0][0],
@@ -2973,7 +2974,10 @@ class Sheet(LB.Live):
                     moved = self.imported(again)
                 self.check("today-move (%s): Y resumed under the sheet has the question on it, once" % label,
                            again == y and [q for _, q, _, _ in moved or []] == ["Which colour?"]
-                           and [u for _, _, u, _ in moved] == [held[0][0]], "resumed %s; imported %s" % (again, moved))
+                           and [u for _, _, u, _ in moved or []] == [held[0][0]], "resumed %s; imported %s" % (again, moved))
+                offered = self.asks_by(self.turn(model, "today-move-y", y, "Two."))
+                self.check("today-move (%s): resumed so, the conversation, which recorded today's tool, is offered the sheet's" % label,
+                           offered == (["ask", "withdraw"], False), "%s" % (offered,))
                 self.close("today-move-y")
         finally:
             model.close()

@@ -517,6 +517,19 @@ export async function serveAsk() {
   await own.start()
 }
 
+/**
+ * The session's conversation was going on before this start of it (a resume, a copy): the engine sends it the tools it
+ * recorded, their schemas too, whatever is registered now, so a conversation that goes on under the other form of the
+ * question tool would be offered the form it no longer has.
+ */
+let isGoingOn = false
+/** Told by the sheet's SessionStart, the outer one, of each session's source. */
+export function conversationGoesOn(goesOn: boolean) {
+  isGoingOn = goesOn
+}
+/** A question tool's description, sent over the recorded one where it differs, in a conversation that was going on. */
+export const sentOver = (described: ToolDescribeResult): ToolDescribeResult => (isGoingOn ? { ...described, breakPromptCache: true } : described)
+
 /** Whether the ask has yielded to the sheet. */
 export const isAskYielded = () => isYielded
 
@@ -636,6 +649,7 @@ export function resetAsk() {
   external = undefined
   keep = undefined
   isYielded = false
+  isGoingOn = false
   own = undefined
   isChoiceAwaited = false
   adoption = undefined
@@ -2042,7 +2056,7 @@ export function registerAsk(on: On) {
     isDescribed = true
     describedFrom = builtinDescription
     const description = builtinDescription === undefined ? described.description : describeAsk(builtinDescription)
-    return { ...described, description, isDeferred: false } as ToolDescribeResult
+    return sentOver({ ...described, description, isDeferred: false } as ToolDescribeResult)
   })
   on('tool.describe', { tool: 'AskUserQuestion' }, async ($, e, next) => {
     const described = await next(e)
@@ -2072,7 +2086,7 @@ export function registerAsk(on: On) {
     if (isDescribed && describedFrom !== builtinDescription) {
       $.ui.invalidate('tool.describe')
     }
-    return { description: WITHDRAWN, isDeferred: true } as ToolDescribeResult
+    return sentOver({ description: WITHDRAWN, isDeferred: true })
   })
 
   // Outermost on every call: after a declined ask, the turn's later model

@@ -2,7 +2,7 @@
 replies, so a real engine makes and answers tool calls with no model and nothing spent, and keeps each request, which
 is what the engine offers the model: its tools, their schemas, the conversation.
 
-A prompt that holds `RUN-<name>` is answered with `scripts[<name>]`'s calls, one a request, then the text `done <name>`;
+A prompt that holds `RUN-<name>`, alone on a line, is answered with `scripts[<name>]`'s calls, one a request, then the text `done <name>`;
 any other with `ok`. A call is {"name": <tool>, "input": {...}}.
 """
 import http.server
@@ -110,7 +110,7 @@ class ScriptedModel:
             is_result = isinstance(content, list) and any(b.get("type") == "tool_result" for b in content if isinstance(b, dict))
             if m.get("role") != "user" or is_result:
                 continue
-            named = re.search(r"RUN-([a-z0-9-]+)", text_of(content))
+            named = re.search(r"^RUN-([a-z0-9-]+)$", text_of(content), re.M)
             if named is None or named.group(1) not in self.scripts:
                 break
             steps, prefix = self.scripts[named.group(1)], "toolu_%s_%d_" % (named.group(1).replace("-", "_"), i)
