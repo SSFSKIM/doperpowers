@@ -329,7 +329,7 @@ def append_verbatim(project, e, spent=(), same=same_uncoded, indexes=None, stats
     position the file has is looked for from the latest checkpoint before
     which every seq is below it (indexed_read), not from the file's start,
     so an echo of an own event does not read the writer's history under
-    its lock; SMINOS_UPLOAD_READ=whole reads it whole, as before."""
+    its lock."""
     if e["seq"] in spent:
         return "spent"
     if e["kind"] in sminos.LIFECYCLE:
@@ -343,7 +343,7 @@ def append_verbatim(project, e, spent=(), same=same_uncoded, indexes=None, stats
             if e["seq"] > frontier(last, spent) + 1:
                 return "gap"
             if e["seq"] <= last:
-                if indexes is None or os.environ.get("SMINOS_UPLOAD_READ") == "whole":
+                if indexes is None:
                     f.seek(0)
                     data = f.read()
                 else:
@@ -1440,10 +1440,7 @@ class HubLog:
         event's seq is past `sent` (indexed_read): exact by construction, so
         the draw that follows an append reads what was appended, not the
         writer's history. A last line with no newline is parsed as
-        read_events takes it. SMINOS_UPLOAD_READ=whole reads the file whole,
-        as before (the rollback, until M8's soak)."""
-        if os.environ.get("SMINOS_UPLOAD_READ") == "whole":
-            return [e for e in read_events(path) if e["seq"] > sent]
+        read_events takes it."""
         try:
             with open(path, "rb") as f:
                 data, start = indexed_read(self.indexes, self.read_stats, path, f, lambda idx: idx.from_past(sent))

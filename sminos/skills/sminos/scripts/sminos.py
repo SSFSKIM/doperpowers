@@ -1298,33 +1298,25 @@ def org_directory():
     again only once the file's stat key (file_bytes') moved: at 1,000
     projects a parse and walk of every entry each generation was most of
     what a qualified say's resolution grew by with the projects (M7 of the
-    events spec). Shared: read it, never change it. SMINOS_ORG_REREAD=1
-    makes it again every generation, as before (a rollout lever until M8's
-    soak)."""
+    events spec). Shared: read it, never change it."""
     if not _ORG_DIR:
         path = org_path()
         key = None
-        if os.environ.get("SMINOS_ORG_REREAD") != "1":
-            kept = _ORG_KEPT[0]
+        kept = _ORG_KEPT[0]
+        try:
+            there = (path,) + _file_key(os.stat(path))
+        except OSError:
+            there = None   # not there (or not to be looked at): nothing opened, as file_bytes opens nothing
+        if there is not None and kept is not None and kept[0] == there:
+            _ORG_DIR.append(kept[1])
+            return _ORG_DIR[0]
+        _ORG_KEPT[0] = None
+        d = None
+        if there is not None:
             try:
-                there = (path,) + _file_key(os.stat(path))
+                key, d = _json_keyed(path)   # the uplink writes it whole, by rename
+                key = (path,) + key
             except OSError:
-                there = None   # not there (or not to be looked at): nothing opened, as file_bytes opens nothing
-            if there is not None and kept is not None and kept[0] == there:
-                _ORG_DIR.append(kept[1])
-                return _ORG_DIR[0]
-            _ORG_KEPT[0] = None
-            d = None
-            if there is not None:
-                try:
-                    key, d = _json_keyed(path)   # the uplink writes it whole, by rename
-                    key = (path,) + key
-                except OSError:
-                    d = None
-        else:
-            try:
-                d = json_at(path)
-            except (OSError, ValueError):
                 d = None
         ok = isinstance(d, dict) and isinstance(d.get("projects"), list) and isinstance(d.get("machines"), list)
         if ok:
@@ -2274,36 +2266,31 @@ def _registered_at(root):
     the listing alone (M7 of the events spec: a parse of every registration
     each generation at 1,000 projects); one that is there and cannot be
     read is at "", as registration() reads it, and read again at the next
-    generation. (_guess_scan: each globbed and parsed, as before.)"""
+    generation."""
     if not _ROOTS:
         roots = {}
-        if _guess_scan():
-            for path in sorted(glob.glob(os.path.join(glob.escape(projects_root()), "*", "project.json"))):
-                pid = os.path.basename(os.path.dirname(path))
-                roots.setdefault(str(registration(pid).get("root") or ""), []).append(pid)
-        else:
-            for path in registration_paths():
-                pid = os.path.basename(os.path.dirname(path))
-                held = _ROOT_OF.get(path)
+        for path in registration_paths():
+            pid = os.path.basename(os.path.dirname(path))
+            held = _ROOT_OF.get(path)
+            try:
+                key = _file_key(os.stat(path))
+            except OSError:
+                if not os.path.lexists(path):
+                    continue   # a directory with no registration, which the glob passed by
+                key = None
+            if key is None:
+                held = (None, "")   # there and not to be stat'd: registration()'s {}, nothing opened
+            elif held is None or held[0] != key:
                 try:
-                    key = _file_key(os.stat(path))
+                    key, d = _json_keyed(path)
                 except OSError:
-                    if not os.path.lexists(path):
-                        continue   # a directory with no registration, which the glob passed by
-                    key = None
-                if key is None:
-                    held = (None, "")   # there and not to be stat'd: registration()'s {}, nothing opened
-                elif held is None or held[0] != key:
-                    try:
-                        key, d = _json_keyed(path)
-                    except OSError:
-                        # registration()'s {} for this generation, kept for none: a failure (EMFILE, a write
-                        # under way) is read again at the next.
-                        _ROOT_OF.pop(path, None)
-                        held = (None, "")
-                    else:
-                        held = _ROOT_OF[path] = (key, str((d if isinstance(d, dict) else {}).get("root") or ""))
-                roots.setdefault(held[1], []).append(pid)
+                    # registration()'s {} for this generation, kept for none: a failure (EMFILE, a write
+                    # under way) is read again at the next.
+                    _ROOT_OF.pop(path, None)
+                    held = (None, "")
+                else:
+                    held = _ROOT_OF[path] = (key, str((d if isinstance(d, dict) else {}).get("root") or ""))
+            roots.setdefault(held[1], []).append(pid)
         _ROOTS.append(roots)
     return _ROOTS[0].get(root, [])
 
@@ -2376,17 +2363,6 @@ _PROJECT_DIRS = []
 _HOLDERS = {"key": None, "of": {}, "stems": {}}
 
 
-def _guess_scan():
-    """SMINOS_GUESS_SCAN=1: where a session or a directory this process may
-    not read is told to be (recorded_project, registered_guess) read as
-    before M7 of the events spec (docs/doperpowers/specs/2026-12-13-sminos-
-    on-events-design.md): every log directory listed again each cache
-    generation and every project's listing looked through for each session
-    asked about (_holding_projects), every registration globbed and parsed
-    again (_registered_at). A rollout lever until M8's soak."""
-    return os.environ.get("SMINOS_GUESS_SCAN") == "1"
-
-
 def _log_listed(name, top=None):
     """(the names in projects/<name>/log, the plain writer file names its
     audience stream files are of: `<host>.<session>` for each
@@ -2400,19 +2376,9 @@ def _log_listed(name, top=None):
     a later generation stats the path and lists it again only once an entry
     was made, removed or renamed there (each moves its mtime), or another
     directory stands there: a coarse clock cannot hide a change made just
-    after the listing. (_guess_scan: listed by its path every generation,
-    as before.) `top`: projects_root(), as the caller read it."""
+    after the listing. `top`: projects_root(), as the caller read it."""
     if name not in _LOG_LISTED:
         d = os.path.join(top or projects_root(), name, "log")
-        if _guess_scan():
-            try:
-                names = frozenset(os.listdir(d))
-            except (FileNotFoundError, NotADirectoryError):
-                names = frozenset()
-            except OSError:
-                return None
-            _LOG_LISTED[name] = (names, _stream_bases(names))
-            return _LOG_LISTED[name]
         kept = _LOG_KEPT.get(d)
         if kept is not None:
             try:
@@ -2460,18 +2426,14 @@ STREAM_FILE_RE = re.compile(r"(.+)~[0-9a-f]{16}\.jsonl")
 def _log_dirs():
     """This generation's (names under projects/ as listed, {name: its place
     there}, [names whose log cannot be listed]), every log's listing taken
-    (_log_listed) and the holders' index (_HOLDERS) brought to them; with
-    _guess_scan, the names alone, each log listed where it is looked
-    through. None when projects/ cannot be listed."""
+    (_log_listed) and the holders' index (_HOLDERS) brought to them. None
+    when projects/ cannot be listed."""
     if not _PROJECT_DIRS:
         top = projects_root()
         try:
             names = [n for n in os.listdir(top) if not n.startswith(".")]   # what glob's `*` passes by
         except OSError:
             return None
-        if _guess_scan():
-            _PROJECT_DIRS.append((names, None, None))
-            return _PROJECT_DIRS[0]
         key = (top, tuple(sorted(set(machine_identity()[1]) | {host_name()})))
         if _HOLDERS["key"] != key:
             _HOLDERS.update(key=key, of={}, stems={})
@@ -2533,19 +2495,16 @@ def _holding_projects(session):
     since the listing is seen in the next generation, which is only as
     stale as a Guessed may be: nothing joins, moves or retires a session on
     one. last_project, whose answer a reconciliation acts on, never reads
-    through here. (_guess_scan: each listing looked through, as before.)"""
+    through here."""
     dirs = _log_dirs()
     if dirs is None:
         return
-    names, place, unlisted = dirs
+    _, place, unlisted = dirs
     hosts = [host for host, held in machine_identity()[1].items() if session in held] + [host_name()]
-    if place is None:
-        candidates = names
-    else:
-        found = set(unlisted)
-        for host in hosts:
-            found.update(_HOLDERS["stems"].get("%s.%s" % (host, session), ()))
-        candidates = sorted((n for n in found if n in place), key=place.get)
+    found = set(unlisted)
+    for host in hosts:
+        found.update(_HOLDERS["stems"].get("%s.%s" % (host, session), ()))
+    candidates = sorted((n for n in found if n in place), key=place.get)
     for name in candidates:
         listed = _log_listed(name)
         if listed is not None:
@@ -14538,10 +14497,7 @@ def own_membership(project, session):
     no longer grows with its recipient's history. Each host's files
     (former names first, as _own_events) are merged by rank (_own_ranked).
     A file that cannot be read is left out, as _own_events leaves it with
-    no `unread`. SMINOS_OWN_READ=whole reads _own_events whole, as before
-    (the rollback, until M8's soak)."""
-    if os.environ.get("SMINOS_OWN_READ") == "whole":
-        return _own_events(project, session)
+    no `unread`."""
     identity = machine_identity()
     hosts = [host for host, held in identity[1].items() if session in held] + [identity[0]]
     out = []
@@ -17195,12 +17151,11 @@ def _peer_file(p):
     is within REGISTRY_RACY_NS of the read's start (timed before any stat),
     so a rewrite that kept every field of the key (within one clock tick of
     an earlier write, its mtime put back or not) is never taken for the
-    kept parse. SMINOS_PEER_REREAD=1 parses every file each time (the
-    rollback). Raises as open and json.load do."""
+    kept parse. Raises as open and json.load do."""
     before = time.time_ns()
     st = os.stat(p)
     held = _PEER_KEPT.get(p)
-    if held is not None and held[0] == _peer_key(st) and os.environ.get("SMINOS_PEER_REREAD") != "1":
+    if held is not None and held[0] == _peer_key(st):
         return dict(held[1]) if isinstance(held[1], dict) else held[1]
     with open(p) as f:
         st = os.fstat(f.fileno())   # what is parsed is this descriptor's file, whatever the path names meanwhile
@@ -18965,11 +18920,7 @@ def migrate_record_json(path):
     (M7 of the events spec: every CLI call, a served one too, parsed every
     seat record; the executor warms this, and its forked children stat).
     Each caller gets a copy of the record's top level; migrate changes
-    nothing in what it holds. SMINOS_MIGRATE_REREAD=1 parses every record
-    each call, as before."""
-    if os.environ.get("SMINOS_MIGRATE_REREAD") == "1":
-        with open(path) as f:
-            return json.load(f)
+    nothing in what it holds."""
     try:
         key = _file_key(os.stat(path))
     except OSError:

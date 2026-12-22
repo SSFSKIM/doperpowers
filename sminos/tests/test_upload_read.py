@@ -7,10 +7,10 @@ docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md):
   rewrite in place, a file gone, universal newlines and undecodable bytes —
   and for any `sent` (raised, lowered by a resend, past the end), its events
   past `sent` are today's whole read's, in its order; and `uploads` draws the
-  same frames with the index as with SMINOS_UPLOAD_READ=whole.
+  same frames with the index as with a whole read of each file (WholeRead).
 - The same for `append_verbatim`'s look for the event held at a position the
   file has (an echo of an own event): the event it finds and its outcome are
-  the whole read's.
+  the whole read's (its look with no indexes).
 - Flatness: a draw after an append, and an echo of a recent event, read what
   was appended and a bounded check, not the writer's history.
 Hermetic: every test has its own SMINOS_HOME under /tmp.
@@ -34,7 +34,7 @@ HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent / "skills" / "sminos" / "scripts"
 BASE = os.path.realpath(tempfile.mkdtemp(prefix="smu.", dir="/tmp"))
 for var in ("SMINOS_RL10", "MAWS_USER_DATA", "CLAUDE_CODE_SESSION_ID", "DAEMON_HOME", "AGORA_HOME",
-            "MAWS_LANE", "SMNS_MEMBER", "SMNS_INTERNAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "SMINOS_UPLOAD_READ"):
+            "MAWS_LANE", "SMNS_MEMBER", "SMNS_INTERNAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR"):
     os.environ.pop(var, None)
 os.environ.update(HOME=os.path.join(BASE, "home"), SMINOS_HOME=os.path.join(BASE, "s"), SMINOS_DERIVE_EVERY="0",
                   DAEMON_HOST="testhost")
@@ -151,7 +151,15 @@ class Store:
 
 
 def whole(path, sent):
+    """The reference: the writer's file read whole, its events past `sent` (what events_past is held to)."""
     return [e for e in hublog.read_events(path) if e["seq"] > sent]
+
+
+class WholeRead(hublog.HubLog):
+    """A HubLog whose upload draw reads each writer file whole: the reference `uploads` is held to."""
+
+    def events_past(self, path, sent):
+        return whole(path, sent)
 
 
 class Equivalence(unittest.TestCase):
@@ -200,13 +208,13 @@ class Equivalence(unittest.TestCase):
         self.assertEqual(hl.events_past(store.path(w), 3), whole(store.path(w), 3))
 
     def test_uploads_draw_the_same_frames(self):
-        """uploads with the index and with SMINOS_UPLOAD_READ=whole, over the same files and the same `sent`
+        """uploads with the index and with each file read whole (WholeRead), over the same files and the same `sent`
         (raised by what was drawn, lowered as a resend lowers it, a stuck writer left out), the files changed
         between draws as writers change them."""
         for seed in range(15):
             rng = random.Random(seed)
             store = Store(self, rng)
-            hls = [hublog.HubLog(store.project, {"key": None, "machine": "testhost"}) for _ in range(2)]
+            hls = [cls(store.project, {"key": None, "machine": "testhost"}) for cls in (hublog.HubLog, WholeRead)]
             for hl in hls:
                 hl.have = {}
             with self.subTest(seed=seed), mock.patch.object(hublog, "UPLOAD_MARK", 512):
@@ -221,10 +229,8 @@ class Equivalence(unittest.TestCase):
                         for hl in hls:
                             hl.stuck.add(w)
                     drawn = []
-                    for i, hl in enumerate(hls):
-                        env = {"SMINOS_UPLOAD_READ": "whole"} if i else {}
-                        with mock.patch.dict(os.environ, env):
-                            got = list(hl.uploads())
+                    for hl in hls:
+                        got = list(hl.uploads())
                         for _, reach in got:
                             hl.sent.update(reach)
                         drawn.append(got)
@@ -232,16 +238,15 @@ class Equivalence(unittest.TestCase):
 
 
 class Echoes(unittest.TestCase):
-    """append_verbatim's `present` look, with a HubLog's indexes and with SMINOS_UPLOAD_READ=whole."""
+    """append_verbatim's `present` look, with a HubLog's indexes and with none (the file read whole)."""
 
-    def look(self, project, e, indexes, stats, whole):
+    def look(self, project, e, indexes, stats):
         found = []
 
         def same(held, arriving):
             found.append(held)
             return held == arriving
-        with mock.patch.dict(os.environ, {"SMINOS_UPLOAD_READ": "whole"} if whole else {}):
-            outcome = hublog.append_verbatim(project, dict(e), (), same, indexes, stats)
+        outcome = hublog.append_verbatim(project, dict(e), (), same, indexes, stats)
         return outcome, found
 
     def test_fuzz(self):
@@ -267,8 +272,8 @@ class Echoes(unittest.TestCase):
                         e = dict(e, writer=w) if e is not None else {"ts": "2026-12-15T10:00:00.000Z", "writer": w,
                                                                      "seq": seq, "kind": "say", "session": "x"}
                         size = os.path.getsize(path)
-                        want = self.look(store.project, e, None, None, True)
-                        got = self.look(store.project, e, hl.indexes, hl.read_stats, False)
+                        want = self.look(store.project, e, None, None)
+                        got = self.look(store.project, e, hl.indexes, hl.read_stats)
                         self.assertEqual(got, want, (seed, w, seq))
                         self.assertEqual(os.path.getsize(path), size, "a look appends nothing")
             with self.subTest(seed=seed), mock.patch.object(hublog, "UPLOAD_MARK", 256):

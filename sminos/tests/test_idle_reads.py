@@ -307,6 +307,37 @@ def old_last_project(session):
     return best[0] if best is not None else None
 
 
+def old_registered_roots():
+    """_registered_at's roots as the read before M7 made them: every registration globbed and parsed."""
+    import glob
+    roots = {}
+    for path in sorted(glob.glob(os.path.join(glob.escape(sminos.projects_root()), "*", "project.json"))):
+        pid = os.path.basename(os.path.dirname(path))
+        roots.setdefault(str(sminos.registration(pid).get("root") or ""), []).append(pid)
+    return roots
+
+
+def old_org_directory():
+    """sminos.org_directory as the read before M7 made it: daemon/org.json parsed and walked at every call."""
+    try:
+        d = sminos.json_at(sminos.org_path())
+    except (OSError, ValueError):
+        return None
+    if not (isinstance(d, dict) and isinstance(d.get("projects"), list) and isinstance(d.get("machines"), list)):
+        return None
+    projects = [p for p in d["projects"] if isinstance(p, dict) and isinstance(p.get("id"), str)]
+    machines = [m for m in d["machines"] if isinstance(m, dict) and isinstance(m.get("name"), str)]
+    retired = {m["name"] for m in machines if m.get("retired") is True}
+    retired |= {str(p.get("machine") or p.get("name") or "") for p in projects
+                if p.get("kind") == "machine" and p.get("retired") is True and not sminos.is_channel_id(p["id"])}
+    by_id = {}
+    for p in projects:
+        by_id.setdefault(p["id"], p)
+    return {"projects": projects, "machines": machines, "at": str(d.get("at") or ""),
+            "retired": frozenset(n.lower() for n in retired if n), "locations": sminos._stated(d.get("locations")),
+            "declared": sminos._declared(d.get("locations")), "by_id": by_id}
+
+
 class Recorded(Machine):
     """Six projects; S1 joined in two of them, the later one its own; S2
     held under the machine's former name; S3's only file an audience
@@ -439,17 +470,13 @@ class Holders(Machine):
 
     def answers(self, sessions):
         """(the answers, the log directories this generation listed), each checked against the read before M7
-        (SMINOS_GUESS_SCAN=1) and the 1.46.0 reference."""
+        (old_recorded_project: every registration globbed, every own file read whole)."""
         sminos.forget_caches()
         calls = Calls()
         with calls.counting():
             got = {s: sminos.recorded_project(s) for s in sessions}
-        with mock.patch.dict(os.environ, SMINOS_GUESS_SCAN="1"):
-            sminos.forget_caches()
-            scanned = {s: sminos.recorded_project(s) for s in sessions}
         sminos.forget_caches()
         reference = {s: old_recorded_project(s) for s in sessions}
-        self.assertEqual(got, scanned)
         self.assertEqual(got, reference)
         return got, self.log_listings(calls)
 
@@ -575,9 +602,9 @@ class Holders(Machine):
         def answers():
             sminos.forget_caches()
             got = ([sminos.registered_guess(d) for d in asked], [sminos._registered_at(r) for r in roots + [""]])
-            with mock.patch.dict(os.environ, SMINOS_GUESS_SCAN="1"):
-                sminos.forget_caches()
-                old = ([sminos.registered_guess(d) for d in asked], [sminos._registered_at(r) for r in roots + [""]])
+            sminos.forget_caches()
+            sminos._ROOTS.append(old_registered_roots())   # the generation's roots as the read before M7 made them
+            old = ([sminos.registered_guess(d) for d in asked], [sminos._registered_at(r) for r in roots + [""]])
             self.assertEqual(got, old)
         for pid in pids:
             register(pid)
@@ -603,7 +630,7 @@ class Holders(Machine):
     def test_what_a_failed_or_raced_read_found_is_kept_for_no_later_generation(self):
         """The branch review's cases: a log directory moved aside while it was listed, or another standing at
         its path then, is listed again at the next generation; a registration whose read failed after its stat is
-        read again; the lever's read lists by the path alone, as before (a stat that fails is no unlisted log)."""
+        read again; a log whose stat fails is listed by its descriptor, never taken for one that cannot be listed."""
         import errno
         p0, other = self.project("r0"), self.project("r1")
         joined = {"ts": "2026-11-01T00:00:01.000Z", "seq": 1, "kind": "joined", "session": S1}
@@ -648,9 +675,8 @@ class Holders(Machine):
         sminos.forget_caches()
         self.assertEqual(sminos._registered_at("/somewhere"), [p0.id], "and read again at the next generation")
         real_stat = os.stat
-        with mock.patch.dict(os.environ, SMINOS_GUESS_SCAN="1"), \
-                mock.patch("os.stat", lambda path, *a, **kw: (_ for _ in ()).throw(OSError(errno.EIO, "x"))
-                           if path == d else real_stat(path, *a, **kw)):
+        with mock.patch("os.stat", lambda path, *a, **kw: (_ for _ in ()).throw(OSError(errno.EIO, "x"))
+                        if path == d else real_stat(path, *a, **kw)):
             sminos.forget_caches()
             self.assertEqual(sminos._log_listed(os.path.basename(home)), (frozenset(["testhost.%s.jsonl" % S1]),
                                                                           frozenset()))
@@ -721,10 +747,9 @@ class OrgKept(Machine):
     def answers(self, ids):
         sminos.forget_caches()
         got = (sminos.org_directory(), [sminos.org_entry(pid) for pid in ids])
-        with mock.patch.dict(os.environ, SMINOS_ORG_REREAD="1"):
-            sminos.forget_caches()
-            d = sminos.org_directory()
-            old = (d, [next((p for p in d["projects"] if p["id"] == pid), None) if d else None for pid in ids])
+        sminos.forget_caches()
+        d = old_org_directory()
+        old = (d, [next((p for p in d["projects"] if p["id"] == pid), None) if d else None for pid in ids])
         self.assertEqual(got, old)
         return got
 
