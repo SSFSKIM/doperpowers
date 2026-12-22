@@ -476,6 +476,8 @@ class SessionsTest(Engine):
         self.record(pid)
         self.start()
         self.assertIn(SID, self.agree())
+        sminos.proc_start(pid)   # the old process's start held in the invocation's cache: only a fresh read sees past it
+        self.addCleanup(sminos._PSTART.pop, str(pid), None)
         real = sminos.read_proc_start
         sminos.read_proc_start = lambda p: "Fri Oct 16 11:00:00 2026" if str(p) == str(pid) else real(p)
         self.addCleanup(setattr, sminos, "read_proc_start", real)
