@@ -16,7 +16,7 @@ by one counter, `gen`):
   (the session layer's `live()`, E2), `rec` null once it does not;
 - `rows {project, rows}`: one project's local members as the uplink
   publishes them, `{members: {sid: row}, here: {sid: cwd}, left: {sid:
-  when}, at}` (sminos_plane.Plane.refresh's maps), or null for none —
+  when}, at}` (sminos_plane.Plane.feed_rows' maps), or null for none —
   always the whole project, so a later one subsumes an earlier one;
   `members` are the member layer's rows (sminos_members.Members.view:
   view_parts' rule, never a reconciliation), local ones only, without
@@ -145,7 +145,7 @@ def member_of(d):
 
 def here_of(info):
     """{session: cwd} of the sessions of a project's rows (`info`) that joined
-    it from this machine (sminos_plane.Plane.refresh's `here`)."""
+    it from this machine (sminos_plane.Plane.feed_rows' `here`)."""
     out = {}
     for sid, r in info.items():
         j = (r or {}).get("joined") or {}

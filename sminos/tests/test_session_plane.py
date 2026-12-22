@@ -1722,7 +1722,9 @@ class StaleSocket(unittest.TestCase):
         os.unlink(self.record)
 
     def open(self, sub, wait):
-        """Subscribes and pumps up to `wait` s for its snapshot: the messages, and how long it took."""
+        """Subscribes and pumps up to `wait` s for its snapshot: the messages, and how long it took. The plane's
+        records are the engine's as they are now, as the feed gives them."""
+        self.p.live = plane.Records().scan()
         started = time.monotonic()
         out = self.p.subscribe(self.project, {"session": self.sid, "agentId": None, "sub": sub})
         return self.until_snapshot(sub, out, wait), time.monotonic() - started
@@ -1832,6 +1834,10 @@ class ConfigDirSession(unittest.TestCase):
         plane.sminos.forget_caches()   # a new cache generation, as the plane's next members read begins one
         self.p = plane.Plane("testhost", lambda: None, transcripts=plane.Transcripts(), disk=plane.Disk())
         self.p.here = {PROJECT: {self.sid: self.fake.dir}}
+        # The engine's records as a reader of them reads them (sminos_plane.Records, the presence shadow's), and
+        # the plane's `live` from it, as the feed would give it.
+        self.records = plane.Records()
+        self.p.live = self.records.scan()
         self.project = types.SimpleNamespace(id=PROJECT, name="configured", home=tempfile.mkdtemp(dir=T))
 
     def tearDown(self):
@@ -1857,7 +1863,7 @@ class ConfigDirSession(unittest.TestCase):
     def test_a_session_back_under_the_default_is_read_there(self):
         """Its hook, run under the default again, drops the record: the
         transcript found under the recorded dir is looked for again, under
-        the default, once the presence poll reads the registry."""
+        the default, once the engine's records are read again."""
         self.fake.user_row("before", post=False)
         self.assertEqual(plane.sminos.transcript_now(self.sid), self.fake.path(None))
         back = os.path.join(os.environ["HOME"], ".claude", "projects", "back", self.sid + ".jsonl")
@@ -1865,28 +1871,28 @@ class ConfigDirSession(unittest.TestCase):
         shutil.copy(self.fake.path(None), back)
         self.addCleanup(os.unlink, back)
         self.hook(self.sid, back)
-        self.p.records.scan()
+        self.records.scan()
         self.assertEqual(plane.sminos.transcript_now(self.sid), back)
 
     def test_the_registry_is_read_again_only_once_it_moved(self):
-        """The presence poll asks for the registry as it is now five times a
-        second: a stat while its directory holds still, a read once a hook
-        recorded another session there."""
+        """A reader of the engine's records asks for the registry as it is
+        now at each read: a stat while its directory holds still, a read once
+        a hook recorded another session there."""
         d = os.path.dirname(plane.sminos.config_dir_path(self.sid))
         past = time.time() - 5
         os.utime(d, (past, past))
         real, reads = plane.sminos._read_registry, []
         with mock.patch.object(plane.sminos, "_read_registry", side_effect=lambda at: reads.append(at) or real(at)):
             for _ in range(5):
-                self.p.records.scan()
+                self.records.scan()
             self.assertEqual(len(reads), 1, "read once while it holds still")
             other = new_session()
             self.addCleanup(lambda: os.path.exists(plane.sminos.config_dir_path(other))
                             and os.unlink(plane.sminos.config_dir_path(other)))
             self.hook(other, os.path.join(self.cfg, "projects", "proj", other + ".jsonl"), self.cfg)
-            self.p.records.scan()
+            self.records.scan()
             self.assertEqual(len(reads), 2)
-        self.assertEqual(plane.sminos.recorded_config_dirs().get(other), self.cfg, "the next poll finds it")
+        self.assertEqual(plane.sminos.recorded_config_dirs().get(other), self.cfg, "the next read finds it")
 
     def test_a_registered_dir_speaks_only_for_the_sessions_registered_to_it(self):
         """A dir copied from ~/.claude carries other sessions' records, a
@@ -1907,14 +1913,14 @@ class ConfigDirSession(unittest.TestCase):
         self.addCleanup(os.unlink, planted)
         plane.sminos.forget_caches()
         self.assertIsNone(plane.sminos.peer_for_session(other), "no delivery is routed to it")
-        self.assertNotIn(other, self.p.records.scan(), "no presence")
+        self.assertNotIn(other, self.records.scan(), "no presence")
         self.assertIsNotNone(plane.sminos.session_running(self.sid), "while the session registered there is read")
-        self.assertIn(self.sid, self.p.records.scan())
+        self.assertIn(self.sid, self.records.scan())
 
     def test_its_presence_and_its_rows_are_read_under_its_config_dir(self):
         self.fake.start_bridge()
         before = self.fake.user_row("before")
-        self.assertEqual((self.p.records.scan().get(self.sid) or {}).get("status"), "busy",
+        self.assertEqual((self.records.scan().get(self.sid) or {}).get("status"), "busy",
                          "presence reads its engine record under its config dir")
         b = dx4_consumer.Consumer(None)
 
@@ -2474,13 +2480,19 @@ CAPS = {"sminos": "1.7.0", "protocol": 2, "engine": "2.1.307", "ops": ["ping", "
 
 class Desk(unittest.TestCase):
     """What the plane learns of a session's bridge for the desk (the desk
-    control surface's M0): what it can do, and which child answered."""
+    control surface's M0): what it can do, and which child answered. Each
+    bridge here is one that pushes no status line (older than M5: its
+    stream's path is answered with no stream), so what it says is learned by
+    the probe every BRIDGE_RECHECK (N5); PushedStatus has the pushed line."""
 
     def setUp(self):
         self.sid = new_session()
         self.fake = fake_session.FakeSession(os.environ["HOME"], os.environ["SMINOS_HOME"], self.sid)
+        silent = mock.patch.object(plane, "STATUS_QUERY", "/no-status-stream")
+        silent.start()
+        self.addCleanup(silent.stop)
         self.bridges = plane.Bridges()
-        self.now = 0.0
+        self.now = time.monotonic()   # a stream's end stamps the bridge on this clock (Bridges.ended)
 
     def tearDown(self):
         self.fake.stop_bridge()
@@ -2610,12 +2622,12 @@ class Desk(unittest.TestCase):
 
 
 class PushedStatus(unittest.TestCase):
-    """M5's followed status lines (Bridges with `push`), held in memory: only the session's current subscription
+    """M5's followed status lines (Bridges), held in memory: only the session's current subscription
     speaks for it, a subscription is asked at most once a BRIDGE_RECHECK, and a probe a line overtook or that
     failed while the stream stands leaves the line's answer."""
 
     def setUp(self):
-        self.b = plane.Bridges(push=True)
+        self.b = plane.Bridges()
         self.asked = []
         self.b.streams = types.SimpleNamespace(follow=lambda sid, path, ino, n: self.asked.append((ino, n)))
         self.b.probe = lambda *a: None   # no probe thread: each is driven by hand below
@@ -3319,6 +3331,7 @@ class FixtureOutput(unittest.TestCase):
                     p = plane.Plane("testhost", lambda: None, transcripts=plane.Transcripts(), disk=plane.Disk())
                     try:
                         p.here = {PROJECT: {self.SID: self.LAUNCH}}
+                        p.live = plane.Records().scan()   # the engine's records, as the feed gives them
                         out = p.subscribe(types.SimpleNamespace(id=PROJECT, name="fixture", home=tempfile.mkdtemp(dir=T)),
                                           {"session": self.SID, "agentId": None, "sub": "fx"})
                         self.pump(p, lambda ms: any(m["kind"] == "snapshot" for m in out + ms))
@@ -4245,8 +4258,9 @@ class Warmer(unittest.TestCase):
         self.assertEqual(sorted(visits[40:80]), sessions, "and the next round each once again")
 
     def test_the_plane_warms_the_live_members_of_its_open_projects(self):
-        """Plane.tick hands the warmer each live member of an open project; a
-        member that is not live is not warmed."""
+        """Plane.tick_fed hands the warmer each live member of an open project
+        (its rows and records the feed's); a member that is not live is not
+        warmed."""
         project, runs, ended = Lifecycle.ended_presence_project(self, "warm-plane")
         path = os.path.join(os.environ["HOME"], ".claude", "projects", "-warm-plane", runs + ".jsonl")
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -4254,7 +4268,11 @@ class Warmer(unittest.TestCase):
             f.write(json.dumps({"uuid": "w1", "type": "user"}) + "\n")
         warmer = plane.Warmer(self.transcripts)
         pl = plane.Plane("testhost", lambda: None, transcripts=self.transcripts, disk=plane.Disk(), warmer=warmer)
-        self.assertTrue(wait_for(lambda: pl.tick({project.id: project}) is not None and
+        import fed_link
+        import sminos_feed
+        rows, pl.live = fed_link.rows_of(project)
+        pl.feed_rows(project.id, rows, sminos_feed.member_of)
+        self.assertTrue(wait_for(lambda: pl.tick_fed({project.id: project}, set(), warm=True) is not None and
                                  path in self.transcripts.held and self.transcripts.held[path].index.uuids))
         self.assertEqual(list(warmer.held), [runs], "the running member only")
         pl.close()
@@ -4315,7 +4333,7 @@ class Lifecycle(unittest.TestCase):
                 mock.patch.object(plane.sminos, "read_proc_start", read_proc_start):
             self.assertIn(self.sid, records.scan())
             start[0] = "Fri Oct 16 11:00:00 2026"  # reused between polls, never seen dead
-            clock.advance(plane.PRESENCE_EVERY)
+            clock.advance(0.2)
             self.assertIn(self.sid, records.scan(), "within the bound the identity is not read again")
             self.assertEqual(len(reads), 1, "the start time is not read at every poll")
             clock.advance(plane.IDENTITY_EVERY)
@@ -4381,11 +4399,15 @@ class Lifecycle(unittest.TestCase):
 
     @staticmethod
     def connect(project, wall=None):
-        """A new stream's plane and the presence its connect says: (plane, {session: body})."""
+        """A new stream's plane, fed the project's rows as the feed reads them (read at `wall()`, when given), and
+        the presence its connect says: (plane, {session: body})."""
+        import fed_link
+        import sminos_feed
         pl = plane.Plane("testhost", lambda: None)
-        if wall is not None:
-            pl.wall = wall
-        pl.refresh(project)
+        rows, pl.live = fed_link.rows_of(project)
+        if rows is not None and wall is not None:
+            rows = dict(rows, at=wall())
+        pl.feed_rows(project.id, rows, sminos_feed.member_of)
         return pl, {m["session"]: m["body"] for m in pl.presence(project.id, force=True)}
 
     @staticmethod
@@ -4437,9 +4459,10 @@ class Lifecycle(unittest.TestCase):
         self.addCleanup(near.sock.close)
         conn = near if write is None else types.SimpleNamespace(write=lambda data: write(near.write, data))
         cred = {"machine": "testhost", "org": "org-1", "key": None, "hub": "http://127.0.0.1:9"}
+        import fed_link
         hl = hublog.HubLog(project, cred)
-        link = uplink.Link(cred, {project.id: hl}, transport=mock.Mock(number=1))
-        link.plane.wall = wall or (lambda: time.time() + 3600)
+        link = fed_link.link(cred, {project.id: hl})
+        self.read_at(link, project, (wall or (lambda: time.time() + 3600))())
         items = queue.Queue()
         link.generation = 1
         link.log_lane = link.session_lane = uplink.SocketLane(conn, items.put, lambda: False)
@@ -4447,6 +4470,12 @@ class Lifecycle(unittest.TestCase):
         self.addCleanup(link.close)
         far.written = []
         return link, items, hl, far
+
+    @staticmethod
+    def read_at(link, project, at):
+        """The link's rows of the project as a read of them at `at` (wall clock) gave them: when the leavers its
+        connect says were read (Plane.read_at, the feed's `at`)."""
+        link.plane.read_at[project.id] = at
 
     @staticmethod
     def written(far):
@@ -4549,6 +4578,7 @@ class Lifecycle(unittest.TestCase):
         first = now[0]
         self.assertTrue(reached.wait(10), "the first hello is being written")
         now[0] += 100
+        self.read_at(link, project, now[0])   # the rows read again since (the feed's)
         link.open(hl)
         release.set()
         kind, thens = items.get(timeout=10)
