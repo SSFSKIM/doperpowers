@@ -4323,7 +4323,9 @@ class Lifecycle(unittest.TestCase):
     def test_a_pid_reused_between_two_polls(self):
         """The process exits and its pid is reused between two scans: alive at
         both, only its start time changed. The identity is read again within
-        IDENTITY_EVERY, so the stale session leaves within that bound."""
+        IDENTITY_EVERY, so the stale session leaves within that bound. The tests'
+        reader only, which test_projection holds the projection equal to; the
+        projection's own case is its SessionsTest.test_n."""
         clock = Clock()
         records = engine_records.Records(clock=clock)
         start, reads = ["Thu Oct 15 09:52:25 2026"], []

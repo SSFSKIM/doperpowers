@@ -468,6 +468,26 @@ class SessionsTest(Engine):
         self.assertEqual(self.p.sessions.presence(SID), "uncertain")
         self.assertEqual(self.agree(), {})
 
+    def test_n_a_pid_reused_between_two_looks_is_withdrawn_by_the_next_pass(self):
+        """The engine exits and its pid is reused between two looks: the pid never seen dead (no exit fact),
+        its record never rewritten, only its process's start time changed. The coverage pass's fresh identity
+        check (Sessions.revalidate, pid_exit) withdraws the session."""
+        pid = self.holder()   # stays alive: the kernel says no exit for it
+        self.record(pid)
+        self.start()
+        self.assertIn(SID, self.agree())
+        real = sminos.read_proc_start
+        sminos.read_proc_start = lambda p: "Fri Oct 16 11:00:00 2026" if str(p) == str(pid) else real(p)
+        self.addCleanup(setattr, sminos, "read_proc_start", real)
+        time.sleep(0.3)
+        self.assertEqual(self.p.sessions.presence(SID), "running", "no hint says it: the pass is what finds it")
+        self.inject("sweep")
+        self.assertTrue(wait_for(lambda: SID not in self.p.sessions.live(), 10), "the pass read its start again")
+        self.assertEqual(self.p.sessions.presence(SID), "absent")
+        self.assertEqual(self.p.sessions.holders(SID)[0][2], "exited")
+        self.assertEqual(self.p.sessions.stats["exits"], 0, "no exit fact")
+        self.assertGreaterEqual(self.p.sessions.stats["missedExits"], 1)
+
 
 class ReviewedTest(Engine):
     """The branch review's cases: each a wrong answer under full coverage before its fix."""
