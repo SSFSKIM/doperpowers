@@ -461,7 +461,12 @@ class Between(Senders):
         return received
 
     def test_a_hand_off_pushes_what_was_held_to_the_job_once(self):
-        target = self.human()
+        self.held_to_job(self.human())
+
+    def test_a_seats_held_messages_follow_its_session_into_the_job(self):
+        self.held_to_job(self.seated("keeper"))
+
+    def held_to_job(self, target):
         msgs = self.held_by_failure(target)
         launched = self.launches()
         job = str(uuidlib.uuid4())

@@ -94,7 +94,7 @@ def _plan(log, old, new, src, dst, events, evidence, thread=None):
     doesn't have to its own record. A broadcast can address both processes."""
     fork, waiting, texts = evidence
     owed = S._owed(events, old, src)
-    close, admitted = [], []
+    close, admitted = [], {}
     candidates = list(owed)
     if waiting:
         candidates += [e for e in S._owed(events, old, {}) if e["seq"] <= S._delivery(src, e["writer"])["settled"]
@@ -117,11 +117,11 @@ def _plan(log, old, new, src, dst, events, evidence, thread=None):
         if slot in dst or S.carry_slot(origin, e, not recovered) in dst:
             continue
         if S.holder_module().admitted(log.id, old, e) or _frame(log, e, texts):
-            admitted.append(e)
+            admitted[w, seq] = "sent"
             continue
         noted = entry.get("pushed")
         if noted and noted[0] == seq and not _lost(fork, waiting, e):
-            admitted.append(e)
+            admitted[w, seq] = noted[1]
             continue
         dst[slot] = S._entry(0, seq, held={seq: thread} if thread else {})
     return close, admitted
@@ -141,9 +141,10 @@ def _move(project, old, new, thread, evidence, deadline, end):
         if len(dst) != before:
             S._delivered_write(project, new, dst, durable=True)
         outcomes = S.sibling_module("sminos_outcomes")
-        for e in admitted:
-            if S.sibling_module("sminos_policy").outside_origin(e) and not outcomes.record(
-                    project, e, S.recipient(e, old), "sent", None):
+        for e in close:
+            word = admitted.get((S.position(e), e["seq"]))
+            if word and S.sibling_module("sminos_policy").outside_origin(e) and not outcomes.record(
+                    project, e, S.recipient(e, old), word, None):
                 return False
         if close:
             for e in close:
@@ -151,8 +152,8 @@ def _move(project, old, new, thread, evidence, deadline, end):
                 src[key] = S._entry(e["seq"], revoked=S._delivery(src, key).get("revoked", ()))
             S._delivered_write(project, old, src, durable=True)
             for e in close:
-                if e in admitted:
-                    S.notice_receipt(project, S.recipient(e, old), e, "sent")
+                if (word := admitted.get((S.position(e), e["seq"]))):
+                    S.notice_receipt(project, S.recipient(e, old), e, word)
                 S.holder_module().settled(project.id, old, e)
     return True
 

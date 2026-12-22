@@ -457,9 +457,12 @@ class HandOff(Channel):
         self.message((old, tid), text="overlap", wake=True)
         self.deliver()
         self.assertEqual(self.got(received, "overlap"), [])
+        self.end(proc)
+        self.reconcile()
+        self.deliver()   # the thread has advanced but the job has no process yet
+        self.assertEqual(self.launches(), 0)
         _, jp = self.session(kind="bg", sid=job, name="job")
         box = self.inbox(job, jp, "j")
-        self.end(proc)
         self.reconcile()
         self.deliver()
         self.deliver()

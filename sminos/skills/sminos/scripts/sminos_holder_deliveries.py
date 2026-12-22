@@ -958,9 +958,14 @@ def sweep(project_of):
                 thread = key.get("thread")
                 record = S.channels_module().delivered(project, thread) if isinstance(thread, str) \
                     and S.valid_name(thread) else None
-                w = (record or {}).get(str(key.get("writer")))
             else:
-                w = S.delivered_load(project, key["session"]).get(str(key.get("writer")))
+                record = S.delivered_load(project, key["session"])
+            writer = str(key.get("writer"))
+            # An older frontier of this writer may already be above a
+            # transferred event. Only that event's own slot can settle it.
+            if (writer, key["seq"]) in S.carried_entries(record or {}):
+                continue
+            w = (record or {}).get(writer)
             if w and (key["seq"] <= w["settled"] or key["seq"] in w.get("revoked", ())):
                 try:
                     os.unlink(os.path.join(base, name))

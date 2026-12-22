@@ -2,6 +2,7 @@
 """Delivery across a foreground → job fork. Hermetic engine files and Unix inboxes (test_threads_stopped.Rig)."""
 import os.path, runpy  # noqa: E401
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import datetime
 import json
 import os
 import sys
@@ -64,7 +65,8 @@ class Background(DaemonRun, Rig):
         # The queue row for a peer names neither the frame nor the event. An older sender already said sent.
         self.transcript(self.job)
         kept = self.event("present-token")
-        self.move("2026-01-01T00:00:00.000Z")
+        fork = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=14)
+        self.move(fork.strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
         for sid in (self.old, self.job):
             self.append(sid, type="attachment", attachment={"type": "queued_command", "prompt": "envelope",
                         "origin": {"kind": "peer", "body": S.frame_of(self.p, kept)}})
@@ -76,6 +78,7 @@ class Background(DaemonRun, Rig):
         self.tick()
         frames = "".join(self.inbox(self.job))
         self.assertEqual((frames.count("lost-token"), frames.count("present-token")), (1, 0))
+        self.assertIn("may already have seen", frames)
 
     def test_carry_replays_after_destination_write_and_a_stale_target_still_follows(self):
         self.event("before-token")
@@ -111,10 +114,19 @@ class Background(DaemonRun, Rig):
 
     def test_a_racing_socket_write_leaves_its_event_owed_even_for_a_writer_with_an_old_clock(self):
         member = self.member(self.old)
+        self.racing_write(member, uncertain=False)
+
+    def test_a_socket_close_error_across_the_fork_also_leaves_the_event_owed(self):
+        self.racing_write(self.member(self.old), uncertain=True)
+
+    def racing_write(self, member, uncertain):
         e = self.event("socket-token")
+
         def fork(*a, **kw):
             self.move("2030-01-01T00:00:00.000Z")
             self.append(self.old, type="queue-operation", operation="enqueue", timestamp="2030-01-01T00:00:01.000Z")
+            if uncertain:
+                raise S.SendFailed("after", "socket closed")
         with mock.patch.object(S, "send_frame", side_effect=fork):
             S.deliver_next(self.p, member)
         self.start()
@@ -130,6 +142,19 @@ class Background(DaemonRun, Rig):
         self.tick()
         self.tick()
         self.assertEqual("".join(self.inbox(self.job)).count("broadcast-token"), 1)
+
+    def test_the_job_gets_a_new_message_but_not_a_second_copy_of_a_frame_that_landed_late(self):
+        e = self.event("already-in-fork")
+        self.move()
+        self.start()
+        self.transcript(self.job)
+        self.append(self.job, type="user", message={"content": S.frame_of(self.p, e)},
+                    origin={"kind": "plugin", "name": "sminos"})
+        self.event("for-successor", to=[{"session": self.job}])
+        self.tick()
+        self.tick()
+        frames = "".join(self.inbox(self.job))
+        self.assertEqual((frames.count("already-in-fork"), frames.count("for-successor")), (0, 1))
 
     def test_a_remote_event_keeps_its_body_and_reports_the_addressed_session_after_a_new_verdict(self):
         self.p = self.p._replace(hub="hub")

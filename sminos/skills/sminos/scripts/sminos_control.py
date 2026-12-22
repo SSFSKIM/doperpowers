@@ -254,15 +254,23 @@ def push_live(peer, session, text, event=None, project=None, words=None, marker=
         text = "%s\n\n%s" % (text, said)   # the owner's text left as given (G10)
     elif said is not None:
         text = "%s\n\n%s" % (text.rstrip("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"), said)
-    _routes(peer, session, text, event, project, words, marker, **({} if thread is None else {"thread": thread}))
+    uncertain = None
+    try:
+        _routes(peer, session, text, event, project, words, marker, **({} if thread is None else {"thread": thread}))
+    except S.SendFailed as err:
+        if err.phase != "after":
+            raise
+        uncertain = err
     # The fork can land inside the write itself. Do not publish a success
     # for an enqueue on the wrong side of it. The project carry will check
     # both conversations; a channel keeps the very same obligation.
     if event is not None and not S.reply_event(event) and not S.agent_of(event, session) \
-            and (job := S.continued_in(session)):
+            and (job := S.moving_to(session)):
         if thread is None or not any(S.sibling_module("sminos_handoff").in_fork(project, sid, event)
                                      for sid in (session, job)):
             raise S.PushHeld("session %s went on in a background job during delivery" % session[:8])
+    if uncertain is not None:
+        raise uncertain
     if line is not None:
         S.wake_line_pushed(line[0], session, line[1])
 
