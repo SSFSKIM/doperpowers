@@ -1586,13 +1586,31 @@ class Projection(threading.Thread):
     def coverage_now(self):
         """("full" | "degraded", [why]): the coverage's own, and first why the kernel waiter is missing, or the
         setup not done."""
-        if self.coverage is None:
-            return "degraded", ["the waiter is not ready (its setup runs)"]
+        if not self.ready.is_set():
+            # `coverage` is assigned before the setup's scan, so only `ready` says the baseline is done.
+            return "degraded", self._not_ready_why()
         cov, why = self.coverage.coverage(self.sessions.problems)
         if self.blind:
             cov, why = "degraded", ["the waiter failed: %s; its coverage pass runs every %gs" % (
                 self.blind, self.sweep_every)] + list(why)
         return cov, why
+
+    def _not_ready_why(self):
+        why = ["the waiter is not ready (its setup runs)"]
+        if self.blind:
+            why.append("the waiter failed: %s" % self.blind)
+        return why
+
+    def _not_ready_report(self):
+        """The status file's body while the setup runs, built from any thread: none of the tables the waiter
+        thread is filling (the coverage's directories, the kernel waiter's descriptors, the sessions) is read."""
+        with self.lock:
+            loop = dict(self.loop)
+        return {"v": STATUS_V, "pid": os.getpid(), "epoch": self.epoch, "started": self.started_at,
+                "updated": time.time(), "waiter": waiter_mod.KIND, "coverage": "degraded",
+                "why": self._not_ready_why(), "oldestPending": None, "watches": {}, "limits": {"nofile": _nofile()},
+                "pass": None, "sweepEvery": self.sweep_every, "pokes": {}, "facts": {}, "lastRecovered": None,
+                "sessions": {}, "loop": loop}
 
     def report(self):
         """The status file's body (`daemon status` prints it)."""
@@ -1647,7 +1665,7 @@ class Projection(threading.Thread):
         with self.status_lock:
             if unless_ready and self.ready.is_set():
                 return
-            body = self.report()
+            body = self._not_ready_report() if unless_ready else self.report()
             try:
                 _write_json(status_path(self.home), body)
             except OSError as e:

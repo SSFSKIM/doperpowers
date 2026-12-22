@@ -957,6 +957,85 @@ class NotReady(unittest.TestCase):
         self.assertFalse(os.path.exists(P.status_path(home)))
 
 
+class NotReadyMidScan(Home):
+    """The review of M9: a setup held inside its first scan (Coverage.arm), past the point where `coverage` is
+    assigned, still reads "not ready" — from the loop's not_ready and from the waiter's own writes — and the
+    loop's thread never walks the tables the waiter is filling."""
+
+    def test_a_setup_held_in_its_scan_is_said_not_ready(self):
+        import threading
+        from unittest import mock
+        entered, release = threading.Event(), threading.Event()
+        arm = P.Coverage.arm
+
+        def held(cov, path, kind, source="baseline"):
+            if kind == "home":
+                entered.set()
+                release.wait(10)
+            return arm(cov, path, kind, source)
+        self.addCleanup(release.set)
+        with mock.patch.object(P.Coverage, "arm", held):
+            self.p = P.Projection(home=self.sh, sweep_every=self.sweep, inject=True, trace=self.trace)
+            walked = []
+            report = self.p.report
+            self.p.report = lambda: walked.append(threading.current_thread().name) or report()
+            self.p.start()
+            self.assertTrue(entered.wait(10), "the setup reached its scan")
+            self.assertIsNotNone(self.p.coverage, "past the point where coverage is assigned")
+            self.p.not_ready()
+            r = P_read(P.status_path(self.sh))
+            self.assertEqual(r["coverage"], "degraded", r)
+            self.assertEqual(r["why"][0], "the waiter is not ready (its setup runs)", r)
+            self.assertEqual(r["pid"], os.getpid())
+            self.assertNotIn("MainThread", walked, "the loop's thread built no report over the waiter's tables")
+            release.set()
+            self.assertTrue(self.p.ready.wait(10))
+        self.assertTrue(wait_for(lambda: P_read(P.status_path(self.sh))["coverage"] == "full", 10),
+                        P_read(P.status_path(self.sh)))
+
+
+def open_fds():
+    return len(os.listdir("/proc/self/fd" if sys.platform.startswith("linux") else "/dev/fd"))
+
+
+class KernelRetry(unittest.TestCase):
+    """The review of M9: a blind projection asks for a kernel waiter after every pass (_try_kernel); a waiter
+    whose construction fails after its wake pipe exists leaves no descriptor behind, however often it is asked."""
+
+    def retries(self, failing):
+        from unittest import mock
+        home = tempfile.mkdtemp(dir=BASE)
+        os.makedirs(os.path.join(home, "daemon"))
+        p = P.Projection(home=home, inject=False)
+        with failing(mock):
+            p._try_kernel()
+            before = open_fds()
+            for _ in range(5):
+                p._try_kernel()
+            self.assertEqual(open_fds(), before, "no descriptor left by a refused waiter")
+        self.assertFalse(p.recovered)
+
+    def test_a_kernel_interface_refused_after_the_pipe_leaks_nothing(self):
+        refused = OSError(24, "Too many open files (the test)")
+        if sys.platform.startswith("linux"):
+            import selectors
+            self.retries(lambda mock: mock.patch.object(selectors, "DefaultSelector", side_effect=refused))
+        else:
+            self.retries(lambda mock: mock.patch.object(W.select, "kqueue", side_effect=refused))
+
+    def test_a_failure_after_the_kernel_interface_opened_leaks_nothing(self):
+        refused = OSError(24, "Too many open files (the test)")
+        if sys.platform.startswith("linux"):
+            real = W.Waiter._inotify_init
+
+            def failing(self):
+                real(self)
+                raise refused
+            self.retries(lambda mock: mock.patch.object(W.Waiter, "_inotify_init", failing))
+        else:
+            self.retries(lambda mock: mock.patch.object(W.Waiter, "_read", side_effect=refused))
+
+
 class DaemonTest(unittest.TestCase):
     """A real `daemon run` (no endpoint, so no uplink) with the injection
     hook on, started as launchd starts it: a descriptor limit of 256."""

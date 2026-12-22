@@ -213,12 +213,21 @@ if not LINUX:
 
         def __init__(self, lazy_inotify=False):
             super().__init__()
-            self.kq = select.kqueue()
-            self._fd = {}        # fd → (kind, path)
-            self._path = {}      # path → fd
-            self._pids = set()
-            self._readers = {}   # fd → token
-            self._read([self._wake_r], "wake")
+            self.kq = None
+            try:
+                self.kq = select.kqueue()
+                self._fd = {}        # fd → (kind, path)
+                self._path = {}      # path → fd
+                self._pids = set()
+                self._readers = {}   # fd → token
+                self._read([self._wake_r], "wake")
+            except BaseException:
+                # Refused part way (a descriptor limit): nothing it opened is left behind, since a blind
+                # projection asks for a waiter again after every pass (Projection._try_kernel).
+                if self.kq is not None:
+                    self.kq.close()
+                self._close_wake()
+                raise
 
         def _read(self, fds, token):
             for fd in fds:
@@ -389,12 +398,23 @@ else:
 
         def __init__(self, lazy_inotify=False):
             super().__init__()
-            self.sel = selectors.DefaultSelector()
-            self.lazy = lazy_inotify
+            self.sel = None
             self.ifd, self.init_error = -1, None
-            if not lazy_inotify:
-                self._inotify_init()
-            self.sel.register(self._wake_r, selectors.EVENT_READ, ("wake", None))
+            try:
+                self.sel = selectors.DefaultSelector()
+                self.lazy = lazy_inotify
+                if not lazy_inotify:
+                    self._inotify_init()
+                self.sel.register(self._wake_r, selectors.EVENT_READ, ("wake", None))
+            except BaseException:
+                # Refused part way (a descriptor limit): nothing it opened is left behind, since a blind
+                # projection asks for a waiter again after every pass (Projection._try_kernel).
+                if self.ifd >= 0:
+                    os.close(self.ifd)
+                if self.sel is not None:
+                    self.sel.close()
+                self._close_wake()
+                raise
             self._wd = {}      # wd → path
             self._path = {}    # path → wd
             self._own = set()  # paths watched as files of their own (watch_own_file)
