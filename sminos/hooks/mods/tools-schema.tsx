@@ -18,13 +18,14 @@ export const SEND_MESSAGE_AGENT_TOOL = 'SendMessage'
 /** SessionStart payload mark telling `sminos guide` that these mod tools are active. */
 export const TOOLS_MARK = 'sminos_tools'
 
-/** One-sentence pointer appended to native `Agent` description via `tool.describe`. */
 /**
  * When SpawnThread fits, as its `whenToUse`: the engine shows it after a deferred tool's name where a session lists
- * those lines. The description says what the tool does, and nothing of when to use it.
+ * those lines. Most list bare names (2.1.346-356), so `sminos guide`'s SpawnThread line, read at every session start,
+ * says the same: change both. The description says what the tool does, and nothing of when to use it.
  */
 export const SPAWN_THREAD_USE =
-  'When work should go on after your task ends, run on another enrolled machine, or carry on directly with your human partner.'
+  'For an independent task that needs no report back to you, only occasional coordination; or work that should go on after ' +
+  'your task ends, run on another enrolled machine, or carry on directly with your human partner.'
 
 export const SPAWN_THREAD_SCHEMA = {
   type: 'object',
