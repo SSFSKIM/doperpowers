@@ -479,7 +479,7 @@ class Streams(tw.Machine):
         good = Path(path).read_bytes()
         Path(path).write_text("{not json")
         sminos.forget_caches()
-        link.plane.refresh(self.p)
+        fed_link.fed(link, reconcile=False)   # the feed's rows read again
         self.assertIsNone(link.plane.member_rows[self.p.id][S].record, "the plane's row: no record")
         link.publish_members(0.0)
         self.assertIn({"t": "member", "session": S, "gone": True}, link.log_lane.take())

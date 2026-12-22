@@ -1829,8 +1829,7 @@ class Messages(Delivering):
         return link
 
     def ask_pass(self, link):
-        """One tick's ask pass, as Link.tick runs it: the members the plane reads, then the words pass. The time it
-        took."""
+        """One react's ask pass: the members as the feed gives them, then the words pass. The time it took."""
         sminos.forget_caches()
         fed_link.members(link)
         sminos.forget_caches()

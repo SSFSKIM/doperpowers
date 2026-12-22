@@ -197,7 +197,7 @@ FLEET = dict(dirs=1650, per_dir=4, seats=150, live=300, gone=27, local=298, root
              remote=4, says=20, mini=40, own=20, refused=26, seat_members=42, records=600, bridges=0, answering=0,
              host_projects=8, host_files=78, host_events=3900, former="oldbook", former_sessions=17,
              big_log=100000, seat_brief=3000, age=3.0, working=30.0, tcc=True, subs=0, human_threads=166,
-             missing=6, channels=None, held=None, mode="fleet", poll=0, presence_every=0, pycalls=0)
+             missing=6, channels=None, held=None, mode="fleet", pycalls=0)
 CHANNEL_MEMBERS = 10   # --channel-legs: the channel's members (live senders in hub checkouts, one a project)
 LONG_EVERY, LONG_SAYS = 10, 2000    # every tenth followed project's history long, LONG_SAYS says of its members
 HOT_WRITER = str(uuid.uuid5(uuid.NAMESPACE_URL, "fleet-hot-log"))   # deliver's long log: its writer's session

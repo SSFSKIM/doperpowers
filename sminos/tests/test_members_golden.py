@@ -230,18 +230,30 @@ class Golden(unittest.TestCase):
                 self.assertIn((m.session, "alias"), idx.get(m.alias, []))
                 self.assertIn((m.session, "id"), idx.get(m.short, []))
 
+    @staticmethod
+    def plane_read(p):
+        """The session plane's own read of a project before the uplink ran on the feed (sminos_plane.Plane.refresh,
+        as it read a reconciling view; kept here as the oracle): ({session: cwd} joined from here, {session: when it
+        left} of those no member now)."""
+        view = sminos.view_of(p, titles=False)
+        here = {}
+        for sid, r in view.info.items():
+            j = (r or {}).get("joined") or {}
+            machine = str(j.get("machine") or "")
+            if j and (not machine or sminos.is_self(machine, sid)):
+                here[sid] = str(j.get("cwd") or "")
+        members_ = {m.session for m in view.members if m.local and m.session}
+        left = {sid: sminos._ts_epoch((view.info[sid].get("latest") or {}).get("ts"))
+                for sid in here if sid not in members_}
+        return here, left
+
     def compare_plane(self, p, members):
-        import sminos_plane as plane
         sminos.forget_caches()
-        pl = plane.Plane("testhost", lambda: None)
-        try:
-            pl.refresh(p)
-            sminos.forget_caches()
-            view = members.view(p, fresh=True)
-            self.assertEqual(members.here(p, view), pl.here.get(p.id, {}))
-            self.assertEqual(members.departures(p, view), pl.left.get(p.id, {}))
-        finally:
-            pl.close()
+        here, left = self.plane_read(p)
+        sminos.forget_caches()
+        view = members.view(p, fresh=True)
+        self.assertEqual(members.here(p, view), here)
+        self.assertEqual(members.departures(p, view), left)
 
     # ------------------------------------------------ the E1 cases
 

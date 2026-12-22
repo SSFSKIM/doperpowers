@@ -2013,10 +2013,10 @@ def cmd_passes(argv):
                 name, r["calls"], r["cpu"], pct(r["cpu"]), 1000 * r["cpu"] / max(1, r["calls"])))
     print("cProfile (wall time; on Python 3.12 one stack serves every thread, so a caller's cumulative time can "
           "read below its callees' while threads run: read the edges' calls, and the times as rough):")
-    show("Link.tick", find("sminos_uplink.py", "tick"))
-    show("Link.members", find("sminos_uplink.py", "members"))
+    show("Link.react", find("sminos_uplink.py", "react"))
+    show("Link.publish_members", find("sminos_uplink.py", "publish_members"))
     show("Link.upload_pass", find("sminos_uplink.py", "upload_pass"))
-    show("Plane.tick (or the warmer's, whichever took longer)", find("sminos_plane.py", "tick"))
+    show("Plane.tick_fed", find("sminos_plane.py", "tick_fed"))
     show("Bridges.probe (its threads)", find("sminos_plane.py", "probe"))
     show("Subscription.pump (each subscription, each plane tick)", find("sminos_plane.py", "pump"))
     for k in sorted(k for k in st.stats if k[0].endswith("sminos_plane.py") and k[2] in ("work", "look", "meta",
