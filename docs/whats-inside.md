@@ -47,7 +47,7 @@ Registered as `doperpowers:<name>` and dispatched by the skills above, or by the
 | [`adversarial-reviewer`](../agents/adversarial-reviewer.md) | astra, high | Tries to break confidence in a design, spec or change along a named focus |
 | [`critique`](../agents/critique.md) | astra, high | Attacks a matured design and its reasoning, then debates the session until the disagreement converges |
 | [`plan-executor`](../agents/plan-executor.md) | opus, high | Autonomous track owner that runs a settled execspec spec (or composite child) on behalf of the design session, building directly and delegating bounded parallel or context-shielded workers as needed |
-| [`advisor`](../agents/advisor.md) | opus, high | Independent frontier advisor consulted mid-work (after orientation before an approach crystallizes, before a costly or hard-to-reverse decision, when stuck, or when weighing a change of approach): reads the repository and primary sources directly and returns a clear recommendation |
+| [`advisor`](../agents/advisor.md) | astra, high (or opus) | Independent frontier advisor consulted mid-work (after orientation before an approach crystallizes, before a costly or hard-to-reverse decision, when stuck, or when weighing a change of approach): reads the repository and primary sources directly and returns a clear recommendation |
 
 `sol` and `astra` are another model family, served to its maintainer through a local gateway; elsewhere, change the `model:` lines in the agent definitions and the `LADDER` in [`review-code`'s panel workflow](../skills/review-code/workflows/code-review.js), which pins them itself (its `deriverModel`, `finderModel` and `verifierModel` arguments override a lane per call). Reviewers are read-only and cannot start a review of their own.
 
@@ -67,6 +67,7 @@ Shell hooks run everywhere. The function hooks (mods) load only under `CLAUDE_CO
 | workflow relay | `mcp__doperpowers__workflow`: a background subagent's Workflow call, which the main session runs for it, with the run's result returned to the subagent |
 | resume-agent | `/resume-agent`: lists and resumes user-stopped subagents from their intact transcripts, keeping `SendMessage` and child-agent report routing working |
 | reload | Applies a plugin update another process installed to the running session once it is idle |
+| restored-skills | After a compaction, the doperpowers skills invoked earlier come back with the installed version's text, not the version first invoked |
 | fork guard | Keeps the read-only question forks the session manager asks through read-only |
 
 ## doperpowers: output style
