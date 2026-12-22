@@ -86,7 +86,6 @@ class Local:
     def setup(self):
         root = self.stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp", prefix="rwpl-"))
         self.profile = p = peer.Profile(Path(root).resolve(), "mac-a", self.barrier, False)
-        p.env.pop("SMINOS_THIN")
         p.env.update(WAKE_ENGINE_MAX_LIFE="600", SMINOS_DERIVE_EVERY="0", GIT_ALLOW_PROTOCOL="file")
         self.stack.callback(p.call, "cleanup")
         self.rig.target = self.rig.sender = p

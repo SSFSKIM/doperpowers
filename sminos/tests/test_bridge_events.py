@@ -35,7 +35,7 @@ SCRIPTS = HERE.parent / "skills" / "sminos" / "scripts"
 CLI = SCRIPTS / "sminos"
 BASE = os.path.realpath(tempfile.mkdtemp(prefix="smbe.", dir="/tmp"))
 for var in ("SMINOS_RL10", "CLAUDE_CODE_SESSION_ID", "DAEMON_HOME", "AGORA_HOME", "CLAUDE_CONFIG_DIR", "MAWS_LANE",
-            "SMNS_MEMBER", "SMINOS_BRIDGE_WATCH", "SMINOS_BRIDGE_STATUS_LEASE"):
+            "SMNS_MEMBER", "SMINOS_BRIDGE_STATUS_LEASE"):
     os.environ.pop(var, None)
 os.environ.update(HOME=os.path.join(BASE, "home"), SMINOS_HOME=os.path.join(BASE, "s"))
 os.makedirs(os.path.join(BASE, "home", ".claude", "sessions"), exist_ok=True)
@@ -119,15 +119,26 @@ class Stream:
         self.sock.close()
 
 
+# The child run as the CLI runs it (sminos_cli: sminos imported, then its main), with no watch to be had on a file:
+# every watch_own_file fails as a refused watch does (an inotify or kqueue error).
+NO_WATCH = ("import sys; sys.path.insert(0, sys.argv[1]); import sminos_waiter as W\n"
+            "def refused(self, path):\n    raise OSError(28, 'no watch to be had (the test)', path)\n"
+            "W.Waiter.watch_own_file = refused\n"
+            "sys.argv = ['sminos'] + sys.argv[2:]\n"
+            "import sminos; sminos.main()")
+
+
 class Child:
     """The real child for a session, this process its mod: the hello read, the session's start and the first
-    resync posted with the hello's nonce. Each command line it writes is kept (`lines`)."""
+    resync posted with the hello's nonce. Each command line it writes is kept (`lines`). `no_watch`: run with
+    every watch on a file refused (NO_WATCH)."""
 
-    def __init__(self, session=None, env=None, parent_cmd=None):
+    def __init__(self, session=None, env=None, parent_cmd=None, no_watch=False):
         self.session = session or str(uuid.uuid4())
         self.env = dict(os.environ, **(env or {}))
         self.lines = []
-        self.proc = subprocess.Popen([str(CLI), "bridge", "--session", self.session], stdout=subprocess.PIPE,
+        cmd = [sys.executable, "-c", NO_WATCH, str(SCRIPTS)] if no_watch else [str(CLI)]
+        self.proc = subprocess.Popen(cmd + ["bridge", "--session", self.session], stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, text=True, env=self.env)
         hello = json.loads(self.proc.stdout.readline())
         assert hello.get("op") == "hello", hello
@@ -304,49 +315,38 @@ class StatusTest(Base):
         self.assertEqual([e["type"] for e in st.lines], ["snapshot", "raised", "settled"])
         self.assertNotIn("status", st.lines[0])
 
-    def test_the_requests_reader_takes_its_types_alone_and_the_lever_takes_every_line(self):
+    def test_the_requests_reader_takes_its_types_alone(self):
         """M8: the uplink's requests reader subscribes with `?only=` its types (sminos_requests.events_path), so
-        the child writes it no heartbeat; it still reads its snapshot, a raise and a settlement. With
-        SMINOS_REQUESTS_ONLY=0 it subscribes to every line, as before."""
+        the child writes it no heartbeat; it still reads its snapshot, a raise and a settlement."""
         import queue
         from unittest import mock
         import sminos_requests as R
         c = self.child()
-        for lever in (None, "0"):
-            env = {k: v for k, v in os.environ.items() if k != "SMINOS_REQUESTS_ONLY"}
-            if lever is not None:
-                env["SMINOS_REQUESTS_ONLY"] = lever
-            with mock.patch.dict(os.environ, env, clear=True):
-                path = R.events_path()
-                self.assertEqual(path == "/events", lever == "0", path)
-                items = queue.Queue()
-                with mock.patch.object(R.bridge, "endpoint", lambda sid: c.sock):
-                    reader = R.Reader("s", items, lambda: None)
-                    reader.start()
-                    self.addCleanup(reader.close)
-                    kind = items.get(timeout=10)[1]
-                    self.assertEqual(kind, "snapshot")
-                    subs = call(c.sock, "GET", "/status")[1].get("subscribers")
-                    plain = Stream(c.sock)
-                    self.addCleanup(plain.close)
-                    same = Stream(c.sock, path[len("/events"):])   # what the reader's subscription is written
-                    self.addCleanup(same.close)
-                    until(lambda: plain.lines and same.lines)
-                    c.post({"type": "heartbeat", "state": MODE, "t": 0})
-                    request = "toolu_r%s" % (lever or "x")
-                    c.raise_(request)
-                    c.post({"type": "settled", "request": request, "winner": "terminal", "outcome": "allow",
-                            "by": "terminal"})
-                    got = [items.get(timeout=10)[1] for _ in range(2)]
-                    self.assertEqual(got, ["raised", "settled"])
-                    self.assertTrue(until(lambda: plain.of("heartbeat")), "a plain subscription sees the heartbeat")
-                    self.assertTrue(until(lambda: same.of("settled")))
-                    self.assertEqual(bool(same.of("heartbeat")), lever == "0",
-                                     "the reader's subscription is written no heartbeat, unless the lever is pulled")
-                    self.assertGreaterEqual(subs, 1)
-                    reader.close()
-                    plain.close()
-                    same.close()
+        path = R.events_path()
+        self.assertTrue(path.startswith("/events?only="), path)
+        items = queue.Queue()
+        with mock.patch.object(R.bridge, "endpoint", lambda sid: c.sock):
+            reader = R.Reader("s", items, lambda: None)
+            reader.start()
+            self.addCleanup(reader.close)
+            kind = items.get(timeout=10)[1]
+            self.assertEqual(kind, "snapshot")
+            subs = call(c.sock, "GET", "/status")[1].get("subscribers")
+            plain = Stream(c.sock)
+            self.addCleanup(plain.close)
+            same = Stream(c.sock, path[len("/events"):])   # what the reader's subscription is written
+            self.addCleanup(same.close)
+            until(lambda: plain.lines and same.lines)
+            c.post({"type": "heartbeat", "state": MODE, "t": 0})
+            c.raise_("toolu_rx")
+            c.post({"type": "settled", "request": "toolu_rx", "winner": "terminal", "outcome": "allow",
+                    "by": "terminal"})
+            got = [items.get(timeout=10)[1] for _ in range(2)]
+            self.assertEqual(got, ["raised", "settled"])
+            self.assertTrue(until(lambda: plain.of("heartbeat")), "a plain subscription sees the heartbeat")
+            self.assertTrue(until(lambda: same.of("settled")))
+            self.assertFalse(same.of("heartbeat"), "the reader's subscription is written no heartbeat")
+            self.assertGreaterEqual(subs, 1)
 
     def test_a_subscriber_gone_while_nothing_was_said_is_let_go_at_its_lease(self):
         """The daemon expires a stream that says nothing (a session whose mod stopped beating); its handler,
@@ -566,12 +566,15 @@ class DialogTest(Base):
             self.assertTrue(until(lambda: c.fds().get("inotify") == 0, 2.0), "the instance let go with the dialog")
 
     def test_with_no_watch_the_record_is_read_only_while_a_dialog_is_drawn(self):
-        """SMINOS_BRIDGE_WATCH=0 (the rollback, and what a failed watch falls to): today's 0.25 s read, for the
-        drawn dialog only."""
-        c = self.child(env={"SMINOS_BRIDGE_WATCH": "0"})
+        """Where no watch on the record can be had (every one refused): the 0.25 s read, for the drawn dialog
+        only."""
+        c = self.child(no_watch=True)
         c.write_record("waiting")
         c.raise_("toolu_p")
         time.sleep(0.6)
+        before = c.csw()
+        time.sleep(1.0)
+        self.assertGreaterEqual(c.csw() - before, 3, "the record read on its timer while the dialog is drawn")
         c.write_record("busy")
         self.assertTrue(until(lambda: self.closed_by_terminal(c, "toolu_p"), 3.0), "read on the 0.25 s timer")
         c.post({"type": "settled", "request": "toolu_p", "winner": "terminal", "outcome": "allow", "by": "terminal"})

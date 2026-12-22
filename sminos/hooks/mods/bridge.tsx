@@ -162,8 +162,6 @@ export const HEARTBEAT_MS = 5_000
  * quiet session at least every 55 s, inside the uplink's 75 s expiry. The
  * beat itself keeps HEARTBEAT_MS: it also catches a missed session switch,
  * an unknown turn, and refreshes agents and the catalog.
- * SMINOS_BRIDGE_BEAT=every, in the session's environment, posts every beat
- * (the rollback, until M9).
  */
 export const HEARTBEAT_POST_MS = 25_000
 const RESPAWN_MAX_MS = 60_000
@@ -1908,8 +1906,7 @@ async function beat($: EngineInterface) {
   }
   await isTurnStillUnknown()
   const at = await $.clock.now()
-  if (JSON.stringify(turnState()) !== state.beatSaid || at - state.beatAt >= HEARTBEAT_POST_MS ||
-      (await $.env.get('SMINOS_BRIDGE_BEAT').catch(() => undefined)) === 'every') {
+  if (JSON.stringify(turnState()) !== state.beatSaid || at - state.beatAt >= HEARTBEAT_POST_MS) {
     postBeat(at)
   }
   // Gone from this process (bridge-moved.tsx): no read here can work any more.

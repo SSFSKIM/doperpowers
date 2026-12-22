@@ -160,7 +160,6 @@ class SubagentMessagingTests(unittest.TestCase):
             CLAUDE_CONFIG_DIR=self.cfg,
             SMINOS_HOME=self.smh,
             SMINOS_HOST="testhost",
-            SMINOS_THIN="0",
             SMINOS_CLAUDE_BIN="/usr/bin/false",
             SMINOS_TASK=os.path.join(HERE, "task_standin.py"),
         )
