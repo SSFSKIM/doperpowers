@@ -89,8 +89,9 @@ shared log, optional lead, and machine pool.
                    session under a name the engine made up (or one sminos gave it) is also asked for a charge
                    name, handed to its name mod as $SMINOS_HOME/names/<session>.json. --all (the daemon's,
                    every five minutes) derives first lines before refreshes and holds a member whose fork failed
-                   out for an hour; --refreshes caps the members with a line it forks (the daemon passes 2),
-                   oldest line first
+                   out for an hour; once the forks of three members in a row time out or meet a usage limit,
+                   it starts no fork but one an hour (none before a reset the engine named) until one answers;
+                   --refreshes caps the members with a line it forks (the daemon passes 2), oldest line first
     sminos name-due --session <id>                        # the name mod's check: the session's pending
                    name when it is due, else nothing (not for a person to run)
     sminos record                                         # the Stop / SessionStart hook's verb (payload on stdin);
@@ -783,20 +784,42 @@ _DERIVED = {}        # remote-derived project id → its remote key, as derived 
 _HOMES = set()
 _VIEWS = {}  # project id → View, per invocation; a lifecycle append drops it
 NO_RECONCILE = False
+_RECONCILE = threading.local()   # .off: this thread is inside no_reconcile; .views: that block's own View cache
+
+
+def reconciling():
+    """Whether a read on this thread may reconcile: not inside no_reconcile.
+    The flag is the thread's own, so `daemon run`'s loop can read a display's
+    rows (sminos_threads_status) while its side thread reconciles a channel."""
+    return not (NO_RECONCILE or getattr(_RECONCILE, "off", False))
+
+
+def _view_cache():
+    """The View cache view_of reads and fills on this thread: inside
+    no_reconcile the block's own, so an unreconciled view never reaches a
+    reconciling reader on another thread (nor theirs this one); else _VIEWS."""
+    own = getattr(_RECONCILE, "views", None)
+    return own if own is not None else _VIEWS
+
+
+def forget_view(pid):
+    """A project's View dropped from every cache this thread reads (a lifecycle append moved it)."""
+    _VIEWS.pop(pid, None)
+    own = getattr(_RECONCILE, "views", None)
+    if own is not None:
+        own.pop(pid, None)
 
 
 @contextlib.contextmanager
 def no_reconcile():
-    """Discovery sees the recorded roster. Do not share its views with reconciling commands."""
-    global NO_RECONCILE
-    prev = NO_RECONCILE
-    NO_RECONCILE = True
-    _VIEWS.clear()
+    """Discovery sees the recorded roster. Do not share its views with reconciling commands: the block's views
+    are its own (_view_cache), on its own thread."""
+    prev = getattr(_RECONCILE, "off", False), getattr(_RECONCILE, "views", None)
+    _RECONCILE.off, _RECONCILE.views = True, {}
     try:
         yield
     finally:
-        NO_RECONCILE = prev
-        _VIEWS.clear()
+        _RECONCILE.off, _RECONCILE.views = prev
 
 
 def projects_root():
@@ -1596,9 +1619,16 @@ def _declared(raw):
 def declared_here(pid=None):
     """This machine's declared locations (_declared) from the kept org file,
     on an enrolled machine — of project `pid` alone when given — [] where
-    the file holds none."""
+    the file holds none. A location under an engine config dir's `plugins/`
+    (a marketplace clone, the plugin cache: sminos_policy.plugin_install)
+    is none, whatever declared it: it is never registered as the project's
+    root (register_declared), a checkout (known_checkouts) or a reason to
+    hold the project."""
     d = org_directory() if enrollment() is not None else None
-    return [x for x in (d["declared"] or ()) if pid is None or x.project == pid] if d else []
+    if not d or not d["declared"]:
+        return []
+    install = sibling_module("sminos_policy").plugin_install
+    return [x for x in d["declared"] if (pid is None or x.project == pid) and not install(x.path)]
 
 
 def register_declared():
@@ -2746,9 +2776,14 @@ def kept_root(project, held):
     project's own and, as the directories are now, still resolves to this
     very project (another clone of the repository, another checkout of the
     .smns, its name and hub the same), or one this process may not read
-    (read_refused); else the project's own."""
+    (read_refused); else the project's own. A registered root under an
+    engine config dir's `plugins/` (sminos_policy.plugin_install) never
+    stands: an update replaces it whole, so the next registration from a
+    checkout takes its place."""
     root = str(held.get("root") or "") if isinstance(held, dict) else ""
     if not project.root or not root or root == project.root:
+        return project.root
+    if sibling_module("sminos_policy").plugin_install(root):
         return project.root
     if read_refused(root):
         return root   # a registered root this process may not read stands as registered
@@ -4142,7 +4177,7 @@ def _append(project, writer, events, skip_src=False, guard=None, store="log", he
     taken anywhere else may disagree with this one).
     Returns the events as written."""
     if any(e["kind"] in LIFECYCLE for e in events):
-        _VIEWS.pop(project.id, None)
+        forget_view(project.id)
     path = store_path(project, store, writer)
     with writer_locks(path, held, lock_until):
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
@@ -4683,7 +4718,16 @@ def settled_already(project, session, writer, seq):
 # frame in the conversation; a settlement alone proves none, since a stale hold, an @all whose recipient stopped and
 # a refusal settle too.
 DELIVERED_ELSEWHERE = "delivered by a concurrent delivery"
-SETTLED_UNSEEN = "settled by another delivery, which could not be confirmed to have reached %s"
+# Said as what is known, not as "could not be confirmed", which senders read as "may not have arrived" and sent their
+# message again: a frame landing late is the common case, and a resend then arrives as a second copy.
+SETTLED_UNSEEN = "taken by another delivery, not found in %s's conversation yet (it can land late, or that delivery held " \
+    "it or found the session stopped); no deliverer owes it now, so a resend is a second copy if this one lands"
+# How long a sender looks again for a frame another deliverer settled: that deliverer marks it settled once its push
+# is answered, and the engine writes the row a moment later. One window per call (main resets it), shared by every
+# recipient of every group the call delivers to, so a call waits it at most once.
+SETTLE_LOOK_S = 1.5
+SETTLE_POLL_S = 0.05
+_SETTLE_BY = [None]
 
 
 # Where each recipient's transcript ended as this call found it, before it appended its message
@@ -4707,7 +4751,8 @@ def note_transcripts(sessions):
 
 def frame_landed(project, session, e):
     """Whether the event's frame is in the session's conversation, at one
-    look over what it gained during this call (_transcript_holds), and only
+    look over what it gained during this call (_transcript_holds; the probe,
+    frame_probe), and only
     where a push puts a frame: the first thing its row delivers
     (_delivered_text), a frame quoted anywhere else being none. A send's
     is known by its head, which names its id; a chat event's by its head and
@@ -4720,27 +4765,35 @@ def frame_landed(project, session, e):
     another in one push of several is not told from a quote either, and
     claims none. A machine's notice is always a chat frame (frame_of), a
     `msg_id` on it included."""
+    probe = frame_probe(project, e)
+    return probe is not None and _transcript_holds(session, *probe)
+
+
+def frame_probe(project, e):
+    """(needle, holds) that find the event's frame in a transcript
+    (_transcript_holds), or None where no frame of it can be told from
+    another's (frame_landed): read off the log once, so a re-look reads the
+    transcript alone."""
     if e.get("msg_id") and not notice_of(e):
         framed = re.compile(r"\[sminos message from [^\n]* id=%s\](?:\n|$)" % re.escape(e["msg_id"]))
-        return _transcript_holds(session, ("id=%s]" % e["msg_id"]).encode(),
-                                 lambda text: framed.match(text) is not None)
+        return ("id=%s]" % e["msg_id"]).encode(), lambda text: framed.match(text) is not None
     ref, body = event_ref(e), sender_text(str(e.get("text") or ""))
     if any(x.get("kind") in CHAT_KINDS and (x.get("writer"), x.get("seq")) != (e["writer"], e["seq"])
            and event_ref(x) == ref and sender_text(str(x.get("text") or "")).startswith(body)
            for x in log_read(project) if x.get("writer") is not None and x.get("seq") is not None):
-        return False
+        return None
     namesakes = [p for p in known_logs() if p.name == project.name and p.id != project.id
                  and (is_channel_id(p.id) or is_channel_id(project.id))]
     if any(x.get("kind") in CHAT_KINDS and event_ref(x) == ref and sender_text(str(x.get("text") or "")).startswith(body)
            for p in namesakes for x in log_read(p) if x.get("writer") is not None and x.get("seq") is not None):
-        return False
+        return None
     head = re.compile(r"\[sminos chat %s %s from [^\n]*\]\n" % (re.escape(project.name), re.escape(ref)))
 
     def holds(text):
         m = head.match(text)
         return m is not None and text.startswith(body, m.end()) \
             and text[m.end() + len(body):m.end() + len(body) + 1] in ("", "\n")
-    return _transcript_holds(session, (" %s from " % ref).encode(), holds)
+    return (" %s from " % ref).encode(), holds
 
 
 # What a push puts before its frame: a receipt's marker (sminos_holder_deliveries.MARKER), and on the inbox the
@@ -4756,7 +4809,12 @@ def _delivered_text(row):
     supervisor's `reply` (of human origin, queued and marked to skip slash
     commands, 2.1.330). A prompt its human typed, at once or queued behind a
     turn, and a row that names no origin, are none: a frame pasted at its
-    start is no push. A receipt's marker before the frame is passed over."""
+    start is no push. A receipt's marker before the frame is passed over.
+    A push that reaches a session mid-turn is the engine's queued command,
+    an attachment row with its prompt and origin, read the same way."""
+    queued = row.get("attachment") if row.get("type") == "attachment" else None
+    if isinstance(queued, dict) and queued.get("type") == "queued_command":
+        row = {"type": "user", "message": {"content": queued.get("prompt")}, "origin": queued.get("origin")}
     text = _prompt_text(row)
     origin = row.get("origin") if isinstance(row.get("origin"), dict) else {}
     kind = origin.get("kind")
@@ -4815,10 +4873,27 @@ def settled_words(project, session, e, alias):
     """(pushed, what is said) of an event another deliverer settled first
     (settled_already): DELIVERED_ELSEWHERE when its frame is in the
     conversation (frame_landed), else SETTLED_UNSEEN, which claims no push
-    and no absence of one."""
-    if frame_landed(project, session, e):
+    and no absence of one. The settlement can come before the engine writes
+    the frame's row, so a miss looks again until the call's one window
+    (SETTLE_LOOK_S, from its first miss) ends: a found frame costs no wait,
+    and every recipient after the first waits only what is left of it. A
+    late hit is judged again with the log as it is then (frame_landed): an
+    event appended meanwhile can make the frame one that cannot be told
+    from another's."""
+    probe = frame_probe(project, e)
+    if probe is None:
+        return False, SETTLED_UNSEEN % alias
+    if _transcript_holds(session, *probe):
         return True, DELIVERED_ELSEWHERE
-    return False, SETTLED_UNSEEN % alias
+    if _SETTLE_BY[0] is None:
+        _SETTLE_BY[0] = time.monotonic() + SETTLE_LOOK_S
+    while True:
+        left = _SETTLE_BY[0] - time.monotonic()
+        if left <= 0:
+            return False, SETTLED_UNSEEN % alias
+        time.sleep(min(SETTLE_POLL_S, left))
+        if _transcript_holds(session, *probe):
+            return (True, DELIVERED_ELSEWHERE) if frame_landed(project, session, e) else (False, SETTLED_UNSEEN % alias)
 
 
 def settled_sent(project, session, e, alias):
@@ -6520,7 +6595,7 @@ def _reconcile(project, events, local, by_session, all_seats=None, memberships=N
     is read from the cache generation's resolution (seat_project); a move or
     a join it decides is written only if the session's project, resolved
     afresh under the lock, still says so (here_now, retire_moved)."""
-    if NO_RECONCILE:
+    if not reconciling():
         return []
     # `memberships`: _memberships of `events` as the caller holds it (the daemon's projection, which folds them per
     # session: sminos_members.Logs.memberships), so a log no action reads is never read whole here.
@@ -6808,7 +6883,7 @@ def _reconcile_channel(project, events, by_session):
     finished as every finisher does it (sminos_threads.finish: what it
     owes the channel voided, its local steps finished), whatever holds the
     session: it would keep the thread out of its own project."""
-    if NO_RECONCILE:
+    if not reconciling():
         return []
     latest, joined, _, _ = log_memo(events, "memberships", _memberships)
     threads, out = threads_module(), []
@@ -8596,6 +8671,13 @@ def project_view(project):
 # projection's member rows with the tick's own views); empty, nothing.
 VIEW_TAP = []
 
+# [fn(project, titles) → a View or None]: `daemon run`'s threads status (sminos_threads_status), around its own
+# rows() alone, under no_reconcile on the loop's thread: the View view_of would draw from the log as it stands,
+# drawn from the member layer's rows after a read of the project's files by stat key (view_parts' rule over
+# `_projection`'s rows, E1 of the events spec), so a display's read costs what moved and not the whole log. None:
+# view_of reads the files itself. Empty everywhere else.
+VIEW_SERVED = []
+
 
 def view_parts(project, info, all_seats, by_session, local, titles=True, forks=None):
     """(members, seat rows, retired, ended) of a View, from a projection of
@@ -8647,16 +8729,23 @@ def view_of(project, all_seats=None, titles=True):
     in-charge line falls back to its transcript's title (the daemon's tick,
     every few seconds, reads no transcript for a line it never shows); such a
     view is not cached, so no view that shows lines ever lacks one."""
-    if titles and project.id in _VIEWS:
-        return _VIEWS[project.id]
-    if not NO_RECONCILE:
+    views = _view_cache()
+    if titles and project.id in views:
+        return views[project.id]
+    if VIEW_SERVED and not reconciling():
+        view = VIEW_SERVED[0](project, titles)
+        if view is not None:
+            if titles:
+                views[project.id] = view
+            return view
+    if reconciling():
         RECONCILES[0] += 1
     all_seats = seats() if all_seats is None else all_seats
     by_session = seats_by_session(project, all_seats)
     local = _local_sessions(project, all_seats)
     read, events = _store_whole(project, "log", shared=True)
     channel = is_channel_id(project.id)
-    appended = [] if NO_RECONCILE else (
+    appended = [] if not reconciling() else (
         _reconcile_channel(project, events, by_session) if channel
         else _reconcile(project, events, local, by_session, all_seats))
     # Read again: what anyone appended since the read above is in the view — this reconciliation's own
@@ -8680,7 +8769,7 @@ def view_of(project, all_seats=None, titles=True):
         # roster is a read of its own.
         view = View([], [], [], events, {}, len(appended))
         if titles:
-            _VIEWS[project.id] = view
+            views[project.id] = view
         if VIEW_TAP:
             VIEW_TAP[0](project, view, sig, all_seats, titles)
         return view
@@ -8696,7 +8785,7 @@ def view_of(project, all_seats=None, titles=True):
     out, rows, retired, ended = view_parts(project, info, all_seats, by_session, local, titles)
     view = View(out, rows, retired, events, info, len(appended), ended)
     if titles:
-        _VIEWS[project.id] = view
+        views[project.id] = view
     if VIEW_TAP:
         VIEW_TAP[0](project, view, sig, all_seats, titles)
     return view
@@ -8750,9 +8839,9 @@ def retired_sessions(project):
 
 def reconcile(project):
     """Join this machine's unrecorded sessions in the project; how many."""
-    if NO_RECONCILE:
+    if not reconciling():
         return 0
-    _VIEWS.pop(project.id, None)
+    forget_view(project.id)
     all_seats = seats()
     return len(_reconcile(project, log_read(project), _local_sessions(project, all_seats),
                           seats_by_session(project, all_seats), all_seats))
@@ -15341,6 +15430,34 @@ def chat_host(project, a):
 # took 1.3 s and 2.9 s: the daemon's processes ran in launchd's lower
 # scheduling band, which a loaded machine starves (the plist's ProcessType).
 
+# The fork's frame, ahead of the question. A headless fork's engine follows
+# the prompt with notes on its own process — no tools that run commands or
+# read files, the session's MCP servers disconnected, its instruction files
+# gone, and, where the fork starts elsewhere than the session last ran, a new
+# working directory — and Haiku read without this frame takes them for the
+# session's state and answers about them ("I can't answer this: my tools have
+# been removed"): 5 of 5 forks of one Palladion seat on 2026-12-21, 0 of 5
+# with it; 21 of the 2,874 distinct derived lines on the owner's MacBook were
+# such answers. DERIVE_REFUSAL keeps one that slips through off the record.
+DERIVE_FRAME = ("You are a fork of this session, started by sminos to say what the session works on, from the "
+                "conversation above. Answer from the conversation alone: it needs no tools and no files, and nothing "
+                "you answer reaches the session. Notes that follow this question about the working directory, tools, "
+                "MCP servers or instruction files describe this fork, not the session, which runs as before: answer "
+                "as if they were not there.")
+# An answer that is a refusal, not a line of work: one that opens with the
+# fork saying it cannot or is not able to answer, or apologising. A line of
+# work names the work (DERIVE_QUESTION) and never opens so; an "I run …" or
+# "I'm the …" line, as older derives wrote, is a line of work and is kept.
+# Matched against the 2,874 distinct derived lines on the owner's MacBook
+# (2026-12-21): all 21 refusals among them, and none of the 590 other lines
+# that open with "I" (tests/test_summary.py's Refusal holds a sample of both).
+DERIVE_REFUSAL = re.compile(
+    r"\s*(?:sorry\b|I(?:['\u2019]m| am)\s+(?:sorry|not able|unable)\b"
+    r"|I\s+(?:can['\u2019]?t|cannot|can not|could(?:n['\u2019]t| not))\b)", re.IGNORECASE)
+# The question's own words, written as a label ahead of the line: framed
+# (DERIVE_FRAME), 3 of 12 forks of one session opened so, and, kept as its
+# line (DERIVE_KEEP), every fork after; 1 of the 2,874 lines before it.
+LINE_LABEL = re.compile(r"\s*(?:the\s+|its\s+)?standing\s+area(?:\s+of\s+work)?\s*[:\u2014\u2013-]\s*", re.IGNORECASE)
 DERIVE_QUESTION = ("In one line of at most 120 characters: what does this session work on in this project — its "
                    "standing area of work, not its latest step? Name the work, not a claim to it: no session owns an area.")
 # A member that has a line is shown it, with the bar for changing it: other
@@ -15363,6 +15480,19 @@ DERIVE_LINE_MAX = 120
 # daemon runs it every five minutes, and a fork that timed out tends to time
 # out again); a derive that names the member does not wait.
 DERIVE_RETRY = 3600
+# `derive --all` starts no fork once forks of this many different members
+# stalled in a row (timed out, or their engine reported a limit) with no
+# answer between them, until one answers: one probe fork every DERIVE_RETRY,
+# or none until the reset its engine reported (derive_pause_note,
+# derive_pause_gate). A limit of the account the forks run under made every
+# fork time out from 2026-12-17 to 12-19 and again from 12-20 (ticket #911):
+# about 1,000 forks over 45 hours, each holding a `claude` for its two
+# minutes. Three: a run forks its first lines and at most two refreshes, and
+# a member whose fork failed is held out an hour, so three members span two
+# runs at least, and one member's own trouble (a conversation too large to
+# answer in time) never pauses the others.
+DERIVE_PAUSE_AFTER = 3
+DERIVE_PAUSE = "derive-pause"   # under daemon/: the forks' pause, one for each engine config dir (derive_pause_path)
 # A failed fork's line carries why, cut to this many characters.
 DERIVE_WHY_MAX = 200
 
@@ -15446,9 +15576,15 @@ def cmd_charge(a):
 
 
 class DeriveFailed(Exception):
-    def __init__(self, reason, stderr=""):
+    """A fork that answered no line. `stalled`: it timed out, or its engine
+    reported a limit (`limit`, sminos_fork.limit_of), which the forks' pause
+    counts (derive_pause_note); `unexplained`: a timeout of which nothing is
+    known; `unstarted`: its engine never ran (its directory gone, say)."""
+
+    def __init__(self, reason, stderr="", stalled=False, limit=None, unexplained=False, unstarted=False):
         super().__init__(reason)
         self.reason, self.stderr = reason, stderr
+        self.stalled, self.limit, self.unexplained, self.unstarted = stalled, limit, unexplained, unstarted
 
 
 class DeriveSkipped(Exception):
@@ -15568,7 +15704,7 @@ def answer_fields(text):
     def labelled(x):
         return NAME_LINE_RE.match(x) or SUMMARY_LINE_RE.match(x)
 
-    line = (first(lambda x: x.strip() and not labelled(x)) or "").strip()[:DERIVE_LINE_MAX]
+    line = unlabelled((first(lambda x: x.strip() and not labelled(x)) or "").strip())[:DERIVE_LINE_MAX]
     held = first(NAME_LINE_RE.match)
     name = None
     if held is not None:
@@ -15582,6 +15718,15 @@ def answer_fields(text):
         if value:
             summary[label] = value[:SUMMARY_LINE_MAX]
     return AnswerFields(line, name, summary if len(summary) == len(SUMMARY_LABELS) else None)
+
+
+def unlabelled(line):
+    """A line without the question's words as its label (LINE_LABEL):
+    `Standing area: private CPU research on …` is `private CPU research on …`,
+    its case kept (a name such as `iOS` or `sminos.py` may open it)."""
+    held = LINE_LABEL.match(line)
+    rest = line[held.end():].strip() if held else ""
+    return rest or line
 
 
 def unmarked_text(text):
@@ -15687,12 +15832,13 @@ def charge_naming(project, m):
 
 
 def derive_prompt(naming, current=""):
-    """The derive prompt: the question, the member's `current` line to keep
-    (DERIVE_KEEP) when it has one, and, where it may be named (a
+    """The derive prompt: the fork's frame (DERIVE_FRAME), the question,
+    the member's `current` line to keep (DERIVE_KEEP) when it has one, and,
+    where it may be named (a
     ChargeNaming), the ask for a charge name with the line, the taken list
     naming only what could be answered (the kept form); then, on every
     prompt, the ask for the summary (SUMMARY_ASK)."""
-    question = DERIVE_QUESTION + (DERIVE_KEEP % current if current else "")
+    question = DERIVE_FRAME + "\n" + DERIVE_QUESTION + (DERIVE_KEEP % current if current else "")
     if naming is None:
         return "%s\n%s\nAnswer with these four lines only." % (question, SUMMARY_ASK)
     shown = sorted(t for t in naming.taken if CHARGE_NAME_RE.fullmatch(t) and len(t) <= CHARGE_NAME_MAX)
@@ -15709,7 +15855,15 @@ def current_line(project, m):
     included) collapsed: answer_line keeps only an answer's first line, and a
     NUL would make the headless fork's argv raise ValueError."""
     line = m.charge if m.charge_source in ("set", "derived") else ""
-    return " ".join(line.replace("\x00", "").split())
+    line = unlabelled(" ".join(line.replace("\x00", "").split()))
+    # A refusal recorded before DERIVE_REFUSAL is no line to keep: shown as one, the fork kept it ("the current
+    # line is that same answer, so it still holds").
+    return "" if is_refusal(line) else line
+
+
+def is_refusal(line):
+    """Whether a derive's answer line is the fork refusing (DERIVE_REFUSAL), not a line of work."""
+    return bool(DERIVE_REFUSAL.match(line))
 
 
 def pending_name_path(session):
@@ -15784,6 +15938,183 @@ def derive_failed_mark(session, failed):
         warn("the failed derive of %s could not be %s: %s" % (session[:8], "stamped" if failed else "cleared", e))
 
 
+def derive_pause_path():
+    """The forks' pause of this process's engine config dir, shared by every
+    derive on the machine that runs under it: a fork runs on its dir's
+    credentials, so a limit is that login's (no derive forks a session of
+    another dir, foreign_config), and another dir's forks neither start nor
+    end its pause."""
+    key = hashlib.sha1(os.path.realpath(config_dir()).encode()).hexdigest()[:16]
+    return os.path.join(root(), "daemon", DERIVE_PAUSE, key + ".json")
+
+
+def derive_pause_read():
+    """The forks' pause as kept, {} when there is none: `streak`, the members
+    whose forks stalled since the last answer ({session, alias, at}, oldest
+    first, each member once); `since`, when the pause began; `until`, the
+    reset its engines reported; `probe`, when its latest probe started."""
+    try:
+        with open(derive_pause_path()) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _derive_pause_step(step):
+    """`step(state)` under the pause's lock, returning (the new state, or None
+    to leave it; a result): the new state written by atomic replace, {}
+    removing it. Returns the result. OSError as the files raise it."""
+    path = derive_pause_path()
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with flocked(path[:-len(".json")] + ".lock"):
+        state = derive_pause_read()
+        new, result = step(state)
+        if new is not None and new != state:
+            if new:
+                write_json(path, new)
+            elif os.path.exists(path):
+                os.unlink(path)
+    return result
+
+
+def _utc(t):
+    return time.strftime("%Y-%m-%d %H:%MZ", time.gmtime(t))
+
+
+def derive_pause_note(m, stalled, limit=None):
+    """A fork's outcome, from any derive (a member's own and the compaction
+    hook's included): one that answered (`stalled` False) ends the pause and
+    the streak; one that stalled (timed out, or its engine reported a limit)
+    adds its member to the streak, and DERIVE_PAUSE_AFTER different members
+    in it, or a `limit` whose reset is still ahead, pause derive --all's
+    forks. A pause that begins or ends is said once in daemon.log. Returns
+    whether forks are paused after it; one that cannot be kept is warned of
+    and reads as not."""
+    at = time.time()
+    if not stalled and not os.path.exists(derive_pause_path()):
+        return False
+    said = []
+
+    def step(state):
+        if not stalled:
+            if state.get("since"):
+                said.append("derive: the fork of %s answered: derive --all forks again (paused since %s)"
+                            % (m.alias, _utc(float(state["since"]))))
+            return {}, False
+        streak = [x for x in state.get("streak") or [] if isinstance(x, dict) and x.get("session") != m.session]
+        streak = (streak + [{"session": m.session, "alias": m.alias, "at": at}])[-10:]
+        new = {**state, "streak": streak}
+        if limit and limit.get("resets") and limit["resets"] > at:
+            new["until"] = limit["resets"]
+        ahead = float(new.get("until") or 0) > at
+        if not new.get("since") and (len(streak) >= DERIVE_PAUSE_AFTER or ahead):
+            new["since"] = at
+            fork = sibling_module("sminos_fork")
+            if ahead:
+                said.append("derive: the fork of %s met %s: derive --all starts no fork until then, then one an "
+                            "hour until one answers" % (m.alias, fork.limit_words(limit) if limit and limit.get(
+                                "resets") else "a usage limit until %s" % _utc(float(new["until"]))))
+            else:
+                said.append("derive: the forks of %d members in a row stalled (%s): %s; derive --all starts no "
+                            "fork until one answers, with one probe fork an hour"
+                            % (len(streak), ", ".join(x.get("alias") or "?" for x in streak),
+                               "the last met " + fork.limit_words(limit) if limit else
+                               "possibly a usage limit (every fork timing out)"))
+        return new, bool(new.get("since"))
+    try:
+        paused = _derive_pause_step(step)
+    except (OSError, TypeError, ValueError) as e:
+        warn("the forks' pause could not be kept: %s" % e)
+        return False
+    for line in said:
+        try:
+            daemon_log(line)
+        except OSError:
+            pass
+    return paused
+
+
+def derive_pause_gate(m):
+    """(why derive --all may not fork member `m` now, "" when it may; the
+    probe it claimed, or None): forks are not paused, or this fork is the
+    pause's probe. A probe is due once DERIVE_RETRY has passed since the
+    latest (or since the pause began), and at once when the reset its engines
+    reported has passed; it is claimed under the pause's lock, so separate
+    runs start one between them, its member noted (`probed`, which
+    derive_probe_order reads, so the probes go round the members), and
+    handed back (derive_pause_release) when its fork never started. A pause
+    that cannot be read lets the fork go."""
+    at = time.time()
+
+    def step(state):
+        since = state.get("since")
+        if not since:
+            return None, ("", None)
+        until = float(state.get("until") or 0)
+        if until > at:
+            return None, ("forks are paused until %s: the engine reported a usage limit" % _utc(until), None)
+        last = float(state.get("probe") or since)
+        if at - last >= DERIVE_RETRY or last < until:
+            probed = state.get("probed") if isinstance(state.get("probed"), dict) else {}
+            # Every member probed in this pause, at most the machine's members: the pause, and it, end at an answer.
+            return {**state, "probe": at, "probed": {**probed, m.session: at}}, \
+                ("", (at, state.get("probe"), m.session, probed.get(m.session)))
+        return None, ("forks are paused since %s, the forks of %d members having stalled in a row: the next probe "
+                      "in %s" % (_utc(float(since)), len(state.get("streak") or []),
+                                 short_age(DERIVE_RETRY - (at - last))), None)
+    try:
+        return _derive_pause_step(step)
+    except (OSError, TypeError, ValueError) as e:
+        warn("the forks' pause could not be read: %s" % e)
+        return "", None
+
+
+def derive_probe_order(targets):
+    """derive_order's targets, while forks are paused, with the members the
+    pause's probes went to last, the longest ago first: a member that fails
+    every fork of its own (one too large to answer in time keeps its place
+    in derive_order, and its hour's hold ends as the next probe falls due)
+    never takes every probe."""
+    pause = derive_pause_read()
+    probed = pause.get("probed") if pause.get("since") and isinstance(pause.get("probed"), dict) else {}
+    if not probed:
+        return targets
+
+    def when(t):
+        try:
+            return float(probed.get(t[1].session) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    return sorted(targets, key=when)
+
+
+def derive_pause_release(claim):
+    """A probe handed back (derive_pause_gate's claim) whose engine never
+    ran (the fork held, refused where it works, or not started): it tested
+    nothing of the login, so the next member may probe at once. Nothing when
+    no later probe replaced it."""
+    if not claim:
+        return
+    at, before, session, probed_before = claim
+
+    def step(state):
+        if state.get("probe") != at:
+            return None, None
+        new = {k: v for k, v in state.items() if k != "probe"}
+        probed = dict(new.get("probed") or {})
+        if probed_before:
+            probed[session] = probed_before
+        else:
+            probed.pop(session, None)
+        new["probed"] = probed
+        return ({**new, "probe": before} if before else new), None
+    try:
+        _derive_pause_step(step)
+    except (OSError, TypeError, ValueError) as e:
+        warn("the forks' probe could not be handed back: %s" % e)
+
+
 def derive_line(project, m, prompt):
     """Ask the member's session `prompt` through a headless fork on
     DERIVE_MODEL and return (line, answer): its one-line answer (answer_line)
@@ -15805,10 +16136,14 @@ def derive_line(project, m, prompt):
         got = fork.headless_fork(project, m, prompt, tools=False, cache=False, model=DERIVE_MODEL,
                                  effort=DERIVE_EFFORT, timeout=timeout)
     except fork.ForkFailed as e:
-        raise DeriveFailed(e.reason, e.stderr)
+        raise DeriveFailed(e.reason, e.stderr, stalled=e.code == "timeout" or bool(e.limit), limit=e.limit,
+                           unexplained=e.unexplained, unstarted=e.code == "not-started")
     line = answer_line(got.text)
     if not line:
         raise DeriveFailed("the fork answered nothing")
+    if is_refusal(line):
+        # Nothing recorded, the line and summary before it kept: a refusal's summary lines are no surer than it.
+        raise DeriveFailed(("the fork refused: " + line)[:DERIVE_WHY_MAX])
     _derive_said(m, got)
     return line, got.text
 
@@ -15827,7 +16162,9 @@ def cmd_derive(a):
     the member just compacted, so its `now:` status is cleared and the
     pacing rules are waived. --all: every local member of every
     project known here, as the daemon runs it every five minutes, but a
-    member whose fork failed within the hour (DERIVE_RETRY); first lines
+    member whose fork failed within the hour (DERIVE_RETRY), and no fork
+    while the forks' pause holds (DERIVE_PAUSE_AFTER; a member's own derive
+    is not held by it, and its outcome counts toward it); first lines
     before refreshes (derive_order). --refreshes N (the daemon's): at most N
     members that already have a derived line are forked, so a run, whose
     forks go one after another, never holds a first line back for long.
@@ -15858,7 +16195,7 @@ def cmd_derive(a):
     if a.all:
         sweep_pending_names()
         sweep_older("derive-failed", DERIVE_RETRY)
-        targets = derive_order(targets)
+        targets = derive_probe_order(derive_order(targets))
     else:
         targets = [(p, m, False) for p, m in targets]
     if a.compacted:
@@ -15933,11 +16270,14 @@ class RefusalsSaid:
         self.before = before if isinstance(before, dict) else {}
         self.now, self.quiet = {}, 0
 
-    def say(self, project, m, why):
+    def keep(self, project, m, why):
+        """The member's reason, kept as this run's: whether the last run gave it too."""
         key = "%s %s" % (project.id, m.session or "alias:" + m.alias)
-        reason = re.sub(r"\d[\d,.]*[a-z]*", "#", why)
-        self.now[key] = reason
-        if self.before.get(key) == reason:
+        self.now[key] = re.sub(r"\d[\d,.]*[a-z]*", "#", why)
+        return self.before.get(key) == self.now[key]
+
+    def say(self, project, m, why):
+        if self.keep(project, m, why):
             self.quiet += 1
         else:
             print("%s: not derived — %s" % (m.alias, why))
@@ -15964,12 +16304,16 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
     on the in-charge event and is handed to the session (hand_name). A
     failed fork is stamped, and with `held_off` (--all) the member is not
     forked again until DERIVE_RETRY has passed; a derive that succeeds clears
-    the stamp. One whose fork may not start where it works (DeriveSkipped) is
+    the stamp. Every fork's outcome is noted for the forks' pause
+    (derive_pause_note), and with `held_off` a member is not forked while
+    it holds (derive_pause_gate: "paused", said through `said` only as
+    kept; a probe whose fork never started is handed back). One whose fork may not start where it works (DeriveSkipped) is
     refused, said once in daemon.log. `refreshes_spent`, the run's cap on
     refreshes once it is reached: a member that would be forked is left to
     the next run. `compacted`: derive_refusal's. `said`: --changes'
     RefusalsSaid, through which a refusal is said. Returns
-    "refused", "deferred", "derived", or "failed" (nothing recorded)."""
+    "refused", "deferred", "paused", "derived", or "failed" (nothing
+    recorded)."""
     why = derive_refusal(project, m, compacted=compacted)
     if not why and held_off:
         age = derive_failed_age(m.session)
@@ -15988,14 +16332,25 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
     if refreshes_spent is not None:
         refused("left to the next run, which refreshes at most %d" % refreshes_spent)
         return "deferred"
+    probe = None
+    if held_off:
+        paused, probe = derive_pause_gate(m)
+        if paused:
+            if said is not None:
+                said.keep(project, m, paused)   # daemon.log said the pause once
+            else:
+                print("%s: not derived — %s" % (m.alias, paused))
+            return "paused"
     naming = charge_naming(project, m)
     try:
         line, answer = derive_line(project, m, derive_prompt(naming, current_line(project, m)))
     except DeriveHeld as e:
         # As derive_refusal's hold: refused, nothing stamped, so its reopening derives it at the next run.
+        derive_pause_release(probe)
         refused(str(e))
         return "refused"
     except DeriveSkipped as e:
+        derive_pause_release(probe)
         # Said once per session (daemon.log), not with every run's refusals.
         said = "derive %s (%s): no fork started, nothing recorded: %s" % (m.alias, m.session[:8], e)
         if not said_once(project.id, "unforked-" + m.session):
@@ -16011,12 +16366,18 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
             derive_failed_mark(m.session, True)
         return "refused"
     except DeriveFailed as e:
+        reason = e.reason
+        if e.unstarted:
+            derive_pause_release(probe)
+        elif e.stalled and derive_pause_note(m, True, e.limit) and e.unexplained:
+            reason += "; possibly a usage limit (every fork timing out)"
         tail = [x for x in (e.stderr or "").splitlines() if x.strip()][-5:]
         sys.stderr.write("sminos: derive %s failed: %s; nothing recorded\n%s" % (
-            m.alias, e.reason, "".join("    %s\n" % x for x in tail)))
+            m.alias, reason, "".join("    %s\n" % x for x in tail)))
         derive_failed_mark(m.session, True)
         return "failed"
     derive_failed_mark(m.session, False)
+    derive_pause_note(m, False)
     name = why_not = ""
     if naming:
         rec = running_now(m.session)
@@ -16619,6 +16980,8 @@ def forget_caches(keep_resolution=False):
     _REPO_REMOTE.clear()
     _HOMES.clear()
     _VIEWS.clear()
+    if getattr(_RECONCILE, "views", None) is not None:
+        _RECONCILE.views.clear()   # this thread's no_reconcile block's views, as old as any
     _ENROLLED.clear()
     _ORG_DIR.clear()
     _LEFT.clear()
@@ -23279,7 +23642,7 @@ def subagents_module():
     return sibling_module("sminos_subagents")
 
 
-SUBAGENT_STATES = "subagents"   # under $SMINOS_HOME: <session>.json, a session's ended subagents' states (sminos_subagents.Memo)
+SUBAGENT_STATES = "subagents"   # under $SMINOS_HOME: <session>.json, a session's ended subagents' states (sminos_subagents.Memo); <session>/, its loops' ledgers (LoopLedger)
 
 
 def subagents_view(session, stall_minutes=None):
@@ -23288,7 +23651,9 @@ def subagents_view(session, stall_minutes=None):
     view read — its transcript, whether its process runs, where the
     lifecycle came from (`engine` with a bridge, else `disk`). The view's
     notes say what could not be read; its ended states are kept under
-    $SMINOS_HOME/subagents/<session>.json (`view.keep()` writes them)."""
+    $SMINOS_HOME/subagents/<session>.json (`view.keep()` writes them), and
+    the ledgers of the loops whose background tasks it read under
+    $SMINOS_HOME/subagents/<session>/ (sminos_subagents.LoopLedger)."""
     V = subagents_module()
     rec = session_running(session)
     tpath = transcript_path(session)
@@ -23498,12 +23863,15 @@ def cmd_list(a):
     (View.ended: a session its human opened, another machine's) is a row
     only with --all or --state retired, in text and in --json alike: they
     have no horizon, so they are not counted among the hidden; --here ends with the live sessions that
-    are no member (other_live_sessions). Inside a session, the list says who
-    the caller is and ends with one cheap line on its subagents
-    (subagent_summary_line); with --subagents or --done it is the subagent
-    view alone (cmd_subagents)."""
+    are no member (other_live_sessions). A list that shows no row says so
+    (empty_line). Inside a session, the list says who the caller is and ends
+    with one cheap line on its subagents (subagent_summary_line); with
+    --subagents or --done it is the subagent view alone (cmd_subagents)."""
     if a.subagents is not None or a.done is not None:
         cmd_subagents(a)
+        return
+    if getattr(a, "spawned", False):   # the threads the calling session spawned, for its threads mod (sminos_spawned)
+        sibling_module("sminos_spawned").cmd_spawned(a)
         return
     projects, words, picked = list_scope(a)
     chosen = named_channels(a)
@@ -23559,7 +23927,7 @@ def cmd_list(a):
                                        if p.id in scope and row_matches(m, p, a, words)])
         sections, hidden = [], 0   # a channel's section folds none
     elif not sections and not loose:
-        print("(no members in %s)" % (", ".join(p.name for p in projects) if projects else "any project known here"))
+        print(empty_line(a, projects, picked, words, hidden))
     if len(sections) == 1:
         print(sections[0][0].name)
         print_rows([row_cells(m, of=sections[0][0]) for m in sections[0][1]])
@@ -23583,11 +23951,30 @@ def cmd_list(a):
         channels_module().section(rows)
     for n in notes:
         print("note: " + n)
-    if me:
+    # AgentRegistry's default view (sminos_registry) follows the list with the subagent view, which opens with the
+    # same self line: it sets `footer` on the parsed arguments, never on the command line.
+    if me and getattr(a, "footer", True):
         print(self_line(me))
         line = subagent_summary_line(me["session"])
         if line:
             print(line)
+
+
+def empty_line(a, projects, picked, words, hidden):
+    """What a text list that shows no row says: the projects it read by
+    name when they were the caller's or named; a widened list (any filter,
+    --org) names none of the projects it read, which are every one known
+    here, but what found nothing — the words, the other filters, or that no
+    project holds a member. "shown" when rows matched but are folded: the
+    `+N hidden` line follows."""
+    if picked or not (a.org or words or a.machine or a.state or a.here or getattr(a, "channel", None)):
+        return "(no members in %s)" % (", ".join(p.name for p in projects) if projects else "any project known here")
+    who = "no member shown" if hidden else "no member"
+    if words:
+        return '(%s matches "%s")' % (who, " ".join(words))
+    if a.machine or a.state or a.here:
+        return "(%s matches the filters)" % who
+    return "(%s in any project known here)" % who
 
 
 def named_channels(a):
@@ -24455,8 +24842,11 @@ def guide_text(session, launch, source="", title="", tools=False):
         tool_lines if tools else cli_lines) + join + [
         "Peers are equals. Work is divided among sessions so that each keeps one area's details in its context,"
         " not to give any session authority over an area: no session needs another's consent, and none can withhold it."
-        " When another session may know an area better than you do, ask it for advice; the decision stays yours."
-        " When you change an area another session works in, tell it, so what it holds stays true.",
+        " Work your human partner gave you is yours: start it without announcing it to peers or first checking who"
+        " else is around (a ticket's claim on its board still applies). Reach a peer when you need something from it"
+        " (advice on an area it knows better, a fact or a resource it holds; the decision stays yours), or when it"
+        " needs something from you: a change of yours makes what it holds untrue, or you found what it must know"
+        " before it finishes. Tell that session, not everyone.",
     ] + ([TASK_BOARD_LINE] if task_plugin_installed(launch) else []) + list(filter(None, [board_line(session, source)])))
 
 
@@ -25633,6 +26023,30 @@ def verb_usage(verb):
     return "\n".join(out)
 
 
+# Words sessions type for a verb sminos names otherwise, and where each goes.
+_GUESS_LOG = "A log is read with `sminos chat [<project>|<channel>]` (-n N tails it)."
+_GUESS_SELF = "The AgentRegistry tool with scope \"self\" shows your alias, id and address."
+_GUESS_SAY = "A message is sent with the MessageAgent tool, or `sminos say`."
+GUESSED_VERBS = {
+    "log": _GUESS_LOG, "logs": _GUESS_LOG, "history": _GUESS_LOG, "messages": _GUESS_LOG,
+    "inbox": "A message to you reaches you by itself; `sminos chat [<project>|<channel>]` reads a log again.",
+    "whoami": _GUESS_SELF, "me": _GUESS_SELF, "self": _GUESS_SELF,
+    "message": _GUESS_SAY, "msg": _GUESS_SAY, "tell": _GUESS_SAY,
+    "hosts": "`sminos machines` lists the org's machines; the ListEnv tool, the ones a thread can be spawned on.",
+}
+
+
+def unknown_verb(word, verbs):
+    """The line for a first word no verb answers: where a guessed word goes, else the public verbs nearest it."""
+    import difflib
+    hint = GUESSED_VERBS.get(word.lower())
+    if not hint:
+        near = difflib.get_close_matches(word.lower(), sorted(verbs), n=3, cutoff=0.6)
+        hint = ("Did you mean %s?" % (", ".join(near[:-1]) + " or " + near[-1] if len(near) > 1 else near[0])
+                if near else "")
+    return "sminos: unknown verb %r. %s`sminos help` lists every verb." % (word, hint + " " if hint else "")
+
+
 class Given(argparse.Action):
     """A flag's value stored as argparse stores it, and the flag's dest added
     to `given` however empty its value (`--in=`, `--project=`, `--machine=,`):
@@ -26057,6 +26471,7 @@ def build_parser():
     ls.add_argument("--depth", type=int, default=None)
     ls.add_argument("--stall", type=float, default=None)
     ls.add_argument("--channel", action="append", default=[])
+    ls.add_argument("--spawned", action="store_true")
     ls.set_defaults(fn=cmd_list)
 
     fd = sub.add_parser("find", add_help=False)
@@ -26182,6 +26597,7 @@ def stdin_body(a):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    _SETTLE_BY[0] = None   # one re-look window per call, however many groups it delivers to (settled_words)
     head = argv[:argv.index("--")] if "--" in argv else argv
     if argv[:1] == ["task"] and ("-h" in head or "--help" in head):
         # A Task Board verb's help, ahead of the parser (argparse's REMAINDER takes no leading option) and of the
@@ -26191,11 +26607,20 @@ def main(argv=None):
     if not argv or argv[0] in ("-h", "--help", "help"):
         usage()
         sys.exit(0 if argv else EXIT_USAGE)
-    if "-h" in head or "--help" in head:
+    text = verb_usage(argv[0]) if "-h" in head or "--help" in head else None
+    if text:
         # A verb's help: its lines of `sminos help` (the verbs' parsers take no -h of their own).
-        print(verb_usage(argv[0]) or (__doc__ or "").strip())
+        print(text)
         return
     parser = _PARSER[0] if _PARSER else build_parser()
+    verbs = next(x for x in parser._actions if isinstance(x, argparse._SubParsersAction)).choices
+    if not argv[0].startswith("-") and argv[0] not in dict.keys(verbs):
+        # argparse would print every public verb; say what was meant instead (a private verb still runs).
+        print(unknown_verb(argv[0], list(verbs)), file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+    if text is not None:
+        print((__doc__ or "").strip())   # a verb with no lines of its own in `sminos help`
+        return
     try:
         a = parser.parse_args(argv)
     except SystemExit:

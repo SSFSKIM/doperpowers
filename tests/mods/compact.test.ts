@@ -3,26 +3,24 @@ import type { EngineInterface, On, RenderSurface, SessionCompactTrigger } from '
 
 import {
   COMPACT,
+  CONTEXT_GATE,
   HOLD_SPARE_MS,
-  OFFER_GATE,
   RESUME_DEFAULT,
   compactStart,
   compactTurnComplete,
   compactGuidance,
   compactTurnStart,
-  compactedOfferText,
+  contextLine,
   describeCompact,
-  isOfferText,
+  inputOf,
+  markDue,
   notRunReason,
   notRunText,
-  offerDue,
-  offerText,
   readRequest,
   registerCompact,
   resetCompact,
   scheduledText,
   thresholdOf,
-  usageText,
   withGuidance,
 } from '../../hooks/mods/compact'
 
@@ -43,21 +41,35 @@ describe('thresholdOf', () => {
   })
 })
 
-describe('offerDue', () => {
-  test('nothing under the floor, the first offer at the floor', async () => {
-    expect(offerDue(280_000, 0, OFFER_GATE)).toBe(false)
-    expect(offerDue(350_000, 0, OFFER_GATE)).toBe(true)
-    expect(offerDue(undefined, 0, OFFER_GATE)).toBe(false)
+describe('markDue', () => {
+  test('nothing under the floor, the first line at the floor', async () => {
+    expect(markDue(149_999, 0, CONTEXT_GATE)).toBeUndefined()
+    expect(markDue(150_000, 0, CONTEXT_GATE)).toBe(150_000)
+    expect(markDue(183_000, 0, CONTEXT_GATE)).toBe(150_000)
   })
 
-  test('after an offer, the next waits for a step of growth', async () => {
-    expect(offerDue(432_000, 362_400, OFFER_GATE)).toBe(false)
-    expect(offerDue(432_400, 362_400, OFFER_GATE)).toBe(true)
+  test('after a line, the next waits for the next mark', async () => {
+    expect(markDue(199_999, 150_000, CONTEXT_GATE)).toBeUndefined()
+    expect(markDue(203_000, 150_000, CONTEXT_GATE)).toBe(200_000)
+    expect(markDue(312_000, 200_000, CONTEXT_GATE)).toBe(300_000)
   })
 
-  test('a gate of zeros offers at every turn', async () => {
-    expect(offerDue(12_000, 0, { floor: 0, step: 0 })).toBe(true)
-    expect(offerDue(12_000, 12_000, { floor: 0, step: 0 })).toBe(true)
+  test('a step of zero is a line at every growth from the floor on', async () => {
+    expect(markDue(12_000, 0, { floor: 0, step: 0 })).toBe(12_000)
+    expect(markDue(12_000, 12_000, { floor: 0, step: 0 })).toBeUndefined()
+    expect(markDue(12_001, 12_000, { floor: 0, step: 0 })).toBe(12_001)
+  })
+})
+
+describe('the context line', () => {
+  test('the size against the harness threshold, in thousands', async () => {
+    expect(contextLine(250_400, 467_000)).toBe('(context: 250k/467k)')
+    expect(contextLine(203_600, 967_000)).toBe('(context: 204k/967k)')
+    expect(contextLine(203_600, undefined)).toBe('(context: 204k)')
+  })
+
+  test("a response's input is its uncached, cache-read and cache-written tokens", async () => {
+    expect(inputOf({ input_tokens: 3, cache_read_input_tokens: 200_000, cache_creation_input_tokens: 1_000 })).toBe(201_003)
   })
 })
 
@@ -83,30 +95,33 @@ describe('texts', () => {
     expect(description).not.toContain('When.')
   })
 
-  test('the guidance names the tool, when to compact and when not to, and the harness threshold', async () => {
-    const opening = compactGuidance(967_000).split('\n\n')[0]!.replace(/\n/g, ' ')
-    expect(opening).toBe('mcp__doperpowers__compact compacts your own context (main conversation only; subagents and forks cannot).')
+  test('the guidance names the tool, the harness threshold, when to compact and when not to', async () => {
     const flat = (text: string) => text.replace(/\n/g, ' ')
-    expect(flat(compactGuidance(967_000))).toContain('auto-compacts at about 967,000 (a backstop, not the plan)')
-    expect(compactGuidance(undefined)).toContain("auto-compacts near the window's end")
-    expect(flat(compactGuidance(967_000))).toContain('Under ~350k, compact once the work at hand is done or little of substance remains; from 350k on, at any reasonable checkpoint.')
-    expect(flat(compactGuidance(967_000))).not.toContain('600k')
-    expect(flat(compactGuidance(967_000))).not.toContain('ToolSearch')
+    const guidance = flat(compactGuidance(967_000))
+    expect(guidance.startsWith('mcp__doperpowers__compact compacts your own context (main conversation only; subagents and forks cannot).')).toBe(true)
+    expect(guidance).toContain(
+      'The harness compacts on its own at about 967,000 tokens, a backstop rather than the plan. When you face a moment you think is the right time to compact, compact with mcp__doperpowers__compact (alone, then end your turn)',
+    )
+    expect(compactGuidance(undefined)).toContain("compacts on its own near the window's end")
+    expect(guidance).toContain('Under ~300k, compact once the work at hand is done or little of substance remains; from 300k on, at any reasonable checkpoint.')
+    expect(guidance).toContain('Not during an active design discussion whose state is the conversation itself')
     // In the guidance, not only the description: the tool waits behind ToolSearch, and a note is written before it loads.
-    expect(flat(compactGuidance(967_000))).toContain("Every compaction (manual or auto, main session or subagent) summarizes the conversation for your next self, so nothing needs saving beforehand: no note to yourself on disk, no state restated in the call's arguments.")
-    expect(flat(compactGuidance(967_000))).toContain('Do not keep ad-hoc memory, status, or pending logs on disk across resets — leave session state to the compaction summary and durable state to the repo, git, and workflow-required records.')
-    expect(flat(compactGuidance(967_000)).endsWith('When not to compact: during an active design discussion whose state is the conversation itself (wait until written down), or while a question, decision, subagent, or job you need to judge is pending.')).toBe(true)
+    expect(guidance).toContain('so nothing needs saving beforehand: no note to yourself on disk')
+    expect(guidance).toContain('Do not keep ad-hoc memory, status, or pending logs on disk across resets')
+    expect(guidance).not.toContain('ToolSearch')
+    expect(guidance).not.toContain('offer')
+    expect(guidance).not.toContain('Not compacting')
   })
 
-  test('the guidance tells the model when it is told its size, by the gate', async () => {
+  test('the guidance says when the context line comes and that it asks nothing, by the gate', async () => {
     const gated = compactGuidance(967_000)
-    expect(gated).toContain('context-size offer at the end of each turn from 350,000 tokens on, once it has grown 70,000 since the last time.')
-    expect(gated).toContain('unasked (mid-turn included)')
-    expect(gated).not.toContain('context_usage')
-    const every = compactGuidance(967_000, { floor: 0, step: 0 })
-    expect(every).toContain('context-size offer at the end of every turn.')
-    expect(compactGuidance(967_000, { floor: 200_000, step: 0 })).toContain('context-size offer at the end of each turn from 200,000 tokens on.')
-    expect(compactGuidance(967_000, { floor: 0, step: 50_000 })).toContain('context-size offer at the end of each turn, once it has grown 50,000 since the last time.')
+    expect(gated).toContain("From 150,000 tokens on you see your context's size at each 50,000 more, as a line like (context: 250k/967k): a reading, not a request; it needs no reply.")
+    expect(compactGuidance(467_000)).toContain('(context: 250k/467k)')
+    expect(compactGuidance(undefined)).toContain('(context: 250k)')
+    expect(compactGuidance(967_000, { floor: 0, step: 0 })).toContain("From 0 tokens on you see your context's size as it grows")
+    expect(compactGuidance(967_000, { floor: 400_000, step: 50_000 })).toContain('(context: 400k/967k)')
+    // A window whose threshold is under 250k shows its first mark.
+    expect(compactGuidance(167_000)).toContain('(context: 150k/167k)')
   })
 
   test("the guidance takes the place of the engine's line under the plugin's heading, and only there", async () => {
@@ -144,51 +159,15 @@ describe('texts', () => {
     const once = withGuidance(delta, compactGuidance(967_000))
     expect(withGuidance(once, compactGuidance(967_000))).toBe(once)
     expect(withGuidance(once, compactGuidance(867_000, { floor: 0, step: 0 }))).toBe(once)
+    // The last version with the turn-end offer (7.259.0) is left as it is too.
+    const offered = delta.replace('Tools registered by the doperpowers plugin through $.tool.register.', 'mcp__doperpowers__compact compacts your own context (main conversation only; subagents and forks cannot).\n\nWhen to compact: ...')
+    expect(withGuidance(offered, compactGuidance(967_000))).toBe(offered)
     // An earlier version's wording (7.220.0), whose first line alone the old pattern replaced.
     const earlier = delta.replace(
       'Tools registered by the doperpowers plugin through $.tool.register.',
       'mcp__doperpowers__compact compacts your own context at a checkpoint of your\nchoosing, in the main conversation only (a subagent or a fork cannot\ncompact).',
     )
     expect(withGuidance(earlier, compactGuidance(967_000))).toBe(earlier)
-  })
-
-  test('the usage text carries the figures and the threshold', async () => {
-    expect(usageText({ tokens: 362_400, window: 1_000_000 }, 967_000)).toBe(
-      'Context: 362,400 tokens; window 1,000,000. The harness compacts on its own at about 967,000 tokens.',
-    )
-    expect(usageText({ tokens: 50_000, window: 200_000 }, 167_000)).not.toContain('%')
-    expect(usageText({ window: 1_000_000 }, 967_000)).toContain('no model response yet')
-  })
-
-  test('the offer carries the figures, names the tool, and asks for a line on a decline', async () => {
-    const text = offerText({ tokens: 412_300, window: 1_000_000 }, 967_000)
-    expect(text).toContain('Context: 412,300 tokens; window 1,000,000.')
-    expect(text).toContain(
-      'If you truly think this is the right time to compact, you can compact now with\nmcp__doperpowers__compact (alone, then end your turn; see the doperpowers MCP server\ninstructions for when a checkpoint is worth it).',
-    )
-    expect(text).toContain('reply "Not compacting."')
-  })
-
-  test('below 350k the offer says compacting is not necessarily recommended', async () => {
-    const early = offerText({ tokens: 240_000, window: 1_000_000 }, 967_000)
-    expect(early).toContain('Below 350,000 tokens, compacting is not necessarily recommended unless this is a\nclean checkpoint')
-    expect(early).toContain("needs the prior context's information and nuance as a whole.\nIf you truly think")
-    expect(offerText({ tokens: 350_000, window: 1_000_000 }, 967_000)).not.toContain('not necessarily recommended')
-  })
-
-  test('an offer is known by its text, early or not, and a resume prompt is not one', async () => {
-    expect(isOfferText(offerText({ tokens: 412_300, window: 1_000_000 }, 967_000))).toBe(true)
-    expect(isOfferText(offerText({ tokens: 12_000, window: 200_000 }, 167_000))).toBe(true)
-    expect(isOfferText(offerText({ window: 1_000_000 }, 967_000))).toBe(true)
-    expect(isOfferText(RESUME_DEFAULT)).toBe(false)
-    expect(isOfferText('Context: what we were doing. Pick up milestone 3.')).toBe(false)
-  })
-
-  test('the offer after a compaction says there is nothing to decide and asks for the decline line', async () => {
-    const text = compactedOfferText()
-    expect(text).toContain('compacted since this offer was made, so there is nothing to decide now')
-    expect(text).toContain('Reply "Not compacting." (one line) and end your turn.')
-    expect(text).not.toMatch(/\d/)
   })
 
   test('the not-run text names why, hands the request back, and leaves out the default resume line', async () => {
@@ -223,7 +202,6 @@ type Entered = { text: string } | { drop: string }
 const start = (isInteractive: boolean) => ({ cwd: '/', surface: isInteractive ? ('terminal' as const) : null, isInteractive })
 const turnEnd = (agentId?: string) => ({ ...(agentId !== undefined && { agentId }), turnId: 't', answer: '', durationMs: 1, isAborted: false, reason: 'answer' as const })
 const compactAt = (trigger: SessionCompactTrigger = 'manual', agentId?: string) => ({ trigger, ...(agentId !== undefined && { agentId }), messages: [] })
-const stopAt = (fields: Record<string, unknown> = {}) => ({ hook_event_name: 'Stop', session_id: 's', transcript_path: '/t', cwd: '/', stop_hook_active: false, ...fields })
 /** An MCP instructions delta as the engine renders it (2.1.310), the plugin's block among others. */
 const SERVER_DELTA = [
   '# MCP Server Instructions',
@@ -248,16 +226,26 @@ function matches(matcher: unknown, value: unknown): boolean {
   return matcher === value
 }
 
+/** A response's usage whose input comes to `tokens`. */
+const usageOf = (tokens: number) => ({ input_tokens: 1, cache_read_input_tokens: tokens - 1, cache_creation_input_tokens: 0, output_tokens: 10, model: 'm' })
+
 /**
  * A registrar that keeps the matched hooks, and an engine of plain records:
  * what the hooks call is written down, and what they are told is set here.
  * The shares of the shared events are called as register.tsx calls them.
- * A prompt the mod submits waits, as the engine's does, until the test lets
- * it enter (through the mod's own prompt.submit hook, then its turn's start)
- * or settles it otherwise.
+ * A prompt the mod submits waits until the test lets it enter or settles it.
  */
 function harness(
-  options: { window?: number; compactionWindow?: number; tokens?: number; surfaces?: RenderSurface[]; env?: Record<string, string>; compact?: () => Promise<unknown>; usage?: () => never } = {},
+  options: {
+    window?: number
+    compactionWindow?: number
+    tokens?: number
+    surfaces?: RenderSurface[]
+    env?: Record<string, string>
+    compact?: () => Promise<unknown>
+    usage?: () => never
+    append?: () => Promise<unknown>
+  } = {},
 ) {
   const hooks: { event: string; matcher: Matcher; handler: Handler; fallback?: Handler }[] = []
   const on = ((event: string, ...rest: unknown[]) => {
@@ -273,7 +261,7 @@ function harness(
   }
   // The figure the next usage read answers; a test moves it between turns.
   // Undefined is the engine's answer until a response follows a compaction.
-  const state: { tokens: number | undefined } = { tokens: options.tokens ?? 362_400 }
+  const state: { tokens: number | undefined } = { tokens: options.tokens ?? 12_000 }
   // Prompts submitted and not yet settled, in the order they were queued.
   const queue: { text: string; settle: (entered: Entered) => void }[] = []
   const $ = {
@@ -292,6 +280,10 @@ function harness(
           },
           rateLimits: [],
         }
+      },
+      append: async (args: unknown) => {
+        calls.push({ op: 'session.append', args })
+        return options.append === undefined ? { uuid: 'u', message: (args as { message: unknown }).message } : options.append()
       },
       compact: async (args: unknown) => {
         calls.push({ op: 'session.compact', args })
@@ -333,66 +325,65 @@ function harness(
     }
   }
   const call = (e: Record<string, unknown>) => find('tool.call', e).handler($, e, async () => ({}))
-  // The Stop as the engine raises it, the settings hooks beneath answering `beneath`.
-  const stop = (e: Record<string, unknown> = stopAt(), beneath: Record<string, unknown> = {}) =>
-    find('classic.Stop', e).handler($, e, async () => beneath) as Promise<Record<string, unknown>>
-  const begin = (agentId?: string) => {
+  /** A turn's start, of main or of the subagent `agentId`. */
+  const begin = async (agentId?: string) => {
     const e = { text: '', turnId: 't', ...(agentId !== undefined && { agentId }) }
-    return find('turn.start', e).handler($, e, async () => ({ turnId: 't' }))
+    await find('turn.start', e).handler($, e, async () => ({ turnId: 't' }))
+  }
+  /**
+   * A model request of main (or of `agentId`), through the mod's turn.step
+   * hook: its response answered over `tokens` (null: no usage), calling
+   * `tools` tools. Answers what the hook returned.
+   */
+  const step = async (tokens: number | null, { tools = 1, agentId }: { tools?: number; agentId?: string } = {}) => {
+    const e = { turnId: 't', index: 0, model: 'm', messageCount: 3, ...(agentId !== undefined && { agentId }) }
+    const result = {
+      turnId: 't',
+      index: 0,
+      answer: '',
+      toolUses: Array.from({ length: tools }, (_, i) => ({ id: `u${i}`, name: 'Bash', input: {} })),
+      stopReason: tools > 0 ? 'tool_use' : 'end_turn',
+      usage: tokens === null ? null : usageOf(tokens),
+    }
+    const next = (async function* () {
+      yield { kind: 'text', index: 0, text: '', ref: 1 }
+      return result
+    }) as unknown as () => AsyncGenerator<unknown, unknown>
+    const generator = find('turn.step', e).handler($, e, next) as AsyncGenerator<unknown, unknown>
+    for (;;) {
+      const item = await generator.next()
+      if (item.done === true) return item.value
+    }
   }
   const end = async (e: Record<string, unknown> = turnEnd()) => {
     await find('turn.complete', e).handler($, e, async () => ({ text: '' }))
     await settle()
   }
-  /** A main turn the model answers: its start, the context it ends at, its Stop, its end. */
-  const turn = async (tokens?: number, beneath: Record<string, unknown> = {}) => {
-    await begin()
+  /** A main turn the model answers, begun after a response over `tokens` (the figure the engine reads then). */
+  const turn = async (tokens?: number) => {
     if (tokens !== undefined) {
       state.tokens = tokens
     }
-    await stop(stopAt(), beneath)
+    await begin()
     await end()
   }
-  /**
-   * The oldest prompt waiting enters, as the engine runs it once the session
-   * is idle: through the mod's prompt.submit hook (a prompt of the plugin's;
-   * the hook that submitted it is another), its turn starting before the
-   * submission resolves. Answers the text the session received. `refused`
-   * is a hook beneath (or a settings hook's block) dropping it: no turn.
-   */
-  const enter = async (refused?: string) => {
+  /** The oldest prompt waiting enters, its turn starting; answers its text. */
+  const enter = async () => {
     const waiting = queue.shift()
     if (waiting === undefined) {
       throw new Error('no prompt waits to enter')
     }
-    const e = { text: waiting.text, origin: { kind: 'plugin', name: 'doperpowers' }, wait: false }
-    let received = waiting.text
-    const entered = (await find('prompt.submit', e).handler($, e, async (down: { text: string }) => {
-      received = down.text
-      if (refused !== undefined) {
-        return { drop: refused }
-      }
-      await begin()
-      return { text: down.text, origin: e.origin }
-    })) as Entered
-    waiting.settle(entered)
+    await begin()
+    waiting.settle({ text: waiting.text })
     await settle()
-    return received
-  }
-  /** The oldest prompt waiting settles without passing the mod's hook: the engine removed it from the queue, or a hook above answered it. */
-  const settleWaiting = async (entered: Entered) => {
-    queue.shift()?.settle(entered)
-    await settle()
-  }
-  /** An offer enters, and its turn ends on the model's decline. */
-  const decline = async () => {
-    const received = await enter()
-    await stop()
-    await end()
-    return received
+    return waiting.text
   }
   const submitted = () => calls.filter((c) => c.op === 'prompt.submit').map((c) => (c.args as { text: string }).text)
-  const offers = () => submitted().filter(isOfferText)
+  /** The context lines appended, as the model reads them. */
+  const lines = () =>
+    calls
+      .filter((c) => c.op === 'session.append')
+      .map((c) => (c.args as { message: { content: { text: string }[] } }).message.content.map((b) => b.text).join(''))
   const registered = () => calls.filter((c) => c.op === 'tool.register').map((c) => (c.args as { name: string }).name)
   /**
    * A prompt the person types at the terminal, over the turn `turnId` (none:
@@ -403,15 +394,26 @@ function harness(
   const typed = (text: string, turnId?: string, remainingMs = 10_000) => {
     const e = { text, origin: { kind: 'composer' }, wait: false, ...(turnId !== undefined && { turnId }) }
     const next = Object.assign(
-      async (down: { text: string }) => {
+      async (down: { text: string; context?: string[] }) => {
         calls.push({ op: 'typed passed', args: down.text })
-        return { text: down.text, origin: e.origin }
+        return down
       },
       { budget: { ms: 10_000, remainingMs } },
     )
     return find('prompt.submit', e).handler($, e, next) as Promise<Entered>
   }
   const passed = () => calls.filter((c) => c.op === 'typed passed').map((c) => c.args)
+  /**
+   * A prompt from `kind` (a notification, a peer, the person) entering through
+   * the mod's prompt.submit hook, the engine's usage figure set to `tokens`
+   * first: answers what passed beneath, its context included.
+   */
+  const prompt = async (tokens: number | undefined, kind = 'task-notification', turnId?: string) => {
+    state.tokens = tokens
+    const e = { text: 'p', origin: { kind }, wait: false, ...(turnId !== undefined && { turnId }) }
+    const next = Object.assign(async (down: { text: string; context?: string[] }) => down, { budget: { ms: 10_000, remainingMs: 10_000 } })
+    return (await find('prompt.submit', e).handler($, e, next)) as { text: string; context?: string[] }
+  }
   /** An MCP instructions delta of the loop `agentId` (none: the main conversation's) on its way to the model, answered `beneath` below the mod. */
   const attach = (text: string, agentId?: string, beneath: string | null = text) => {
     const e = { type: 'mcp_instructions_delta', text, origin: { kind: 'engine' }, ...(agentId !== undefined && { agentId }) }
@@ -419,7 +421,7 @@ function harness(
   }
   const sessionCompact = (e: Record<string, unknown>, beneath: Record<string, unknown> = { messages: [], tokensBefore: 362_400, tokensAfter: 20_000 }) =>
     find('session.compact', e).handler($, e, async () => beneath) as Promise<Record<string, unknown>>
-  return { calls, call, stop, begin, end, turn, enter, settleWaiting, decline, submitted, offers, typed, passed, attach, sessionCompact, mod, engine, settle, registered, state, queue, hooks }
+  return { calls, call, begin, step, end, turn, enter, submitted, lines, typed, passed, prompt, attach, sessionCompact, mod, engine, settle, registered, state, queue, hooks }
 }
 
 describe('registerCompact', () => {
@@ -433,11 +435,24 @@ describe('registerCompact', () => {
     expect(h.hooks.filter((x) => x.event === 'tool.describe')).toEqual([])
   })
 
+  test('nothing of the mod submits a prompt or holds a Stop: the context line starts no turn', async () => {
+    const h = harness()
+    expect(h.hooks.filter((x) => x.event === 'classic.Stop')).toEqual([])
+    expect(h.hooks.filter((x) => x.event === 'prompt.submit')).toHaveLength(1)
+    await h.mod.start(h.engine, start(true))
+    for (const tokens of [150_000, 200_000, 250_000]) {
+      await h.step(tokens)
+      await h.turn(tokens + 10_000)
+    }
+    expect(h.lines()).toHaveLength(3)
+    expect(h.submitted()).toEqual([])
+  })
+
   test("the main conversation's server instructions carry the guidance, by the window and the gate", async () => {
-    const h = harness({ env: { DOPERPOWERS_COMPACT_OFFER_FLOOR: '200000' } })
+    const h = harness({ env: { DOPERPOWERS_COMPACT_CONTEXT_FLOOR: '200000' } })
     await h.mod.start(h.engine, start(true))
     const text = (await h.attach(SERVER_DELTA)).text
-    expect(text).toBe(withGuidance(SERVER_DELTA, compactGuidance(967_000, { floor: 200_000, step: OFFER_GATE.step })))
+    expect(text).toBe(withGuidance(SERVER_DELTA, compactGuidance(967_000, { floor: 200_000, step: CONTEXT_GATE.step })))
     expect(text).toContain('## doperpowers\nmcp__doperpowers__compact compacts your own context')
     expect(text).toContain('## web\nTools registered by the web plugin through $.tool.register.')
   })
@@ -468,331 +483,161 @@ describe('registerCompact', () => {
   test('the guidance carries the window and env gate before session.start runs after a reload', async () => {
     const h = harness({
       compactionWindow: 900_000,
-      env: { DOPERPOWERS_COMPACT_OFFER_FLOOR: '200000', DOPERPOWERS_COMPACT_OFFER_STEP: '50000' },
+      env: { DOPERPOWERS_COMPACT_CONTEXT_FLOOR: '200000', DOPERPOWERS_COMPACT_CONTEXT_STEP: '25000' },
     })
     expect(h.registered()).toEqual([])
     const text = (await h.attach(SERVER_DELTA, 'fork')).text
-    expect(text).toBe(withGuidance(SERVER_DELTA, compactGuidance(867_000, { floor: 200_000, step: 50_000 })))
-    expect(text).toContain('auto-compacts at about 867,000')
-    expect(text).toContain('from 200,000 tokens on, once it has grown 50,000')
+    expect(text).toBe(withGuidance(SERVER_DELTA, compactGuidance(867_000, { floor: 200_000, step: 25_000 })))
+    expect(text).toContain('compacts on its own at about 867,000 tokens')
+    expect(text).toContain('From 200,000 tokens on')
     expect(await h.attach(SERVER_DELTA)).toEqual({ text })
     expect(h.registered()).toEqual([])
   })
 
-  test('a failed window read still gives the guidance with its env gate before session.start', async () => {
+  test('a failed window read still gives the guidance with its env gate', async () => {
     const h = harness({
       usage: () => {
         throw new Error('no session')
       },
-      env: { DOPERPOWERS_COMPACT_OFFER_FLOOR: '0', DOPERPOWERS_COMPACT_OFFER_STEP: '0' },
+      env: { DOPERPOWERS_COMPACT_CONTEXT_FLOOR: '0', DOPERPOWERS_COMPACT_CONTEXT_STEP: '0' },
     })
     const text = (await h.attach(SERVER_DELTA)).text
     expect(text).toBe(withGuidance(SERVER_DELTA, compactGuidance(undefined, { floor: 0, step: 0 })))
-    expect(text).toContain("auto-compacts near the window's end")
-    expect(text).toContain('at the end of every turn')
+    expect(text).toContain("compacts on its own near the window's end")
   })
 
-  test('a compaction window smaller than the model window is the one measured against', async () => {
-    const h = harness({ window: 1_000_000, compactionWindow: 900_000 })
+  test('a step that calls tools appends the context line once a new mark is reached, against the compaction window', async () => {
+    const h = harness({ window: 1_000_000, compactionWindow: 500_000 })
     await h.mod.start(h.engine, start(true))
-    expect((await h.attach(SERVER_DELTA)).text).toContain('at about 867,000')
-    await h.turn()
-    expect(h.offers()[0]).toContain('362,400 tokens; window 900,000')
-    expect(h.offers()[0]).toContain('about 867,000')
+    expect((await h.attach(SERVER_DELTA)).text).toContain('at about 467,000 tokens')
+    await h.step(149_000)
+    expect(h.lines()).toEqual([])
+    await h.step(152_300)
+    expect(h.lines()).toEqual(['(context: 152k/467k)'])
+    await h.step(190_000)
+    await h.step(199_999)
+    expect(h.lines()).toHaveLength(1)
+    // A jump past several marks is one line.
+    await h.step(312_000)
+    expect(h.lines()).toEqual(['(context: 152k/467k)', '(context: 312k/467k)'])
+    const append = h.calls.find((c) => c.op === 'session.append')!.args
+    expect(append).toEqual({ message: { type: 'user', content: [{ type: 'text', text: '(context: 152k/467k)' }] } })
   })
 
-  test("the turn's end submits the offer as the plugin's prompt, its text whole, and the Stop is left as the hooks beneath answered it", async () => {
-    const h = harness({ tokens: 412_300 })
+  test("the step's own answer passes through untouched", async () => {
+    const h = harness()
     await h.mod.start(h.engine, start(true))
-    const beneath = { additionalContext: ['from a shell hook'] }
-    await h.begin()
-    expect(await h.stop(stopAt(), beneath)).toBe(beneath)
-    expect(h.submitted()).toEqual([])
-    await h.end()
-    expect(h.submitted()).toEqual([offerText({ tokens: 412_300, window: 1_000_000 }, 967_000)])
+    expect(await h.step(200_000)).toMatchObject({ stopReason: 'tool_use', usage: { cache_read_input_tokens: 199_999 } })
+    expect(await h.step(260_000, { tools: 0 })).toMatchObject({ stopReason: 'end_turn' })
   })
 
-  test("the turn's end is offered a compaction from the floor on, once per step of growth", async () => {
-    const h = harness({ tokens: 200_000 })
+  test('a step that ends the turn leaves its mark to the next prompt, from anyone, as context beside it', async () => {
+    const h = harness()
     await h.mod.start(h.engine, start(true))
-    await h.turn()
-    expect(h.offers()).toEqual([])
-    await h.turn(362_400)
-    expect(h.offers()).toHaveLength(1)
-    expect(h.offers()[0]).toContain('Context: 362,400 tokens')
-    await h.decline()
-    await h.turn(430_000)
-    expect(h.offers()).toHaveLength(1)
-    await h.turn(440_000)
-    expect(h.offers()).toHaveLength(2)
-    expect(h.offers()[1]).toContain('Context: 440,000 tokens')
+    await h.step(205_000, { tools: 0 })
+    expect(h.lines()).toEqual([])
+    expect(await h.prompt(205_400)).toEqual({ text: 'p', origin: { kind: 'task-notification' }, wait: false, context: ['(context: 205k/967k)'] })
+    expect(await h.prompt(230_000, 'composer')).not.toHaveProperty('context')
+    expect((await h.prompt(251_000, 'peer', 't')).context).toEqual(['(context: 251k/967k)'])
+    expect(h.lines()).toEqual([])
   })
 
-  test("the offer's own turn ends with no offer, so even a gate of zeros does not loop", async () => {
-    const h = harness({ tokens: 12_000, env: { DOPERPOWERS_COMPACT_OFFER_FLOOR: '0', DOPERPOWERS_COMPACT_OFFER_STEP: '0' } })
+  test("a prompt's own context from above is kept, the line after it", async () => {
+    const h = harness()
     await h.mod.start(h.engine, start(true))
-    await h.turn()
-    expect(h.offers()).toHaveLength(1)
-    expect(await h.decline()).toBe(h.offers()[0])
-    expect(h.submitted()).toHaveLength(1)
-    // The next turn the person starts is not the offer's, and is offered again.
-    await h.turn()
-    expect(h.offers()).toHaveLength(2)
+    h.state.tokens = 300_000
+    const e = { text: 'p', origin: { kind: 'composer' }, wait: false, context: ['from above'] }
+    const next = Object.assign(async (down: unknown) => down, { budget: { ms: 10_000, remainingMs: 10_000 } })
+    const hook = h.hooks.find((x) => x.event === 'prompt.submit')!
+    expect(await hook.handler(h.engine, e, next)).toMatchObject({ context: ['from above', '(context: 300k/967k)'] })
   })
 
-  test('an offer the model takes in its own turn compacts at that turn\'s end, then the resume prompt enters', async () => {
-    const h = harness({ tokens: OFFER_GATE.floor })
-    await h.mod.start(h.engine, start(true))
-    await h.turn()
-    await h.enter()
-    const answer = (await h.call({ tool: COMPACT, tool_use_id: 't1', instructions: 'keep the plan', resume: 'Resume M3.' })) as { result: string }
-    expect(answer.result).toContain('End your turn now')
-    await h.stop()
-    await h.end()
-    const ops = h.calls.filter((c) => c.op === 'session.compact' || c.op === 'prompt.submit').map((c) => c.op)
-    expect(ops).toEqual(['prompt.submit', 'session.compact', 'prompt.submit'])
-    expect(h.submitted()[1]).toBe('Resume M3.')
-  })
-
-  test('while an offer waits, a turn queued ahead of it ends with no second offer, and the offer enters with the figures it reads then', async () => {
+  test('a step with no usage, a subagent step, and a subagent turn start append nothing', async () => {
     const h = harness({ tokens: 400_000 })
     await h.mod.start(h.engine, start(true))
-    await h.turn()
-    expect(h.offers()[0]).toContain('Context: 400,000 tokens')
-    // The person's prompt, queued during the turn, runs first, and grows
-    // the context past a step: one offer waits already.
-    await h.turn(480_000)
-    expect(h.offers()).toHaveLength(1)
-    const received = await h.enter()
-    expect(received).toBe(offerText({ tokens: 480_000, window: 1_000_000 }, 967_000))
-    await h.stop()
-    await h.end()
-    // The step is counted from the figure the offer carried when it entered.
-    await h.turn(540_000)
-    expect(h.offers()).toHaveLength(1)
-    await h.turn(550_000)
-    expect(h.offers()).toHaveLength(2)
+    await h.step(null)
+    await h.step(400_000, { agentId: 'a1' })
+    await h.begin('a1')
+    expect(h.lines()).toEqual([])
   })
 
-  test("another of the plugin's prompts passes the prompt.submit hook untouched, and its turn is no offer's", async () => {
-    const h = harness({ tokens: 12_000, env: { DOPERPOWERS_COMPACT_OFFER_FLOOR: '0', DOPERPOWERS_COMPACT_OFFER_STEP: '0' } })
-    await h.mod.start(h.engine, start(true))
-    await h.call({ tool: COMPACT, tool_use_id: 't1', resume: 'Resume M3.' })
-    await h.end()
-    expect(h.offers()).toEqual([])
-    expect(await h.enter()).toBe('Resume M3.')
-    await h.stop()
-    await h.end()
-    expect(h.offers()).toHaveLength(1)
+  test('a session without surfaces gets no line', async () => {
+    const h = harness({ surfaces: [] })
+    await h.step(400_000)
+    expect(await h.prompt(450_000)).not.toHaveProperty('context')
+    expect(h.lines()).toEqual([])
   })
 
-  test('an offer the engine removes from the queue gives its step back', async () => {
-    const h = harness({ tokens: 400_000 })
-    await h.mod.start(h.engine, start(true))
-    await h.turn()
-    await h.settleWaiting({ drop: 'the prompt was removed from the queue before it ran' })
-    expect(h.calls.some((c) => c.op === 'ui.log' && JSON.stringify(c.args).includes('removed from the queue'))).toBe(true)
-    // Within a step of the offer that never ran: offered again.
-    await h.turn(410_000)
-    expect(h.offers()).toHaveLength(2)
-    expect(h.offers()[1]).toContain('Context: 410,000 tokens')
-    // Settled by a hook above this module's prompt.submit, never passing it: the same.
-    await h.settleWaiting({ text: 'answered above' })
-    await h.turn(420_000)
-    expect(h.offers()).toHaveLength(3)
-  })
-
-  test('an offer a hook beneath refuses stays spent, so a hook that always refuses costs no submission every turn', async () => {
-    const h = harness({ tokens: 400_000 })
-    await h.mod.start(h.engine, start(true))
-    await h.turn()
-    await h.enter('blocked by a settings hook')
-    await h.turn(410_000)
-    expect(h.offers()).toHaveLength(1)
-    await h.turn(470_000)
-    expect(h.offers()).toHaveLength(2)
-  })
-
-  test('an offer removed after a compaction stood leaves the baseline the compaction started', async () => {
-    const h = harness({ tokens: 400_000 })
-    await h.mod.start(h.engine, start(true))
-    await h.turn()
-    await h.decline()
-    await h.turn(480_000)
-    await h.sessionCompact(compactAt())
-    await h.settleWaiting({ drop: 'the prompt was removed from the queue before it ran' })
-    // Not the 400,000 the removed offer replaced: 0, as the compaction left it.
-    await h.turn(420_000)
-    expect(h.offers()).toHaveLength(3)
-  })
-
-  test('an offer that enters after a compaction the person queued ahead of it says there is nothing to decide', async () => {
-    const h = harness({ tokens: 480_000 })
-    await h.mod.start(h.engine, start(true))
-    await h.turn()
-    expect(h.offers()[0]).toContain('Context: 480,000 tokens')
-    // A /compact queued during the turn runs first; no response follows it
-    // before the offer enters, so the engine has no figure.
-    await h.sessionCompact(compactAt('manual'))
-    h.state.tokens = undefined
-    expect(await h.enter()).toBe(compactedOfferText())
-    await h.stop()
-    await h.end()
-    expect(h.offers()).toHaveLength(1)
-    // The baseline is the compaction's, not the stale figure's.
-    h.state.tokens = 30_000
-    await h.turn()
-    await h.turn(OFFER_GATE.floor)
-    expect(h.offers()).toHaveLength(2)
-  })
-
-  test('an offer that enters after the model compacted in a turn queued ahead of it says there is nothing to decide', async () => {
-    const h = harness({ tokens: 480_000 })
-    await h.mod.start(h.engine, start(true))
-    await h.turn()
-    // The person's queued turn, in which the model compacts.
-    await h.begin()
-    await h.call({ tool: COMPACT, tool_use_id: 't1', resume: 'Resume M3.' })
-    await h.stop()
-    await h.end()
-    expect(h.calls.filter((c) => c.op === 'session.compact')).toHaveLength(1)
-    // Even with a figure to read, the compaction since the submission decides.
-    h.state.tokens = 25_000
-    expect(await h.enter()).toBe(compactedOfferText())
-    await h.stop()
-    await h.end()
-    expect(await h.enter()).toBe('Resume M3.')
-  })
-
-  test('an offer that enters with no figure to read says there is nothing to decide', async () => {
-    const h = harness({ tokens: 480_000 })
-    await h.mod.start(h.engine, start(true))
-    await h.turn()
-    h.state.tokens = undefined
-    expect(await h.enter()).toBe(compactedOfferText())
-  })
-
-  test("an offer's turn that ends interrupted leaves the next turn the person's", async () => {
-    const h = harness({ tokens: 12_000, env: { DOPERPOWERS_COMPACT_OFFER_FLOOR: '0', DOPERPOWERS_COMPACT_OFFER_STEP: '0' } })
-    await h.mod.start(h.engine, start(true))
-    await h.turn()
-    await h.enter()
-    // Interrupted: its end is not an answered one, so no turn.complete of this mod's.
-    await h.turn()
-    expect(h.offers()).toHaveLength(2)
-  })
-
-  test('a request already pending needs no offer', async () => {
-    const h = harness({ tokens: 500_000 })
-    await h.mod.start(h.engine, start(true))
-    await h.begin()
-    await h.call({ tool: COMPACT, tool_use_id: 't1' })
-    await h.stop()
-    await h.end()
-    expect(h.offers()).toEqual([])
-    expect(h.submitted()).toEqual([RESUME_DEFAULT])
-  })
-
-  test("a subagent's turn end or Stop, or a session without the tool, is offered nothing", async () => {
-    const withTool = harness({ tokens: 500_000 })
-    await withTool.mod.start(withTool.engine, start(true))
-    await withTool.stop(stopAt({ agent_id: 'a1' }), { preventContinuation: true })
-    await withTool.end(turnEnd('a1'))
-    expect(withTool.submitted()).toEqual([])
-    // The subagent's Stop prevented nothing of the main turn's.
-    await withTool.turn()
-    expect(withTool.offers()).toHaveLength(1)
-    const headless = harness({ tokens: 500_000 })
-    await headless.turn()
-    expect(headless.submitted()).toEqual([])
-  })
-
-  test('a below-floor turn end resets the baseline after a compaction', async () => {
-    const h = harness({ tokens: 362_400 })
-    await h.mod.start(h.engine, start(true))
-    await h.turn()
-    await h.decline()
-    await h.turn(60_000)
-    expect(h.offers()).toHaveLength(1)
-    await h.turn(370_000)
-    expect(h.offers()).toHaveLength(2)
-    expect(h.offers()[1]).toContain('Context: 370,000 tokens')
-  })
-
-  test('a turn end below the last offer resets the baseline even above the floor', async () => {
-    const h = harness({ tokens: 500_000 })
-    await h.mod.start(h.engine, start(true))
-    await h.turn()
-    await h.decline()
-    await h.turn(370_000)
-    expect(h.offers()[1]).toContain('Context: 370,000 tokens')
-  })
-
-  test('a main-conversation compaction resets the offer baseline once it stands', async () => {
+  test('a main-conversation compaction starts the marks over, and a prompt before any figure after it carries no line', async () => {
     for (const trigger of ['manual', 'auto', 'plugin'] as const) {
-      const h = harness({ tokens: OFFER_GATE.floor })
+      const h = harness()
       await h.mod.start(h.engine, start(true))
-      await h.turn()
-      await h.decline()
-      const beneath = { messages: [], tokensBefore: OFFER_GATE.floor, tokensAfter: 20_000 }
-      expect(await h.sessionCompact(compactAt(trigger), beneath)).toBe(beneath)
-      // No turn end saw the shrink: equal figures cannot reset the baseline.
-      await h.turn()
-      expect(h.offers()).toHaveLength(2)
+      await h.step(260_000)
+      await h.sessionCompact(compactAt(trigger))
+      expect(await h.prompt(undefined, 'plugin')).not.toHaveProperty('context')
+      await h.step(262_000)
+      expect(h.lines()).toEqual(['(context: 260k/967k)', '(context: 262k/967k)'])
     }
   })
 
-  test('a skipped compaction leaves the offer baseline intact', async () => {
-    const h = harness({ tokens: OFFER_GATE.floor })
-    await h.mod.start(h.engine, start(true))
-    await h.turn()
-    await h.decline()
-    const beneath = { skip: 'blocked by a hook' }
-    expect(await h.sessionCompact(compactAt(), beneath)).toBe(beneath)
-    await h.turn()
-    expect(h.offers()).toHaveLength(1)
+  test("a skipped compaction, a subagent's or a precompute leaves the marks as they were", async () => {
+    for (const [e, beneath] of [
+      [compactAt(), { skip: 'blocked by a hook' }],
+      [compactAt('auto', 'a1'), undefined],
+      [compactAt('precompute'), undefined],
+    ] as const) {
+      const h = harness()
+      await h.mod.start(h.engine, start(true))
+      await h.step(260_000)
+      await h.sessionCompact(e, beneath)
+      await h.step(262_000)
+      expect(h.lines()).toHaveLength(1)
+    }
   })
 
-  test("a subagent's compaction leaves the offer baseline intact", async () => {
-    const h = harness({ tokens: OFFER_GATE.floor })
+  test('a figure below the last mark, with no compaction told of, starts the marks over', async () => {
+    const h = harness()
     await h.mod.start(h.engine, start(true))
-    await h.turn()
-    await h.decline()
-    await h.sessionCompact(compactAt('auto', 'a1'))
-    await h.turn()
-    expect(h.offers()).toHaveLength(1)
-  })
-
-  test('a precompute leaves the offer baseline intact', async () => {
-    const h = harness({ tokens: OFFER_GATE.floor })
-    await h.mod.start(h.engine, start(true))
-    await h.turn()
-    await h.decline()
-    await h.sessionCompact(compactAt('precompute'))
-    await h.turn()
-    expect(h.offers()).toHaveLength(1)
+    await h.step(320_000)
+    await h.step(160_000)
+    expect(h.lines()).toEqual(['(context: 320k/967k)', '(context: 160k/967k)'])
   })
 
   test('the environment overrides the gate, a figure at a time, and a bad one is ignored', async () => {
-    const every = harness({ tokens: 12_000, env: { DOPERPOWERS_COMPACT_OFFER_FLOOR: '0', DOPERPOWERS_COMPACT_OFFER_STEP: '0' } })
+    const every = harness({ env: { DOPERPOWERS_COMPACT_CONTEXT_FLOOR: '0', DOPERPOWERS_COMPACT_CONTEXT_STEP: '0' } })
     await every.mod.start(every.engine, start(true))
-    await every.turn()
-    await every.decline()
-    await every.turn()
-    expect(every.offers()).toHaveLength(2)
-    expect(every.offers()[1]).toContain('Context: 12,000 tokens')
-    expect((await every.attach(SERVER_DELTA)).text).toContain('at the end of every turn')
+    await every.step(12_000)
+    await every.step(12_400)
+    await every.step(12_400)
+    expect(every.lines()).toEqual(['(context: 12k/967k)', '(context: 12k/967k)'])
 
-    const bad = harness({ tokens: 200_000, env: { DOPERPOWERS_COMPACT_OFFER_FLOOR: 'abc', DOPERPOWERS_COMPACT_OFFER_STEP: '-1' } })
+    const bad = harness({ env: { DOPERPOWERS_COMPACT_CONTEXT_FLOOR: 'abc', DOPERPOWERS_COMPACT_CONTEXT_STEP: '-1' } })
     await bad.mod.start(bad.engine, start(true))
-    await bad.turn()
-    expect(bad.offers()).toEqual([])
+    await bad.step(149_000)
+    await bad.step(151_000)
+    await bad.step(199_000)
+    expect(bad.lines()).toEqual(['(context: 151k/967k)'])
   })
 
-  test('a figure that cannot be read offers nothing, logged', async () => {
+  test('a line refused beneath, or an append that throws, is logged and not retried; a window that cannot be read gives the size alone', async () => {
+    const refused = harness({ append: async () => ({ deny: 'policy' }) })
+    await refused.mod.start(refused.engine, start(true))
+    await refused.step(160_000)
+    await refused.step(170_000)
+    expect(refused.lines()).toHaveLength(1)
+    expect(refused.calls.some((c) => c.op === 'ui.log' && JSON.stringify(c.args).includes('policy'))).toBe(true)
+
+    const thrown = harness({
+      append: async () => {
+        throw new Error('no loop')
+      },
+    })
+    await thrown.mod.start(thrown.engine, start(true))
+    expect(await thrown.step(160_000)).toMatchObject({ stopReason: 'tool_use' })
+    expect(thrown.calls.some((c) => c.op === 'ui.log' && JSON.stringify(c.args).includes('no loop'))).toBe(true)
+
     let fail = false
-    const h = harness({
-      tokens: 500_000,
+    const blind = harness({
       usage: () => {
         if (fail) {
           throw new Error('no session')
@@ -800,47 +645,19 @@ describe('registerCompact', () => {
         return undefined as never
       },
     })
-    await h.mod.start(h.engine, start(true))
+    await blind.mod.start(blind.engine, start(true))
     fail = true
-    await h.turn()
-    expect(h.submitted()).toEqual([])
-    expect(h.calls.some((c) => c.op === 'ui.log' && JSON.stringify(c.args).includes('no session'))).toBe(true)
-  })
-
-  test("an offer whose figures cannot be read again enters as it was written", async () => {
-    let fail = false
-    const h = harness({
-      tokens: 500_000,
-      usage: () => {
-        if (fail) {
-          throw new Error('no session')
-        }
-        return undefined as never
-      },
-    })
-    await h.mod.start(h.engine, start(true))
-    await h.turn()
-    fail = true
-    expect(await h.enter()).toBe(h.offers()[0])
-  })
-
-  test('a hook preventing continuation withholds the offer without spending it', async () => {
-    const h = harness({ tokens: OFFER_GATE.floor })
-    await h.mod.start(h.engine, start(true))
-    const beneath = { additionalContext: ['from a shell hook'], preventContinuation: true }
-    await h.begin()
-    expect(await h.stop(stopAt(), beneath)).toBe(beneath)
-    await h.end()
-    expect(h.submitted()).toEqual([])
-    await h.turn()
-    expect(h.offers()).toHaveLength(1)
+    await blind.step(160_000)
+    expect(blind.lines()).toEqual(['(context: 160k)'])
+    // On a prompt the figure itself cannot be read: it passes with no line, logged.
+    expect(await blind.prompt(260_000)).not.toHaveProperty('context')
+    expect(blind.calls.some((c) => c.op === 'ui.log' && JSON.stringify(c.args).includes('no session'))).toBe(true)
   })
 
   test('a compact call is answered at once and compacted when the main turn ends, then the resume prompt enters', async () => {
-    const h = harness({ tokens: OFFER_GATE.floor })
+    const h = harness()
     await h.mod.start(h.engine, start(true))
-    await h.turn()
-    await h.decline()
+    await h.step(260_000)
     await h.begin()
     const answer = (await h.call({ tool: COMPACT, tool_use_id: 't1', instructions: 'keep the plan', resume: 'Resume M3.' })) as { result: string }
     expect(answer.result).toContain('End your turn now')
@@ -850,22 +667,21 @@ describe('registerCompact', () => {
     await h.end(turnEnd('a1'))
     expect(h.calls.some((c) => c.op === 'session.compact')).toBe(false)
 
-    await h.stop()
     await h.end()
-    const ops = h.calls.filter((c) => c.op === 'session.compact' || c.op === 'prompt.submit').slice(1)
+    const ops = h.calls.filter((c) => c.op === 'session.compact' || c.op === 'prompt.submit')
     expect(ops).toEqual([
       { op: 'session.compact', args: { instructions: 'keep the plan' } },
       { op: 'prompt.submit', args: { text: 'Resume M3.' } },
     ])
     expect(await h.enter()).toBe('Resume M3.')
 
-    // This plugin's compaction passes no hook of its own, so it resets the
-    // baseline itself, even when no turn end observes the shrink.
-    await h.stop()
-    await h.end()
-    expect(h.offers()).toHaveLength(2)
+    // This plugin's compaction passes no hook of its own, so it starts the
+    // marks over itself: the same figure is a line again.
+    await h.step(260_000)
+    expect(h.lines()).toEqual(['(context: 260k/967k)', '(context: 260k/967k)'])
 
     // The request is spent: no turn end compacts again.
+    await h.end()
     expect(h.calls.filter((c) => c.op === 'session.compact').length).toBe(1)
   })
 
@@ -904,7 +720,6 @@ describe('registerCompact', () => {
     const held = h.typed('and keep the ids', 't')
     await h.settle()
     expect(h.passed()).toEqual([])
-    await h.stop()
     const ending = h.end()
     await h.settle()
     expect(h.calls.some((c) => c.op === 'session.compact')).toBe(true)
@@ -927,6 +742,23 @@ describe('registerCompact', () => {
     await held
     expect(h.passed()).toEqual(['a long final reply'])
     expect(h.calls.some((c) => c.op === 'session.compact')).toBe(false)
+  })
+
+  test('a prompt whose hold runs out while the compaction runs carries no line from before it', async () => {
+    let finish = () => {}
+    const h = harness({ tokens: 300_000, compact: () => new Promise((resolve) => (finish = () => resolve({ messages: [], tokensBefore: 300_000, tokensAfter: 20_000 }))) })
+    await h.mod.start(h.engine, start(true))
+    await h.begin()
+    await h.call({ tool: COMPACT, tool_use_id: 't1' })
+    const ending = h.end()
+    await h.settle()
+    expect(h.calls.some((c) => c.op === 'session.compact')).toBe(true)
+    // The hook's budget runs out with the compaction still under way, a mark due.
+    const held = (await h.typed('a long final reply', 't', HOLD_SPARE_MS + 50)) as { context?: string[] }
+    expect(h.passed()).toEqual(['a long final reply'])
+    expect(held).not.toHaveProperty('context')
+    finish()
+    await ending
   })
 
   test('a held prompt goes when the turn ends without an answer, and the request with it', async () => {
@@ -974,8 +806,6 @@ describe('registerCompact', () => {
     expect(told).toContain('The compaction you asked for did not run: a prompt that was waiting')
     expect(told).toContain('Your instructions were: keep the plan')
     expect(told).toContain('Your resume prompt was: Resume M3.')
-    expect(isOfferText(told!)).toBe(false)
-    // It enters through the plugin's own prompt.submit hook untouched.
     expect(await raced.enter()).toBe(told)
   })
 })

@@ -11,8 +11,6 @@ Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `
 | [`brainstorming`](../skills/brainstorming/SKILL.md) | Before any creative work: explores what the work should be, grills you in batched rounds until nothing is silently assumed, presents the design, and routes it: built here, or handed to `execspec` |
 | [`execspec`](../skills/execspec/SKILL.md) | Turns an approved design into a concise Architecture & Acceptance Spec, reviews it at architectural altitude, and runs it — directly in the session for coupled/empirical work, or through `plan-executor` for settled tracks |
 | [`decomposing`](../skills/decomposing/SKILL.md) | Splits a goal too big for one agent into child goals (by structural seams and optional reversibility phasing), dispatches children directly by default, and tends the tree as children land |
-| [`orchestrating-teams`](../skills/orchestrating-teams/SKILL.md) | For objectives too large, sustained, or open-ended for one agent: acts as a technical lead over persistent `sminos` peer threads in a shared channel, covering both multi-track `decomposing` roadmaps and exploratory/horizon domain programs |
-| [`architecture-mapping`](../skills/architecture-mapping/SKILL.md) | Writes and maintains a repo's `ARCHITECTURE.md`, the map sessions read before asking where things live |
 | [`organizing-sprints`](../skills/organizing-sprints/SKILL.md) | *Manual* (`/organizing-sprints`). Turns a pile of raw observations (an idea dump, a walkthrough, a meeting transcript) into the next sprint, checked against the code |
 | [`transcribing-meeting-recordings`](../skills/transcribing-meeting-recordings/SKILL.md) | *Manual* (`/transcribing-meeting-recordings`). Turns meeting or screen recordings into a diarized, visually grounded transcript, the input of `organizing-sprints` |
 
@@ -49,7 +47,7 @@ Registered as `doperpowers:<name>` and dispatched by the skills above, or by the
 | [`adversarial-reviewer`](../agents/adversarial-reviewer.md) | astra, high | Tries to break confidence in a design, spec or change along a named focus |
 | [`critique`](../agents/critique.md) | astra, high | Attacks a matured design and its reasoning, then debates the session until the disagreement converges |
 | [`plan-executor`](../agents/plan-executor.md) | opus, high | Autonomous track owner that runs a settled execspec spec (or composite child) on behalf of the design session, building directly and delegating bounded parallel or context-shielded workers as needed |
-| [`advisor`](../agents/advisor.md) | astra, high (or fable) | Independent frontier advisor consulted mid-work (after orientation before an approach crystallizes, before a costly or hard-to-reverse decision, when stuck, or when weighing a change of approach): reads the repository and primary sources directly and returns a clear recommendation |
+| [`advisor`](../agents/advisor.md) | astra, high (or opus) | Independent frontier advisor consulted mid-work (after orientation before an approach crystallizes, before a costly or hard-to-reverse decision, when stuck, or when weighing a change of approach): reads the repository and primary sources directly and returns a clear recommendation |
 
 `sol` and `astra` are another model family, served to its maintainer through a local gateway; elsewhere, change the `model:` lines in the agent definitions and the `LADDER` in [`review-code`'s panel workflow](../skills/review-code/workflows/code-review.js), which pins them itself (its `deriverModel`, `finderModel` and `verifierModel` arguments override a lane per call). Reviewers are read-only and cannot start a review of their own.
 
@@ -59,7 +57,7 @@ Shell hooks run everywhere. The function hooks (mods) load only under `CLAUDE_CO
 
 | Hook | What it does |
 |---|---|
-| compact tool | `mcp__doperpowers__compact`: the model compacts its own context at a checkpoint it chooses, and is offered the chance as the context grows past 350k tokens |
+| compact tool | `mcp__doperpowers__compact`: the model compacts its own context at a checkpoint it chooses, guided by the plugin's MCP server instructions and a passive context-size line from 150k tokens on |
 | compaction note | Every compaction's summary is written as the note a reset self resumes from |
 | kairos | The proactive mode's switch, kept across compaction and resume, with a button in the prompt footer |
 | appeal | In auto mode, puts every block to an independent judge as it happens; the agent may contest an upheld one once more |
@@ -89,6 +87,7 @@ The project family, standalone: nothing of doperpowers' is needed for it to run.
 | address | Ends every commit and PR a session writes with its `Sminos-Session:` line, which `sminos who` reads back |
 | backtick guard | Refuses a Bash call that would hand `sminos` a backtick the shell runs (a code span in a double-quoted message), and says how to send the text verbatim on stdin |
 | task board | `sminos task`: a session assigns the human a task (blocking, needed, optional) and goes on; the human lists, reads, comments, completes, declines or defers it from a terminal, and any session that has done a task's act marks it done or reopens it; of each such act the asker is told at once by a notice (a stopped thread woken as the human chose), and its next start names it again, a `/clear`'s successor included; the human's reopen and dismissal (a task closed as done already), and a session's done or reopen of its own task, tell nobody; a subagent's task names the subagent, and a session's terminal counts its open tasks above the prompt and raises a notification for a new blocking one |
+| threads view | A session's person sees the threads it spawned: a line above the prompt (`threads: reviewer busy · mini/builder idle · 1 stopped`) while any is not retired, and `/threads` (or a press on the line) opens a pane with each one's machine, state, what it works on and its last exchange with the session, where the person messages, halts or retires it, or opens its transcript |
 | clear | Records the session a `/clear` left, so the new session takes its alias and the one left goes by its short id |
 | names | Renames a session with a generated name after what it is in charge of, its line (and its summary) derived again at every compaction |
 | daemon | Syncs a project's log across machines, through a git mirror or the desk hub (over RL10, through the machine's MAWS endpoint) |
@@ -112,6 +111,7 @@ The report view for sessions under the `to-human` output style; it installs `smi
 | inbox | Opt-in unread tracking (off by default via `ENABLE_INBOX_READS=0`; set `ENABLE_INBOX_READS=1` or toggle per session with `/inbox [on|off|status]`): above the prompt, `N unread messages · [ read all ] [ next ]` (on an empty prompt, Enter and ctrl+L; next brings each unread one into view in turn); on each message, `[ read ]`; your next prompt reads the main session's messages before it. On a subagent's message, `[ reply ]` is always available and turns the prompt to that subagent (Enter sends, Esc cancels); a finished one is resumed with your reply |
 | `/inbox` | Toggles or sets inbox unread tracking for the current session (`/inbox [on|off|status]`, persisted across reloads and `/resume`) |
 | report view | Folds each response to its messages and the working record (tool calls, scratch notes, other sessions' messages) behind one button per stretch, which reads the newest tool call while the stretch runs and a one-line summary of it (by Haiku) once it closed; `TO_HUMAN_FOLD_SUMMARIES=off` in the settings' `env` stops new summaries |
+| pictures | A message that links a local image file (`[shot](/abs/shot.png)` or `![shot](...)`) shows the picture under it, up to 60 columns wide, in a terminal that draws images (kitty, Ghostty, iTerm2 3.5+; tmux with `allow-passthrough`) and on the desktop. A format other than PNG is converted once by macOS's `sips` into `to-human/images/` in the configuration directory |
 | `/to-human-dump` | Writes the report view's state (its rows' order, kinds and places, its unfolded runs, the versions) to a file under `to-human/dumps/` in the configuration directory, for a fold drawn wrong |
 | edit folding | A run of file edits draws as one line, `Edited build.py +3 -1, created notes.md +12 ›`, unfolding on a click |
 | notifications | Each message raises a notification through your own notification hooks |

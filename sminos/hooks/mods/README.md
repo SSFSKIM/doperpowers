@@ -2,7 +2,7 @@
 
 Function hooks of the sminos plugin: one module (`register.tsx`, named by
 `hooks/hooks.json` under `modules`) that registers the bridge, the backtick guard, the sminos tools (`tools.tsx`), the
-sheet's band, the ask's band, the question sheet, the ask, the address and the name, in that order. The engine loads it only where
+sheet's band, the tasks' band, the threads' band, the ask's band, the question sheet, the tasks' and threads' reads, the ask, the address and the name, in that order. The engine loads it only where
 `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set and ignores it elsewhere; the
 shell hooks beside this folder (`smns-record.sh`, `smns-guide.sh`) run
 everywhere.
@@ -1040,6 +1040,95 @@ look. Where function hooks are off none of this runs, and a session marked
 `SMNS_INTERNAL` registers none of it. Tests `tests/mods/tasks-model.test.ts`,
 `tasks-attribution.test.ts`, `tasks.test.ts`; `test_tasks.py`'s `Status` for
 the command.
+
+## threads (`threads.tsx`, `threads-model.tsx`)
+
+The threads this session spawned, for the person at it. The model's own tools
+(MessageAgent, StopThread) are untouched; everything here is the person's
+choice.
+
+- **Which threads.** `sminos list --spawned --json`
+  (`skills/sminos/scripts/sminos_spawned.py`): those whose spawn request
+  (`$SMINOS_HOME/spawns/<rid>.json`, written by `spawn --thread`, SpawnThread's
+  and a subagent's of this session alike) names this session as its spawner,
+  settled `started` (read under `no_reconcile`: a display's read writes
+  nothing); and, in the projects those are in and the session's own,
+  a member whose record's `origin.spawnerSession` is this session (a `sminos
+  spawn` from its shell, or a thread whose request was pruned, seven days after
+  it settled). A peer the session only talked to, or a channel member, is none
+  of them. Each row is the member row `list --json` gives (the state word
+  AgentRegistry shows; a retired thread from the view's ended rows) and the
+  latest `say` between the session and the thread, either way, from the tails
+  of the two writers' files, their audience streams in a hub project included
+  (256 KiB each).
+- **The line above the prompt**, beneath the tasks': `threads: reviewer busy ·
+  mini/builder idle · 1 stopped`: each waiting, busy or idle thread by name
+  (its machine first when it is not this one; four at most, then `n more
+  running`), then how many are stopped and unreachable. `vacant` reads as
+  stopped; `gone`, and a thread no view here holds yet (another machine's
+  whose events have not arrived), as unreachable. Nothing while every thread
+  is retired or none was spawned, nor while a survey holds the band. A press
+  on it opens the pane.
+- **The pane**, `/threads` (runs mid-turn) or the line: a row a thread not
+  retired (alias, machine, state, address, what it works on, the last
+  exchange and how long ago), then how many are retired. Its actions run as
+  this session, as the model's tools would, and name the thread by its
+  session in full (`@<uuid>`), so an alias another session takes since never
+  receives them; a thread nothing reaches (its spawn said so) offers none: **message** focuses a field whose
+  text goes by `sminos say --json --to @<uuid>`, the pane saying what sminos
+  said of the recipient (sent, held, pending, uncertain), and whenever a write
+  was accepted the model reads what was sent with its next prompt (a
+  `prompt.submit` context entry), so the thread's reply is no surprise; **via Claude** puts `Message <alias> (MessageAgent to
+  @<uuid>): ` in the prompt instead; **halt** (not on a stopped thread) and **retire**
+  (`sminos stop-thread`) each ask for a second press; a thread on this
+  machine offers its transcript (a `file:` link on the terminal; its path
+  copied on a surface that draws only `https:` links) and **watch**, which
+  copies `sminos watch <session>` for a terminal. The outcome of the last
+  action heads the pane, sminos's own words where it refused.
+- **The status `daemon run` keeps** is the answer first (the events spec's
+  M10, E8's row "per-spawner threads status file"; its producer
+  `sminos_threads_status.py`): each look stats
+  `$SMINOS_HOME/daemon/threads-status/mark.json` and this session's
+  `<session>.json` in-process, reads either only when its stat moved, and
+  takes the file's `status` (the command's answer, built by the command's
+  own function) while the mark names a protocol the mod reads, the file's
+  `v` and `epoch` are the mark's, its `spawner` is this session and the
+  mark's `pass` is at most 60 s old. No file under such a mark is no
+  threads, unless a spawn request of this session's is in the store (a spawn
+  the producer has not written yet, or a session it does not hold live): the
+  command answers then. While the files hold, the timer's look is theirs
+  every 5 s and no process starts: the producer keeps a local thread's state
+  and the exchange within a second, a remote thread's within its 20 s beat.
+  `SMINOS_THREADS_FILES=0` keeps the command alone.
+- **When it reads the command** (the files not trusted, or switched off),
+  never inside a hook's own time: at once as the files stop being trusted;
+  at the start; on a 5 s timer when a spawn request of this session's was
+  written or settled (one `$.fs.stat` of `$SMINOS_HOME/spawns`; when it
+  moved, the listing compared and each file not seen before read once for
+  its spawner, since the store is every session's), and when the session
+  changed (a `/clear`: the old session's rows, a pending press, a draft and
+  its notes are dropped, a read begun before it is discarded, and a press
+  before the next read is refused); at once after this session's
+  SpawnThread, StopThread or MessageAgent returns, after a Bash call naming
+  a sminos verb that spawns, says or stops, at the pane's opening and after
+  its own actions; while a thread is not retired, when a message from
+  another session reaches this one (a prompt whose origin is a delivery: a
+  thread's report), at most every 10 s, and on the timer every 10 s while
+  the pane is open, else every 3 min. One read at a time; a failure keeps
+  the last answer and holds the timer for a doubling number of ticks, up to
+  five minutes, after which it is read again whatever else holds.
+
+The command costs 0.3–0.45 s in the verb (the project's view, view_of, most
+of it) and about 0.5 s on the CLI's own path, measured on a machine with
+~100 members in the caller's project; a `list` call, `daemon run`'s executor
+serves it where its code is the CLI's. With the producer's files trusted a
+session reads none of it, its start included. Where function hooks are off none of this
+runs, and a session marked `SMNS_INTERNAL` registers none of it. Known
+limit: what the person sent waits for the model's next prompt in the
+module's memory, so a reload of sminos between the send and that prompt
+loses the note (the message itself was sent). Tests
+`tests/mods/threads.test.ts`; `tests/test_list_spawned.py` for the verb; the
+producer's equality with the command, `tests/test_threads_status.py`.
 
 ## Developing
 

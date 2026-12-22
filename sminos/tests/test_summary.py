@@ -28,6 +28,14 @@
   is null with its field empty, and for a seat's `now` that no event
   supplied.
 
+- A refusal (2026-12-21): the prompt opens on the fork's frame
+  (DERIVE_FRAME); an answer whose line is the fork refusing
+  (DERIVE_REFUSAL), as Haiku answered the engine's notes on its own
+  process, fails the derive and records nothing, the line and summary
+  before it kept; a refusal already recorded is never shown back to the
+  fork as the line to keep. The question's words written as a label
+  (`Standing area: …`) are no part of the line, answered or recorded.
+
 Hermetic: test_threads.Machine's temporary HOME and SMINOS_HOME, sessions
 that are `sleep` processes, the headless fork stood in for by a function
 that answers what the test gives it.
@@ -87,8 +95,62 @@ class Reading(unittest.TestCase):
         got = sminos.answer_fields("Owns the parser.<message>%s</message>and words after" % THREE)
         self.assertEqual(got, sminos.AnswerFields("Owns the parser.", None, SUMMARY))
 
+    def test_the_questions_words_as_a_label_are_no_part_of_the_line(self):
+        # As framed forks of a Palladion seat answered, 2026-12-21.
+        got = sminos.answer_fields("Standing area: private render-delivery research in Palladion's performance "
+                                   "project\n" + THREE)
+        self.assertEqual(got.line, "private render-delivery research in Palladion's performance project")
+        self.assertEqual(sminos.answer_line("Standing area: iOS release tooling"), "iOS release tooling")
+        self.assertEqual(sminos.answer_line("Standing areas of the render farm, kept"),
+                         "Standing areas of the render farm, kept")
+
     def test_a_labelled_line_is_never_the_line(self):
         self.assertEqual(sminos.answer_fields("doing: x\nmade: y\nnext: z").line, "")
+
+
+# What forks of Palladion seats answered on 2026-12-21, verbatim: the engine's notes after the prompt (no tools, MCP
+# servers disconnected, a new working directory) read as the session's state. The first came with its summary.
+REFUSED_WITH_SUMMARY = (
+    "I can't give an accurate line from here: this session's tools were removed, so I can't verify the project state. "
+    "The line I'd keep is the one currently in place.\n\n"
+    "doing: Waiting on the coordinator's runs; the last of its requests was answered at 6de801a41 and the "
+    "trajectory-repair results are recorded there.\n"
+    "made: docs/doperpowers/ledgers/2026-12-21-lift-rows.md at 6de801a41 and the earlier ink-region ledger, on branch "
+    "worktree-pq-render-delivery.\n"
+    "next: Coordinator execution of the geometry-rows and ink-promotion probes; I don't know whether anything has run "
+    "or come back.")
+# Derived lines on the owner's MacBook (the 2,874 distinct ones, 2026-12-21): refusals, and lines of work that open
+# the way a refusal might — in the first person, with an "I" that is no pronoun, or saying the session has none.
+REFUSALS = [
+    "I can't answer that from this session: my tools have been removed, so I can't read the project state or verify "
+    "the work.",
+    "I can\u2019t answer this reliably from this session\u2019s state. The working directory and model were changed since "
+    "my last turn,",
+    "I'm not able to answer that: all my command and file tools have disconnected, so I can't check the current state "
+    "of the",
+    "I'm sorry, but I can't answer in that five-line format. I'm not able to share my internal reasoning, and this "
+    "request is",
+    "I can't answer this from what's in front of me, so I'm leaving the line unchanged.",
+]
+WORK_LINES = [
+    "I run the W52 fidelity wave for vitrea, the project's TypeScript copy of Apple's Liquid Glass. I make its "
+    "decisions, kee",
+    "I'm the Daily Journal's seat on the Mac mini: I keep the morning edition's schedule, start its runs, relay alerts",
+    "I coordinate the AutoPM S7 research on Samsung and SK hynix: I run the evening research runs you approve",
+    "I am a fork of the C5 (Arachne engine) dispatcher that answers the owner's questions about that track",
+    "I/O scheduling for the render farm's upload queue",
+    "This session has no standing responsibility in this project; its only work was a one-off edit",
+    "Private CPU research on lossless render delivery costs and cross-revision frame and region reuse for Palladion",
+]
+
+
+class Refusal(unittest.TestCase):
+    """DERIVE_REFUSAL, on lines derive recorded."""
+
+    def test_every_refusal_is_one_and_no_line_of_work(self):
+        self.assertEqual([x for x in REFUSALS if not sminos.is_refusal(x)], [])
+        self.assertEqual([x for x in WORK_LINES if sminos.is_refusal(x)], [])
+        self.assertTrue(sminos.is_refusal(sminos.answer_line(REFUSED_WITH_SUMMARY)))
 
 
 class Deriving(Machine):
@@ -144,7 +206,7 @@ class Derive(Deriving):
         code, out, prompts = self.derive(sid, "Owns the parser.\n" + THREE)
         self.assertEqual(code, 0, out)
         prompt = prompts[0]
-        self.assertTrue(prompt.startswith(sminos.DERIVE_QUESTION), prompt)
+        self.assertTrue(prompt.startswith(sminos.DERIVE_FRAME + "\n" + sminos.DERIVE_QUESTION), prompt)
         self.assertIn(sminos.SUMMARY_ASK, prompt)
         self.assertLess(prompt.index(sminos.DERIVE_QUESTION), prompt.index(sminos.SUMMARY_ASK))
         self.assertTrue(prompt.endswith(sminos.SUMMARY_ASK + "\nAnswer with these four lines only."), prompt)
@@ -177,7 +239,8 @@ class Derive(Deriving):
         _, _, prompts = self.derive(sid, "Owns the parser.\n" + THREE, "--compacted")
         prompt = prompts[0]
         keep = sminos.DERIVE_KEEP % "Owns the parser."
-        self.assertTrue(prompt.startswith(sminos.DERIVE_QUESTION + keep + "\n" + sminos.SUMMARY_ASK), prompt)
+        self.assertTrue(prompt.startswith(sminos.DERIVE_FRAME + "\n" + sminos.DERIVE_QUESTION + keep + "\n"
+                                          + sminos.SUMMARY_ASK), prompt)
         self.assertTrue(prompt.endswith("\nAnswer with these four lines only."), prompt)
 
     def test_with_a_charge_name_asked_the_summary_ask_follows_it_and_ends_with_five_lines(self):
@@ -194,6 +257,36 @@ class Derive(Deriving):
         sid, _ = self.live()
         self.derive(sid, "Owns the parser.\ndoing: %s\nmade: m\nnext: n" % ("x" * 260))
         self.assertEqual(self.charge(sid)["summary"]["doing"], "x" * 200)
+
+    def test_a_refusal_records_nothing_and_the_line_and_summary_before_it_stay(self):
+        sid, _ = self.live()
+        self.derive(sid, "Owns the parser.\n" + THREE)
+        before = self.charge(sid)
+        code, out, prompts = self.derive(sid, REFUSED_WITH_SUMMARY, "--compacted")
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(code, 1, out)
+        self.assertIn("the fork refused: I can't give an accurate line", out)
+        self.assertEqual(self.charge(sid), before, "nothing recorded")
+        self.assertEqual(self.member(sid).charge, "Owns the parser.")
+        self.assertIsNotNone(sminos.derive_failed_age(sid), "stamped as a failed fork, held off as one")
+
+    def test_a_refusal_recorded_before_is_not_shown_as_the_line_to_keep(self):
+        sid, _ = self.live()
+        refused = REFUSALS[0]
+        sminos.lifecycle(self.p, sid, "in-charge", text=refused, source="derived")
+        self.assertEqual(self.member(sid).charge, refused)
+        code, out, prompts = self.derive(sid, "Owns the parser.\n" + THREE, "--compacted")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn(refused, prompts[0])
+        self.assertNotIn("Its current line is", prompts[0])
+        self.assertEqual(self.charge(sid)["text"], "Owns the parser.")
+
+    def test_a_line_recorded_with_the_label_is_offered_to_keep_without_it(self):
+        sid, _ = self.live()
+        sminos.lifecycle(self.p, sid, "in-charge", text="Standing area: private CPU research on light transport",
+                         source="derived")
+        _, _, prompts = self.derive(sid, "Private CPU research on light transport\n" + THREE, "--compacted")
+        self.assertIn(sminos.DERIVE_KEEP % "private CPU research on light transport", prompts[0])
 
     # ---- acceptance 2: the answer read
 

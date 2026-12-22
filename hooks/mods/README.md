@@ -201,13 +201,12 @@ so the button reads `off` there, as the shell hooks do.
 
 One tool the model can call, registered at `session.start` under the
 plugin's name, `mcp__doperpowers__compact`: the model compacting its own
-context at a checkpoint of its choosing. And its offer: at the end of each
-main-conversation turn from 350k tokens on, once the context has grown 70k
-since the last offer, the model is told its size and offered the
-compaction, in a prompt the plugin submits. Below 350k, which only a launch that
-lowers the floor reaches, the offer adds that compacting is not
-necessarily recommended unless this is a clean checkpoint, with no
-execution, decision or design pending that needs the prior context whole.
+context at a checkpoint of its choosing. And its context line: from 150k
+tokens on, each time the main conversation's context reaches the next 50k
+mark, the model reads its size against where the harness compacts on its
+own, `(context: 250k/467k)`, a reading that asks nothing and starts no
+turn. Everything on when to compact is in the guidance (below), the one
+place it is said.
 
 The engine compacts only between turns (`$.session.compact` is refused while
 a turn runs), so the tool defers: its handler keeps the request
@@ -253,96 +252,69 @@ kills Monitors, whose shell runner gets no `caller` and so does not spare
 and how to make one (last and alone, then end the turn); the guidance on
 when rides the plugin's MCP server instructions (below).
 
-The offer is a prompt the plugin submits (`$.prompt.submit`) at the
-`turn.complete` of a main-conversation turn the model answered and asked no
-compaction in. It reads the figures there — `$.session.usage` with the
-`summary` breakdown: the last response's input tokens over the window the
-engine compacts against (the compaction window where client data, a
-setting or an experiment set one, as `/context` shows it under
-"Auto-compact window", else the model's; estimated locally, no request
-sent), and where the engine compacts on its own (that window less the 20k
-output reserve and 13k headroom: 867k on the 900k window a 1M model gets
-here, 167k on a 200k one) — and, where an offer is due, submits them and
-the offer. The engine runs a plugin's prompt as a turn of its own once
-the session is idle, behind any prompt the person queued (theirs is
-`next` priority, a plugin's `later`), and the model reads it as "The
-doperpowers plugin sent a message: …". It was the Stop hook's
-`additionalContext` until 7.192.0, one more step of the same turn; the
-engine draws that as a gold "Ran 1 stop hook ⎿ Stop hook feedback" row,
-which no render hook reaches and the to-human report view cannot fold,
-while the view folds a plugin's prompt, and the model's reply to it, into
-the working record. The model calls `compact` (the request pends, and the
-end of the offer's turn compacts as above) or replies "Not compacting." (a
-line, asked for because an answer with no text costs the engine's "no
-visible output" nudge, a step more).
+The context line comes two ways, both of them rows the model reads with
+the request it was going to make anyway. A main-loop `turn.step` whose
+response calls tools reads that response's input (uncached, cache-read and
+cache-written tokens) and, at a new mark, appends the line with
+`$.session.append`: the row waits for the loop's next request and rides
+beside the tools' results, a system message there ("Note from the
+doperpowers plugin, not from the user:"), so a long turn of tool calls sees
+its context grow without any turn ending. A step that ends the turn appends
+nothing, because a row appended then waits past the next prompt's first
+request (main's first request does not wait for `turn.start` hooks, so a
+row appended there rides the second, live 2.1.353) and would land after a
+compaction made in between; its mark is left to the next prompt instead:
+the module's one `prompt.submit` hook (matched `text: /^/`, every origin:
+the person, a peer, a notification, the plugin's own resume prompt) reads
+`$.session.usage()` and, at a new mark, adds the line to the prompt's
+`context`, which the model reads beside the prompt and the person never
+sees. After a compaction the engine has no figure until the next response,
+so the resume prompt, and a prompt held over the compaction, carry none.
+The denominator is the threshold of the compaction window, read when a line
+is due (`$.session.usage` with the `summary` breakdown: the compaction
+window where client data, a setting or an experiment set one, as
+`/context` shows it under "Auto-compact window", else the model's;
+estimated locally, no request sent), less the 20k output reserve and 13k
+headroom: 867k on a 900k window, 467k on 500k, 167k on 200k. A window that
+cannot be read gives the size alone. The terminal draws neither form, and
+the to-human report view folds a plugin's note into nothing: the
+person is not shown the line, by the owner's call.
 
-The offer's own turn ends with no offer: the module's `prompt.submit` hook,
-matched on the plugin's own origin, knows an offer by its text (it opens
-on the figures and asks for the decline line, so a module reloaded while
-its offer waits still knows it) and marks the turn it starts as the
-offer's; the resume prompt passes it untouched. While an offer waits to
-enter, no other turn end offers, so a prompt the person queued during the
-turn runs first and ends with no second offer; the same hook then reads
-the figures again and rewrites the offer's text, so it carries the context
-as it stands when the model reads it, and that figure becomes the last
-offer's. When a compaction stood between the offer's submission and its
-entry (a `/compact` the person queued, the model compacting in a turn the
-person queued ahead of it), or there is no figure to read (the engine has
-none until the first response after a compaction), the offer enters
-saying the context was compacted since and there is nothing to decide, and
-the model replies "Not compacting.": it is not dropped, which would draw
-the engine's "Prompt dropped by a hook" notice. An offer that never ran
-because it never passed the hook (the engine removed it from the queue,
-settling it as "removed from the queue before it ran", or a hook above
-answered it) gives its step back: the baseline returns to what it was,
-unless a compaction has started it over since. One a hook beneath refuses
-(a hook's drop, a settings hook's block) stays spent, so a hook that
-always refuses costs no submission every turn. Either way it stops
-waiting, logged to the debug log. The `classic.Stop` hook
-(matched on `hook_event_name: "Stop"`) only reads what the settings hooks
-beneath answered (`smns-record.sh` keeps its say): one that set
-`preventContinuation` withholds the offer at that turn's end without
-spending it. A Stop answered with nothing added draws no row.
+The gate is `CONTEXT_GATE`: floor 150k, step 50k; a jump past several
+marks is one line. The marks start over when a main-conversation
+`session.compact` stands (not a skip or a `precompute`, which replaces no
+conversation) and when this mod's own compaction stands; as a backstop for
+a path that compacts without the event, a figure below the last mark starts
+them over too. `DOPERPOWERS_COMPACT_CONTEXT_FLOOR` and `_STEP` (whole
+tokens) override a launch's; a step of 0 is a line at every growth. No line
+in a subagent's loop (it cannot compact), in a session without surfaces
+(it has no guidance to explain one), or when the figure cannot be read
+(logged to the debug log). A mark is spent when its line is made, so a
+line refused or lost on its way is not retried.
 
-The gate is `OFFER_GATE`: floor 350k, where
-the tool's guidance turns to "any reasonable checkpoint" (`EARLY_BELOW`,
-under which an offer carries that caveat), so below it the model compacts
-unasked once the work at hand is done and no turn is spent on an offer,
-and step 70k, so a
-conversation adding a few k a turn is not asked every turn while a working
-turn, tens of k, is asked each time. The offer's baseline resets when a
-main-conversation `session.compact` stands (not a skip or a `precompute`,
-which replaces no conversation), and when this mod's own compaction stands.
-As a backstop for an engine path that compacts without the event, a figure
-below the last offer's at any turn's end resets it too, even below the floor.
-`DOPERPOWERS_COMPACT_OFFER_FLOOR` and `_STEP` (whole tokens) override a
-launch's; 0 and 0 is an offer at every turn's end but the offer's own. No
-offer at a turn that ended interrupted or on an error (the matcher's
-`reason: "answer"`), when a Stop hook beneath set `preventContinuation`,
-while a request pends, at a subagent's turn end (`SubagentStop` is another
-event, and a subagent cannot compact), in a session without the tool
-(headless), or when the figures cannot be read (logged). The free
-`context_usage` tool the model used to ask the figures with was retired
-with the offer (7.184.0): the offer carries them, and the guidance says
-when they come — until the first offer the model is under the floor, and
-it may compact unasked at any checkpoint.
+Before 7.260.0 the figures came as an offer instead: a prompt the plugin
+submitted at the end of a main turn from 350k on, every 70k, a turn of its
+own the model answered by compacting or with "Not compacting.". Each offer
+cost a model call over the whole context, woke a session that had nothing
+else to do, and split the when-to-compact guidance between the offer's
+text and the server instructions; the owner's ruling (2026-12-21) put all
+of it in the guidance and left the figures as a passive line.
 
 A subagent's call to `compact` is refused (its turn ends are not the main
 conversation's). A headless (`-p` / SDK) session gets no tool: the engine
 has no compactor a plugin can call there yet. The shared session and turn
 events are taken with matchers (`isInteractive: true`, `trigger: /^/`,
-`reason: "answer"`, the plugin's own origin on `prompt.submit`) because
+`reason: /./`, `turnId: /./`, `text: /^/`) because
 kairos, agents, appeal and interim register them too,
 and the engine admits one
 unmatched registration of an event per module.
 
 The tool is an MCP tool to the engine, which tool search defers: the model
 sees its name alone until it loads it with `ToolSearch`. The guidance on
-when to compact and when not to (checkpoints, token bands, when offers
-arrive, no pre-saving to disk, and not during a design discussion or while
-something is pending) has to be in
-view before any offer comes, and below the floor, where none comes, at
-all (the owner's ruling, 2026-10-21), so it rides the plugin's MCP server
+when to compact and when not to (the harness's own threshold, checkpoints,
+token bands, what the context line is, no pre-saving to disk, and not
+during a design discussion or while something is pending) has to be in
+view from the first request on, so it rides the plugin's MCP server
 instructions: a `prompt.attachment` hook on the `mcp_instructions_delta`
 the engine announces the servers in, at the first request and again after
 each compaction, puts it in place of the engine's line under
@@ -395,19 +367,14 @@ and both tests' outputs are in `~/.local/share/compact-audit/` on the
 MacBook; rerun them after about 50 compactions on the new text.
 Appeal is deferred too. Its answer is a line.
 
-Known limits: the offer's threshold is read once, at session start, so a window
-changed by `/autocompact` mid-session is not followed; a model that keeps
-working after the tool answered is compacted at whatever answered turn end
-comes; the `resume` prompt enters under the plugin's name, as any
-plugin-submitted prompt does; an offer is a turn of its own, a model call
-over the whole context (a prompt-cache read, mostly), the price of a
-decision at the turn's end, and a turn's settings hooks (its `Stop`
-among them) run for it as for any turn; in
-a session the person watches in the terminal, the offer and the decline
-line show under the answer. An offer overtaken by a compaction still
-costs its turn, a short one the model ends with "Not compacting.". Live
-check: `tests/mods/live-compact-offer-check.py` (spends model calls; run
-by hand).
+Known limits: a model that keeps working after the tool answered is
+compacted at whatever answered turn end comes; the `resume` prompt enters
+under the plugin's name, as any plugin-submitted prompt does; a line rides
+a prompt typed over a running turn with the figure read at Enter; the line
+after a tool step reads the response that called the tools, so it trails
+the results it rides with by one step. Live checks:
+`tests/mods/live-compact-context-check.py` and
+`tests/mods/live-compact-race-check.py` (spend model calls; run by hand).
 
 ## appeal (`appeal.tsx`, `appeal-judge.tsx`)
 

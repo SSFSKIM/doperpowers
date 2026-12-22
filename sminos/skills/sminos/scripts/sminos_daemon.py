@@ -66,6 +66,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -2942,7 +2943,8 @@ def sweep_overrides():
     naming the session and the target; the session itself already resolves
     as though it were absent (session_project). A cached launch directory
     (`launch/<id>.json`) and the kept states of a session's subagents
-    (`subagents/<id>.json`) go by the transcript's rule alone, and a recorded
+    (`subagents/<id>.json`, and its loops' ledgers in `subagents/<id>/`) go
+    by the transcript's rule alone, and a recorded
     config dir (`config-dirs/<id>.json`, last: what is judged before it looks
     for the transcript there) once its session runs no more and its
     transcript is gone. A launch directory and a config dir stay while the
@@ -2959,7 +2961,8 @@ def sweep_overrides():
             continue
         for name in names:
             sid, ext = os.path.splitext(name)
-            if ext != ".json" or not sminos.UUID_RE.fullmatch(sid):
+            ledgers = sub == sminos.SUBAGENT_STATES and not ext and os.path.isdir(os.path.join(d, name))
+            if not (ext == ".json" or ledgers) or not sminos.UUID_RE.fullmatch(sid):
                 continue
             if sub in ("launch", sminos.CONFIG_DIRS) and sheet.holds_role(sid):
                 continue   # where the sheet's sweep looks for the transcript (sweep_sheets), a keeper's too (C8)
@@ -2975,6 +2978,9 @@ def sweep_overrides():
                 why = "it names no project" if not pid else "that project is not known here" if target is None \
                     else sminos.join_refusal(target)
             if not why:
+                continue
+            if ledgers:
+                shutil.rmtree(os.path.join(d, name), ignore_errors=True)
                 continue
             try:
                 os.unlink(os.path.join(d, name))
@@ -3468,6 +3474,7 @@ def cmd_run(a):
         if not stop:
             # The tick keeps no Task Board status (M5): its mark withdrawn, so every mod runs `task status`.
             sminos.sibling_module("sminos_task_status").withdraw()
+            sminos.sibling_module("sminos_threads_status").withdraw()   # and no threads status (M10)
         while not stop:
             started, nudge = time.time(), nudged_at()
             watch.look(nudge)
@@ -3945,6 +3952,14 @@ def cmd_status(_a):
     if d.get("started"):
         print("derive: last started %s ago%s" % (sminos.short_age(max(0, time.time() - float(d["started"]))),
                                                  ", still running" if derive_running(d) else ""))
+    pause = sminos.derive_pause_read()
+    if pause.get("since"):
+        try:
+            until = float(pause.get("until") or 0)
+            print("derive: forks paused since %s (daemon.log says why)%s" % (
+                sminos._utc(float(pause["since"])), ", until %s" % sminos._utc(until) if until > time.time() else ""))
+        except (TypeError, ValueError):
+            pass
 
 
 # `daemon owed`: what this machine still owes, read beside a running daemon

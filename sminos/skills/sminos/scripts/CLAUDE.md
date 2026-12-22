@@ -47,9 +47,11 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_rpc.py` — RPCs from members' devices: ordered checks, ledger, execution, outcomes.
 - `sminos_sheet.py` — the question sheet's record: its door, reader, step shell and `sheet` verbs.
 - `sminos_sheet_step.py` — the question sheet's state machine as a pure function.
+- `sminos_spawned.py` — `list --spawned --json`: the threads the calling session spawned (its spawn requests, and members whose origin names it), each with its member row's state and the latest say between the two; the threads mod's read.
 - `sminos_subagents.py` — `list --subagents`: each subagent's lifecycle from the bridge, else from disk.
 - `sminos_tasks.py` — the Task Board (`sminos task`): one store a machine under `$SMINOS_HOME/tasks/`, its door, its verbs and the start line. Its module docstring states the store's step and lock rules; read it before adding a writer. Its `keeps` is the three-day rule's exemption (D7), asked by `sweep_threads` and `end_by_rule`. Its `send` tells the asker through `sminos.board_notice_event` or the bridge's `tell`, its readers' `delivery_of` says what became of a notice from sminos's receipt, and its `hourly` is the daemon's duty for the store; the docstrings say when each runs.
 - `sminos_task_status.py` — the Task Board's per-session status `daemon run` keeps for the mods (`daemon/tasks-status/`, the events spec's M5): the answer `task status` prints, kept current from facts and deadlines, and its producer mark.
+- `sminos_threads_status.py` — each spawner's threads `daemon run` keeps for the threads mod (`daemon/threads-status/`, the events spec's M10): `list --spawned --json`'s answer from `sminos_spawned.rows`, kept current from facts and the mark's beat, and its producer mark.
 - `sminos_task_files.py` — the Task Board's files: the kinds, the copies beside the store, staging, a file's read and the hourly sweep, every reach beneath directory descriptors; its docstring states which lock each takes.
 - `sminos_task_links.py` — the Task Board's writer's reading: the links to files a text holds, held to `types/tasks/examples/links.json`, and the places and names never copied.
 - `sminos_threads.py` — lane A thread records, the lifecycle stamp, the membership reducer and its journal.

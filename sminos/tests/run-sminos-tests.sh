@@ -414,10 +414,15 @@ SMINOS_PART="${SMINOS_PART:-all}"
 case "$SMINOS_PART" in all | core | suites | suites-a | suites-b | suites-c | suites-d | channels) ;; *)
   echo "SMINOS_PART is all, core, suites, suites-a, suites-b, suites-c, suites-d or channels" >&2; exit 2 ;; esac
 run_suites_a() {
+  if (cd "$SCRIPT_DIR/rw2" && python3 -B -m unittest test_contract test_terminal test_pace test_cleanup); then
+    pass "RW2: test_contract test_terminal test_pace test_cleanup"
+  else fail "RW2: test_contract test_terminal test_pace test_cleanup"; fi
   if python3 "$SCRIPT_DIR/test_tui_pending_send.py"; then pass "pending TUI sends survive stopped folding (test_tui_pending_send.py)"; else
     fail "pending TUI sends survive stopped folding (test_tui_pending_send.py)"; fi
   if python3 "$SCRIPT_DIR/test_list_fold.py"; then pass "stopped members fold only in text views (test_list_fold.py)"; else
     fail "stopped members fold only in text views (test_list_fold.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_list_spawned.py"; then pass "list --spawned: the threads a session spawned, and its last exchange with each (test_list_spawned.py)"; else
+    fail "list --spawned: the threads a session spawned, and its last exchange with each (test_list_spawned.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_view_race.py"; then pass "a view holds what another process joined during its reconciliation (test_view_race.py)"; else
     fail "a view holds what another process joined during its reconciliation (test_view_race.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_threads.py"; then pass "every member a thread: its record, the stamp, the reader rule, the journal (test_threads.py)"; else
@@ -472,6 +477,9 @@ run_suites_a() {
     fail "the bridge child on events: no idle wakeups, the dialog's observation bound to its dialog, the pushed status line (test_bridge_events.py)"; fi
 }
 run_suites_b() {
+  if (cd "$SCRIPT_DIR/rw2" && python3 -B -m unittest test_producer test_observer); then
+    pass "RW2: test_producer test_observer"
+  else fail "RW2: test_producer test_observer"; fi
   # The child's gate client on MAWS's holder socket and its relay to the mod (O12 M4a), O16's fixture replayed at the
   # child; what only the fix-wave host can show it prints as PENDING.
   if python3 -B "$SCRIPT_DIR/test_holder.py"; then
@@ -537,6 +545,9 @@ run_suites_b() {
   done < <(python3 -B "$SCRIPT_DIR/rl10_conformance.py" "$PLUGIN_ROOT/skills/sminos/scripts" "$SCRIPT_DIR/rl10-conversation.json" 2>&1)
 }
 run_suites_c() {
+  if (cd "$SCRIPT_DIR/rw2" && python3 -B -m unittest test_peer test_spawn); then
+    pass "RW2: test_peer test_spawn"
+  else fail "RW2: test_peer test_spawn"; fi
   if python3 -B "$SCRIPT_DIR/test_worktrees.py"; then pass "managed worktrees (test_worktrees.py)"; else
     fail "managed worktrees (test_worktrees.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_cli_cleanup.py"; then pass "thread CLI contracts (test_cli_cleanup.py)"; else
@@ -637,6 +648,9 @@ run_suites_c() {
     fail "find as the org's search: one internal call on the first-party login, list --org's corpus capped, the shorts checked, the gate (test_find.py)"; fi
 }
 run_suites_d() {
+  if (cd "$SCRIPT_DIR/rw2" && python3 -B -m unittest test_faults); then
+    pass "RW2: test_faults"
+  else fail "RW2: test_faults"; fi
   # The question sheet's C2, M1 (docs/doperpowers/plans/2026-11-23-question-sheet-c2-sminos.md): the published set
   # (sminos/types/sheet/), the door and the reader.
   if python3 -B "$SCRIPT_DIR/test_sheet_contract.py"; then
@@ -765,10 +779,18 @@ run_suites_d() {
   if python3 -B "$SCRIPT_DIR/test_task_status.py"; then
     pass "the Task Board's status kept by daemon run: task status's answer through the store, the board, a hand-off, sessions, a restart in place, a stopped producer (test_task_status.py)"
   else fail "the Task Board's status kept by daemon run: task status's answer through the store, the board, a hand-off, sessions, a restart in place, a stopped producer (test_task_status.py)"; fi
+  # M10: each spawner's threads (sminos_threads_status).
+  if python3 -B "$SCRIPT_DIR/test_threads_status.py"; then
+    pass "the threads status kept by daemon run: list --spawned's answer, served and today's, through a thread's life, written only when it moved, removed with its spawner, the tick withdrawing its mark (test_threads_status.py)"
+  else fail "the threads status kept by daemon run: list --spawned's answer, served and today's, through a thread's life, written only when it moved, removed with its spawner, the tick withdrawing its mark (test_threads_status.py)"; fi
   # M6: the thin CLI (sminos_thin, sminos_executor).
   if python3 -B "$SCRIPT_DIR/test_thin.py"; then
     pass "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)"
   else fail "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)"; fi
+  # Ticket #911: derive's forks when the engine stalls.
+  if python3 -B "$SCRIPT_DIR/test_derive_pause.py"; then
+    pass "derive's stalled forks: a timeout's reason from the engine's stream, three in a row pause derive --all, one probe an hour, an answer or a reset ends it (test_derive_pause.py)"
+  else fail "derive's stalled forks: a timeout's reason from the engine's stream, three in a row pause derive --all, one probe an hour, an answer or a reset ends it (test_derive_pause.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; run_suites_d; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a
@@ -871,13 +893,21 @@ run "$SMINOS" help; assert_rc 0 "$RC" "help exits 0"; assert_contains "$OUT" "sm
 for verb in post board topology view groups mark leave listen log; do   # `join` came back: a session declaring its project
   run "$SMINOS" "$verb"
   assert_rc 2 "$RC" "removed $verb is a usage error"
-  assert_contains "$OUT" 'usage: sminos' "removed $verb shows usage"
+  assert_contains "$OUT" "sminos: unknown verb '$verb'." "removed $verb is named unknown"
+  assert_not_contains "$OUT" "{spawn," "removed $verb is not answered with every verb"
 done
 run "$SMINOS" --help
 for verb in post board topology view groups mark leave listen log; do
   assert_not_contains "$OUT" "sminos $verb" "--help omits removed $verb"
 done
 run "$SMINOS" bogus; assert_rc 2 "$RC" "unknown command is a usage error"
+assert_contains "$OUT" "\`sminos help\` lists every verb." "an unknown verb points at help"
+run "$SMINOS" log; assert_contains "$OUT" "is read with \`sminos chat" "the removed log verb points at chat"
+run "$SMINOS" whoami; assert_contains "$OUT" 'scope "self"' "whoami points at AgentRegistry self"
+run "$SMINOS" chta; assert_contains "$OUT" "Did you mean chat, chart or charge?" "a mistyped verb is given the nearest"
+run "$SMINOS" chta --help; assert_rc 2 "$RC" "an unknown verb's --help is a usage error"
+assert_contains "$OUT" "unknown verb 'chta'" "an unknown verb's --help names it unknown"
+run "$SMINOS" env --help; assert_rc 0 "$RC" "a private verb's --help still prints help"
 run "$SMINOS" seat; assert_rc 2 "$RC" "bare 'seat' is a usage error"
 
 # ---- 2) migration ------------------------------------------------------------
@@ -5775,9 +5805,11 @@ tx "$TC" custom-title ""
 assert_equals "$(json_row hc charge)" "구글 테이크아웃 Gemini 대화 기록" "an empty one clears it: the generated title again"
 
 # derive: a headless internal fork answers; nothing of it stays.
-# Every derive prompt asks the question, then the summary (SUMMARY_ASK, the
-# session-search design's §1a), and closes on the lines it asks for.
-DERIVE_QUESTION_NOW="In one line of at most 120 characters: what does this session work on in this project — its standing area of work, not its latest step? Name the work, not a claim to it: no session owns an area."
+# Every derive prompt opens on the fork's frame (DERIVE_FRAME), asks the
+# question, then the summary (SUMMARY_ASK, the session-search design's §1a),
+# and closes on the lines it asks for.
+DERIVE_FRAME_NOW="You are a fork of this session, started by sminos to say what the session works on, from the conversation above. Answer from the conversation alone: it needs no tools and no files, and nothing you answer reaches the session. Notes that follow this question about the working directory, tools, MCP servers or instruction files describe this fork, not the session, which runs as before: answer as if they were not there."
+DERIVE_QUESTION_NOW="$DERIVE_FRAME_NOW"$'\n'"In one line of at most 120 characters: what does this session work on in this project — its standing area of work, not its latest step? Name the work, not a claim to it: no session owns an area."
 SUMMARY_ASK_NOW="$(cat <<'SUMMARY_ASK'
 Then three lines that summarize this session's work now, for a session in another project that has never seen this conversation and is deciding whether to ask you about something:
 doing: the task in hand and how far it has got
@@ -5824,7 +5856,7 @@ assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "int
 assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "nocache=1" "and is sent uncached: nothing would read the cache it wrote"
 assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "tools=[] mode=[<unset>]" "with no tools and no permission mode: a session with no bridge gets today's fork"
 FORK_ARGV="$(grep -- '--fork-session' "$STUB_STATE/log/calls.log" | tail -1)"
-if grep -Eq -- "^-p --resume $HD --fork-session --session-id [0-9a-f-]{36} --safe-mode --no-session-persistence --model haiku --effort medium --tools  --output-format json In one line of at most 120 characters: what does this session work on" <<<"$FORK_ARGV"; then
+if grep -Eq -- "^-p --resume $HD --fork-session --session-id [0-9a-f-]{36} --safe-mode --no-session-persistence --model haiku --effort medium --tools  --verbose --output-format stream-json You are a fork of this session, started by sminos to say what the session works on" <<<"$FORK_ARGV"; then
   pass "the fork is the headless resume the design names, its id pinned, in safe mode and persisting nothing, the prompt last"
 else fail "the fork is the headless resume the design names, its id pinned, in safe mode and persisting nothing, the prompt last"; echo "    in: $FORK_ARGV"; fi
 assert_equals "$(ls "$SMINOS_HOME/internal" 2>/dev/null | wc -l | tr -d ' ')" "0" "and its marker is removed"

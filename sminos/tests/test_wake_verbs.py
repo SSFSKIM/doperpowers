@@ -30,6 +30,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import uuid as uuidlib
 from unittest import mock
@@ -323,6 +325,13 @@ def inboxed(text):
                        "body": text},
             "message": {"role": "user", "content": "Another Claude session sent a message:\n<cross-session-message "
                         "from-name=\"sminos bridge\">\n%s\n</cross-session-message>\n\n%s" % (text, PEER_GUIDANCE)}}
+
+
+def queued_command(text, origin):
+    """A push that reaches a session mid-turn: the engine's queued command, an attachment row (2.1.348)."""
+    return {"type": "attachment", "attachment": {
+        "type": "queued_command", "commandMode": "prompt", "isMeta": True, "origin": origin,
+        "prompt": "<cross-session-message from-name=\"bee\">\n%s\n</cross-session-message>" % text}}
 
 
 def typed(text):
@@ -859,7 +868,7 @@ class Round4(Verbs):
     def unseen(self, alias):
         """What a sender is told of its message another delivery settled with no frame of it seen in the
         conversation."""
-        return "settled by another delivery, which could not be confirmed to have reached %s" % alias
+        return sminos.SETTLED_UNSEEN % alias
 
     def test_a_message_the_daemon_delivered_first_is_said_delivered_not_owed(self):
         for argv in (("send", "--session", "{sid}", "{short}", "taken first"), ("say", "@{short} taken first")):
@@ -901,7 +910,7 @@ class Round4(Verbs):
                 code, out = self.say("@all for the live alone")
             self.assertEqual(code, 0, out)
             [said] = self.shown(out, sid)
-            self.assertIn("settled by another delivery, which could not be confirmed to have reached", said)
+            self.assertIn(self.unseen(alias), said)
             self.assertNotIn("delivered", said)
             self.assertNotIn("sent", said)
             self.assertEqual(self.resumes(sid), [], "nothing woken")
@@ -1106,6 +1115,16 @@ class FrameBoundaries(Verbs):
                 ("appended by the bridge", appended(frame), True),
                 ("submitted by the bridge", submitted(frame), True),
                 ("given to the supervisor", supervised(frame), True),
+                ("queued mid-turn", queued_command(frame, {"kind": "peer", "name": "bee", "body": frame}), True),
+                ("queued mid-turn with no body", queued_command(frame, {"kind": "peer", "name": "bee"}), True),
+                ("typed and queued mid-turn", {"type": "attachment", "attachment": {
+                    "type": "queued_command", "prompt": frame, "origin": {"kind": "human"}}}, False),
+                ("queued mid-turn with no origin", {"type": "attachment", "attachment": {
+                    "type": "queued_command", "prompt": frame}}, False),
+                ("quoted in a queued command", queued_command(quote, {"kind": "peer", "name": "bee", "body": quote}),
+                 False),
+                ("another kind of attachment", {"type": "attachment", "attachment": {
+                    "type": "edited_text_file", "prompt": frame, "origin": {"kind": "peer", "body": frame}}}, False),
                 ("pasted bare into a typed prompt", typed(frame), False),
                 ("pasted bare and queued behind a turn", queued(frame), False),
                 ("in a row that names no origin", prompt("auto", frame), False),
@@ -1161,6 +1180,85 @@ class FrameBoundaries(Verbs):
             code, out = self.cli("say", "--here", "to every one here")
         self.assertEqual(code, 0, out)
         self.assertEqual(at_append, [(st.st_dev, st.st_ino, st.st_size)], "noted where it ended, before the append")
+
+
+class SettledRelook(Verbs):
+    """A settlement can come before the engine writes the frame's row: settled_words looks again until the call's
+    one window ends, shared by every recipient of the call, and a frame already there costs no wait."""
+
+    chat, noted, append = Round5.chat, Round5.noted, Round5.append
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(sminos, "SETTLE_LOOK_S", 0.6)
+        p.start()
+        self.addCleanup(p.stop)
+        sminos._SETTLE_BY[0] = None   # each test a call of its own, as main starts one
+        self.addCleanup(sminos._SETTLE_BY.__setitem__, 0, None)
+
+    def frame(self, e):
+        return inboxed(sminos.compose_chat_frame(self.p.name, sminos.event_ref(e), "bee", "@you", 0, e["text"]))
+
+    def test_a_frame_written_after_the_settlement_is_found_and_one_already_there_costs_no_wait(self):
+        tid, sid = self.human_thread()
+        e = self.chat("testhost/%s" % uuidlib.uuid4(), 3, "the words")
+        self.noted(sid, [e])
+        with open(sminos.transcript_now(sid), "a") as f:
+            f.write(json.dumps(self.frame(e)) + "\n")
+        t = time.monotonic()
+        self.assertEqual(sminos.settled_words(self.p, sid, e, "x"), (True, sminos.DELIVERED_ELSEWHERE))
+        self.assertLess(time.monotonic() - t, 0.3, "no wait for a frame already there")
+        later = self.chat("testhost/%s" % uuidlib.uuid4(), 4, "later words")
+        self.noted(sid, [later])
+        timer = threading.Timer(0.2, lambda: open(sminos.transcript_now(sid), "a").write(
+            json.dumps(self.frame(later)) + "\n"))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        self.assertEqual(sminos.settled_words(self.p, sid, later, "x"), (True, sminos.DELIVERED_ELSEWHERE))
+
+    def test_every_recipient_of_a_call_shares_one_window(self):
+        sids = [self.human_thread()[1] for _ in range(3)]
+        e = self.chat("testhost/%s" % uuidlib.uuid4(), 5, "never pushed")
+        self.noted(sids[0], [e])
+        sminos.note_transcripts(sids)
+        t = time.monotonic()
+        for sid in sids:
+            self.assertEqual(sminos.settled_words(self.p, sid, e, "x"), (False, sminos.SETTLED_UNSEEN % "x"))
+        sminos.note_transcripts(sids[1:])   # another group of the same call, noted again before its appends
+        for sid in sids:
+            self.assertEqual(sminos.settled_words(self.p, sid, e, "x"), (False, sminos.SETTLED_UNSEEN % "x"))
+        took = time.monotonic() - t
+        self.assertGreaterEqual(took, 0.6)
+        self.assertLess(took, 1.2, "one window for the call, not one per recipient or group")
+        with mock.patch.object(sminos, "build_parser", side_effect=SystemExit(0)), \
+                mock.patch.object(sminos, "_PARSER", []):
+            with self.assertRaises(SystemExit):
+                sminos.main(["say", "x"])
+        t = time.monotonic()
+        sminos.settled_words(self.p, sids[0], e, "x")
+        self.assertGreaterEqual(time.monotonic() - t, 0.6, "the next call gets a window of its own")
+
+    def test_a_late_frame_another_event_could_show_since_confirms_nothing(self):
+        """The probe is read off the log before the wait: a later event of another stream with the same reference
+        and words makes the frame one that cannot be told from the other's."""
+        tid, sid = self.human_thread()
+        writer = "testhost/%s" % uuidlib.uuid4()
+        a = self.chat(writer + "~" + "a" * 16, 1, "same words")
+        b = self.chat(writer + "~" + "b" * 16, 1, "same words")
+        events = [a]
+        self.noted(sid)
+        log = mock.patch.object(sminos, "log_read", lambda project, *x, **k: list(events))
+        log.start()
+        self.addCleanup(log.stop)
+
+        def later():
+            events.append(b)
+            with open(sminos.transcript_now(sid), "a") as f:
+                f.write(json.dumps(self.frame(b)) + "\n")
+        timer = threading.Timer(0.2, later)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        self.assertEqual(sminos.settled_words(self.p, sid, a, "x"), (False, sminos.SETTLED_UNSEEN % "x"))
 
 
 class WakePayload(unittest.TestCase):

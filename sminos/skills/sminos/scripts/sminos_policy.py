@@ -147,12 +147,14 @@ def plugin_installs():
     """Where the engine installs plugins on this machine: `plugins/` of the
     default config dir and of each config dir a session's hook recorded,
     each as written and as it resolves (a `plugins` that is a link
-    included). Resolved once for a set of dirs: asked on every tick."""
+    included). Resolved once for a set of dirs: asked on every tick. A
+    root in a protected folder (sminos.withheld) is not resolved: it is held
+    as written alone."""
     dirs = tuple(sorted({sminos.config_dir({})} | {d for d in sminos.recorded_config_dirs().values() if d}))
     held = _INSTALLS.get(dirs)
     if held is None:
         roots = [os.path.join(os.path.abspath(d), "plugins") for d in dirs]
-        held = list(dict.fromkeys(roots + [os.path.realpath(r) for r in roots]))
+        held = list(dict.fromkeys(roots + [os.path.realpath(r) for r in roots if not sminos.withheld(r)]))
         _INSTALLS.clear()
         _INSTALLS[dirs] = held
     return held
@@ -162,6 +164,27 @@ def under_any(path, roots):
     """Whether `path`, as given (the caller resolves it where it holds the
     resolved form), is one of `roots` or beneath one."""
     return any(path == r or path.startswith(r + os.sep) for r in roots)
+
+
+def plugin_install(path):
+    """Whether `path`, as written, is under an engine config dir's
+    `plugins/` on this machine (plugin_installs, which holds each root as
+    written and as it resolves): never a checkout (known_checkouts says
+    why), so never a declared location either (sminos.declared_here).
+    Reads no file system: the path may be in a protected folder
+    (sminos.read_refused), and a declared location's is already canonical."""
+    return under_any(os.path.abspath(path), plugin_installs())
+
+
+def install_shaped(path):
+    """Whether another machine's `path` is under an engine config dir's
+    `plugins/` as engines lay one out by default (`.claude/plugins/…`), or
+    under one of this machine's (plugin_install's roots, as written): what
+    this machine can tell of another's installs from a path alone, for a
+    location that machine's directory record still lists (ListEnv)."""
+    parts = os.path.normpath(path).split(os.sep)
+    return any(a == ".claude" and b == "plugins" for a, b in zip(parts, parts[1:])) \
+        or under_any(os.path.normpath(path), plugin_installs())
 
 
 def known_checkouts(project, here=None, *, safe=None):

@@ -134,7 +134,7 @@ class Rig(tw.WordsRig):
     def assert_left_to_the_endpoint(self, out, line="the endpoint decides its delivery"):
         """The verb pushed nothing: it says the endpoint decides, or, when the uplink on the projection had the
         event asked and settled before the verb looked again, that another delivery settled it."""
-        self.assertTrue(line in out or "settled by another delivery" in out, out)
+        self.assertTrue(line in out or "taken by another delivery" in out, out)
 
     def corrupt(self, sid):
         """The session's record file made unreadable; restore() puts it back."""

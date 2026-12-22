@@ -13,7 +13,7 @@ members, and the owner may name a lead (`sminos channel lead`), the thread a
 person's untagged post there goes to.
 The plugin carries the `sminos` CLI (on every session's PATH, from its `bin/`) and skill, the shell hooks that join a
 session to its project and record what it sent its human, and the function
-hooks (mods) that make a session reachable from outside it: the bridge, the dedicated thread/messaging tools (`SpawnThread`, `MessageAgent`, `AgentRegistry`, `ListEnv`, `SearchThreads`, `StopThread`), the
+hooks (mods) that make a session reachable from outside it: the bridge, the dedicated thread/messaging tools (`SpawnThread`, `MessageAgent`, `AgentRegistry`, `ListEnv`, `SearchThreads`, `StopThread`), the threads a session spawned shown to its person (a line above the prompt, `/threads`), the
 async question tool `mcp__sminos__AskUserQuestion` (or, with
 `SMINOS_QUESTION_SHEET` on and a surface to answer on, the session's
 question sheet: up to twenty questions a call, revised and withdrawn,
@@ -64,14 +64,14 @@ The mods load only where `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set.
 
 ## Where things are
 
-- [`skills/sminos/SKILL.md`](skills/sminos/SKILL.md) — what a member does:
-  find, message and reach the other sessions, in its project and its
-  channels, spawn and retire them.
+- [`skills/sminos/SKILL.md`](skills/sminos/SKILL.md) — what the tools and
+  the session-start text leave out: a thread's lifecycle, held messages,
+  reach, refused remote spawns, and the CLI-only verbs.
 - [`skills/sminos/references/setup.md`](skills/sminos/references/setup.md) —
   a machine's one-time work: a project and its mirror, its place at the desk
   hub, the daemon, the policy.
 - [`hooks/mods/README.md`](hooks/mods/README.md) — the bridge, the ask, the
-  question sheet, the task board's side, the address, the name and the backtick guard, and the contract other plugins read
+  question sheet, the task board's side, the spawned threads' view, the address, the name and the backtick guard, and the contract other plugins read
   ([`types/sminos.d.ts`](types/sminos.d.ts)).
 - [`skills/sminos/scripts/sminos_tasks.py`](skills/sminos/scripts/sminos_tasks.py) — the task board: its
   store, its door (the human's acts, `sminos task act`) and its notice, each stated in its docstrings, with its
