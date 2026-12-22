@@ -67,6 +67,7 @@ Shell hooks run everywhere. The function hooks (mods) load only under `CLAUDE_CO
 | workflow relay | `mcp__doperpowers__workflow`: a background subagent's Workflow call, which the main session runs for it, with the run's result returned to the subagent |
 | resume-agent | `/resume-agent`: lists and resumes user-stopped subagents from their intact transcripts, keeping `SendMessage` and child-agent report routing working |
 | reload | Applies a plugin update another process installed to the running session once it is idle |
+| restored-skills | After a compaction, the doperpowers skills invoked earlier come back with the installed version's text, not the version first invoked |
 | fork guard | Keeps the read-only question forks the session manager asks through read-only |
 
 ## doperpowers: output style
