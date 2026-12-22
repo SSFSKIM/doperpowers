@@ -281,8 +281,7 @@ describe("an unsettled fork's passes (N11, N13)", () => {
     await far.classicStart('fork')
     await far.start()
     await far.elapse(600_000)
-    // The choice's one probe for the surfaces (the setting's default, on), and no pass.
-    expect(far.runs()).toEqual([`sheet probe --session ${S1} --cwd /work`])
+    expect(far.runs()).toEqual([])
   })
 
   test("a late pass's start adopts or does nothing (N11): held back since its probe, it changes nothing and the schedule goes on probing", async () => {

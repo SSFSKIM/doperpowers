@@ -51,12 +51,12 @@ describe('the start choice, at session.start (I8)', () => {
     expect(h.runs()).toEqual([])
   })
 
-  test("C7: with no setting given, a surface alive is the sheet; with none alive, today's tool after the one probe", async () => {
+  test("with no setting given, today's tool though a surface is alive, and no process; opted in with none alive, today's tool after the one probe", async () => {
     const h = harness({ probe: ALIVE })
     await h.start()
-    expect(h.kept.get('sminos.sheet')).toEqual({ shape: 1, choice: 'sheet', runner: 'terminal', session: S1 })
-    expect(h.registered().map((r) => r.inputSchema)).toEqual([INPUT_SCHEMA])
-    const none = harness()
+    expect((h.kept.get('sminos.sheet') as { choice: string }).choice).toBe('today')
+    expect(h.runs()).toEqual([])
+    const none = harness({ env: SHEET_ON })
     await none.start()
     expect((none.kept.get('sminos.sheet') as { choice: string }).choice).toBe('today')
     expect(none.runs()).toEqual([`sheet probe --session ${S1} --cwd /work`])
