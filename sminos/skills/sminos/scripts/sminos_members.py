@@ -971,6 +971,8 @@ class Logs:
         if p is None:
             return False
         here = installation()
+        if sminos.carried_entries(record):
+            return True
         for path in p.to_files.get(sid) or ():
             c = p.cursors.get(path)
             for w, refs in ((c.to.get(sid) or {}).items() if c is not None else ()):
@@ -1045,12 +1047,12 @@ class Logs:
         p.lineage = (p.gen, out)
         return out
 
-    def delivery(self, home, sid=None):
+    def delivery(self, home, sid=None, sources=()):
         """A Delivery: what a delivery to `sid` in the project reads of its
         log (Delivery's docstring), taken on the owner thread; with no
         `sid`, every recipient's (addressees)."""
         p = self.projects.get(os.path.abspath(home))
-        return Delivery(p, sid)
+        return Delivery(p, sid, sources)
 
 
 class Delivery:
@@ -1063,10 +1065,10 @@ class Delivery:
     back is not the event indexed (the file moved since): the caller reads
     the whole log instead."""
 
-    def __init__(self, p, sid=None):
+    def __init__(self, p, sid=None, sources=()):
         self.home = p.home if p is not None else None
         cursors = dict(p.cursors) if p is not None else {}
-        sids = [sid] if sid is not None else (list(p.to_files) if p is not None else [])
+        sids = [sid, *sources] if sid is not None else (list(p.to_files) if p is not None else [])
         self.to = {}
         for s in sids:
             refs = []
@@ -1103,6 +1105,17 @@ class Delivery:
                 (rank, w, seq, path, off)
                 for rank, seq, off in r.above(settled, here)
                 if not own or seq in r.self_owed)
+        # A transferred position still lives at the original recipient's
+        # offset. Never replay that recipient's history or manufacture an event.
+        for (w, seq), source in sminos.carried_entries(record).items():
+            for path, named, r in self.to.get(source, ()):
+                if named == w:
+                    j = bisect.bisect_left(r.seqs, seq)
+                    if j < len(r.seqs) and r.seqs[j] == seq and r.bound(j, here):
+                        by_writer.setdefault(w, []).append((r.ranks[j], w, seq, path, r.offs[j]))
+                        break
+            else:
+                return None   # the delivery snapshot predates this carry
         # Each writer's in its seq order (a writer split over two files, its clock gone back, ranks them apart),
         # the writers merged by their heads' ranks, as the log's merge takes them.
         streams = [sorted(xs, key=lambda x: x[2]) for xs in by_writer.values()]
@@ -1184,7 +1197,12 @@ class ProjectedLog:
     def for_delivery(self, sid):
         """What deliver_next reads of this log for `sid` (DeliveryLog),
         taken here, on the owner thread, for any thread to read."""
-        return DeliveryLog(self.project, self.logs.delivery(self.home, sid))
+        previous, sources = self.logs.lineage(self.home)[0], set()
+        cur = sid
+        while cur in previous and previous[cur] not in sources:
+            cur = previous[cur]
+            sources.add(cur)
+        return DeliveryLog(self.project, self.logs.delivery(self.home, sid, sources))
 
 
 class AddressedMap:

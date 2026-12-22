@@ -21,9 +21,8 @@
 #   its project on mac; held and nobody live: 3, then 4, then the
 #   `--in` note under vm's plain writer, which a session that joins later
 #   reads in `sminos chat`.
-# - The accepted limit: a notice vm writes before it has read a hand-off
-#   names the session the thread left: pushed to nobody, no process started,
-#   and in the current session's next `sminos chat`.
+# - A notice vm writes before it has read a hand-off names the session
+#   the thread left. It is pushed to the job once, starting no process.
 #
 # Two real sminos homes, each cut over to its own endpoint_standin.py and
 # running its daemon (rl10-machines.sh), what one endpoint took reaching the
@@ -420,7 +419,7 @@ run_in "$Q2" env CLAUDE_CODE_SESSION_ID="$J1" "$SMINOS" chat
 assert_contains "$OUT" "devcloud on vm: idle (the note)" "a session that joins later reads it in chat"
 assert_contains "$(grep -F "idle (the note)" <<<"$OUT")" " devcloud@vm" "from devcloud@vm"
 
-# ---- the accepted limit ---------------------------------------------------------------------
+# ---- a late import      ---------------------------------------------------------------------
 echo "a notice vm writes before it read the hand-off:"
 rl10_as mac mac
 U1=5f000001-0000-4000-8000-0000000000f1
@@ -444,7 +443,7 @@ rl10_as mac mac
 if until_true relayed has_event "$PP" "lagging"; then pass "the lagging notice reaches mac"; else
   fail "the lagging notice reaches mac: no relay brought it within the bound"; fi
 for _ in 1 2 3; do relayed run_in "$P" "$SMINOS" daemon tick; done
-assert_not_contains "$(received u2)" "lagging" "pushed to no session: not to U2"
+assert_equals "$(received u2 | grep -cF "lagging" || :)" 1 "pushed to the job once"
 assert_equals "$(launches)" "$before" "and no process started"
 run_in "$P" env CLAUDE_CODE_SESSION_ID="$U2" "$SMINOS" chat
 assert_contains "$OUT" "devcloud on vm: lagging" "in U2's next sminos chat"

@@ -1054,7 +1054,7 @@ def deliver_owed(project, view):
         sminos.daemon_log("delivery: what is owed to closed sessions of %s could not be reported: %s" % (
             project.name, e))
     total, reached = 0, []
-    to = sminos.addressees(view.events)
+    to = sminos.delivery_addressees(project, view.events)
     present = set()
     for m in view.members:
         if not (m.local and m.session) or m.session not in to:
@@ -4016,7 +4016,7 @@ def member_owed(project, out, failed):
     outcomes = sminos.sibling_module("sminos_outcomes")
     events = sminos.log_read(project)
     info = sminos._projection(events)
-    to = sminos.addressees(events)
+    to = sminos.delivery_addressees(project, events)
     closed = outcomes.closed_sessions(types.SimpleNamespace(info=info))
     cut, gone = rl10.cut_over(), []
     for sid, r in sorted(info.items()):
