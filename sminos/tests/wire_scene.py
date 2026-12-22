@@ -39,7 +39,6 @@ sys.path.insert(0, SCRIPTS)
 import sminos  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
-import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 
 CRED = {"org": ORG, "hub": "http://127.0.0.1:9", "machine": MACHINE, "key": None}
 sminos.write_json(rl10.identity_path(), {"org": ORG, "hub": CRED["hub"], "name": MACHINE, "former": {},
@@ -89,16 +88,44 @@ try:
         def close(self):
             pass
 
-    link = fed_link.link(CRED, {})
+    if hasattr(uplink.Link, "react"):
+        # The uplink on the projection: a feed of its own (no provider here, as in fed_link.py, which this file
+        # cannot import: its scripts are argv's), each turn what daemon run reconciles reconciled, the feed caught
+        # up and one whole react.
+        import threading
+        import uuid
+        import sminos_feed as feed_mod
+        feed = feed_mod.Feed()
+        feed_mod.connect(feed, wait=0)
+        link = uplink.Link(CRED, {}, transport=mock.Mock(number=1), feed=feed, words_index=feed.source.p.logs)
+
+        def tick():
+            sminos.forget_caches()
+            for p in sminos.known_logs():
+                if not sminos.is_channel_id(p.id):
+                    sminos.reconcile(p)
+            sminos.forget_caches()
+            proj, token, seen = feed.source.p, uuid.uuid4().hex, threading.Event()
+            owner = proj.owner
+            proj.owner = lambda item: (item[:2] == ("barrier", token) and seen.set(), owner(item))
+            proj.barrier(token)
+            seen.wait(30)
+            proj.owner = owner
+            feed.source.backstop()
+            link.next_backstop = 0.0
+            link.react()
+    else:
+        # The merge base's polling uplink.
+        link = uplink.Link(CRED, {}, transport=mock.Mock(number=1))
+
+        def tick():
+            sminos.forget_caches()
+            link.next_scan = link.next_upload = link.next_words = link.next_member_read = 0.0
+            link.words_due = True
+            link.tick()
     link.generation = 1
     link.log_lane = link.session_lane = Lane()
     link.reach = True
-
-    def tick():
-        sminos.forget_caches()
-        link.next_scan = link.next_upload = link.next_words = link.next_member_read = 0.0
-        link.words_due = True
-        link.tick()
 
     def say(sid, *argv):
         env = dict(os.environ, **({"CLAUDE_CODE_SESSION_ID": sid} if sid else {}))
@@ -134,6 +161,8 @@ try:
             out["inboxes"][name] = [json.loads(line)["message"]["content"] for line in f if line.strip()]
     print(json.dumps(out, sort_keys=True, ensure_ascii=False))
 finally:
+    if "feed" in globals():
+        feed.close()
     for p in procs:
         p.kill()
         p.wait()

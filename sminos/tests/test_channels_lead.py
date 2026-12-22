@@ -736,10 +736,9 @@ class Post(Lead):
         return link
 
     def ask_pass(self, link):
-        """One tick's passes as Link.tick runs them: the members the plane reads, the upload pass (an own post is
-        asked about only once it has gone up), then the words pass."""
+        """One react's passes: the members as the feed gives them, the upload pass (an own post is asked about only
+        once it has gone up), then the words pass."""
         sminos.forget_caches()
-        link.next_member_read = 0.0
         fed_link.members(link)
         sminos.forget_caches()
         link.upload(link.logs[DESK])

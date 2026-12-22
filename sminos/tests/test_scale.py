@@ -52,6 +52,7 @@ write_identity(SH, MACHINE, org=ORG)   # cut over: enrolled in ORG, its own proj
 
 daemon = sminos.daemon_module()
 uplink = sminos.sibling_module("sminos_uplink")
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 SLEEPERS = []
 PROCS = {}
 
@@ -477,10 +478,11 @@ class HotLooksOnRl10(unittest.TestCase):
 
 
 class QuietReads(unittest.TestCase):
-    """The session plane reads a project's members again at MEMBERS_EVERY
-    only once what that read draws on moved (Plane.stale): its log, the
-    seats, its members' engine and session records; every project when a
-    session came or went, and at MEMBERS_WHOLE."""
+    """The projection computes a project's rows (its members, as the uplink
+    publishes them) again only once what they draw on moved: its log, its
+    members' engine records; every project at a whole pass (the backstop).
+    The rows of a standalone feed, as the uplink's own projection keeps them
+    (sminos_feed.Local, Producer._project)."""
 
     def setUp(self):
         pid = str(uuid.uuid4())
@@ -488,20 +490,26 @@ class QuietReads(unittest.TestCase):
         self.project = sminos.known_project(pid)
         self.sid = live_session(self.root)
         quietly(daemon.tick_all)   # joins it
-        self.plane = sminos.sibling_module("sminos_plane").Plane(MACHINE, lambda: None)
-        self.addCleanup(self.plane.close)
-        self.projects = {pid: self.project}
-        self.plane.tick(self.projects)
-        self.assertIn(self.sid, self.plane.members[pid], "the first read: its live member")
+        self.feed = fed_link.feed()
+        self.addCleanup(self.feed.close)
+        self.local = self.feed.source
+        self.reads()
+        self.assertIn(self.sid, (self.feed.rows.get(pid) or {}).get("members", {}), "the first read: its live member")
 
     def reads(self, whole=False):
-        """How many projects the plane reads at its next look (MEMBERS_EVERY gone by; `whole`, MEMBERS_WHOLE too)."""
-        self.plane.next_scan = self.plane.next_members = 0.0
-        if whole:
-            self.plane.next_whole = 0.0
-        with mock.patch.object(self.plane, "refresh", wraps=self.plane.refresh) as refresh:
-            self.plane.tick(self.projects)
-        return refresh.call_count
+        """The projects whose rows the feed's next step computes, once what was written is noted (`whole`: the
+        backstop's pass)."""
+        fed_link.caught_up(self.feed)
+        computed = []
+        real = self.local.producer._project
+        with mock.patch.object(self.local.producer, "_project",
+                               side_effect=lambda pid: computed.append(pid) or real(pid)):
+            if whole:
+                self.local.backstop()
+            else:
+                self.local.step()
+        self.feed.take()
+        return computed.count(self.project.id)
 
     def test_an_unmoved_project_is_not_read_again(self):
         self.assertEqual(self.reads(), 0)
@@ -523,7 +531,7 @@ class QuietReads(unittest.TestCase):
         write(path, rec)
         self.assertEqual(self.reads(), 1)
 
-    def test_every_project_is_read_at_members_whole(self):
+    def test_every_project_is_read_at_the_backstop(self):
         self.assertEqual(self.reads(), 0)
         self.assertEqual(self.reads(whole=True), 1)
 
@@ -893,12 +901,13 @@ class QuietMirror(unittest.TestCase):
 
 
 class CheckoutsFromTheReadOnRl10(unittest.TestCase):
-    """Machine presence takes a project's checkouts from the plane's last
-    read of who joined it from here (Plane.here). The scan that draws them
-    comes before the plane's tick, so a draw at CHECKOUTS_EVERY can precede
-    the read that finds a session's new directory: they are drawn again once
-    the plane's read moved them, at the next scan — the checkouts posted, and
-    whether the project is held or followed."""
+    """Machine presence takes a project's checkouts from the feed's rows of
+    who joined it from here (Plane.here). A draw at CHECKOUTS_EVERY can
+    precede the rows that find a session's new directory: they are drawn
+    again once the rows moved them, at the next look — the checkouts posted,
+    and whether the project is held or followed."""
+
+    LOOK = 2.0   # s between two of the uplink's looks at the machine's presence (a react's)
 
     class Lane:
         def __init__(self):
@@ -943,7 +952,7 @@ class CheckoutsFromTheReadOnRl10(unittest.TestCase):
         return pid, root, dirs
 
     def scan(self, pid, now, here):
-        """What the scan at `now` posts, the plane's last read having found `here` ({session: cwd})."""
+        """What the look at `now` posts, the feed's rows having found `here` ({session: cwd})."""
         self.link.plane.here[pid] = here
         self.link.machine_presence(now)
         return self.link.log_lane.take()
@@ -961,21 +970,21 @@ class CheckoutsFromTheReadOnRl10(unittest.TestCase):
         self.assertEqual(self.posted(self.scan(pid, now, {self.sid: w1})),
                          [("hello", False, None), ("session", False, [root, w1])])
         # The session moved to w2 and the daemon appended its `joined`; the
-        # deadline's scan comes before the plane read it.
+        # deadline's look comes before the feed's rows have it.
         self.assertEqual(self.scan(pid, now + uplink.CHECKOUTS_EVERY, {self.sid: w1}), [])
-        self.assertEqual(self.posted(self.scan(pid, now + uplink.CHECKOUTS_EVERY + uplink.SCAN_EVERY,
+        self.assertEqual(self.posted(self.scan(pid, now + uplink.CHECKOUTS_EVERY + self.LOOK,
                                                {self.sid: w2})),
-                         [("session", False, [root, w2])], "at the next scan, not at the next deadline")
-        self.assertEqual(self.scan(pid, now + uplink.CHECKOUTS_EVERY + 2 * uplink.SCAN_EVERY, {self.sid: w2}), [])
+                         [("session", False, [root, w2])], "at the next look, not at the next deadline")
+        self.assertEqual(self.scan(pid, now + uplink.CHECKOUTS_EVERY + 2 * self.LOOK, {self.sid: w2}), [])
 
     def test_a_followed_project_is_held_at_the_scan_after_the_read(self):
         """A session that joined from a directory of the project and ended
-        between two of the plane's reads leaves no member, only its
+        between two of the feed's rows leaves no member, only its
         directory: a checkout, so the project is held."""
         pid, _, (w1, _) = self.opened(root_here=False)
         now = 1000.0
         self.assertEqual(self.posted(self.scan(pid, now, {})), [("hello", True, None)])
-        self.assertEqual(self.posted(self.scan(pid, now + uplink.SCAN_EVERY, {self.sid: w1})),
+        self.assertEqual(self.posted(self.scan(pid, now + self.LOOK, {self.sid: w1})),
                          [("hello", False, None), ("session", False, [w1])])
         self.assertTrue(self.link.holds(pid))
 

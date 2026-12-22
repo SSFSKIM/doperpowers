@@ -706,10 +706,9 @@ class Asks(Requests, T1.Sessions):
         return link
 
     def ask_pass(self, link):
-        """One tick's ask pass, as Link.tick runs it: the members the plane reads (Link.members, a reconciling read,
-        due now), then the words pass. The ask itself reads frames as they are (C1)."""
+        """One react's ask pass: the members as the feed gives them (what daemon run reconciles, reconciled), then
+        the words pass. The ask itself reads frames as they are (C1)."""
         sminos.forget_caches()
-        link.next_member_read = 0.0
         fed_link.members(link)
         sminos.forget_caches()
         link.ask_words({})
@@ -961,12 +960,11 @@ class Asks(Requests, T1.Sessions):
 
     def test_an_import_of_a_channels_log_marks_the_ask_pass_due_and_nudges_the_daemon(self):
         link = self.link()
-        link.words_due = False
         before = daemon.nudged_at()
         time.sleep(0.01)
         link.imported[DESK] = link.logs[DESK]
         link.deliver_imports()
-        self.assertTrue(link.words_due)
+        self.assertIn(DESK, link.want.words, "its words asked at the next react")
         self.assertNotEqual(daemon.nudged_at(), before)
 
     def test_the_hub_withheld_it_is_read_at_the_requester(self):
@@ -1120,7 +1118,7 @@ class Asks(Requests, T1.Sessions):
             fcntl.flock(held, fcntl.LOCK_UN)
         self.assertLess(took, 0.5, "the receive loop waited on the store's lock")
         self.assertEqual(self.held(tid), [], "nothing carried on the receive loop")
-        self.assertTrue(link.words_due, "the next pass is due, to use the word")
+        self.assertIn(DESK, link.want.words, "the next react's words pass is due, to use the word")
         self.ask_pass(link)
         self.assertEqual(self.held(tid), [DESK], "the pass carried it out on the word")
         self.assertEqual(len(self.asks(link)), 1, "not asked again")
@@ -1834,7 +1832,6 @@ class Messages(Delivering):
         """One tick's ask pass, as Link.tick runs it: the members the plane reads, then the words pass. The time it
         took."""
         sminos.forget_caches()
-        link.next_member_read = 0.0
         fed_link.members(link)
         sminos.forget_caches()
         at = time.monotonic()
@@ -2246,7 +2243,6 @@ class Messages(Delivering):
             "from": "speaker", "to": [{"session": sid, "alias": "a", "thread": tid}], "text": "said before a move",
             "thread": stid})
         sminos.forget_caches()
-        link.next_member_read = 0.0
         fed_link.members(link)
         link.upload(hl)
         self.assertTrue(any(x["seq"] == e["seq"] for f in link.log_lane.sent if f.get("t") == "events"
@@ -2537,7 +2533,6 @@ class Messages(Delivering):
             link.upload(hl)
             self.assertLess(time.monotonic() - at, 1.0)
         self.assertEqual([f for f in link.log_lane.sent if f.get("t") == "events"], [], "the frame waits")
-        link.next_member_read = 0.0
         fed_link.members(link)
         link.upload(hl)
         sent = link.log_lane.sent

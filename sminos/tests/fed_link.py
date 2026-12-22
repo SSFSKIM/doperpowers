@@ -72,8 +72,9 @@ def link(cred, logs=None, transport=None, **kw):
 
 
 def caught_up(link_, timeout=30.0):
-    """Every hint the kernel held at this call read and routed by the link's projection (Projection.barrier)."""
-    p = link_.feed.source.p
+    """Every hint the kernel held at this call read and routed by the link's projection (Projection.barrier); a
+    standalone feed's, given the feed."""
+    p = getattr(link_, "feed", link_).source.p
     token, seen = uuid.uuid4().hex, threading.Event()
     owner = p.owner
 
