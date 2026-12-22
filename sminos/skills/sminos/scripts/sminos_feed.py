@@ -449,9 +449,8 @@ def peer_uid(conn):
 
 class Server:
     """`daemon/feed.sock`, made by `daemon run` before its uplink starts
-    (bind), served once a producer is attached (attach) and ready, refused
-    when none will be (refuse: the loop fell back to the tick). One thread
-    accepts; each subscriber has one thread that reads its asks and one that
+    (bind), served once a producer is attached (attach) and ready. One
+    thread accepts; each subscriber has one thread that reads its asks and one that
     writes its queue. `on_sync(sub, id, project)` is called on the reading
     thread for each `sync` (the loop takes it on its own thread)."""
 
@@ -460,7 +459,6 @@ class Server:
         self.sock = None
         self.producer = None
         self.on_sync = None
-        self.refused = None
         self.attached = threading.Event()
         self.closing = False
         self.conns = set()
@@ -489,10 +487,6 @@ class Server:
 
     def attach(self, producer, on_sync):
         self.producer, self.on_sync = producer, on_sync
-        self.attached.set()
-
-    def refuse(self, why):
-        self.refused = why
         self.attached.set()
 
     def close(self):
@@ -551,8 +545,8 @@ class Server:
             self.attached.wait()
             if self.closing:
                 return
-            if self.refused is not None or self.producer is None:
-                self._send(conn, {"t": "refused", "why": self.refused or "no projection"})
+            if self.producer is None:
+                self._send(conn, {"t": "refused", "why": "no projection"})
                 return
             while not self.producer.ready.wait(1.0):
                 if self.closing:

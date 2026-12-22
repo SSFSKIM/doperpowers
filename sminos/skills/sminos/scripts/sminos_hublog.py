@@ -38,8 +38,8 @@ that position, `created`, `sig` and `attest` added, which reads `present`.
 An event the endpoint refused for good never comes down: its position
 does, as `spent {project, writer, seq, reason}`, recorded as a position
 refused here (`spend`), each said once in daemon.log. Then whatever was
-appended is delivered — by the uplink, once per batch of the frames already
-queued with it (`deliver`) — and the tick loop nudged.
+appended pokes `daemon run`, which delivers it (an uplink standalone
+delivers it itself, sminos_uplink.Link.deliver_standalone).
 
 Message reach (P5 O18 D5, D6). The endpoint only refuses: a `not-reachable`
 refusal leaves a tombstone `{writer, seq, withheld: true}` at the position
@@ -109,12 +109,9 @@ LEGACY = "legacy/"
 # event travels alone (and as parts, past a frame's bound).
 BATCH_BYTES = 256 * 1024
 MESSAGE_MAX = 2000  # a rejection's message, as the hub admits it
-# The upload pass's hot looks (HubLog.writers): an own writer file changed, or
-# whose session ran here, within HOT_FOR is looked at on every pass; a listing
-# of the log directory is kept once the directory held still RACY_NS before it.
-HOT_FOR = 600.0
+# A listing of the log directory (HubLog.own_paths) is kept once the directory
+# held still RACY_NS before it.
 RACY_NS = 1_000_000_000
-RAN_KEEP = 256   # sessions past HOT_FOR the hot look's memory may hold before it is pruned
 # A writer file's index (indexed_read): a checkpoint at the first line UPLOAD_MARK or more past the
 # last, and the file's first bytes and its last line before the indexed end (at most UPLOAD_GUARD of it: it names its
 # writer and seq) checked when it grew.
@@ -567,7 +564,6 @@ class HubLog:
         self.machine = cred["machine"]
         self.files = {}      # path → (size, mtime_ns, writer, last, first kind): the vector's reads, kept while a file holds
         self.listing = None  # (log dir mtime_ns, prefixes, paths): the own writers' files as last listed (own_paths)
-        self.ran = {}        # session → when (monotonic) a hot look last found it running here
         self.epochs = {}     # own writer → how many bounds were set on it (bound), across streams: an upload's mark
         self.taken_failing = None   # TAKEN_FILE's write failure as last said (keep)
         self.notices_owed = None    # whether uplink.json holds notices to show (show_notices); None: not yet read
@@ -661,41 +657,20 @@ class HubLog:
         the archive copies the tombstone."""
         return _withheld_in(self.state())
 
-    def writers(self, own=False, live=None):
+    def writers(self, own=False):
         """{writer: (last seq, path)} of the writer files the log holds (each
         read from its end, again only once it changed); `own`: only the files
         named as this machine's writers would be (and the legacy ones, while
-        it writes the archive) — every UPLOAD_EVERY, the others' are no
-        upload's, and a project another machine is busy in holds hundreds.
-
-        `live` (own only: the sessions running here) makes it a hot look: a
-        file is looked at again only while it is hot (hot), the rest read as
-        last looked at. A machine's history is hundreds of writers of sessions
-        that ended long ago, which nothing appends to; looking at every one of
-        them every UPLOAD_EVERY was most of an idle uplink's work. The caller
-        alternates: a whole look at every scan, hot looks between. A look
-        that lists the directory again (it changed) is whole too: a file
-        there may have been replaced."""
-        whole = live is None
+        it writes the archive) — the others' are no upload's, and a project
+        another machine is busy in holds hundreds."""
         if own:
-            paths, listed = self.own_paths()
-            whole = whole or listed
+            paths = self.own_paths()
         else:
             paths = glob.glob(os.path.join(glob.escape(self.log_dir), "*.jsonl"))
-        if live is not None:
-            mono = time.monotonic()
-            self.ran.update(dict.fromkeys(live, mono))
-            if len(self.ran) > len(live) + RAN_KEEP:
-                self.ran = {s: at for s, at in self.ran.items() if mono - at < HOT_FOR}
-            wall = time.time_ns()
         out, seen = {}, set()
         for path in paths:
             seen.add(path)
             held = self.files.get(path)
-            if not whole and held is not None and not self.hot(held, wall, mono):
-                if held[2]:
-                    out[held[2]] = (held[3], path)
-                continue
             try:
                 st = os.stat(path)
             except OSError:
@@ -710,8 +685,8 @@ class HubLog:
         return out
 
     def own_paths(self):
-        """(The own writers' files (writers' `own`), whether they were listed
-        just now): listed again only once the directory changed, since a
+        """The own writers' files (writers' `own`), listed again only once
+        the directory changed, since a
         file made or removed there moves its mtime. A listing is kept only
         when the directory had held still RACY before it, so an entry made in
         the same tick of a coarse clock (Linux takes a file's times from the
@@ -727,15 +702,15 @@ class HubLog:
             mtime = None
         held = self.listing
         if held is not None and held[:2] == (mtime, prefixes):
-            return held[2], False
+            return held[2]
         try:
             names = os.listdir(self.log_dir)
         except OSError:
             self.listing = None
-            return [], True
+            return []
         paths = [os.path.join(self.log_dir, name) for prefix in prefixes for name in glob_names(names, prefix)]
         self.listing = (mtime, prefixes, paths) if mtime is not None and before - mtime >= RACY_NS else None
-        return paths, True
+        return paths
 
     def host_paths(self):
         """The host store's writer files in sorted order, as sorted(glob) of
@@ -766,22 +741,6 @@ class HubLog:
         paths = sorted(os.path.join(where, name) for name in glob_names(names, ""))
         self.host_listing = (key, paths) if before - mtime >= RACY_NS else None
         return paths
-
-    def hot(self, held, wall, mono):
-        """Whether a look between scans looks at this own writer file again:
-        one it holds nothing of yet, one of no session (the operator's
-        `<name>/human`), one of a session that ran here within HOT_FOR (an
-        ended session's last events — the daemon's `retired` — come after it
-        stopped), or one that changed within HOT_FOR. Any other append, to a
-        writer quiet longer than that, is seen by the next scan's whole look,
-        or at once when its sender nudged the daemon."""
-        mtime_ns, writer = held[1], held[2]
-        session = sminos.writer_session(writer) if writer else ""
-        if not session:
-            return True
-        if mono - self.ran.get(session, -HOT_FOR) < HOT_FOR:
-            return True
-        return wall - mtime_ns < HOT_FOR * 1e9
 
     def vector(self):
         """{writer: max seq} as `hello` carries it: each writer's last seq
@@ -1000,12 +959,6 @@ class HubLog:
         left = [f for f in self.unreported() if f not in frames]
         d["unreported"] = left
         self.save(d)
-
-    def rejoin_former(self):
-        """The daemon's rejoin_former for this project, as the stream opens
-        it: a member joined under a former name of this machine joins again
-        under its name now, so the vector and the upload carry it."""
-        return daemon.rejoin_former(self.project)
 
     def on_have(self, frame):
         have = frame.get("have")
@@ -1373,13 +1326,13 @@ class HubLog:
     def own(self, writer):
         return writer.startswith(self.machine + "/") or (self.archive and writer.startswith(LEGACY))
 
-    def uploads(self, live=None, state=None):
+    def uploads(self, state=None):
         """`events` frames of this machine's writers the hub lacks, each with
         the (writer, seq) it brings the hub to, drawn as they are taken: each
         writer's file is read past what was sent (events_past), and its
         events sealed, only once the frames before them were taken. Yields
-        (frame, {writer: seq}). `live`: a hot look (writers); `state`:
-        uplink.json as the caller read it just now."""
+        (frame, {writer: seq}). `state`: uplink.json as the caller read it
+        just now."""
         if self.have is None:
             return
         batch, reach, size = [], {}, 0
@@ -1392,7 +1345,7 @@ class HubLog:
         # A writer whose first event is an `unlisted` notice (a notice's stream holds nothing else, P5 O18 D6)
         # goes first: the hub judges a notice against its registry as it stood before the batch, so the snapshot
         # of the change it announces must never go up in an earlier one (sminos_visibility).
-        own = self.writers(own=True, live=live)
+        own = self.writers(own=True)
         if len(self.indexes) > len(own):
             listed = {path for _, path in own.values()}
             self.indexes = {path: idx for path, idx in self.indexes.items() if path in listed}
@@ -1449,7 +1402,7 @@ class HubLog:
             return []
         return [e for _, e in sminos.parse_lines_at(data, start) if e["seq"] > sent]
 
-    def owes_upload(self, live=None):
+    def owes_upload(self):
         """Whether an own writer holds an event past what was sent, told by
         each writer's last seq (writers: read from its end, again only once
         it changed), never by drawing: what a pass stopped at the window
@@ -1459,7 +1412,7 @@ class HubLog:
             return False
         state = self.state()
         dead = self.dead(state)
-        for writer, (last, _) in self.writers(own=True, live=live).items():
+        for writer, (last, _) in self.writers(own=True).items():
             if not self.own(writer) or writer in self.stuck or last <= self.sent.get(writer, 0):
                 continue
             if writer in dead and (dead[writer].get("final") or last <= dead[writer]["last"]):
@@ -1479,17 +1432,16 @@ class HubLog:
         endpoint's verdict, which an echo kept here would carry."""
         return {k: v for k, v in e.items() if k != "verified"}
 
-    def next_upload(self, live=None, state=None):
+    def next_upload(self, state=None):
         """The next upload, (frame, {writer: seq}), or None when nothing is
         owed now. A pass the uplink paces (it stops while its lane is full)
         leaves the rest of its draw here, not yet read or sealed, and the
         next pass goes on from there, so a long backlog is read and sealed
         once, not once a pass. What would change the draw — a `have`, a `resend`, a refusal,
-        a new stream — drops it, and the next call draws afresh. `live`: a
-        fresh draw looks at the hot writers alone (writers); `state`:
+        a new stream — drops it, and the next call draws afresh. `state`:
         uplink.json as the caller read it just now, for a fresh draw."""
         if self.drawing is None:
-            self.drawing = self.uploads(live, state)
+            self.drawing = self.uploads(state)
         try:
             got = next(self.drawing, None)
         except BaseException:
@@ -1662,15 +1614,3 @@ class HubLog:
             "events are not held behind it" % (by, where, why))
         self.release_heads()
         return True
-
-    def deliver(self):
-        """What an import made owed to this machine's members, delivered now.
-        Nothing for a channel, which has no member (CH1, C1): its
-        reconciliation is the daemon's channel pass, which the nudge after an
-        import wakes."""
-        if sminos.is_channel_id(self.project.id):
-            return
-        sminos.forget_caches()
-        total, reached = daemon.deliver_owed(self.project, sminos.view_of(self.project, titles=False))
-        if total:
-            log("delivered %d in %s to %s" % (total, self.project.name, ", ".join(reached)))

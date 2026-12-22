@@ -240,7 +240,7 @@ PASSES = {"sminos_uplink": [("Link", n) for n in (
               "machine_presence", "leave_pass", "sync_policy", "words_pass", "ask_words", "relay_requests",
               "relay_rpcs", "deliver_imports", "post_session")] + [(None, "hub_projects")],
           "sminos_plane": [("Plane", n) for n in ("tick", "presence", "stale", "reread", "refresh")]
-              + [("Records", "scan"), ("Subscription", "pump"), ("Bridges", "probe"), ("Bridges", "answers"),
+              + [("Subscription", "pump"), ("Bridges", "probe"), ("Bridges", "answers"),
                  ("Warmer", "tick"), ("Transcript", "work"), ("Disk", "meta"), ("Disk", "facts"), (None, "look")]}
 TIMED, ON = {}, [False]
 
@@ -1919,7 +1919,9 @@ def cmd_shape(a, env):
     finally:
         ep.stop()
     sminos, _ = in_process(env, a.scripts)
-    up, pl, br = (sminos.sibling_module(m) for m in ("sminos_uplink", "sminos_plane", "sminos_bridge"))
+    up, br = (sminos.sibling_module(m) for m in ("sminos_uplink", "sminos_bridge"))
+    sys.path.insert(0, HERE)
+    import engine_records   # the engine's records as a reader of every one reads them
     records = sminos.records_module()
     known = sminos.known_projects()
     opened = up.hub_projects({"org": ORG, "machine": sminos.host_name()})
@@ -1952,7 +1954,7 @@ def cmd_shape(a, env):
         len(glob.glob(os.path.join(env.sh, "session-records", "*.json"))), len(members), len(in_open),
         sum(1 for s in members if records.read(s) is not None)))
     print("engine records %d, live %d; bridge sockets %d, answering %d" % (
-        len(glob.glob(os.path.join(env.home, ".claude", "sessions", "*.json"))), len(pl.Records().scan()),
+        len(glob.glob(os.path.join(env.home, ".claude", "sessions", "*.json"))), len(engine_records.Records().scan()),
         len(socks), answering))
     print("host stores %d (%d files); own writer files in open projects %d; under the former name %d" % (
         len(glob.glob(os.path.join(env.sh, "projects", "*", "host"))),

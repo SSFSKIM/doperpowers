@@ -6,8 +6,8 @@ Linux alike:
 - item 5's recovery cases on the waiter: a dropped poke, an older copy's
   append to a cold writer, an injected overflow (a write made during the
   repair kept), a dead watch, each found within one coverage pass;
-- the session layer's presence facts against today's reader
-  (sminos_plane.Records.scan): a start, a status change, a death by kill,
+- the session layer's presence facts against a reader of every record
+  (engine_records.Records.scan): a start, a status change, a death by kill,
   a reused pid, a same-pid /clear, two holders of one session, a torn
   record, a spare, a registered config dir, a clean exit, and a zombie
   as the one expected difference;
@@ -43,9 +43,10 @@ for var in ("SMINOS_RL10", "MAWS_USER_DATA", "CLAUDE_CODE_SESSION_ID", "DAEMON_H
     os.environ.pop(var, None)
 os.environ.update(HOME=os.path.join(BASE, "home"), SMINOS_HOME=os.path.join(BASE, "s"), SMINOS_DERIVE_EVERY="0")
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(HERE))
 
+import engine_records  # noqa: E402
 import sminos  # noqa: E402
-import sminos_plane as plane  # noqa: E402
 import sminos_poke as poke  # noqa: E402
 import sminos_projection as P  # noqa: E402
 import sminos_waiter as W  # noqa: E402
@@ -321,11 +322,11 @@ class Engine(Home):
         """The projection's live sessions as today's reader reads them, within `timeout`."""
         def same():
             mine = P.presence_view(self.p.sessions.live())
-            return mine if mine == P.presence_view(plane.Records().scan()) else None
+            return mine if mine == P.presence_view(engine_records.Records().scan()) else None
         got = wait_for(same, timeout)
         if got is None:
             self.fail("projection %r, today %r" % (P.presence_view(self.p.sessions.live()),
-                                                   P.presence_view(plane.Records().scan())))
+                                                   P.presence_view(engine_records.Records().scan())))
         return got
 
 
@@ -450,8 +451,8 @@ class SessionsTest(Engine):
         os.kill(child.pid, signal.SIGKILL)
         self.assertTrue(wait_for(lambda: W.process_state(child.pid) == "zombie"))
         self.assertTrue(wait_for(lambda: SID not in self.p.sessions.live(), 10), "the exit hint ends it")
-        self.assertIn(SID, plane.Records().scan(), "today's reader: kill(0) still succeeds on a zombie")
-        mine, theirs = P.presence_view(self.p.sessions.live()), P.presence_view(plane.Records().scan())
+        self.assertIn(SID, engine_records.Records().scan(), "today's reader: kill(0) still succeeds on a zombie")
+        mine, theirs = P.presence_view(self.p.sessions.live()), P.presence_view(engine_records.Records().scan())
         self.assertEqual({s for s in set(mine) | set(theirs) if mine.get(s) != theirs.get(s)}, {SID},
                          "the zombie is the one difference")
         self.assertEqual(self.p.sessions.presence(SID), "absent")
