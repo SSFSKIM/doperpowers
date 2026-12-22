@@ -481,6 +481,7 @@ const NONE: Probe = { ...ALIVE, surface: null, surfaces: 0 }
 const SSH = { SMINOS_QUESTION_SHEET: '1', SSH_CONNECTION: '10.0.0.1 1 10.0.0.2 22' }
 /** The setting off, given: what holds whatever the default is. */
 const OFF = { SMINOS_QUESTION_SHEET: '0' }
+const ON = { SMINOS_QUESTION_SHEET: '1' }
 /** A worker of the engine's background host, as a move's successor is started (C7). */
 const BG = { CLAUDE_CODE_SESSION_KIND: 'bg' }
 const CARDS = { name: 'mawsd-cards', url: 'https://desk.example/cards/mref-0000000000000001', reach: 'remote' }
@@ -717,33 +718,33 @@ describe("the start choice: I8's table, row by row", () => {
   test("a background fork with nothing to adopt, whose conversation holds an open ask of today's tool: today's tool, as before the flip; so too where the asks could not be read", async () => {
     const why = { open: "a moved conversation's open questions are in today's tool", unread: "whether this conversation holds open questions of today's tool could not be read" }
     for (const today of ['open', 'unread'] as const) {
-      const { r, asked } = reads({ env: BG, started: 'fork', probed: ALIVE, today })
+      const { r, asked } = reads({ env: { ...BG, ...ON }, started: 'fork', probed: ALIVE, today })
       expect(await chooseStart(r)).toEqual({ choice: 'today', why: why[today] })
       expect(asked).toContain('today asks')
     }
     // Near another session's record, found to hand this one nothing: the same, and the start still asked for the move.
-    expect(await chooseStart(reads({ env: BG, isNear: true, started: 'fork', moved: ALIVE, today: 'open' }).r)).toMatchObject({ choice: 'today', move: { asked: 'fork' } })
+    expect(await chooseStart(reads({ env: { ...BG, ...ON }, isNear: true, started: 'fork', moved: ALIVE, today: 'open' }).r)).toMatchObject({ choice: 'today', move: { asked: 'fork' } })
     // A source that never came is a fork's.
-    expect(await chooseStart(reads({ env: BG, probed: ALIVE, today: 'open' }).r)).toMatchObject({ choice: 'today' })
+    expect(await chooseStart(reads({ env: { ...BG, ...ON }, probed: ALIVE, today: 'open' }).r)).toMatchObject({ choice: 'today' })
     // None open: the sheet.
-    expect(await chooseStart(reads({ env: BG, started: 'fork', probed: ALIVE }).r)).toMatchObject({ choice: 'sheet', why: 'the surface standin is alive and suits' })
+    expect(await chooseStart(reads({ env: { ...BG, ...ON }, started: 'fork', probed: ALIVE }).r)).toMatchObject({ choice: 'sheet', why: 'the surface standin is alive and suits' })
   })
 
   test("the asks of today's tool are read for no other start: a terminal's --fork-session, a background startup or resume, a spare, a move found (adopted, or waiting), or where today's tool is the choice anyway", async () => {
     const moved = (move: Partial<NonNullable<Probe['move']>>): Probe => ({ ...ALIVE, move: { storage: 'X', keeper: 'X', keeperGen: 0, due: 'adopt', ...move } })
     for (const over of [
-      { started: 'fork', probed: ALIVE },
-      { env: BG, started: 'startup', probed: ALIVE },
-      { env: { ...BG, CLAUDE_BG_SOURCE: 'spare' }, probed: ALIVE },
-      { env: BG, started: 'resume', probed: ALIVE },
-      { env: BG, isNear: true, started: 'fork', moved: moved({}) },
-      { env: BG, isNear: true, started: 'fork', moved: moved({ waits: 'an earlier sminos daemon runs' }) },
+      { env: ON, started: 'fork', probed: ALIVE },
+      { env: { ...BG, ...ON }, started: 'startup', probed: ALIVE },
+      { env: { ...BG, ...ON, CLAUDE_BG_SOURCE: 'spare' }, probed: ALIVE },
+      { env: { ...BG, ...ON }, started: 'resume', probed: ALIVE },
+      { env: { ...BG, ...ON }, isNear: true, started: 'fork', moved: moved({}) },
+      { env: { ...BG, ...ON }, isNear: true, started: 'fork', moved: moved({ waits: 'an earlier sminos daemon runs' }) },
     ] as const) {
       const { r, asked } = reads({ ...over, today: 'open' })
       expect(await chooseStart(r)).toMatchObject({ choice: 'sheet' })
       expect(asked).not.toContain('today asks')
     }
-    const none = reads({ env: BG, started: 'fork', probed: NONE, today: 'open' })
+    const none = reads({ env: { ...BG, ...ON }, started: 'fork', probed: NONE, today: 'open' })
     expect(await chooseStart(none.r)).toMatchObject({ choice: 'today', why: 'no surface is alive' })
     expect(none.asked).not.toContain('today asks')
   })
