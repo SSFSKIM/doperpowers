@@ -1661,6 +1661,10 @@ class Sheet(LB.Live):
         if self.wants("subagent"):
             self.check("subagent: a subagent asks; show names it as the asker", isinstance(asker, dict) and asker.get("agentId"), q)
         keys = self.put_answers(sid, [(q["id"], 1, "sub-only-a", "Mars"), ("q15", 1, "main-only-b", "Red")]) if q else []
+        # The main turn ends while the agent's sleep still runs, and the send enters the agent's conversation at the
+        # sleep's end: read once the record says its answer is delivered, wherever it went.
+        if keys:
+            self.landed(sid, [keys[0]], 120)
         self.idle(sid, 300)
         sub_text = "".join(open(p, errors="replace").read() for p in self.sub_files(sid) if p not in subs)
         main_rows = self.envelopes(sid)
@@ -2423,7 +2427,7 @@ class Sheet(LB.Live):
     def case_nested(self):
         other = str(uuid.uuid4())
         debug = os.path.join(self.root, "debug-nested.log")
-        inner = ("set -e; . %s; export MAWS_QUESTION_SHEET=%s SMINOS_QUESTION_SHEET=1; cd %s; exec claude -p "
+        inner = ("set -e; . %s; export MAWS_QUESTION_SHEET=2:%s SMINOS_QUESTION_SHEET=1; cd %s; exec claude -p "
                  "--plugin-dir %s --model haiku --output-format stream-json --verbose --debug-file %s 'Reply with ok.'") % (
             shlex.quote(self.envfile), other, shlex.quote(self.work), shlex.quote(self.plugin), shlex.quote(debug))
         r = subprocess.run(["env", "-i", "/bin/bash", "--noprofile", "--norc", "-c", inner], capture_output=True,
@@ -2655,6 +2659,13 @@ class Sheet(LB.Live):
                        first.get("at"), seen, [o.get("key") for o in st.get("pending", [])]))
         self.end_move(name, y)
 
+    def fresh_host(self):
+        """The background host an earlier case left is stopped with its sessions: the engine refuses a shell whose
+        gateway is not the one the host was started with ("the background service lacks this shell's LLM gateway"), and
+        the cases differ in theirs. The host is this run's own (daemon_of)."""
+        subprocess.run(["claude", "daemon", "stop", "--any"], cwd=self.work, env=self.local_env(), capture_output=True,
+                       text=True, timeout=60)
+
     def spares(self):
         """The session ids of the engine's live registry records marked `spare` (a spare nobody has used yet)."""
         out = []
@@ -2684,6 +2695,7 @@ class Sheet(LB.Live):
         none for it. A task typed in the agents view is its use: its record is made then (the turn itself fails, as
         no model answers). The spare the host starts next, stopped unused, leaves no record."""
         name = "spare"
+        self.fresh_host()
         x = self.open(name, env=dict(NO_MODEL, SMINOS_QUESTION_SHEET="1", CLAUDE_CODE_DEBUG_LOGS_DIR=self.workers,
                                      DEBUG_SDK="1"))
         try:
@@ -2808,6 +2820,7 @@ class Sheet(LB.Live):
         and after `/background`, and the host's spare; a form whose reading was never taken fails."""
         # The engine retries a request nobody answers for minutes; with none, a typed prompt's turn fails at once and
         # the prompt stays in the conversation (an Esc would take it back into the input, and /fork would find nothing).
+        self.fresh_host()
         quiet = dict(NO_MODEL, CLAUDE_CODE_MAX_RETRIES="0")
         env = dict(quiet, SMINOS_QUESTION_SHEET="0", CLAUDE_CODE_DEBUG_LOGS_DIR=self.workers, DEBUG_SDK="1")
         z = self.open("fn-z", env=dict(quiet, SMINOS_QUESTION_SHEET="1"))
@@ -2893,6 +2906,7 @@ class Sheet(LB.Live):
     def scripted(self):
         """A scripted model whose prompts `RUN-today`, `RUN-sheet` call the question tool in today's form and in the
         sheet's, and the environment of a session it answers, whose background workers write their debug logs."""
+        self.fresh_host()
         described = lambda *labels: [{"label": l, "description": l} for l in labels]
         model = SM.ScriptedModel({
             "today": [{"name": SHEET_TOOL, "input": {"questions": [
@@ -3115,6 +3129,7 @@ class Sheet(LB.Live):
         its bridge, as a desk sends one, for which the engine raises sminos's module no `prompt.submit`, so what waits for
         a route waits for the first tool result: noted, not judged."""
         model, env = self.scripted()
+        env = dict(env, SMINOS_QUESTION_SHEET="1")
         name, copies = "typed-fork", []
         try:
             self.surface_is(True)
@@ -3185,6 +3200,7 @@ class Sheet(LB.Live):
         """A press's line as a machine that was handed one puts it (test_sheet_press.py's `press` and `bound`), pressed
         PRESSED_AGO_S before the append, the session stopped between."""
         model, env = self.scripted()
+        env = dict(env, SMINOS_QUESTION_SHEET="1")
         try:
             self.surface_is(True)
             sid = self.open("pressed", env=env)
@@ -3257,7 +3273,7 @@ class Sheet(LB.Live):
         """Each `sminos sheet probe` of this check's plugin seen running, from `ps` polled every 50 ms until the event
         returned is set: {pid: (session, first seen, last seen, whether it looks for a move, its wait or None)}."""
         seen, stop = {}, threading.Event()
-        script = os.path.join(self.plugin, "skills", "sminos", "scripts", "sminos.py")
+        script = os.path.join(self.plugin, "skills", "sminos", "scripts", "sminos_cli.py")   # what the launcher runs
 
         def poll():
             while not stop.is_set():
