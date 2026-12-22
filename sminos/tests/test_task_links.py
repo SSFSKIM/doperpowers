@@ -1007,7 +1007,7 @@ class Readers(Linking):
         self.human(self.line("comment", text="a word"))
         listed = json.loads(self.ok("list", "--json"))
         shown = json.loads(self.ok("show", "t1", "--json"))
-        self.assertEqual((listed["set"], shown["set"]), (11, 11))
+        self.assertEqual((listed["set"], shown["set"]), (12, 12))
         for t in (listed["tasks"][0], shown["task"]):
             self.assertEqual([r["path"] for r in t["links"]], ["a.md"])
             self.assertEqual([c["links"] for c in t["comments"]], [[], []])

@@ -7,7 +7,8 @@ X6 of `docs/doperpowers/specs/2026-11-27-task-board-design.md`; its child B1's e
 `docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md`, §29 and §30; from version 8 its child B8's,
 `docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md`, §38 and §39, and from version 9 §43 and §44; from version
 10 its child B10's, `docs/doperpowers/plans/2026-12-06-task-board-b10-delivered.md`, §53; from version 11 its child
-B9's, `docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md`, §48 and §49). Every file here is
+B9's, `docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md`, §48 and §49; from version 12 the
+composite's own D4 and X1 to X3, for the hosted store's H6, this repository's #723). Every file here is
 written by
 `sminos/tests/tasks-contract.gen.py`, by hand from those documents, never by an implementation;
 `sminos/tests/test_tasks_contract.py` holds sminos to it. A change after the set is published is a ruling of the
@@ -23,8 +24,9 @@ composite's writer, and raises `version` in `MANIFEST.json`.
 | `schema/verdict.schema.json` | one verdict the door prints, and `applied[key].verdict` (§3) |
 | `schema/list.schema.json`, `show.schema.json`, `waiting.schema.json` | the readers' `--json` (§3) |
 | `schema/stage.schema.json` | what `sminos task stage` prints (version 7) |
+| `schema/kept.schema.json` | one line `sminos task kept` prints (version 12): a verdict, or `not-kept` |
 | `examples/state.json` | a store holding an outcome for each value of `send` and a verdict for each `told` |
-| `examples/lines.json`, `verdicts.json`, `list.json`, `show.json`, `waiting.json`, `stage.json` | one of each shape |
+| `examples/lines.json`, `verdicts.json`, `list.json`, `show.json`, `waiting.json`, `stage.json`, `kept.json` | one of each shape |
 | `examples/rejected.json` | lines the schema takes and the door refuses (exit 2, nothing applied), each as the JSON text sent, with the home it is sent to |
 | `examples/links.json` | the table of the writer's reading (version 11): `[{text, links: [{path, written, image}], why}]`, `links` every link the writer reads in `text`, in order |
 | `examples/invalid.json` | lines the schema refuses, and the door with them (exit 2, nothing applied), in the same shape |
@@ -398,6 +400,54 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   step whose replace fails for want of room is made once more with no linked copy, each link then not kept. A
   session's `done` note and `withdraw` reason copy nothing: `linked: a note carries no copy of <path>: a file the
   human should open goes in a comment`. The human's words link nothing.
+- **When an act was pressed** (version 12; the composite's D4). An act pressed where the task's machine cannot be
+  reached waits, for days at most, and is then handed to the door. Any of the human's lines (`done`, `decline`,
+  `comment`, `reopen`, `defer`, `undefer`, `dismiss`, and a surface's `seen`) may carry `press`, exactly
+  `{"at": "<time>"}`, the time it was pressed in the set's one form (`YYYY-MM-DDTHH:MM:SS.mmmZ`), a time the calendar
+  and the clock have (`examples/rejected.json`). A `shown` or a `tell` that holds one, or a `press` of any other
+  shape, refuses the whole call (exit 2).
+  - *It is no part of the line's digest*, which is taken over the line without it. The same line under its key with a
+    time, with none or with another time is one press: it is answered the first verdict and changes nothing, the time
+    first given kept. So is one a door of before version 12 applied with no time.
+  - *What the store keeps.* Each record the act makes keeps `press: {at}` beside its own `at`: the outcome and, with
+    it, the human's comment, the closing or the deferral; a reopen's record; a dismissal's closing and its entry of
+    `closings`. A line with no `press` leaves none. A time later than the step's own, another machine's clock running
+    ahead, is not believed: `press.at` is then the step's, so `press.at` is never after the `at` beside it. An
+    `undefer` and a `seen` make no record that names a time, so theirs is kept nowhere.
+  - *`at` stays the time the board recorded the act*, the step's, and so do `seq`, `updatedAt`, a sending's `since`
+    and the time under the key. Whatever orders or ends by a time reads those and never `press`: the history's order
+    (`seq`), the 30 days a closed task is kept and listed, the days an outcome that asked for a wake keeps its session,
+    whether a sending is overdue. A deferral's day is judged by the machine's date when the line is applied
+    (`until-past`), whenever it was pressed.
+  - *The act's time is `press.at` where there is one, else `at`*, and that is what a surface draws. The readers give
+    `press` on every outcome, every comment and every `waiting` row, null where there is none, and on a closing, an
+    entry of `closings`, a reopen and a deferral where they hold one. `sminos task show` and the text form of `waiting`
+    print the pressed time, with `(applied <time>)` after it where the two differ to the minute. The notices, the start
+    line and the ended line name no time.
+
+  A door before version 12 refuses a whole call that holds a line with `press` or `deferral` (exit 2): a machine sends
+  either only to a door whose reader says `set` 12 or more, and to an older one hands the line without its `press`.
+  An older sminos keeps the member in a store it writes, and reads the act at its `at`.
+- **The deferral a line was drawn over** (version 12). A deferral moves no revision, and an `undefer` names none, so
+  a line that waited could undo a deferral made since. A `defer` and an `undefer` may carry `deferral`: the key of the
+  outcome of the deferral the surface showed (a reader's task gives it, `deferred.outcome`), or null where the task
+  showed none. The door judges it in the act's own step, after the key, an unknown id, `closed` and a `defer`'s
+  revision, and before `until-past` and an undefer's `open`: `stale`, with the task's revision and state as they
+  stand, where the deferral that stands is not the one named, another or none, and nothing changes. A deferral whose
+  day has come is no decision any more: until another act takes its place it matches its own key and null alike, so a
+  `defer` naming either applies and an `undefer` naming either answers `open`. A line without the member is judged as
+  before version 12. It is part of the line and of its digest: the same act naming another deferral, or none, under
+  the same key is `key-reused`. A `stale` whose `revision` is the line's own is one the deferral decided.
+- **What the door keeps for a line** (version 12). `sminos task kept` reads lines as `sminos task act` does, at most
+  50, each checked alike, and prints one object a line, in their order: the verdict kept under the line's key where the
+  kept digest is the line's, as the door printed it; `refused`, `key-reused`, where it is another line's; and
+  `{"v":1,"key","act","verdict":"not-kept"}` where nothing is kept under the key. `not-kept` is no verdict: no store
+  holds it and the door never answers it. It applies nothing, keeps nothing, sends nothing, takes no lock and makes no
+  store; a file a line names is not looked for, so a surface that must fetch a press's files asks before it stages
+  them. Its exits are the door's: 0 when every line was answered, 2 for a line that is no line of the door's (nothing
+  is answered), 3 for a caller that is a session, 1 for a store that cannot be read or is of a newer version than the
+  door writes. An answer is of the store as it stood: a line handed to the door meanwhile is answered by the door, by
+  its key, all the same. A sminos before version 12 has no such verb (exit 2).
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
   start line with no part prints nothing after it.
 
@@ -506,6 +556,20 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   one; and `show --json` over a task and a comment with linked copies. `examples/state.json` and `show.json` hold
   linked copies. Every existing fixture's `before` and `after` are as they were; a reader's answer in one says
   `set` 11 and gives `links`. The store's `version` stays 1.
+- **12** (2026-12-22, the tasks gate of the hosted store's H6): an act pressed while its machine could not be reached. A
+  line's `press` on every act of the human's and on `seen`, outside the line's digest; `press` on an outcome, a human's
+  comment, a closing, an entry of `closings`, a reopen and a deferral, optional in the store; on the readers `press` on
+  every outcome, comment and `waiting` row, required, null where none, and optional on the others; `show` and `waiting`
+  print it. A `defer`'s and an `undefer`'s `deferral`, and an undefer's verdict `stale`. `sminos task kept` with
+  `schema/kept.schema.json` and `examples/kept.json`. `set` 12 (the schemas' `set` stays an integer of at least 7). No
+  notice, start line or ended line changes. New fixtures: a done, a decline, a comment, a reopen, a dismissal, a
+  deferral, an undefer and a `seen`, each pressed; a time ahead of the machine's clock; a day that came while its press
+  waited; the same line with a time, with another and with none; an undefer and a defer naming a deferral another has
+  replaced, one undone, none, and one whose day has come; an undefer that named its deferral twice, and one naming none
+  under its key; `kept` over four lines, over a refusal, with no store, with a line the door refuses and inside a
+  session; and `show --json` over pressed acts. `examples/state.json` holds a pressed deferral and a pressed dismissal;
+  `examples/invalid.json` and `rejected.json` lines with either member. Every existing fixture's `before` and `after`
+  are as they were; a reader's answer in one says `set` 12 and gives `press`. The store's `version` stays 1.
 
 ## Pinning
 

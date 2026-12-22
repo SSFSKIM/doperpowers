@@ -692,6 +692,10 @@ run_suites_d() {
   if python3 -B "$SCRIPT_DIR/test_task_defer.py"; then
     pass "the Task Board's deferral: defer and undefer at the door, what ends one, the day, the readers, the command line, an older sminos (test_task_defer.py)"
   else fail "the Task Board's deferral: defer and undefer at the door, what ends one, the day, the readers, the command line, an older sminos (test_task_defer.py)"; fi
+  # The hosted store's H6 (#723): an act pressed while its machine could not be reached.
+  if python3 -B "$SCRIPT_DIR/test_task_press.py"; then
+    pass "the Task Board's presses: the pressed time and what it leaves alone, the deferral a line was drawn over, kept, an older sminos (test_task_press.py)"
+  else fail "the Task Board's presses: the pressed time and what it leaves alone, the deferral a line was drawn over, kept, an older sminos (test_task_press.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_task_closers.py"; then
     pass "how a Task Board task closes: a session's done, any session's reopen, the dismissal, the readers, the fifth and sixth forms, an older sminos (test_task_closers.py)"
   else fail "how a Task Board task closes: a session's done, any session's reopen, the dismissal, the readers, the fifth and sixth forms, an older sminos (test_task_closers.py)"; fi

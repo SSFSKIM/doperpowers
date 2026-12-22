@@ -1,0 +1,17 @@
+{
+ "argv": [
+  "task",
+  "show",
+  "t2",
+  "--json"
+ ],
+ "covers": "show --json of a task dismissed, reopened and deferred by presses: `press` on the outcome, the entry of closings, the reopen and the closing in its `was`, and the deferral that stands, whose `outcome` is the key a defer or an undefer names it by; updatedAt the last step's",
+ "exit": 0,
+ "name": "show-press",
+ "now": "2026-11-27T16:35:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": null,
+ "stdout": "{\"v\":1,\"set\":12,\"seq\":5,\"task\":{\"acts\":1,\"agentSeq\":2,\"askers\":[{\"agent\":null,\"alias\":null,\"session\":\"5eed0000-0000-4000-8000-0000000000a1\",\"thread\":null}],\"body\":\"\",\"born\":2,\"class\":\"needed\",\"closed\":null,\"closings\":[{\"how\":\"done\",\"seq\":3,\"at\":\"2026-11-27T16:20:00.000Z\",\"text\":\"already merged\",\"dismissed\":true,\"press\":{\"at\":\"2026-11-27T16:07:30.250Z\"}}],\"comments\":[],\"createdAt\":\"2026-11-27T16:05:00.000Z\",\"deferred\":{\"at\":\"2026-11-27T16:30:00.000Z\",\"outcome\":\"t2.1\",\"press\":{\"at\":\"2026-11-27T16:14:00.000Z\"},\"seq\":5,\"text\":\"after the release\",\"until\":\"2099-12-10\"},\"due\":\"2027-01-05\",\"id\":\"t2\",\"outcomes\":[{\"at\":\"2026-11-27T16:30:00.000Z\",\"deferred\":{\"until\":\"2099-12-10\"},\"endedLine\":null,\"form\":4,\"key\":\"t2.1\",\"kind\":\"comment\",\"press\":{\"at\":\"2026-11-27T16:14:00.000Z\"},\"revision\":2,\"send\":null,\"seq\":5,\"shown\":null,\"text\":\"after the release\",\"wake\":false,\"retold\":null,\"files\":[],\"by\":null,\"delivery\":null}],\"project\":null,\"reopens\":[{\"at\":\"2026-11-27T16:25:00.000Z\",\"press\":{\"at\":\"2026-11-27T16:12:00.000Z\"},\"seq\":4,\"text\":\"the console still asks for a login\",\"was\":{\"at\":\"2026-11-27T16:20:00.000Z\",\"dismissed\":true,\"how\":\"done\",\"press\":{\"at\":\"2026-11-27T16:07:30.250Z\"},\"seq\":3,\"text\":\"already merged\"}}],\"revision\":2,\"seenSeq\":2,\"state\":\"open\",\"tags\":[\"keys\"],\"title\":\"Rotate the signing key\",\"updatedAt\":\"2026-11-27T16:30:00.000Z\",\"files\":[],\"links\":[],\"project_name\":null,\"target\":{\"session\":\"5eed0000-0000-4000-8000-0000000000a1\",\"thread\":null,\"project\":null,\"state\":\"gone\",\"runner\":\"terminal\",\"wake\":null,\"why\":\"\",\"via\":\"self\",\"project_name\":null},\"updated\":false}}\n",
+ "world": null
+}

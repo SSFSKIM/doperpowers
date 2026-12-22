@@ -1,6 +1,6 @@
 {
  "seq": 4,
- "set": 11,
+ "set": 12,
  "task": {
   "acts": 2,
   "agentSeq": 2,
@@ -49,6 +49,7 @@
     ],
     "n": 1,
     "outcome": null,
+    "press": null,
     "seq": 2,
     "text": "the page after step 2, and [the log](run.log)"
    },
@@ -66,6 +67,7 @@
     "links": [],
     "n": 2,
     "outcome": "t1.1",
+    "press": null,
     "seq": 3,
     "text": "(1 file)",
     "wordless": true
@@ -110,6 +112,7 @@
     "form": 3,
     "key": "t1.1",
     "kind": "comment",
+    "press": null,
     "retold": null,
     "revision": 1,
     "send": null,
@@ -135,6 +138,7 @@
     "form": 3,
     "key": "t1.2",
     "kind": "done",
+    "press": null,
     "retold": null,
     "revision": 1,
     "send": null,

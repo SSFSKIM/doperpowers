@@ -88,6 +88,17 @@
      ],
      "type": "string"
     },
+    "press": {
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
+    },
     "seq": {
      "minimum": 1,
      "type": "integer"
@@ -156,6 +167,17 @@
     },
     "outcome": {
      "$ref": "#/$defs/outcomeKey"
+    },
+    "press": {
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
     },
     "seq": {
      "minimum": 1,
@@ -286,6 +308,18 @@
        "const": "done",
        "type": "string"
       },
+      "press": {
+       "additionalProperties": false,
+       "properties": {
+        "at": {
+         "$ref": "#/$defs/time"
+        }
+       },
+       "required": [
+        "at"
+       ],
+       "type": "object"
+      },
       "seq": {
        "minimum": 1,
        "type": "integer"
@@ -411,6 +445,25 @@
       }
      ]
     },
+    "press": {
+     "oneOf": [
+      {
+       "additionalProperties": false,
+       "properties": {
+        "at": {
+         "$ref": "#/$defs/time"
+        }
+       },
+       "required": [
+        "at"
+       ],
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "seq": {
      "minimum": 1,
      "type": "integer"
@@ -433,7 +486,8 @@
     "text",
     "outcome",
     "files",
-    "links"
+    "links",
+    "press"
    ],
    "type": "object"
   },
@@ -558,6 +612,25 @@
      ],
      "type": "string"
     },
+    "press": {
+     "oneOf": [
+      {
+       "additionalProperties": false,
+       "properties": {
+        "at": {
+         "$ref": "#/$defs/time"
+        }
+       },
+       "required": [
+        "at"
+       ],
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "retold": {
      "oneOf": [
       {
@@ -625,7 +698,8 @@
     "files",
     "deferred",
     "by",
-    "delivery"
+    "delivery",
+    "press"
    ],
    "type": "object"
   },
@@ -832,6 +906,17 @@
    "properties": {
     "at": {
      "$ref": "#/$defs/time"
+    },
+    "press": {
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
     },
     "seq": {
      "minimum": 1,

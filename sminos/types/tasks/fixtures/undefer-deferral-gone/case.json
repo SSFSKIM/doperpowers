@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "an undefer drawn over a deferral that was undone meanwhile: stale, where a line that names none is answered open; nothing changes but the kept verdict",
+ "exit": 0,
+ "name": "undefer-deferral-gone",
+ "now": "2026-11-27T16:45:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c311\",\"act\":\"undefer\",\"task\":\"t2\",\"deferral\":\"t2.1\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c311\",\"act\":\"undefer\",\"verdict\":\"stale\",\"task\":\"t2\",\"revision\":1,\"state\":\"open\"}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [],
+  "running": []
+ }
+}
