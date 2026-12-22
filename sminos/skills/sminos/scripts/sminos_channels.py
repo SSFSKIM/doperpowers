@@ -4226,8 +4226,13 @@ def deliver(channel, left=None, paced=None, failed=None):
         d = debt(channel, t)
         if d is None or t.get("pending"):
             continue
-        chosen = owed(d, events)
-        if not chosen:
+        record = delivered(channel, d.thread)
+        if record is None:
+            continue
+        chosen = owed(d, events, record)
+        # A push may already be settled but still queued in a predecessor.
+        # Check under the delivery lock before counting that frontier final.
+        if not chosen and not (record and len(t["sessions"]) > 1 and getattr(record, "checked", "") != session):
             continue
         o = owing(channel, t, own_row(t))
         if o is None:

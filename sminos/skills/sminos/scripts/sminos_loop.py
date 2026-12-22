@@ -1575,6 +1575,13 @@ class Loop:
             if p.hub is not None and self.restate_owed(p):
                 self.dirty(pid, FULL)   # an owed restatement: its poke is lossy, the file it left is not
             lgen = self.logs.log_generation(p.home)
+            # A retired source can acquire debt from a late import. The
+            # active session's own offsets don't include that source yet.
+            previous = self.logs.lineage(p.home)[0]
+            for current in list(sids):
+                while current in previous and previous[current] not in sids:
+                    current = previous[current]
+                    sids.add(current)
             for sid in sids:
                 path = os.path.join(p.home, "delivered", sminos.reader_key(sid) + ".json")
                 look = (lgen, _key(path))
@@ -1873,8 +1880,8 @@ class Loop:
                         self.logs.sync(p)
                         view = self.members.drawn(p, self.inputs.seats)
                     D.notice_former_writers(p, view, record)
-            elif kind == LOG:
-                # A late import or stale sender moves no membership row, so
+            else:
+                # LOG can be coalesced into STATE. A late import or stale sender moves no membership row, so
                 # no full reconciliation is otherwise due for this write.
                 for sid in set(view.events.lineage()[0].values()):
                     row = view.info.get(sid) or {}

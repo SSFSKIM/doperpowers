@@ -2,6 +2,7 @@
 """Delivery across a foreground → job fork. Hermetic engine files and Unix inboxes (test_threads_stopped.Rig)."""
 import os.path, runpy  # noqa: E401
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import contextlib
 import datetime
 import json
 import os
@@ -13,7 +14,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from test_threads_stopped import Rig, wait_for  # noqa: E402
 from test_threads import sminos as S, threads, records, Killed  # noqa: E402
-from test_loop import DaemonRun  # noqa: E402
+from test_loop import DaemonRun, Stub  # noqa: E402
+import sminos_loop as L  # noqa: E402
 import sminos_members as M  # noqa: E402
 import sminos_outcomes as outcomes  # noqa: E402
 
@@ -47,6 +49,182 @@ class Background(DaemonRun, Rig):
         logs = M.Logs()
         logs.sync(self.p)
         return M.ProjectedLog(logs, self.p)
+
+    def frame_row(self, sid, frame):
+        self.append(sid, type="attachment", attachment={"type": "queued_command", "prompt": "envelope",
+                    "origin": {"kind": "peer", "body": frame}})
+
+    def test_a_frame_queued_behind_a_long_tool_call_is_not_inherited(self):
+        # Claude Code 2.1.355: the terminal recorded a peer enqueue, then
+        # continued-in. The job inherited the interrupted tool_result,
+        # not the queue. Neither transcript contained a delivery row.
+        e = self.event("queued-token", ts="2026-01-01T00:00:00.000Z")
+        self.append(self.old, type="assistant", message={"stop_reason": "tool_use"})
+        S.deliver_next(self.p, self.member(self.old))
+        self.append(self.old, type="queue-operation", operation="enqueue",
+                    timestamp="2026-01-01T00:00:01.000Z", content=self.inbox(self.old)[0])
+        self.move("2026-01-01T00:30:00.000Z")
+        self.transcript(self.job)
+        for sid in (self.old, self.job):
+            self.append(sid, type="user", message={"content": [{"type": "tool_result", "is_error": True}]})
+        self.start()
+        self.tick()
+        self.tick()
+        self.assertEqual("".join(self.inbox(self.job)).count(e["text"]), 1)
+
+    def test_no_queue_row_or_clock_is_needed_to_rescue_a_push(self):
+        self.event("no-row")
+        self.event("second")
+        S.deliver_next(self.p, self.member(self.old))
+        self.move()
+        self.start()
+        self.tick()
+        self.assertEqual(len(self.inbox(self.job)), 2)
+
+    def test_the_last_enqueue_written_before_the_lock_is_seen(self):
+        target = S.project_path(self.p, "delivered", self.old + ".lock")
+        lock = S.flocked
+        e = self.event("last-token")
+        self.move()
+
+        @contextlib.contextmanager
+        def finish_first(path, *a, **kw):
+            if path == target:
+                self.append(self.old, type="queue-operation", operation="enqueue", timestamp=S.now(ms=True))
+                S.delivered_settle(self.p, self.old, self.writer, e["seq"])
+            with lock(path, *a, **kw):
+                yield
+        with mock.patch.object(S, "flocked", finish_first):
+            S.hand_off(self.p, self.old, self.job)
+        self.start()
+        self.tick()
+        self.assertEqual("".join(self.inbox(self.job)).count(e["text"]), 1)
+
+    def test_a_frame_on_the_wrong_side_of_the_fork_does_not_prove_delivery(self):
+        e = self.event("wrong-side")
+        self.move()
+        self.frame_row(self.old, S.frame_of(self.p, e))
+        self.start()
+        self.tick()
+        self.assertEqual("".join(self.inbox(self.job)).count(e["text"]), 1)
+
+    def test_an_unadmitted_receipt_attachment_is_no_proof(self):
+        e = self.event("gate-token")
+        hd = S.holder_module()
+        hd.activate(self.proc.pid, "here", self.old)
+        S.deliver_next(self.p, self.member(self.old))
+        self.assertTrue(hd.exists(self.p.id, self.old, e))
+        self.assertFalse(hd.admitted(self.p.id, self.old, e))
+        self.transcript(self.job)
+        for sid in (self.old, self.job):
+            self.frame_row(sid, self.inbox(self.old)[0].partition(">\n")[2])
+        self.move()
+        self.start()
+        self.tick()
+        self.assertEqual("".join(self.inbox(self.job)).count(e["text"]), 1)
+
+    def test_a_late_append_follows_two_moves(self):
+        middle, last = self.job, str(uuid.uuid4())
+        self.move()
+        self.transcript(middle)
+        _, proc = self.live(sid=middle, inbox=True, kind="bg")
+        self.end(self.proc)
+        self.tick()
+        self.append(middle, type="continued-in", continuedInSessionId=last, timestamp=S.now(ms=True))
+        self.end(proc)
+        self.live(sid=last, inbox=True, kind="bg")
+        self.tick()
+        self.assertEqual(threads.stamp(last), self.tid)
+        self.event("late-chain-token")
+        self.tick()
+        self.tick()
+        self.assertEqual([len(self.inbox(sid)) for sid in (self.old, middle, last)], [0, 0, 1])
+
+    def test_a_carried_broadcast_to_a_stopped_job_cannot_block_the_next_wake(self):
+        self.event("live-only", wake=True)
+        self.move()
+        self.end(self.proc)
+        self.transcript(self.job, mode="auto")
+        self.reconcile()
+        self.event("direct", to=[{"session": self.job}])
+        with mock.patch.object(S, "wake_member", return_value=("held:starting", None)) as wake:
+            S.deliver_next(self.p, self.member(self.job))
+        self.assertEqual([call.args[3]["text"] for call in wake.call_args_list], ["direct"])
+
+    def test_a_later_prefix_does_not_sweep_a_transferred_receipt(self):
+        _, proc = self.live(sid=self.job, inbox=True, kind="bg")
+        self.reconcile()
+        e = self.event("pending-gate")
+        later = self.event("ordinary", to=[{"session": self.job}])
+        S.delivered_settle(self.p, self.job, self.writer, later["seq"])
+        self.move()
+        self.end(self.proc)
+        self.reconcile()
+        hd = S.holder_module()
+        hd.activate(proc.pid, "there", self.job)
+        S.deliver_next(self.p, self.member(self.job))
+        hd.sweep(lambda _: self.p)
+        self.assertTrue(hd.exists(self.p.id, self.job, e))
+        S.deliver_next(self.p, self.member(self.job))
+        self.assertEqual(len(self.inbox(self.job)), 1)
+
+    def test_a_single_socket_push_records_every_position_of_the_batch(self):
+        self.event("first-token")
+        last = self.event("second-token")
+        send = S.SendDelivery(self.p, self.old, self.writer, last)
+        self.addCleanup(send.release)
+        send.push(None, self.old, True)
+        send.settle()
+        self.assertEqual(len(self.inbox(self.old)), 1)
+        self.move()
+        self.start()
+        self.tick()
+        self.tick()
+        frames = "".join(self.inbox(self.job))
+        self.assertEqual([frames.count(token) for token in ("first-token", "second-token")], [1, 1])
+
+    def test_the_pass_backstop_finds_a_late_append_even_if_its_fact_was_lost(self):
+        self.move()
+        self.start()
+        self.event("lost-fact")
+        loop = L.Loop(Stub(os.environ["SMINOS_HOME"]), interval=1.0)
+        loop.known = {self.p.id: self.p}
+        loop.logs.sync(self.p)
+        loop.inputs.peer_part = {self.p.id: {self.job: {}}}
+        loop.passes = loop.slot_of(self.p.id) + 1   # not a rolling whole reconciliation
+        loop.turns.clear()
+        loop.backstop()
+        self.assertEqual(loop.turns.get(self.p.id), L.LOG)
+
+    def test_a_batch_already_in_the_fork_is_not_pushed_again_even_after_a_crash(self):
+        self.transcript(self.job)
+        batch = [self.event("first", msg_id="1"), self.event("second", msg_id="2")]
+        self.frame_row(self.old, "\n\n".join(S.frame_of(self.p, e) for e in batch))
+        self.move()
+        self.start()
+        self.tick()
+        self.assertEqual(self.inbox(self.job), [])
+
+    def test_a_coalesced_state_turn_still_forwards_a_late_append(self):
+        self.move()
+        self.start()
+        self.event("coalesced")
+        loop = L.Loop(Stub(os.environ["SMINOS_HOME"]), interval=1.0)
+        loop.known = {self.p.id: self.p}
+        loop.started = True
+        loop.logs.sync(self.p)
+        loop.dirty(self.p.id, L.LOG)
+        loop.dirty(self.p.id, L.STATE, sids={self.job})
+        kind = loop.turns.pop(self.p.id)
+        self.assertNotIn(self.p.id, loop.scoped)
+
+        def synchronous(p, view):
+            m = next(m for m in view.members if m.session == self.job)
+            S.deliver_next(p, m, log=view.events.for_delivery(self.job))
+            return True
+        with mock.patch.object(loop, "deliver", side_effect=synchronous):
+            self.assertTrue(loop.turn(self.p, kind))
+        self.assertEqual(len(self.inbox(self.job)), 1)
 
     def test_neither_a_delivery_pass_nor_a_direct_send_hands_the_exiting_process_a_frame(self):
         m = self.member(self.old)

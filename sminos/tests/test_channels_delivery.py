@@ -450,6 +450,47 @@ class HandOff(Channel):
         self.assertEqual(len(self.got(box, "queued")), 1)
         self.assertEqual(self.settled(tid, W1), e["seq"])
 
+    def test_a_racing_push_the_job_has_since_inherited_is_not_retried(self):
+        tid, old, proc, _ = self.live_member()
+        job = str(uuidlib.uuid4())
+        e = self.message((old, tid), text="carried already")
+        with mock.patch.object(sminos, "send_frame", side_effect=lambda *a, **k: self.handoff_transcript(old, job)):
+            self.deliver()
+        self.assertTrue(self.owed_to(tid))
+        self.end(proc)
+        _, jp = self.session(kind="bg", sid=job, name="job")
+        box = self.inbox(job, jp, "j")
+        path = os.path.join(os.path.dirname(sminos.transcript_now(old)), job + ".jsonl")
+        with open(path, "w") as f:
+            f.write(json.dumps({"type": "attachment", "sessionId": job, "attachment": {
+                "type": "queued_command", "prompt": "env", "origin": {"kind": "peer",
+                "body": sminos.frame_of(self.chan(DESK), e)}}}) + "\n")
+        self.reconcile()
+        self.deliver()
+        self.assertEqual((self.got(box, "carried already"), self.owed_to(tid)), ([], []))
+
+    def test_a_settled_channel_push_can_be_left_queued_without_a_timestamp(self):
+        tid, old, proc, _ = self.live_member()
+        self.message((old, tid), text="behind-turn")
+        self.deliver()
+        job, box = self.handed(old, proc)
+        self.deliver()
+        self.deliver()
+        self.assertEqual(len(self.got(box, "behind-turn")), 1)
+
+    def test_a_channel_pass_after_two_moves_still_checks_the_push_to_the_first_session(self):
+        tid, old, proc, _ = self.live_member()
+        self.message((old, tid), text="two-moves")
+        self.deliver()
+        middle, midproc = T1.Sessions.job(self, old)
+        self.end(proc)
+        self.reconcile()
+        job, box = self.handed(middle, midproc)
+        self.assertEqual(threads.get(tid)["current"], job)
+        self.deliver()
+        self.deliver()
+        self.assertEqual(len(self.got(box, "two-moves")), 1)
+
     def test_a_live_broadcast_during_the_fork_waits_for_the_jobs_inbox(self):
         tid, old, proc, received = self.live_member()
         job = str(uuidlib.uuid4())
@@ -503,16 +544,24 @@ class HandOff(Channel):
         e = self.message((old, tid), text="settling")
         real, seen = sminos.delivered_settle, {}
 
-        def settle(project, key, writer, seq):
+        def settle(project, key, writer, seq, **kw):
             if project.id == DESK and not seen:
+                # The test inbox itself writes no transcript. Here the
+                # engine took the frame before it forked.
+                d = os.path.join(os.environ["HOME"], ".claude", "projects", "p-work")
+                os.makedirs(d, exist_ok=True)
+                with open(os.path.join(d, old + ".jsonl"), "a") as f:
+                    f.write(json.dumps({"type": "user", "sessionId": old,
+                                        "message": {"content": sminos.frame_of(self.chan(DESK), e)},
+                                        "origin": {"kind": "plugin", "name": "sminos"}}) + "\n")
                 seen["job"], seen["jreceived"] = self.handed(old, oproc)
                 other = self.apart()
                 time.sleep(1.0)
                 seen["waited"] = other.poll() is None
-                real(project, key, writer, seq)
+                real(project, key, writer, seq, **kw)
                 seen["other"] = other
                 return
-            real(project, key, writer, seq)
+            real(project, key, writer, seq, **kw)
         with mock.patch.object(sminos, "delivered_settle", settle):
             self.deliver()
         out, err = seen["other"].communicate(timeout=60)
