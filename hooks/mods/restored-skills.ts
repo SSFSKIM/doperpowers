@@ -11,7 +11,8 @@ import { gitRootOf, parseInstalled, runningRecord } from './reload'
  */
 
 const SEPARATOR = /\n\n---\n\n(?=### Skill: )/
-const HEADER = /^([\s\S]*?### Skill: )(\S+)(\nPath: [^\n]*\n\n)Base directory for this skill: ([^\n]+)\n\n([\s\S]*)$/
+const START = /^### Skill: /m
+const HEADER = /^(### Skill: )(\S+)(\nPath: [^\n]*\n\n)Base directory for this skill: ([^\n]+)\n\n([\s\S]*)$/
 /** The engine cuts a long skill's restored text and ends it with a notice that opens so. */
 const CUT = '\n\n[... skill content truncated for compaction'
 /** What the skill was invoked with, which the engine puts after its text. */
@@ -32,26 +33,31 @@ export const bodyOf = (source: string) => source.replace(/^---\r?\n[\s\S]*?\r?\n
 const versionOf = (root: string) => root.slice(root.lastIndexOf('/') + 1)
 
 async function currentSkill(section: string, from: SkillSource): Promise<string> {
-  const match = HEADER.exec(section)
+  // Before the first skill stands the engine's preamble. Only the section's own
+  // header is read: one further in is text the skill or its arguments quote.
+  const start = section.search(START)
+  const match = start < 0 ? null : HEADER.exec(section.slice(start))
   if (match === null) {
     return section
   }
-  const [, lead, name, path, dir, rest] = match as unknown as [string, string, string, string, string, string]
+  const [, mark, name, path, dir, rest] = match as unknown as [string, string, string, string, string, string]
+  const lead = section.slice(0, start) + mark
   const at = dir.lastIndexOf('/skills/')
   if (!name.startsWith(`${from.plugin}:`) || at < 0 || dir.slice(0, at) === from.root) {
     return section
   }
   const now = `${from.root}${dir.slice(at)}`
+  // The arguments, and a cut that fell inside them, are not the skill's text.
+  const given = rest.indexOf(ARGUMENTS)
+  const cut = rest.slice(0, given < 0 ? undefined : given).indexOf(CUT)
+  const end = cut >= 0 ? cut : given >= 0 ? given : rest.length
   if (!(await from.exists(`${now}/SKILL.md`))) {
     // A root without skills is a broken install, not a retirement.
     return (await from.exists(`${from.root}/skills`))
-      ? `${lead}${name}${path}This skill is no longer part of ${from.plugin} (${versionOf(from.root)} is installed): the guidance it gave no longer applies.`
+      ? `${lead}${name}${path}This skill is no longer part of ${from.plugin} (${versionOf(from.root)} is installed): the guidance it gave no longer applies.${cut >= 0 ? '' : rest.slice(end)}`
       : section
   }
   const body = bodyOf(await from.read(`${now}/SKILL.md`))
-  const cut = rest.indexOf(CUT)
-  const given = rest.indexOf(ARGUMENTS)
-  const end = cut >= 0 ? cut : given >= 0 ? given : rest.length
   const was = rest.slice(0, end)
   // A cut text stays as long as the engine left it: its cap is on what a
   // compaction may give back.
@@ -93,27 +99,35 @@ export async function installedRoot(
 }
 
 /**
- * Answers only for a loop this module saw compact. The engine asks again
- * after a reload, with the text answered before, in messages the loop has
- * cached: another answer then would rewrite its whole context, once for each
- * plugin update. A reload starts the module anew with no loop compacted, so
- * what stands stays until the next compaction. The answer is what the
- * transcript keeps, so a resume has it too.
+ * Answers once for each compaction this module saw, for the attachment that
+ * compaction makes. The engine also asks about attachments that stand in a
+ * conversation already: after a reload, with the text answered before, and
+ * after a resume, for one passed on unchanged. Another answer then would
+ * rewrite a context the loop has cached, once for each plugin update. The
+ * answer is what the transcript keeps, so a resume has it too.
  */
 export function registerRestoredSkills(on: On) {
+  /** The loops compacted whose restored skills are not asked about yet. */
   const compacted = new Set<string>()
 
   on('session.compact', { trigger: /./ }, async (_, e, next) => {
     const result = await next(e)
-    if (result.skip === undefined) {
+    // A precompute keeps a summary for a later compaction and installs nothing.
+    if (result.skip === undefined && e.trigger !== 'precompute') {
       compacted.add(e.agentId ?? '')
     }
     return result
   })
 
+  // A `/clear` or an in-process resume: the next conversation did not compact.
+  on('session.end', { reason: /./ }, (_, e, next) => {
+    compacted.clear()
+    return next(e)
+  })
+
   on('prompt.attachment', { type: 'invoked_skills' }, async ($, e, next) => {
     const result = await next(e)
-    if (result.text === null || !compacted.has(e.agentId ?? '')) {
+    if (!compacted.delete(e.agentId ?? '') || result.text === null) {
       return result
     }
     try {

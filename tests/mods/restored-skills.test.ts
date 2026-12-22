@@ -45,6 +45,20 @@ describe('withCurrentSkills', () => {
     expect(now).toContain(`\n\n---\n\n### Skill: doperpowers:spec`)
   })
 
+  test('arguments outlive a retired skill, and a cut that fell inside them', async () => {
+    const gone = restored(skill('doperpowers:gone', `${at('1.0.0')}/skills/gone`, '# Gone\n\n\nARGUMENTS: the task'))
+    expect((await withCurrentSkills(gone, from({ [`${at('2.0.0')}/skills/spec/SKILL.md`]: '' }))).endsWith('no longer applies.\n\nARGUMENTS: the task')).toBe(true)
+    const tail = '\n\nARGUMENTS: a long tas\n\n[... skill content truncated for compaction]'
+    const cut = restored(skill('doperpowers:spec', `${at('1.0.0')}/skills/spec`, `# Old\n${tail}`))
+    expect((await withCurrentSkills(cut, from({ [`${at('2.0.0')}/skills/spec/SKILL.md`]: source('# New\n') }))).endsWith(`\n\n# New\n${tail}`)).toBe(true)
+  })
+
+  test('a skill header quoted inside another section is text, not a section', async () => {
+    const quoted = skill('doperpowers:gone', `${at('1.0.0')}/skills/gone`, '# Gone\n')
+    const text = restored(`### Skill: task:tickets\nPath: plugin:task:tickets\n\nNo base directory. It shows:\n\n${quoted}`)
+    expect(await withCurrentSkills(text, from({ [`${at('2.0.0')}/skills/spec/SKILL.md`]: '' }))).toBe(text)
+  })
+
   test('other plugins, skills already current, an install without skills and an unknown shape stay as they were', async () => {
     const files = { [`${at('2.0.0')}/skills/spec/SKILL.md`]: source('# New\n') }
     const same = restored(
@@ -99,25 +113,35 @@ describe('registerRestoredSkills', () => {
       fs: disk(files),
       ui: { log: () => undefined },
     }
-    const compact = (agentId?: string, result: Record<string, unknown> = { messages: [] }) => handlers.get('session.compact')?.($, { trigger: 'auto', agentId }, async () => result)
+    const compact = (agentId?: string, result: Record<string, unknown> = { messages: [] }, trigger = 'auto') => handlers.get('session.compact')?.($, { trigger, agentId }, async () => result)
+    const end = () => handlers.get('session.end')?.($, { reason: 'resume' }, async () => ({}))
     const attach = async (agentId?: string) => (await handlers.get('prompt.attachment')?.($, { type: 'invoked_skills', text: old, agentId }, async () => ({ text: old })))?.text
-    return { compact, attach }
+    return { compact, end, attach }
   }
   const files = {
     [`${PLUGINS}/installed_plugins.json`]: JSON.stringify({ plugins: { 'doperpowers@dp': [{ scope: 'user', installPath: at('2.0.0') }] } }),
     [`${at('2.0.0')}/skills/spec/SKILL.md`]: source('# New\n'),
   }
 
-  test('answers only for the loop that compacted, so a reload rewrites no cached context', async () => {
+  test('answers once for the loop that compacted, so no attachment already standing is rewritten', async () => {
     const h = harness(files)
     expect(await h.attach()).toBe(old)
     await h.compact('agent-1')
     expect(await h.attach()).toBe(old)
     await h.compact(undefined, { skip: 'off' })
+    await h.compact(undefined, { messages: [] }, 'precompute')
     expect(await h.attach()).toBe(old)
     await h.compact()
     expect(await h.attach()).toContain('# New')
+    expect(await h.attach()).toBe(old)
     expect(await h.attach('agent-1')).toContain('# New')
+  })
+
+  test('a compaction left unanswered does not reach the conversation resumed after it', async () => {
+    const h = harness(files)
+    await h.compact()
+    await h.end()
+    expect(await h.attach()).toBe(old)
   })
 
   test('a failure leaves what the engine restored', async () => {

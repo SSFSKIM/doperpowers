@@ -1092,10 +1092,12 @@ a read fails.
 Engine facts (2.1.354, `tests/mods/live-restored-skills-check.py`): the
 attachment is asked for once `session.compact` has resolved; a changed answer
 is what the row stores, so a resume sends it without the hook; and a reload
-asks again with that stored text. The hook therefore answers only for a loop
-whose compaction this load of the module saw: updating at a reload would
-rewrite that loop's cached context at every plugin update. So an update
-reaches a restored skill at the next compaction, not before.
+asks again with that stored text. The hook therefore answers once for each
+compaction this load of the module saw, and forgets one unanswered when the
+conversation ends (`/clear`, an in-process resume): answering about an
+attachment that already stands would rewrite a cached context at every plugin
+update. So an update reaches a restored skill at the next compaction, not
+before.
 
 Limit: the engine's own substitutions in a skill's text (`$0`, `$ARGUMENTS`,
 `${CLAUDE_SKILL_DIR}`) are not made in the replaced text; no skill here
