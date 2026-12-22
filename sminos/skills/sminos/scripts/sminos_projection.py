@@ -1337,9 +1337,13 @@ class Projection(threading.Thread):
                 self._status()
         except Exception as e:  # noqa: BLE001
             self.failed = repr(e)
-            self.log("waiter stopped: %r" % e)
-            self._status(force=True)
-            self.ready.set()
+            try:
+                self.log("waiter stopped: %r" % e)
+                self._status(force=True)
+            except Exception:  # noqa: BLE001 — whatever the report meets, the loop must hear of the failure
+                pass
+            finally:
+                self.ready.set()
         finally:
             if self.listener is not None:
                 self.listener.close()

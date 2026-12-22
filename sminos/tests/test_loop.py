@@ -891,6 +891,17 @@ class Units(Rig):
         self.assertIsNone(loop.p.owner)
         self.assertIn("failed at its start (RuntimeError('boom'))", said[0])
 
+    def test_a_waiter_thread_that_ended_before_its_setup_was_done_ends_the_run(self):
+        """A waiter thread gone with its ready event unset (a report that raised on its way out) will never be
+        ready: the run ends, FAILED, rather than wait for it."""
+        mod, loop = self.loop(ready=False)
+        loop.p.is_alive = lambda: False
+        said = []
+        loop.log = said.append
+        self.assertEqual(loop.run([]), mod.FAILED)
+        self.assertEqual(sminos.LOCAL_SESSIONS, [], "nothing installed")
+        self.assertIn("ended before its setup was done", said[0])
+
     def test_a_waiter_that_can_have_its_kernel_interface_again_asks_for_a_restart_in_place(self):
         mod, loop = self.loop()
         loop.log = lambda line: None

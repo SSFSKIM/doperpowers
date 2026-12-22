@@ -880,6 +880,9 @@ class Loop:
         while not self.p.ready.wait(min(0.5, READY_WAIT)):
             if stop:
                 return False
+            if not getattr(self.p, "is_alive", lambda: True)() and not self.p.ready.is_set():
+                self.p.failed = self.p.failed or "the waiter thread ended before its setup was done"
+                break
             if not said and time.monotonic() - began >= READY_WAIT:
                 said = True
                 self.log("daemon run: the waiter was not ready in %gs; still waiting for it" % READY_WAIT)
