@@ -1660,22 +1660,39 @@ class Sheet(LB.Live):
         asker = (q or {}).get("asker")
         if self.wants("subagent"):
             self.check("subagent: a subagent asks; show names it as the asker", isinstance(asker, dict) and asker.get("agentId"), q)
+        # The put waits for the agent's sleep to have started, so the send reaches it inside a tool call: the engine then
+        # stores it as a `queued_command` attachment (measured on 2.1.331 and 2.1.355), not as a user row.
+        agent = asker.get("agentId") if isinstance(asker, dict) else None
+        try:
+            wait_for("the subagent's sleep", 60, lambda: any('"sleep 25"' in json.dumps(r.get("message") or {}) for r in self.rows(sid, sub=True)
+                                                          if r.get("type") == "assistant" and r.get("agentId") == agent))
+        except TimeoutError:
+            pass
         keys = self.put_answers(sid, [(q["id"], 1, "sub-only-a", "Mars"), ("q15", 1, "main-only-b", "Red")]) if q else []
-        # The main turn ends while the agent's sleep still runs, and the send enters the agent's conversation at the
-        # sleep's end: read once the record says its answer is delivered, wherever it went.
+        # The main turn ends while the sleep still runs, and what the module takes for undelivered it gives the main
+        # conversation only once the agent has ended: both conversations are read after that end and its grace.
         if keys:
             self.landed(sid, [keys[0]], 120)
+            try:
+                wait_for("the agent's end told to the main conversation", 120, lambda: any(
+                    "<task-notification>" in json.dumps(r) and agent in json.dumps(r) for r in self.rows(sid)))
+            except TimeoutError:
+                pass
+            time.sleep(5)       # past the module's second read of the agent's end (END_READ_MS) and its search
         self.idle(sid, 300)
+        entered = [(r.get("type"), (r.get("attachment") or {}).get("type")) for r in self.rows(sid, sub=True)
+                   if keys and keys[0] in json.dumps(r) and r.get("type") in ("user", "attachment")]
         sub_text = "".join(open(p, errors="replace").read() for p in self.sub_files(sid) if p not in subs)
         main_rows = self.envelopes(sid)
         main_keys = {k for _, _, _, bs in main_rows for b in bs for k in b[0]}
         # Asserted whatever the setup gave: a question that never appeared, or a put that failed, is a failure here.
         took = len(keys) == 2
         if self.wants("subagent"):
-            self.check("subagent: answered while it runs, its own transcript holds the envelope under its opening line, the main one does not",
-                       took and keys[0] in sub_text and SUBAGENT_OPENING in sub_text and keys[0] not in main_keys,
-                       "question %s; keys %s; sub has key %s, opening %s; main has it %s" % (
-                           q and q["id"], keys, took and keys[0] in sub_text, SUBAGENT_OPENING in sub_text, took and keys[0] in main_keys))
+            self.check("subagent: answered inside its tool call, its own transcript holds the envelope once under its opening line, and "
+                       "after it ended the main conversation has not been given it too",
+                       took and len(entered) == 1 and SUBAGENT_OPENING in sub_text and keys[0] not in main_keys,
+                       "question %s; keys %s; the subagent's rows with it %s, opening %s; main has it %s" % (
+                           q and q["id"], keys, entered, SUBAGENT_OPENING in sub_text, took and keys[0] in main_keys))
         if self.wants("both"):
             self.check("both: one put answers the main agent's question and a running subagent's; each conversation holds its own key only",
                        took and keys[0] in sub_text and keys[1] not in sub_text and keys[1] in main_keys and keys[0] not in main_keys,
