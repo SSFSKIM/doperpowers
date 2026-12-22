@@ -76,6 +76,7 @@ def parser():
     p.add_argument("--confirmed", action="store_true")
     p.add_argument("--dry-run", dest="dry_run", action="store_true")
     p = sub.add_parser("ls", help="list hosts")
+    p.add_argument("--no-reap", action="store_true", help="list without running the reaper first")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("owned-by", help="which hosts name these creators, as JSON: owned, none or unknown "
                                         "(for a program; see driver/owned.py)")
@@ -122,7 +123,7 @@ def _dispatch(ctx, args, command):
     if args.command == "adopt":
         return adopt.run(ctx, args)
     if args.command == "ls":
-        return ops.ls(ctx, as_json=args.json)
+        return ops.ls(ctx, as_json=args.json, reap=not args.no_reap)
     if args.command == "owned-by":
         return owned.run(ctx, args.names)
     if args.command == "info":

@@ -95,6 +95,23 @@ function isPresenceProbe(e: { tool: string; input: unknown; tool_use_id?: string
 const refusedCheck = () => ({ decision: 'deny', reason: FORK_GUARD_REASON }) as const
 
 /**
+ * Whether a failed dispatch's call is one the guard had already let through:
+ * the main loop's, or an agent the list has named as no managed fork. Its
+ * failure is beneath the guard, so its refusal names that failure, not the
+ * fork guard. Engine 2.1.337 asks the `.catch` with `called` false for a
+ * hook beneath that overran, which here read as a fork refusal.
+ */
+function passed(e: { agentId?: string }): boolean {
+  return e.agentId === undefined || verdicts.get(e.agentId) === false
+}
+
+/** What a failure beneath the guard is refused as. */
+function failedBeneath(error: { kind: string; message?: string } | undefined): string {
+  const why = error === undefined ? 'failed' : error.kind === 'timeout' ? 'outran its time' : 'failed'
+  return `A plugin hook under this call ${why}${error?.message ? `: ${error.message}` : ''}.`
+}
+
+/**
  * Registered first in register.tsx, so its hooks are the plugin's outermost
  * (outer to the appeal's, whose pass can never apply to a fork's call), and
  * the plugin sits outside every user-tier plugin (the owner's
@@ -106,7 +123,7 @@ export function registerForkGuard(on: On) {
       return next(e)
     }
     return { deny: FORK_GUARD_REASON }
-  }).catch((_, e, next) => (next.called ? next(e) : { deny: FORK_GUARD_REASON }))
+  }).catch((_, e, next) => (next.called ? next(e) : { deny: passed(e) ? failedBeneath(next.error) : FORK_GUARD_REASON }))
 
   on('tool.check', { tool: /^/ }, async ($, e, next) => {
     if (isPresenceProbe(e, next.origin)) {
@@ -119,5 +136,5 @@ export function registerForkGuard(on: On) {
       return { decision: 'allow' }
     }
     return refusedCheck()
-  }).catch((_, e, next) => (next.called ? next(e) : refusedCheck()))
+  }).catch((_, e, next) => (next.called ? next(e) : passed(e) ? ({ decision: 'deny', reason: failedBeneath(next.error) }) as const : refusedCheck()))
 }

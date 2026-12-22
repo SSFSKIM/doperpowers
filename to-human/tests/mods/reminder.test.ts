@@ -232,6 +232,14 @@ describe("the engine's style reminder", () => {
     expect(STYLE_FINAL).toContain('`final: true`')
   })
 
+  test('its own answer, run over again after a reload, comes back unchanged', async ($, on) => {
+    engine(on)
+    await $.session.start({ cwd: '/w', surface: null, isInteractive: true })
+
+    const answered = (await $.prompt.attachment(styleReminder())).text
+    expect((await $.prompt.attachment(styleReminder({ text: answered }))).text).toBe(answered)
+  })
+
   test("a subagent's reads the same text as main's: the engine caches the answer by the attachment's UUID, which a fork shares", async ($, on) => {
     engine(on)
     await $.session.start({ cwd: '/w', surface: null, isInteractive: true })

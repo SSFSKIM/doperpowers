@@ -1,7 +1,7 @@
 {
   "name": "doperpowers",
-  "version": "7.233.1",
-  "description": "A development methodology for coding agents: a design you approve, one living spec that carries its plan of work as milestones, test-first builds by fresh subagents, and independent review.",
+  "version": "7.268.1",
+  "description": "A development methodology for coding agents: a design you approve, one living architecture spec, test-first builds, and independent review.",
   "author": {
     "name": "SSFSKIM",
     "email": "supremekim17@gmail.com",
@@ -11,7 +11,6 @@
   "repository": "https://github.com/SSFSKIM/doperpowers",
   "keywords": [
     "brainstorming",
-    "subagent-driven-execution",
     "skills",
     "planning",
     "tdd",
@@ -23,7 +22,7 @@
   "interface": {
     "displayName": "Doperpowers",
     "shortDescription": "Design, spec, test-first build and independent review for coding agents",
-    "longDescription": "Doperpowers takes a change from a rough idea to a reviewed branch: brainstorming grills you until the design is settled and you approve it, a living spec carries the design, its acceptance and its plan of work as milestones, each milestone is built test-first by a fresh subagent, and the branch is reviewed independently.",
+    "longDescription": "Doperpowers takes a change from a rough idea to a reviewed branch: brainstorming grills you until the design is settled and you approve it, a living spec carries the binding architecture and acceptance, implementation runs test-first directly or via an autonomous track owner, and the branch is reviewed independently.",
     "developerName": "SSFSKIM",
     "category": "Coding",
     "capabilities": [

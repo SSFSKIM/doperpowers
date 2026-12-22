@@ -1,0 +1,27 @@
+{
+ "covers": "an answer applied to the question with three recordings: the outcome is pending, the question closed with nothing of its videos kept, and its files under videos/ are gone in the same step, since no open question names them (V8)",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "drain",
+  "keys": [
+   "page-4401a001"
+  ],
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "video-closed",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000044",
+ "verdicts": {
+  "page-4401a001": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q1",
+   "kind": "answer",
+   "verdict": "applied"
+  }
+ }
+}

@@ -55,6 +55,7 @@ from test_threads import SCRIPTS, Killed, records, sminos, threads  # noqa: E402
 from test_wake import wait_for  # noqa: E402
 from test_wake_delivery import Deliveries  # noqa: E402
 from test_channels_life import DESK, Life  # noqa: E402
+from seat_fixture import seed_seat  # noqa: E402
 import sminos_channels as channels  # noqa: E402
 import sminos_policy  # noqa: E402
 
@@ -255,8 +256,8 @@ def revoke_the_signer():
 def reply_of(frame):
     """The reply line a frame closes with: the tag it names, or None."""
     import re
-    m = re.search(r'say "@([^ "]+) <your reply>"\]', frame)
-    return m.group(1) if m else None
+    m = re.search(r'(?:use MessageAgent with to: "@([^"]+)"|say "@([^ "]+) <your reply>")\]', frame)
+    return (m.group(1) or m.group(2)) if m else None
 
 
 # ------------------------------------------------------------ pushed, woken, held
@@ -283,6 +284,23 @@ class Pushed(Channel):
         changed = {p for p, st in self.project_files().items() if before.get(p) != st}
         self.assertEqual({p for p in changed if "/delivered/" in p or "/outbox" in p or "/cursors/" in p}, set(),
                          "no file under any project for a channel's delivery")
+
+    def test_a_notice_of_the_boards_in_a_channels_log_leaves_no_receipt(self):
+        """The Task Board's B10: a channel's pass keeps no receipt (the board writes into no channel, and a mark of
+        its program there is no notice of its own): the event is pushed and settled in the thread's record, and no
+        receipts file appears under the channel or any project."""
+        tid, sid, received = self.live()
+        self.reconcile()
+        e = self.message((sid, tid), writer=sminos.writer_id(), kind="human", text="[tasks v2] in a channel",
+                         notice="tasks")
+        self.assertEqual(sminos.notice_of(e), "tasks")
+        self.deliver()
+        self.assertEqual(len(self.got(received, "[tasks v2] in a channel")), 1)
+        self.assertEqual(self.settled(tid, sminos.writer_id()), e["seq"])
+        homes = [p.home for p in sminos.known_projects()] + [self.chan(DESK).home]
+        found = [os.path.join(r, n) for h in homes for r, _, names in os.walk(h) for n in names
+                 if n.endswith(".notices.json")]
+        self.assertEqual(found, [])
 
     def test_a_stopped_member_is_woken_and_pushed_once_opened_by_the_line(self):
         tid, sid = self.stopped()
@@ -402,32 +420,6 @@ class Framed(Channel):
 # ------------------------------------------------------------ the thread for the debt, the session for the process
 
 
-    def test_a_channels_unread_count_leaves_out_the_threads_own_messages_and_no_others(self):
-        tid, sid, received = self.live()
-        chan = self.chan(DESK)
-        other = str(uuidlib.uuid4())
-        before = [
-            {"writer": sminos.writer_id(sid), "seq": 1, "kind": "say", "thread": other, "text": "as another thread"},
-            {"writer": "%s/%s" % (FAR, str(uuidlib.uuid4())), "seq": 1, "kind": "say", "thread": tid,
-             "text": "the thread's own, from its earlier session"},
-        ]
-        e = {"writer": W1, "seq": 9, "kind": "say", "from": "sender", "thread": SENDER_THREAD, "text": "now",
-             "to": [{"session": sid, "alias": "a", "thread": tid}]}
-        frame = sminos.frame_of(chan, e, before + [e], sid, {}, thread=tid)
-        self.assertIn("| unread 1]", frame, "what this session said as another thread is unread to this one")
-        p_frame = sminos.frame_of(self.p, e, before + [e], sid, {})
-        self.assertIn("| unread 1]", p_frame, "a project's count by the session, as before")
-
-    def test_a_projects_frames_count_by_the_sessions_own_cursor_and_a_channels_by_the_threads_key(self):
-        tid, sid, _ = self.live()
-        sminos.cursor_save(self.p, sid, {"w": 3})
-        self.assertEqual(sminos.delivery_cursor(self.p, sid), {"w": 3}, "a project's: the session's, as before")
-        chan = self.chan(DESK)
-        sminos.cursor_save(chan, tid, {"w": 5})   # an older copy's key, the bare id
-        sminos.cursor_save(chan, channels.THREAD_CURSOR % tid, {"w": 2})
-        o = channels.owing(chan, threads.get(tid), channels.own_row(threads.get(tid)))
-        self.assertEqual(sminos.delivery_cursor(chan, o.thread, o), {"w": 2}, "a channel's: the thread's own key")
-
 
 class HandOff(Channel):
     def handed(self, old, oproc):
@@ -438,6 +430,65 @@ class HandOff(Channel):
         self.end(oproc)
         self.reconcile()
         return job, jreceived
+
+    def test_a_racing_push_the_job_has_since_inherited_is_not_retried(self):
+        tid, old, proc, _ = self.live_member()
+        job = str(uuidlib.uuid4())
+        e = self.message((old, tid), text="carried already")
+        with mock.patch.object(sminos, "send_frame", side_effect=lambda *a, **k: self.handoff_transcript(old, job)):
+            self.deliver()
+        self.assertTrue(self.owed_to(tid))
+        self.end(proc)
+        _, jp = self.session(kind="bg", sid=job, name="job")
+        box = self.inbox(job, jp, "j")
+        path = os.path.join(os.path.dirname(sminos.transcript_now(old)), job + ".jsonl")
+        with open(path, "w") as f:
+            f.write(json.dumps({"type": "attachment", "sessionId": job, "attachment": {
+                "type": "queued_command", "prompt": "env", "origin": {"kind": "peer",
+                "body": sminos.frame_of(self.chan(DESK), e)}}}) + "\n")
+        self.reconcile()
+        self.deliver()
+        self.assertEqual((self.got(box, "carried already"), self.owed_to(tid)), ([], []))
+
+    def test_a_settled_channel_push_can_be_left_queued_without_a_timestamp(self):
+        tid, old, proc, _ = self.live_member()
+        self.message((old, tid), text="behind-turn")
+        self.deliver()
+        job, box = self.handed(old, proc)
+        self.deliver()
+        self.deliver()
+        self.assertEqual(len(self.got(box, "behind-turn")), 1)
+
+    def test_a_channel_pass_after_two_moves_still_checks_the_push_to_the_first_session(self):
+        tid, old, proc, _ = self.live_member()
+        self.message((old, tid), text="two-moves")
+        self.deliver()
+        middle, midproc = T1.Sessions.job(self, old)
+        self.end(proc)
+        self.reconcile()
+        job, box = self.handed(middle, midproc)
+        self.assertEqual(threads.get(tid)["current"], job)
+        self.deliver()
+        self.deliver()
+        self.assertEqual(len(self.got(box, "two-moves")), 1)
+
+    def test_a_live_broadcast_during_the_fork_waits_for_the_jobs_inbox(self):
+        tid, old, proc, received = self.live_member()
+        job = str(uuidlib.uuid4())
+        self.handoff_transcript(old, job)
+        self.message((old, tid), text="overlap", wake=True)
+        self.deliver()
+        self.assertEqual(self.got(received, "overlap"), [])
+        self.end(proc)
+        self.reconcile()
+        self.deliver()   # the thread has advanced but the job has no process yet
+        self.assertEqual(self.launches(), 0)
+        _, jp = self.session(kind="bg", sid=job, name="job")
+        box = self.inbox(job, jp, "j")
+        self.reconcile()
+        self.deliver()
+        self.deliver()
+        self.assertEqual(len(self.got(box, "overlap")), 1)
 
     def test_d6_a_message_pushed_to_a_live_member_is_settled_in_the_threads_record_and_in_no_sessions(self):
         tid, old, oproc, received = self.live_member()
@@ -476,6 +527,14 @@ class HandOff(Channel):
 
         def settle(project, key, writer, seq):
             if project.id == DESK and not seen:
+                # The test inbox itself writes no transcript. Here the
+                # engine took the frame before it forked.
+                d = os.path.join(os.environ["HOME"], ".claude", "projects", "p-work")
+                os.makedirs(d, exist_ok=True)
+                with open(os.path.join(d, old + ".jsonl"), "a") as f:
+                    f.write(json.dumps({"type": "user", "sessionId": old,
+                                        "message": {"content": sminos.frame_of(self.chan(DESK), e)},
+                                        "origin": {"kind": "plugin", "name": "sminos"}}) + "\n")
                 seen["job"], seen["jreceived"] = self.handed(old, oproc)
                 other = self.apart()
                 time.sleep(1.0)
@@ -1827,14 +1886,12 @@ class Seats(Channel):
     def test_d15_a_seat_made_again_over_a_purged_seats_session_is_pushed_what_lies_past_its_new_boundary(self):
         sid, proc = self.session()
         received = self.inbox(sid, proc)
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        seed_seat("g", "w", session=sid, cwd=self.root, status="idle")
         self.add(sid, sid, DESK)
         code, out = self.cli("remove", "g/w")
         self.assertEqual(code, 0, out)
         before = self.message((sid, sid), text="before the seat was made again")
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        seed_seat("g", "w", session=sid, cwd=self.root, status="idle")
         self.add(sid, sid, DESK)
         late = self.message((sid, sid), writer=W2, text="imported late", ts="2026-01-01T00:00:00.000Z")
         self.deliver()

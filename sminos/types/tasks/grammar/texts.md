@@ -1,13 +1,14 @@
 # The texts (X6; the execution document's §5; from version 6, B6's §24; from version 7, B7's §30; from version
-8, B8's §39)
+8, B8's §39; from version 9, B8's §44)
 
 Every text the board writes for an agent is built from these fixed words, a task's id, the outcome's word, a
 subagent's id, in the notice's second and third forms the human's own words for the act, and in the third how many
 files they attached, and nothing else: no title, no body, no agent's comment, no subagent's name, no alias, no
-file's name (D5). `texts.examples.json` holds an example of each form, with the fields it was built from (a
-notice's: the outcome's kind, its text as `words`, the form its door marked as `outcomeForm`, null where it marked
-none, and for the third form `attached`, how many files the outcome holds, for the fourth `until`, the day its
-`deferred` names, null for none).
+file's name (D5). Nothing a session wrote, its note on a done or its comment on a reopen, is in any text.
+`texts.examples.json` holds an example of each form, with the fields it was built from (a notice's: the outcome's
+kind, its text as `words`, the form its door marked as `outcomeForm`, null where it marked none, and for the third
+form `attached`, how many files the outcome holds, for the fourth `until`, the day its `deferred` names, null for
+none; for the fifth and the sixth `by`, the closer the outcome names).
 
     id      = "t" pos
     pos     = %x31-39 *DIGIT                       ; a positive integer, no leading zero, no cap
@@ -16,16 +17,34 @@ none, and for the third form `attached`, how many files the outcome holds, for t
 
 ## The notice (from the program `tasks`)
 
-A notice takes the form its outcome carries: the fourth for an outcome whose `form` is 4, which every door of the
-set's version 8 on marks on the outcome of a deferral, where its `deferred` is `{"until": ...}`, a date or null (one
-marked 4 whose `deferred` does not read is told in the first form, in its kind's words); the third for an outcome
+A notice takes the form its outcome carries: the fifth for an outcome whose `form` is 5, whose `kind` is `done` and
+whose `by` reads as a closer, which a door of version 9 on makes for a done another session made; the sixth for one
+whose `form` is 6, whose `kind` is `comment` and whose `by` reads, made for a reopen another session made; one marked
+5 or 6 that fails either is told in the first form, in its kind's words. Else the fourth for an outcome whose
+`form` is 4, which every door of the set's version 8 on marks on the outcome of a deferral, where its `deferred` is
+`{"until": ...}`, a date or null (one marked 4 whose `deferred` does not read is told in the first form, in its kind's words); the third for an outcome
 whose `form` is 3, which every door of the
 set's version 7 on marks on the outcome of an act that carries files, where its `files` are a list of 1 to 8
 records (one marked 3 whose files do not read is told in the second); the second for an outcome whose `form` is 2,
 which every door of version 6 on marks on any other outcome it makes; the first for any other, an outcome a door
 before version 6 made, when a note stayed on the machine, whoever sends it and whenever (a sending left due across an
 upgrade, the daemon's hourly duty, a `tell`). A sender of a version before 7 tells an outcome of form 3 in the first
-form, and one before 8 an outcome of form 4 likewise, as a comment: less, never more.
+form, and one before 8 an outcome of form 4 likewise, as a comment; one before 9 an outcome of form 5 as the
+human's done and one of form 6 as the human's comment, in the first form: less, never more.
+
+### The fifth and the sixth form (`[tasks v5]`, `[tasks v6]`)
+
+    notice-5  = "[tasks v5] Another session marked " id " done, " clause ". Its note is in the task: sminos task show " id
+    notice-6  = "[tasks v6] Another session reopened " id ", " clause ". Its comment is in the task: sminos task show " id
+    clause: the second form's (below)
+
+Neither quotes anything a session wrote nor names the session: a notice is written with the machine's reach, not the
+closing session's, and a subagent is handed it under the desk's line (the composite's D5). The note and the comment
+are read in the task. A reader recognizes each (as the second's, below; its one group is the task's id):
+
+    ^\[tasks v5\] Another session marked (t[1-9][0-9]*) done, a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. Its note is in the task: sminos task show \1$
+
+    ^\[tasks v6\] Another session reopened (t[1-9][0-9]*), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. Its comment is in the task: sminos task show \1$
 
 ### The fourth form (`[tasks v4]`)
 
@@ -116,23 +135,32 @@ and hold no lone surrogate (the composer writes none; the pattern lets any `\u` 
 
 ## The ended line (to the log of the ended thread's project, looked up when it is written; no addressee)
 
-    ended = "tasks: " id " was " ( "completed" / "declined" / "commented on" / "deferred" ) "; the conversation"
-            " that assigned it has ended. It is on the board: sminos task show " id
+    ended = "tasks: " id " was " ( "completed" / "declined" / "commented on" / "deferred" / "reopened" )
+            "; the conversation that assigned it has ended. It is on the board: sminos task show " id
+
+Another session's done is `completed`, as the human's is; another session's reopen is `reopened` (version 9).
 
 ## The start line (the SessionStart hook's, from the store)
 
-    start      = [ count ] [ LF ] [ acted ]          ; count when the target has open tasks, acted when outcomes
-                                                     ; wait; LF only between the two
+    start      = [ count ] [ LF ] [ acted ] [ LF ] [ others ] [ LF ] [ reopened ]
+                                                     ; each part when it has something to say; LF only
+                                                     ; between two parts that are there
     count      = "Tasks you assigned to the human: " n " open (" n " blocking)."
     acted      = "The human acted on tasks you assigned: " named *( "; " named ) [ more ] ". Read one: sminos"
                  " task show " id
     named      = word / "deferred " id                ; "deferred" from version 8
+    others     = "Other sessions marked tasks you assigned done: " id *( "; " id ) [ more ] ". Read one: sminos"
+                 " task show " id                     ; from version 9
+    reopened   = "Other sessions reopened tasks you assigned: " id *( "; " id ) [ more ] ". Read one: sminos"
+                 " task show " id                     ; from version 9
     more       = " (and " n " more: sminos task waiting --mine)"
     n          = 1*DIGIT
 
-`acted` names the first twenty waiting outcomes of the target's tasks by the store's `seq`, and `more` counts the
-rest; the id after `Read one` is the first outcome's task. A deferral is named `deferred` and its id, with no day
-(version 8); its task is open, and counted in `count`. With neither part the start line is empty.
+The start line names the first twenty waiting outcomes of the target's tasks by the store's `seq`, and `more`
+counts the rest, once, in the last sentence printed. `acted` names the human's acts among them, `others` the dones
+other sessions made (form 5) and `reopened` their reopens (form 6), each by its task's id, in that order; the id
+after a sentence's `Read one` is its own first. A deferral is named `deferred` and its id, with no day (version 8);
+its task is open, and counted in `count`. With no part the start line is empty.
 
     fork = "This conversation is a fork: the tasks the conversation it was forked from assigned to the human"
            " stay with that conversation, and what the human does on them is told there, not here."

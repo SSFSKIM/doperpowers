@@ -1,0 +1,18 @@
+{
+ "argv": [
+  "task",
+  "reopen",
+  "t1",
+  "--comment",
+  "the console still asks for a login"
+ ],
+ "covers": "the same, the asker stopped and the task blocking: the outcome's wake false and its send null, nothing sent",
+ "exit": 0,
+ "name": "session-reopen-asker-stopped",
+ "now": "2026-11-27T16:20:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a2",
+ "stderr": "",
+ "stdin": null,
+ "stdout": "t1 reopened: revision 2\n",
+ "world": null
+}

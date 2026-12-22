@@ -94,7 +94,7 @@ class Deliveries(Wakers):
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": sender} if sender else {}):
             if not sender:
                 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
-            return self.cli("send", target, text)
+            return self.cli("send", "--session", target, "--", target, text)
 
     def member(self, sid, p=None):
         sminos.forget_caches()
@@ -187,7 +187,7 @@ class Woken(Deliveries):
 
     def test_a_plain_send_wakes_it_and_pushes_once(self):
         tid, sid = self.human_thread()
-        code, out = self.send(sid[:8], "by send")
+        code, out = self.send(sid, "by send")
         self.assertEqual(code, 0, out)
         self.assertIn("(woken)", out)
         self.assertEqual(self.resumes(sid), [FLAGS])
@@ -227,7 +227,7 @@ class Woken(Deliveries):
         b = self.live_sender("sender-b", root=other, p=q)
         self.say("@%s by say" % sid[:8], sender=a)
         self.stop(sid)
-        self.send(sid[:8], "by send")
+        self.send(sid, "by send")
         self.stop(sid)
         code, out = self.say("@%s from another project" % sid[:8], sender=b, cwd=other)
         self.assertEqual(code, 0, out)
@@ -301,7 +301,7 @@ class Together(Deliveries):
                 self.switch("barrier")
                 env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
                 runs = [(["say", "@%s from say" % sid[:8]], self.root),
-                        (["send", sid[:8], "from send"], self.root) if where == "one project"
+                        (["send", "--session", sid, sid[:8], "from send"], self.root) if where == "one project"
                         else (["say", "@%s from send" % sid[:8]], other)]
                 procs = [subprocess.Popen([sys.executable, "-B", SCRIPT] + argv, cwd=cwd, env=env,
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -560,7 +560,7 @@ class Place(Deliveries):
                                          at=time.strftime("%Y-%m-%dT%H:%M:%S.000Z",
                                                           time.gmtime(peer["startedAt"] / 1000 - 1))))
         sminos.forget_caches()
-        frame = sminos.compose_chat_frame(self.p.name, sminos.event_ref(e), "sender-a", "@you", 0, "with a receipt")
+        frame = sminos.compose_chat_frame(self.p.name, sminos.event_ref(e), "sender-a", "@you", "with a receipt")
         sminos.control_module().push_live(sminos.peer_for_session(sid), sid, frame, e, self.p.id, marker=marker)
         self.assertNotIn("line", self.waking(tid, sid), "the line went with it")
         pushed, said = line_of(self.frames(sid)[-1])
@@ -574,7 +574,7 @@ class Place(Deliveries):
         before = len(self.frames(sid))
         sminos.log_append(self.p, "testhost/human", "human", **{
             "from": "human", "to": [{"session": sid, "alias": "w"}], "text": "owed first"})
-        code, out = self.send("w", "and this send")
+        code, out = self.send(sid, "and this send")
         self.assertEqual(code, 0, out)
         self.assertIn("(woken)", out)
         [frame] = self.frames(sid)[before:]
@@ -634,7 +634,7 @@ class Bound(Deliveries):
                     if how == "say":
                         code, out = self.say("@%s too soon" % sid[:8])
                     else:
-                        code, out = self.send(sid[:8], "too soon")
+                        code, out = self.send(sid, "too soon")
                 self.assertEqual(code, 0, out)
                 self.assertEqual(sum(f.count("too soon") for f in self.frames(sid)), 0, "nothing pushed")
                 self.assertTrue(self.owes(sid, "too soon"), "owed")
@@ -663,7 +663,7 @@ class Unpushed(Deliveries):
                     return got
                 with mock.patch.object(sminos, "wake_member", then_gone):
                     code, out = self.say("@%s first one" % sid[:8]) if how == "say" else \
-                        self.send(sid[:8], "first one")
+                        self.send(sid, "first one")
                 self.assertEqual(code, 0, out)
                 self.assertEqual(sum(f.count("first one") for f in self.frames(sid)), 0, "nothing pushed")
                 self.assertTrue(self.owes(sid, "first one"), "owed")
@@ -976,13 +976,11 @@ class Settles(Deliveries):
         self.assertEqual(self.owed(old), ["old news"])
         self.assertTrue(self.marked(old))
         new, proc = self.session(name="w-new")
-        code, out = self.cli("seat", "add", s["group"], "w", "--session", new)
-        self.assertEqual(code, 0, out)
+        self.assertTrue(sminos.refill_seat(self.p, s, old, new, ""))
         self.end(proc)
         self.assertEqual(self.owed(old), [], "settled in the refill's entry")
         received = self.terminal(old, name="w-old")
-        code, out = self.cli("seat", "add", s["group"], "w", "--session", old)
-        self.assertEqual(code, 0, out)
+        self.assertTrue(sminos.refill_seat(self.p, sminos.reload_seat(s["seat_id"]), new, old, ""))
         self.tick()
         self.assertFalse([f for f in self.received(received) if "old news" in f], "nothing old pushed")
 
@@ -1051,7 +1049,7 @@ class PlainSend(Deliveries):
                 launched = self.launches()
                 with mock.patch.object(sminos, "foreign_config", lambda x: other if why == "config" and x == sid
                                        else ""):
-                    code, out = self.send("p-" + why, "while away")
+                    code, out = self.send(sid, "while away")
                 self.assertEqual(code, 0, out)
                 self.assertIn(line(why), out)
                 self.assertEqual(self.launches(), launched, "nothing launched")
@@ -1064,7 +1062,7 @@ class PlainSend(Deliveries):
         sid = s["current"]
         _, proc = self.session(sid=sid, kind="bg", name="w")
         self.peer_set(proc, messagingSocketPath=os.path.join(self.home, "late-w.sock"))   # named, not served
-        code, out = self.send("w", "for when it answers")
+        code, out = self.send(sid, "for when it answers")
         self.assertEqual(code, 0, out)
         self.assertIn(STARTING, out)
         self.assertEqual(self.owed(sid), ["for when it answers"])
@@ -1147,7 +1145,7 @@ class Decided(Deliveries):
         tid, sid = self.human_thread("plan")
         real = threads.stamp
         with mock.patch.object(threads, "stamp", lambda x: "another-thread" if x == sid else real(x)):
-            code, out = self.send(sid[:8], "for the thread held")
+            code, out = self.send(sid, "for the thread held")
         self.assertEqual(code, 0, out)
         [e] = [x for x in self.log() if x.get("text") == "for the thread held"]
         self.assertEqual(self.marked(sid), {(e["writer"], e["seq"]): tid})

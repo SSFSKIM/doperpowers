@@ -68,5 +68,20 @@
   "home": "fixtures/revise/after",
   "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c224\",\"act\":\"undefer\",\"task\":\"t1\",\"revision\":2}",
   "why": "an undefer with a revision"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c225\",\"act\":\"dismiss\",\"task\":\"t1\",\"revision\":2,\"text\":\"\",\"wake\":null}",
+  "why": "a dismiss with a wake"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c226\",\"act\":\"dismiss\",\"task\":\"t1\",\"revision\":2,\"text\":\"\",\"files\":[{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"a.png\"}]}",
+  "why": "a dismiss with files"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c227\",\"act\":\"dismiss\",\"task\":\"t1\",\"text\":\"\"}",
+  "why": "a dismiss with no revision"
  }
 ]

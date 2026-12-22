@@ -14,14 +14,14 @@ PASSED=0
 FAILED=0
 RESULTS=""
 
-# Test: subagent-driven-execution, please
-echo ">>> Test 1: subagent-driven-execution-please"
-if "$SCRIPT_DIR/run-test.sh" "subagent-driven-execution" "$PROMPTS_DIR/subagent-driven-execution-please.txt"; then
+# Test: execspec, please
+echo ">>> Test 1: execspec-please"
+if "$SCRIPT_DIR/run-test.sh" "execspec" "$PROMPTS_DIR/execspec-please.txt"; then
     PASSED=$((PASSED + 1))
-    RESULTS="$RESULTS\nPASS: subagent-driven-execution-please"
+    RESULTS="$RESULTS\nPASS: execspec-please"
 else
     FAILED=$((FAILED + 1))
-    RESULTS="$RESULTS\nFAIL: subagent-driven-execution-please"
+    RESULTS="$RESULTS\nFAIL: execspec-please"
 fi
 echo ""
 
@@ -38,7 +38,7 @@ echo ""
 
 # Test: mid-conversation execute plan
 echo ">>> Test 3: mid-conversation-execute-plan"
-if "$SCRIPT_DIR/run-test.sh" "subagent-driven-execution" "$PROMPTS_DIR/mid-conversation-execute-plan.txt"; then
+if "$SCRIPT_DIR/run-test.sh" "execspec" "$PROMPTS_DIR/mid-conversation-execute-plan.txt"; then
     PASSED=$((PASSED + 1))
     RESULTS="$RESULTS\nPASS: mid-conversation-execute-plan"
 else

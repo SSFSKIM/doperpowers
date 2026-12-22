@@ -1,0 +1,715 @@
+[
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "docs/report.md",
+    "written": "docs/report.md"
+   }
+  ],
+  "text": "[the report](docs/report.md)",
+  "why": "a relative path"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "/var/log/build.log",
+    "written": "/var/log/build.log"
+   }
+  ],
+  "text": "[the log](/var/log/build.log)",
+  "why": "an absolute path"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "~/notes/a.md",
+    "written": "~/notes/a.md"
+   }
+  ],
+  "text": "[the notes](~/notes/a.md)",
+  "why": "a path under the home, written as it stands"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "./a.md",
+    "written": "./a.md"
+   },
+   {
+    "image": false,
+    "path": "../b.md",
+    "written": "../b.md"
+   }
+  ],
+  "text": "[a](./a.md) and [b](../b.md)",
+  "why": "`./` and `../` kept as written: the card compares a path exactly, and normalizes nothing"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "notes/my notes.md",
+    "written": "notes/my notes.md"
+   }
+  ],
+  "text": "[my notes](<notes/my notes.md>)",
+  "why": "a destination in angle brackets, with a space"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "src/door.py",
+    "written": "src/door.py#L42"
+   }
+  ],
+  "text": "[where](src/door.py#L42)",
+  "why": "a line suffix `#L42` read off the path"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "src/door.py",
+    "written": "src/door.py#L42-L50"
+   }
+  ],
+  "text": "[where](src/door.py#L42-L50)",
+  "why": "`#L42-L50` read off"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "src/door.py",
+    "written": "src/door.py#L42C3"
+   }
+  ],
+  "text": "[where](src/door.py#L42C3)",
+  "why": "`#L42C3` read off"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "src/door.py",
+    "written": "src/door.py:42"
+   }
+  ],
+  "text": "[where](src/door.py:42)",
+  "why": "`:42` read off"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "src/door.py",
+    "written": "src/door.py:42:3"
+   }
+  ],
+  "text": "[where](src/door.py:42:3)",
+  "why": "`:42:3` read off"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "/work/out/report.md",
+    "written": "/work/out/report.md"
+   }
+  ],
+  "text": "[r](file:///work/out/report.md)",
+  "why": "a `file:` URL with an empty host: its rest"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "/work/out/report.md",
+    "written": "/work/out/report.md"
+   }
+  ],
+  "text": "[r](file://localhost/work/out/report.md)",
+  "why": "`file://localhost`: its rest"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "/work/a.md",
+    "written": "/work/a.md"
+   },
+   {
+    "image": false,
+    "path": "/work/b.md",
+    "written": "/work/b.md"
+   }
+  ],
+  "text": "[r](FILE:///work/a.md) [s](file://LOCALHOST/work/b.md)",
+  "why": "the scheme and `localhost` in any letter case"
+ },
+ {
+  "links": [
+   {
+    "image": true,
+    "path": "shots/console.png",
+    "written": "shots/console.png"
+   }
+  ],
+  "text": "![the console](shots/console.png)",
+  "why": "an image"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "src/x.ts",
+    "written": "src/x.ts:42"
+   }
+  ],
+  "text": "[it](src/x.ts:42)",
+  "why": "a path with a line, its first part no scheme"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "src/x:٣",
+    "written": "src/x:٣"
+   }
+  ],
+  "text": "[it](src/x:٣)",
+  "why": "a digit of another script is no line: the path whole, read as a path (the window's pattern matches ASCII digits alone)"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "docs/../x.md",
+    "written": "docs/../x.md"
+   },
+   {
+    "image": false,
+    "path": "~/a/../b.md",
+    "written": "~/a/../b.md"
+   }
+  ],
+  "text": "[a](docs/../x.md) [b](~/a/../b.md)",
+  "why": "a relative path and one under `~/` reach the card as written, whatever parts they hold"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "a.md",
+    "written": "a.md"
+   },
+   {
+    "image": false,
+    "path": "b.md",
+    "written": "b.md"
+   },
+   {
+    "image": false,
+    "path": "c.md",
+    "written": "c.md"
+   }
+  ],
+  "text": "[a](a.md \"the title\") [b](b.md 'the title') [c](c.md (the title))",
+  "why": "a title in each of its three forms"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "a.md",
+    "written": "a.md"
+   }
+  ],
+  "text": "[a](a.md \"a)b\")",
+  "why": "a title holding a closing parenthesis in quotes"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "child.md",
+    "written": "child.md"
+   },
+   {
+    "image": false,
+    "path": "sibling.md",
+    "written": "sibling.md"
+   }
+  ],
+  "text": "- parent\n    - [child](child.md)\n  - [sibling](sibling.md)",
+  "why": "a nested list item written directly under its parent"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "a.md",
+    "written": "a.md"
+   }
+  ],
+  "text": "`x` and [a](a.md)",
+  "why": "a link after a code span closed on the same line"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "a.md",
+    "written": "a.md"
+   },
+   {
+    "image": false,
+    "path": "a.md",
+    "written": "a.md"
+   }
+  ],
+  "text": "[a](a.md) and [again](a.md)",
+  "why": "the same path twice: given twice, in order"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "a.md",
+    "written": "a.md"
+   }
+  ],
+  "text": "[a [b] c](a.md)",
+  "why": "a link whose text holds brackets that balance"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "docs/보고서.md",
+    "written": "docs/보고서.md"
+   },
+   {
+    "image": false,
+    "path": "été.md",
+    "written": "été.md"
+   }
+  ],
+  "text": "[보고서](docs/보고서.md) [été](été.md)",
+  "why": "letters of other scripts in a path"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "vault/key,backup",
+    "written": "vault/key,backup"
+   },
+   {
+    "image": false,
+    "path": "a=b@c+d~e.md",
+    "written": "a=b@c+d~e.md"
+   }
+  ],
+  "text": "[k](vault/key,backup) [e](a=b@c+d~e.md)",
+  "why": "`,`, `=`, `@`, `+` and `~` are plain"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "a.md",
+    "written": "a.md"
+   }
+  ],
+  "text": "> quoted [a](a.md)",
+  "why": "a link in a quote"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "a.md",
+    "written": "a.md"
+   }
+  ],
+  "text": "# see [a](a.md)",
+  "why": "a link in a heading"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "a.md",
+    "written": "a.md"
+   }
+  ],
+  "text": "**[a](a.md)**",
+  "why": "a link inside emphasis"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "a.md",
+    "written": "a.md"
+   }
+  ],
+  "text": "| a | b |\n|---|---|\n| [a](a.md) | x |",
+  "why": "a link in a table's cell"
+ },
+ {
+  "links": [],
+  "text": "| a | b |\n|---|---|\n| x | y | [a](a.md) |",
+  "why": "a row's cell past the header's count is not drawn"
+ },
+ {
+  "links": [],
+  "text": "| a |\n|---|\n| [a](a.md) | [b](b.md) |",
+  "why": "a row with more cells than its header is read for none"
+ },
+ {
+  "links": [],
+  "text": "A | B\n--- | ---\nx | y | [a](a.md)",
+  "why": "a delimiter row with no pipe at its ends, its hyphens no list's marker: the third cell is past the header's count"
+ },
+ {
+  "links": [],
+  "text": "A | B\n- | -\n- | x | [a](a.md)",
+  "why": "a delimiter of single hyphens, and a row that begins with one"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "report.md",
+    "written": "report.md"
+   }
+  ],
+  "text": "A | B\n--- | ---\n1 | [read](report.md)",
+  "why": "a table with no pipe at its ends: its second cell is within the header's count"
+ },
+ {
+  "links": [],
+  "text": "| a | b |\n|---|---|\n~~~text|x|y\n[a](a.md)\n~~~",
+  "why": "a fence whose info string holds `|`, right after a table's rows: a fence, not a row"
+ },
+ {
+  "links": [],
+  "text": "> | a | b |\n> |---|---|\n>\n> ```sh | notes | more\n> [a](a.md)\n> ```",
+  "why": "in a quote, a quoted blank line ends the table, and a fence with `|` in its info string opens"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "a.md",
+    "written": "a.md"
+   }
+  ],
+  "text": "[a <b>bold</b>](a.md)",
+  "why": "a link whose text holds an inline tag"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "a.md",
+    "written": "a.md"
+   }
+  ],
+  "text": "see\n[a](a.md)",
+  "why": "a link on a paragraph's second line"
+ },
+ {
+  "links": [
+   {
+    "image": false,
+    "path": "a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/b.md",
+    "written": "a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/b.md"
+   }
+  ],
+  "text": "[x](a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/b.md)",
+  "why": "a destination of 1,024 characters"
+ },
+ {
+  "links": [],
+  "text": "[a](file:a.md) [b](file://host/a.md) <file:///a.md>",
+  "why": "`file:` without `//`, with a host, and an autolink"
+ },
+ {
+  "links": [],
+  "text": "[it](x.ts:42)",
+  "why": "`x.ts:` is a scheme by the window's pattern"
+ },
+ {
+  "links": [],
+  "text": "[w](https://example.com/a.md) [m](mailto:me@example.com) [d](data:text/plain,x)",
+  "why": "a web link, mailto and data"
+ },
+ {
+  "links": [],
+  "text": "[a](my%20notes.md)",
+  "why": "a percent-escape"
+ },
+ {
+  "links": [],
+  "text": "[a](a.md?x=1) [b](a&amp;b.md)",
+  "why": "a query, and a character reference"
+ },
+ {
+  "links": [],
+  "text": "[a](notes#1.md)",
+  "why": "a `#` that opens no line suffix"
+ },
+ {
+  "links": [],
+  "text": "[a](a(1).md)",
+  "why": "a parenthesis"
+ },
+ {
+  "links": [],
+  "text": "[a](//work/a.md) [b](file:////work/b.md)",
+  "why": "a destination beginning `//`, so read as a host"
+ },
+ {
+  "links": [],
+  "text": "[x](a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/b.mdx)",
+  "why": "a destination of 1,025 characters"
+ },
+ {
+  "links": [],
+  "text": "[a](/work/tmp/../out/a.md) [b](/work/./b.md) [c](file:///work/../c.md)",
+  "why": "an absolute path with a `..` or a `.` part: the card's URL stage rewrites it"
+ },
+ {
+  "links": [],
+  "text": "[r][ref]\n\n[ref]: docs/r.md",
+  "why": "a reference link and its definition"
+ },
+ {
+  "links": [],
+  "text": "[ref]: /from \"[label](report.md)\"",
+  "why": "a reference definition's title is literal text on the card"
+ },
+ {
+  "links": [],
+  "text": "[ref]: /from\n\"[label](report.md)\"",
+  "why": "a definition's title on its next line"
+ },
+ {
+  "links": [],
+  "text": "[ref]: /from \"a\n[label](report.md)\"",
+  "why": "a definition's title running onto a second line"
+ },
+ {
+  "links": [],
+  "text": "[ref]: /from\n| [label](report.md) |",
+  "why": "a line after a definition, to the next blank line, reads nothing"
+ },
+ {
+  "links": [],
+  "text": "```\n[a](a.md)\n```",
+  "why": "a link in a backtick fence"
+ },
+ {
+  "links": [],
+  "text": "~~~\n[a](a.md)\n~~~",
+  "why": "in a tilde fence"
+ },
+ {
+  "links": [],
+  "text": "$$\n[a](a.md)\n$$",
+  "why": "in a math fence"
+ },
+ {
+  "links": [],
+  "text": "```\n[a](a.md)",
+  "why": "in a fence left open"
+ },
+ {
+  "links": [],
+  "text": "`[a](a.md)`",
+  "why": "in a code span"
+ },
+ {
+  "links": [],
+  "text": "<div>\n[a](a.md)\n</div>",
+  "why": "in a block of HTML"
+ },
+ {
+  "links": [],
+  "text": "text\n\n    [a](a.md)",
+  "why": "on an indented line after a blank one"
+ },
+ {
+  "links": [],
+  "text": "    [a](a.md)",
+  "why": "on an indented line at the text's start"
+ },
+ {
+  "links": [],
+  "text": "text\n\n \t[a](a.md)",
+  "why": "a space and then a tab reach column 4: an indented line, counted with tab stops of 4"
+ },
+ {
+  "links": [],
+  "text": "text\n\n  \t[a](a.md)",
+  "why": "two spaces and a tab likewise"
+ },
+ {
+  "links": [],
+  "text": "- ~~~\n  [a](a.md)\n  ~~~",
+  "why": "a fence inside a list item"
+ },
+ {
+  "links": [],
+  "text": "> ```\n> [a](a.md)\n> ```",
+  "why": "a fence inside a quote"
+ },
+ {
+  "links": [],
+  "text": "~~~\n- ~~~\n[a](a.md)\n~~~",
+  "why": "a tilde fence whose code holds a line `- ~~~`: the fence is still open"
+ },
+ {
+  "links": [],
+  "text": "<script>\nx\n\n[a](a.md)\n</script>",
+  "why": "a `<script>` block runs past a blank line to its closing tag"
+ },
+ {
+  "links": [],
+  "text": "<pre>\nx\n\n[a](a.md)\n</pre>",
+  "why": "a `<pre>` block likewise"
+ },
+ {
+  "links": [],
+  "text": "<!--\nx\n\n[a](a.md)\n-->",
+  "why": "a comment likewise"
+ },
+ {
+  "links": [],
+  "text": "﻿~~~\n[a](a.md)\n~~~",
+  "why": "a fence after a byte order mark"
+ },
+ {
+  "links": [],
+  "text": "\\[x](y.md)",
+  "why": "a paragraph with a backslash"
+ },
+ {
+  "links": [],
+  "text": "a\\_b [x](y.md)",
+  "why": "a backslash anywhere in the paragraph"
+ },
+ {
+  "links": [],
+  "text": "``x [a](a.md)",
+  "why": "a run of backticks that nothing closes: the rest of the paragraph"
+ },
+ {
+  "links": [],
+  "text": "![a [b](b.md) c](c.png)",
+  "why": "a link inside an image's alternative text, and the image"
+ },
+ {
+  "links": [],
+  "text": "[![s](shot.png)](report.md)",
+  "why": "an image inside a link, and the link"
+ },
+ {
+  "links": [],
+  "text": "[a [b](b.md) c](c.md)",
+  "why": "a link inside another's text, and the other"
+ },
+ {
+  "links": [],
+  "text": "line one\rline two [a](a.md)",
+  "why": "a carriage return not followed by a line feed"
+ },
+ {
+  "links": [],
+  "text": "[a](\na.md)",
+  "why": "a destination on the next line: only spaces are read before it"
+ },
+ {
+  "links": [],
+  "text": "[a](a.md\n\"t\")",
+  "why": "a title on the next line"
+ },
+ {
+  "links": [],
+  "text": "[a]()",
+  "why": "an empty destination"
+ },
+ {
+  "links": [],
+  "text": "[a](< a.md>)",
+  "why": "a space first in angle brackets"
+ },
+ {
+  "links": [],
+  "text": "[a|b](a.md)",
+  "why": "a `|` in a link: a table's cell would split it"
+ },
+ {
+  "links": [],
+  "text": "[x][a](a.md)",
+  "why": "a link whose `[` follows a `]`: a reference's form"
+ },
+ {
+  "links": [],
+  "text": "[^1](a.md)",
+  "why": "a text beginning `^`: a footnote's form"
+ },
+ {
+  "links": [],
+  "text": "[a [b] c](a.md)\n\n[b]: b.md",
+  "why": "where a definition stands, a link whose text holds a bracket"
+ },
+ {
+  "links": [],
+  "text": "https://example.com/[a](a.md) www.example.com[b](b.md)",
+  "why": "directly after a literal URL"
+ },
+ {
+  "links": [],
+  "text": "<span title=\"[a](a.md)\">x</span>",
+  "why": "inside an HTML tag"
+ },
+ {
+  "links": [],
+  "text": "$x [a](a.md) y$",
+  "why": "inside inline math"
+ },
+ {
+  "links": [],
+  "text": "costs $5 [a](a.md)",
+  "why": "after a dollar that nothing closes"
+ },
+ {
+  "links": [],
+  "text": "> [a\nb](a.md)",
+  "why": "a link across a quote and a lazy line"
+ },
+ {
+  "links": [],
+  "text": "a [x\n- y](a.md)",
+  "why": "a link across a list item's start"
+ },
+ {
+  "links": [],
+  "text": "```\nx\n```\n    [a](a.md)",
+  "why": "an indented line after a fence"
+ },
+ {
+  "links": [],
+  "text": "-     [a](a.md)",
+  "why": "four columns after a list marker: code"
+ }
+]

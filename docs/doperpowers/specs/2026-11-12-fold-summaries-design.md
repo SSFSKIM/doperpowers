@@ -45,8 +45,11 @@ summaries for folds that closed before the feature was installed.
   (`to-human/hooks/mods/to-human.tsx`) keeps these visible: a message sent
   through `mcp__to-human__message` or carried in a `<message>` mark, an agent
   spawn (`Agent`, `Workflow`), a question (`AskUserQuestion` or the ask mod's
-  tools), the person's own prompt, an API error, the failure notification of a
-  spawn it shows.
+  tools), the person's own prompt, an API error, a failure of delegated work
+  (`failureOf`: a subagent's or workflow's notice that it failed or was lost
+  when the session before ended, known by its spawn or its words, and sminos'
+  delivery saying a thread asked for with `SpawnThread` was not started or may
+  not have been; the owner's call of 2026-12-20).
 - **Record row**: every other row: a tool call and its result, an unmarked
   assistant text (a **note**), a delivery (a background task's notification,
   another session's or a subagent's message, a plugin's prompt).
@@ -195,8 +198,10 @@ for every prompt however it was kept:
   not see as typed.
 
 `promptRow({ origin, text, task, from }, spawns)` then answers as it does for
-the drawing: `record`, a delivery in the open run; `user` or `marked` (the
-failure of a spawn the report shows), a read row.
+the drawing: `record`, a delivery in the open run; `user` or `marked` (a
+failure of delegated work, `failureOf`), a read row; `mixed` (the question
+sheet's answers at an idle prompt, added 2026-12-04), a read row that also
+opens the next run as its first delivery, as a mixed assistant message does.
 
 | Row | Effect |
 |---|---|

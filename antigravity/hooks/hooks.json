@@ -1,0 +1,6 @@
+{
+  "description": "mods (function hooks, under CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1): registers antigravity:neon subagents (Agent/SendMessage/TaskStop at tool.run with optional worktree isolation) and main-session Gemini 4 Neon (ACP) via /model + turn.step with a loopback Claude-harness HTTP MCP bridge",
+  "modules": [
+    "./mods/register.tsx"
+  ]
+}

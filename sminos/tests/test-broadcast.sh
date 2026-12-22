@@ -281,15 +281,15 @@ assert_equals "$(r_signer "$(events_with "$RBID" "beta reboots at three")")" alp
 FRAME="$(frames r-rb)"
 assert_contains "$FRAME" "from sa (owners unverified) → @all on beta" \
   "RL10: the frame names the scope, after the owners clause the endpoint's attestation (none) gives the sender"
-assert_contains "$FRAME" "say \"@$RAID/${RSA:0:8} <your reply>\"" "RL10: its reply line answers the sender alone"
-assert_contains "$(frames r-ab)" "say \"@$RAID/${RSA:0:8} <your reply>\"" "RL10: in the sender's own project too"
+assert_contains "$FRAME" "[To reply, use MessageAgent with to: \"@$RAID/${RSA:0:8}\"]" "RL10: its reply line answers the sender alone"
+assert_contains "$(frames r-ab)" "[To reply, use MessageAgent with to: \"@$RAID/${RSA:0:8}\"]" "RL10: in the sender's own project too"
 assert_equals "$(frames r-a2)$(frames r-wa)$(frames r-ww)$(frames r-sa)" "" "RL10: no session on alpha, the sender's included, is reached"
 run_in "$RRB" "$SMINOS" chat projB -n 5
 assert_contains "$OUT" "sa (owners unverified) → @all on beta  beta reboots at three" "RL10: chat in a recipient's project names the scope"
 
 echo "RL10: the reply:"
-REPLY="$(frames r-rb | sed -n "s/.*\[To reply, run in Bash: \(.*\) <your reply>\"\]/\1/p" | head -1)"
-in_session "$RRBS" "$RRB" bash -c "$REPLY noted, draining\""
+REPLY="$(frames r-rb | sed -n 's/.*\[To reply, use MessageAgent with to: "\([^"]*\)"\]/\1/p' | head -1)"
+in_session "$RRBS" "$RRB" "$SMINOS" say --to "$REPLY" "noted, draining"
 assert_rc 0 "$RC" "RL10: rb's reply line runs as written"
 RE="$(events_with "$RAID" "noted, draining" | grep -v '"copy"' || true)"
 assert_equals "$(to_of "$RE")" "$RSA" "RL10: the reply is addressed to the sender alone"

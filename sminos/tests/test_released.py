@@ -73,11 +73,9 @@ class Released(Rig):
         self.reconcile()
         return sid, peer
 
-    def send(self, target, text, sender=None, *more):
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": sender} if sender else {}):
-            if not sender:
-                os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
-            return self.cli("send", target, text, *more)
+    def send(self, sid, text, sender):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": sender}):
+            return self.cli("send", "--session", sid, "--", sid, text)
 
     def listing(self):
         code, out = self.cli("owed", "--lane", "--json")
@@ -157,7 +155,8 @@ class Released(Rig):
             code, out = self.cli("release", sid)
         self.assertEqual(code, 1, out)
         code, out = self.cli("release", sid)
-        self.assertEqual(code, 4, out)
+        self.assertEqual(code, 1, "a lane A session is refused, not unknown: sminos wakes it itself, so MAWS must "
+                         "keep its process (MAWS#1099)\n" + out)
         self.assertIn("lane A", out)
         self.assertIsNone(records.released(records.read(sid)))
 
@@ -168,7 +167,7 @@ class Released(Rig):
         code, out = self.say("@bee are you there", sender=peer)
         self.assertEqual(code, 0, out)
         self.assertRegex(out, r"(?m)^bee: %s$" % re.escape(LANE_LINE))
-        code, out = self.send("bee", "a send", peer)
+        code, out = self.send(sid, "a send", peer)
         self.assertEqual(code, 0, out)
         self.assertRegex(out, r"(?m)^recorded [^ ]+:\d+ for bee: %s$" % re.escape(LANE_LINE))
         for _ in range(sminos.DELIVERY_ATTEMPTS + 2):
@@ -202,19 +201,12 @@ class Released(Rig):
         self.assertEqual([(x["seq"], str(o)) for x, o in got["outcomes"]], [(e["seq"], "held:lane")])
         self.assertEqual(len(self.owed_to(sid)), 1)
 
-    def test_the_wait_of_send(self):
-        """A thread: recorded, held, `owed:` and exit 4 (T2's §6). A session that is no thread: refused, exit 2,
-        nothing recorded, as --wait always was for one: no reply is watched for."""
-        sid, peer = self.released()
-        before = len(self.owed_to(sid))
-        code, out = self.send("bee", "wait for me", peer, "--wait")
-        if threads.stamp(sid):
-            self.assertEqual(code, 4, out)
-            self.assertIn("owed: %s" % sid, out)
-            self.assertEqual(len(self.owed_to(sid)), before + 1)
-        else:
-            self.assertEqual(code, 2, out)
-            self.assertEqual(len(self.owed_to(sid)), before, "nothing recorded")
+    def test_removed_wait_flag_does_not_queue_a_message(self):
+        sid, _ = self.released()
+        code, out = self.cli("send", "--session", sid, "--wait", "--", sid, "wait for me")
+        self.assertEqual(code, 2, out)
+        self.assertIn("--wait", out)
+        self.assertEqual(self.owed_to(sid), [])
 
     # ------------------------------------------------------------ the listing
 
@@ -229,7 +221,7 @@ class Released(Rig):
         x = first["held"][0]
         self.assertEqual(set(x), {"session", "project", "key", "kind", "owed"})
         self.assertEqual((x["session"], x["project"], x["kind"]), (sid, self.p.id, "say"))
-        self.send("bee", "secret words two", peer)
+        self.send(sid, "secret words two", peer)
         self.tick()
         second = self.held_file()
         self.assertEqual([y["kind"] for y in second["held"]], ["say", "send"])
@@ -259,7 +251,7 @@ class Released(Rig):
     def held_two(self):
         sid, peer = self.released()
         self.say("@bee one", sender=peer)
-        self.send("bee", "two", peer)
+        self.send(sid, "two", peer)
         self.tick()
         return sid
 

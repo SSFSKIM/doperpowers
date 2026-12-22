@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "the human's reopen of a dismissed task: the reopen's was holds the dismissal, dismissed included, and closings is as it was",
+ "exit": 0,
+ "name": "reopen-a-dismissed",
+ "now": "2026-11-27T16:20:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c126\",\"act\":\"reopen\",\"task\":\"t1\",\"revision\":1,\"text\":\"\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c126\",\"act\":\"reopen\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":2,\"state\":\"open\"}\n",
+ "world": null
+}

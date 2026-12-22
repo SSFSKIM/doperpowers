@@ -15,8 +15,7 @@ docs/doperpowers/plans/2026-11-17-sminos-threads-t1.md, the milestone's
   pin) through the reducer and through the readers of membership.
 - The journal: an end and a return cut at each step, finished by the next
   reconciliation, no event twice; an older copy's writes.
-- `seat add --session`, the hook's bounded lock, the launch's options, the
-  lane change, the plane's idle read.
+- The hook's bounded lock, the launch's options, the lane change, the plane's idle read.
 - An open entry is its record's: the hook leaves it to the reconciliation
   and writes nothing, update() leaves the record alone, a purge stops
   behind one it cannot finish, deletes the file that carries the journal
@@ -32,6 +31,7 @@ Run: python3 -B sminos/tests/test_threads.py
 """
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import atexit
 import contextlib
 import glob
 import hashlib
@@ -52,6 +52,11 @@ from unittest import mock
 HERE = os.path.dirname(os.path.realpath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "skills", "sminos", "scripts")
 BASE = os.path.realpath(tempfile.mkdtemp(prefix="smth."))
+# Removed at exit by whichever process made it: the modules that import this
+# one as their rig never reach the __main__ block below, and a forked child
+# must not remove the parent's.
+_BASE_PID = os.getpid()
+atexit.register(lambda: os.getpid() == _BASE_PID and shutil.rmtree(BASE, ignore_errors=True))
 for var in ("SMINOS_RL10", "MAWS_USER_DATA", "CLAUDE_CODE_SESSION_ID", "DAEMON_HOME", "AGORA_HOME", "MAWS_LANE",
             "SMNS_MEMBER", "SMNS_INTERNAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "SMINOS_LAUNCH", "CLAUDE_PID",
             "MAWS_LAUNCHED_BY"):
@@ -63,6 +68,7 @@ sys.path.insert(0, SCRIPTS)
 import sminos  # noqa: E402
 import sminos_records as records  # noqa: E402
 import sminos_threads as threads  # noqa: E402
+from seat_fixture import seed_seat  # noqa: E402
 import endpoint_standin  # noqa: E402 — the endpoint's `audience` frame, for the hub fixture
 
 VECTORS = os.path.join(HERE, "vectors", "maws", "channel-rule.json")
@@ -123,6 +129,9 @@ class Machine(unittest.TestCase):
             json.dump(rec, f)
         sminos.forget_caches()
         return sid, proc
+
+    def seed_seat(self, alias, session=""):
+        return seed_seat("g", alias, session, cwd=self.root)
 
     def peer_path(self, pid):
         return os.path.join(os.environ["HOME"], ".claude", "sessions", "%d.json" % pid)
@@ -248,8 +257,7 @@ class FirstJoin(Machine):
 
     def test_a_spawned_one_has_the_thread_keys_in_its_seat_record_and_nothing_in_the_thread_store(self):
         sid, _ = self.session()
-        code, out = self.cli("seat", "add", "g", "worker", "--session", sid)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("worker", sid)
         [path] = list(sminos.record_files())
         with open(path) as f:
             raw = json.load(f)
@@ -318,7 +326,7 @@ class SpawnsChild(Machine):
             here = os.getcwd()
             os.chdir(self.root)
             try:
-                sminos.spawn_fresh(None, "worker", "g", "", "", "a task", self.root, "", "", "", "", False,
+                sminos.spawn_fresh("worker", "g", "", "a task", self.root, "", "", "", "",
                                    [], "spawned")
             except SystemExit:
                 child["exit"] = True
@@ -676,7 +684,7 @@ class Transitions(Machine):
 
     def test_a_seat_retired_and_purged_ends_by_its_record(self):
         sid, _ = self.session()
-        self.cli("seat", "add", "g", "w1", "--session", sid)
+        self.seed_seat("w1", sid)
         seat_id = sminos.load_seat(next(sminos.record_files()))["seat_id"]
         code, out = self.cli("retire", "g/w1")
         self.assertEqual(code, 0, out)
@@ -685,7 +693,7 @@ class Transitions(Machine):
         e = threads.in_effect(self.own(sid))
         self.assertEqual((e["reason"], e["thread"]), ("retire", seat_id))
         sid2, _ = self.session()
-        self.cli("seat", "add", "g", "w2", "--session", sid2)
+        self.seed_seat("w2", sid2)
         code, out = self.cli("remove", "g/w2")
         self.assertEqual(code, 0, out)
         self.assertEqual(len(list(sminos.record_files())), 1, "the removed seat's record is gone")
@@ -820,25 +828,10 @@ class Journal(Machine):
         self.assertFalse(threads.record_ended(threads.get(tid)))
 
 
-# ------------------------------------------------------------ seat add, the hook's lock
+# ------------------------------------------------------------ older seats, the hook's lock
 
 
-class SeatAdd(Machine):
-    def test_seat_add_session_on_a_human_opened_thread_is_refused(self):
-        sid, _ = self.session()
-        self.reconcile()
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertNotEqual(code, 0)
-        self.assertIn("its record already keeps it", out)
-        self.assertEqual(list(sminos.record_files()), [])
-
-    def test_seat_add_session_on_a_session_with_no_thread_makes_the_seat_as_today(self):
-        sid = str(uuidlib.uuid4())
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
-        self.assertIn("seat g/w added", out)
-        self.assertEqual(threads.thread_of(sid)["opened"], "spawned")
-
+class OlderSeat(Machine):
     def test_a_session_with_both_a_human_record_and_a_seat_an_older_copy_made_answers_as_human_opened(self):
         sid, _ = self.session()
         self.reconcile()
@@ -941,6 +934,7 @@ def types_link(uplink, sent):
     link.plane.bridges.answers.return_value = None
     link.frames, link.members_sent, link.members_unsent = {}, {}, set()
     link.serves_channels = False   # what a welcome that listed no channels leaves (CH1's M6)
+    link.feed = None               # the polling uplink's: no feed (the events spec's M4)
     link.session_lane = LaneStub()
     return link
 
@@ -1054,8 +1048,7 @@ class OpenEntry(Machine):
 class SeatPurge(Machine):
     def seat(self, alias="w"):
         sid, proc = self.session()
-        code, out = self.cli("seat", "add", "g", alias, "--session", sid)
-        self.assertEqual(code, 0, out)
+        self.seed_seat(alias, sid)
         return sid, sminos.load_seat(next(sminos.record_files()))["seat_id"]
 
     def failing_appends(self):
@@ -1211,12 +1204,11 @@ class OlderWritesScope(Machine):
 
 
 class LaneAndOrder(Machine):
-    def test_seat_add_session_on_a_lane_b_session_makes_no_thread(self):
+    def test_a_seat_on_a_lane_b_session_has_no_thread(self):
         sid, _ = self.session()
         records.establish(sid, records.default_provenance())
         records.set_controller(sid, "B")
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("w", sid)
         raw = sminos.load_seat(next(sminos.record_files()))
         self.assertNotIn("opened", raw)
         self.assertIsNone(threads.thread_of(sid))
@@ -1366,7 +1358,7 @@ class LaneAndOrder(Machine):
 class Surfaces(Machine):
     def test_list_json_carries_thread_and_opened_and_none_of_the_records_internal_keys(self):
         sid, _ = self.session()
-        self.cli("seat", "add", "g", "w", "--session", sid)
+        self.seed_seat("w", sid)
         seat_id = sminos.load_seat(next(sminos.record_files()))["seat_id"]
         threads.note_launch(seat_id, self.root, ["--model", "opus"])
         sminos.meta_set(seat_id, {"sessions": [str(uuidlib.uuid4()), sid]})
@@ -1595,42 +1587,26 @@ class Sessions(Machine):
         return got[2].session if got[0] == "member" else (got[2] or got[1]["current"])
 
     def refill(self, seat_id, alias="worker", brief="", cwd=None):
-        """spawn_fresh onto the seat (a `sminos fill` without --resume): the
-        engine's start and the launcher's wait replaced, the new session's
-        own launch provenance pending as a spawn leaves it."""
-        new = {"sid": str(uuidlib.uuid4())}
+        """An older copy advances an existing seat to a new background job.
 
-        cwd = cwd or self.root
-
-        def start(args, at, settings):
-            new["sid"], new["proc"] = self.session(root=cwd, kind="bg", sid=new["sid"], started=ms_ago(0))
-            return new["sid"][:8], "banner"
-
-        def poll(short, max_iter=None):
-            if "meanwhile" in new:
-                new["meanwhile"]()
-            return new["sid"], "idle", cwd
-
-        out = io.StringIO()
-        with mock.patch.object(sminos, "run_claude_bg", side_effect=start), \
-                mock.patch.object(sminos, "poll_uuid", side_effect=poll), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            here = os.getcwd()
-            os.chdir(self.root)
-            try:
-                sminos.spawn_fresh(seat_id, alias, "g", "", brief, "a task", cwd, "", "", "", "", False, [],
-                                   "spawned")
-            finally:
-                os.chdir(here)
+        Preserve the journaled transition and the new session's own provenance
+        for readers of legacy histories. Today's spawn never reuses a seat.
+        """
+        seat = sminos.reload_seat(seat_id)
+        old = seat["current"]
+        sid, proc = self.session(root=cwd, name=alias, kind="bg", started=ms_ago(0))
+        fields = {"alias": alias, "short": sid[:8], "cwd": cwd or self.root, "status": "working"}
+        if brief:
+            fields["brief"] = brief
+        self.assertTrue(sminos.refill_seat(self.p, seat, old, sid, "", edit=fields))
         sminos.forget_caches()
-        return new["sid"], new["proc"], out.getvalue()
+        return sid, proc, ""
 
     def seated(self, alias="worker", charge="keeps the seat"):
         """A seat holding a session with an owner of its own and an in-charge line; its process gone."""
         sid, proc = self.session()
         records.establish(sid, OWNED)
-        code, out = self.cli("seat", "add", "g", alias, "--session", sid)
-        self.assertEqual(code, 0, out)
+        self.seed_seat(alias, sid)
         seat_id = sminos.load_seat(next(sminos.record_files()))["seat_id"]
         if charge:
             sminos.lifecycle(self.p, sid, "in-charge", text=charge, source="set")
@@ -1843,70 +1819,11 @@ class HandOff(Sessions):
 
     def test_a_record_for_a_session_a_seat_holds_is_the_seats_whatever_was_read_before_the_lock(self):
         sid, _ = self.session()
-        code, out = self.cli("seat", "add", "g", "worker", "--session", sid)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("worker", sid)
         with mock.patch.object(threads, "thread_of", return_value=None):   # read before the seat took it
             got = threads.ensure(sid)
         self.assertEqual((got["opened"], got["thread"]), ("spawned", sid))
         self.assertEqual(self.human_files(), [], "no record of its own beside the seat")
-
-    def test_a_session_another_seat_holds_takes_no_seat_by_a_new_seat_or_a_repoint(self):
-        old, seat_a = self.seated()
-        new, _, _ = self.refill(seat_a)
-        self.assertNotEqual(new, seat_a, "its id is no seat's id")
-        code, out = self.cli("seat", "add", "g", "second", "--session", new)
-        self.assertEqual(code, 4, out)
-        self.assertIn("takes no seat", out)
-        self.assertFalse(os.path.exists(sminos.meta_path(new)), "no seat B")
-        code, out = self.cli("seat", "add", "g", "third")
-        self.assertEqual(code, 0, out)
-        third = next(s for s in sminos.seats() if s["alias"] == "third")
-        code, out = self.cli("seat", "add", "g", "third", "--session", new)
-        self.assertEqual(code, 4, out)
-        self.assertEqual(sminos.load_seat(sminos.meta_path(third["seat_id"]))["current"], "", "not repointed")
-        self.assertEqual([s["seat_id"] for s in sminos.seats() if s["current"] == new], [seat_a])
-
-    def test_a_plain_repoint_claims_the_session_as_every_claim_does(self):
-        old, seat_a = self.seated()
-        new, _, _ = self.refill(seat_a)
-        code, out = self.cli("seat", "add", "g", "third")
-        self.assertEqual(code, 0, out)
-        third = next(s for s in sminos.seats() if s["alias"] == "third")["seat_id"]
-        with open(sminos.meta_path(third), "rb") as f:
-            before = f.read()
-        with mock.patch.object(sminos, "seat_project", return_value=None):   # its project not read here: no journal
-            code, out = self.cli("seat", "add", "g", "third", "--session", new)
-        self.assertEqual(code, 4, out)
-        self.assertIn("takes no seat", out)
-        with open(sminos.meta_path(third), "rb") as f:
-            self.assertEqual(f.read(), before, "nothing written")
-        self.assertEqual([s["seat_id"] for s in sminos.seats() if s["current"] == new], [seat_a])
-
-    def test_seat_add_and_an_adoption_meanwhile_never_both_take_the_session(self):
-        for existing in (False, True):
-            with self.subTest(existing=existing):
-                self.fresh()
-                if existing:
-                    old, seat_id = self.seated()
-                sid, _ = self.session()
-                real = sminos.agent_row
-
-                def adopt_meanwhile(*a, _sid=sid, **k):
-                    # A reconciliation's adoption, after seat add read the session as no human-opened thread's.
-                    if not self.human_files():
-                        threads.ensure(_sid)
-                    return real(*a, **k)
-                with mock.patch.object(sminos, "agent_row", side_effect=adopt_meanwhile):
-                    code, out = self.cli("seat", "add", "g", "worker", "--session", sid)
-                self.assertEqual(code, 4, out)
-                self.assertIn("takes no seat", out)
-                mine = threads.thread_of(sid)
-                self.assertEqual((mine["opened"], mine["sessions"]), ("human", [sid]), "its history as it was")
-                held = [s for s in sminos.seats() if s["current"] == sid]
-                self.assertEqual(held, [], "no seat holds it")
-                if existing:
-                    self.assertEqual(sminos.load_seat(sminos.meta_path(seat_id))["current"], old)
-
 
     def test_a_local_read_spanning_a_hand_off_shows_one_row(self):
         old, oproc, tid = self.member()
@@ -2191,124 +2108,29 @@ class Refill(Sessions):
             self.assertEqual((there.alias, there.thread, there.charge), ("worker", seat_id, "keeps the seat"))
             self.assertNotIn("m-ann", there.owners, "read on another machine's copy of the log too")
 
-    def test_a_refill_killed_at_each_write_is_finished_by_the_next_reconciliation(self):
-        for cut in ("launch", "poll", "joined"):
-            with self.subTest(cut=cut):
-                self.fresh()
-                old, seat_id = self.seated()
-                killer = {"launch": self.kill_after_begin(1), "poll": self.kill_after_begin(2),
-                          "joined": self.kill_before_event("joined", None)}[cut]
-                with killer, self.assertRaises(Killed):
-                    self.refill(seat_id)
-                entry = threads.get(seat_id)["pending"]
-                self.assertEqual(entry["op"], "advance")
-                if cut == "launch":
-                    self.assertEqual(entry["events"][0]["reason"], "replaced",
-                                     "the write that detached the old session owes its retirement")
-                else:
-                    self.assertEqual(threads.in_effect(self.own(old))["reason"], "replaced")
-                self.reconcile()
-                seat = sminos.load_seat(sminos.meta_path(seat_id))
-                last = threads.in_effect(self.own(old))
-                self.assertEqual((last["reason"], last["thread"], "to" in last), ("replaced", seat_id, False))
-                self.assertEqual(len([e for e in self.own(old) if e.get("reason") == "replaced"]), 1)
-                if cut == "launch":
-                    self.assertEqual((seat["current"], seat["sessions"]), ("", [old]),
-                                     "as its launch left it: the new session is the poll's to name")
-                    self.assert_finished(seat_id, (old,))
-                    continue
-                new = seat["current"]
-                self.assertEqual(seat["sessions"], [old, new])
-                self.assertEqual(threads.in_effect(self.own(new))["thread"], seat_id)
-                self.assertIn("--permission-mode", threads.get(seat_id)["launch"].get("options") or [],
-                              "the new launch's options, in the advance's own write")
-                self.assert_finished(seat_id, (old, new))
+    def pending_replacement(self, seat_id, old):
+        """An older copy lost after recording the launch, before its retirement was appended."""
+        entry = threads.begin(seat_id, "advance", self.p,
+                              [{"kind": "retired", "session": old, "by": "", "reason": "replaced"}],
+                              fields={"current": ""}, settle=old)
+        self.assertIsNotNone(entry)
+        return entry
 
-    def failing_retirement(self, failing=None):
-        """Appends of a `retired` fail (a full disk, a lock) while `failing`
-        (a list, default always) is non-empty: the launch's entry stays open."""
-        real, failing = sminos._append, [True] if failing is None else failing
-
-        def append(project, writer, events, **k):
-            if failing and any(e.get("kind") == "retired" for e in events):
-                raise OSError("no space left")
-            return real(project, writer, events, **k)
-        return mock.patch.object(sminos, "_append", side_effect=append)
-
-    def legacy_seat(self):
-        """A seat from before threads holding a session whose latest joined is unstamped and names the seat."""
-        old = str(uuidlib.uuid4())
-        seat_id = old
-        sminos.meta_set(seat_id, {"uuid": seat_id, "current": old, "short": old[:8], "name": "worker",
-                                  "alias": "worker", "group": "g", "cwd": self.root, "worktree": "", "role": "",
-                                  "brief": "", "status": "idle", "history": [], "attempts": 1})
-        self.write_own(old, [self.old_joined(old, alias="worker", seat=seat_id, name_source="seat")])
-        return old, seat_id
-
-    def test_a_poll_behind_a_launch_entry_that_cannot_finish_waits_in_it_and_is_not_lost(self):
-        for retired in (False, True, "legacy"):
-            with self.subTest(retired=retired):
-                self.fresh()
-                old, seat_id = self.legacy_seat() if retired == "legacy" else self.seated()
-                if retired is True:
-                    code, out = self.cli("retire", "g/worker")
-                    self.assertEqual(code, 0, out)
-                    self.assertIn("ended", sminos.load_seat(sminos.meta_path(seat_id)))
-                with self.failing_retirement():
-                    new, _, out = self.refill(seat_id)
-                    raw = sminos.load_seat(sminos.meta_path(seat_id))
-                    self.assertNotIn("ended", raw, "the launch's write lifts the end")
-                    entry = raw["pending"]
-                    self.assertEqual(entry["events"][0]["reason"], "replaced")
-                    self.assertEqual(entry["next"]["fields"]["current"], new, "the poll's advance waits in it")
-                    self.assertIn("--permission-mode", entry["next"]["fields"]["launch"]["options"])
-                    self.assertIn("waits behind the displaced session's retirement", out)
-                    # A read meanwhile: the seat vacant by its record; the old session a member still, by the
-                    # log, unless it was retired before.
-                    view = sminos.view_of(self.p)
-                    rows = [m.session for m in view.members + view.rows
-                            if m.thread == seat_id or (m.session and m.session == old)
-                            or (m.seat or {}).get("seat_id") == seat_id]
-                    self.assertEqual(rows, [""] if retired is True else [old], "one row of the thread")
-                    if retired == "legacy":
-                        [m] = [m for m in view.members if m.session == old]
-                        self.assertEqual(m.thread, "", "the legacy joined names no thread: X7 reads no stamp there")
-                self.reconcile()
-                seat = sminos.load_seat(sminos.meta_path(seat_id))
-                self.assertEqual((seat["current"], seat["sessions"], seat.get("pending")), (new, [old, new], None))
-                self.assertIn("--permission-mode", threads.get(seat_id)["launch"]["options"])
-                self.assertEqual(threads.in_effect(self.own(old))["reason"], "replaced")
-                self.assertEqual(threads.in_effect(self.own(new))["thread"], seat_id)
-                self.assert_finished(seat_id, (old, new))
-
-    def test_a_poll_whose_launch_entry_finished_meanwhile_begins_its_advance_itself(self):
-        old, seat_id = self.seated()
-        failing, real = [True], threads.follow
-
-        def follow(*a, **k):
-            # A replay finishes the launch's entry between the poll's refused begin and its queueing.
-            failing.clear()
-            with contextlib.redirect_stderr(io.StringIO()):
-                self.assertTrue(sminos.finish_thread(seat_id))
-            got = real(*a, **k)
-            self.assertFalse(got, "the entry it would queue behind is gone")
-            return got
-        with self.failing_retirement(failing), mock.patch.object(threads, "follow", side_effect=follow):
-            new, _, out = self.refill(seat_id)
-        seat = sminos.load_seat(sminos.meta_path(seat_id))
-        self.assertEqual((seat["current"], seat["sessions"], seat.get("pending")), (new, [old, new], None), out)
-        self.assertNotIn("waits behind", out)
-        self.assertEqual(threads.in_effect(self.own(new))["thread"], seat_id)
-        self.assert_finished(seat_id, (old, new))
+    def queued_replacement(self, seat_id, old, other):
+        entry = self.pending_replacement(seat_id, old)
+        new = str(uuidlib.uuid4())
+        joined = sminos.joined_fields("worker", "seat", other.root, "", "", seat_id, "", "seat", session=new)
+        self.assertTrue(threads.follow(seat_id, entry["id"], "advance", other,
+                                       [{"kind": "joined", "session": new, **joined}],
+                                       fields={"current": new, "cwd": other.root}, absorbs=True))
+        return new
 
     def test_a_queued_advance_and_a_replay_are_one_at_a_time_in_either_order(self):
         for first in ("follow", "replay"):
             with self.subTest(first=first):
                 self.fresh()
                 old, seat_id = self.seated()
-                with self.kill_after_begin(1), self.assertRaises(Killed):
-                    self.refill(seat_id)
-                entry = threads.get(seat_id)["pending"]
+                entry = self.pending_replacement(seat_id, old)
                 later = str(uuidlib.uuid4())
                 joined = {"kind": "joined", "session": later, **sminos.joined_fields(
                     "worker", "seat", self.root, "", "", seat_id, "", "seat", session=later)}
@@ -2346,86 +2168,11 @@ class Refill(Sessions):
                 self.assertEqual(got, [False], "the entry it read is gone: its caller begins its own advance")
                 self.assertIsNone(threads.get(seat_id).get("pending"), "nothing queued into a cleared entry")
 
-    def fill(self, seat_id):
-        """spawn_fresh onto the seat, its launch stubbed: (exit code or None, whether it launched)."""
-        with mock.patch.object(sminos, "run_claude_bg", side_effect=RuntimeError("launched")) as launch, \
-                contextlib.redirect_stderr(io.StringIO()):
-            try:
-                sminos.spawn_fresh(seat_id, "worker", "g", "", "", "a task", self.root, "", "", "", "", False, [],
-                                   "spawned")
-                code = None
-            except SystemExit as e:
-                code = e.code
-            except RuntimeError:
-                code = None
-        return code, launch.called
-
-    def test_a_fill_over_an_operation_of_the_seat_that_cannot_be_finished_launches_nothing(self):
-        for log in ("blocked", "recovered"):
-            with self.subTest(log=log):
-                self.fresh()
-                old, seat_id = self.seated()
-                with mock.patch.object(sminos, "_append", side_effect=OSError("disk full")):
-                    code, out = self.cli("retire", "--purge", "g/worker")
-                    self.assertNotEqual(code, 0, out)
-                    entry = threads.get(seat_id)["pending"]
-                    self.assertEqual(entry.get("last"), "purge", out)
-                    if log == "blocked":
-                        code, launched = self.fill(seat_id)
-                if log == "recovered":   # the fill's own preflight finishes the purge: no seat is left to fill
-                    code, launched = self.fill(seat_id)
-                    self.assertEqual((code, launched), (sminos.EXIT_UNKNOWN, False))
-                    self.assertFalse(os.path.exists(sminos.meta_path(seat_id)), "no file recreated")
-                    self.assertEqual(list(sminos.record_files()), [])
-                    continue
-                self.assertEqual((code, launched), (sminos.EXIT_UNKNOWN, False))
-                self.assertEqual(threads.get(seat_id)["pending"]["id"], entry["id"], "the purge's entry, untouched")
-                self.assertNotIn("next", threads.get(seat_id)["pending"])
-                self.reconcile()
-                self.assertFalse(os.path.exists(sminos.meta_path(seat_id)), "the purge, finished by the replay")
-
-    def test_a_launch_entry_finished_by_another_process_is_this_launchs_all_the_same(self):
-        for when in ("launch", "poll"):
-            with self.subTest(when=when):
-                self.fresh()
-                old, seat_id = self.seated()
-                failing, real = [True], threads.begin
-                done = []
-
-                def begin(thread_id, op, project, events, **k):
-                    entry = real(thread_id, op, project, events, **k)
-                    poll = any(e["kind"] == "joined" for e in events)
-                    if done:
-                        return entry
-                    if when == "launch" and entry is not None and not poll:
-                        # A concurrent finisher completes the launch's entry before this process finishes it.
-                        done.append(1)
-                        failing.clear()
-                        with contextlib.redirect_stderr(io.StringIO()):
-                            self.assertTrue(sminos.finish_thread(seat_id))
-                    if when == "poll" and entry is None and poll:
-                        # A replay clears the launch's entry right after the poll's refused begin.
-                        done.append(1)
-                        failing.clear()
-                        with contextlib.redirect_stderr(io.StringIO()):
-                            self.assertTrue(sminos.finish_thread(seat_id))
-                    return entry
-                with self.failing_retirement(failing), mock.patch.object(threads, "begin", side_effect=begin):
-                    new, _, out = self.refill(seat_id)
-                self.assertTrue(done)
-                seat = sminos.load_seat(sminos.meta_path(seat_id))
-                self.assertEqual((seat["current"], seat["sessions"], seat.get("pending")), (new, [old, new], None),
-                                 out)
-                self.assertEqual(len([e for e in self.own(old) if e.get("reason") == "replaced"]), 1, "once")
-                self.assertEqual(threads.in_effect(self.own(new))["thread"], seat_id)
-                self.assert_finished(seat_id, (old, new))
-
     def test_a_queue_drained_across_projects_appends_into_each_projects_own_view(self):
         old, seat_id = self.seated()
         other = self.project_of(self.repo("other"))
-        with self.failing_retirement():
-            new, _, out = self.refill(seat_id, cwd=other.root)
-        self.assertIn("next", threads.get(seat_id)["pending"], out)
+        new = self.queued_replacement(seat_id, old, other)
+        self.assertIn("next", threads.get(seat_id)["pending"])
         sminos.forget_caches()
         here = sminos.view_of(self.p)   # this invocation drains the queue: `replaced` here, `joined` there
         self.assertIsNone(threads.get(seat_id).get("pending"))
@@ -2443,10 +2190,9 @@ class Refill(Sessions):
         new session, a member of its own project, and nothing reaches the channel's log."""
         old, seat_id = self.seated()
         other = self.project_of(self.repo("other"))
-        with self.failing_retirement():
-            new, _, out = self.refill(seat_id, cwd=other.root)
+        new = self.queued_replacement(seat_id, old, other)
         entry = threads.get(seat_id)["pending"]
-        self.assertEqual(entry["next"]["project"], other.id, out)
+        self.assertEqual(entry["next"]["project"], other.id)
 
         def addressed(view, raw):
             raw["pending"]["project"] = CHANNEL
@@ -2460,30 +2206,6 @@ class Refill(Sessions):
         self.assertEqual(threads.in_effect(self.own(new, other))["thread"], seat_id, "its joined, in its project")
         self.assertEqual(threads.thread_of(new)["thread"], seat_id)
         self.assertFalse(glob.glob(os.path.join(sminos.projects_root(), CHANNEL, "log", "*")), "the channel's log")
-
-    def test_a_refill_into_another_project_owes_the_displaced_sessions_retirement_in_its_own(self):
-        for cut in (None, "launch"):
-            with self.subTest(cut=cut):
-                self.fresh()
-                other = self.project_of(self.repo("other"))
-                old, seat_id = self.seated()
-                if cut:
-                    with self.kill_after_begin(1), self.assertRaises(Killed):
-                        self.refill(seat_id, cwd=other.root)
-                    self.assertEqual(threads.get(seat_id)["pending"]["project"], self.p.id)
-                    self.reconcile()
-                else:
-                    new, _, out = self.refill(seat_id, cwd=other.root)
-                    self.assertEqual(threads.in_effect(self.own(new, other))["thread"], seat_id, out)
-                    # Names resolve within one project (§4): there, by its thread id and its current session.
-                    for name in (seat_id, new, new[:8]):
-                        self.assertEqual(self.reached(other, name), new, name)
-                        self.assertEqual(self.target(name), new, name)
-                last = threads.in_effect(self.own(old))
-                self.assertEqual((last["reason"], last["thread"]), ("replaced", seat_id))
-                self.assertTrue(last.get("op"), "owed by the launch's entry, in the old session's own project")
-                self.assertFalse(self.own(old, other), "nothing of it in the project the seat moved to")
-                self.assertIsNone(threads.get(seat_id).get("pending"))
 
     def test_a_former_occupant_withdrawn_from_this_reader_lends_the_later_one_nothing(self):
         old, seat_id = self.seated()
@@ -2507,18 +2229,6 @@ class Refill(Sessions):
             self.assertEqual((m.alias, m.thread), ("worker", seat_id))
             self.assertEqual(m.thread_sessions, (), "the withdrawn session is no part of its history here")
             self.assertNotEqual(m.charge, "keeps the seat", "nor is its in-charge line")
-
-    def test_seat_add_over_a_held_seat_is_a_refill_too(self):
-        old, seat_id = self.seated()
-        new, _ = self.session()
-        code, out = self.cli("seat", "add", "g", "worker", "--session", new)
-        self.assertEqual(code, 0, out)
-        seat = sminos.load_seat(sminos.meta_path(seat_id))
-        self.assertEqual((seat["current"], seat["sessions"]), (new, [old, new]))
-        last = threads.in_effect(self.own(old))
-        self.assertEqual((last["reason"], last["thread"], "to" in last), ("replaced", seat_id, False))
-        self.assertEqual(threads.in_effect(self.own(new))["thread"], seat_id)
-        self.assertNotEqual(reach_of(new), reach_of(old))
 
 
 class Naming(Sessions):
@@ -2767,22 +2477,18 @@ class PrivateHandOff(Hub):
         self.assertEqual(reach_of(job), reach_of(old), "carried by the module itself")
         self.assertFalse([e for e in self.plain(job) if e["kind"] == "joined"])
 
-    def test_a_cursor_or_override_that_cannot_be_written_keeps_the_entry_open(self):
-        for what in ("cursor_save", "write_override"):
-            with self.subTest(what=what):
-                self.fresh()
-                old, oproc, tid = self.member()
-                if what == "write_override":
-                    sminos.write_override(old, self.p.id)
-                job, _ = self.job(old)
-                self.end(oproc)
-                with mock.patch.object(sminos, what, side_effect=OSError("read-only")), self.quiet():
-                    self.reconcile()
-                self.assertEqual(threads.get(tid)["pending"]["carry"], [old, job], "open")
-                self.assertFalse([e for e in self.own(job) if e["kind"] == "joined" and e.get("thread") == tid])
-                self.reconcile()
-                self.assert_finished(tid, (old, job))
-                self.assertEqual(threads.in_effect(self.own(job))["thread"], tid)
+    def test_an_override_that_cannot_be_written_keeps_the_entry_open(self):
+        old, oproc, tid = self.member()
+        sminos.write_override(old, self.p.id)
+        job, _ = self.job(old)
+        self.end(oproc)
+        with mock.patch.object(sminos, "write_override", side_effect=OSError("read-only")), self.quiet():
+            self.reconcile()
+        self.assertEqual(threads.get(tid)["pending"]["carry"], [old, job], "open")
+        self.assertFalse([e for e in self.own(job) if e["kind"] == "joined" and e.get("thread") == tid])
+        self.reconcile()
+        self.assert_finished(tid, (old, job))
+        self.assertEqual(threads.in_effect(self.own(job))["thread"], tid)
 
     def test_a_retirement_an_older_copy_wrote_still_carries_the_reach_first(self):
         old, job, tid = self.handing()

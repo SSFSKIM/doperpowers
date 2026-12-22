@@ -15,15 +15,19 @@ sminos/types/tasks/, written by sminos/tests/tasks-contract.gen.py and never by 
 
     asker_of(session, agent=None) -> {thread, session, alias, agent}
     target_of(store, task, memo=None) -> {session, thread, project, state, runner, wake, why, via}
+    target_session(store, task, memo=None) -> session  # target_of's session alone, without its dear reads
     is_asker(store, task, session, memo=None) -> bool
     keeps(thread, period, now=None, store=None) -> str | None     # why the three-day rule leaves a thread (D7; child B1a)
     cleared(left, begun, wait=LOCK_WAIT) -> None      # a witnessed /clear's pair, before the alias is released
     bind(store, session) -> bool                      # in place: binds the pairs naming this session to its thread
     bind_step(session, wait=LOCK_WAIT) -> None        # the same as a step of its own, when one waits
     apply_line(line, memo=None) -> verdict            # one of the door's lines, checked, in a step of its own
+    settle_made(told, task id, key, target)           # the sending of an outcome a step just made (door_line's, B8)
+    closer_of(session), closer_reads(x), closing_entry(x)   # who closed a task, and its one shape (B8's §43)
     notice_text(clause, task id, outcome, agent=None) # the notice, in the form its outcome carries (X6; B6's §24)
     ended_line, start_line                            # §5's texts, word for word (X6)
     changed_at(task) -> time                          # when the task last changed, as the readers give it (W1)
+    delivery_of(outcome, memo=None) -> dict | None    # what became of its notice, judged at the read (B10's §53)
     send(task id, key, memo=None) -> bool             # resolves an outcome's due sending (M2)
     tell_agent(session, agent id, text) -> "queued" | "refused:<why>" | "unanswered"
     resolve_due(older=DUE_AFTER) -> [problem]         # every sending due longer than that, as any door call begins
@@ -32,8 +36,10 @@ sminos/types/tasks/, written by sminos/tests/tasks-contract.gen.py and never by 
 
 Telling the asker (M2). The door decides in the step that applies an act (told, §3's table): where a sending is
 decided the outcome's `send` is `due` in that same replace; then, with the lock let go, `send` tells a running
-subagent or writes the notice (sminos.board_notice) and records what it sent, or the refusal, in a step that
-changes the outcome only while its `send` is still `due`. An ended target gets the ended line in its project's log
+subagent or writes the notice (sminos.board_notice_event) and records what it sent, the event it appended among it
+(B10), or the refusal, in a step that changes the outcome only while its `send` is still `due`. What becomes of the
+notice after that is sminos's delivery's, which writes nothing here: it keeps a receipt beside its own delivery
+record, and the readers judge `delivery` from it at each read (delivery_of). An ended target gets the ended line in its project's log
 instead (`endedLine`). A door that dies between leaves `due`, resolved by whatever next calls the door on this
 machine (resolve_due) or the daemon's hourly duty, so a wake that was asked is late, not lost; two that resolve one
 together can both send, and neither can wake against the human's choice, which the notice's own mark carries.
@@ -85,6 +91,33 @@ told at once. Whether a deferral stands is read, never written: deferred_of, by 
 every reader, `status` and the `undefer`. A done, a decline, a withdrawal and either reopen set `deferred` to null in
 their own step, and an older writer that closed a deferred task without doing so leaves an outcome or a reopen with a
 later seq, by which deferred_of passes the record over. An `undefer` sets it to null and tells nobody.
+
+Linked copies (child B9, docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md, §48 and §49). A body,
+and an agent's comment, link files as Markdown does; assign, a revise that gives a body, an agent's comment and a
+session's reopen copy each file their words link (sminos_task_links.links_in, the writer's reading) as it is then:
+read in a worker the command waits for at most LINK_BY seconds from its own start (linked_copies), copied with no
+lock held, and published each on its own in the step that names them (files.publish_linked), the task or the comment
+gaining `links`, a record `{path, id, kind, bytes, at}` a copy. A path is resolved one part at a time, each part
+asked of the privacy test before it is looked at, so nothing in a folder macOS protects is touched (links.resolve,
+_privacy); the never places are held by name and by identity on a walk beneath descriptors that follows no link, so
+the file read is the file checked (_copy_link, links.Guard). A copy
+never refuses the write: what became of each link is said on standard error after the step and any settlement, as a
+diagnostic that cannot fail the command (Links.say), its own output what it was. A revise that gives a body keeps
+the record of a path whose file could not be read now; one that gives none leaves `links`. A step that fails for
+want of room the copies took is made once more without them or their temporary files (step's `again`). The human's words
+link nothing, and a session's done and withdrawal copy nothing and say so. The readers give `links` on every task and
+comment (links_of), and the hourly sweep keeps a linked copy for as long as a `links` list names it.
+
+How a task closes (B8's L24 to L42, §43 and §44). Inside a session, `done` is that session's own verb, a step of its
+own and no line of the door (the door still refuses every session): its note is required, and the closing records
+the session (`closed.by`, closer_of). Whose done it is is decided in the step by the task's target: the target's own
+makes no outcome, and is kept in the task's `closings` as well, since nothing else records it once a reopen has set
+`closed` to null; any other session's makes an outcome of kind `done`, marked `form` 5 and naming the session (`by`),
+told by told_of as of the human's done and sent by the command itself (settle_made, as door_line sends). Inside a
+session `reopen` is any session's, no longer the asker's alone; another session's makes an outcome of a comment's
+kind with no words and no wake, marked `form` 6, which its comment names. The human's `dismiss` closes an open task
+as done with nobody told: `closed.dismissed`, the same record in `closings`, no outcome. A closing with no `by` is
+the human's. Neither notice quotes the session's words: a notice is written with the machine's reach.
 """
 
 import argparse
@@ -93,22 +126,28 @@ import datetime
 import hashlib
 import json
 import os
+import pwd
 import re
+import stat
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
 import sminos
 
 files = sminos.sibling_module("sminos_task_files")
+links = sminos.sibling_module("sminos_task_links")
 
 V = 1
 VERSION = 1                 # the store's contract version this module writes (X1)
-SET = 8                     # the published set this module implements, which every reader's answer says (X3)
+SET = 11                    # the published set this module implements, which every reader's answer says (X3)
 FORM = 2                    # the form of the notice an outcome this door makes takes (`form`; B6's W9)
 FORM_FILES = 3              # ... where the act carries files (B7's Y16)
 FORM_DEFER = 4              # ... where the act is a deferral (B8's L8)
+FORM_SESSION = 5            # ... where another session marked the task done (B8's L29)
+FORM_REOPEN = 6             # ... where another session reopened it (B8's L42)
 LOCK_WAIT = 10.0            # the store's lock, as the sheet's door waits for its own
 HOOK_LOCK_WAIT = 3.0        # remind's bind is skipped past this; only a /clear's pair waits the full LOCK_WAIT
 OPEN_MAX = 500
@@ -118,10 +157,12 @@ DUE_AFTER = 60.0            # a sending due this long is any door call's, and th
 TELL_WAIT_MS = 5000         # the bridge's wait for a tell: post_command's whole call stays within 10 s
 LINES_MAX = 50
 NOTICE_WORDS_MAX = 1500     # the human's words a notice carries, in code points, the cut's own "…" among them
+LINK_BY = 15                # a command's linked copies are made by this many seconds after it began (B9's N11)
 TEXT_MAX, TITLE_MAX, BODY_MAX, TAGS_MAX = 10000, 200, 20000, 8
 EXIT_FAIL, EXIT_USAGE, EXIT_REFUSED, EXIT_BUSY = 1, 2, 3, 75
 
 TASK_ID = re.compile(r"t[1-9][0-9]*")              # D2's, uncapped, wherever an id is read
+STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z")   # stamp()'s form (§1)
 OUTCOME_KEY = re.compile(r"(t[1-9][0-9]*)\.[1-9][0-9]*")
 HANDLE = re.compile(r"(t[1-9][0-9]*)(?:@([1-9][0-9]*))?")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -142,6 +183,7 @@ LINE_FIELDS = {
     "reopen": ("v", "key", "act", "task", "revision", "text"),
     "defer": ("v", "key", "act", "task", "revision", "text", "until", "wake"),
     "undefer": ("v", "key", "act", "task"),
+    "dismiss": ("v", "key", "act", "task", "revision", "text"),
 }
 KIND = {"done": "done", "decline": "declined", "comment": "comment"}
 FILES_ACTS = ("done", "decline", "comment")     # the acts whose line may also carry `files` (B7's Y11)
@@ -168,8 +210,9 @@ ESCAPED = re.compile("[\x7f-\x9f\u2028\u2029"
 ENDED = "tasks: %s was %s; the conversation that assigned it has ended. It is on the board: sminos task show %s"
 FORK = ("This conversation is a fork: the tasks the conversation it was forked from assigned to the human stay "
         "with that conversation, and what the human does on them is told there, not here.")
-IN_SESSION = ("an agent's session does not complete the human's task: the human acts from a terminal that is no "
-              "session, or from a surface (CLAUDE_CODE_SESSION_ID is set here)")
+IN_SESSION = ("this act is the human's, and an agent's session does not make it for them: the human acts from a "
+              "terminal that is no session, or from a surface (CLAUDE_CODE_SESSION_ID is set here). A session that "
+              "has done a task's act marks it done with: sminos task done <id> --note \"what was done\"")
 NEEDS_SESSION = "only a session assigns and changes a task for the human (CLAUDE_CODE_SESSION_ID is not set)"
 
 
@@ -265,9 +308,11 @@ class Step:
         self.changed = False
 
 
-def step(change, create=False, wait=LOCK_WAIT):
+def step(change, create=False, wait=LOCK_WAIT, again=None):
     """change(Step) under the store's lock, or change(None) where there is no store (and `create` is false); the
-    store replaced when the step changed it. What change returns is returned."""
+    store replaced when the step changed it. What change returns is returned. `again`: where the replace fails with
+    an OSError and the store's file is what it was, again() is called, still under the lock, and the step is made
+    once more over the store as it is (B9's N26: a step whose linked copies took the room its replace needed)."""
     if not create and not os.path.exists(state_path()):
         return change(None)
     d = tasks_dir()
@@ -287,7 +332,21 @@ def step(change, create=False, wait=LOCK_WAIT):
             answer = change(st)
             if st.changed:
                 state["seq"] = st.seq
-                _replace(state)
+                try:
+                    _replace(state)
+                except OSError:
+                    if again is None:
+                        raise
+                    was = read_state()
+                    if was is not None and was["seq"] == st.seq:
+                        raise       # replaced: only what followed the replace failed
+                    again()
+                    state = was if was is not None else new_state()
+                    st = Step(state, clock())
+                    answer = change(st)
+                    if st.changed:
+                        state["seq"] = st.seq
+                        _replace(state)
             return answer
     except sminos.LockBusy:
         raise Refused(EXIT_BUSY, "the store's lock (%s) was not had in %d s" % (lock_path(), wait))
@@ -314,6 +373,7 @@ def _replace(state):
             os.fsync(f.fileno())
         os.chmod(tmp, 0o600)
         os.replace(tmp, state_path())
+        sminos.poked(state_path())   # daemon run's Task Board status (the events spec's M5) looks here
     except Exception:
         try:
             os.unlink(tmp)
@@ -367,6 +427,65 @@ def asker_of(session, agent=None, membership=None):
     return {"thread": t["thread"] if t else None, "session": session, "alias": alias, "agent": agent}
 
 
+def closer_of(session, membership=None):
+    """The session a session's done or reopen records (B8's L25), read before the step as an assign reads its asker:
+    its thread (as asker_of reads it), the session, and its project and alias from the membership it has now, each
+    None where there is none."""
+    t = threads().current_record(session, fresh=True)
+    project, alias = membership or _membership(session)
+    return {"thread": t["thread"] if t else None, "session": session, "alias": alias, "project": project}
+
+
+def closer_reads(x):
+    """Whether `x` is a closer's one shape (§43), which MAWS's model holds too: a session id, a thread id or null,
+    an alias and a project each a string or null, every member there. A `by` that does not read is the human's."""
+    return (isinstance(x, dict) and all(k in x for k in ("thread", "session", "alias", "project"))
+            and isinstance(x["session"], str) and UUID.fullmatch(x["session"]) is not None
+            and (x["thread"] is None or isinstance(x["thread"], str) and UUID.fullmatch(x["thread"]) is not None)
+            and all(x[k] is None or isinstance(x[k], str) for k in ("alias", "project")))
+
+
+def by_of(x):
+    """An outcome's or a closing's `by` where it reads (closer_reads), else None."""
+    by = x.get("by") if isinstance(x, dict) else None
+    return by if closer_reads(by) else None
+
+
+def _stamp_reads(ts):
+    """Whether `ts` is a time in the store's form (stamp's: milliseconds, UTC) that the calendar has: datetime's
+    parse, which takes no second past 59 (time.strptime takes 60 and 61)."""
+    if not (isinstance(ts, str) and STAMP.fullmatch(ts)):
+        return False
+    try:
+        datetime.datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return False
+    return True
+
+
+def closing_entry(x):
+    """An entry of a task's `closings` as every reader gives it (§43; MAWS's model reads it alike), or None: a done's
+    closing with an integer `seq` from 1, an `at` in the store's form that is a real time (_stamp_reads) and a `text`
+    of at most TEXT_MAX characters with no lone surrogate, that is a dismissal (`dismissed` true) or a session's done (`by` reads). A
+    dismissal wins where both are there and is given without `by` (its note is the human's); a session's done without
+    `dismissed`. Anything else is passed over, so the reader's schema takes every entry given and `show` prints it."""
+    if not (isinstance(x, dict) and x.get("how") == "done" and type(x.get("seq")) is int and x["seq"] >= 1
+            and _stamp_reads(x.get("at")) and isinstance(x.get("text"), str) and len(x["text"]) <= TEXT_MAX
+            and _no_surrogate(x["text"])):
+        return None
+    out = {"how": "done", "seq": x["seq"], "at": x["at"], "text": x["text"]}
+    if x.get("dismissed") is True:
+        return dict(out, dismissed=True)
+    by = by_of(x)
+    return dict(out, by=by) if by is not None else None
+
+
+def closings_of(t):
+    """A task's `closings` as the readers give them: each stored entry that reads, as closing_entry gives it."""
+    stored = t.get("closings") if isinstance(t, dict) else None
+    return [e for e in (closing_entry(x) for x in (stored if isinstance(stored, list) else [])) if e is not None]
+
+
 _PAIRS = "successors"    # a call's memo: the pairs its entries were resolved under (no asker's key is a string)
 
 
@@ -391,6 +510,23 @@ def target_of(store, task, memo=None):
     got = _target(store, a)
     if memo is not None:
         memo[k] = dict(got)
+    return got
+
+
+def target_session(store, task, memo=None):
+    """The session target_of names, without describing it: for the readers that only compare it with a session
+    (status, the start line, is_asker). _describe's project and wake reads cost a parse of the member's whole project
+    log each, and status runs on every live session's timer. Shares target_of's memo."""
+    a = task["askers"][0]
+    k = (a.get("thread"), a.get("session"))
+    if memo is not None and k in memo:
+        return memo[k]["session"]
+    sk = ("session",) + k
+    if memo is not None and sk in memo:
+        return memo[sk]
+    got = _resolved(store, a)[0]
+    if memo is not None:
+        memo[sk] = got
     return got
 
 
@@ -575,11 +711,11 @@ def keeps(thread, period, now=None, store=None):
 
 
 def is_asker(store, task, session, memo=None):
-    """Whether `session` may revise, withdraw or reopen the task: its target; or the current session of the
+    """Whether `session` may revise or withdraw the task: its target; or the current session of the
     asker's thread; or, for a task with no thread, the asker's session. Nothing else (D2)."""
     if not session:
         return False
-    if target_of(store, task, memo)["session"] == session:
+    if target_session(store, task, memo) == session:
         return True
     a = task["askers"][0]
     if a.get("thread"):
@@ -649,13 +785,19 @@ def cleared(left, begun, wait=LOCK_WAIT):
 
 def word(kind, task_id):
     return {"done": "marked %s done", "declined": "declined %s", "comment": "commented on %s",
-            "deferred": "deferred %s"}[kind] % task_id
+            "deferred": "deferred %s", "session-done": "another session marked %s done",
+            "session-reopen": "another session reopened %s"}[kind] % task_id
 
 
 def told_kind(outcome):
-    """The word an outcome is told by (B8's L9): `deferred` for a deferral's (its `deferred` a record), else its
+    """The word an outcome is told by (B8's L9, L30): `deferred` for a deferral's (its `deferred` a record); where
+    its `by` reads, `session-done` for a done's and `session-reopen` for a comment's (another session's); else its
     kind. Every caller of word and ended_line passes this."""
-    return "deferred" if _until_reads(outcome.get("deferred")) else outcome["kind"]
+    if _until_reads(outcome.get("deferred")):
+        return "deferred"
+    if by_of(outcome) is not None and outcome["kind"] in ("done", "comment"):
+        return "session-done" if outcome["kind"] == "done" else "session-reopen"
+    return outcome["kind"]
 
 
 def today(now=None):
@@ -721,9 +863,20 @@ def notice_text(clause, task_id, outcome, agent=None):
     words one JSON string cut at NOTICE_WORDS_MAX code points; any other, one an older door made when a note stayed
     on the machine, in the first form word for word, its words never told (B6's W9). One marked `form` 4 (this door's,
     for a deferral) whose `deferred` reads is told in the fourth form, the second's with the day in its word and "It
-    stays open." after the words (B8's §39); one marked 4 whose `deferred` does not read, in the first form."""
+    stays open." after the words (B8's §39); one marked 4 whose `deferred` does not read, in the first form. One marked
+    5 (another session's done) whose kind is `done` and whose `by` reads, and one marked 6 (another session's reopen)
+    whose kind is `comment` and whose `by` reads, in the fifth and the sixth form, which quote nothing and name no
+    alias (B8's §44); one marked 5 or 6 that fails either, in the first form."""
     kind = outcome["kind"]
     form = outcome.get("form")
+    by = by_of(outcome) is not None
+    if by and type(form) is int and (form, kind) in ((FORM_SESSION, "done"), (FORM_REOPEN, "comment")):
+        says = CLAUSE[clause] % agent if clause == "subagent" else CLAUSE[clause]
+        if form == FORM_SESSION:
+            return "[tasks v5] Another session marked %s done, %s. Its note is in the task: sminos task show %s" % (
+                task_id, says, task_id)
+        return "[tasks v6] Another session reopened %s, %s. Its comment is in the task: sminos task show %s" % (
+            task_id, says, task_id)
     count = attached_count(outcome) if type(form) is int and form == FORM_FILES else None
     deferred = type(form) is int and form == FORM_DEFER and _until_reads(outcome.get("deferred"))
     if not (type(form) is int and form in (FORM, FORM_FILES) or deferred):
@@ -755,27 +908,39 @@ def quoted(text):
 
 
 def ended_line(kind, task_id):
-    how = {"done": "completed", "declined": "declined", "comment": "commented on", "deferred": "deferred"}[kind]
+    how = {"done": "completed", "declined": "declined", "comment": "commented on", "deferred": "deferred",
+           "session-done": "completed", "session-reopen": "reopened"}[kind]
     return ENDED % (task_id, how, task_id)
 
 
 def start_line(open_, blocking, outcomes, more):
     """The start line: the count of the target's open tasks, then the outcomes named, `(kind, task id)` each, and
-    how many more wait; each sentence only when it has something to say."""
+    how many more wait; each sentence only when it has something to say. The human's acts are named in one sentence,
+    other sessions' dones and reopens each in a sentence of its own after it (B8's L30, §44), so the human's is byte
+    for byte what it was; `more` stands once, in the last sentence printed."""
+    acted = [(k, t) for k, t in outcomes if k not in ("session-done", "session-reopen")]
+    others = [t for k, t in outcomes if k == "session-done"]
+    reopened = [t for k, t in outcomes if k == "session-reopen"]
+    said = []
+    if acted:
+        said.append(("The human acted on tasks you assigned: ", [word(k, t) for k, t in acted], acted[0][1]))
+    if others:
+        said.append(("Other sessions marked tasks you assigned done: ", others, others[0]))
+    if reopened:
+        said.append(("Other sessions reopened tasks you assigned: ", reopened, reopened[0]))
     parts = []
     if open_:
         parts.append("Tasks you assigned to the human: %d open (%d blocking)." % (open_, blocking))
-    if outcomes:
-        tail = " (and %d more: sminos task waiting --mine)" % more if more else ""
-        parts.append("The human acted on tasks you assigned: %s%s. Read one: sminos task show %s"
-                     % ("; ".join(word(k, t) for k, t in outcomes), tail, outcomes[0][1]))
+    for i, (head, named, first) in enumerate(said):
+        tail = " (and %d more: sminos task waiting --mine)" % more if more and i == len(said) - 1 else ""
+        parts.append("%s%s%s. Read one: sminos task show %s" % (head, "; ".join(named), tail, first))
     return "\n".join(parts)
 
 
 def start_of(state, session, memo=None):
     """(the keys the start line names, the start line) for `session` as its tasks' target."""
     memo = {} if memo is None else memo
-    mine = [t for t in state["tasks"].values() if target_of(state, t, memo)["session"] == session]
+    mine = [t for t in state["tasks"].values() if target_session(state, t, memo) == session]
     open_ = [t for t in mine if t.get("state") == "open"]
     waiting = sorted(((o, t) for t in mine for o in t.get("outcomes") or [] if o.get("shown") is None),
                      key=lambda x: (x[0]["seq"], x[0]["key"]))
@@ -941,6 +1106,12 @@ def apply_line(line, memo=None):
             return _reopen(st, t, line, head, where)
         if act == "undefer":
             return _undefer(st, t, head, where)
+        if act == "dismiss":
+            if t["state"] != "open":
+                return dict(head, verdict="closed", **where)
+            if line["revision"] != t["revision"]:
+                return dict(head, verdict="stale", **where)
+            return _dismiss(st, t, line, head)
         if act == "defer":
             if t["state"] != "open":
                 return dict(head, verdict="closed", **where)
@@ -1053,6 +1224,27 @@ def _undefer(st, t, head, where):
     t["deferred"] = None
     t["updatedAt"] = st.at
     return dict(head, verdict="applied", **where)
+
+
+def _dismiss(st, t, line, head):
+    """The human's `dismiss` applied to the open task `t` at the line's revision (B8's L32, §43): done, its closing
+    marked `dismissed` with the note and the same record appended to `closings`, a deferral ended. No outcome, nothing
+    due, nothing in MADE: nobody is told. `acts`, `outcomes`, `comments`, `revision`, `agentSeq` and `seenSeq` are not
+    touched."""
+    closing = {"how": "done", "seq": st.seq, "at": st.at, "text": line["text"], "dismissed": True}
+    _closes(t, closing, kept=True)
+    t["updatedAt"] = st.at
+    return dict(head, verdict="applied", task=t["id"], revision=t["revision"], state="done")
+
+
+def _closes(t, closing, kept):
+    """`t` done with `closing`; `kept`: a closing that makes no outcome, appended to `closings` too, where a reopen,
+    of whichever sminos, leaves it (B8's L31)."""
+    t["state"] = "done"
+    t["closed"] = closing
+    if kept:
+        t["closings"] = (t.get("closings") if isinstance(t.get("closings"), list) else []) + [dict(closing)]
+    _ends_deferral(t)
 
 
 def _tell(st, t, line, head, where):
@@ -1206,11 +1398,14 @@ def _notice(task, o, target):
     sendable = target["state"] == "running" or target["state"] == "stopped" and not live_only
     if not sendable or target["project"] is None:
         return {"state": "none", "at": stamp(clock()), "why": "not-addressable"}
-    how, answer = sminos.board_notice(target["session"], target["project"], text, live_only)
+    how, answer, event = sminos.board_notice_event(target["session"], target["project"], text, live_only)
     if how != "sent":
         return {"state": "none", "at": stamp(clock()), "why": answer}
-    return {"state": "sent", "how": "notice", "at": stamp(clock()), "session": target["session"], "agent": None,
+    sent = {"state": "sent", "how": "notice", "at": stamp(clock()), "session": target["session"], "agent": None,
             "liveOnly": live_only, "project": target["project"], "answer": answer}
+    if event is not None:
+        sent["event"] = event   # B10's T1: the event of the log the notice is, which its receipt is found by
+    return sent
 
 
 def _found(state, task_id, key):
@@ -1355,15 +1550,24 @@ def door_line(line, memo):
     if made and line["act"] == "tell":
         _fresh_engine()   # the target as it stands for the sending, not as the call's start read it
     for m in made:
-        try:
-            if verdict.get("told") in ("now", "wake"):
-                send(m[0], m[1], memo=None if line["act"] == "tell" else memo)
-            elif verdict.get("told") == "ended":
-                write_ended_line(*m)   # to the project of the target that decided `ended`
-        except Exception as e:
-            sys.stderr.write("sminos: task: the sending of %s is left as it stands: %s\n"
-                             % (m[1], getattr(e, "message", None) or e))
+        settle_made(verdict.get("told"), *m, memo=None if line["act"] == "tell" else memo)
     return verdict
+
+
+def settle_made(told, task_id, key, target, memo=None):
+    """The sending of an outcome a step just made, with the store's lock let go: send() where `told` is `now` or
+    `wake`, the ended line where it is `ended` (to the project of the target that decided it). Called by door_line
+    for a line's outcome and by a session's done and reopen for theirs (B8's L28). The step was kept before anything
+    is sent, so a failure here changes it in nothing: it is said on standard error and the sending is left as it
+    stands, for resolve_due and the hourly duty."""
+    try:
+        if told in ("now", "wake"):
+            send(task_id, key, memo=memo)
+        elif told == "ended":
+            write_ended_line(task_id, key, target)
+    except Exception as e:
+        sys.stderr.write("sminos: task: the sending of %s is left as it stands: %s\n"
+                         % (key, getattr(e, "message", None) or e))
 
 
 def door_begins():
@@ -1462,21 +1666,22 @@ def hourly():
 
 
 def named_files(state):
-    """Every file id the store names: in any `files` list of any task, on the task, a comment, an outcome or
-    wherever a later version keeps one."""
-    ids = set()
+    """The ids the store names, as the sweep asks for them: (every id in any `files` list, every id in any `links`
+    list), of any task, on the task, a comment, an outcome or wherever a later version keeps one. A file is kept by
+    the first alone and a linked copy by the second alone (B9)."""
+    ids = {"files": set(), "links": set()}
 
     def walk(node):
         if isinstance(node, dict):
             for k, v in node.items():
-                if k == "files" and isinstance(v, list):
-                    ids.update(f["id"] for f in v if isinstance(f, dict) and isinstance(f.get("id"), str))
+                if k in ids and isinstance(v, list):
+                    ids[k].update(f["id"] for f in v if isinstance(f, dict) and isinstance(f.get("id"), str))
                 walk(v)
         elif isinstance(node, list):
             for v in node:
                 walk(v)
     walk((state or {}).get("tasks"))
-    return ids
+    return ids["files"], ids["links"]
 
 
 def sweep_files():
@@ -1579,22 +1784,92 @@ def files_of(x):
     return fs if isinstance(fs, list) else []
 
 
-def reader_outcome(o):
+def links_of(x):
+    """A task's or an agent's comment's linked copies as the readers give them (B9): the stored records that read
+    (files.is_link_record), `[]` where none."""
+    ls = x.get("links") if isinstance(x, dict) else None
+    return [r for r in ls if files.is_link_record(r)] if isinstance(ls, list) else []
+
+
+def reader_outcome(o, memo=None):
     """An outcome as the readers give it: `retold` always there, null where no tell reopened it (an outcome has the
     field in the store only once it is set, and none written before the tell existed has it), `form` always,
-    `files` always, and `deferred` always, null but on a deferral's (B8)."""
+    `files` always, `deferred` always, null but on a deferral's, `by` always, the session that made it where it
+    reads and null otherwise, the human's acts among them (B8), and `delivery` always, what became of its notice
+    (B10: delivery_of, through `memo`)."""
     return {**o, "retold": o.get("retold"), "form": form_of(o), "files": files_of(o),
-            "deferred": deferral_of(o)} if isinstance(o, dict) else o
+            "deferred": deferral_of(o), "by": by_of(o), "delivery": delivery_of(o, memo)} if isinstance(o, dict) else o
+
+
+PUSHED_AS = {"sent": "delivered", "sent?": "delivered", "woken": "woken", "woken?": "woken"}   # sminos's PUSHED
+_DELIVERY = "delivery"   # a call's memo: what the readers asked sminos of the sendings' deliveries
+
+
+def _sent_event(send):
+    """(writer, seq) of the event a sending names, where it reads: a writer that is a string, a sequence that is an
+    integer from 1; else None."""
+    ev = send.get("event")
+    if isinstance(ev, dict) and isinstance(ev.get("writer"), str) and type(ev.get("seq")) is int and ev["seq"] >= 1:
+        return ev["writer"], ev["seq"]
+    return None
+
+
+def delivery_of(o, memo=None):
+    """What became of an outcome's notice (B10: the execution document's §53 and T4 to T7), judged at the read and
+    never stored: null where nothing was sent as a notice (no sending, a due one, a `none`, a `tell`'s, T7); else,
+    in this order, the receipt sminos kept for the sending's event in the sending's own project and session
+    (sminos.notice_receipts): `delivered` or `woken` for a push, its uncertain form among them (T5), `not-delivered`
+    for any other settlement, at the receipt's time, its word as `answer`; the sending's own answer where it was a
+    push, at the sending's time (T6); then, for a sending that names an event, what sminos's delivery record says of
+    it (sminos.notice_debt): `unknown` where it is no longer owed and no receipt was kept, `owed` where this machine
+    judges it still owed (`answer` the sending's); null where it cannot judge, and for a sending that names no event.
+    It reads with no lock and writes nothing; `memo` (a call's) reads each session's receipts, delivery record and row
+    once however many of its outcomes are asked about."""
+    send = o.get("send") if isinstance(o, dict) else None
+    if not isinstance(send, dict) or send.get("state") != "sent" or send.get("how") != "notice":
+        return None
+    asked = memo.setdefault(_DELIVERY, {}) if memo is not None else {}
+    event = _sent_event(send)
+    project, session = send.get("project"), send.get("session")
+    if event is not None:
+        k = ("receipts", project, session)
+        if k not in asked:
+            asked[k] = sminos.notice_receipts(project, session)
+        r = (asked[k].get(event[0]) or {}).get(str(event[1]))
+        if r is not None:
+            return {"state": PUSHED_AS.get(r["outcome"], "not-delivered"), "at": r["at"], "answer": r["outcome"]}
+    answer = send.get("answer")
+    if answer in PUSHED_AS:
+        return {"state": PUSHED_AS[answer], "at": send.get("at"), "answer": answer}
+    if event is None:
+        return None
+    debt = sminos.notice_debt(project, session, *event, memo=asked)   # the record and the row read once a session
+    if debt == "settled":
+        return {"state": "unknown", "at": None, "answer": None}
+    if debt == "owed":
+        return {"state": "owed", "at": None, "answer": answer}
+    return None
+
+
+def reader_closed(c):
+    """A task's `closed` as the readers give it (B8's §43): as stored, but its `by` only where it reads and its
+    `dismissed` only where it is true."""
+    if not isinstance(c, dict):
+        return c
+    drop = {"by"} if by_of(c) is None else set()
+    if c.get("dismissed") is not True:
+        drop.add("dismissed")
+    return {k: v for k, v in c.items() if k not in drop}
 
 
 def reader_comment(c, outcomes):
     """A comment as the readers give it: `files` always, an agent's its own, a human's those of the outcome its
-    `outcome` names (B7's Y4), so a surface joins nothing."""
+    `outcome` names (B7's Y4), so a surface joins nothing; `links` always, an agent's its own, a human's none (B9)."""
     if not isinstance(c, dict):
         return c
     if c.get("by") == "human":
-        return {**c, "files": files_of(outcomes.get(c.get("outcome")))}
-    return {**c, "files": files_of(c)}
+        return {**c, "files": files_of(outcomes.get(c.get("outcome"))), "links": []}
+    return {**c, "files": files_of(c), "links": links_of(c)}
 
 
 def changed_at(t):
@@ -1617,12 +1892,15 @@ def reader_task(state, t, memo, day=None):
     out = dict(t)
     out["deferred"] = deferred_of(t, today() if day is None else day)
     if isinstance(t.get("outcomes"), list):
-        out["outcomes"] = [reader_outcome(o) for o in t["outcomes"]]
+        out["outcomes"] = [reader_outcome(o, memo) for o in t["outcomes"]]
     if isinstance(t.get("comments"), list):
         by_key = {o.get("key"): o for o in t.get("outcomes") or [] if isinstance(o, dict)}
         out["comments"] = [reader_comment(c, by_key) for c in t["comments"]]
     out["files"] = files_of(t)
+    out["links"] = links_of(t)
     out["reopens"] = t.get("reopens") if isinstance(t.get("reopens"), list) else []
+    out["closed"] = reader_closed(t.get("closed"))
+    out["closings"] = closings_of(t)
     out["updatedAt"] = changed_at(t)
     out["project_name"] = project_name(t.get("project"))
     out["target"] = reader_target(state, t, memo)
@@ -1637,8 +1915,10 @@ def closed_lately(t, now):
 
 
 def sent_words(o):
-    """What was sent for an outcome and what sminos or the bridge answered then (§5), as `show` prints it: a report
-    of the sending, never a reading of what arrived; "" when nothing was to be sent."""
+    """What was sent for an outcome (§5), as `show` prints it: a notice's line ends with what became of it, its
+    `delivery` (B10: sminos's receipt or record, never a reading of what arrived; delivery_words), or with what sminos
+    answered at the sending where that is null; a tell's with what the bridge answered; "" when nothing was to be
+    sent."""
     send = o.get("send") if isinstance(o.get("send"), dict) else {}
     state = send.get("state")
     if state == "due":
@@ -1646,14 +1926,30 @@ def sent_words(o):
     if state == "sent" and send.get("how") == "tell":
         return "told its subagent %s: %s" % (safe(send.get("agent")), safe(send.get("answer")))
     if state == "sent":
+        d = o["delivery"] if "delivery" in o else delivery_of(o)
         return "a notice to [%s] %s: %s" % (str(send.get("session") or "")[:8],
                                             "for the live alone" if send.get("liveOnly") else "that may wake",
-                                            safe(send.get("answer")))
+                                            delivery_words(d) if d else safe(send.get("answer")))
     if state == "none":
         return "not sent: %s" % safe(send.get("why"))
     if o.get("endedLine"):
         return "the ended line, in the log of the project the conversation ended in"
     return ""
+
+
+def delivery_words(d):
+    """What became of a notice as `show` prints it (B10's §53): delivered or woken with the time, sminos's word
+    after it where the push could not be confirmed; owed; not delivered, with sminos's word and the time; or no
+    longer owed with nothing kept."""
+    state = d.get("state")
+    if state in ("delivered", "woken"):
+        unsure = " (%s)" % safe(d.get("answer")) if d.get("answer") in ("sent?", "woken?") else ""
+        return "%s %s%s" % (state, local_time(d.get("at")), unsure)
+    if state == "not-delivered":
+        return "not delivered (%s) %s" % (safe(d.get("answer")), local_time(d.get("at")))
+    if state == "unknown":
+        return "no longer owed; what became of it was not kept"
+    return "owed"
 
 
 def file_words(f):
@@ -1667,11 +1963,22 @@ def file_words(f):
     return "%s  %s  %s  %s" % (safe(f.get("name")), safe(f.get("kind")), size, path)
 
 
+def link_words(r):
+    """One linked copy as `show` prints it: its link's path, its kind, its size, when it was copied and the path of
+    its copy (B9's §48)."""
+    return "%s  %s  %s  copied %s  %s" % (safe(r["path"]), r["kind"], files.size_words(r["bytes"]),
+                                          local_time(r["at"]), os.path.join(files.files_dir(),
+                                                                            files.linked_name(r["id"])))
+
+
 def history(t):
     """A task's history by seq: each agent's comment, each act of the human with its word and its text, a
     withdrawal (the closing's, or one a reopen undid), the human's reopens with their reasons; a human's comment and
-    its outcome are one line, and a deferral is its outcome's line with its day (B8). Under a comment or an act that
-    carries files, one line a file."""
+    its outcome are one line, and a deferral is its outcome's line with its day (B8). Who closed a task (B8's §43):
+    another session's done and another session's reopen from their outcomes (`by` the session), a session's own done
+    and a dismissal from `closings`, so each is one line whichever sminos reopened the task since; a `by` or an entry
+    that does not read is the human's done, or passed over. Under a comment or an act that carries files, one line a
+    file; under an agent's comment that carries linked copies, one line a copy (B9)."""
     lines = []
     for c in t.get("comments") or []:
         if c.get("by") == "human":
@@ -1683,12 +1990,17 @@ def history(t):
             who += ", subagent %s" % safe(agent.get("id"))
         lines.append((c["seq"], "comment  %s  %s  \"%s\"" % (local_time(c["at"]), who, safe(c["text"]))))
         lines += [(c["seq"], "  file  " + file_words(f)) for f in files_of(c)]
+        lines += [(c["seq"], "  linked  " + link_words(r)) for r in links_of(c)]
     for o in t.get("outcomes") or []:
         said = '  "%s"' % safe(o["text"]) if o.get("text") else ""
-        if told_kind(o) == "deferred":
+        kind = told_kind(o)
+        if kind == "deferred":
             until = o["deferred"].get("until")
             lines.append((o["seq"], "deferred  %s  %s%s" % (local_time(o["at"]), "until %s" % safe(until) if until
                                                            else "no date", said)))
+        elif kind in ("session-done", "session-reopen"):
+            lines.append((o["seq"], "%s  %s  by %s%s" % ("done" if kind == "session-done" else "reopened",
+                                                         local_time(o["at"]), _who(o["by"]), said)))
         else:
             w = {"done": "done", "declined": "declined", "comment": "commented"}[o["kind"]]
             lines.append((o["seq"], "%s  %s%s" % (w, local_time(o["at"]), said)))
@@ -1696,6 +2008,12 @@ def history(t):
         told = sent_words(o)
         if told:
             lines.append((o["seq"], "  " + told))
+    for c in closings_of(t):
+        said = '  "%s"' % safe(c["text"]) if c["text"] else ""
+        if c.get("dismissed"):
+            lines.append((c["seq"], "dismissed  %s%s" % (local_time(c["at"]), said)))
+        else:
+            lines.append((c["seq"], "done  %s  by %s%s" % (local_time(c["at"]), _who(c["by"]), said)))
     reopens = [r for r in (t.get("reopens") or []) if isinstance(r, dict)]
     closings = [r.get("was") for r in reopens] + [t.get("closed")]
     for c in closings:     # a withdrawal is recorded nowhere else: the closing, or a reopen's record of it
@@ -1708,6 +2026,18 @@ def history(t):
     return [text for _, text in sorted(lines, key=lambda x: x[0])]
 
 
+def closed_words(t):
+    """The state as `show`'s second line ends it (B8's §43): for a done task, who marked it done (a session as an
+    asker is written) or that the human dismissed it and nobody was told; else the state."""
+    c = t.get("closed") if isinstance(t.get("closed"), dict) else {}
+    if t.get("state") != "done":
+        return t["state"]
+    if c.get("dismissed") is True:
+        return "done, dismissed by the human: nobody was told"
+    by = by_of(c)
+    return "done by %s" % _who(by) if by is not None else "done"
+
+
 def show_text(t, target):
     a = t["askers"][0]
     out = [row(t, target)]
@@ -1715,7 +2045,7 @@ def show_text(t, target):
     agent = a.get("agent") if isinstance(a.get("agent"), dict) else None
     if agent:
         asked += ", its subagent %s%s" % (safe(agent["id"]), " (%s)" % safe(agent["name"]) if agent.get("name") else "")
-    out.append("  %s, at revision %d, %s" % (asked, t["revision"], t["state"]))
+    out.append("  %s, at revision %d, %s" % (asked, t["revision"], closed_words(t)))
     changed = changed_at(t)
     out.append("  created %s" % local_time(t["createdAt"]) + (", changed %s" % local_time(changed)
                                                              if epoch(changed) != epoch(t["createdAt"]) else ""))
@@ -1731,6 +2061,8 @@ def show_text(t, target):
             out.append("    " + CONTROLS.sub("", ln.replace("\t", " ")))
     if files_of(t):
         out += ["", "  files"] + ["    " + file_words(f) for f in files_of(t)]
+    if links_of(t):
+        out += ["", "  linked"] + ["    " + link_words(r) for r in links_of(t)]
     hist = history(t)
     if hist:
         out.append("")
@@ -1753,8 +2085,9 @@ class _Parser(argparse.ArgumentParser):
         raise Refused(EXIT_USAGE, message)
 
 
-USAGE = ("usage: sminos task assign|revise|comment|withdraw|reopen|show|list|waiting|done|decline|defer|undefer|act|"
-         "stage|file ... (sminos help)")
+LINKS_COPIED = "a file it links by a path is copied to the board"   # B9's §50
+USAGE = ("usage: sminos task assign|revise|comment|withdraw|reopen|show|list|waiting|done|decline|defer|undefer|"
+         "dismiss|act|stage|file ... (sminos help)")
 
 
 def parser():
@@ -1776,9 +2109,9 @@ def parser():
                        help=whose + "the human's choice: do not wake it; it reads the act at its next start (any other "
                        "task's default)")
 
-    def body(o, what="the body", says=""):
+    def body(o, what="the body", says="", linked=LINKS_COPIED):
         o.add_argument("--body-file", default=None, metavar="F|-", help="%s, read from the file F, or from "
-                       "standard input for -%s" % (what, says))
+                       "standard input for -%s; %s" % (what, says, linked))
 
     def due(o):
         o.add_argument("--due", default=None, metavar="YYYY-MM-DD", help="the date it is needed by")
@@ -1822,8 +2155,9 @@ def parser():
                    help="a file's name, to take it off the task (repeatable)")
     o = verb("comment", "add a comment to an open task; from a terminal that is no session, the human's comment")
     o.add_argument("id")
-    o.add_argument("text", nargs="?", default=None, help="the comment, or give --body-file")
-    body(o, "the comment")
+    o.add_argument("text", nargs="?", default=None, help="the comment, or give --body-file; from a session, %s"
+                   % LINKS_COPIED)
+    body(o, "the comment", linked="from a session, " + LINKS_COPIED)
     attach(o)
     key(o, "the human's comment only: ")
     wake(o, "the human's comment only: ")
@@ -1831,10 +2165,10 @@ def parser():
     o.add_argument("id")
     o.add_argument("--reason", default="", help="why, shown to the human")
     o = verb("reopen", "from a terminal that is no session, the human's: put a closed task back on the board, telling "
-             "nobody; from a session, the asker's: open again a task the human marked done, saying why")
+             "nobody; from a session: open a done task again, saying why")
     o.add_argument("handle", metavar="id[@revision]", help="the task; the human's names the revision read (1 when "
                    "not given)")
-    o.add_argument("--comment", default=None, help="the asker's only, and needed: what is still missing")
+    o.add_argument("--comment", default=None, help="a session's only, and needed: why it is not done")
     o.add_argument("--reason", default=None, help="the human's only: why, kept in the task's history (optional)")
     key(o, "the human's only: ")
     o = verb("show", "a task whole: its body and its history, the human's words included")
@@ -1850,15 +2184,19 @@ def parser():
     o.add_argument("--json", action="store_true", help="as JSON, with each shown act still owed a telling (its "
                    "row's `shown` set)")
     for op in ("done", "decline"):
-        o = verb(op, "the human marks a task done" if op == "done" else "the human declines a task, saying why")
-        o.add_argument("handle", metavar="id[@revision]", help="the task, at the revision read (1 when not given)")
+        o = verb(op, "from a terminal that is no session, the human marks a task done; from a session, that session "
+                 "marks it done, saying what was done" if op == "done" else "the human declines a task, saying why")
+        whose = "the human's: " if op == "done" else ""
+        o.add_argument("handle", metavar="id[@revision]", help="the task, at the revision read (1 when not given)%s"
+                       % ("; a revision is the human's" if op == "done" else ""))
         if op == "done":
-            o.add_argument("--note", dest="text", default=None, help="a note for the asker")
+            o.add_argument("--note", dest="text", default=None, help="a note for the asker; from a session it is "
+                           "required, and says what was done")
         else:
             o.add_argument("--reason", dest="text", required=True, help="why, for the asker (not empty)")
         attach(o, "the human's: ")
-        key(o)
-        wake(o)
+        key(o, whose)
+        wake(o, whose)
     o = verb("defer", "the human's: put an open task off, to a day or with no date; it stays open and its asker is "
              "told")
     o.add_argument("handle", metavar="id[@revision]", help="the task, at the revision read (1 when not given)")
@@ -1873,8 +2211,13 @@ def parser():
     o = verb("undefer", "the human's: move a deferred task back among the open ones")
     o.add_argument("id")
     key(o)
-    verb("act", "the door: acts as JSON lines on standard input (the human's done, decline, comment, reopen, defer "
-         "and undefer; a surface's seen; a deliverer's shown and tell), a verdict a line on standard output")
+    o = verb("dismiss", "the human's: close an open task as done and tell nobody, for a task that is done already and "
+             "whose asker knows it")
+    o.add_argument("handle", metavar="id[@revision]", help="the task, at the revision read (1 when not given)")
+    o.add_argument("--note", dest="text", default=None, help="a note, kept in the task's history; nobody is told")
+    key(o)
+    verb("act", "the door: acts as JSON lines on standard input (the human's done, decline, comment, reopen, defer, "
+         "undefer and dismiss; a surface's seen; a deliverer's shown and tell), a verdict a line on standard output")
     o = verb("stage", "copy a file into the board's store and print its id; a surface's, before the human's act that "
              "names it")
     o.add_argument("source", nargs="?", default="-", metavar="F|-", help="the file, or standard input for - (the "
@@ -2040,6 +2383,320 @@ def staged(paths):
     return [{"id": files.stage(*_source(p, files.read_source))["id"], "name": n} for p, n in zip(paths, names)]
 
 
+# ------------------------------------------------------------ linked copies (B9's §48 and §49)
+
+BEGAN = [time.monotonic()]   # when the command began, on the monotonic clock: run() sets it (N11)
+LINE_PREFIX = "linked: "
+REASONS = {
+    "folder": "it is a folder",
+    "special": "it is no regular file",
+    "never": "the board never copies from there",
+    "protected": "it is in a folder macOS protects, which this session does not work in; copy it into the project, "
+                 "or attach it with --attach if it is a picture or a video",
+    "full": "the board's files are full",
+    "time": "the copying ran out of time",
+    "kept-not": "its copy could not be kept",
+}
+NOTE_LINE = "linked: a note carries no copy of %s: a file the human should open goes in a comment"
+
+
+def _link_seam(point, path):
+    """A point a test can stand at in a link's copying (`open`: before the file is opened, in the worker); nothing
+    here."""
+
+
+class Linked:
+    """One path the words link, with its uses (each `written` and `image`, in order) and what became of it: a copy
+    (files.Copy, its kind `kind`) or a reason (§49's code), `why` the error's text for `unreadable`, `kind` for
+    `large`."""
+
+    def __init__(self, path):
+        self.path, self.uses = path, []
+        self.copy = self.kind = self.reason = None
+        self.why = ""
+
+
+def _link_target(path, cwd, home):
+    """Where a link's path names a file (N7): itself where it begins `/`; `~` and `~/…` under the home; any other
+    joined to the command's directory (an OSError where that could not be read). Nothing is collapsed or expanded
+    beyond that."""
+    if path.startswith("/"):
+        return path
+    if path == "~" or path.startswith("~/"):
+        return home + path[1:]
+    if isinstance(cwd, OSError):
+        raise cwd
+    return os.path.join(cwd, path)
+
+
+def _copy_link(lk, cwd, home, guard):
+    """One link, in linked_copies' worker (N7, N8, N12): its copy made with no lock held, or its reason. The path is
+    resolved one part at a time (links.resolve), each part asked of the privacy test before it is looked at, so a
+    path into a folder macOS protects, through a link or not, is never touched there; the never places are held by
+    name as written and as resolved, and by identity as the file is reached beneath descriptors, which is the file
+    read. Raises nothing for the link."""
+    try:
+        target = _link_target(lk.path, cwd, home)
+        if guard.named(target, target):
+            lk.reason = "never"
+            return
+        real = links.resolve(target, guard.withheld)
+        if guard.named(target, real):
+            lk.reason = "never"
+            return
+        _link_seam("open", lk.path)
+        fd = guard.open(real)
+    except links.Never:
+        lk.reason = "never"
+        return
+    except links.Withheld:
+        lk.reason = "protected"
+        return
+    except (OSError, ValueError) as e:
+        lk.reason, lk.why = "unreadable", getattr(e, "strerror", None) or str(e)
+        return
+    try:
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISDIR(mode):
+            lk.reason = "folder"
+            return
+        if not stat.S_ISREG(mode):
+            lk.reason = "special"
+            return
+        with os.fdopen(fd, "rb") as f:
+            fd = None
+            head = files._read_upto(f, files.HEAD)
+            bound = files.linked_bound(files.kind_of(head) or files.OTHER)
+            data = head + files._read_upto(f, bound + 1 - len(head))
+    except OSError as e:
+        lk.reason, lk.why = "unreadable", e.strerror or str(e)
+        return
+    finally:
+        if fd is not None:
+            os.close(fd)
+    if len(data) > bound:
+        lk.reason, lk.kind = "large", files.kind_of(head) or files.OTHER
+        return
+    kind = files.linked_kind(data)
+    try:
+        lk.copy, lk.kind = files.copy(data, kind, linked=True), kind
+    except files.Refused:
+        lk.reason = "full"
+    except OSError:
+        lk.reason = "kept-not"
+
+
+def _privacy(homes):
+    """The privacy test a link's path, and each of its parts, is asked before it is looked at (TCC): sminos's
+    read_refused, and the same of each home's protected folders (the account's own where $HOME is another), named
+    and resolved, since a part is asked as resolved, with its exception for a process working inside the folder.
+    read_refused itself is not changed for its other callers. A home is resolved under the test of the homes as
+    named (and the volumes'), so a home inside a protected folder or behind a link into one is not looked up: it is
+    kept as named."""
+    def test(folders):
+        def withheld(p):
+            p = links.unaliased(p)
+            if sminos.read_refused(p):
+                return True
+            if not folders:
+                return False
+            here = sminos._own_cwd()
+            return any(sminos._under(p, f) and not (here and sminos._under(here, f)) for f in folders)
+        return withheld
+
+    def folders_of(forms):
+        return [os.path.join(x, f) for x in forms for f in sminos.PROTECTED_IN_HOME] if sminos.TCC else []
+    lexical = test(folders_of(homes))
+    forms = list(homes)
+    for h in homes:
+        try:
+            forms.append(links.resolve(h, lexical))     # a part is asked as resolved
+        except (links.Withheld, OSError, ValueError):
+            pass
+    return test(folders_of(forms))
+
+
+def _homes(home):
+    """The home links resolve against, and the account's own where it is another (a session run with HOME set
+    elsewhere still screens the account's credential places)."""
+    out = [home]
+    try:
+        own = pwd.getpwuid(os.getuid()).pw_dir
+    except (KeyError, OSError):
+        own = None
+    if own and own.rstrip("/") != home.rstrip("/"):
+        out.append(own)
+    return out
+
+
+def linked_copies(text, most, began=None):
+    """The copies of the files `text` links (N10, N11): for each path of links_in(text), once, in the order first
+    written, a Linked holding its copy or its reason. Past twice `most` copies made, `count`: the step records at
+    most `most` (Links.records), and a copy that fails to publish gives its place to the next, the reads still
+    bounded. The places are screened under the home links resolve against ($HOME) and the account's own; a working
+    directory that cannot be read is the reason only of the links that resolve against it. The links are copied in a
+    worker thread, a daemon the command never waits for past `began` + LINK_BY (`began`: the command's start on the
+    monotonic clock); what it has finished then is taken, and every link not finished is `time`. A copy the worker
+    finishes after that is discarded by the worker itself, under the mutex it hands copies over by, and never
+    published. Reads the directory, the home and the clock once. Raises nothing for a link."""
+    order, by = [], {}
+    for x in links.links_in(text):
+        lk = by.get(x["path"])
+        if lk is None:
+            lk = by[x["path"]] = Linked(x["path"])
+            order.append(lk)
+        lk.uses.append((x["written"], x["image"]))
+    if not order:
+        return []
+    began = BEGAN[0] if began is None else began
+    try:
+        cwd = os.getcwd()
+    except OSError as e:
+        cwd = e
+    home, store = os.path.expanduser("~"), sminos.root()
+    if not store.startswith("/") and not isinstance(cwd, OSError):
+        store = os.path.join(cwd, store)     # a relative SMINOS_HOME is the store's from the working directory
+    mutex, state = threading.Lock(), {"abandoned": False}
+
+    def work():
+        homes = _homes(home)
+        guard = links.Guard(homes, store, _privacy(homes), None if isinstance(cwd, OSError) else cwd)
+        made = 0
+        for lk in order:
+            got = Linked(lk.path)
+            if made >= 2 * most:
+                got.reason = "count"
+            else:
+                _copy_link(got, cwd, home, guard)
+            with mutex:
+                if state["abandoned"]:
+                    if got.copy is not None:
+                        got.copy.discard()
+                    return
+                lk.copy, lk.kind, lk.reason, lk.why = got.copy, got.kind, got.reason, got.why
+                made += got.copy is not None
+
+    left = began + LINK_BY - time.monotonic()
+    if left > 0:
+        worker = threading.Thread(target=work, name="linked-copies", daemon=True)
+        worker.start()
+        worker.join(left)
+    with mutex:
+        state["abandoned"] = True
+        for lk in order:
+            if lk.copy is None and lk.reason is None:
+                lk.reason = "time"
+    return order
+
+
+def _opens_attached(lk, names, body):
+    """Whether the card opens an attached file for every use of this path (N13): in a body, an image whose
+    destination's last part is a file's name (B7's Y8), or any use whose destination as written is a file's name
+    whole or after `./`; in a comment, the second rule alone."""
+    if not names:
+        return False
+    for written, image in lk.uses:
+        if body and image and written.rsplit("/", 1)[-1] in names:
+            continue
+        if written in names or written.startswith("./") and written[2:] in names:
+            continue
+        return False
+    return True
+
+
+class Links:
+    """A command's linked copies across its step: the Linked of its words, the records the step wrote, and the lines
+    it says after (§49). `held`: the records the task held before a revise (N14)."""
+
+    def __init__(self, linked, most, what):
+        self.linked, self.most, self.what = linked, most, what
+        self.off = False             # a step made again for want of room: no copy is published (N26)
+        self.said = []
+
+    def copies(self):
+        return [lk.copy for lk in self.linked if lk.copy is not None]
+
+    def again(self):
+        """A step made again for want of room (N26): the copies this attempt published are taken back and every other
+        copy's temporary file removed, so the second attempt has the room they held."""
+        files.unpublish_created(self.copies())
+        self.discard()
+        self.off = True
+
+    def records(self, at, names, body, held=()):
+        """In the step: each copy published on its own, and the records the step writes, in the order the links stand,
+        the first `most` of this write's and those N14 keeps (`held`, a revise's); the lines to say kept for
+        after."""
+        kept = {r["path"]: r for r in held if files.is_link_record(r)}
+        out, lines, copied = [], [], []
+        for lk in self.linked:
+            reason, record, full = lk.reason, None, len(out) >= self.most
+            if lk.copy is not None:
+                if full:
+                    reason = "count"
+                elif not self.off and files.publish_linked(lk.copy):
+                    record = {"path": lk.path, "id": lk.copy.id, "kind": lk.kind, "bytes": lk.copy.bytes, "at": at}
+                else:
+                    reason = "kept-not"
+            elif reason in ("unreadable", "protected", "time") and lk.path in kept:
+                record, reason = (None, "count") if full else (kept[lk.path], "kept")
+            if record is not None:
+                out.append(record)
+                if reason is None:
+                    copied.append("%s (%s)" % (safe(lk.path), files.size_words(record["bytes"])))
+                    continue
+            if reason in ("unreadable", "protected", "kept") and _opens_attached(lk, names, body):
+                continue
+            lines.append(self.line(lk, reason, record))
+        self.said = ([LINE_PREFIX + "copied " + ", ".join(copied)] if copied else []) + lines
+        return out
+
+    def line(self, lk, reason, record):
+        path = safe(lk.path)
+        if reason == "kept":
+            why = {"time": "the copying ran out of time", "protected": "it is in a folder macOS protects"}.get(
+                lk.reason, lk.why)
+            return "%skept the copy of %s made %s: the file could not be read now (%s)" % (
+                LINE_PREFIX, path, local_time(record["at"]), safe(why))
+        if reason == "unreadable":
+            said = "it could not be read (%s)" % safe(lk.why)
+        elif reason == "large":
+            said = "it is larger than %s" % files.bound_words(lk.kind)
+        elif reason == "count":
+            said = "%s carries at most %d copies" % (self.what, self.most)
+        else:
+            said = REASONS[reason]
+        return "%snot copied, %s: %s. Its link opens in the MAWS app only" % (LINE_PREFIX, path, said)
+
+    def say(self):
+        _say_lines(self.said)
+
+    def discard(self):
+        for c in self.copies():
+            c.discard()
+
+
+def say_no_copy(text):
+    """A session's done or withdrawal: a note carries no copy; each path its words link is said (§49)."""
+    seen = []
+    for x in links.links_in(text or ""):
+        if x["path"] not in seen:
+            seen.append(x["path"])
+    _say_lines([NOTE_LINE % safe(p) for p in seen])
+
+
+def _say_lines(lines):
+    """§49's lines on standard error, where there are any, as diagnostics: a standard error that cannot be written
+    changes nothing the step did, nor the command's exit."""
+    if not lines or sys.stderr is None:      # fd 2 closed when the command began
+        return
+    try:
+        sys.stderr.write("".join(x + "\n" for x in lines))
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        pass
+
+
 def _task_of(st, tid):
     if st is None or not isinstance(st.state["tasks"].get(tid), dict):
         raise Refused(EXIT_REFUSED, "no task %s on this machine's board" % tid)
@@ -2066,6 +2723,11 @@ def cmd_assign(a):
     membership = _membership(session)
     asker = asker_of(session, agent, membership)
     copies = attach_copies(a.attach, files.TASK_FILES_MAX)
+    try:
+        lks = Links(linked_copies(body, files.TASK_FILES_MAX), files.TASK_FILES_MAX, "a body")
+    except BaseException:
+        discard(copies)
+        raise
 
     def change(st):
         s = st.state
@@ -2075,6 +2737,7 @@ def cmd_assign(a):
         if n >= OPEN_MAX:
             raise Refused(EXIT_REFUSED, "the board holds %d open tasks, its most: close some first" % n)
         files.publish([c for _, c in copies], held=True)
+        records = lks.records(st.at, [n for n, _ in copies], True)
         tid = "t%d" % s["nextId"]
         s["nextId"] += 1
         s["tasks"][tid] = {
@@ -2084,13 +2747,17 @@ def cmd_assign(a):
             "updatedAt": st.at}
         if copies:
             s["tasks"][tid]["files"] = [c.record(n) for n, c in copies]
+        if records:
+            s["tasks"][tid]["links"] = records
         st.changed = True
         return tid
     try:
-        tid = step(change, create=True)
+        tid = step(change, create=True, again=lks.again if lks.copies() else None)
     finally:
         discard(copies)
-    print("%s %s %s" % (tid, cls, json.dumps(title, ensure_ascii=False)))
+        lks.discard()
+    print("%s %s %s" % (tid, cls, json.dumps(title, ensure_ascii=False)), flush=True)
+    lks.say()
 
 
 def cmd_revise(a):
@@ -2115,6 +2782,12 @@ def cmd_revise(a):
         raise Refused(EXIT_USAGE, "revise %s: nothing to change (--title, --body-file, --class, --due, --tag, "
                                   "--attach, --detach)" % tid)
     copies = attach_copies(a.attach, files.TASK_FILES_MAX)
+    try:
+        lks = Links(linked_copies(fields["body"], files.TASK_FILES_MAX) if "body" in fields else [],
+                    files.TASK_FILES_MAX, "a body")
+    except BaseException:
+        discard(copies)
+        raise
 
     def change(st):
         t = _task_of(st, tid)
@@ -2140,6 +2813,13 @@ def cmd_revise(a):
             raise Refused(EXIT_REFUSED, "%s would hold %d files: a task holds at most %d"
                           % (tid, len(held), files.TASK_FILES_MAX))
         files.publish([c for _, c in copies], held=True)
+        if "body" in fields:
+            # N13, N14: this write's records, and those of a path whose file could not be read now.
+            records = lks.records(st.at, [r.get("name") for r in held if isinstance(r, dict)], True, links_of(t))
+            if records:
+                t["links"] = records
+            else:
+                t.pop("links", None)
         t.update(fields)
         if a.attach or a.detach:
             if held:
@@ -2152,9 +2832,12 @@ def cmd_revise(a):
         st.changed = True
         return t["revision"]
     try:
-        print("%s revision %d" % (tid, step(change)))
+        revision = step(change, again=lks.again if lks.copies() else None)
     finally:
         discard(copies)
+        lks.discard()
+    print("%s revision %d" % (tid, revision), flush=True)
+    lks.say()
 
 
 def cmd_comment(a):
@@ -2177,6 +2860,11 @@ def cmd_comment(a):
         raise Refused(EXIT_USAGE, "--key and --wake are the human's, at a terminal that is no session")
     alias = _membership(session)[1]
     copies = attach_copies(a.attach, files.ACT_FILES_MAX)
+    try:
+        lks = Links(linked_copies(text, files.ACT_FILES_MAX), files.ACT_FILES_MAX, "a comment")
+    except BaseException:
+        discard(copies)
+        raise
 
     def change(st):
         t = _task_of(st, tid)
@@ -2185,20 +2873,26 @@ def cmd_comment(a):
         if t["state"] != "open":
             raise Refused(EXIT_REFUSED, "%s is %s: a closed task takes no comment" % (tid, t["state"]))
         files.publish([c for _, c in copies], held=True)
+        records = lks.records(st.at, [name for name, _ in copies], False)
         n = len(t["comments"]) + 1
         entry = {"n": n, "seq": st.seq, "by": {"session": session, "alias": alias, "agent": None}, "at": st.at,
                  "text": text, "outcome": None}
         if copies:
             entry["files"] = [c.record(name) for name, c in copies]
+        if records:
+            entry["links"] = records
         t["comments"].append(entry)
         t["agentSeq"] = st.seq
         t["updatedAt"] = st.at
         st.changed = True
         return n
     try:
-        print("%s comment %d" % (tid, step(change)))
+        n = step(change, again=lks.again if lks.copies() else None)
     finally:
         discard(copies)
+        lks.discard()
+    print("%s comment %d" % (tid, n), flush=True)
+    lks.say()
 
 
 def cmd_withdraw(a):
@@ -2219,15 +2913,20 @@ def cmd_withdraw(a):
         t["updatedAt"] = st.at
         st.changed = True
     step(change)
-    print("%s withdrawn" % tid)
+    print("%s withdrawn" % tid, flush=True)
+    say_no_copy(reason)
 
 
 def cmd_reopen(a):
     """`reopen` is two verbs by its caller, as `comment` is (B6's W6): from a terminal that is no session, the human's
-    reopen of a closed task, the door's line; inside a session, the asker's reopen of a done task, with a comment."""
+    reopen of a closed task, the door's line; inside a session, any session's reopen of a done task, with a comment
+    (B8's L31). Where the session is not the task's target, its reopen makes an outcome of a comment's kind with no
+    words and no wake, marked `form` 6, which the comment names, and is told by told_of as a comment with no wake
+    choice and sent once the step is applied (L42); its own makes nothing more than the asker's did. It reads and
+    writes no `closings`."""
     if not caller():
         if a.comment is not None:
-            raise Refused(EXIT_USAGE, "--comment is the asker's, from its session; the human's reopen takes --reason")
+            raise Refused(EXIT_USAGE, "--comment is a session's, from inside one; the human's reopen takes --reason")
         m = HANDLE.fullmatch(a.handle or "")
         if not m:
             raise Refused(EXIT_USAGE, "%r is no task (t7, or t7@2 for the revision read)" % a.handle)
@@ -2241,35 +2940,95 @@ def cmd_reopen(a):
         raise Refused(EXIT_USAGE, "the following arguments are required: --comment")
     tid = task_arg(a.handle)
     text = checked_text("the comment", a.comment, TEXT_MAX)
-    alias = _membership(session)[1]
+    membership = _membership(session)
+    alias = membership[1]
+    closer = closer_of(session, membership)
+    lks = Links(linked_copies(text, files.ACT_FILES_MAX), files.ACT_FILES_MAX, "a comment")
 
     def change(st):
-        t = _task_of(st, tid)
-        if bind(st.state, session):
+        if st is not None and bind(st.state, session):
             st.changed = True
-        _the_askers(st, t, session, "reopen")
+        t = _task_of(st, tid)
         if t["state"] != "done":
             raise Refused(EXIT_REFUSED, "%s is %s: only a done task is reopened" % (tid, t["state"]))
         n = open_count(st.state)
         if n >= OPEN_MAX:
             raise Refused(EXIT_REFUSED, "the board holds %d open tasks, its most: close some first" % n)
+        records = lks.records(st.at, [], False)
+        target = target_of(st.state, t, {})
         t["state"] = "open"
         t["closed"] = None
         t["revision"] += 1
         _ends_deferral(t)
-        t["comments"].append({"n": len(t["comments"]) + 1, "seq": st.seq,
-                              "by": {"session": session, "alias": alias, "agent": None}, "at": st.at, "text": text,
-                              "outcome": None})
+        comment = {"n": len(t["comments"]) + 1, "seq": st.seq, "by": {"session": session, "alias": alias,
+                                                                       "agent": None}, "at": st.at, "text": text,
+                   "outcome": None}
+        if records:
+            comment["links"] = records
+        t["comments"].append(comment)
         t["agentSeq"] = st.seq
         t["updatedAt"] = st.at
         st.changed = True
-        return t["revision"]
-    print("%s reopened: revision %d" % (tid, step(change)))
+        if target["session"] == session:
+            return t["revision"], None
+        # Another session's reopen (L42): its outcome, which its comment names; told as a comment with no wake.
+        outcome = _session_outcome(st, t, "comment", "", False, FORM_REOPEN, closer)
+        comment["outcome"] = outcome["key"]
+        return t["revision"], _told(st, t, outcome, target, {"act": "comment", "wake": None})
+    try:
+        answer = step(_refusal_kept(change), again=lks.again if lks.copies() else None)
+    finally:
+        lks.discard()
+    revision, made = _refused_after(answer)
+    print("%s reopened: revision %d" % (tid, revision), flush=True)
+    if made is not None:
+        settle_made(*made)
+    lks.say()
+
+
+def _refusal_kept(change):
+    """`change` with its refusal returned rather than raised, so the step still writes what it changed before the
+    refusal: a /clear's pair it bound (§43: "nothing but a pair the step bound"). Each check of the session's done and
+    reopen comes before anything else of the task is touched."""
+    def kept(st):
+        try:
+            return change(st)
+        except Refused as e:
+            return e
+    return kept
+
+
+def _refused_after(answer):
+    """The step's answer, or its refusal raised now that the step is over."""
+    if isinstance(answer, Refused):
+        raise answer
+    return answer
+
+
+def _session_outcome(st, t, kind, text, wake, form, closer):
+    """The outcome another session's done or reopen makes (B8's §43): the next act's key, this step's seq and time,
+    the task's revision now, the closer as its `by`, not shown and nothing sent yet."""
+    t["acts"] = t["acts"] + 1
+    outcome = {"key": "%s.%d" % (t["id"], t["acts"]), "seq": st.seq, "kind": kind, "at": st.at,
+               "revision": t["revision"], "text": text, "wake": wake, "shown": None, "send": None, "endedLine": None,
+               "form": form, "by": closer}
+    t["outcomes"].append(outcome)
+    return outcome
+
+
+def _told(st, t, outcome, target, line):
+    """How the target is told of an outcome a session's step made, by the door's own table (told_of) with the line a
+    human's act with no wake choice would be; a sending made due in the same step where it is `now` or `wake`. What
+    settle_made is handed once the step is applied."""
+    told = told_of(target, t, line, outcome)
+    if told in ("now", "wake"):
+        outcome["send"] = {"state": "due", "since": st.at, "seq": st.seq}
+    return told, t["id"], outcome["key"], target
 
 
 def human_act(fields, key):
-    """A door's line made for the caller (done, decline, the human's comment, reopen, defer, undefer): its key printed
-    on standard error before anything is applied, then the verdict; exit 0 for applied, 3 otherwise."""
+    """A door's line made for the caller (done, decline, the human's comment, reopen, defer, undefer, dismiss): its key
+    printed on standard error before anything is applied, then the verdict; exit 0 for applied, 3 otherwise."""
     refuse_session()
     if key is None:
         key = str(uuid.uuid4())
@@ -2284,6 +3043,10 @@ def human_act(fields, key):
 
 
 def cmd_done(a, act):
+    """`done` is two verbs by its caller (B8's L24): from a terminal that is no session, the human's, the door's line;
+    inside a session, that session's (_session_done). `decline` stays the human's alone."""
+    if act == "done" and caller():
+        return _session_done(a)
     refuse_session()
     m = HANDLE.fullmatch(a.handle or "")
     if not m:
@@ -2307,6 +3070,61 @@ def cmd_defer(a):
         raise Refused(EXIT_USAGE, "--until %s is no date (YYYY-MM-DD)" % a.until)
     return human_act({"act": "defer", "task": m.group(1), "revision": int(m.group(2) or 1), "text": a.text or "",
                       "until": a.until, "wake": a.wake}, a.key)
+
+
+SESSION_DONE_NOTE = "a session's done says what was done: --note \"\u2026\""
+SESSION_DONE_HUMANS = "a revision, --key, --wake and --attach are the human's, at a terminal that is no session"
+
+
+def _session_done(a):
+    """`sminos task done <id> --note "..."` inside a session (B8's L24 to L28, §43): its arguments checked before the
+    store is read (a note, 1 to 10,000 characters; none of the human's flags), the closer read, then one step. The
+    task's target is read once in it: where it is the caller the done is its own, recorded on the closing and in
+    `closings` and told to nobody; else another session's, with an outcome of kind `done` marked `form` 5, its wake
+    the task's class's default, told by told_of as the human's done with no wake choice. `t7 done` is printed once the
+    step is applied, and the sending made after it (settle_made), so a failed sending changes neither."""
+    session = need_session()
+    if not a.text:
+        raise Refused(EXIT_USAGE, SESSION_DONE_NOTE)
+    m = HANDLE.fullmatch(a.handle or "")
+    if m and m.group(2) or a.key is not None or a.wake is not None or a.attach:
+        raise Refused(EXIT_USAGE, SESSION_DONE_HUMANS)
+    tid = task_arg(a.handle)
+    note = checked_text("the note", a.text, TEXT_MAX)
+    closer = closer_of(session)
+
+    def change(st):
+        if st is not None and bind(st.state, session):
+            st.changed = True
+        t = _task_of(st, tid)
+        if t["state"] != "open":
+            raise Refused(EXIT_REFUSED, "%s is %s: only an open task is marked done" % (tid, t["state"]))
+        target = target_of(st.state, t, {})
+        mine = target["session"] == session
+        _closes(t, {"how": "done", "seq": st.seq, "at": st.at, "text": note, "by": closer}, kept=mine)
+        t["updatedAt"] = st.at
+        st.changed = True
+        if mine:
+            return None
+        outcome = _session_outcome(st, t, "done", note, t.get("class") == "blocking", FORM_SESSION, closer)
+        return _told(st, t, outcome, target, {"act": "done", "wake": None})
+    made = _refused_after(step(_refusal_kept(change)))
+    print("%s done" % tid, flush=True)
+    if made is not None:
+        settle_made(*made)
+    say_no_copy(note)
+    return 0
+
+
+def cmd_dismiss(a):
+    """`sminos task dismiss <id>[@revision] [--note N] [--key K]`: the door's line made for a caller that is no
+    session (B8's L33); refused inside one."""
+    refuse_session()
+    m = HANDLE.fullmatch(a.handle or "")
+    if not m:
+        raise Refused(EXIT_USAGE, "%r is no task (t7, or t7@2 for the revision read)" % a.handle)
+    return human_act({"act": "dismiss", "task": m.group(1), "revision": int(m.group(2) or 1), "text": a.text or ""},
+                     a.key)
 
 
 def cmd_undefer(a):
@@ -2440,14 +3258,14 @@ def cmd_waiting(a):
             rows.append({"key": o["key"], "task": t["id"], "state": t["state"], "kind": o["kind"], "seq": o["seq"],
                          "at": o["at"], "wake": o["wake"], "shown": o.get("shown"), "send": o.get("send"),
                          "retold": o.get("retold"), "form": form_of(o), "deferred": deferral_of(o),
-                         "target": target})
+                         "by": by_of(o), "target": target, "told_kind": told_kind(o)})
     rows.sort(key=lambda r: (r["seq"], r["key"]))
+    said = [(r, r.pop("told_kind")) for r in rows]
     if a.json:
         print(jline({"v": V, "set": SET, "seq": state["seq"], "waiting": rows}))
         return 0
-    for r in rows:
-        print("%s  %s  %s" % (r["key"], word("deferred" if r["deferred"] else r["kind"], r["task"]),
-                              local_time(r["at"])))
+    for r, kind in said:
+        print("%s  %s  %s" % (r["key"], word(kind, r["task"]), local_time(r["at"])))
     return 0
 
 
@@ -2525,19 +3343,30 @@ MINE_MAX = 50      # the open blocking tasks `status` names a session as having 
 
 
 def board_of(now=None):
-    """The board's address for a session's line (X4): the registrations under tasks/surfaces/ read by the rule the
+    """The board's address for a session's line: `{"url"}` as registered (X4: the board's own complete address,
+    not an origin) of the registration board_registrations chooses, or None."""
+    chosen = next((r for r in board_registrations(now) if r["chosen"]), None)
+    return {"url": chosen["url"]} if chosen else None
+
+
+def board_registrations(now=None):
+    """Every registration board_of reads, in its order, each {url, reach, alive, beat (epoch s or None), pid,
+    chosen}; the rule is board_of's (below). daemon run's Task Board status (the events spec's M5) keeps its
+    deadlines and its exit watches by these: a heartbeat going stale, a pid ending.
+
+    The rule, for the board's address on a session's line (X4): the registrations under tasks/surfaces/ read by the rule the
     sheet's command read its own version-1 ones by (sminos_sheet.surfaces): only names ending in `.json`, the
     sheet's fields and bounds, alive while the heartbeat is at most 30 s old and the pid runs; `mawsd` first, then
     by name; a `local` one does not suit a session over SSH, a `remote` one does. The sheet's own suiting moved with
     its registration's version 2 (MAWS's C6.4: no version-1 registration suits a session over SSH there); the
     board's registration has no second version, so its rule is kept here as it was. One whose date or pid cannot be
-    read is not alive. `{"url"}` as registered (X4: the board's own complete address, not an origin), or None."""
+    read is not alive."""
     sheet, now = sminos.sheet_module(), clock() if now is None else now
     d = os.path.join(tasks_dir(), "surfaces")
     try:
         names = sorted(n for n in os.listdir(d) if n.endswith(".json"))
     except OSError:
-        return None
+        return []
     regs = []
     for n in names:
         try:
@@ -2556,10 +3385,28 @@ def board_of(now=None):
             alive = beat is not None and now - beat <= sheet.HEARTBEAT_S and sminos.pid_alive(r["pid"])
         except (ValueError, OverflowError, OSError):
             alive = False
-        regs.append((r["name"] != "mawsd", r["name"], n, {"url": r["url"], "reach": r["reach"], "alive": alive}))
-    remote = bool(os.environ.get("SSH_CONNECTION"))
-    chosen = next((r for r in (x[-1] for x in sorted(regs, key=lambda x: x[:3]))
-                   if r["alive"] and (r["reach"] == "remote" or not remote)), None)
+        try:
+            beat_at = epoch(r["heartbeatAt"])
+        except (ValueError, OverflowError):
+            beat_at = None
+        regs.append((r["name"] != "mawsd", r["name"], n, {"url": r["url"], "reach": r["reach"], "alive": alive,
+                                                           "beat": beat_at, "pid": r["pid"], "chosen": False}))
+    out = [x[-1] for x in sorted(regs, key=lambda x: x[:3])]
+    chosen = _chosen(out, bool(os.environ.get("SSH_CONNECTION")))
+    if chosen is not None:
+        chosen["chosen"] = True
+    return out
+
+
+def _chosen(regs, remote):
+    return next((r for r in regs if r["alive"] and (r["reach"] == "remote" or not remote)), None)
+
+
+def board_choice(regs, remote):
+    """board_of's answer from board_registrations' list for a session local to this machine or (`remote`) one over
+    SSH, whatever this process's own environment: daemon run's Task Board status keeps both, and each session's
+    mod takes the one its own environment names."""
+    chosen = _chosen(regs, remote)
     return {"url": chosen["url"]} if chosen else None
 
 
@@ -2570,27 +3417,34 @@ def cmd_status(a):
     session = session_arg(a.session)
     if not a.json:
         raise Refused(EXIT_USAGE, "status answers --json only")
-    state, memo, day = _reader_state(), {}, today()
+    print(jline(status_answer(session, _reader_state(), {}, today(), board_of())))
+    return 0
+
+
+def status_answer(session, state, memo, day, board):
+    """`status`'s answer for `session` (§4), over a store read once, a call's memo (target_of's), the day and the
+    board's address, which a caller answering many sessions (daemon run's Task Board status, the events spec's
+    M5) shares across them."""
     open_ = [t for t in state["tasks"].values() if t.get("state") == "open"]
     # What waits on the human now: a task whose deferral stands is not counted (B8's L11); `mine` is as it was.
-    target = [t for t in open_ if target_of(state, t, memo)["session"] == session and deferred_of(t, day) is None]
+    target = [t for t in open_ if target_session(state, t, memo) == session and deferred_of(t, day) is None]
     mine = sorted((t for t in open_ if t.get("class") == "blocking" and (t.get("askers") or [{}])[0].get("session")
                    == session), key=lambda t: -t["born"])[:MINE_MAX]
-    print(jline({"v": V, "seq": state["seq"],
-                 "open": {"count": len(target), "blocking": sum(1 for t in target if t.get("class") == "blocking")},
-                 "mine": [{"id": t["id"], "title": t["title"], "born": t["born"]} for t in mine],
-                 "board": board_of()}))
-    return 0
+    return {"v": V, "seq": state["seq"],
+            "open": {"count": len(target), "blocking": sum(1 for t in target if t.get("class") == "blocking")},
+            "mine": [{"id": t["id"], "title": t["title"], "born": t["born"]} for t in mine],
+            "board": board}
 
 
 VERBS = {"assign": cmd_assign, "revise": cmd_revise, "comment": cmd_comment, "withdraw": cmd_withdraw,
          "reopen": cmd_reopen, "show": cmd_show, "list": cmd_list, "waiting": cmd_waiting,
          "done": lambda a: cmd_done(a, "done"), "decline": lambda a: cmd_done(a, "decline"), "act": cmd_act,
-         "defer": cmd_defer, "undefer": cmd_undefer,
+         "defer": cmd_defer, "undefer": cmd_undefer, "dismiss": cmd_dismiss,
          "remind": cmd_remind, "shown": cmd_shown, "status": cmd_status, "stage": cmd_stage, "file": cmd_file}
 
 
 def run(argv):
+    BEGAN[0] = time.monotonic()
     if not argv:
         raise Refused(EXIT_USAGE, USAGE)
     a = parser().parse_args(argv)

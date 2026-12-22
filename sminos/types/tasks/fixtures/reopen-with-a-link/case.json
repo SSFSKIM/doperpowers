@@ -1,0 +1,19 @@
+{
+ "argv": [
+  "task",
+  "reopen",
+  "t1",
+  "--comment",
+  "it fails again: [the log](run.log)"
+ ],
+ "covers": "a session's reopen of its own done task whose comment links a file: the record on the reopen's comment entry",
+ "cwd": "src",
+ "exit": 0,
+ "name": "reopen-with-a-link",
+ "now": "2026-11-27T16:20:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a1",
+ "stderr": "linked: copied run.log (32 bytes)\n",
+ "stdin": null,
+ "stdout": "t1 reopened: revision 2\n",
+ "world": null
+}

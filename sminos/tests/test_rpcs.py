@@ -1950,10 +1950,14 @@ class ChecksOnRl10(unittest.TestCase):
         before = len(launches(self.claude))
         rpc = self.send("spawn", {"checkout": self.root, "brief": "plan it", "permission_mode": "plan",
                                   "worktree": "web-plan"})
-        self.assertEqual(self.outcome(rpc, timeout=60)["state"], "done")
+        outcome = self.outcome(rpc, timeout=60)
+        self.assertEqual(outcome["state"], "done", outcome)
         argv = launches(self.claude)[before]
         self.assertEqual(argv[argv.index("--permission-mode") + 1], "plan")
-        self.assertEqual(argv[argv.index("--worktree") + 1], "web-plan")
+        self.assertNotIn("--worktree", argv, "sminos creates the checkout before launching the engine")
+        seat = next(s for s in sminos.seats() if s["current"] == outcome["result"]["session"])
+        self.assertTrue(seat["worktree_managed"])
+        self.assertTrue(os.path.samefile(seat["cwd"], os.path.join(self.root, ".claude", "worktrees", "web-plan")))
         bad = self.send("spawn", {"checkout": self.root, "brief": "b", "worktree": "../escape"})
         self.refused(bad, "bad-shape")
         flag = self.send("spawn", {"checkout": self.root, "brief": "b", "model": "--dangerously-skip-permissions"})

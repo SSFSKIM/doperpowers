@@ -1,0 +1,22 @@
+{
+ "argv": [
+  "task",
+  "assign",
+  "--class",
+  "needed",
+  "--title",
+  "Rotate the signing key",
+  "--body-file",
+  "body.md"
+ ],
+ "covers": "an assign whose body links two files of its directory, one text and one that is no UTF-8, and one that is not there: each copy under tasks/files/ as <sha256>.linked, its kind read from its bytes (text, other); a record each on the task in the links' order, its path the link's with its line suffix off, `at` the step's time; standard error names the copies and says the missing file's link opens in the app only; standard output what it was",
+ "cwd": "src",
+ "exit": 0,
+ "name": "assign-with-links",
+ "now": "2026-11-27T16:05:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a1",
+ "stderr": "linked: copied notes.md (41 bytes), dump.bin (23 bytes)\nlinked: not copied, gone.md: it could not be read (No such file or directory). Its link opens in the MAWS app only\n",
+ "stdin": null,
+ "stdout": "t2 needed \"Rotate the signing key\"\n",
+ "world": null
+}

@@ -18,12 +18,14 @@ import {
   UNKNOWN_REASON,
   UNMEASURED_REASON,
   HEARTBEAT_MS,
+  HEARTBEAT_POST_MS,
   HOLD_CHECK_MS,
   STALL_CHECKS,
   INTERRUPT_HOLD_MS,
   MANAGED_OFF_LINE,
   OFF_LINE,
   ON_LINE,
+  OPS,
   RECORD_WAIT_MS,
   ROWS_POLLS,
   ROWS_POLL_MS,
@@ -48,7 +50,7 @@ import {
 import { ROUTE_TABLES } from '../../hooks/mods/bridge-routes'
 import { BTW_FRAME, BTW_REFUSAL_WAIT_MS, NOTHING_TO_FORK } from '../../hooks/mods/bridge-btw'
 import { CONTROL_KEYS, OBSERVER_REASON, controlsOf } from '../../hooks/mods/bridge-controls'
-import { AGENT_REF_MAX, TELL_LINE, agentStopNote } from '../../hooks/mods/bridge-agent-ops'
+import { AGENT_REF_MAX, TELL_LINE, agentStopNote, peerTellAgent } from '../../hooks/mods/bridge-agent-ops'
 import { MEDIA_MOVED_REASON, MEDIA_RELOAD_REASON, MEDIA_WAKE_MS, mediaPrelude, mediaWakeText } from '../../hooks/mods/bridge-media'
 import { ENGINE_BODY_MAX, LIVE_MARKER, MESSAGE, NONCE, NOTE, SID, SOCK, STORED_MARKER, beneath, childArgv, harness, hello, line } from './bridge-harness'
 import { MOVED_RETRY_MS, MOVED_SOCKET_MS } from '../../hooks/mods/bridge-moved'
@@ -217,6 +219,48 @@ describe('the child', () => {
     expect(h.timers.filter((t) => t.kind === 'after').length).toBe(0)
     expect(h.logs).toContain('bridge: the child was stopped')
     expect(h.logs.filter((l) => l.startsWith('bridge: the child failed'))).toEqual([])
+  })
+
+  test('a heartbeat whose state did not move is posted at most every HEARTBEAT_POST_MS; one that moved, at once (M8)', async () => {
+    const h = harness()
+    await h.ready()
+    const beat = async () => {
+      h.timers.find((t) => t.kind === 'every' && t.ms === HEARTBEAT_MS && !t.cancelled)!.fn()
+      await h.settle()
+    }
+    await beat()
+    const first = h.ofType('heartbeat').length
+    expect(first).toBeGreaterThan(0)
+    for (let i = 0; i < 4; i++) {
+      h.advance(HEARTBEAT_MS)
+      await beat()
+    }
+    expect(h.ofType('heartbeat'), 'the same state within the post interval: nothing posted').toHaveLength(first)
+    h.advance(HEARTBEAT_POST_MS - 4 * HEARTBEAT_MS)
+    await beat()
+    expect(h.ofType('heartbeat'), 'past the interval: posted again').toHaveLength(first + 1)
+    await h.turn('t9')
+    const atTurn = h.ofType('heartbeat').length
+    h.advance(HEARTBEAT_MS)
+    await beat()
+    expect(h.ofType('heartbeat').length, 'a state that moved: posted at the beat that sees it').toBe(atTurn + 1)
+    // The child says its status line again at a heartbeat once its lease (30 s) is past; the uplink expires a
+    // stream silent for 75 s: a quiet session's line is said within lease + post interval + one beat.
+    expect(30_000 + HEARTBEAT_POST_MS + HEARTBEAT_MS).toBeLessThan(75_000)
+  })
+
+  test('SMINOS_BRIDGE_BEAT=every posts every beat, as before M8', async () => {
+    const h = harness({ env: { SMINOS_BRIDGE_BEAT: 'every' } })
+    await h.ready()
+    const beat = async () => {
+      h.timers.find((t) => t.kind === 'every' && t.ms === HEARTBEAT_MS && !t.cancelled)!.fn()
+      await h.settle()
+    }
+    await beat()
+    const first = h.ofType('heartbeat').length
+    await beat()
+    await beat()
+    expect(h.ofType('heartbeat')).toHaveLength(first + 2)
   })
 
   test("every post carries the nonce of the child's hello; a restarted child's posts carry its own", async () => {
@@ -1545,6 +1589,118 @@ describe('tell', () => {
     expect(await h.command({ op: 'tell', agentId: 'a\nb', text: 'hi' })).toMatchObject({ ok: false, error: 'tell needs an agent id or name, and the text' })
     expect(h.calls.filter((c) => c.op === 'send')).toEqual([])
   })
+})
+
+describe('peer-tell', () => {
+  const BG = { id: 'a1b2c3d4e5f6a7b8c', description: 'Sleep a while', type: 'general-purpose', status: 'running', name: 'bg sleeper' }
+  const DONE = { id: 'ad00000000000000d', description: 'Done already', type: 'general-purpose', status: 'completed', name: 'finished one' }
+
+  test('delivers peer text verbatim without TELL_LINE and revives ended agents without consulting agent.list', async () => {
+    const h = harness({ agents: [BG, DONE] })
+    await h.ready()
+    expect(OPS).not.toContain('peer-tell')
+    expect(await h.command({ op: 'peer-tell', agentId: DONE.id, text: 'peer body\n[To reply, use MessageAgent with to: "@p/12345678"]' })).toMatchObject({
+      ok: true,
+      result: { sent: true },
+    })
+    expect(await h.command({ op: 'peer-tell', agentId: 'a_restarted_agent_1', text: 'from peer after restart' })).toMatchObject({
+      ok: true,
+      result: { sent: true },
+    })
+    expect(h.calls.filter((c) => c.op === 'send')).toEqual([
+      { op: 'send', args: { to: { agentId: DONE.id }, text: 'peer body\n[To reply, use MessageAgent with to: "@p/12345678"]' } },
+      { op: 'send', args: { to: { agentId: 'a_restarted_agent_1' }, text: 'from peer after restart' } },
+    ])
+  })
+
+  test('refuses a stale session before sending or acknowledging a cached delivery', async () => {
+    const h = harness()
+    await h.ready()
+    const request = { op: 'peer-tell', agentId: BG.id, text: 'once', key: 'proj:w:1:sid:a1', session: SID }
+    const successor = '6c000002-0000-4000-8000-00000000006c'
+    h.setSession(successor)
+    expect(await h.command(request)).toMatchObject({ ok: false, code: 'refused', error: 'session changed' })
+    expect(h.calls.filter((c) => c.op === 'send')).toHaveLength(0)
+    h.setSession(SID)
+    expect(await h.command(request)).toMatchObject({ ok: true, result: { sent: true } })
+    h.setSession(successor)
+    expect(await h.command(request)).toMatchObject({ ok: false, code: 'refused' })
+    expect(h.calls.filter((c) => c.op === 'send')).toHaveLength(1)
+  })
+
+  test('refuses peer-tell during /clear even while the engine still reports the old session', async () => {
+    const h = harness()
+    await h.ready()
+    await h.hook('session.end', {})(h.engine, { reason: 'clear', sessionId: SID }, async () => ({}))
+    // The bridge sends no more events after session.end; check the answer directly.
+    expect(await peerTellAgent(h.engine, BG.id, 'late', 'proj:w:1:sid:a1', SID)).toMatchObject({ ok: false, code: 'refused' })
+    expect(h.calls.filter((c) => c.op === 'send')).toHaveLength(0)
+  })
+
+  test('deduplicates repeated peer-tell calls carrying the same delivery key', async () => {
+    const h = harness({ agents: [BG] })
+    await h.ready()
+    expect(await h.command({ op: 'peer-tell', agentId: BG.id, text: 'once', key: 'proj:w:1:sid:a1' })).toMatchObject({
+      ok: true,
+      result: { sent: true },
+    })
+    expect(await h.command({ op: 'peer-tell', agentId: BG.id, text: 'once', key: 'proj:w:1:sid:a1' })).toMatchObject({
+      ok: true,
+      result: { sent: true, deduplicated: true },
+    })
+    expect(h.calls.filter((c) => c.op === 'send')).toHaveLength(1)
+  })
+
+  for (const refused of [false, true]) {
+    test(`shares a pending peer-tell and ${refused ? 'releases a refusal' : 'remembers delivery'}`, async () => {
+      const options = { agents: [BG], sendRefuses: refused ? 'stopped' : undefined }
+      const h = harness(options)
+      await h.ready()
+      let release!: () => void
+      const pending = new Promise<void>((resolve) => (release = resolve))
+      const send = h.engine.session.send
+      let attempts = 0
+      h.engine.session.send = async (args) => {
+        attempts++
+        await pending
+        return send(args)
+      }
+      const request = { op: 'peer-tell', agentId: BG.id, text: 'once', key: 'proj:w:1:sid:a1' }
+      const both = Promise.all([h.command(request), h.command(request)])
+      await h.settle()
+      release()
+      for (const answer of await both) {
+        expect(answer).toMatchObject(refused ? { ok: false, code: 'refused' } : { ok: true, result: { sent: true } })
+      }
+      expect(attempts).toBe(1)
+      options.sendRefuses = undefined
+      expect(await h.command(request)).toMatchObject({ ok: true })
+      expect(attempts).toBe(refused ? 2 : 1)
+    })
+  }
+
+  test('returns code refused on engine refusal and bad-request on invalid id or blank text', async () => {
+    const h = harness({ agents: [BG], sendRefuses: 'Agent was stopped by user' })
+    await h.ready()
+    expect(await h.command({ op: 'peer-tell', agentId: BG.id, text: 'hi' })).toMatchObject({
+      ok: false,
+      code: 'refused',
+      error: 'Agent was stopped by user',
+    })
+    for (const bad of [
+      { agentId: '', text: 'hi' },
+      { agentId: 'has space', text: 'hi' },
+      { agentId: 'a'.repeat(65), text: 'hi' },
+      { agentId: BG.id, text: '' },
+      { agentId: BG.id, text: '  \n' },
+      { agentId: 123, text: 'hi' },
+      { agentId: BG.id, text: 'hi', session: '  ' },
+      { agentId: BG.id, text: 'hi', session: 42 },
+    ]) {
+      expect(await h.command({ op: 'peer-tell', ...bad })).toMatchObject({ ok: false, code: 'bad-request' })
+    }
+  })
+
 })
 
 describe('model and effort', () => {
@@ -7411,6 +7567,7 @@ describe('lane B: the observer (O12 M3)', () => {
     { op: 'btw', prompt: 'why?' },
     { op: 'stop-agent', agentId: 'a1', from: 'desk' },
     { op: 'tell', agentId: 'a1', text: 'x' },
+    { op: 'peer-tell', agentId: 'a1', text: 'x' },
     { op: 'media', upload: 'u1', root: '/w', files: [] },
     { op: 'ask', prompt: 'why?' },
     { op: 'dismiss', request: 'toolu_a1', by: 'cli' },

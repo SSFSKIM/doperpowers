@@ -199,5 +199,21 @@
   "key": "5eed0000-0000-4000-8000-00000000c090",
   "task": "t2",
   "v": 1
+ },
+ {
+  "act": "dismiss",
+  "key": "5eed0000-0000-4000-8000-00000000c120",
+  "revision": 1,
+  "task": "t1",
+  "text": "already merged",
+  "v": 1
+ },
+ {
+  "act": "dismiss",
+  "key": "5eed0000-0000-4000-8000-00000000c121",
+  "revision": 1,
+  "task": "t2",
+  "text": "",
+  "v": 1
  }
 ]

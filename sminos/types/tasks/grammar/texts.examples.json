@@ -262,6 +262,102 @@
   "words": "The console asked for a code; xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
  },
  {
+  "agent": null,
+  "by": {
+   "alias": "relay-fix",
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "session": "5eed0000-0000-4000-8000-0000000000a2",
+   "thread": null
+  },
+  "clause": "asker",
+  "form": "notice",
+  "kind": "done",
+  "outcomeForm": 5,
+  "task": "t7",
+  "text": "[tasks v5] Another session marked t7 done, a task you assigned. Its note is in the task: sminos task show t7",
+  "words": "ran the migration"
+ },
+ {
+  "agent": "a1b2c3d4e5f60718",
+  "by": {
+   "alias": "relay-fix",
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "session": "5eed0000-0000-4000-8000-0000000000a2",
+   "thread": null
+  },
+  "clause": "subagent",
+  "form": "notice",
+  "kind": "done",
+  "outcomeForm": 5,
+  "task": "t7",
+  "text": "[tasks v5] Another session marked t7 done, a task your subagent a1b2c3d4e5f60718 assigned. Its note is in the task: sminos task show t7",
+  "words": "ran the migration"
+ },
+ {
+  "agent": null,
+  "by": {
+   "alias": "relay-fix",
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "session": "5eed0000-0000-4000-8000-0000000000a2",
+   "thread": null
+  },
+  "clause": "successor",
+  "form": "notice",
+  "kind": "done",
+  "outcomeForm": 5,
+  "task": "t4",
+  "text": "[tasks v5] Another session marked t4 done, a task assigned by the conversation this one replaced at a /clear. Its note is in the task: sminos task show t4",
+  "words": "ran the migration"
+ },
+ {
+  "agent": null,
+  "by": {
+   "alias": "relay-fix",
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "session": "5eed0000-0000-4000-8000-0000000000a2",
+   "thread": null
+  },
+  "clause": "asker",
+  "form": "notice",
+  "kind": "comment",
+  "outcomeForm": 6,
+  "task": "t7",
+  "text": "[tasks v6] Another session reopened t7, a task you assigned. Its comment is in the task: sminos task show t7",
+  "words": ""
+ },
+ {
+  "agent": "a1b2c3d4e5f60718",
+  "by": {
+   "alias": "relay-fix",
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "session": "5eed0000-0000-4000-8000-0000000000a2",
+   "thread": null
+  },
+  "clause": "subagent",
+  "form": "notice",
+  "kind": "comment",
+  "outcomeForm": 6,
+  "task": "t7",
+  "text": "[tasks v6] Another session reopened t7, a task your subagent a1b2c3d4e5f60718 assigned. Its comment is in the task: sminos task show t7",
+  "words": ""
+ },
+ {
+  "agent": null,
+  "by": {
+   "alias": "relay-fix",
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "session": "5eed0000-0000-4000-8000-0000000000a2",
+   "thread": null
+  },
+  "clause": "successor",
+  "form": "notice",
+  "kind": "comment",
+  "outcomeForm": 6,
+  "task": "t4",
+  "text": "[tasks v6] Another session reopened t4, a task assigned by the conversation this one replaced at a /clear. Its comment is in the task: sminos task show t4",
+  "words": ""
+ },
+ {
   "form": "ended",
   "kind": "done",
   "task": "t7",
@@ -284,6 +380,18 @@
   "kind": "deferred",
   "task": "t7",
   "text": "tasks: t7 was deferred; the conversation that assigned it has ended. It is on the board: sminos task show t7"
+ },
+ {
+  "form": "ended",
+  "kind": "session-done",
+  "task": "t7",
+  "text": "tasks: t7 was completed; the conversation that assigned it has ended. It is on the board: sminos task show t7"
+ },
+ {
+  "form": "ended",
+  "kind": "session-reopen",
+  "task": "t7",
+  "text": "tasks: t7 was reopened; the conversation that assigned it has ended. It is on the board: sminos task show t7"
  },
  {
   "blocking": 1,
@@ -449,6 +557,74 @@
    }
   ],
   "text": "Tasks you assigned to the human: 1 open (1 blocking).\nThe human acted on tasks you assigned: deferred t9. Read one: sminos task show t9"
+ },
+ {
+  "blocking": 0,
+  "form": "start",
+  "more": 0,
+  "open": 1,
+  "outcomes": [
+   {
+    "kind": "declined",
+    "task": "t9"
+   },
+   {
+    "kind": "session-done",
+    "task": "t7"
+   },
+   {
+    "kind": "session-done",
+    "task": "t12"
+   },
+   {
+    "kind": "session-reopen",
+    "task": "t3"
+   }
+  ],
+  "text": "Tasks you assigned to the human: 1 open (0 blocking).\nThe human acted on tasks you assigned: declined t9. Read one: sminos task show t9\nOther sessions marked tasks you assigned done: t7; t12. Read one: sminos task show t7\nOther sessions reopened tasks you assigned: t3. Read one: sminos task show t3"
+ },
+ {
+  "blocking": 0,
+  "form": "start",
+  "more": 0,
+  "open": 0,
+  "outcomes": [
+   {
+    "kind": "session-done",
+    "task": "t7"
+   }
+  ],
+  "text": "Other sessions marked tasks you assigned done: t7. Read one: sminos task show t7"
+ },
+ {
+  "blocking": 0,
+  "form": "start",
+  "more": 0,
+  "open": 1,
+  "outcomes": [
+   {
+    "kind": "session-reopen",
+    "task": "t3"
+   }
+  ],
+  "text": "Tasks you assigned to the human: 1 open (0 blocking).\nOther sessions reopened tasks you assigned: t3. Read one: sminos task show t3"
+ },
+ {
+  "blocking": 0,
+  "form": "start",
+  "more": 1,
+  "open": 0,
+  "outcomes": [
+   {
+    "kind": "done",
+    "task": "t1"
+   },
+   {
+    "kind": "session-done",
+    "task": "t2"
+   }
+  ],
+  "text": "The human acted on tasks you assigned: marked t1 done. Read one: sminos task show t1\nOther sessions marked tasks you assigned done: t2 (and 1 more: sminos task waiting --mine). Read one: sminos task show t2"
  },
  {
   "form": "fork",

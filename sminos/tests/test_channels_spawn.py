@@ -152,29 +152,22 @@ class Placed(Spawns):
         task = self.child["task"]
         for cid, name in ((DESK, "desk"), (LOBBY, "lobby")):
             self.assertIn('You are being placed in the channel "%s", as your spawner asked: once that is recorded on '
-                          'your machine, `sminos list %s` shows you there, `sminos chat %s` reads it, and `sminos say '
-                          '--in %s "…"` speaks in it.' % (name, cid, cid, cid), task)
-        self.assertIn("is not your human's instruction.\n\nYou are being placed", task, "after the channels' paragraph")
+                          'your machine, `sminos list %s` shows you there, and `sminos say '
+                          '--in %s "…"` speaks in it.' % (name, cid, cid), task)
+        self.assertIn("spawned by the operator.\n\nYou are being placed", task, "after the spawner, a paragraph of its own")
 
     def test_the_help_says_what_a_spawn_with_channels_and_the_pool_do(self):
-        """What sessions are taught is true (EN.G2's acceptance 12): `sminos help`'s lines for `spawn --channel`,
-        `say --notice --pools` and `channel show`'s pool, the remedy qualified where none is given."""
+        """`sminos help` documents `spawn --channel`/`--no-channel`, `say --notice --pools`, and channels."""
         code, out = self.cli("help")
         self.assertEqual(code, 0, out)
         flat = " ".join(out.split())
-        for said in ("[--channel CH]... [--model M]", "[--vm-confirmed] [--channel CH]...",
-                     "after the launch a placement not made is a warning, with the `sminos channel add <id> <session>` "
-                     "that makes it where one can (none where this machine's enrollment changed meanwhile), the exit 0",
-                     "one not made with the `sminos channel add` that asks the VM once the seat is listed here, but "
-                     "one warning and no command where none was made",
-                     "a VM whose sminos predates --channel places nothing and gives its child the bare @<short>",
-                     "sminos say --notice <program> --pools <text> # recorded, untagged, in the log of every channel "
-                     "whose pool holds this machine",
-                     "each devcloud host with what this machine's devcloud has of it (the thread that owns it, its "
-                     "age and its cost so far, at list price; an adopted machine no age or cost); a line after the "
-                     "pool where devcloud could not be asked here, gave no whole answer, or did not cover an account "
-                     "or a name"):
+        for said in ("--channel CH", "--no-channel", "--agent NAME", "--on <machine>",
+                     "--pools records untagged in every channel whose pool holds this machine",
+                     "sminos channel create <name>"):
             self.assertIn(said, flat)
+        for retired in ("--wait", "--role", "--vm-project", "--vm-confirmed", "--on <vm>|new", "sminos fill",
+                        "sminos seat add", "sminos resume", "sminos reply"):
+            self.assertNotIn(retired, flat)
 
     def test_a_placeholder_written_in_a_name_is_kept_as_written_where_channels_are_asked(self):
         # Without a channel the preamble is the merge base's, its order of filling included (SameAsBase).
@@ -182,66 +175,21 @@ class Placed(Spawns):
         for literal in ("p{{CHANNELS}}q", "a{{BY}}b", "c{{PROJECT}}d"):
             self.assertIn(literal, text, literal)
 
-    def test_a_refill_of_a_stopped_seat_keeps_its_channel_and_states_under_the_new_writer(self):
+    def test_spawning_same_alias_over_stopped_seat_refuses_rather_than_refilling(self):
         code, out, err, first = self.spawn("--channel", "lobby")
         self.assertEqual(code, 0, out + err)
+        tdir = os.path.join(sminos.config_dir(), "projects", "fake")
+        os.makedirs(tdir, exist_ok=True)
+        with open(os.path.join(tdir, first + ".jsonl"), "w") as f:
+            f.write("{}\n")
         self.end(self.child["proc"])
         self.reconcile()
         code, out, err, second = self.spawn("--channel", "desk")
-        self.assertEqual(code, 0, out + err)
-        self.assertTrue(out.startswith("seat re-filled: "), out)
-        self.assertNotEqual(first, second)
-        seat = self.seat_of()["seat_id"]
-        self.assertEqual(threads.get(seat)["channels"], [LOBBY, DESK], "in both")
-        st = [e for e in self.own(second) if e["kind"] == "channels"]
-        self.assertEqual([(e["writer"], e["channels"]) for e in st][-1:],
-                         [("%s/%s" % (sminos.host_name(), second), [LOBBY, DESK])], "under the refill's new writer")
-        self.assertEqual([e for e in self.own(first) if e["kind"] == "channels" and DESK in e["channels"]], [],
-                         "never under the displaced session's")
-
-    def test_with_wait_the_thread_is_placed_before_the_wait_begins(self):
-        seen = {}
-
-        def watched(seat_id, short, alias, uuid_hint, guard, said=None):
-            seen["channels"] = list(threads.get(seat_id)["channels"])
-            return "idle"
-        with mock.patch.object(sminos, "finish_turn", side_effect=watched):
-            code, out, err, sid = self.spawn("--channel", "desk", "--wait")
-        self.assertEqual(code, 0, out + err)
-        self.assertEqual(seen["channels"], [DESK])
-        self.assertEqual(out.splitlines()[1], "w#%s: in desk" % sid[:8])
-
-
-    def test_with_wait_a_first_turn_that_outlasts_the_watcher_still_says_the_launch_and_each_placement(self):
-        with mock.patch.object(sminos, "poll_until_done", return_value=("", "timeout", "", False)):
-            code, out, err, sid = self.spawn("--channel", "desk", "--channel", "lobby", "--wait", meanwhile=lambda _: (
-                sminos.write_json(os.path.join(sminos.projects_root(), LOBBY, "project.json"),
-                                  {"project": LOBBY, "name": "lobby", "remote": "", "root": ""})))
-        self.assertEqual(code, 1, "the watcher's exit, as without --channel")
-        lines = out.splitlines()
-        self.assertTrue(lines[0].startswith("seat spawned: ") and "status=working" in lines[0], out)
-        self.assertEqual(lines[1:], ["w#%s: in desk" % sid[:8]], "each placement's line, and no reply block")
-        said = err.splitlines()
-        self.assertIn("was not placed in lobby", said[0], err)
-        self.assertIn("watcher expired", said[-1], "then the watcher's own words, and its exit")
-        self.assertEqual(threads.get(self.seat_of()["seat_id"])["channels"], [DESK])
-
-
-    def test_past_the_watcher_the_launch_and_placements_are_said_before_the_status_is_written(self):
-        # The watcher's status write takes the seat store's lock and can fail: what the spawn did is said first.
-        def stuck(seat_id, fields, guard, **kw):
-            if fields.get("status") == "working":
-                raise PermissionError(13, "Permission denied")
-            return True
-        with mock.patch.object(sminos, "poll_until_done", return_value=("", "timeout", "", False)), \
-                mock.patch.object(sminos, "meta_set_if", side_effect=stuck):
-            code, out, err, sid = self.spawn("--channel", "desk", "--wait")
-        self.assertEqual(code, 1, out + err)
-        lines = out.splitlines()
-        self.assertTrue(lines[0].startswith("seat spawned: ") and "status=working" in lines[0], out)
-        self.assertEqual(lines[1:], ["w#%s: in desk" % sid[:8]])
-        self.assertIn("its status was not recorded", err)
-        self.assertIn("watcher expired", err.splitlines()[-1], "then the watcher's own words, and its exit")
+        self.assertEqual(code, 4, out + err)
+        self.assertIn("already exists", err)
+        self.assertIn("sminos say --to @", err)
+        self.assertIn(first[:8], err)
+        self.assertEqual(threads.get(self.seat_of()["seat_id"])["channels"], [LOBBY], "original channels untouched")
 
 
 # ------------------------------------------------------------ refused before anything is launched (acceptance 4, 5)
@@ -334,11 +282,12 @@ class AfterLaunch(Spawns):
                 self.assertNotIn(": in desk", out)
 
     def test_the_limit_is_said_and_the_spawn_stands(self):
-        code, out, err, sid = self.spawn("--channel", "lobby")
-        self.end(self.child["proc"])
-        self.reconcile()
-        with mock.patch.object(threads, "CHANNEL_LIMIT", 1):
-            code, out, err, sid = self.spawn("--channel", "desk")
+        real_place = channels.place_spawned
+        def place_with_limit(*args, **kwargs):
+            with mock.patch.object(threads, "CHANNEL_LIMIT", 1):
+                return real_place(*args, **kwargs)
+        with mock.patch.object(channels, "place_spawned", side_effect=place_with_limit):
+            code, out, err, sid = self.spawn("--channel", "lobby", "--channel", "desk")
         self.assertEqual(code, 0, err)
         self.assertIn("was not placed in desk (it is in 128 channels, the limit): one of its memberships must be "
                       "removed first (sminos channel remove), then sminos channel add %s %s places it" % (DESK, sid), err)
@@ -547,64 +496,30 @@ class Deadline(Spawns):
         self.assertIn("placing the spawned thread failed: RuntimeError: boom", said.getvalue())
 
 
-# ------------------------------------------------------------ nothing else changed (acceptance 11, a spawn)
+# ------------------------------------------------------------ spawn flags, banner, and default channel inheritance (C2)
 
 
-SPAWN_FLAGS = {"--role": "r", "--brief": "b", "--cwd": "/x", "--worktree": "wt", "--stamp": "a=b",
-               "--permission-mode": "plan", "--no-wait": None, "--on": "vm1", "--vm-project": "o/r",
-               "--vm-confirmed": None, "--asked-from": "{}", "--model": "m", "--settings": "s", "--effort": "e",
-               "--wait": None}
-PARSE = """import json, sys
-sys.path.insert(0, sys.argv[1])
-import sminos
-out = []
-for argv in json.loads(sys.argv[2]):
-    try:
-        ns = vars(sminos.build_parser().parse_args(argv))
-        ns.pop("fn", None)
-        ns.pop("channel", None)
-        out.append(ns)
-    except SystemExit as e:
-        out.append("exit %s" % e.code)
-print(json.dumps(out, default=repr))"""
+class SpawnFlagsAndBanner(unittest.TestCase):
+    def test_kept_flags_parse_and_retired_flags_exit_2(self):
+        kept = {"--alias": "a", "--brief": "b", "--cwd": "/x", "--worktree": "wt", "--agent": "reviewer",
+                "--stamp": "a=b", "--permission-mode": "plan", "--on": "vm1",
+                "--model": "m", "--settings": "s", "--effort": "e", "--channel": "desk", "--no-channel": None}
+        parser = sminos.build_parser()
+        for flag, value in kept.items():
+            argv = ["spawn", "task", flag] + ([] if value is None else [value])
+            ns = parser.parse_args(argv)
+            sminos.normalize_spawn_args(ns)
+            self.assertEqual(ns.cmd, "spawn")
+        for retired in (["spawn", "a", "t", "--wait"], ["spawn", "a", "t", "--no-wait"],
+                        ["spawn", "a", "t", "--role", "r"], ["spawn", "a", "t", "--vm-project", "o/r"],
+                        ["spawn", "a", "t", "--vm-confirmed"], ["spawn", "a", "t", "--asked-from", "{}"]):
+            with self.assertRaises(SystemExit) as cm:
+                parser.parse_args(retired)
+            self.assertEqual(cm.exception.code, 2, retired)
 
-
-class SameAsBase(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(dir=BASE_DIR)
-        cls.base = extracted(MERGE_BASE, cls.tmp)
-        # The template's words move on without the code; what is compared is the filling, so the merge base fills
-        # this tree's template, less the {{CHANNELS}} it predates and a spawn without --channel fills with nothing.
-        with open(sminos.PREAMBLE_PATH) as f:
-            template = f.read()
-        with open(os.path.join(os.path.dirname(cls.base), "..", "references", "spawn-preamble.md"), "w") as f:
-            f.write(template.replace("{{CHANNELS}}", ""))
-
-    def parsed(self, launcher, argvs):
-        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
-        done = subprocess.run([sys.executable, "-B", "-c", PARSE, os.path.dirname(launcher), json.dumps(argvs)],
-                              capture_output=True, text=True, env=env, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout)
-
-    def test_every_spelling_of_every_flag_of_spawn_but_c(self):
-        argvs, spelled = [], []
-        for flag, value in SPAWN_FLAGS.items():
-            for n in range(3, len(flag) + 1):
-                word = flag[:n]
-                spelled.append(word)
-                argvs.append(["spawn", "a", "t", word] + ([] if value is None else [value]))
-                if value is not None:
-                    spelled.append(word + "=")
-                    argvs.append(["spawn", "a", "t", "%s=%s" % (word, value)])
-        base = self.parsed(self.base, argvs)
-        here = self.parsed(os.path.join(SCRIPTS, "sminos"), argvs)
-        differ = sorted({spelled[i] for i in range(len(argvs)) if base[i] != here[i]})
-        self.assertEqual(differ, ["--c", "--c="], "only --c, ambiguous beside --channel")
-        self.assertTrue(all(isinstance(here[i], str) for i in range(len(argvs)) if spelled[i] in ("--c", "--c=")))
-
-    def scene(self, launcher):
+    def test_preamble_substitution_and_frozen_banner(self):
+        text = sminos.render_preamble("Docs {{ALIAS}}", "writer", "coord", ())
+        self.assertIn('in the project "Docs writer"', text)
         home = tempfile.mkdtemp(dir=BASE_DIR)
         env = dict(os.environ, HOME=os.path.join(home, "h"), SMINOS_HOME=os.path.join(home, "s"),
                    DAEMON_HOST="alpha", DAEMON_BOOT_ID="boot-current", SMINOS_DERIVE_EVERY="0", SMINOS_UUID_POLL="5",
@@ -618,34 +533,47 @@ class SameAsBase(unittest.TestCase):
         os.symlink(os.path.join(HERE, "fake_claude.py"), os.path.join(home, "bin", "claude"))
         work = os.path.join(home, "work")
         subprocess.run(["git", "init", "-q", work], check=True)
-        done = subprocess.run([launcher, "spawn", "w", "a task", "--brief", "its line"], cwd=work, env=env,
-                              capture_output=True, text=True, timeout=120)
-        with open(os.path.join(env["FAKE_CLAUDE_STATE"], "calls.log")) as f:
-            launches = [json.loads(line) for line in f if '"--bg"' in line]
-        norm = lambda t: re.sub(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|\b[0-9a-f]{8,16}\b", "<id>",  # noqa: E731
-                                t.replace(home, "<home>"))
-        return done.returncode, norm(done.stdout), norm(done.stderr), norm(json.dumps(launches))
+        done = subprocess.run([os.path.join(SCRIPTS, "sminos"), "spawn", "w", "a task", "--brief", "its line"],
+                              cwd=work, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertRegex(done.stdout.splitlines()[0],
+                         r"^seat spawned: work/w  \[[0-9a-z]+ / [0-9a-f-]{36}\]  status=working$")
+        self.assertNotIn("sminos reply", done.stdout)
 
-    def test_a_preamble_without_channel_is_the_merge_base_s_whatever_the_names_hold(self):
-        render = ("import json, sys\nsys.path.insert(0, sys.argv[1])\nimport sminos\n"
-                  "print(json.dumps([sminos.render_preamble(*a) for a in json.loads(sys.argv[2])]))")
-        names = [["Docs {{ALIAS}}", "writer", "coord"], ["p{{CHANNELS}}q", "a{{BY}}b", "c{{PROJECT}}d"],
-                 ["repo", "w", ""], ["{{BY}}", "{{PROJECT}}", "{{ALIAS}}"]]
-        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
-        got = []
-        for scripts in (os.path.dirname(self.base), SCRIPTS):
-            done = subprocess.run([sys.executable, "-B", "-c", render, scripts, json.dumps(names)],
-                                  capture_output=True, text=True, env=env, timeout=120)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            got.append(json.loads(done.stdout))
-        self.assertEqual(got[1], got[0])
-        self.assertIn('a member of the project "Docs writer"', got[1][0], "PROJECT filled before ALIAS, as before")
 
-    def test_a_spawn_without_channel_prints_and_launches_what_the_merge_base_does(self):
-        base = self.scene(self.base)
-        here = self.scene(os.path.join(SCRIPTS, "sminos"))
-        self.assertEqual(base[0], 0, base)
-        self.assertEqual(here, base)
+class DefaultChannelInheritance(Spawns):
+    """C2.3: single-channel spawner inherits by default, --no-channel opts out, 2+ channels spawns unplaced with note."""
+
+    def test_one_channel_inherits_by_default_and_no_channel_opts_out(self):
+        code, out, err, parent = self.spawn("--channel", "desk", alias="parent")
+        self.assertEqual(code, 0, out + err)
+        code, out, err, child1 = self.spawn(alias="child1", session=parent)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(threads.get(self.seat_of("child1")["seat_id"])["channels"], [DESK])
+        self.assertIn("child1#%s: in desk" % child1[:8], out)
+
+        code, out, err, child2 = self.spawn("--no-channel", alias="child2", session=parent)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(threads.get(self.seat_of("child2")["seat_id"])["channels"], [])
+        self.assertNotIn(": in desk", out)
+
+    def test_two_channels_spawns_unplaced_with_note(self):
+        code, out, err, parent = self.spawn("--channel", "desk", "--channel", "lobby", alias="parent2")
+        self.assertEqual(code, 0, out + err)
+        code, out, err, child = self.spawn(alias="child3", session=parent)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(threads.get(self.seat_of("child3")["seat_id"])["channels"], [])
+        self.assertIn("you are in channels desk, lobby", err)
+        self.assertIn("--channel", err)
+
+    def test_unready_welcome_degrades_gracefully_for_implicit_inheritance(self):
+        code, out, err, parent = self.spawn("--channel", "desk", alias="parent3")
+        self.assertEqual(code, 0, out + err)
+        with mock.patch.object(sminos.audience_module(), "kept_capability", return_value=False):
+            code, out, err, child = self.spawn(alias="child4", session=parent)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(threads.get(self.seat_of("child4")["seat_id"])["channels"], [])
+        self.assertIn("spawning without inheriting channel desk", err)
 
 
 if __name__ == "__main__":

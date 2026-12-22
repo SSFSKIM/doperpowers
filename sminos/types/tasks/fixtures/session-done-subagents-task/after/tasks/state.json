@@ -1,0 +1,81 @@
+{
+ "applied": {},
+ "nextId": 2,
+ "seq": 3,
+ "successors": {},
+ "tasks": {
+  "t1": {
+   "acts": 1,
+   "agentSeq": 1,
+   "askers": [
+    {
+     "agent": {
+      "id": "a1b2c3d4e5f60718",
+      "name": "reviewer"
+     },
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": "7d000000-0000-4000-8000-0000000000b1"
+    }
+   ],
+   "body": "",
+   "born": 1,
+   "class": "needed",
+   "closed": {
+    "at": "2026-11-27T16:10:00.000Z",
+    "by": {
+     "alias": "relay-fix",
+     "project": "1c0de000-0000-5000-8000-0000000000aa",
+     "session": "5eed0000-0000-4000-8000-0000000000a2",
+     "thread": null
+    },
+    "how": "done",
+    "seq": 2,
+    "text": "ran the migration"
+   },
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t1",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:10:00.000Z",
+     "by": {
+      "alias": "relay-fix",
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a2",
+      "thread": null
+     },
+     "endedLine": null,
+     "form": 5,
+     "key": "t1.1",
+     "kind": "done",
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "sent",
+      "at": "2026-11-27T16:10:00.000Z",
+      "how": "notice",
+      "liveOnly": true,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "state": "sent"
+     },
+     "seq": 2,
+     "shown": null,
+     "text": "ran the migration",
+     "wake": false
+    }
+   ],
+   "project": null,
+   "revision": 1,
+   "seenSeq": 1,
+   "state": "done",
+   "tags": [],
+   "title": "Log in to the console",
+   "updatedAt": "2026-11-27T16:10:00.000Z"
+  }
+ },
+ "v": 1,
+ "version": 1
+}

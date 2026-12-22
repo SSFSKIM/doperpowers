@@ -1,8 +1,8 @@
 # mods
 
 Function hooks of the sminos plugin: one module (`register.tsx`, named by
-`hooks/hooks.json` under `modules`) that registers the bridge, the backtick guard, the
-sheet's band, the ask's band, the question sheet, the ask, the address and the name, in that order. The engine loads it only where
+`hooks/hooks.json` under `modules`) that registers the bridge, the backtick guard, the sminos tools (`tools.tsx`), the
+sheet's band, the tasks' band, the threads' band, the ask's band, the question sheet, the tasks' and threads' reads, the ask, the address and the name, in that order. The engine loads it only where
 `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set and ignores it elsewhere; the
 shell hooks beside this folder (`smns-record.sh`, `smns-guide.sh`) run
 everywhere.
@@ -31,7 +31,7 @@ the call says false (the built-in's `metadata`, an analytics field, is no
 parameter of it: a call that passes it is refused as one with any other
 unknown key is). A blocking ask (`async` false) is AskUserQuestion: Claude
 Code's own dialog opens at once,
-with the tab bar across the questions, previews, notes with `n`, "Type
+with the tab bar across the questions, notes with `n`, "Type
 something", "Chat about this" and the review page, and the call returns the
 engine's own answer text, byte for byte what the built-in returns for the same
 answers. The built-in is withdrawn while the tool exists: it waits behind tool
@@ -39,6 +39,11 @@ search, its name alone in the model's view, and a call of it is refused with a
 sentence naming the new tool. An async ask (`async` true or absent) returns at once and
 the model works on; the questions wait in the transcript behind an `[ answer ]`
 button, and pressing it opens the same dialog.
+
+The tool offers option previews when the built-in describes its preview
+feature. For a call from an older prompt or a pending ask opened on another
+surface, a dialog without previews shows the comparison in the option's
+description instead. Multi-select questions always use that inline form.
 
 A plugin cannot call AskUserQuestion; it reaches the dialog through
 `$.ui.ask`, which takes one question and raises an AskUserQuestion call that
@@ -320,19 +325,50 @@ sheet's hooks pass everything on and the ask is as above.
 **A call.** The input is `{ask, withdraw}`, at least one of them
 non-empty and an id at most once across both: `ask` takes 1 to 20 entries (a
 question; a header; up to twelve options of a label, a description, a
-preview and `recommended`; `multiSelect`; `context`; up to eight
+preview (Markdown; one HTML document where `previewFormat` is `html`,
+which the record keeps and `sminos sheet show` marks) and `recommended`;
+`multiSelect`; `context`; up to eight
 `references` of a path and an optional `[first, last]` line range), an
 entry with `id` revising that open question, and the ids to withdraw. The
 mod validates the whole call (more than twenty entries, a broken bound, an
 empty call or a repeated id: the whole call is refused, as the engine's
 error in the words today's tool uses), then each entry alone (unique labels, a preview only on a
-single-select question, `multiSelect` only with options, lines in order: an
+single-select question, a `previewFormat` only with a preview, `multiSelect` only with options, lines in
+order, a Markdown preview at most 8,000 characters where the schema holds an HTML one to 20,000: an
 entry that breaks one is refused alone and the rest apply). Each reference
 is read through the engine as the agent's own Read would be
 (`$.tool.check`, then on `allow` a `$.tool.call` of Read), so the
 permission rules and the other plugins' guards apply, a guard's scrubbing
-included; a refused or failed read refuses its entry, and a path outside
-the session's working directories is always refused. The call is staged
+included; a refused or failed read refuses its entry. A text or an image
+is placed by the engine's permission decision alone (the check's `ask`
+is refused, as for a path outside the session's working directories); the
+folder confinement below is a video's. A recording (MP4,
+MOV or WebM, at most 64 MB), which Read itself refuses by its name as a
+file it cannot read, is kept whole instead (C9's Track V; plan
+`docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md`, V1 to V3,
+V18, §S3): only on an engine build the probe proved (`VIDEO_ROUTE_BUILDS`
+in `sheet-model.tsx`, 2.1.337 and 2.1.346; on any other a recording is refused until
+the probe is run on it and a release names it); only where the sheet's
+own `tool.call` hook on Read shows the refusal to be the built-in Read's
+own, of the path asked (`readsOwnRefusal`: every Read the sheet raises
+goes one at a time, so the dispatch that hook sees is that Read's); for a
+with no line range; only inside the folder the session was launched in
+or a directory its settings add, resolved (the check's `allow` is the
+session's permission, not a place; a path, a launch folder or a directory
+with no absolute resolved path counts as none; a directory added while
+the session runs is refused); and for a link, judged by that place first,
+then only where its resolved path is under a recording's name (`.mp4`,
+`.mov` or `.webm`, as Read refuses them) and gets the check's `allow` and
+Read's own refusal too, so the route raises no Read that could succeed
+unless another plugin's link redirects it, as such a link can any Read.
+The staging names it by its resolved path and Read's words for the path
+asked, and the step copies it into the record's `videos/` and
+judges its bytes (`sminos_sheet.py`'s docstring); that step is given
+60 s. A settings PreToolUse hook on Read guards no video: the engine runs
+it for no Read it refuses by the name, the limit the owner accepted on
+2026-12-06 (TECH-DEBT row 78). A guard that scrubs secrets out of
+what Read returns has no say over a video either: it scrubs text, and a
+recording carries none. The call is staged
 under `$SMINOS_HOME/sheet/.staging/<session>/<call id>/` and ordered as one
 `sminos sheet step`, whose answer is the model's result. Its first line is
 `Added q1, q2.`, `Revised q2 (revision 2).`, `Withdrew q3.` (in that
@@ -349,7 +385,8 @@ A call that adds raises `$.ui.notify` with its first question.
 
 **The record.** One directory a session, `$SMINOS_HOME/sheet/<session>/`
 (`state.json`, `inbox.jsonl`, `press.jsonl` for a press's lines (C10),
-`refs/` for captured bodies, `uploads/`, `texts/`), its lock beside it;
+`refs/` for captured bodies, `videos/` for the recordings open questions
+name, `uploads/`, `texts/`), its lock beside it;
 written only by the command (the plan's K1: a hook can neither lock nor
 replace a file) and read by every surface. The mod holds no copy of the
 sheet: it orders steps and keeps the last view one answered, adopted in the
@@ -567,7 +604,7 @@ record kept changing under its three reads (read again). The exits are
 stated in `skills/sminos/scripts/sminos_sheet.py`'s docstring. A session cannot answer, dismiss or
 retract on its own sheet. `step`, `probe` and `log` are the tool's own.
 
-Known limits (`docs/doperpowers/TECH-DEBT.md`, rows 37 to 59): a door
+Known limits (`docs/doperpowers/TECH-DEBT.md`, rows 37 to 59 and 78 to 83): a door
 killed inside its write can leave part of a batch, which the resend
 completes, and the parts may reach the agent in two envelopes; a session
 resumed in two terminals delivers what is pending in both; a row is taken
@@ -578,23 +615,34 @@ an envelope over and its landing can deliver it twice; across a process
 death, or when its agent's transcript cannot be searched as the agent
 ends, an answer sent to a subagent can also reach the main conversation; a
 captured file enters the session's read state, so after a compaction the
-engine attaches it to the model's context as a file the model read; a
+engine attaches it to the model's context as a file the model read (a
+recording does not: Read refused it, M0's compaction); a
 rewind past a delivered envelope leaves the answer delivered on the record
 and gone from the conversation; a notice that misses every route waits for
 the next tool result or a prompt from another origin; where the host's perl
 lacks JSON::XS, a very long history's floor search can outlast the step's
 20 s, and the import waits for a later start; and a record made again for a
 session whose floor is not known starts at q1, so the log keeps the first
-`q1`'s question line and drops the new one.
+`q1`'s question line and drops the new one. Of a recording: a settings
+PreToolUse hook on Read guards none; an engine update refuses every
+recording until the probe has run on the new build and a release names it;
+a recording under a directory added while the session runs is refused; a
+sminos before version 6 of the set that closes a question with a video
+leaves its file under `videos/` until a later writer steps; the bound on a
+record's videos together is judged before the copy, so a revise counts
+what it drops and a refused entry's copy counts until its step ends; and a
+step killed while it copies leaves a temporary file until the next.
 
 `sheet-model.tsx` holds what takes no `$` (the schema and its validation,
 the start choice, the result texts and their parser, the floor, the block's
 parser and the rows that land one, the notices, the band's and the row's
-lines, the snapshot); `sheet.tsx` the hooks. Tests
-`tests/mods/sheet-model.test.ts`, `tests/mods/sheet.test.ts`,
-`tests/mods/sheet-delivery.test.ts`, `tests/mods/sheet-drawing.test.ts` (on
-`tests/mods/sheet-harness.ts`) and `tests/mods/test-sheet-step.sh` against
-the real step; live check `tests/mods/live-sheet-check.py` (it spends model
+lines, the snapshot, a video's evidence, builds and places); `sheet.tsx`
+the hooks. Tests `tests/mods/sheet-model.test.ts`, `tests/mods/sheet.test.ts`,
+`tests/mods/sheet-delivery.test.ts`, `tests/mods/sheet-drawing.test.ts`,
+`tests/mods/sheet-video.test.ts` (on `tests/mods/sheet-harness.ts`, whose
+recorded Reads are M0's, `tests/mods/sheet-video-reads.ts`, written by
+`sheet-video-reads.gen.py` from MAWS's fixtures) and
+`tests/mods/test-sheet-step.sh` against the real step; live check `tests/mods/live-sheet-check.py` (it spends model
 calls; `--guard-plugin <dir>` loads the owner's secrets guard for its
 `secret` case).
 
@@ -977,8 +1025,14 @@ notice, is `sminos task`'s: `skills/sminos/scripts/sminos_tasks.py`; design
   agent) for each blocking task this session assigned after the process's
   first answer, once a task: `A blocking task for you: <title>`.
 
-All three read `sminos task status --session <id> --json` (a reader: no lock,
-no write, no migration): at the start, then at each tool call, prompt and
+All three take `sminos task status --session <id> --json`'s answer. Where
+`daemon run` keeps it (`daemon/tasks-status/<session>.json`, under its mark
+`mark.json`: sminos_task_status.py, the events spec's M5), each look stats
+the two in-process and reads a file only when its stat moved, trusting it
+while the mark names a protocol the mod reads, its epoch is the file's and its
+last pass is at most 60 s old; no process starts. Otherwise, and with
+`SMINOS_TASKS_FILES=0`, it runs the command (a reader: no lock,
+no write, no migration), forced once as the files stop being trusted: at the start, then at each tool call, prompt and
 turn's end and on a 5 s timer when one `$.fs.stat` of `tasks/state.json` (or
 the session id, after a `/clear`) differs from the last read that answered,
 and every twelfth tick regardless, since a registration changes without the
@@ -987,6 +1041,95 @@ look. Where function hooks are off none of this runs, and a session marked
 `SMNS_INTERNAL` registers none of it. Tests `tests/mods/tasks-model.test.ts`,
 `tasks-attribution.test.ts`, `tasks.test.ts`; `test_tasks.py`'s `Status` for
 the command.
+
+## threads (`threads.tsx`, `threads-model.tsx`)
+
+The threads this session spawned, for the person at it. The model's own tools
+(MessageAgent, StopThread) are untouched; everything here is the person's
+choice.
+
+- **Which threads.** `sminos list --spawned --json`
+  (`skills/sminos/scripts/sminos_spawned.py`): those whose spawn request
+  (`$SMINOS_HOME/spawns/<rid>.json`, written by `spawn --thread`, SpawnThread's
+  and a subagent's of this session alike) names this session as its spawner,
+  settled `started` (read under `no_reconcile`: a display's read writes
+  nothing); and, in the projects those are in and the session's own,
+  a member whose record's `origin.spawnerSession` is this session (a `sminos
+  spawn` from its shell, or a thread whose request was pruned, seven days after
+  it settled). A peer the session only talked to, or a channel member, is none
+  of them. Each row is the member row `list --json` gives (the state word
+  AgentRegistry shows; a retired thread from the view's ended rows) and the
+  latest `say` between the session and the thread, either way, from the tails
+  of the two writers' files, their audience streams in a hub project included
+  (256 KiB each).
+- **The line above the prompt**, beneath the tasks': `threads: reviewer busy ·
+  mini/builder idle · 1 stopped`: each waiting, busy or idle thread by name
+  (its machine first when it is not this one; four at most, then `n more
+  running`), then how many are stopped and unreachable. `vacant` reads as
+  stopped; `gone`, and a thread no view here holds yet (another machine's
+  whose events have not arrived), as unreachable. Nothing while every thread
+  is retired or none was spawned, nor while a survey holds the band. A press
+  on it opens the pane.
+- **The pane**, `/threads` (runs mid-turn) or the line: a row a thread not
+  retired (alias, machine, state, address, what it works on, the last
+  exchange and how long ago), then how many are retired. Its actions run as
+  this session, as the model's tools would, and name the thread by its
+  session in full (`@<uuid>`), so an alias another session takes since never
+  receives them; a thread nothing reaches (its spawn said so) offers none: **message** focuses a field whose
+  text goes by `sminos say --json --to @<uuid>`, the pane saying what sminos
+  said of the recipient (sent, held, pending, uncertain), and whenever a write
+  was accepted the model reads what was sent with its next prompt (a
+  `prompt.submit` context entry), so the thread's reply is no surprise; **via Claude** puts `Message <alias> (MessageAgent to
+  @<uuid>): ` in the prompt instead; **halt** (not on a stopped thread) and **retire**
+  (`sminos stop-thread`) each ask for a second press; a thread on this
+  machine offers its transcript (a `file:` link on the terminal; its path
+  copied on a surface that draws only `https:` links) and **watch**, which
+  copies `sminos watch <session>` for a terminal. The outcome of the last
+  action heads the pane, sminos's own words where it refused.
+- **The status `daemon run` keeps** is the answer first (the events spec's
+  M10, E8's row "per-spawner threads status file"; its producer
+  `sminos_threads_status.py`): each look stats
+  `$SMINOS_HOME/daemon/threads-status/mark.json` and this session's
+  `<session>.json` in-process, reads either only when its stat moved, and
+  takes the file's `status` (the command's answer, built by the command's
+  own function) while the mark names a protocol the mod reads, the file's
+  `v` and `epoch` are the mark's, its `spawner` is this session and the
+  mark's `pass` is at most 60 s old. No file under such a mark is no
+  threads, unless a spawn request of this session's is in the store (a spawn
+  the producer has not written yet, or a session it does not hold live): the
+  command answers then. While the files hold, the timer's look is theirs
+  every 5 s and no process starts: the producer keeps a local thread's state
+  and the exchange within a second, a remote thread's within its 20 s beat.
+  `SMINOS_THREADS_FILES=0` keeps the command alone.
+- **When it reads the command** (the files not trusted, or switched off),
+  never inside a hook's own time: at once as the files stop being trusted;
+  at the start; on a 5 s timer when a spawn request of this session's was
+  written or settled (one `$.fs.stat` of `$SMINOS_HOME/spawns`; when it
+  moved, the listing compared and each file not seen before read once for
+  its spawner, since the store is every session's), and when the session
+  changed (a `/clear`: the old session's rows, a pending press, a draft and
+  its notes are dropped, a read begun before it is discarded, and a press
+  before the next read is refused); at once after this session's
+  SpawnThread, StopThread or MessageAgent returns, after a Bash call naming
+  a sminos verb that spawns, says or stops, at the pane's opening and after
+  its own actions; while a thread is not retired, when a message from
+  another session reaches this one (a prompt whose origin is a delivery: a
+  thread's report), at most every 10 s, and on the timer every 10 s while
+  the pane is open, else every 3 min. One read at a time; a failure keeps
+  the last answer and holds the timer for a doubling number of ticks, up to
+  five minutes, after which it is read again whatever else holds.
+
+The command costs 0.3–0.45 s in the verb (the project's view, view_of, most
+of it) and about 0.5 s on the CLI's own path, measured on a machine with
+~100 members in the caller's project; a `list` call, `daemon run`'s executor
+serves it where its code is the CLI's. With the producer's files trusted a
+session reads none of it, its start included. Where function hooks are off none of this
+runs, and a session marked `SMNS_INTERNAL` registers none of it. Known
+limit: what the person sent waits for the model's next prompt in the
+module's memory, so a reload of sminos between the send and that prompt
+loses the note (the message itself was sent). Tests
+`tests/mods/threads.test.ts`; `tests/test_list_spawned.py` for the verb; the
+producer's equality with the command, `tests/test_threads_status.py`.
 
 ## Developing
 
@@ -1005,3 +1148,34 @@ installed engine lay every plugin's headless in a throwaway HOME, as the
 `mods-types` gate does.
 Their MCP tools are those connected at that load, so a mod's own registered
 tool is known once a session has loaded the plugin.
+
+## tools (`tools.tsx`, `tools-schema.tsx`, `message-row.tsx`)
+
+Adds six top-level non-MCP tools in `tool.list` (`MessageAgent` and `AgentRegistry`
+eager; `SpawnThread`, `ListEnv`, `SearchThreads`, and `StopThread` deferred,
+removing built-in `ListAgents` atomically), lists native `SendMessage` in no
+loop (`tool.offer` for `list`) while delegating local subagent/teammate
+deliveries through `$.agent.call({ tool: 'SendMessage' })` to preserve
+sender attribution and ended-subagent revival, and still runs a SendMessage
+call a model makes (`for: 'call'`: a loop whose list predates the hiding
+lists it, and refusing it stranded one), hides `SpawnThread` and
+`StopThread` from `Explore`/`Plan`, names `MessageAgent` where the engine's
+`Agent` text names `SendMessage` (`tool.describe`), and sets `sminos_tools: true` on
+`classic.SessionStart` for `sminos guide`. Every CLI run of the plugin's mods
+goes through `run.tsx`'s `runCli`, which starts one again in the session's
+root when the session's directory is gone; the bridge's child, a process kept
+for the session, is started as before.
+
+`MessageAgent`'s call draws its own row (`message-row.tsx`): `Message → <who>`
+with what each recipient is (a thread and its project or channel, a
+subagent by its own name and task, a broadcast, a log note in an old row), each one's
+outcome from the result, and the body's first line; its result row draws
+nothing beside it, and ctrl+o draws the call as the engine does. The
+outcomes are the call's own record, made as it ran (who each local recipient
+is, sminos' verdict for the @ addresses and, from `sminos say --to --json`, each
+address's own entry, by its place among the tags), kept for this process only. A row drawn after a reload or a resume reads the
+result text instead and names a local recipient from the agents the process
+knows as it draws. Known limits: such a row leaves out an outcome it cannot
+attribute to one recipient, and names as written a subagent the process does
+not know (after a resume) and `parent`, whose calling loop the row does not
+carry.

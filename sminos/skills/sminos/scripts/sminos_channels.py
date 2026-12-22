@@ -2584,7 +2584,7 @@ def _sender_now(channel, session):
     return t["thread"], held
 
 
-def speak(channel, a, session, tags):
+def speak(channel, a, session, tags, on_append=None, held_out=None, failures_out=None):
     """The door (§2): a say that names a channel, by `--in` or by a tag's
     qualifier, from a session or a person at a terminal (`session` ""). It
     decides, before anything is appended: the form (no selector beside it);
@@ -2665,8 +2665,9 @@ def speak(channel, a, session, tags):
                 recipients.append(r)
                 rows[r["thread"]] = (p, m)
     else:
+        body_only = bool(getattr(a, "body_only", False))
         au = sminos.audience_module()
-        run = au.leading_run(a.text)[0]
+        run = [] if body_only else au.leading_run(a.text)[0]
         outs, held, skipped = {}, [], False
         for i, t in enumerate(inside):
             where, p, m, _ = reach_in(channel, t["name"], t["short"], at="@", how=True,
@@ -2701,7 +2702,7 @@ def speak(channel, a, session, tags):
                        sminos.EXIT_UNKNOWN)
         if tags and not recipients and not outs:
             sminos.die(NONE_ADDRESSED % channel.name, sminos.EXIT_UNKNOWN)
-        if skipped:
+        if skipped and not body_only:
             # A row given no entry has no tag in the text either, on either route (in the channel, or directly to a
             # thread that left it): a stream splitter rebuilds the text only for several audiences, and one
             # audience's event would name the row it skipped.
@@ -2719,10 +2720,12 @@ def speak(channel, a, session, tags):
                     draws.append([])
                     at = len(direct) - 1
                 draws[at].append(place)
-            sminos.say_into(a, dest, home, session, sender, writer, kind, direct, False, draws, told=told)
+            sminos.say_into(a, dest, home, session, sender, writer, kind, direct, False,
+                            None if body_only else draws, told=told, on_append=on_append, held_out=held_out,
+                            failures_out=failures_out)
             return
-        raws = held
-    if not tags and not session and a.notice is None:
+        raws = None if body_only else held
+    if not tags and not session and a.notice is None and not getattr(a, "body_only", False):
         # An untagged post with no session and no --notice (a person's at a terminal of this machine, or a script's)
         # is addressed to the lead (CH2's M8, §5),
         # read here, where it is written; a session's, and a machine's notice, stay untagged.
@@ -2737,13 +2740,85 @@ def speak(channel, a, session, tags):
         # No project to name in `from_project`, to keep its copy in, or for a reply to reach: a session that is no
         # member is never written into the channel as one for want of a project (the direct route above, a
         # project's say, needs none).
+        if getattr(a, "require_session", False):
+            print("nothing was sent", flush=True)
         sminos.die(NO_HOME % channel.name, 1)
     fields = {"thread": thread} if kind == "say" and thread else {}
     if outsider:
         fields["from_project"] = home.id   # the sender's own project, where a reply finds it (C5)
     said = Said(fields, outsider, NOT_A_MEMBER % (channel.name, home.name) + (SELF_ADD % channel.name if _may_self_add(session) else "")
                 if outsider else "", rows)
-    sminos.say_into(a, channel, home, session, sender, writer, kind, recipients, wake, raws, said=said)
+    sminos.say_into(a, channel, home, session, sender, writer, kind, recipients, wake, raws, said=said,
+                    on_append=on_append, held_out=held_out, failures_out=failures_out)
+
+
+def agent_entry(channel, session):
+    """(the `to` entry, (project, member)) of the roster's row holding `session`, else exit 4."""
+    found = sminos.known_project(channel.id)
+    if found is None:
+        sminos.die("no channel '%s' is known on this machine" % channel.name, sminos.EXIT_UNKNOWN)
+    channel = found
+    _refuse_uncarried(channel, "say into")
+    for p, m in roster(channel):
+        if m.state != "retired" and not sminos.has_ended(m) and m.session == session:
+            got = thread_of_row(p, m)
+            if got is not None:
+                return {"session": got[1], "alias": m.alias, "thread": got[0]}, (p, m)
+    sminos.die("no thread of channel %s is session %s now: it left the channel, ended, or was replaced "
+               "by a fresh session, which is not the one its subagents belonged to (a message for them is stale)"
+               % (channel.name, session[:8]), sminos.EXIT_UNKNOWN)
+
+
+def resolve_to_target(channel, tag, session):
+    """Resolve one explicit `say --to @<channel>/<alias>` target independently
+    (without inline single-log all-or-nothing coupling).
+    Returns:
+      ("in", channel_project, entry_dict, (member_project, member))
+      ("out", member_project, member, told_line)
+    or raises SystemExit via sminos.die on refusal (unknown, uncarried, departed
+    unreachable, torn row, or self-tag)."""
+    found = sminos.known_project(channel.id)
+    if found is None:
+        sminos.die("no channel '%s' is known on this machine" % channel.name, sminos.EXIT_UNKNOWN)
+    channel = found
+    _refuse_uncarried(channel, "say into")
+    where, p, m, _ = reach_in(channel, tag["name"], tag["short"], at="@", how=True)
+    if where == "out":
+        if m is None or p.id not in {q.id for q in sminos.org_scope()}:
+            sminos.die(CANNOT_REACH % (tag["raw"], channel.name), sminos.EXIT_UNKNOWN)
+        if session and m.session == session:
+            sminos.die("you cannot tag yourself (%s)" % tag["raw"], sminos.EXIT_USAGE)
+        return ("out", p, m, SENT_DIRECTLY % (tag["raw"], channel.name, p.name))
+    if session and m.session == session:
+        sminos.die("you cannot tag yourself (%s)" % tag["raw"], sminos.EXIT_USAGE)
+    r = _entry_of(channel, p, m)
+    if r is None:
+        sminos.die("%s: no valid channel membership entry in %s" % (tag["raw"], channel.name), sminos.EXIT_UNKNOWN)
+    return ("in", channel, r, (p, m))
+
+
+def speak_resolved(channel, a, session, recipients, rows, on_append=None, held_out=None, failures_out=None):
+    """Speak an opaque `--to` body into `channel` for pre-resolved channel
+    recipients (`recipients`, `rows`), keeping the exact same sender/outsider
+    provenance and delivery path as `speak`."""
+    if session:
+        caller = sminos.caller_seat()
+        home = sminos.caller_project(caller)
+        sender = caller["alias"] if caller else sminos.default_from("")
+        writer, kind = sminos.writer_id(session), "say"
+    else:
+        home, sender, writer, kind = None, "human", sminos.writer_id(), "human"
+    thread, member = _sender_now(channel, session)
+    outsider = bool(session) and not member
+    if outsider and home is None:
+        sminos.die(NO_HOME % channel.name, 1)
+    fields = {"thread": thread} if kind == "say" and thread else {}
+    if outsider:
+        fields["from_project"] = home.id
+    said = Said(fields, outsider, NOT_A_MEMBER % (channel.name, home.name) + (SELF_ADD % channel.name if _may_self_add(session) else "")
+                if outsider else "", rows)
+    sminos.say_into(a, channel, home, session, sender, writer, kind, recipients, False, None, said=said,
+                    on_append=on_append, held_out=held_out, failures_out=failures_out)
 
 
 def owing_for(channel, thread):
@@ -2760,39 +2835,21 @@ def owing_for(channel, thread):
     return owing(channel, record, own_row(record)), ""
 
 
-SESSION_CURSOR = "session-%s"   # a channel's chat cursor of a session that is no thread (chat)
-THREAD_CURSOR = "thread-%s"     # a thread's: its chat's and its frames' (sminos.delivery_cursor)
-
-
-def chat(channel, a, session):
+def chat(channel, a):
     """cmd_chat's read over a channel's log (§6), by sminos.chat_read: the
     channel's own view first (view_of, which reconciles a channel as a
     channel), never sminos.reconcile, which would run a project's
     reconciliation over what an older copy joined into it; a line whose
     event carries `from_project` with the frame's clause after its sender;
     `--host` refused. Any reader that can read the log may: a channel bounds
-    no one's reach. The reader is its thread (stamp): the cursor is kept
-    under it (`thread-<id>`, the key its frames count by too), so a
-    hand-off carries nothing, and the thread's own messages are not
-    unread, whichever of its sessions wrote them (sminos.frame_of's rule).
-    A session that is no thread, and a person at a terminal, read as in a
-    project: the cursor the session's (`session-<id>`) or the terminal's,
-    its own writer's messages not unread. Neither key is one an older copy
-    writes (a bare session id), nor are they each other's: a seat's thread
-    id is its first session's, which may read here, as a session that is
-    no thread or through an older copy."""
+    no one's reach."""
     if a.host:
         sminos.die(HOST_IS_PROJECTS % channel.name, 1)
     sminos.view_of(channel)
     kinds = tuple(a.kind) if a.kind else sminos.CHAT_KINDS
     events = sminos.log_read(channel)
     pool = [e for e in events if e["kind"] in kinds]
-    thread = sminos.threads_module().stamp(session) if session else ""
-    me = sminos.writer_id(session or None)
     sminos.chat_read(channel, a, events, pool,
-                     THREAD_CURSOR % thread if thread else SESSION_CURSOR % session if session else "",
-                     (lambda e: e.get("thread") != thread) if thread else
-                     (lambda e: sminos.writer_base(e["writer"]) != me),
                      lambda e, label: sminos.chat_line(
                          e, (" (not in %s)" % channel.name if e.get("from_project") else "") + label(e)))
 
@@ -3151,7 +3208,7 @@ def record_in_pools(a):
                 sys.stderr.write(said.getvalue())
                 continue
             passed = True
-            before, words = sminos.sibling_module("sminos_on").said_last(said.getvalue())
+            before, words = sminos.sibling_module("sminos_peer").said_last(said.getvalue())
             sys.stderr.write(before)
             sminos.warn(POOLS_PASSED % (channel.name, words))
             continue
@@ -3968,13 +4025,30 @@ def owed(d, events, record=None):
         if record is None:
             return None
     out = []
+    recovered = sminos.carried_entries(record)
     for e in addressed_threads(events).get(d.thread, ()):
-        if e.get("thread") == d.thread or not _past(e, d.boundary):
+        if (e.get("thread") == d.thread and not sminos.agent_target(e, d.thread)) or not _past(e, d.boundary):
             continue
         w = sminos._delivery(record, e["writer"])
-        if e["seq"] > w["settled"] and e["seq"] not in w.get("revoked", ()):
+        source = recovered.get((e["writer"], e["seq"]))
+        if source:
+            out.append(sminos.CarriedEvent(e, source))
+        elif e["seq"] > w["settled"] and e["seq"] not in w.get("revoked", ()):
             out.append(e)
     return out
+
+
+def agent_stale(o, e):
+    """Whether `e` is for another session’s subagent, even across a continuation."""
+    entry = sminos.agent_target(e, o.thread)
+    if entry is None:
+        return False
+    if entry.get("session") == o.session:
+        return False
+    sminos.daemon_log("delivery: %s is for subagent %s of session %s, which thread %s no longer holds: settled stale, "
+                      "pushed to none" % (sminos.event_ref(e), entry["agent"], str(entry.get("session"))[:8],
+                                          o.thread[:8]))
+    return True
 
 
 def _past(e, boundary):
@@ -4107,7 +4181,7 @@ def normalize(o):
         sminos._delivered_write(o.channel, o.thread, record)
 
 
-def deliver(channel):
+def deliver(channel, left=None, paced=None, failed=None):
     """The channel's delivery pass, (events delivered, the aliases reached):
     the daemon's channel pass, last, after the view and carry_due (a request
     honoured in the tick has set its boundary first). For each thread of this
@@ -4122,7 +4196,14 @@ def deliver(channel):
     of a full pass while nothing it read has changed (the daemon's
     _HELD_PASSES, the projects' memory, keyed by the channel and the thread).
     A machine that holds no member of the channel reads nothing of its log,
-    and forgets what it remembered of the channel's passes."""
+    and forgets what it remembered of the channel's passes. `left` (a
+    list), when given, gets each thread whose pass left something owed (a
+    failed push, a pending one, a record that could not be read), for a
+    caller that asks again at its pace. `paced(thread, writer, entry,
+    event)`: deliver_next's, per thread (daemon run's retry deadline of a
+    failed head). `failed` (a list), when given, gets (thread, writer, seq)
+    of each push that failed, and (thread, None, None) for a thread whose
+    only work left was a head not due again (paced)."""
     threads = sminos.threads_module()
     holders = [t for t in threads.set_holders().values() if channel.id in threads.held_set(t)]
     daemon = sminos.daemon_module()
@@ -4145,17 +4226,34 @@ def deliver(channel):
         d = debt(channel, t)
         if d is None or t.get("pending"):
             continue
-        chosen = owed(d, events)
-        if not chosen:
+        record = delivered(channel, d.thread)
+        if record is None:
+            continue
+        chosen = owed(d, events, record)
+        # A push may already be settled but still queued in a predecessor.
+        # Check under the delivery lock before counting that frontier final.
+        if not chosen and not (record and len(t["sessions"]) > 1 and "!fork:" + session not in record):
             continue
         o = owing(channel, t, own_row(t))
         if o is None:
             continue
         try:
-            result = sminos.deliver_next(channel, o.member, owing=o)
+            pace = {} if paced is None else {   # passed only when set: a wrapper of deliver_next need not take it
+                "paced": lambda w, entry, e, tid=t["thread"]: paced(tid, w, entry, e)}
+            result = sminos.deliver_next(channel, o.member, owing=o, **pace)
         except sminos.DeliveryUnreadable as e:
             sminos.daemon_log("delivery: %s" % e)
+            if left is not None:
+                left.append(t["thread"])
             continue
+        heads = [(t["thread"], sminos.position(e), e["seq"]) for e, x in result.get("outcomes", ())
+                 if isinstance(x, str) and x.startswith("failed")]
+        if failed is not None:
+            failed.extend(heads)
+            if result.get("paced") and not heads:
+                failed.append((t["thread"], None, None))
+        if left is not None and (result.get("pending") or heads):
+            left.append(t["thread"])
         if held and daemon.all_held(result, chosen):
             # The delivery record as the pass left it: its own write is the hold it decided.
             daemon.held_pass_keep(key, reads, daemon.channel_held_reads(channel, events, t["thread"], session))

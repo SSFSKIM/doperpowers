@@ -10,10 +10,14 @@ import {
   RING,
   RING_DROP,
   SHEET_TOOL,
+  VIDEO_NAMES,
+  VIDEO_ROUTE_BUILDS,
   WITHDRAWN,
+  addedDirectoriesOf,
   announcement,
   answerOf,
   bandLine,
+  binaryRefusalOf,
   blocksOf,
   capturedOf,
   checkRefusal,
@@ -31,8 +35,11 @@ import {
   foreclosedResult,
   hasSubagent,
   heldKeys,
+  hasVideoName,
+  isInsideOf,
   isNewer,
   isRouteRow,
+  isVideoRouteBuild,
   landedSearchArgs,
   outcomeNotice,
   parseResult,
@@ -40,6 +47,7 @@ import {
   PROOF_PROBE_PAUSE_MS,
   questionSentence,
   readInput,
+  readsOwnRefusal,
   ringHasAnswer,
   rowLines,
   searchedKeys,
@@ -49,7 +57,9 @@ import {
   unreadClause,
   validateCall,
 } from '../../hooks/mods/sheet-model'
-import type { ChoiceEnv, ChoiceReads, Probe, View } from '../../hooks/mods/sheet-model'
+import type { ChoiceEnv, ChoiceReads, Probe, ReadSeen, View } from '../../hooks/mods/sheet-model'
+import { act } from './sheet-harness'
+import { READ_ACTS } from './sheet-video-reads'
 
 tier('user')
 
@@ -128,13 +138,30 @@ describe('validateCall: the whole call (I6)', () => {
     expect(validateCall({ ask: [Q('a', { options: Array.from({ length: 13 }, (_, i) => ({ label: `o${i}` })) })] })).toContain('expected array to have <=12 items')
     expect(validateCall({ ask: [Q('a', { options: [{ label: 'l'.repeat(201) }] })] })).toContain('`ask[0].options[0].label` is invalid: Too big')
     expect(validateCall({ ask: [Q('a', { options: [{ label: 'l', description: 'd'.repeat(501) }] })] })).toContain('`ask[0].options[0].description` is invalid')
-    expect(validateCall({ ask: [Q('a', { options: [{ label: 'l', preview: 'p'.repeat(8001) }] })] })).toContain('`ask[0].options[0].preview` is invalid')
+    expect(validateCall({ ask: [Q('a', { options: [{ label: 'l', preview: 'p'.repeat(20001), previewFormat: 'html' }] })] })).toContain('`ask[0].options[0].preview` is invalid: Too big: expected string to have <=20000 characters')
     expect(validateCall({ ask: [Q('a', { references: Array.from({ length: 9 }, () => ({ path: 'p' })) })] })).toContain('expected array to have <=8 items')
     expect(validateCall({ ask: [Q('a', { references: [{ path: 'p', lines: [1] }] })] })).toContain('expected array to have >=2 items')
     expect(validateCall({ ask: Array.from({ length: 21 }, (_, i) => Q(`q${i}`)) })).toContain('`ask` is invalid: Too big: expected array to have <=20 items')
     expect(validateCall({ ask: [] })).toContain('`ask` is invalid: Too small: expected array to have >=1 items')
     expect(validateCall({ withdraw: [] })).toContain('`withdraw` is invalid: Too small')
     expect(validateCall({ ask: [Q('')] })).toContain('`ask[0].question` is invalid: Too small')
+  })
+
+  test("an option's previewFormat (C9's Track H): markdown or html, a preview to 20,000 characters in the schema, whatever its format; anything else denies the whole call", async () => {
+    const html = (n: number) => '<!doctype html>' + '😀'.repeat(n - 15)
+    expect(validateCall({ ask: [Q('a', { options: [{ label: 'T', preview: html(20000), previewFormat: 'html' }, { label: 'M', preview: 'm', previewFormat: 'markdown' }] })] })).toBeUndefined()
+    expect(validateCall({ ask: [Q('a', { options: [{ label: 'T', preview: html(20001), previewFormat: 'html' }] })] })).toBe(
+      `${HEAD}The parameter \`ask[0].options[0].preview\` is invalid: Too big: expected string to have <=20000 characters`,
+    )
+    // A Markdown preview of 8,001 passes the schema: the entry's own rule refuses it, alone (entryProblem).
+    expect(validateCall({ ask: [Q('a', { options: [{ label: 'M', preview: 'm'.repeat(8001) }] })] })).toBeUndefined()
+    expect(validateCall({ ask: [Q('a', { options: [{ label: 'T', preview: 'p', previewFormat: 'svg' }] })] })).toBe(
+      `${HEAD}The parameter \`ask[0].options[0].previewFormat\` is invalid: Invalid option: expected one of "markdown"|"html"`,
+    )
+    expect(validateCall({ ask: [Q('a', { options: [{ label: 'T', preview: 'p', previewFormat: 'HTML' }] })] })).toContain('Invalid option')
+    expect(validateCall({ ask: [Q('a', { options: [{ label: 'T', previewFormat: true }] })] })).toBe(
+      `${HEAD}The parameter \`ask[0].options[0].previewFormat\` type is expected as \`string\` but provided as \`boolean\``,
+    )
   })
 
   test('an id is q and one to nine digits, no leading zero', async () => {
@@ -161,6 +188,23 @@ describe("entryProblem: an entry's own rules (U14), in the step's words", () => 
     expect(entryProblem(Q('a', { references: [{ path: 'p', lines: [0, 4] }] }))).toBe('lines must be [a, b] with 1 <= a <= b')
     expect(entryProblem(Q('a\ud800b'))).toBe('a string holds a lone UTF-16 surrogate')
     expect(entryProblem(Q('a', { options: [{ label: '😀' }, { label: 'b' }], references: [{ path: 'p', lines: [3, 3] }] }))).toBeUndefined()
+  })
+
+  test("an option's previewFormat (C9's Track H): it needs a preview; a preview not marked html is at most 8,000 characters, in code points; a marked preview on a multi-select question is refused as any preview there", async () => {
+    expect(entryProblem(Q('a', { options: [{ label: 'X', previewFormat: 'html' }, { label: 'Y', preview: 'p' }] }))).toBe("an option's previewFormat needs a preview")
+    expect(entryProblem(Q('a', { options: [{ label: 'X', previewFormat: 'markdown' }] }))).toBe("an option's previewFormat needs a preview")
+    expect(entryProblem(Q('a', { options: [{ label: 'X', preview: 'm'.repeat(8001) }] }))).toBe('a Markdown preview is at most 8,000 characters')
+    expect(entryProblem(Q('a', { options: [{ label: 'X', preview: 'm'.repeat(8001), previewFormat: 'markdown' }] }))).toBe('a Markdown preview is at most 8,000 characters')
+    expect(entryProblem(Q('a', { options: [{ label: 'X', preview: '😀'.repeat(8000), previewFormat: 'markdown' }] }))).toBeUndefined()
+    expect(entryProblem(Q('a', { options: [{ label: 'X', preview: 'h'.repeat(20000), previewFormat: 'html' }] }))).toBeUndefined()
+    expect(entryProblem(Q('a', { multiSelect: true, options: [{ label: 'X', preview: 'h', previewFormat: 'html' }] }))).toBe("an option's preview needs a single-select question")
+  })
+
+  test("the descriptions of preview and previewFormat say what they take (§S5), the first sentence of preview today's", async () => {
+    expect(FIELD_DESCRIPTIONS.preview.startsWith('Optional Markdown shown beside the focused option (single-select only). At most 8,000 characters. With previewFormat "html" it is one HTML document instead, at most 20,000 characters')).toBe(true)
+    expect(FIELD_DESCRIPTIONS.previewFormat).toBe('Optional: "markdown" (the default) or "html": how preview is read. A tag in Markdown is shown as its text.')
+    const option = (INPUT_SCHEMA.$defs as Record<string, { properties: Record<string, Record<string, unknown>> }>).option!.properties
+    expect([option.preview!.maxLength, option.previewFormat!.enum]).toEqual([20000, ['markdown', 'html']])
   })
 
   test('a lone surrogate first; a shared label cut at 200 characters', async () => {
@@ -1049,5 +1093,131 @@ describe("a ring: MAWS's constant frame, and what fills it (MAWS's C5, F33)", ()
     expect(ringHasAnswer(undefined)).toBe(false)
     // The head's words are not read: only the block.
     expect(ringHasAnswer(ready('[sheet v1] The human answered questions on your sheet.\nq1 "Ship?" → Yes.'))).toBe(false)
+  })
+})
+
+// ------------------------------------------------------------------ a video (C9's Track V; M4)
+
+describe("a video's evidence: Read's own refusal of the path asked (§S3, step 4)", () => {
+  /** What the sheet's hook would have seen of an act M0 recorded, and what `$.tool.call` answered. */
+  const seenOf = (key: string): { answer: unknown; asked: string; seen: ReadSeen[] } => {
+    const recorded = act(key)
+    return { answer: recorded.call, asked: recorded.spec.path ?? '', seen: recorded.own.map((o) => ({ path: o.received.file_path, origin: o.origin, trace: o.trace })) }
+  }
+  const SENTENCE = (ext: string) =>
+    `This tool cannot read binary files. The file appears to be a binary .${ext} file. Use a skill for this file type if one is available, or a shell command or script that can read the format.`
+
+  test('the plain call of each type, in both kinds of session and with the module outside a guard or inside it, holds all four: the sentence', () => {
+    for (const [key, ext] of [
+      ['prov-a/1', 'mp4'], ['prov-a/9', 'mov'], ['prov-a/17', 'webm'],
+      ['prov-b/1', 'mp4'], ['prov-b/9', 'mov'], ['prov-b/17', 'webm'],
+      ['t-prov-a/1', 'mp4'], ['t-prov-a/9', 'mov'], ['t-prov-a/17', 'webm'],
+      ['t-prov-b/1', 'mp4'], ['t-prov-b/9', 'mov'], ['t-prov-b/17', 'webm'],
+    ] as const) {
+      const { answer, asked, seen } = seenOf(key)
+      expect([key, binaryRefusalOf(answer)]).toEqual([key, SENTENCE(ext)])
+      expect([key, readsOwnRefusal(answer, asked, seen)]).toEqual([key, SENTENCE(ext)])
+    }
+  })
+
+  test("each forgery M0 recorded fails it, or is no refusal of Read's at all; core's own answer to this very path given back holds", () => {
+    for (const key of ['prov-a/2', 'prov-b/2', 'prov-a/10', 'prov-b/18', 't-prov-a/2', 't-prov-b/2', 'prov-a/29', 'prov-b/29']) {
+      const { answer, asked, seen } = seenOf(key)
+      // Worded as Read's refusal, and not shown to be Read's own of this path: a redirect, a call from a timer.
+      expect([key, binaryRefusalOf(answer) !== undefined, readsOwnRefusal(answer, asked, seen)]).toEqual([key, true, undefined])
+    }
+    for (const n of [3, 4, 5, 6, 7, 11, 12, 13, 14, 15, 19, 20, 21, 22, 23, 26, 27]) {
+      for (const cell of ['prov-a', 'prov-b']) {
+        const { answer, asked, seen } = seenOf(`${cell}/${n}`)
+        // The host's own error for a link that answered in the engine's place: not even worded as the refusal.
+        expect([`${cell}/${n}`, binaryRefusalOf(answer), readsOwnRefusal(answer, asked, seen)]).toEqual([`${cell}/${n}`, undefined, undefined])
+      }
+    }
+    for (const key of ['prov-a/8', 'prov-b/8', 'prov-a/16', 'prov-a/24']) {
+      const { answer, asked, seen } = seenOf(key)
+      expect([key, readsOwnRefusal(answer, asked, seen)]).toEqual([key, binaryRefusalOf(answer)])
+    }
+  })
+
+  test('each of the four conditions failing alone fails it', () => {
+    const { answer, asked, seen } = seenOf('prov-a/1')
+    const hook = seen[0] as ReadSeen
+    const trace = hook.trace as readonly unknown[]
+    const engine = trace.at(-1) as { received: Record<string, unknown>; returned: Record<string, unknown> }
+    const withEngine = (over: Record<string, unknown>): ReadSeen[] => [{ ...hook, trace: [...trace.slice(0, -1), { ...engine, ...over }] }]
+    const other = asked.replace('pv-plain', 'pv-other')
+    expect(readsOwnRefusal(answer, asked, seen)).toBe(SENTENCE('mp4'))
+    const failing: [string, unknown, ReadSeen[]][] = [
+      // 1. not dispatched; dispatched twice; dispatched only for another plugin's Read.
+      ['the hook not dispatched', answer, []],
+      ['the hook dispatched twice', answer, [hook, hook]],
+      // A second dispatch is counted as it is entered: one whose `next` has not settled, or rejected, has no trace.
+      ['the hook entered twice, the second not settled', answer, [hook, { path: hook.path, origin: hook.origin }]],
+      ['the hook entered twice, the first not settled', answer, [{ path: hook.path, origin: hook.origin }, hook]],
+      ['the hook entered once, not settled', answer, [{ path: hook.path, origin: hook.origin }]],
+      ["only another plugin's dispatch", answer, [{ ...hook, origin: { plugin: 'devcloud', tier: 'user' } }]],
+      // 2. handed another path.
+      ['the hook handed another path', answer, [{ ...hook, path: other }]],
+      // 3. a trace that ends at a link, or whose engine entry received another path.
+      ['the trace ends at a link', answer, [{ ...hook, trace: trace.slice(0, -1) }]],
+      ['no trace', answer, [{ ...hook, trace: [] }]],
+      ["the engine's entry is not core's", answer, withEngine({ tier: 'user' })],
+      ['the engine received another path', answer, withEngine({ received: { ...engine.received, file_path: other } })],
+      // 4. what the engine returned is not the refusal, or not exactly; what the call answered differs from it.
+      ["the engine returned a text", answer, withEngine({ returned: { result: { type: 'text', file: { content: 'x' } }, text: '1\tx', ref: 1 } })],
+      ['the engine returned no ref', answer, withEngine({ returned: { isError: true, result: engine.returned.result, text: engine.returned.text } })],
+      ['the engine returned a key beside', answer, withEngine({ returned: { ...engine.returned, context: ['x'] } })],
+      ["the engine's result another refusal", answer, withEngine({ returned: { ...engine.returned, result: 'Error: something else' } })],
+      ["the call's answer has a key beside", { ...(answer as object), context: ['x'] }, seen],
+      ["the call's answer has its ref", { ...(answer as object), ref: 1 }, seen],
+      ["the call's answer is another extension's", { ...(answer as object), text: `<tool_use_error>${SENTENCE('mov')}</tool_use_error>`, result: `Error: ${SENTENCE('mov')}` }, seen],
+      ["the call's answer is no error", { ...(answer as object), isError: false }, seen],
+    ]
+    for (const [what, a, s] of failing) {
+      expect([what, readsOwnRefusal(a, asked, s)]).toEqual([what, undefined])
+    }
+    // The model's own Read of the same path meanwhile (the engine's origin) is not this plugin's, and is not counted.
+    expect(readsOwnRefusal(answer, asked, [{ ...hook, origin: { plugin: 'engine', tier: 'core' } }, hook])).toBe(SENTENCE('mp4'))
+  })
+
+  test("only Read's refusal of a binary file is worded so: a missing file, a size, a denial and a text are not", () => {
+    expect(binaryRefusalOf({ isError: true, result: 'x', text: 'File does not exist.' })).toBeUndefined()
+    expect(binaryRefusalOf({ isError: true, result: 'x', text: '<tool_use_error>File does not exist.</tool_use_error>' })).toBeUndefined()
+    expect(binaryRefusalOf({ deny: `<tool_use_error>${SENTENCE('mp4')}</tool_use_error>` })).toBeUndefined()
+    expect(binaryRefusalOf({ isError: false, text: `<tool_use_error>${SENTENCE('mp4')}</tool_use_error>` })).toBeUndefined()
+    expect(binaryRefusalOf({ isError: true, text: SENTENCE('mp4') })).toBeUndefined()
+    expect(binaryRefusalOf({ isError: true, text: `<tool_use_error>${SENTENCE('zip')}</tool_use_error>` })).toBe(SENTENCE('zip'))
+    expect(binaryRefusalOf(act('auth/68').call)).toBeUndefined()
+  })
+})
+
+describe('a video: the builds and the places (V18, V3)', () => {
+  test('the route is on for the builds the probe proved alone, compared whole', () => {
+    expect(VIDEO_ROUTE_BUILDS.map((b) => b.build)).toEqual(['2.1.337', '2.1.346'])
+    expect(isVideoRouteBuild('2.1.337')).toBe(true)
+    expect(isVideoRouteBuild('2.1.346')).toBe(true)
+    for (const other of ['2.1.338', '2.1.33', '2.1.337-dev', ' 2.1.337', undefined, 2.1337]) expect(isVideoRouteBuild(other)).toBe(false)
+  })
+
+  test("a path is inside a directory only under it, never its own path nor a sibling that shares its prefix", () => {
+    expect(isInsideOf('/w/work/a.mp4', ['/w/work'])).toBe(true)
+    expect(isInsideOf('/w/work/a.mp4', ['/w/work/'])).toBe(true)
+    expect(isInsideOf('/w/work/sub/a.mp4', ['/x', '/w/work'])).toBe(true)
+    expect(isInsideOf('/w/work', ['/w/work'])).toBe(false)
+    expect(isInsideOf('/w/workshop/a.mp4', ['/w/work'])).toBe(false)
+    expect(isInsideOf('/w/a.mp4', [])).toBe(false)
+  })
+
+  test("the settings' added directories are those written absolute, as M0 read them", () => {
+    expect(addedDirectoriesOf({ permissions: act('wd/1').dirs?.settingsPermissions })).toEqual(['/private/tmp/qc9-wd-dtUZmn/added'])
+    expect(addedDirectoriesOf({ permissions: { additionalDirectories: ['/a', '../b', '~/c', 3, ''] } })).toEqual(['/a'])
+    for (const none of [undefined, {}, { permissions: {} }, { permissions: { additionalDirectories: '/a' } }]) expect(addedDirectoriesOf(none)).toEqual([])
+  })
+
+  test("a link's resolved name is a video's only under the three names M0 saw Read refuse, as M0 wrote them", () => {
+    const names = new Set(Object.values(READ_ACTS).flatMap((raw) => [...raw.matchAll(/binary \.([A-Za-z0-9]+) file/g)].map((m) => `.${m[1]}`)))
+    expect([...names].sort()).toEqual([...VIDEO_NAMES].sort())
+    for (const path of ['/w/a.mp4', '/w/b.mov', '/w/c.webm', '/w/d.e.mp4']) expect([path, hasVideoName(path)]).toEqual([path, true])
+    for (const path of ['/w/a.txt', '/w/a.MP4', '/w/a.Mov', '/w/a.mp4.txt', '/w/.mp4', '/w/mp4', '/w/a.mp4/']) expect([path, hasVideoName(path)]).toEqual([path, false])
   })
 })

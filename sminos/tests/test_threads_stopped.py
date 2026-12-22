@@ -272,7 +272,7 @@ class Stopped(Rig):
 
     def test_a_spawned_thread_turned_lane_b_ends_with_its_process_and_its_seat_reads_retired(self):
         sid, proc = self.session()
-        self.cli("seat", "add", "g", "w", "--session", sid)
+        self.seed_seat("w", sid)
         seat_id = sminos.load_seat(next(sminos.record_files()))["seat_id"]
         self.reconcile()
         self.assertIn("opened", sminos.load_seat(sminos.meta_path(seat_id)), "a spawned thread's record")
@@ -308,7 +308,7 @@ class Stopped(Rig):
 
     def test_an_ordinary_lane_a_seat_whose_process_ended_is_left_as_it_is(self):
         sid, proc = self.session()
-        self.cli("seat", "add", "g", "w", "--session", sid)
+        self.seed_seat("w", sid)
         seat_id = sminos.load_seat(next(sminos.record_files()))["seat_id"]
         self.reconcile()
         self.end(proc)
@@ -359,9 +359,9 @@ class Hold(Rig):
             "from": "x", "to": [{"session": sid, "alias": "alpha"}], "text": "taken before it exited"})
         real = sminos.holder_owed
 
-        def owed(project, member, session, e, events, cursor):
+        def owed(project, member, session, e):
             return "sent" if e["seq"] == admitted["seq"] and e["writer"] == admitted["writer"] else \
-                real(project, member, session, e, events, cursor)
+                real(project, member, session, e)
         with mock.patch.object(sminos, "holder_owed", side_effect=owed):
             got = sminos.deliver_next(self.p, self.member(sid))
         outcomes = {(e["writer"], e["seq"]): o for e, o in got["outcomes"]}
@@ -446,7 +446,7 @@ class Hold(Rig):
             swap()
             return d
         with mock.patch.object(sminos, "record_message", side_effect=record_message):
-            code, out = self.cli("send", "alpha", "to the old session")
+            code, out = self.cli("send", "--session", sid, "alpha", "to the old session")
         self.assertEqual(code, 0, out)
         with open(looked_at) as f:
             self.assertEqual(f.read(), "", "nothing through the socket the successor holds")
@@ -465,8 +465,7 @@ class Hold(Rig):
             self.ended_by_its_process(s, proc)
         seated, _ = self.session(name="seated")
         self.transcript(seated)
-        code, out = self.cli("seat", "add", "g", "w", "--session", seated)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("w", seated)
         live, _ = self.opened(inbox=True)
         stopped = self.stopped()
         s, proc = self.session()
@@ -555,9 +554,9 @@ class Hold(Rig):
             "from": "human", "to": [{"session": sid, "alias": "alpha"}], "text": "after"})
         real = sminos.holder_owed
 
-        def owed(project, member, session, e, events, cursor):
+        def owed(project, member, session, e):
             return "sent" if (e["writer"], e["seq"]) == (admitted["writer"], admitted["seq"]) else \
-                real(project, member, session, e, events, cursor)
+                real(project, member, session, e)
         policy = sminos.sibling_module("sminos_policy")
         with mock.patch.object(policy, "read_only", return_value=True), \
                 mock.patch.object(sminos, "holder_owed", side_effect=owed):
@@ -765,7 +764,7 @@ class Wake(Rig):
 
     def test_a_stopped_seats_state_says_it_is_woken(self):
         sid, _ = self.session()
-        self.cli("seat", "add", "g", "w", "--session", sid)
+        self.seed_seat("w", sid)
         sminos.lifecycle(self.p, sid, "state", state="stopped", machine="testhost")
         self.assertEqual(self.own(sid)[-1].get("wake"), "woken")
 
@@ -788,7 +787,7 @@ class Wake(Rig):
     def test_an_adopted_seat_stopped_before_its_adoption_gets_its_value_once(self):
         sid, proc = self.session()
         self.transcript(sid, mode="auto")
-        self.cli("seat", "add", "g", "w", "--session", sid)
+        self.seed_seat("w", sid)
         self.reconcile()
         self.end(proc)
         self.write_own(sid, [{"kind": "state", "state": "stopped", "machine": "testhost"}])   # an older copy's
@@ -825,25 +824,9 @@ class Wake(Rig):
                 code, out = self.say("@far#%s hi" % sid[:8])
                 self.assertEqual(code, 0, out)
                 self.assertIn(line, out)
-
-    def test_send_tells_what_the_far_machine_published_and_a_held_wait_records_and_exits_4(self):
-        for wake, line in (("held", "for far: recorded and held on elsewhere: the session is stopped"),
-                           ("woken", "for far: recorded (on elsewhere): the session is stopped, and its machine "
-                                     "wakes it"),
-                           (None, "for far on elsewhere — its machine delivers it")):
-            with self.subTest(wake=wake):
-                sid = self.remote(wake)
-                code, out = self.cli("send", "far#%s" % sid[:8], "a note")
+                code, out = self.cli("say", "--to", "@far#%s" % sid[:8], "a note")
                 self.assertEqual(code, 0, out)
                 self.assertIn(line, out)
-                owed = len(self.owed_to(sid))
-                code, out = self.cli("send", "far#%s" % sid[:8], "and wait", "--wait")
-                self.assertEqual(code, 4 if wake == "held" else 2, out)
-                self.assertEqual(len(self.owed_to(sid)), owed + (1 if wake == "held" else 0),
-                                 "a known hold appends, and waits for nothing")
-                if wake == "held":
-                    self.assertIn("recorded and held on elsewhere", out)
-                    self.assertIn("nothing was started", out)
 
 
 # ------------------------------------------------------------ the sweep's stop mark
@@ -868,7 +851,7 @@ class Sweep(Rig):
 
     def test_a_pass_between_two_never_marks_while_the_resume_lock_is_held(self):
         sid, _ = self.session()
-        self.cli("seat", "add", "g", "w", "--session", sid)
+        self.seed_seat("w", sid)
         seat_id = sminos.load_seat(next(sminos.record_files()))["seat_id"]
         self.stop_all()   # its process stops, as a resume's first step does
         import fcntl
@@ -1078,12 +1061,7 @@ class Clear(Rig):
 
 
 class Verbs(Rig):
-    """A session its human opened that is held (here for `mode`, the rig's
-    last turn being `plan`): `send` is held as a tagged say is; `resume`,
-    `fill --resume` and `send --wait` record their message, start nothing,
-    say why and exit 4 (T2's §6; the verbs that wake one are
-    test_wake_verbs.py's); a fresh `fill` and a `spawn` onto its alias are
-    refused and record nothing."""
+    """Messages are held for a stopped human session in plan mode; spawn never replaces it."""
 
     def setUp(self):
         super().setUp()
@@ -1101,31 +1079,16 @@ class Verbs(Rig):
         return [e["text"] for e in sminos.owed(self.p, m)]
 
     def test_send_is_recorded_and_held(self):
-        code, out = self.cli("send", "alpha", "while you are away")
+        code, out = self.cli("send", "--session", self.sid, "alpha", "while you are away")
         self.assertEqual(code, 0, out)
         self.assertIn("for alpha: recorded and held", out)
         self.assertEqual(self.owed_texts(), ["while you are away"])
         self.assertEqual(self.launched, [])
 
-    def test_resume_fill_resume_and_send_wait_record_their_message_start_nothing_and_exit_4(self):
-        for argv, text in ((("resume", "alpha", "pick it up"), "pick it up"),
-                           (("fill", "alpha", "carry on", "--resume"), "carry on"),
-                           (("send", "alpha", "and answer", "--wait"), "and answer")):
-            with self.subTest(argv=argv):
-                code, out = self.cli(*argv)
-                self.assertEqual(code, 4, out)
-                self.assertIn("recorded and held", out.splitlines()[0])
-                self.assertIn("nothing was started: a wake would run it in a mode that asks for approval", out)
-                self.assertEqual(self.owed_texts()[-1], text)
-        self.assertEqual(len(self.owed_texts()), 3)
-        self.assertEqual(self.launched, [], "no claude call")
-
-    def test_a_fresh_fill_and_a_spawn_onto_its_alias_are_refused_and_record_nothing(self):
-        for argv in (("fill", "alpha", "a new task"), ("spawn", "alpha", "a new task")):
-            with self.subTest(argv=argv):
-                code, out = self.cli(*argv)
-                self.assertEqual(code, 4, out)
-                self.assertIn("its human", out)
+    def test_a_spawn_onto_its_alias_is_refused_and_records_nothing(self):
+        code, out = self.cli("spawn", "alpha", "a new task")
+        self.assertEqual(code, 4, out)
+        self.assertIn("alpha", out)
         self.assertEqual(self.owed_texts(), [])
         self.assertEqual(list(sminos.record_files()), [], "no seat made")
         self.assertEqual(self.launched, [])
@@ -1138,15 +1101,11 @@ class Verbs(Rig):
         sminos.forget_caches()
         return seat_id
 
-    def test_a_human_opened_session_with_a_seat_is_held_and_neither_filled_nor_spawned_onto(self):
+    def test_a_human_opened_session_with_a_seat_is_held_and_not_spawned_onto(self):
         self.seated()
-        for argv, code_wanted in ((("resume", "g/w", "go on"), 4), (("fill", "g/w", "go on", "--resume"), 4),
-                                  (("fill", "g/w", "fresh"), 4), (("send", "g/w", "a note"), 0),
-                                  (("send", "g/w", "a note", "--wait"), 4)):
-            with self.subTest(argv=argv):
-                code, out = self.cli(*argv)
-                self.assertEqual(code, code_wanted, out)
-                self.assertNotIn("Traceback", out)
+        code, out = self.cli("send", "--session", self.sid, "g/w", "a note")
+        self.assertEqual(code, 0, out)
+        self.assertIn("recorded and held", out)
         with mock.patch.dict(os.environ, {"PWD": self.root}):
             code, out = self.cli("spawn", "w", "fresh")
         self.assertEqual(code, 4, out)
@@ -1159,20 +1118,18 @@ class Verbs(Rig):
         self.assertTrue(self.owed_texts(), "what was recorded stays owed")
 
 
-    def test_a_name_send_refuses_as_ambiguous_resume_and_fill_refuse_too(self):
+    def test_a_session_bound_send_refuses_an_ambiguous_name(self):
         other, _ = self.session(name="alpha")
-        self.cli("seat", "add", "g", "alpha", "--session", other)   # a seat of the same alias beside it
+        self.seed_seat("alpha", other)   # a seat of the same alias beside it
         self.reconcile()
-        for argv in (("send", "alpha", "x"), ("resume", "alpha", "x"), ("fill", "alpha", "x", "--resume")):
-            with self.subTest(argv=argv):
-                code, out = self.cli(*argv)
-                self.assertEqual(code, 4, out)
-                self.assertIn("ambiguous", out)
+        code, out = self.cli("send", "--session", self.sid, "alpha", "x")
+        self.assertEqual(code, 4, out)
+        self.assertIn("ambiguous", out)
         self.assertEqual(self.launched, [])
 
     def test_a_refill_between_the_lookup_and_the_lock_does_not_take_the_bound_sessions_place(self):
         first, proc = self.session()
-        self.cli("seat", "add", "g", "w", "--session", first)
+        self.seed_seat("w", first)
         seat_id = sminos.load_seat(next(sminos.record_files()))["seat_id"]
         self.reconcile()
         self.end(proc)
@@ -1182,31 +1139,10 @@ class Verbs(Rig):
             got = real(q)
             sminos.meta_set(seat_id, {"current": str(uuidlib.uuid4())})
             return got
-        for argv in (("resume", "w#%s" % first[:8], "x"), ("fill", "w#%s" % first[:8], "x", "--resume")):
-            with self.subTest(argv=argv), mock.patch.object(sminos, "find_target", side_effect=refilled):
-                sminos.meta_set(seat_id, {"current": first})
-                code, out = self.cli(*argv)
-                self.assertEqual(code, 4, out)
-                self.assertIn("session %s left seat g/w" % first[:8], out)
-        self.assertEqual(self.launched, [])
-
-    def test_a_hold_found_under_the_lock_records_against_the_session_checked(self):
-        first, proc = self.session()
-        self.cli("seat", "add", "g", "w", "--session", first)
-        seat_id = sminos.load_seat(next(sminos.record_files()))["seat_id"]
-        self.reconcile()
-        self.end(proc)
-        real = sminos.find_target
-
-        def given_the_held_session(q):
-            got = real(q)
-            sminos.meta_set(seat_id, {"current": self.sid})   # an older copy seats the stopped human-opened one
-            return got
-        with mock.patch.object(sminos, "find_target", side_effect=given_the_held_session):
-            code, out = self.cli("resume", "g/w", "for whoever holds it")
+        with mock.patch.object(sminos, "find_target", side_effect=refilled):
+            code, out = self.cli("send", "--session", first, "w#%s" % first[:8], "x")
         self.assertEqual(code, 4, out)
-        self.assertIn("nothing was started", out)
-        self.assertEqual(self.owed_texts(), ["for whoever holds it"], "to the session the check found")
+        self.assertIn("session %s left seat g/w" % first[:8], out)
         self.assertEqual(self.launched, [])
 
 # ------------------------------------------------------------ questions closed while stopped
@@ -1261,7 +1197,7 @@ class Questions(Rig):
 
     def test_not_during_a_resumes_stop_and_relaunch(self):
         sid, _ = self.session()
-        self.cli("seat", "add", "g", "w", "--session", sid)
+        self.seed_seat("w", sid)
         seat_id = sminos.load_seat(next(sminos.record_files()))["seat_id"]
         self.asked(sid)
         self.stop_all()
@@ -1275,7 +1211,7 @@ class Questions(Rig):
 
     def test_a_retry_of_a_marked_stop_is_kept_out_by_the_resume_lock_and_checked_again(self):
         sid, proc = self.session()
-        self.cli("seat", "add", "g", "w", "--session", sid)
+        self.seed_seat("w", sid)
         seat_id = sminos.load_seat(next(sminos.record_files()))["seat_id"]
         self.reconcile()
         self.asked(sid)
@@ -1304,7 +1240,7 @@ class Questions(Rig):
         import threading
         sid, proc = self.session()
         self.transcript(sid, mode="auto")
-        self.cli("seat", "add", "g", "w", "--session", sid)
+        self.seed_seat("w", sid)
         seat_id = sminos.load_seat(next(sminos.record_files()))["seat_id"]
         self.reconcile()
         self.end(proc)
@@ -1329,7 +1265,7 @@ class Questions(Rig):
                     t = threading.Thread(target=sweep_hold)
                     t.start()
                     held.wait(5)
-                    code, out = self.cli("send", "g/w", "while the sweep decides")
+                    code, out = self.cli("send", "--session", sid, "g/w", "while the sweep decides")
                     release.set()
                     t.join(5)
                     self.assertNotIn("in flight", out)
@@ -1360,7 +1296,7 @@ class Questions(Rig):
         import threading
         sid, proc = self.session()
         self.transcript(sid, mode="auto")
-        self.cli("seat", "add", "g", "w", "--session", sid)
+        self.seed_seat("w", sid)
         seat_id = sminos.load_seat(next(sminos.record_files()))["seat_id"]
         self.reconcile()
         self.end(proc)
@@ -1403,7 +1339,7 @@ class Questions(Rig):
                         mock.patch.object(sminos, "claude_stop", return_value=None), \
                         mock.patch.object(sminos.fcntl, "flock", side_effect=flock), \
                         mock.patch.object(sminos, "SWEEP_WAIT", wait_s):
-                    code, out = self.cli("send", "g/w", "while the sweep lets go")
+                    code, out = self.cli("send", "--session", sid, "g/w", "while the sweep lets go")
                 if t:
                     t.join(5)
                 else:

@@ -3,8 +3,9 @@ import type { Engine } from 'claude-code/testing'
 import { describe, expect, mock, test, tier } from 'claude-code/testing'
 
 import type { RowKind } from '../../hooks/mods/to-human'
-import { FINAL_ANSWER, MESSAGE_TOOL } from '../../hooks/mods/message'
-import { LIST_FILE_ARGS, START_WAIT_MS, editorUrl, errorsIn, fileLinks, isRead, markdownBlocks, newView, parse, placeAll, placeArgs, placesIn, promptRow, readList, registerToHuman, reorder, runEnd, runStart, sessionPlaceArgs, unrequestedIn } from '../../hooks/mods/to-human'
+import { READ_KEY, REPLY_KEY } from '../../hooks/mods/inbox'
+import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED, RELAYED_COMPONENT, relayedText } from '../../hooks/mods/message'
+import { LIST_FILE_ARGS, START_WAIT_MS, editorUrl, errorsIn, fileLinks, isRead, markdownBlocks, newView, parse, placeAll, placeArgs, placesIn, PROMPT_DRAWN_MAX, failureOf, promptRow, readList, registerToHuman, reorder, runEnd, runStart, sessionPlaceArgs, sheetAnswerLine, unrequestedIn } from '../../hooks/mods/to-human'
 
 // The kit runs tests with the timer the hooks' declarations leave out.
 declare const setTimeout: (callback: (value?: unknown) => void, ms: number) => unknown
@@ -16,6 +17,55 @@ const beneath = <F extends (e: Record<string, unknown>) => Promise<unknown>>(cha
 
 /** Resolves after `ms` milliseconds of the kit's own timer. */
 const tick = (ms = 1) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * The question sheet's envelope as sminos's published set holds it
+ * (sminos/types/sheet/examples/terminal/envelope.txt): picks with a note and
+ * an image, a text alone answered across a stop, a subagent's question, two
+ * dismissals.
+ */
+const SHEET_ENVELOPE = [
+  '[sheet v1] The human answered questions on your sheet.',
+  'q7 "Which auth method should the login use?" → OAuth, Passkeys. Their text: "passkeys only on mobile"',
+  '[Image source: {HOME}/sheet/5eed0000-0000-4000-8000-0000000000e1/uploads/sketch.png]',
+  'q8 (asked 2026-11-23 14:02, answered 2026-11-23 16:40, while this session was stopped) "What should the empty state say?" → their text: "Nothing waiting for you."',
+  'q12 (from the subagent reviewer, a1b2c3, which has ended) "Ship the migration today?" → Yes.',
+  'Dismissed: q9, q11.',
+  '<sheet-delivery>{"v":1,"keys":["page-7f3a91c2","page-7f3a91c3","cli-20c41d07","page-7f3a91c4","page-7f3a91c5"],"answered":[{"id":"q7","revision":2,"picks":[1,2],"text":"passkeys only on mobile","images":["{HOME}/sheet/5eed0000-0000-4000-8000-0000000000e1/uploads/sketch.png"]},{"id":"q8","revision":1,"picks":[],"text":"Nothing waiting for you.","images":[]},{"id":"q12","revision":1,"picks":[1],"text":"","images":[]}],"dismissed":["q9","q11"]}</sheet-delivery>',
+].join('\n')
+/** A notice the sheet puts above an envelope at an idle prompt, a blank line after it. */
+const SHEET_NOTICE = '[sheet v1] Your earlier call (toolu_01) changed nothing; call again if you still need it.'
+/** The idle prompt sminos submits: the notices waiting, then the envelope. */
+const SHEET_IDLE = `${SHEET_NOTICE}\n\n${SHEET_ENVELOPE}`
+/**
+ * The idle prompt of a conversation that moved to a new session, as a probe
+ * recorded it (MAWS's spikes/protocol-probe/fixtures/uxwave/bg-move/): the
+ * sheet's start context, several lines, above the envelope.
+ */
+const SHEET_MOVED = [
+  '[sheet v1] Your question sheet, after this conversation moved to a new session.',
+  'Open: q1 (revision 1) "Probe" — "Which probe option should the session take?" Options: 1. Alpha; 2. Beta.',
+  'New ids continue from q2.',
+  '',
+  '[sheet v1] The human answered questions on your sheet.',
+  'q1 "Which probe option should the session take?" → Alpha.',
+  '<sheet-delivery>{"v":1,"keys":["cli-ec76823f07bf486a"],"answered":[{"id":"q1","revision":1,"picks":[1],"text":"","images":[]}],"dismissed":[]}</sheet-delivery>',
+].join('\n')
+/** What the engine puts after a plugin's prompt in the row it keeps. */
+const PLUGIN_FRAMING = "\n\nThis is how Claude Code surfaces a prompt a plugin submits between turns — it starts this turn in the user's place. Address the message above."
+/** What the report shows of `SHEET_ENVELOPE`. */
+const SHEET_LINE = [
+  '"Which auth method should the login use?" → OAuth, Passkeys — passkeys only on mobile (1 image)',
+  '"What should the empty state say?" → Nothing waiting for you.',
+  '"Ship the migration today?" → Yes',
+  'q9, q11 · Dismissed',
+].join('\n')
+
+/** An envelope of answers in the sheet's grammar: their prose lines, and their entries in its block. */
+function sheetEnvelope(prose: string[], answered: { id: string; picks: number[]; text: string; textCut?: true; textFile?: string; images?: string[] }[]): string {
+  const block = { v: 1, keys: answered.map((a) => `page-${a.id}0000`), answered: answered.map(({ images = [], ...a }) => ({ ...a, revision: 1, images })), dismissed: [] }
+  return ['[sheet v1] The human answered questions on your sheet.', ...prose, `<sheet-delivery>${JSON.stringify(block)}</sheet-delivery>`].join('\n')
+}
 
 /**
  * The view's hooks called as the engine would call them, over a start-up read
@@ -407,6 +457,25 @@ describe('transcript order', () => {
     expect(placesIn(stdout)).toEqual(['u1', 'h1', 'e1', 'u2'])
   })
 
+  test('line-numbered search output merges two-pass tool_use ids in line order and pairs flags regardless of key order', async () => {
+    const stdout = [
+      '1:"uuid":"u1"',
+      '1:"type":"tool_use","id":"call_std_second"',
+      '2:"uuid":"u2"',
+      '3:"isApiErrorMessage":true',
+      '3:"uuid":"e1"',
+      '4:"answeredWithoutRequest":true',
+      '4:"uuid":"h1"',
+      '5:"isApiErrorMessage":true',
+      '1:tool_use:call_reordered_first',
+      '1:tool_use:call_std_second',
+    ].join('\n')
+
+    expect(placesIn(stdout)).toEqual(['u1', 'call_reordered_first', 'call_std_second', 'u2', 'e1', 'h1'])
+    expect(errorsIn(stdout)).toEqual(['e1'])
+    expect(unrequestedIn(stdout)).toEqual(['h1'])
+  })
+
   test('drawn rows sort by their places; a row with none keeps its spot after them', async () => {
     const view = newView(() => true)
     view.order.push('c', 'unplaced', 'b', 'a')
@@ -553,6 +622,39 @@ describe('rows off the window', () => {
     expect(searches).toContainEqual(sessionPlaceArgs('s1', '/tmp/to-human-places.test'))
   })
 
+  test('at the foot, old hidden work waits for scrollback; the tail, fresh output and other surfaces do not', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    on('ui.render', (_, e) => ({ type: 'Text', children: [String((e.props as { text?: string }).text ?? e.component)] }))
+    const viewport = { columns: 100, rows: 12, isFullscreen: true }
+    const message = (requestId: string, text: string, surface: 'terminal' | 'desktop' = 'terminal') =>
+      $.ui.mount({ plugin: PLUGIN, surface, viewport, component: 'AssistantMessage', requestId, props: { text, isFirstOfReply: true } })
+    await message('first', '<message>First.</message>')
+    const head = await message('head', 'Old run.')
+    const inside = await message('inside', 'Old notes.')
+    const desktop = await message('inside', 'Old notes.', 'desktop')
+    await message('second', '<message>Second.</message>')
+    for (let i = 0; i < viewport.rows; i++) await message('row' + i, 'More notes.')
+    const tail = await message('tail', 'Latest notes.')
+    const props = {
+      hasSurvey: false, isWorking: false, isCollapsed: false, maxRows: 5, bodyColumns: 80,
+      scroll: { offset: 0, bodyRows: 5 }, view: { isScrolledBack: false },
+    }
+    const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', viewport, component: 'AbovePrompt', props })
+    await band.press({ key: 'to-human-mode' })
+    expect(await head.find({ type: 'Text', text: 'Old run.' })).toBeDefined()
+    expect(await inside.find({ type: 'Text', text: 'Old notes.' })).toBeUndefined()
+    expect(await desktop.find({ type: 'Text', text: 'Old notes.' })).toBeDefined()
+    expect(await tail.find({ type: 'Text', text: 'Latest notes.' })).toBeDefined()
+    const fresh = await message('fresh', 'Arrived during full view.')
+    expect(await fresh.find({ type: 'Text', text: 'Arrived during full view.' })).toBeDefined()
+    await band.redraw({ ...props, view: { isScrolledBack: true } })
+    expect(await inside.find({ type: 'Text', text: 'Old notes.' })).toBeDefined()
+    await band.press({ key: 'to-human-mode' })
+    expect(await head.find({ type: 'Button', text: 'working record' })).toBeDefined()
+    expect(await inside.find({ type: 'Text', text: 'Old notes.' })).toBeUndefined()
+  })
+
   // The kit's mounted rows do not say where the transcript scrolls, so the
   // hooks are called as the engine would call them.
   test("a fold brings the run's first row into view only when its top is out of the window, by the requestId it draws under", async () => {
@@ -693,6 +795,23 @@ describe('rows off the window', () => {
     expect(await row.find({ type: 'Text', text: 'Reading.' })).toBeDefined()
     expect(await row.find({ type: 'Button' })).toBeUndefined()
   })
+
+  test("a session whose only message is a subagent's relayed one folds from the start, that row not drawn", async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    on('ui.render', (_, e) => ({ type: 'Text', children: [String((e.props as { text?: string }).text ?? e.component)] }))
+    // The conversation's rows hold no mark; read by its name, the relayed notice is there.
+    on('session.messages', (_, e) =>
+      (e as { name?: string }).name === RELAYED
+        ? { value: [{ role: 'user', text: relayedText('Fix the parser', 'Log in.'), toolUses: [], uuid: 'r0', name: RELAYED }] }
+        : { value: [{ role: 'assistant', text: 'Reading.', toolUses: [] }] },
+    )
+    on('session.id', () => ({ value: 's1' }))
+    on('process.run', async () => ({ value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+    const row = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AssistantMessage', requestId: 'r1', props: { text: 'Reading.', isFirstOfReply: true } })
+
+    expect(await row.find({ type: 'Button' })).toBeDefined()
+  })
 })
 
 describe('promptRow', () => {
@@ -720,6 +839,66 @@ describe('promptRow', () => {
     expect(promptRow(failed('toolu_bash'), spawns)).toBe('record')
     expect(promptRow({ origin: { kind: 'task-notification' }, task: { id: 'a1', toolUseId: 'toolu_agent', status: 'completed' } }, spawns)).toBe('record')
     expect(promptRow({ origin: { kind: 'task-notification' }, task: { id: 'a1', toolUseId: 'toolu_agent', status: 'killed' } }, spawns)).toBe('record')
+  })
+
+  test('an agent\'s failure is known by its notice\'s words where its spawn never drew', async () => {
+    const notice = (text: string, status: string, toolUseId = 'toolu_unseen') => ({ origin: { kind: 'task-notification' as const }, text, task: { id: 'a1', toolUseId, status } })
+    const crashed = 'Agent "Execute P3-F, the finish child" failed: Agent terminated early due to an API error: API Error: 529 Overloaded'
+    // After a reload of the plugin, a resume or a fullscreen window, the view never drew the spawn.
+    expect(promptRow(notice(crashed, 'failed'))).toBe('marked')
+    expect(failureOf(notice(crashed, 'failed'))).toEqual({
+      title: 'Agent "Execute P3-F, the finish child" failed',
+      reason: 'Agent terminated early due to an API error: API Error: 529 Overloaded',
+    })
+    // A colon inside the agent's own name is not where the reason starts.
+    expect(failureOf(notice('Agent "P4-A3: the edit protocol" failed: Error: ACP session/prompt timed out after 1800s', 'failed'))).toEqual({
+      title: 'Agent "P4-A3: the edit protocol" failed',
+      reason: 'Error: ACP session/prompt timed out after 1800s',
+    })
+    // The engine's notice as a kept row holds it: the summary inside the notification.
+    const kept = `<task-notification>\n<task-id>a1</task-id>\n<tool-use-id>toolu_unseen</tool-use-id>\n<status>failed</status>\n<summary>${crashed}</summary>\n</task-notification>`
+    expect(failureOf(notice(kept, 'failed'))?.title).toBe('Agent "Execute P3-F, the finish child" failed')
+    // Work lost when the session before ended, whatever status the notice gives it.
+    const lost = 'Background agent "P4-A2 G2: slide/design provisional layer" didn\'t finish before the previous session ended'
+    expect(failureOf(notice(lost, 'stopped'))).toEqual({ title: lost })
+    // A background command's failure, a monitor's, and work someone stopped stay the model's business.
+    expect(promptRow(notice('Background command "Run the gates" failed with exit code 1', 'failed'))).toBe('record')
+    expect(promptRow(notice('Monitor "ci" script failed (exit 2)', 'failed'))).toBe('record')
+    expect(promptRow(notice('Agent "Audit 80 candidates" was stopped by user', 'killed'))).toBe('record')
+    expect(promptRow(notice('Agent "Audit 80 candidates" finished', 'completed'))).toBe('record')
+    expect(promptRow(notice('Background shell command didn\'t finish before the previous session ended', 'failed'))).toBe('record')
+  })
+
+  test('a thread sminos could not start stays in the report, and one that may not have started warns', async () => {
+    const delivery = (line: string) => ({ origin: { kind: 'plugin' as const, name: 'sminos' }, text: `[sminos chat doperpowers 224621e3:9 from agent-thread-spawn → @you]\n${line}` })
+    const refused = delivery('sminos: the thread "auth-fix" you asked for with SpawnThread was not started: the machine mini is read-only [sminos: thread request r-5f2a]')
+    expect(promptRow(refused)).toBe('marked')
+    expect(failureOf(refused)).toEqual({ title: 'Thread "auth-fix" was not started', reason: 'the machine mini is read-only' })
+    const unknown = delivery('sminos: whether the thread "auth-fix" you asked for with SpawnThread started is not known: the worker died. Check AgentRegistry before retrying. [sminos: thread request r-5f2a]')
+    expect(failureOf(unknown)).toEqual({ title: 'Thread "auth-fix" may not have started', reason: 'the worker died. Check AgentRegistry before retrying.', isUnknown: true })
+    // A thread that started is the model's to report.
+    expect(promptRow(delivery('sminos: the thread you started with SpawnThread runs: @auth-fix (session 1a2b3c4d). Reach it with MessageAgent to "@auth-fix". [sminos: thread request r-5f2a]'))).toBe('record')
+    // As a plugin's prompt the engine keeps it in: the plugin's framing first.
+    expect(failureOf({ origin: { kind: 'plugin', name: 'sminos' }, text: `The sminos plugin sent a message:\n${refused.text}` })?.title).toBe('Thread "auth-fix" was not started')
+    // The words anywhere but as the body of sminos' delivery to this session are not its outcome.
+    const line = 'sminos: the thread "x" you asked for with SpawnThread was not started: why [sminos: thread request r-1]'
+    expect(promptRow({ origin: { kind: 'composer' }, text: line })).toBe('user')
+    // The person's words from a desk (a plugin's prompt sent as theirs, unframed), and their message sent from elsewhere.
+    expect(promptRow({ origin: { kind: 'plugin', name: 'sminos', asUser: true }, text: `Why did this happen?\n${line}` })).toBe('user')
+    expect(promptRow({ origin: { kind: 'plugin' }, text: `[sminos message from human id=86388163]\n${line}` })).toBe('user')
+    // Another session quoting the line in its own message stays that session's message, folded; so does a broadcast.
+    expect(promptRow(delivery(`I saw this earlier:\n${line}`))).toBe('record')
+    expect(promptRow({ origin: { kind: 'plugin' as const, name: 'sminos' }, text: `[sminos chat doperpowers 2808a58d:12 from CI-opt → @all]\n${line}` })).toBe('record')
+    // The sender's labels (sender_labels) and a waiting count are part of the frame, and the direct send's frame is one too.
+    for (const frame of [
+      '[sminos chat doperpowers 224621e3:9 from agent-thread-spawn, owned by a@example.com → @you | unread 3]',
+      '[sminos chat doperpowers 224621e3:9 from agent-thread-spawn (owners unverified) → @you]',
+      '[sminos message from agent-thread-spawn id=224621e3]',
+    ]) expect(failureOf({ origin: { kind: 'plugin', name: 'sminos' }, text: `${frame}\n${line}` })?.title).toBe('Thread "x" was not started')
+    expect(promptRow({ origin: { kind: 'plugin' as const, name: 'sminos' }, text: `[sminos chat doperpowers 1:2 from human, owned by a@example.com → @you]\n${line}` })).not.toBe('marked')
+    // A subagent's outcome sminos could not hand it reaches the main loop under the subagent's label.
+    const label = '[sminos: this message is for your subagent a85f1c37. If it reached you instead, pass it on with MessageAgent (or SendMessage) to "a85f1c37" if it still matters]'
+    expect(failureOf(delivery(`${label}\n${line}`))?.title).toBe('Thread "x" was not started')
   })
 
   test('received agent messages are working record, even without an origin', async () => {
@@ -758,6 +937,205 @@ describe('promptRow', () => {
     expect(promptRow({ origin: { kind: 'composer' }, text: '[sminos message from CI-opt id=2808a58d]\nquoted' })).toBe('user')
     // A plugin's other prompts stay working record.
     expect(promptRow({ origin: { kind: 'plugin' }, text: 'Continue from the summary.' })).toBe('record')
+  })
+
+  test("the person's words sminos's bridge sends unframed are theirs; its wake is the run's", async () => {
+    // A desk's or MAWS's composer sends through the bridge with no frame, under sminos's origin and `asUser` (such
+    // a prompt read as record, so a run of working record crossed it and its summary stated what the words claimed).
+    const bridged = { kind: 'plugin' as const, name: 'sminos', asUser: true as const }
+    expect(promptRow({ origin: bridged, text: 'run echo hi, please' })).toBe('user')
+    expect(promptRow({ origin: bridged, text: '[sminos bridge]\nA message for you was added to the conversation after your turn was stopped.' })).toBe('record')
+    // Framed, it is still who the frame names.
+    expect(promptRow({ origin: bridged, text: '[sminos message from CI-opt id=2808a58d]\nCI-opt: the hold is granted.' })).toBe('record')
+    expect(promptRow({ origin: bridged, text: '[sminos message from human id=2808a58d]\nhi' })).toBe('user')
+    // Without `asUser`, a plugin's unframed prompt stays the model's business.
+    expect(promptRow({ origin: { kind: 'plugin', name: 'sminos' }, text: 'run echo hi, please' })).toBe('record')
+  })
+
+  test("the question sheet's answer at an idle prompt is mixed: the person's picks read, its envelope the run's", async () => {
+    const sminos = { kind: 'plugin' as const, name: 'sminos' }
+    for (const text of [SHEET_ENVELOPE, SHEET_IDLE, SHEET_MOVED, `The sminos plugin sent a message:\n${SHEET_IDLE}${PLUGIN_FRAMING}`]) {
+      expect(promptRow({ origin: sminos, text })).toBe('mixed')
+    }
+    // Typed or pasted at the prompt, it is the person's whole.
+    expect(promptRow({ origin: { kind: 'composer' }, text: SHEET_ENVELOPE })).toBe('user')
+    // Sent by another plugin, framed or as the row draws it, or a notice with no envelope under it, it is the record it was.
+    expect(promptRow({ origin: { kind: 'plugin', name: 'cua' }, text: `The cua plugin sent a message:\n${SHEET_ENVELOPE}` })).toBe('record')
+    expect(promptRow({ origin: { kind: 'plugin', name: 'cua' }, text: SHEET_ENVELOPE })).toBe('record')
+    expect(promptRow({ origin: { kind: 'plugin' }, text: SHEET_ENVELOPE })).toBe('record')
+    // sminos's bridge sends a person's words as theirs (`asUser`), which the sheet's idle route never does: an envelope it
+    // sends is the person's whole, as one typed at the prompt.
+    expect(promptRow({ origin: { ...sminos, asUser: true }, text: SHEET_ENVELOPE })).toBe('user')
+    expect(promptRow({ origin: sminos, text: SHEET_NOTICE })).toBe('record')
+    expect(promptRow({ origin: sminos, text: SHEET_ENVELOPE.replace('<sheet-delivery>{"v":1', '<sheet-delivery>{"v":2') })).toBe('record')
+    // The ask's async answer stays the person's.
+    expect(promptRow({ origin: sminos, text: 'The human responded to your async AskUserQuestion (call toolu_01): User has answered your questions: "Which?"="A".' })).toBe('user')
+  })
+})
+
+describe('sheetAnswerLine', () => {
+  test('each answer is its question, the labels picked and the note beside them; the dismissed are named by id', async () => {
+    expect(sheetAnswerLine(SHEET_ENVELOPE)).toBe(SHEET_LINE)
+    // The notices above the envelope, and the engine's framing of a kept row, are no words of the person's.
+    expect(sheetAnswerLine(SHEET_IDLE)).toBe(SHEET_LINE)
+    expect(sheetAnswerLine(`The sminos plugin sent a message:\n${SHEET_IDLE}${PLUGIN_FRAMING}`)).toBe(SHEET_LINE)
+  })
+
+  test("a moved conversation's context above the envelope is the sheet's, no words of the person's", async () => {
+    expect(sheetAnswerLine(SHEET_MOVED)).toBe('"Which probe option should the session…" → Alpha')
+    expect(sheetAnswerLine(`The sminos plugin sent a message:\n${SHEET_MOVED}${PLUGIN_FRAMING}`)).toBe('"Which probe option should the session…" → Alpha')
+  })
+
+  test("a head inside the moved context's labels is passed over for the envelope's own", async () => {
+    const moved = SHEET_MOVED.replace('Options: 1. Alpha; 2. Beta.', 'Options: 1. Alpha; 2. Beta\n\n[sheet v1] The human answered questions on your sheet. Or so.')
+    expect(sheetAnswerLine(moved)).toBe('"Which probe option should the session…" → Alpha')
+  })
+
+  test("a note that ends with the prose's own opening is the note, not a label", async () => {
+    const envelope = sheetEnvelope(['q2 "Q?" → Yes. Their text: "abc. Their text: "'], [{ id: 'q2', picks: [1], text: 'abc. Their text: ' }])
+    expect(sheetAnswerLine(envelope)).toBe('"Q?" → Yes — abc. Their text:')
+  })
+
+  test("a label's new line that opens with another answer's id stays in the label", async () => {
+    const envelope = sheetEnvelope(
+      ['q1 "When?" → Defer until', 'q2 is settled.', 'q2 "Which?" → Beta. Their text: "soon"'],
+      [
+        { id: 'q1', picks: [2], text: '' },
+        { id: 'q2', picks: [2], text: 'soon' },
+      ],
+    )
+    expect(sheetAnswerLine(envelope)).toBe('"When?" → Defer until q2 is settled\n"Which?" → Beta — soon')
+  })
+
+  test("a filed note is found by its file, whatever the label holds", async () => {
+    const file = `{HOME}/sheet/s1/texts/${'2'.repeat(64)}.txt`
+    const envelope = sheetEnvelope(
+      [`q6 "Q?" → Say. Their text: "hi". Their text, 3 characters, is in x. Their text, 20,000 characters, is in ${file} and begins: "${'c'.repeat(500)}…"`],
+      [{ id: 'q6', picks: [1], text: 'c'.repeat(500), textCut: true, textFile: file }],
+    )
+    expect(sheetAnswerLine(envelope)).toBe(`"Q?" → Say. Their text: "hi". Their text, 3 characters, is in x — ${'c'.repeat(500)}…`)
+  })
+
+  test('a question or a label that holds the prose\'s own marks still gives the labels picked, the question shown decoded', async () => {
+    const envelope = sheetEnvelope(
+      ['q3 "Ship \\"now\\" → or wait? Their text: \\"x\\"" → Now, then verify. Their text: "after the 5 p.m. freeze. Their text, 3 characters, is in"'],
+      [{ id: 'q3', picks: [2], text: 'after the 5 p.m. freeze. Their text, 3 characters, is in' }],
+    )
+    expect(sheetAnswerLine(envelope)).toBe('"Ship "now" → or wait? Their text: "x"" → Now, then verify — after the 5 p.m. freeze. Their text, 3 characters, is in')
+  })
+
+  test('a long text is shown as far as the block holds it; a filed one too, with or without picks', async () => {
+    const head = 'a'.repeat(500)
+    const file = (n: string) => `{HOME}/sheet/s1/texts/${n.repeat(64)}.txt`
+    const filed = sheetEnvelope(
+      [
+        `q1 "Q1?" → their text, 20,000 characters, is in ${file('0')} and begins: "${head}…"`,
+        `q2 "Q2?" → Yes. Their text, 20,000 characters, is in ${file('1')} and begins: "${head}…"`,
+        `q3 "Q3?" → No. Their text: "${'b'.repeat(600)}"`,
+      ],
+      [
+        { id: 'q1', picks: [], text: head, textCut: true, textFile: file('0') },
+        { id: 'q2', picks: [1], text: head, textCut: true, textFile: file('1') },
+        // Filed or not, by whether the envelope had room: this one had.
+        { id: 'q3', picks: [2], text: 'b'.repeat(500), textCut: true, textFile: file('3') },
+      ],
+    )
+    expect(sheetAnswerLine(filed)).toBe([`"Q1?" → ${head}…`, `"Q2?" → Yes — ${head}…`, `"Q3?" → No — ${'b'.repeat(500)}…`].join('\n'))
+  })
+
+  test('many answers stay within what the terminal draws of a prompt: notes cut shorter, then the rest counted', async () => {
+    const batch = (n: number) =>
+      sheetEnvelope(
+        Array.from({ length: n }, (_, i) => `q${i + 1} "Q?" → their text: "${'x'.repeat(600)}"`),
+        Array.from({ length: n }, (_, i) => ({ id: `q${i + 1}`, picks: [], text: 'x'.repeat(500), textCut: true as const })),
+      )
+    const thirty = sheetAnswerLine(batch(30)) ?? ''
+    expect(thirty.length).toBeLessThanOrEqual(PROMPT_DRAWN_MAX)
+    expect(thirty.split('\n')).toEqual(Array.from({ length: 30 }, () => `"Q?" → ${'x'.repeat(200)}…`))
+    const many = (sheetAnswerLine(batch(200)) ?? '').split('\n')
+    expect(many.join('\n').length).toBeLessThanOrEqual(PROMPT_DRAWN_MAX)
+    const counted = /^… and (\d+) more answers$/.exec(many.at(-1) ?? '')
+    expect(counted).not.toBeNull()
+    expect(many.length - 1 + Number(counted?.[1])).toBe(200)
+    expect(many[0]).toBe(`"Q?" → ${'x'.repeat(80)}…`)
+  })
+
+  test('a note is one line, its control characters out; images are counted', async () => {
+    const envelope = sheetEnvelope(
+      ['q4 "Q?" → their text: "one\\n\\ttwo\\u0007"', '[Image source: /s/a.png]', '[Image source: /s/b.png]'],
+      [{ id: 'q4', picks: [], text: 'one\n\ttwo\u0007', images: ['/s/a.png', '/s/b.png'] }],
+    )
+    expect(sheetAnswerLine(envelope)).toBe('"Q?" → one two (2 images)')
+  })
+
+  test('a dismissal alone is its fact; an envelope that says more follows reads as any other', async () => {
+    const dismissed = '[sheet v1] The human dismissed questions on your sheet; no answer will come for them.\nDismissed: q4.\n<sheet-delivery>{"v":1,"keys":["page-00000004"],"answered":[],"dismissed":["q4"]}</sheet-delivery>'
+    expect(sheetAnswerLine(dismissed)).toBe('q4 · Dismissed')
+    expect(sheetAnswerLine(SHEET_ENVELOPE.replace('on your sheet.', 'on your sheet. More follows.').replace('"dismissed":["q9","q11"]', '"dismissed":["q9","q11"],"more":true'))).toBe(SHEET_LINE)
+  })
+
+  test('an answer whose prose cannot be read names its picks by place, and its id for its question', async () => {
+    const envelope = sheetEnvelope(['q5 → Yes.'], [{ id: 'q5', picks: [1], text: '' }])
+    expect(sheetAnswerLine(envelope)).toBe('q5 → option 1')
+  })
+
+  test('a question past 40 code points is cut at the last space from the 24th on, else hard at the 40th', async () => {
+    const answered = (...ids: string[]) => ids.map((id) => ({ id, picks: [1], text: '' }))
+    const envelope = sheetEnvelope(
+      [
+        // Whole at 40 code points exactly.
+        `q1 "${'a bc'.repeat(10)}" → Yes.`,
+        // A space at the 37th code point is the last in range.
+        'q2 "Which approach should we take for the database migration?" → Yes.',
+        // The first space in range keeps 24 code points; none comes after it.
+        `q3 "abcdefghi jklmnopqrstuvw ${'w'.repeat(40)}" → Yes.`,
+        // A space only before the 24th: hard at the 40th.
+        `q4 "ab ${'x'.repeat(60)}" → Yes.`,
+        // Code points, not UTF-16 units.
+        `q5 "${'😀'.repeat(41)}" → Yes.`,
+        // A space right after the 40th code point ends the cut cleanly.
+        `q6 "${'x'.repeat(40)} ${'y'.repeat(9)}" → Yes.`,
+        // Runs of spaces count as one before the cut.
+        `q7 "Deploy?${' '.repeat(33)}Only after QA?" → Yes.`,
+      ],
+      answered('q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7'),
+    )
+    expect(sheetAnswerLine(envelope)?.split('\n')).toEqual([
+      `"${'a bc'.repeat(10)}" → Yes`,
+      '"Which approach should we take for the…" → Yes',
+      '"abcdefghi jklmnopqrstuvw…" → Yes',
+      `"ab ${'x'.repeat(37)}…" → Yes`,
+      `"${'😀'.repeat(40)}…" → Yes`,
+      `"${'x'.repeat(40)}…" → Yes`,
+      '"Deploy? Only after QA?" → Yes',
+    ])
+  })
+
+  test('a question is one line, its JSON read; an answer with no words says it was answered', async () => {
+    const envelope = sheetEnvelope(['q1 "Two\\nlines\\tand \\u00e9?" → their text: "x"', 'q2 "Anything?" → .'], [
+      { id: 'q1', picks: [], text: 'x' },
+      { id: 'q2', picks: [], text: '' },
+    ])
+    expect(sheetAnswerLine(envelope)).toBe('"Two lines and é?" → x\n"Anything?" answered')
+  })
+
+  test('an answer whose question cannot be read keeps its id, beside one whose question can', async () => {
+    const envelope = sheetEnvelope(
+      ['q1 → Yes.', 'q2 "Bad \\x escape" → Yes.', 'q3 "" → Yes.', 'q4 "Fine?" → Yes.'],
+      [
+        { id: 'q1', picks: [1], text: '' },
+        { id: 'q2', picks: [1], text: '' },
+        { id: 'q3', picks: [1], text: '' },
+        { id: 'q4', picks: [1], text: '' },
+      ],
+    )
+    expect(sheetAnswerLine(envelope)).toBe('q1 → option 1\nq2 → Yes\nq3 → Yes\n"Fine?" → Yes')
+  })
+
+  test('a text that is no envelope gives nothing', async () => {
+    for (const text of ['Continue from the summary.', SHEET_NOTICE, SHEET_ENVELOPE.slice(0, -1), `x\n${SHEET_ENVELOPE}`, SHEET_ENVELOPE.replace('"answered":[', '"answered":7,"x":[')]) {
+      expect(sheetAnswerLine(text)).toBeUndefined()
+    }
   })
 })
 
@@ -949,6 +1327,40 @@ describe('rows', () => {
     expect(await first.find({ type: 'Button', text: 'fold to report' })).toBeUndefined()
   })
 
+  test('an agent\'s failure draws in the report as its own row, though its spawn never drew', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    on('ui.render', (_, e) => ({
+      type: 'Text',
+      children: [String((e.props as { text?: string }).text ?? e.component)],
+    }))
+    const message = (requestId: string, text: string) =>
+      $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AssistantMessage', requestId, props: { text, isFirstOfReply: true } })
+    await message('m1', '<message>One.</message>')
+    const first = await message('u1', 'Working.')
+    const failed = await $.ui.mount({
+      plugin: PLUGIN,
+      surface: 'terminal',
+      component: 'UserMessage',
+      requestId: 'n1',
+      props: {
+        text: 'Agent "Resolve the merge" failed: Agent terminated early due to an API error: API Error: 529 Overloaded',
+        origin: { kind: 'task-notification' },
+        isExpanded: false,
+        task: { id: 'a1', toolUseId: 'toolu_unseen', status: 'failed' },
+      },
+    })
+    const second = await message('u2', 'Retrying.')
+
+    // The failure is the report's: a row of its own, not the engine's notice, and no button.
+    expect(await failed.find({ type: 'Text', text: 'Agent "Resolve the merge" failed' })).toBeDefined()
+    expect(await failed.find({ type: 'Text', text: 'Agent terminated early due to an API error: API Error: 529 Overloaded' })).toBeDefined()
+    expect(await failed.find({ type: 'Button' })).toBeUndefined()
+    // It ends the run before it, and the record after it opens a run of its own.
+    expect(await first.find({ type: 'Button', text: 'working record' })).toBeDefined()
+    expect(await second.find({ type: 'Button', text: 'working record' })).toBeDefined()
+  })
+
 })
 
 /**
@@ -1055,6 +1467,38 @@ describe('rows nothing keeps', () => {
     // The prompt kept into the turn is the person's and cuts the run, as it shows.
     expect(await typed.find({ type: 'Text', text: QUEUED })).toBeDefined()
     // A live run's button reads its newest call's line (folds.tsx): here a Bash call's, with no description.
+    expect((await second.find({ type: 'Button' }))?.text).toBe('› Bash')
+  })
+
+  test("a subagent's message relayed to main draws as a message headed by its task, and ends the run before it", async ($, on) => {
+    live(on)
+    const session = mock.session(on)
+    on('agent.list', () => ({ value: [{ id: 'agent-1', description: 'Fix the parser', type: 'general-purpose', kind: 'local_agent' }] }) as never)
+    const first = await turnStart($)
+    // The subagent's call, which the message mod keeps in main as a plugin's own notice (its id minted).
+    await $.tool.call({ tool: MESSAGE_TOOL, tool_use_id: 'toolu_s1', text: 'The **gh** login expired.', agentId: 'agent-1' } as never)
+    const notice = session.appended().find((row) => row.door === 'note')!
+    const text = relayedText('Fix the parser', 'The **gh** login expired.')
+    expect(notice.message).toMatchObject({ type: 'system', name: RELAYED, content: [{ type: 'text', text }] })
+    // The kit mounts the engine's components alone: the plugin's site is raised as the terminal raises it.
+    const props = { text, data: { from: 'Fix the parser', agentId: 'agent-1', type: 'general-purpose' } }
+    const drawn = JSON.stringify(await $.ui.render({ surface: 'terminal', plugin: PLUGIN, component: RELAYED_COMPONENT, requestId: `row:${notice.uuid}`, props } as never))
+    const second = await group($, 'grouped-b2', ['toolu_b2'])
+    await kept($, 'a2', [bashUse('toolu_b2')])
+
+    expect(drawn).toContain(JSON.stringify(' · from subagent "Fix the parser"'))
+    expect(drawn).toContain(JSON.stringify('The **gh** login expired.'))
+    // Its header is for an export and the engine's own line: the view draws the message alone; with unread tracking
+    // off by default (`ENABLE_INBOX_READS=0`), only the subagent `[ reply ]` button is drawn.
+    expect(drawn).not.toContain('From subagent')
+    expect(drawn.match(/"type":"Button"/g)).toHaveLength(1)
+    expect(drawn).not.toContain(JSON.stringify(`${READ_KEY}${notice.uuid}`))
+    expect(drawn).toContain(JSON.stringify(`${REPLY_KEY}${notice.uuid}`))
+    // The runs on each side are two, each with its button, past the next step's end too (which sets apart a drawn
+    // row nothing placed): the first closed by the message, its summary still to come (no model answers here), the
+    // second live, reading its call.
+    await result($, 'u2', 'toolu_b2')
+    expect((await first.find({ type: 'Button' }))?.text).toBe('› working record')
     expect((await second.find({ type: 'Button' }))?.text).toBe('› Bash')
   })
 
@@ -1594,7 +2038,9 @@ describe('failures', () => {
       props: { text, origin: { kind: 'task-notification' }, isExpanded: false, task: { id: 'a1', toolUseId: 'toolu_agent', status: 'failed' } },
     })
 
-    expect(await failure.find({ type: 'Text', text })).toBeDefined()
+    // The report's own row: what failed, and beneath it why.
+    expect(await failure.find({ type: 'Text', text: 'Agent "Review" failed' })).toBeDefined()
+    expect(await failure.find({ type: 'Text', text: 'Agent terminated early due to an API error: terminated' })).toBeDefined()
   })
 
   test('a spawned agent\'s failure notification stays in the report, a failed command\'s does not', async ($, on) => {
@@ -1620,7 +2066,8 @@ describe('failures', () => {
     const agent = await notification('n1', 'Agent "Review" failed: Agent terminated early due to an API error: terminated', 'toolu_agent')
     const shell = await notification('n2', 'Background command "npm test" failed with exit code 1', 'toolu_bash')
 
-    expect(await agent.find({ type: 'Text', text: 'Agent "Review" failed: Agent terminated early due to an API error: terminated' })).toBeDefined()
+    expect(await agent.find({ type: 'Text', text: 'Agent "Review" failed' })).toBeDefined()
+    expect(await agent.find({ type: 'Text', text: 'Agent terminated early due to an API error: terminated' })).toBeDefined()
     expect(await shell.find({ type: 'Text', text: 'Background command "npm test" failed with exit code 1' })).toBeUndefined()
   })
 })
@@ -1651,6 +2098,67 @@ describe('mixed', () => {
     await mixed.press({ key: 'to-human-toggle' })
     expect(await record.find({ type: 'Button', text: 'fold to report' })).toBeDefined()
     expect(await mixed.find({ type: 'Button', text: 'fold to report' })).toBeUndefined()
+  })
+
+  test("the sheet's answer at an idle prompt shows the person's picks and note; its envelope opens the run after it", async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    on('ui.render', (_, e) => ({
+      type: 'Text',
+      children: [String((e.props as { text?: string }).text ?? e.component)],
+    }))
+    const message = (requestId: string, text: string) =>
+      $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AssistantMessage', requestId, props: { text, isFirstOfReply: true } })
+    const prompt = (requestId: string, text: string, origin: Record<string, unknown>) =>
+      $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'UserMessage', requestId, props: { text, origin, isExpanded: false } as never })
+    await message('m1', '<message>Two questions are on the sheet.</message>')
+    const answer = await prompt('p1', SHEET_IDLE, { kind: 'plugin', name: 'sminos' })
+    const record = await message('r1', 'Reading the answers.')
+    const after = await message('m2', '<message>Going with OAuth.</message>')
+
+    // Folded: the person's words, and the one button of the envelope and the record after it.
+    expect(await answer.find({ type: 'Text', text: SHEET_LINE })).toBeDefined()
+    expect(await answer.find({ type: 'Text', text: SHEET_IDLE })).toBeUndefined()
+    expect(await answer.find({ type: 'Button', text: 'working record' })).toBeDefined()
+    expect(await record.find({ type: 'Button' })).toBeUndefined()
+    expect(await record.find({ type: 'Text', text: 'Reading the answers.' })).toBeUndefined()
+    expect(await after.find({ type: 'Button' })).toBeUndefined()
+
+    // Unfolded: the envelope whole, as the engine draws it, and the run's end under its last row.
+    await answer.press({ key: 'to-human-toggle' })
+    expect(await answer.find({ type: 'Text', text: SHEET_IDLE })).toBeDefined()
+    expect(await answer.find({ type: 'Button', text: 'fold to report' })).toBeUndefined()
+    expect(await record.find({ type: 'Text', text: 'Reading the answers.' })).toBeDefined()
+    expect(await record.find({ type: 'Button', text: 'fold to report' })).toBeDefined()
+
+    // The ask's async answer still draws whole as the person's; another plugin prompt still folds.
+    const ask = 'The human responded to your async AskUserQuestion (call toolu_01): User has answered your questions: "Which?"="A". Notes: prefer B'
+    const asked = await prompt('p2', ask, { kind: 'plugin', name: 'sminos' })
+    const other = await prompt('p3', 'Continue from the summary.', { kind: 'plugin', name: 'doperpowers' })
+    expect(await asked.find({ type: 'Text', text: ask })).toBeDefined()
+    expect(await asked.find({ type: 'Button' })).toBeUndefined()
+    expect(await other.find({ type: 'Text', text: 'Continue from the summary.' })).toBeUndefined()
+    expect(await other.find({ type: 'Button', text: 'working record' })).toBeDefined()
+  })
+
+  test('a sheet answer whose run is its envelope alone folds to report under itself', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    on('ui.render', (_, e) => ({
+      type: 'Text',
+      children: [String((e.props as { text?: string }).text ?? e.component)],
+    }))
+    const message = (requestId: string, text: string) =>
+      $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AssistantMessage', requestId, props: { text, isFirstOfReply: true } })
+    await message('m1', '<message>Asked.</message>')
+    const answer = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'UserMessage', requestId: 'p1', props: { text: SHEET_ENVELOPE, origin: { kind: 'plugin', name: 'sminos' }, isExpanded: false } as never })
+    await message('m2', '<message>Noted.</message>')
+
+    await answer.press({ key: 'to-human-toggle' })
+    expect(await answer.find({ type: 'Text', text: SHEET_ENVELOPE })).toBeDefined()
+    expect(await answer.find({ type: 'Button', text: 'fold to report' })).toBeDefined()
+    await answer.press({ key: 'to-human-toggle' })
+    expect(await answer.find({ type: 'Text', text: SHEET_LINE })).toBeDefined()
   })
 })
 
@@ -2398,5 +2906,194 @@ describe('the message tool', () => {
 
     expect(await isBlank(made)).toBe(true)
     expect(await after.find({ type: 'Button', text: 'working record' })).toBeDefined()
+  })
+
+  test('a standalone thinking ToolGroup (empty calls, collapsed-<uuid>) stays folded after judgeUnkept while a subagent one stays apart', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    engineDrawing(on)
+    const mainThought = '09cea152-c73a-4701-a588-e83641a66994'
+    const subThought = '2b0f9880-2da6-4053-b117-f76d89d8c1da'
+    const transcript = [
+      '1:"uuid":"m1"',
+      `2:"uuid":"${mainThought}"`,
+      '3:"uuid":"r1"',
+    ].join('\n')
+    on('process.run', listing(transcript))
+    on('classic.SessionStart', () => ({}))
+    on('turn.complete', () => ({ text: '' }))
+    await $.classic.SessionStart({ source: 'resume', transcript_path: '/t.jsonl' })
+
+    await message($, 'm1', '<message>Starting.</message>')
+    const thought = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${mainThought}`,
+      props: { calls: [], isExpanded: false, isActive: false, isCallsOnly: true },
+    } as never)
+    const sub = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${subThought}`,
+      props: { calls: [], isExpanded: false, isActive: false, isCallsOnly: true },
+    } as never)
+
+    await $.turn.complete({ turnId: 't1', answer: '', durationMs: 1, isAborted: false, reason: 'answer' })
+
+    // Main's thinking row resolved through collapsed-<uuid> to its transcript place and stayed folded.
+    expect(await thought.find({ type: 'Button', text: 'working record' })).toBeDefined()
+    expect(await thought.find({ type: 'Text', text: 'ToolGroup' })).toBeUndefined()
+    // The subagent's thinking row has no place in main and draws apart (raw).
+    expect(await sub.find({ type: 'Text', text: 'ToolGroup' })).toBeDefined()
+    expect(await sub.find({ type: 'Button', text: 'working record' })).toBeUndefined()
+  })
+
+  test('an empty-calls ToolGroup that later gains a call drops its old thinking id instead of stealing the fold button', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    engineDrawing(on)
+    const thoughtUuid = 'a94b6c15-774d-45c8-8edc-fa7ac3352616'
+    const transcript = [
+      '1:"uuid":"m1"',
+      `2:"uuid":"${thoughtUuid}"`,
+      '3:"uuid":"u_call"',
+      '3:tool_use:call_read_1',
+    ].join('\n')
+    on('process.run', listing(transcript))
+    on('classic.SessionStart', () => ({}))
+    await $.classic.SessionStart({ source: 'resume', transcript_path: '/t.jsonl' })
+
+    await message($, 'm1', '<message>Starting.</message>')
+    const group = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${thoughtUuid}`,
+      props: { calls: [], isExpanded: false, isActive: true, isCallsOnly: true },
+    } as never)
+    expect(await group.find({ type: 'Button', text: 'working record' })).toBeDefined()
+
+    // Same ToolGroup mount now includes a Read call under the same requestId.
+    await group.redraw({
+      calls: [{ tool_use_id: 'call_read_1', tool: 'Read', input: { file_path: '/a.ts' } }],
+      isExpanded: false,
+      isActive: false,
+      isCallsOnly: true,
+    } as never)
+
+    expect(await group.find({ type: 'Button', text: 'working record' })).toBeDefined()
+    expect(await group.find({ type: 'Text', text: 'ToolGroup' })).toBeUndefined()
+  })
+
+  test('a ToolGroup whose message call leaves and becomes empty-calls releases the message and keeps the thought folded', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    engineDrawing(on)
+    const thoughtUuid = '66da224d-b5bb-4236-a7c4-a06def61bb95'
+    const transcript = [
+      '1:"uuid":"m0"',
+      `2:"uuid":"${thoughtUuid}"`,
+      '3:"uuid":"u_msg"',
+      '3:tool_use:call_msg_1',
+    ].join('\n')
+    on('process.run', listing(transcript))
+    on('classic.SessionStart', () => ({}))
+    on('turn.complete', () => ({ text: '' }))
+    await $.classic.SessionStart({ source: 'resume', transcript_path: '/t.jsonl' })
+
+    await message($, 'm0', '<message>Starting.</message>')
+    const group = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${thoughtUuid}`,
+      props: {
+        calls: [{ tool_use_id: 'call_msg_1', tool: MESSAGE_TOOL, input: { text: 'Merged.' } }],
+        isExpanded: false,
+        isActive: false,
+        isCallsOnly: true,
+      },
+    } as never)
+    // Message leaves the ToolGroup on the next frame, leaving the thinking row alone in the group.
+    await group.redraw({ calls: [], isExpanded: false, isActive: false, isCallsOnly: true } as never)
+    const msgCall = await callRow($, 'call_msg_1', { input: { text: 'Merged.' }, output: 'sent' })
+    await $.turn.complete({ turnId: 't1', answer: '', durationMs: 1, isAborted: false, reason: 'answer' })
+
+    expect(await group.find({ type: 'Button', text: 'working record' })).toBeDefined()
+    expect(await group.find({ type: 'Text', text: 'ToolGroup' })).toBeUndefined()
+    expect(await msgCall.find({ type: 'Text', text: '● message' })).toBeDefined()
+  })
+
+  test('a ToolGroup round-tripping from empty to a call and back to empty does not cycle heldBy when toggled', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    engineDrawing(on)
+    const thoughtUuid = '11111111-2222-3333-4444-555555555555'
+    const transcript = [
+      '1:"uuid":"m1"',
+      `2:"uuid":"${thoughtUuid}"`,
+      '3:"uuid":"u_call"',
+      '3:"type":"tool_use","id":"call_roundtrip_1"',
+    ].join('\n')
+    on('process.run', listing(transcript))
+    on('classic.SessionStart', () => ({}))
+    await $.classic.SessionStart({ source: 'resume', transcript_path: '/t.jsonl' })
+
+    await message($, 'm1', '<message>Starting.</message>')
+    const group = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${thoughtUuid}`,
+      props: { calls: [], isExpanded: false, isActive: true, isCallsOnly: true },
+    } as never)
+    // Gains a call (group:<thought> -> group:call_roundtrip_1)
+    await group.redraw({
+      calls: [{ tool_use_id: 'call_roundtrip_1', tool: 'Read', input: {} }],
+      isExpanded: false,
+      isActive: true,
+      isCallsOnly: true,
+    } as never)
+    // Returns to empty (group:call_roundtrip_1 -> group:<thought>)
+    await group.redraw({
+      calls: [],
+      isExpanded: false,
+      isActive: false,
+      isCallsOnly: true,
+    } as never)
+
+    // Pressing toggle after the round trip must resolve without hanging and unfold/fold cleanly.
+    await group.press({ key: 'to-human-toggle' })
+    expect(await group.find({ type: 'Text', text: 'ToolGroup' })).toBeDefined()
+    expect(await group.find({ type: 'Button', text: 'fold to report' })).toBeDefined()
+    await group.press({ key: 'to-human-toggle' })
+    expect(await group.find({ type: 'Button', text: 'working record' })).toBeDefined()
+  })
+
+  test('a stale ToolGroup request redrawing as empty does not drop another request that took over its call', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    engineDrawing(on)
+    const thoughtA = 'aaaaaaaa-1111-2222-3333-444444444444'
+    const thoughtB = 'bbbbbbbb-1111-2222-3333-444444444444'
+    const transcript = [
+      '1:"uuid":"m1"',
+      `2:"uuid":"${thoughtB}"`,
+      '3:"uuid":"u_call"',
+      '3:"type":"tool_use","id":"call_shared_x"',
+      '4:"uuid":"m2"',
+      `5:"uuid":"${thoughtA}"`,
+    ].join('\n')
+    on('process.run', listing(transcript))
+    on('classic.SessionStart', () => ({}))
+    await $.classic.SessionStart({ source: 'resume', transcript_path: '/t.jsonl' })
+
+    await message($, 'm1', '<message>Starting.</message>')
+    const reqA = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${thoughtA}`,
+      props: { calls: [{ tool_use_id: 'call_shared_x', tool: 'Read', input: {} }], isExpanded: false, isActive: false, isCallsOnly: true },
+    } as never)
+    // Request B takes over call_shared_x and the user unfolds B's run.
+    const reqB = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${thoughtB}`,
+      props: { calls: [{ tool_use_id: 'call_shared_x', tool: 'Read', input: {} }], isExpanded: false, isActive: false, isCallsOnly: true },
+    } as never)
+    await message($, 'm2', '<message>Next.</message>')
+    await reqB.press({ key: 'to-human-toggle' })
+    expect(await reqB.find({ type: 'Text', text: 'ToolGroup' })).toBeDefined()
+
+    // Request A redraws as empty (collapsed-thoughtA). It must NOT drop reqB's group:call_shared_x!
+    await reqA.redraw({ calls: [], isExpanded: false, isActive: false, isCallsOnly: true } as never)
+
+    expect(await reqB.find({ type: 'Text', text: 'ToolGroup' })).toBeDefined()
+    expect(await reqB.find({ type: 'Button', text: 'fold to report' })).toBeDefined()
+    expect(await reqA.find({ type: 'Button', text: 'working record' })).toBeDefined()
   })
 })

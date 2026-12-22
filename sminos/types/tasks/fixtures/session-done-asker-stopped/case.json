@@ -1,0 +1,18 @@
+{
+ "argv": [
+  "task",
+  "done",
+  "t1",
+  "--note",
+  "ran the migration"
+ ],
+ "covers": "a session's done of a blocking task whose asker no process holds and that is a member of no project: the outcome made, its wake true and its send null (told at the next start), nothing sent; the closer a member of nothing, its alias and project null",
+ "exit": 0,
+ "name": "session-done-asker-stopped",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a2",
+ "stderr": "",
+ "stdin": null,
+ "stdout": "t1 done\n",
+ "world": null
+}

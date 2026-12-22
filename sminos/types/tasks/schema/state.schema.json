@@ -73,6 +73,13 @@
     "at": {
      "$ref": "#/$defs/time"
     },
+    "by": {
+     "$ref": "#/$defs/closer"
+    },
+    "dismissed": {
+     "const": true,
+     "type": "boolean"
+    },
     "how": {
      "enum": [
       "done",
@@ -95,6 +102,50 @@
     "seq",
     "at",
     "text"
+   ],
+   "type": "object"
+  },
+  "closer": {
+   "properties": {
+    "alias": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "project": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "session": {
+     "$ref": "#/$defs/uuid"
+    },
+    "thread": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/uuid"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "thread",
+    "session",
+    "alias",
+    "project"
    ],
    "type": "object"
   },
@@ -147,6 +198,14 @@
     "files": {
      "items": {
       "$ref": "#/$defs/file"
+     },
+     "maxItems": 8,
+     "minItems": 1,
+     "type": "array"
+    },
+    "links": {
+     "items": {
+      "$ref": "#/$defs/link"
      },
      "maxItems": 8,
      "minItems": 1,
@@ -264,10 +323,63 @@
    ],
    "type": "object"
   },
+  "link": {
+   "properties": {
+    "at": {
+     "$ref": "#/$defs/time"
+    },
+    "bytes": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "id": {
+     "pattern": "^[0-9a-f]{64}$",
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "image/png",
+      "image/jpeg",
+      "image/gif",
+      "image/webp",
+      "video/quicktime",
+      "video/mp4",
+      "video/webm",
+      "text/plain",
+      "application/octet-stream"
+     ],
+     "type": "string"
+    },
+    "path": {
+     "maxLength": 1024,
+     "minLength": 1,
+     "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]+$",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path",
+    "id",
+    "kind",
+    "bytes",
+    "at"
+   ],
+   "type": "object"
+  },
   "outcome": {
    "properties": {
     "at": {
      "$ref": "#/$defs/time"
+    },
+    "by": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/closer"
+      },
+      {
+       "type": "null"
+      }
+     ]
     },
     "deferred": {
      "oneOf": [
@@ -465,6 +577,22 @@
       "at": {
        "$ref": "#/$defs/time"
       },
+      "event": {
+       "properties": {
+        "seq": {
+         "minimum": 1,
+         "type": "integer"
+        },
+        "writer": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "writer",
+        "seq"
+       ],
+       "type": "object"
+      },
       "how": {
        "enum": [
         "tell",
@@ -575,6 +703,12 @@
       }
      ]
     },
+    "closings": {
+     "items": {
+      "$ref": "#/$defs/closed"
+     },
+     "type": "array"
+    },
     "comments": {
      "items": {
       "$ref": "#/$defs/comment"
@@ -615,6 +749,14 @@
     },
     "id": {
      "$ref": "#/$defs/taskId"
+    },
+    "links": {
+     "items": {
+      "$ref": "#/$defs/link"
+     },
+     "maxItems": 20,
+     "minItems": 1,
+     "type": "array"
     },
     "outcomes": {
      "items": {
@@ -1034,6 +1176,47 @@
      "additionalProperties": false,
      "properties": {
       "act": {
+       "const": "dismiss",
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "revision": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "state": {
+       "const": "done",
+       "type": "string"
+      },
+      "task": {
+       "$ref": "#/$defs/taskId"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "applied",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "task",
+      "revision",
+      "state"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
        "enum": [
         "reopen",
         "undefer"
@@ -1127,7 +1310,10 @@
      "additionalProperties": false,
      "properties": {
       "act": {
-       "const": "defer",
+       "enum": [
+        "defer",
+        "dismiss"
+       ],
        "type": "string"
       },
       "key": {
@@ -1265,7 +1451,8 @@
       "act": {
        "enum": [
         "defer",
-        "undefer"
+        "undefer",
+        "dismiss"
        ],
        "type": "string"
       },
@@ -1320,7 +1507,8 @@
         "tell",
         "reopen",
         "defer",
-        "undefer"
+        "undefer",
+        "dismiss"
        ],
        "type": "string"
       },
@@ -1361,7 +1549,8 @@
         "tell",
         "reopen",
         "defer",
-        "undefer"
+        "undefer",
+        "dismiss"
        ],
        "type": "string"
       },

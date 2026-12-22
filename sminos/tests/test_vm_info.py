@@ -22,14 +22,14 @@ docs/doperpowers/plans/2026-11-23-sminos-environments-en-g2.md, Interfaces
 
 Hermetic: test_threads.Machine's temporary HOME and SMINOS_HOME, and the
 suite's stand-in for devcloud (devcloud_standin.py); the driver's module
-is imported, never run, under a Python devcloud accepts (test_on's
-devcloud_python), and skipped where there is none.
+is imported, never run, under a Python devcloud accepts (devcloud_python), and skipped where there is none.
 Run: python3 -B sminos/tests/test_vm_info.py
 """
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -39,7 +39,19 @@ from unittest import mock
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 
-from test_on import DEVCLOUD, devcloud_python  # noqa: E402
+DEVCLOUD = os.path.join(os.path.dirname(os.path.dirname(HERE)), "devcloud")
+
+
+def devcloud_python():
+    """A Python devcloud runs under (3.11 or later, found as devcloud/bin/devcloud finds one), or None."""
+    if sys.version_info >= (3, 11):
+        return sys.executable
+    for name in ("python3.14", "python3.13", "python3.12", "python3.11", "python3"):
+        found = shutil.which(name)
+        if found and subprocess.run([found, "-c", "import sys; sys.exit(sys.version_info < (3, 11))"],
+                                    capture_output=True).returncode == 0:
+            return found
+    return None
 from test_threads import Machine, sminos, threads  # noqa: E402
 from test_threads_owner import launcher  # noqa: E402
 

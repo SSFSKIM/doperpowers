@@ -262,6 +262,7 @@ def _finish_lock(thread_id, deadline=None):
 
 
 _FILES = {}   # path → ((st_ino, st_size, st_mtime_ns), the record read there)
+_HUMAN = {}   # a store's directory → (its stat key, [the records its files held, as _held_at holds them])
 
 
 def _valid(rec):
@@ -270,14 +271,29 @@ def _valid(rec):
             and isinstance(rec.get("sessions"), list) and all(isinstance(s, str) for s in rec["sessions"]))
 
 
-def _human_at(path):
-    """A human-opened record as its file holds it, read again only once it
-    changed (records are written by atomic replace); None for a file that
-    is no record."""
+def _json_copy(v):
+    """A value json.load made, copied whole: what copy.deepcopy gives for
+    one (dicts, lists and immutable scalars alone), at a fifth of its cost."""
+    t = type(v)
+    if t is dict:
+        return {k: _json_copy(x) for k, x in v.items()}
+    if t is list:
+        return [_json_copy(x) for x in v]
+    return v
+
+
+def _held_at(path, failed=None):
+    """The record _human_at returns, as the cache holds it: never handed out
+    uncopied. A file that cannot be stated or opened (but for one gone) is
+    None and kept nowhere, so it is read again at the next call, and its
+    path is appended to `failed`; one that holds no record is kept as
+    None until it changes."""
     try:
         st = os.stat(path)
-    except OSError:
+    except OSError as e:
         _FILES.pop(path, None)
+        if failed is not None and not isinstance(e, FileNotFoundError):
+            failed.append(path)
         return None
     key = (st.st_ino, st.st_size, st.st_mtime_ns)
     held = _FILES.get(path)
@@ -285,19 +301,35 @@ def _human_at(path):
         try:
             with open(path, encoding="utf-8") as f:
                 rec = json.load(f)
-        except (OSError, ValueError):
+        except ValueError:
             rec = None
+        except OSError as e:
+            _FILES.pop(path, None)
+            if failed is not None and not isinstance(e, FileNotFoundError):
+                failed.append(path)
+            return None
         held = _FILES[path] = (key, rec if _valid(rec) else None)
-    return copy.deepcopy(held[1]) if held[1] is not None else None
+    return held[1]
+
+
+def _human_at(path):
+    """A human-opened record as its file holds it, read again only once it
+    changed (records are written by atomic replace); None for a file that
+    is no record. A copy of its own on every call."""
+    rec = _held_at(path)
+    return _json_copy(rec) if rec is not None else None
+
+
+def _record_paths(d):
+    """The record files of a store's directory; OSError as listdir raises it."""
+    return [os.path.join(d, n) for n in sorted(os.listdir(d)) if n.endswith(".json") and _ID_RE.fullmatch(n[:-5])]
 
 
 def _human_files(aside=False):
-    d = aside_dir() if aside else store_dir()
     try:
-        names = os.listdir(d)
+        return _record_paths(aside_dir() if aside else store_dir())
     except OSError:
         return []
-    return [os.path.join(d, n) for n in sorted(names) if n.endswith(".json") and _ID_RE.fullmatch(n[:-5])]
 
 
 def store_key():
@@ -379,7 +411,51 @@ def _seat_threads():
 
 
 def _human_threads(aside=False):
-    return [r for r in (_human_at(p) for p in _human_files(aside)) if r is not None]
+    """The records of a store, each a copy of its own (_human_held's)."""
+    return [_json_copy(r) for r in _human_held(aside)]
+
+
+def human_threads_read():
+    """The live store's records as the cache holds them, uncopied: for a
+    reader that changes none of them (a reconciliation's look, every full
+    turn: copying 166 records each time was most of a full turn's CPU at
+    fleet scale, the events spec's M8). Never change one: the next reader
+    would read the change as the store's."""
+    return _human_held(False)
+
+
+def _human_held(aside=False):
+    """The records of a store, as the cache holds them. Read file by file
+    again only once the store's directory moved (a record goes in or out,
+    or is written, by a rename there), and not kept while it may still move
+    (RACY_NS, as _aside_index): every project's reconciliation asks for the
+    live store at every tick of the daemon and the uplink, and it holds a
+    record for every thread its human opened and has not ended (166 on the
+    MacBook, 2026-12-13), where a stat and a copy.deepcopy each were most of
+    an idle `daemon run`'s CPU. A read that failed (the listing, or a
+    record's stat or open) is kept by neither cache: the next call reads
+    again, rather than miss a thread until the directory moves."""
+    d = aside_dir() if aside else store_dir()
+    before = time.time_ns()
+    try:
+        st = os.stat(d)
+    except OSError:
+        _HUMAN.pop(d, None)
+        return []
+    key = (st.st_ino, st.st_mtime_ns)
+    held = _HUMAN.get(d)
+    if held is None or held[0] != key:
+        failed = []
+        try:
+            paths = _record_paths(d)
+        except OSError:
+            paths, failed = [], [d]
+        held = (key, [r for r in (_held_at(p, failed) for p in paths) if r is not None])
+        if not failed and before - st.st_mtime_ns >= RACY_NS:
+            _HUMAN[d] = held
+        else:
+            _HUMAN.pop(d, None)
+    return held[1]
 
 
 def human_threads():
@@ -399,12 +475,48 @@ def open_threads(human=None, seats=None):
 def all_threads(ended=False):
     """This machine's threads of both stores; those set aside (ended
     threads its human opened) only on request. A record both live and set
-    aside (an end or a return cut between its two writes) is the live one."""
-    live = _seat_threads() + _human_threads()
+    aside (an end or a return cut between its two writes) is the live one.
+    Each a copy of its own, the live ones from _live_threads."""
+    live = [_json_copy(t) for t in _live_threads()]
     if not ended:
         return live
     have = {t["thread"] for t in live}
     return live + [t for t in _human_threads(aside=True) if t["thread"] not in have]
+
+
+_LIVE_THREADS = []   # [the stat key of the directories the live records move with, [those records]]
+
+
+def _live_threads(fresh=False):
+    """The live stores' records in all_threads' order (seats first), one
+    list shared by every caller: read it, never change it. Read whole again
+    only once a directory their files are renamed into moved — the thread
+    store, the root the seats are in, the session records (a seat's lane:
+    _is_thread) — and not kept while one may still move (RACY_NS), after a
+    read of the store that failed (_human_threads keeps none then), or past
+    this process's own writes (_forget_live). The daemon asks it several
+    times a fact (a stamp, a lookup, the sweep); reading every seat and its
+    session's record each time was most of a busy/idle flip's cost.
+    `fresh`: read from the stores now, nothing kept."""
+    if fresh:
+        return _seat_threads() + _human_held()   # read, never changed, as the kept list (its callers copy)
+    before = time.time_ns()
+    dirs = (store_dir(), sminos.root(), sminos.records_module().records_dir())
+    stats = []
+    for d in dirs:
+        try:
+            stats.append(os.stat(d))
+        except OSError:
+            stats.append(None)
+    key = tuple((x.st_ino, x.st_mtime_ns) if x else None for x in stats)
+    if _LIVE_THREADS and _LIVE_THREADS[0] == key:
+        return _LIVE_THREADS[1]
+    live = _seat_threads() + _human_held()
+    human = _HUMAN.get(dirs[0])
+    newest = max((x.st_mtime_ns for x in stats if x), default=0)
+    kept = (stats[0] is None or (human is not None and human[0] == key[0])) and before - newest >= RACY_NS
+    _LIVE_THREADS[:] = [key, live] if kept else []
+    return live
 
 
 def get(thread_id):
@@ -508,7 +620,7 @@ def _aside_holding(session, live):
     return out
 
 
-def thread_of(session, ended=True):
+def thread_of(session, ended=True, fresh=False):
     """The record of the thread `session` is in, or None: in this order, the
     thread whose open entry makes the session its current one; the thread
     whose current session it is, one its human opened (set aside or not)
@@ -518,11 +630,14 @@ def thread_of(session, ended=True):
     (the stamp of an event about it, a name); a process that runs it again
     makes it a thread of its own (ensure). The records set aside are looked
     up through their index (_aside_index), and not at all with `ended`
-    False (stamp)."""
+    False (stamp). The live records as _live_threads keeps them, or, with
+    `fresh`, read from the stores now; the record answered is a copy of its
+    own."""
     if not session:
         return None
-    live = all_threads()
-    return _selected(session, live, (lambda: _aside_holding(session, live)) if ended else list)
+    live = _live_threads(fresh)
+    t = _selected(session, live, (lambda: _aside_holding(session, live)) if ended else list)
+    return _json_copy(t) if t is not None else None
 
 
 def _selected(session, live, aside):
@@ -629,7 +744,7 @@ def current_record(session, fresh=False):
     if not session:
         return None
     # The live stores alone: an ended record holds nothing, so the archive is never read here.
-    t = thread_of(session, ended=False) if fresh else _live_index().get(session)
+    t = thread_of(session, ended=False, fresh=True) if fresh else _live_index().get(session)
     if t is None or t["current"] != session or record_ended(t) or reservation(t):
         return None
     return t
@@ -745,6 +860,7 @@ def _live_index():
 
 def _forget_live():
     _LIVE.clear()
+    _LIVE_THREADS.clear()
 
 
 _SETS = [None, {}]   # [the live index (_live_index) it was read from, {current session: record}]
@@ -815,6 +931,7 @@ def _write_human(tid, rec, aside):
     """The record written whole where it belongs, and its other copy gone."""
     os.makedirs(aside_dir(), mode=0o700, exist_ok=True)
     sminos.write_json(_human_path(tid, aside), rec)
+    sminos.poked(_human_path(tid, aside))
     try:
         os.unlink(_human_path(tid, not aside))
     except FileNotFoundError:
@@ -1423,6 +1540,7 @@ def _create_human(session, sessions, cwd, deadline):
                "alias": "", "launch": {"cwd": cwd, "at": at}, "channels": [], "created": at, "updated": at}
         os.makedirs(aside_dir(), mode=0o700, exist_ok=True)
         sminos.write_json(_human_path(rec["thread"]), rec)
+        sminos.poked(_human_path(rec["thread"]))
         _forget_live()
         return rec
 

@@ -43,6 +43,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(MANAGER_DIR))
 
 import bridge_standin  # noqa: E402
+from seat_fixture import seed_seat  # noqa: E402
 import manager  # noqa: E402
 import manager_ledger as L  # noqa: E402
 import manager_window as W  # noqa: E402
@@ -552,7 +553,7 @@ class Deliveries(unittest.TestCase):
         """H9: a channel's frame from an outsider says ` (not in <channel>)` after its alias, before the label; the
         sender read back is the alias alone, bare or quoted, and a project's frame is read as before."""
         def sender(log, alias, label):
-            [f] = W.frames(S.compose_chat_frame(log, "beta/x:1", alias, "@you", 0, "hi", label))
+            [f] = W.frames(S.compose_chat_frame(log, "beta/x:1", alias, "@you", "hi", label))
             return f[1], f[5]
         for label in ("", ", owned by someone@example.com", " (owners unverified)"):
             self.assertEqual(sender("desk", "worker", " (not in desk)" + label), ("worker", "desk"), label)
@@ -1340,10 +1341,10 @@ class Commands(unittest.TestCase):
             subprocess.run(["git", "init", "-q", str(d)], check=True)
             sminos("project", "init", "--name", name, cwd=d)
             cls.dirs[name] = d
-        sminos("seat", "add", "alpha", "a-one", "--session", A1, cwd=cls.dirs["alpha"])
-        sminos("seat", "add", "bravo", "builder", "--session", B1, cwd=cls.dirs["bravo"])
-        sminos("seat", "add", "charlie", "dup", "--session", C1, cwd=cls.dirs["charlie"])
-        sminos("seat", "add", "delta", "dup", "--session", D1, cwd=cls.dirs["delta"])
+        seed_seat("alpha", "a-one", A1, cwd=cls.dirs["alpha"])
+        seed_seat("bravo", "builder", B1, cwd=cls.dirs["bravo"])
+        seed_seat("charlie", "dup", C1, cwd=cls.dirs["charlie"])
+        seed_seat("delta", "dup", D1, cwd=cls.dirs["delta"])
         S.forget_caches()
         cls.alpha = S.find_project("alpha")
         S.log_append(cls.alpha, "testhost/" + GONE, "joined", session=GONE, alias="gone-term", name_source="derived",
@@ -1394,7 +1395,7 @@ class Commands(unittest.TestCase):
         """CH2's M9: transcript reads the owner's words of the channels known here beside the subscription's
         project's, a channel's by the lineage's thread, and a frame is held to the log its header names."""
         sid, cid = "7b000009-0000-4000-8000-0000000000b9", "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b9d"
-        sminos("seat", "add", "charlie", "chan-reader", "--session", sid, cwd=self.dirs["charlie"])
+        seed_seat("charlie", "chan-reader", sid, cwd=self.dirs["charlie"])
         # Registered as the org's directory registers a channel (sminos_channels.register), on a machine this suite
         # leaves unenrolled: no root, a hub.
         S.register_if_absent(S.make_project(cid, "desk-m9", "", "", {"url": "http://127.0.0.1:9", "org": "org-1"}))
@@ -1842,7 +1843,8 @@ class Commands(unittest.TestCase):
                       ["--tools", "Read,Grep,Glob,Bash"]):
             at = argv.index(flags[0])
             self.assertEqual(argv[at:at + len(flags)], flags)
-        self.assertEqual(argv[-3:], ["--output-format", "json", F.FORK_FRAME + "\n\nThe question:\n\n" + question],
+        self.assertEqual(argv[-4:], ["--verbose", "--output-format", "stream-json",
+                                     F.FORK_FRAME + "\n\nThe question:\n\n" + question],
                          "the frame before the question, the prompt last")
         self.assertIsNone(calls[0]["nocache"], "caching on: a follow-up within the hour reads the fork's own entry")
         self.assertEqual(calls[0]["internal"], "1", "marked internal, as derive's forks are")

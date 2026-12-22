@@ -1,6 +1,6 @@
 ---
 name: review-code
-description: The routing for an independent code review of a committed change — cross-model correctness review of a branch, by effort level, to a registered reviewer or a multi-lens panel.
+description: The routing for an independent code review of a committed change — cross-model review of a branch (bugs and high-bar structural design), by effort level, to a registered reviewer or a multi-lens panel.
 ---
 
 # Review Code
@@ -22,7 +22,7 @@ untracked against HEAD `<head>`), and don't edit under it.
 | low | `doperpowers:reviewer-low` | a small, low-stakes diff |
 | medium | `doperpowers:reviewer-medium` | the default for a focused diff |
 | high | `doperpowers:reviewer-high` | a focused diff whose stakes warrant the frontier model |
-| xhigh | the panel: derived lenses, parallel reviewers, one verifier | ~20+ files or a couple thousand changed lines |
+| xhigh | the panel: derived lenses, parallel reviewers, verifier, gap sweep | ~20+ files or a couple thousand changed lines |
 | max | the panel on frontier models | the largest or highest-stakes ranges |
 
 An explicitly named level always wins; with none named, medium, or xhigh once
@@ -44,8 +44,10 @@ per-lane overrides for the panel.
 Append `Lens for this review: …` (two plain sentences at most) to point it at
 one structural risk surface.
 
-**xhigh / max** — the panel, from the main session only (subagents have no
-Workflow tool; a subagent hands the pinned range and level up):
+**xhigh / max** — the panel. A subagent has no Workflow tool: it makes the
+same call through `mcp__doperpowers__workflow`, whose answer is the run's
+result; one without that tool, or refused it as a foreground agent, hands the
+pinned range and level up:
 
 ```
 Workflow({ name: "doperpowers:code-review",

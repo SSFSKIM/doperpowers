@@ -1,0 +1,18 @@
+{
+ "argv": [
+  "task",
+  "done",
+  "t1",
+  "--note",
+  "ran the migration"
+ ],
+ "covers": "a session's done of its own task: the closing with by (its thread, no membership), the same record in closings; acts as it was and no outcome, so nobody is told",
+ "exit": 0,
+ "name": "session-done-own",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a1",
+ "stderr": "",
+ "stdin": null,
+ "stdout": "t1 done\n",
+ "world": null
+}

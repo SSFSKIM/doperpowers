@@ -1,0 +1,483 @@
+{
+ "applied": {
+  "5eed0000-0000-4000-8000-00000000c231": {
+   "at": "2026-11-27T16:05:00.000Z",
+   "digest": "90dd4ae5a8628bea625a27ea1e8181c4c66d39185025df48347c3f4734396f83",
+   "task": "t1",
+   "verdict": {
+    "act": "comment",
+    "key": "5eed0000-0000-4000-8000-00000000c231",
+    "outcome": "t1.1",
+    "revision": 1,
+    "state": "open",
+    "task": "t1",
+    "told": "now",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
+  "5eed0000-0000-4000-8000-00000000c232": {
+   "at": "2026-11-27T16:05:00.000Z",
+   "digest": "40098987981bff75fd56708b379d3302160168091c9f82d41291fe951ae166b4",
+   "task": "t1",
+   "verdict": {
+    "act": "comment",
+    "key": "5eed0000-0000-4000-8000-00000000c232",
+    "outcome": "t1.2",
+    "revision": 1,
+    "state": "open",
+    "task": "t1",
+    "told": "now",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
+  "5eed0000-0000-4000-8000-00000000c233": {
+   "at": "2026-11-27T16:05:00.000Z",
+   "digest": "7aa1aed57ee65ce5dec4b0724b847bb31bed254d0b57d311809b810772df2b74",
+   "task": "t1",
+   "verdict": {
+    "act": "comment",
+    "key": "5eed0000-0000-4000-8000-00000000c233",
+    "outcome": "t1.3",
+    "revision": 1,
+    "state": "open",
+    "task": "t1",
+    "told": "now",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
+  "5eed0000-0000-4000-8000-00000000c234": {
+   "at": "2026-11-27T16:05:00.000Z",
+   "digest": "e45c7d0644022966bbd7a68929c53c9ee89850cb4e7b0c151483499408f8c214",
+   "task": "t1",
+   "verdict": {
+    "act": "comment",
+    "key": "5eed0000-0000-4000-8000-00000000c234",
+    "outcome": "t1.4",
+    "revision": 1,
+    "state": "open",
+    "task": "t1",
+    "told": "now",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
+  "5eed0000-0000-4000-8000-00000000c235": {
+   "at": "2026-11-27T16:05:00.000Z",
+   "digest": "65266607de6d759b05271e807091a5d4c42bb7365685a37e687a6592b105280b",
+   "task": "t1",
+   "verdict": {
+    "act": "comment",
+    "key": "5eed0000-0000-4000-8000-00000000c235",
+    "outcome": "t1.5",
+    "revision": 1,
+    "state": "open",
+    "task": "t1",
+    "told": "now",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
+  "5eed0000-0000-4000-8000-00000000c236": {
+   "at": "2026-11-27T16:05:00.000Z",
+   "digest": "e206b406eb05471c4e26bcf16d6e2b2a4cc8dcca10bfa26276eb01ee14db3c0a",
+   "task": "t1",
+   "verdict": {
+    "act": "comment",
+    "key": "5eed0000-0000-4000-8000-00000000c236",
+    "outcome": "t1.6",
+    "revision": 1,
+    "state": "open",
+    "task": "t1",
+    "told": "now",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
+  "5eed0000-0000-4000-8000-00000000c237": {
+   "at": "2026-11-27T16:05:00.000Z",
+   "digest": "9a099e60eb9384a993b21963dce7c4a27c935ae8406f7ce182eaa7e89da361e3",
+   "task": "t1",
+   "verdict": {
+    "act": "comment",
+    "key": "5eed0000-0000-4000-8000-00000000c237",
+    "outcome": "t1.7",
+    "revision": 1,
+    "state": "open",
+    "task": "t1",
+    "told": "now",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
+  "5eed0000-0000-4000-8000-00000000c238": {
+   "at": "2026-11-27T16:05:00.000Z",
+   "digest": "bd57dccbb4c8ff556fdc76827ce8b224bb66c94b35bddfa916cf136c17cfa91d",
+   "task": "t1",
+   "verdict": {
+    "act": "comment",
+    "key": "5eed0000-0000-4000-8000-00000000c238",
+    "outcome": "t1.8",
+    "revision": 1,
+    "state": "open",
+    "task": "t1",
+    "told": "now",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
+  "5eed0000-0000-4000-8000-00000000c239": {
+   "at": "2026-11-27T16:05:00.000Z",
+   "digest": "839879b80ff35b7f21fb06ee14bdf1f36af67f18e0d4d3d2350c50fbfbd143c1",
+   "task": "t1",
+   "verdict": {
+    "act": "comment",
+    "key": "5eed0000-0000-4000-8000-00000000c239",
+    "outcome": "t1.9",
+    "revision": 1,
+    "state": "open",
+    "task": "t1",
+    "told": "now",
+    "v": 1,
+    "verdict": "applied"
+   }
+  }
+ },
+ "nextId": 2,
+ "seq": 10,
+ "successors": {},
+ "tasks": {
+  "t1": {
+   "acts": 9,
+   "agentSeq": 1,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": null
+    }
+   ],
+   "body": "",
+   "born": 1,
+   "class": "needed",
+   "closed": null,
+   "comments": [
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "by": "human",
+     "n": 1,
+     "outcome": "t1.1",
+     "seq": 2,
+     "text": "a receipt sent"
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "by": "human",
+     "n": 2,
+     "outcome": "t1.2",
+     "seq": 3,
+     "text": "a receipt woken"
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "by": "human",
+     "n": 3,
+     "outcome": "t1.3",
+     "seq": 4,
+     "text": "a receipt recorded"
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "by": "human",
+     "n": 4,
+     "outcome": "t1.4",
+     "seq": 5,
+     "text": "an answer sent, no receipt"
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "by": "human",
+     "n": 5,
+     "outcome": "t1.5",
+     "seq": 6,
+     "text": "an answer owed, no event"
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "by": "human",
+     "n": 6,
+     "outcome": "t1.6",
+     "seq": 7,
+     "text": "an event settled, no receipt"
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "by": "human",
+     "n": 7,
+     "outcome": "t1.7",
+     "seq": 8,
+     "text": "an event not settled"
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "by": "human",
+     "n": 8,
+     "outcome": "t1.8",
+     "seq": 9,
+     "text": "a session the world does not hold"
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "by": "human",
+     "n": 9,
+     "outcome": "t1.9",
+     "seq": 10,
+     "text": "a tell"
+    }
+   ],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t1",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "endedLine": null,
+     "form": 2,
+     "key": "t1.1",
+     "kind": "comment",
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "owed",
+      "at": "2026-11-27T16:05:00.000Z",
+      "event": {
+       "seq": 401,
+       "writer": "testhost/human"
+      },
+      "how": "notice",
+      "liveOnly": true,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "state": "sent"
+     },
+     "seq": 2,
+     "shown": null,
+     "text": "a receipt sent",
+     "wake": false
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "endedLine": null,
+     "form": 2,
+     "key": "t1.2",
+     "kind": "comment",
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "owed",
+      "at": "2026-11-27T16:05:00.000Z",
+      "event": {
+       "seq": 402,
+       "writer": "testhost/human"
+      },
+      "how": "notice",
+      "liveOnly": true,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "state": "sent"
+     },
+     "seq": 3,
+     "shown": null,
+     "text": "a receipt woken",
+     "wake": false
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "endedLine": null,
+     "form": 2,
+     "key": "t1.3",
+     "kind": "comment",
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "owed",
+      "at": "2026-11-27T16:05:00.000Z",
+      "event": {
+       "seq": 403,
+       "writer": "testhost/human"
+      },
+      "how": "notice",
+      "liveOnly": true,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "state": "sent"
+     },
+     "seq": 4,
+     "shown": null,
+     "text": "a receipt recorded",
+     "wake": false
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "endedLine": null,
+     "form": 2,
+     "key": "t1.4",
+     "kind": "comment",
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "sent",
+      "at": "2026-11-27T16:05:00.000Z",
+      "event": {
+       "seq": 404,
+       "writer": "testhost/human"
+      },
+      "how": "notice",
+      "liveOnly": true,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "state": "sent"
+     },
+     "seq": 5,
+     "shown": null,
+     "text": "an answer sent, no receipt",
+     "wake": false
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "endedLine": null,
+     "form": 2,
+     "key": "t1.5",
+     "kind": "comment",
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "owed",
+      "at": "2026-11-27T16:05:00.000Z",
+      "how": "notice",
+      "liveOnly": true,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "state": "sent"
+     },
+     "seq": 6,
+     "shown": null,
+     "text": "an answer owed, no event",
+     "wake": false
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "endedLine": null,
+     "form": 2,
+     "key": "t1.6",
+     "kind": "comment",
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "owed",
+      "at": "2026-11-27T16:05:00.000Z",
+      "event": {
+       "seq": 406,
+       "writer": "testhost/human"
+      },
+      "how": "notice",
+      "liveOnly": true,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "state": "sent"
+     },
+     "seq": 7,
+     "shown": null,
+     "text": "an event settled, no receipt",
+     "wake": false
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "endedLine": null,
+     "form": 2,
+     "key": "t1.7",
+     "kind": "comment",
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "owed",
+      "at": "2026-11-27T16:05:00.000Z",
+      "event": {
+       "seq": 407,
+       "writer": "testhost/human"
+      },
+      "how": "notice",
+      "liveOnly": true,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "state": "sent"
+     },
+     "seq": 8,
+     "shown": null,
+     "text": "an event not settled",
+     "wake": false
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "endedLine": null,
+     "form": 2,
+     "key": "t1.8",
+     "kind": "comment",
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "owed",
+      "at": "2026-11-27T16:05:00.000Z",
+      "event": {
+       "seq": 408,
+       "writer": "testhost/human"
+      },
+      "how": "notice",
+      "liveOnly": true,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a9",
+      "state": "sent"
+     },
+     "seq": 9,
+     "shown": null,
+     "text": "a session the world does not hold",
+     "wake": false
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "endedLine": null,
+     "form": 2,
+     "key": "t1.9",
+     "kind": "comment",
+     "revision": 1,
+     "send": {
+      "agent": "a1b2c3d4e5f60718",
+      "answer": "queued",
+      "at": "2026-11-27T16:05:00.000Z",
+      "how": "tell",
+      "liveOnly": true,
+      "project": null,
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "state": "sent"
+     },
+     "seq": 10,
+     "shown": null,
+     "text": "a tell",
+     "wake": false
+    }
+   ],
+   "project": null,
+   "revision": 1,
+   "seenSeq": 1,
+   "state": "open",
+   "tags": [],
+   "title": "Log in to the console",
+   "updatedAt": "2026-11-27T16:05:00.000Z"
+  }
+ },
+ "v": 1,
+ "version": 1
+}

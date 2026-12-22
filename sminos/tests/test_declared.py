@@ -227,6 +227,73 @@ class Declared(unittest.TestCase):
         self.assertEqual(sminos.registration(MINTED)["root"], self.plain)
 
 
+class PluginInstalls(unittest.TestCase):
+    """A directory under the engine's plugins/ (a marketplace clone, as a daemon run from one roots its project
+    there) is no checkout a spawn may run in: an update replaces it whole."""
+
+    @classmethod
+    def setUpClass(cls):
+        Declared.setUpClass()   # enrolled, as declared locations need, when this class runs alone
+
+    def test_a_project_rooted_in_a_marketplace_clone_offers_no_checkout_there(self):
+        pid = "7a1c0e55-0000-4000-8000-00000000c10e"
+        clone = os.path.join(os.environ["HOME"], ".claude", "plugins", "marketplaces", "dp")
+        plain = folder("dp-checkout")
+        for d in (clone, plain):
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, ".smns"), "w") as f:
+                json.dump({"project": pid, "name": "dp"}, f)
+        sminos.forget_caches()
+        try:
+            self.assertEqual(policy.known_checkouts(sminos.make_project(pid, "dp", "", clone)), [])
+            sminos.forget_caches()
+            self.assertEqual(paths(policy.known_checkouts(sminos.make_project(pid, "dp", "", plain))), [plain])
+            # A plugins/ that is a link elsewhere is one too, by what it resolves to.
+            alt = os.path.join(T, "alt-config")
+            os.makedirs(os.path.join(T, "alt-plugins", "marketplaces", "dp"), exist_ok=True)
+            os.makedirs(alt, exist_ok=True)
+            if not os.path.lexists(os.path.join(alt, "plugins")):
+                os.symlink(os.path.join(T, "alt-plugins"), os.path.join(alt, "plugins"))
+            policy._INSTALLS.clear()
+            with mock.patch.object(sminos, "recorded_config_dirs", return_value={"s": alt}):
+                self.assertTrue(policy.under_any(os.path.realpath(os.path.join(T, "alt-plugins", "marketplaces", "dp")),
+                                                 policy.plugin_installs()))
+            policy._INSTALLS.clear()
+        finally:
+            sminos.forget_caches()
+
+
+    def test_b_a_declared_location_under_plugins_is_none_and_a_root_registered_there_gives_way(self):
+        """The mini's case: its endpoint declared a marketplace clone of a
+        project beside a checkout of it, the clone first, and the project's
+        registration was rooted in the clone. The clone is no declared
+        location, and the uplink's next scan roots the project at the
+        checkout; the presence lists the checkout alone."""
+        pid = "7a1c0e55-0000-4000-8000-0000000d0c1a"
+        hub = {"url": URL, "org": ORG}
+        clone = os.path.join(os.environ["HOME"], ".claude", "plugins", "marketplaces", "dp2")
+        plain = folder("dp2-checkout")
+        for d in (clone, plain):
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, ".smns"), "w") as f:
+                json.dump({"project": pid, "name": "dp2", "hub": hub}, f)
+        os.makedirs(os.path.join(sminos.projects_root(), pid, "log"), exist_ok=True)
+        sminos.write_json(os.path.join(sminos.projects_root(), pid, "project.json"),
+                          {"project": pid, "name": "dp2", "remote": "", "root": clone, "hub": hub})
+        keep_org([{"path": sminos.canonical(clone), "project": pid}, {"path": sminos.canonical(plain), "project": pid}])
+        try:
+            self.assertEqual([loc.path for loc in sminos.declared_here(pid)], [sminos.canonical(plain)])
+            known = uplink.hub_projects(CRED)
+            self.assertEqual(sminos.registration(pid)["root"], plain)
+            sminos.forget_caches()
+            self.assertEqual(paths(hublog.HubLog(known[pid], CRED).presence()["message"]["body"]["checkouts"]), [plain])
+            # A registration from the clone afterwards does not take the root back.
+            sminos.project_path(sminos.make_project(pid, "dp2", "", clone, hub), "log")
+            self.assertEqual(sminos.registration(pid)["root"], plain)
+        finally:
+            keep_org(None)
+
+
 class NoLocations(unittest.TestCase):
     """An org file with no `locations` declares nothing (constraint 1)."""
 

@@ -119,11 +119,11 @@ named="$(grep -A1 -F "run sminos in Bash:" <<<"$OUT")"
 assert_equals "$named" "${named%%$'\n'*}
   sminos list            peer sessions in your project; --here sessions on this machine, --org every connected host and project" \
   "the frame line says to run sminos, and the verb lines name it so"
-assert_contains "$OUT" "  sminos say - <<'EOF'   the text on stdin, as written" "it names the stdin form for text a shell would change"
+assert_contains "$OUT" "  sminos say --to @<short> - <<'EOF'   the text on stdin, as written" "it names the stdin form for text a shell would change"
 assert_contains "$OUT" "  sminos list --subagents   your subagents (--done N: finished ones, resumed by SendMessage to the agentId); these two replace ListAgents: use them instead" \
   "it names the subagent view, and says the two replace ListAgents"
-for verb in "list" "--here" "--org" "list --subagents" "--done N" "replace ListAgents" "who <commit|PR>" 'say "..."' "wakes no one" "@<short>" "@<project>/<alias>" \
-    "say --org|--project P|--machine M|--here" "join <project>"; do
+for verb in "list" "--here" "--org" "list --subagents" "--done N" "replace ListAgents" "who <commit|PR>" 'say --to @<short> "..."' "@<project>/<alias>" \
+    "say --broadcast --org|--project P|--machine M|--here" "join <project>"; do
   assert_contains "$OUT" "$verb" "it names $verb"
 done
 assert_equals "$(cat "$T/err")" "" "nothing on stderr"
@@ -131,11 +131,10 @@ assert_contains "$first" "You are a thread: a member still when this process end
 assert_contains "$OUT" "a bare @alias reaches your project and the channels you are in" \
   "a bare tag is said to reach the project and the channels the session is in (CH2's M10)"
 assert_not_contains "$OUT" "reaches only your project" "never that a bare tag reaches only the project"
-assert_contains "$OUT" '  sminos say --in <channel> "@<alias> ..."   said in a channel, as is "@<channel>/<alias> ..."' \
-  "it names the two ways to speak in a channel, each a whole command with one tag"
+assert_contains "$OUT" '  sminos say --in <channel> --broadcast "..."   said in a channel, to its live members (or --to @<channel>/<alias>)' \
+  "it names how to reach a channel and one member of it"
 assert_not_contains "$OUT" '@<alias>|' "no quoted body offers alternatives a copy would keep as an invalid tag"
-assert_contains "$OUT" "there @all reaches its live members, and untagged prompts no one" \
-  "the alternatives to one tag are told outside the quotes"
+assert_not_contains "$OUT" "--log" "and offers no note in a log, which no session reads"
 assert_contains "$OUT" '`sminos channel create <name>`, then `sminos channel add <name> <thread>...`, each thread as <project>/<alias> or its short' \
   "and how one is made, each command whole"
 assert_not_contains "$OUT" "Your thread is in the channel" "a thread in no channel is given no channel line"
@@ -153,7 +152,7 @@ PY
 guide "$(payload "$S1" "$STRAY" "$TX")"
 assert_contains "$(head -1 <<<"$OUT")" "new-7e [1a000001]" "a lane B session is still guided"
 assert_not_contains "$OUT" "You are a thread" "and is not told it is a thread"
-assert_contains "$OUT" '  sminos say --in <channel> "@<alias> ..."' "it may still say into a channel, as one not in it"
+assert_contains "$OUT" '  sminos say --in <channel> --broadcast "..."' "it may still say into a channel, as one not in it"
 assert_not_contains "$OUT" "channel create" "and is not offered to make one, which needs a thread (H10)"
 assert_not_contains "$OUT" "channel add" "nor to place threads in one"
 if [ -e "$T/rec.kept" ]; then mv "$T/rec.kept" "$REC"; else rm "$REC"; fi
@@ -298,11 +297,11 @@ echo "a seat: no join line (a seat stays where it was spawned):"
 S4=4d000004-0000-4000-8000-000000000004
 record helper "$S4" "$REPO"
 transcript "$S4" "$REPO"
-(cd "$REPO" && "$SMINOS" seat add teamproj helper --session "$S4" >/dev/null 2>&1)
+(cd "$REPO" && python3 -B "$SCRIPT_DIR/seat_fixture.py" teamproj helper --session "$S4" >/dev/null 2>&1)
 guide "$(payload "$S4" "$REPO" "$TX")"
 assert_contains "$(head -1 <<<"$OUT")" "helper [4d000004]" "the seat is told who it is"
 assert_not_contains "$OUT" "join <project>" "and not offered a join"
-assert_contains "$OUT" 'say "@<short> ..."' "the rest stands"
+assert_contains "$OUT" 'say --to @<short> "..."' "the rest stands"
 assert_not_contains "$OUT" 'charge "<line>"' "and no session is taught to write its in-charge line: it is derived"
 
 echo "after a compaction or a resume: the roster of the peers it exchanged messages with, from the logs:"
@@ -369,6 +368,7 @@ line() { grep -F "$1 [" <<<"$roster"; }
 assert_contains "$(line peer-a)" "@peer-a " "a peer in its project is reached by its alias"
 assert_contains "$(line peer-a)" "it wrote you" "the last exchange's direction"
 assert_contains "$(line peer-a)" "unanswered" "a message to the session it has not answered"
+assert_not_contains "$OUT" "sminos chat" "and no line of the guidance or the roster sends it to read a log"
 assert_contains "$(line peer-b)" "teamproj on beta, busy" "another machine's peer, with its project, machine and state"
 assert_contains "$(line peer-b)" 'works on: "the CI gate"' "and its in-charge line"
 assert_contains "$(line peer-b)" "you wrote it" "the session's own reply is the last exchange"
@@ -614,7 +614,8 @@ else
     done
   }
   LAUNCHER="$SMINOS"
-  ours="$(rosters)"
+  # Since sminos 1.116.0 an unanswered message names the read that shows it again; the base said "unanswered" alone.
+  ours="$(rosters | sed -E 's/, unanswered \(`[^`]*` shows it again\)/, unanswered/')"
   LAUNCHER="$T/base/sminos/skills/sminos/scripts/sminos"
   # The base's label was `in charge:`; sminos 1.77.0 renamed it `works on:` (the owner's ruling that peers are equals).
   base="$(rosters | sed 's/, in charge: "/, works on: "/')"

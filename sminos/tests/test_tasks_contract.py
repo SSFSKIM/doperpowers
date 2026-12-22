@@ -18,6 +18,7 @@ Run: python3 -B sminos/tests/test_tasks_contract.py   (ends `test_tasks_contract
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import contextlib
+import copy
 import hashlib
 import io
 import json
@@ -27,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -78,13 +80,16 @@ class Stdin:
 
 
 class World:
-    """A fixture's `world` (README, "Reading the fixtures"): the sessions a process holds, their projects, and the
-    notices the step sends through sminos, in order, each answered as the fixture says. `left` is what was not sent."""
+    """A fixture's `world` (README, "Reading the fixtures"): the sessions a process holds, their projects, the
+    notices the step sends through sminos, in order, each answered as the fixture says, with the event it names where
+    the fixture gives one (version 10), and what sminos's delivery holds of each session it can judge (`delivery`,
+    version 10). `left` is what was not sent."""
 
     def __init__(self, world):
         self.running = set(world["running"])
         self.members = world["members"]
         self.left = list(world["notices"])
+        self.delivery = world.get("delivery") or {}
         self.unexpected = []
 
     def membership(self, session):
@@ -94,18 +99,35 @@ class World:
     def session_running(self, session):
         return {"sessionId": session, "pid": os.getpid()} if session in self.running else None
 
-    def board_notice(self, session, project, text, live_only):
+    def board_notice_event(self, session, project, text, live_only):
         got = {"session": session, "project": project, "text": text, "liveOnly": live_only}
         want = self.left.pop(0) if self.left else None
         if want is None or {k: want[k] for k in got} != got:
             self.unexpected.append(got)
-            return "none", "log-refused"
-        return "sent", want["answer"]
+            return "none", "log-refused", None
+        return "sent", want["answer"], want.get("event")
+
+    def board_notice(self, session, project, text, live_only):
+        return self.board_notice_event(session, project, text, live_only)[:2]
+
+    def notice_receipts(self, project, session):
+        return copy.deepcopy((self.delivery.get(session) or {}).get("receipts") or {})
+
+    def notice_debt(self, project, session, writer, seq, memo=None):
+        held = self.delivery.get(session)
+        if held is None:
+            return None   # a session this machine cannot judge
+        if seq <= held["settled"].get(writer, 0) or seq in (held.get("revoked") or {}).get(writer, []):
+            return "settled"
+        return "owed"
 
     def patches(self):
         return [mock.patch.object(tasks, "_membership", side_effect=self.membership),
                 mock.patch.object(sminos, "session_running", side_effect=self.session_running),
-                mock.patch.object(sminos, "board_notice", side_effect=self.board_notice)]
+                mock.patch.object(sminos, "board_notice", side_effect=self.board_notice),
+                mock.patch.object(sminos, "board_notice_event", side_effect=self.board_notice_event),
+                mock.patch.object(sminos, "notice_receipts", side_effect=self.notice_receipts),
+                mock.patch.object(sminos, "notice_debt", side_effect=self.notice_debt)]
 
 
 class Chdir:
@@ -126,8 +148,9 @@ class Chdir:
 
 def replay(home, argv, now, session=None, stdin=None, world=None, cwd=None):
     """One command in this process over the home `home`: (exit, stdout, stderr). `stdin` is text or bytes; `cwd`
-    the directory it runs in."""
-    env = {"SMINOS_HOME": home, "HOME": os.path.join(os.path.dirname(home), "h")}
+    the directory it runs in. The machine's time zone is UTC (README, "Reading the fixtures"): a line that names a
+    time says it there."""
+    env = {"SMINOS_HOME": home, "HOME": os.path.join(os.path.dirname(home), "h"), "TZ": "UTC"}
     os.makedirs(os.path.join(env["HOME"], ".claude", "sessions"), exist_ok=True)
     out, err = io.StringIO(), io.StringIO()
     data = stdin if isinstance(stdin, bytes) else (stdin or "").encode()
@@ -140,6 +163,7 @@ def replay(home, argv, now, session=None, stdin=None, world=None, cwd=None):
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
         if session:
             os.environ["CLAUDE_CODE_SESSION_ID"] = session
+        time.tzset()
         sminos.forget_caches()
         try:
             sminos.main(list(argv))
@@ -148,6 +172,7 @@ def replay(home, argv, now, session=None, stdin=None, world=None, cwd=None):
             code = e.code or 0
         finally:
             sminos.forget_caches()
+    time.tzset()
     return code, out.getvalue(), err.getvalue()
 
 
@@ -195,7 +220,7 @@ class TheSet(unittest.TestCase):
                     with open(os.path.join(d, n), "rb") as f:
                         have[p] = hashlib.sha256(f.read()).hexdigest()
         self.assertEqual(m["files"], have)
-        self.assertEqual((m["v"], m["version"]), (1, 8))
+        self.assertEqual((m["v"], m["version"]), (1, 11))
         lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(have.items()))
         self.assertEqual(m["digest"], hashlib.sha256(lines.encode()).hexdigest())
 
@@ -229,7 +254,7 @@ class TheSet(unittest.TestCase):
 
     def test_the_every_value_store_holds_every_told_and_every_send(self):
         s = load(os.path.join(SET, "examples", "state.json"))
-        told = {a["verdict"]["told"] for a in s["applied"].values()}
+        told = {a["verdict"]["told"] for a in s["applied"].values() if "told" in a["verdict"]}   # a dismiss has none
         self.assertEqual(told, {"now", "wake", "next-start", "ended", "maws"})
         self.assertTrue([o for t in s["tasks"].values() for o in t["outcomes"] if o.get("retold")],
                         "an outcome a tell reopened")
@@ -259,6 +284,11 @@ class TheSet(unittest.TestCase):
                 with self.subTest(outcome=o["key"]):
                     send = o["send"] or {}
                     self.assertEqual(o.get("retold") is not None, o["key"] in retold, "retold by a kept tell")
+                    if o.get("form") in (5, 6):   # a session's step made it (version 9): no line, no kept `told`
+                        self.assertTrue(session_made(o), o)
+                        if send.get("how") == "notice":
+                            self.assertEqual(o["wake"], not send["liveOnly"])
+                        continue
                     if o["send"] is not None and o["key"] not in retold:
                         self.assertIn(told[o["key"]], ("now", "wake"))
                     if told[o["key"]] in ("ended", "maws") and o["key"] not in retold:
@@ -377,6 +407,16 @@ def held_files(home):
     return tree(home, os.path.join("tasks", "files"))
 
 
+def session_made(o):
+    """An outcome a session's done (form 5, kind done) or reopen (form 6, kind comment, no words, no wake) made,
+    its `by` a closer that reads (version 9; B8's §43)."""
+    if not tasks.closer_reads(o.get("by")):
+        return False
+    if o["form"] == 5:
+        return o["kind"] == "done"
+    return (o["kind"], o["text"], o["wake"]) == ("comment", "", False)
+
+
 class Fixtures(unittest.TestCase):
     def test_every_fixture_replays(self):
         for name in CASES:
@@ -423,16 +463,23 @@ class Fixtures(unittest.TestCase):
 
     def test_a_fixtures_file_is_its_ids_bytes_and_its_kinds(self):
         """Every copy a fixture's home holds is named by its bytes' SHA-256 and its kind's extension, and every
-        record a store names (on a task, a comment or an outcome) has that id, that kind and that size."""
+        record a store names (on a task, a comment or an outcome) has that id, that kind and that size. A linked
+        copy (version 11) is named by its bytes' SHA-256 and `.linked`, its kind what linked_kind reads of them, and
+        every `links` record has that id, that kind and that size; the fixtures' copies hold both new kinds."""
         ext = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp",
                "mov": "video/quicktime", "mp4": "video/mp4", "webm": "video/webm"}
-        seen = 0
+        seen = linked = 0
+        kinds = set()
         for name in CASES:
             for side in ("before", "after"):
                 home = os.path.join(SET, "fixtures", name, side)
                 held = held_files(home)
                 for n, data in held.items():
                     fid, e = n.split(".")
+                    if e == "linked":
+                        self.assertEqual(fid, hashlib.sha256(data).hexdigest(), "%s/%s/%s" % (name, side, n))
+                        kinds.add(tasks.files.linked_kind(data))
+                        continue
                     self.assertEqual((fid, tasks.files.kind_of(data[:64])), (hashlib.sha256(data).hexdigest(),
                                                                              ext[e]), "%s/%s/%s" % (name, side, n))
                 p = os.path.join(home, "tasks", "state.json")
@@ -445,7 +492,15 @@ class Fixtures(unittest.TestCase):
                             data = held.get("%s.%s" % (r["id"], tasks.files.EXTENSION[r["kind"]]))
                             self.assertIsNotNone(data, "%s/%s: %s is held" % (name, side, r["id"]))
                             self.assertEqual(r["bytes"], len(data))
+                    for x in [t] + t["comments"]:
+                        for r in x.get("links") or []:
+                            linked += 1
+                            data = held.get("%s.linked" % r["id"])
+                            self.assertIsNotNone(data, "%s/%s: %s is held" % (name, side, r["id"]))
+                            self.assertEqual((r["bytes"], r["kind"]), (len(data), tasks.files.linked_kind(data)))
         self.assertTrue(seen)
+        self.assertTrue(linked)
+        self.assertLessEqual({"text/plain", "application/octet-stream"}, kinds, "both new kinds among the copies")
 
     def test_a_replay_is_held_to_its_files(self):
         """The replay compares tasks/files/: a copy missing, one with another name or other bytes, or one more, each
@@ -527,21 +582,37 @@ class Fixtures(unittest.TestCase):
 
     def test_every_fixtures_store_is_one_steps_reach(self):
         """Every store a fixture or the examples publish could have been written by the steps: each outcome made by
-        a door line kept under its key (an outcome is made nowhere else), each shown to a session that can have
-        been its target (a task with no thread has only its asker's), every seq within the store's."""
-        stores = [("examples", load(os.path.join(SET, "examples", "state.json")))]
+        a door line kept under its key, or (version 9) by a session's done or reopen, which no line makes: one of
+        form 5 or 6 is held to its shape, no applied verdict names it, and where a fixture's own step made it (in
+        its `after`, not its `before`), the step is a session's `done` or `reopen` and its `by` that session. Each
+        outcome shown to a session that can have been its target (a task with no thread has only its asker's),
+        every seq within the store's."""
+        stores = [("examples", load(os.path.join(SET, "examples", "state.json")), None, set())]
         for name in CASES:
+            d = os.path.join(SET, "fixtures", name)
+            case = load(os.path.join(d, "case.json"))
+            sides = {}
             for side in ("before", "after"):
-                p = os.path.join(SET, "fixtures", name, side, "tasks", "state.json")
-                if os.path.exists(p):
-                    stores.append(("%s/%s" % (name, side), load(p)))
-        for where, st in stores:
+                p = os.path.join(d, side, "tasks", "state.json")
+                sides[side] = load(p) if os.path.exists(p) else None
+            had = {o["key"] for t in (sides["before"] or {"tasks": {}})["tasks"].values() for o in t["outcomes"]}
+            for side, st in sides.items():
+                if st is not None:
+                    stores.append(("%s/%s" % (name, side), st, case if side == "after" else None, had))
+        for where, st, case, had in stores:
             made = {a["verdict"].get("outcome") for a in st["applied"].values()
                     if a["verdict"]["verdict"] == "applied"}
             for t in st["tasks"].values():
                 for o in t["outcomes"]:
                     with self.subTest(store=where, outcome=o["key"]):
-                        self.assertIn(o["key"], made, "an outcome its line made, kept by its key")
+                        if o.get("form") in (5, 6):
+                            self.assertTrue(session_made(o), o)
+                            self.assertNotIn(o["key"], made, "no line makes a session's outcome")
+                            if case is not None and o["key"] not in had:
+                                self.assertEqual(case["argv"][:2], ["task", "done" if o["form"] == 5 else "reopen"])
+                                self.assertEqual(o["by"]["session"], case["session"])
+                        else:
+                            self.assertIn(o["key"], made, "an outcome its line made, kept by its key")
                         self.assertLessEqual(o["seq"], st["seq"])
                         if o["shown"] is not None and t["askers"][0]["thread"] is None:
                             self.assertEqual(o["shown"]["session"], t["askers"][0]["session"])
@@ -580,6 +651,8 @@ class Texts(unittest.TestCase):
                         outcome["form"] = ex["outcomeForm"]
                     if "until" in ex:
                         outcome["deferred"] = {"until": ex["until"]}
+                    if "by" in ex:
+                        outcome["by"] = ex["by"]
                     if "attached" in ex:
                         outcome["files"] = [{"id": "%064x" % i, "name": "f%d.png" % i, "kind": "image/png",
                                              "bytes": 1} for i in range(ex["attached"])]
@@ -596,7 +669,7 @@ class Texts(unittest.TestCase):
     def test_each_forms_published_pattern_reads_its_own_notices_and_no_other_text(self):
         with open(os.path.join(SET, "grammar", "texts.md"), encoding="utf-8") as f:
             lines = [ln.strip() for ln in f]
-        for label, form in (("v1", None), ("v2", 2), ("v3", 3), ("v4", 4)):
+        for label, form in (("v1", None), ("v2", 2), ("v3", 3), ("v4", 4), ("v5", 5), ("v6", 6)):
             with self.subTest(form=label):
                 [pattern] = [ln for ln in lines if ln.startswith("^\\[tasks %s\\]" % label)]
                 rx = re.compile(sheet_schema.ecma(pattern))
@@ -606,7 +679,7 @@ class Texts(unittest.TestCase):
                     self.assertEqual(bool(rx.search(ex["text"])), ex in mine, ex["text"])
                     if ex in mine:
                         self.assertIsNone(rx.search(ex["text"] + "\n"), "a trailing newline is no notice")
-                        if form == 2:
+                        if form in (2, 5, 6):
                             self.assertEqual(rx.search(ex["text"]).groups(), (ex["task"],), "its one group, the id")
                         if form == 3:
                             self.assertEqual(rx.search(ex["text"]).groups(), (ex["task"], str(ex["attached"])),

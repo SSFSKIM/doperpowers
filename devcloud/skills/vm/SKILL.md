@@ -1,6 +1,6 @@
 ---
 name: vm
-description: Spawning a peer Claude Code agent (its own session, not a subagent) to work on a cloud VM, and managing that VM. Not for cloud VM work that spawns no agent.
+description: Provisioning and managing a remote cloud VM (`devcloud vm up --enroll`) to host a Claude Code thread, then spawning onto it with `SpawnThread`. Not for cloud VM work that spawns no agent.
 ---
 
 # devcloud VMs
@@ -11,7 +11,7 @@ like the Macs: the person's home and configuration, credentials from
 Secret Manager, on the tailnet, the named projects cloned under
 `~/Developer/GitHub/`. It is at the desk too, enrolled in the org so that
 other machines see its sessions and they can reach you, only when it is
-made to enroll: by `sminos spawn --on new`, by `up --enroll`, or with
+made to enroll: by `devcloud vm up --enroll`, or with
 the MAWS project under a profile that provisions it. It runs on the Macs
 only; on a host it exits 6.
 
@@ -44,9 +44,7 @@ nobody downs it.
 ## What needs the person's yes
 
 Within the caps a session creates a VM on its own, kept or leased, with
-`devcloud vm up`, or with `sminos spawn --on new`, which also opens the
-session on it (below); there `--vm-confirmed` stands where `--confirmed`
-does, under the same rule. The
+`devcloud vm up`. The
 caps are the person's, in their profile; by default at most 3 VMs made
 without their yes alive at once (across every account and every
 session, kept and leased together), at most 8 vCPU, and no disk added
@@ -59,45 +57,38 @@ it cannot check, so the flag is honest only when they did. Get the
 specification and the hourly price from `--dry-run`, ask the person
 through the ask tool — type, vCPUs, lifetime, price per hour and in
 total — and pass `--confirmed` only on a request identical to what they
-approved. `--on new` always asks for an enrolled, kept VM, so its
-request is `devcloud vm up --dry-run --enroll --keep` with the same
-projects, in the same order and at the same ref. A refusal from the
+approved. A refusal from the
 cloud itself (a quota, a type unavailable) is exit 3: that is not a cap,
 and `--confirmed` does not lift it; choose a smaller type, or tell the
 person.
 
 ## Putting work on it
 
-    devcloud vm ssh <name> -- 'cd ~/Developer/GitHub/<repo> && make test'   # a command, as the user
-    sminos spawn <alias> - --on <name> [--cwd <path there>] <<'EOF'          # a session on it
-    <the task>
-    EOF
-    sminos spawn <alias> - --on new <<'EOF'                                  # a new VM, and a session on it
-    <the task>
-    EOF
+Host provisioning and thread spawning are separate steps: create and
+enroll the VM with `devcloud vm up --enroll` first, then spawn a thread
+on it with `SpawnThread({ host: "<name>", prompt: "...", cwd: "..." })`
+(use `ListEnv` to confirm the VM is enrolled and ready; without function
+hooks, fall back to `sminos spawn - --on <name> <<'EOF'`).
 
-`--on <name>` opens a seat on an enrolled VM, in its checkout of your
-repository unless `--cwd` names another directory. `--on new` makes the
-VM first: enrolled, kept, owned by your thread, with your worktree's
-branch, which must be pushed at its commit (or the projects
-`--vm-project` names). It takes no `--type`, `--account` or `--ttl`: for
-another size or lifetime, make the VM with `devcloud vm up --enroll
---keep --type …` (`--ttl <duration>` in place of `--keep` for a lease),
-then spawn with `--on <name>`. It takes minutes, so run it as a
-background command; devcloud's own lines come through. Only devcloud's
-cap line from `vm up` makes an exit 4 a question for the person. Once a
-VM exists, any refusal or unknown outcome ends with the line that it is
-kept: read the VM's own line above it. Where it reports the alias as
-taken, spawn on that VM under another alias with `--on <name>`; where
-the outcome is not known, look first as the line says, since trying
-again can open a second seat, and do not spawn again because a look
-found nothing: without `--channel` the line's listing reads one project
-and can miss the seat. However it is opened, the seat is a
-session on the VM that the person sees and steers from the desk like any
-other, and its first
-message names you and how to reach you: it reports back the way any seat
-does, with commits pushed, pull requests and `sminos say` to you. Work
-that is not pushed lives only on the VM.
+    devcloud vm up --enroll --label <word> --project owner/repo[@branch]    # make & enroll the VM
+    devcloud vm ssh <name> -- 'cd ~/Developer/GitHub/<repo> && make test'   # a command, as the user
+
+`SpawnThread` with `host: "<name>"` (or `sminos spawn --on <name>`)
+opens a thread on any online enrolled host (Mac or VM) over confidential
+peer-machine RL2 RPC through the desk hub (no SSH), in its checkout of
+your repository unless `cwd` names another directory. `ListEnv` reads
+live hub presence only; run `devcloud vm ls` for stopped or un-enrolled
+VMs. (`host: "new"` and
+`--on new` are refused; provision with `devcloud vm up --enroll` and
+`--confirmed` after your human partner's approval when beyond caps.)
+Where a spawn outcome is `unknown`, look first as the line says before
+retrying so you do not open a second thread, and do not spawn again just
+because a single-project look found nothing: without a channel filter a
+project listing can miss the thread. Once opened, the thread is a
+session on the VM that your human partner sees and steers from the desk
+like any other, and its first message names you and how to reach you: it
+reports back with commits pushed, pull requests, and `MessageAgent` (`sminos
+say --to`) to you. Work that is not pushed lives only on the VM.
 
 ## Its end
 
@@ -120,8 +111,8 @@ On an idle notice, down the VM when its work is done, or tell the person
 why it stays. Where the thread is held, ended or gone, the notice goes
 to its project's live sessions, or with none to the project's log; a VM
 without sminos only logs it on the host. The VM also copies each notice,
-where it can, into the channels its own view of the pools puts it in
-(`sminos chat <channel>`): addressed to no one, so a copy there is no
+where it can, into the channels its own view of the pools puts it in:
+addressed to no one, so a copy there is no
 sign the owner was told, and read by everyone who reads the channel,
 unpushed repositories included; downing the VM stays the owning
 thread's decision. `sminos channel show <channel>` shows what this Mac's
@@ -147,8 +138,9 @@ it:
 
 From then on the VM's notices go to that thread, and it is the one that
 cannot be retired while the VM exists. The verb sends that thread
-nothing: tell it (`sminos say "@<alias>#<short> …"`, as the verb printed
-it) that it owns the VM now and what the VM is for. `sminos retire` of a
+nothing: tell it (`MessageAgent({ to: "@<alias>#<short>", ... })` or `sminos
+say --to @<alias>#<short> …`, as the verb printed it) that it owns the
+VM now and what the VM is for. `sminos retire` of a
 thread that owns a VM is refused, naming the VM, `devcloud vm down` and
 `devcloud vm owner`: which of the two is the owning thread's call, not
 that of whoever asked for the retire.

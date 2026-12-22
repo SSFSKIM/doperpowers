@@ -37,3 +37,4 @@ __pycache__/
 /to-human/tsconfig.json
 /devcloud/tsconfig.json
 /web/tsconfig.json
+/antigravity/tsconfig.json

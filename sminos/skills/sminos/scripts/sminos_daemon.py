@@ -66,6 +66,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -622,7 +623,7 @@ def keep_record(project, record, held):
         sminos.write_json(sminos.project_path(project, "daemon.json"), record)
 
 
-def publish_state(project, view, record):
+def publish_state(project, view, record, hold=None, only=None):
     """Duty 3, for a project another machine reads (`shared`): for each local member, a `state` event
     once a word other than the last one published for it has held for two
     consecutive ticks (one tick of persistence drops the flip inside a tool
@@ -638,12 +639,23 @@ def publish_state(project, view, record):
     sminos.state_wake); it is written again when either changes while the word does
     not (never when only a failed wake's schedule turns: `why` is `failed`
     due or not).
+    `hold` (`daemon run` on the projection, E5's durations): a word is
+    published once it has held that many seconds since it was first seen,
+    not for two ticks; when each candidate was first seen is kept in
+    `record` too (`since`), so a restart keeps its clock. `only` (a set of
+    sessions: `daemon run`'s state turn for those alone, its view their
+    rows): every other session's candidate is kept as it is.
     Returns how many events it appended."""
     before = record.get("candidates")
     before = before if isinstance(before, dict) else {}
-    candidates, n = {}, 0
+    seen = record.get("since") if isinstance(record.get("since"), dict) else {}
+    now = time.time()
+    candidates, since, n = {}, {}, 0
+    if only is not None:
+        candidates = {sid: w for sid, w in before.items() if sid not in only}
+        since = {sid: at for sid, at in seen.items() if sid not in only and sid in candidates}
     for m in view.members:
-        if not (m.local and m.session):
+        if not (m.local and m.session) or only is not None and m.session not in only:
             continue
         published = (view.info.get(m.session) or {}).get("state") or {}
         last = published.get("state")
@@ -656,13 +668,21 @@ def publish_state(project, view, record):
                 n += len(sminos.lifecycle(project, m.session, "state", required=False,
                                           state=m.state, machine=sminos.host_name()))
             continue
-        if last is None or before.get(m.session) == m.state:
+        first = _ts_float(seen.get(m.session)) if before.get(m.session) == m.state else 0.0
+        if last is None or (hold is None and before.get(m.session) == m.state) \
+                or (hold is not None and first and now - first >= hold):
             n += len(sminos.lifecycle(project, m.session, "state", required=False,
                                       state=m.state, machine=sminos.host_name()))
         else:
             candidates[m.session] = m.state
+            if hold is not None:
+                since[m.session] = first or now
     record.pop("differed", None)
     record["candidates"] = candidates
+    if since:
+        record["since"] = since
+    else:
+        record.pop("since", None)
     return n
 
 
@@ -830,7 +850,10 @@ def notice_former_writers(project, view, record):
     the host), and only that session can load newer code. An event under a
     former name that carries a code came from the hub, from another machine
     enrolled under that name: no sign. The writers said are kept in
-    `record`."""
+    `record`, and with the projection's cursors, so are those whose late
+    events were all the hub's as of the mark of their files
+    (`former_checked`: the log is read for one again only once one of its
+    files moves, Logs.writer_marks, the events spec's M8)."""
     former = sminos.machine_identity()[1]
     since = enrolled_at() if former else None
     if since is None:
@@ -838,9 +861,32 @@ def notice_former_writers(project, view, record):
     said = record.get("former_writers")
     said = [w for w in said if isinstance(w, str)] if isinstance(said, list) else []
     names = tuple(sorted(former))
+    marks = view.events.writer_marks() if hasattr(view.events, "writer_marks") else None
+    due = None
+    if marks is not None:
+        # The projection's cursors: a writer under a former name not said yet whose latest ts is a second past
+        # the enrollment and whose files moved since the last read of it found its late events all the hub's,
+        # or nothing of the log is read. Every rolling full turn of a hub project reached here (M7). A ts is a
+        # fixed-width UTC string (sminos.now), so one past `after` sorts at or above it, and the writer's highest
+        # sorts above that. The mark, not the ts, says whether anything of the writer's changed: a later event
+        # may carry an earlier ts (a skewed clock, one millisecond).
+        after = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since + 1))
+        checked = record.get("former_checked")
+        checked = {w: t for w, t in checked.items() if isinstance(t, str)} if isinstance(checked, dict) else {}
+        due = {w: mark for w, (ts, mark) in marks.items()
+               if w.partition("/")[0] in former and w not in said and str(ts) >= after and mark != checked.get(w)}
+        if not due:
+            return
     late = sminos.log_memo(view.events, ("former writers", names, since),
                            lambda events: late_former_writers(events, names, since))
     late = {w: e for w, e in late.items() if w not in said}
+    if due is not None:
+        # Read, and late events of these none of this machine's (each carries `mac`: the hub's): not read for
+        # again until the writer's files move. The record keeps only writers of the log's former names.
+        for w, mark in due.items():
+            if w not in late:
+                checked[w] = mark
+        record["former_checked"] = {w: t for w, t in checked.items() if w in marks}
     if not late:
         return
     me = sminos.host_name()
@@ -898,7 +944,9 @@ def held_reads(project, view, session):
     receipts (an admission rewrites one), the revocation set and the
     machine's policy. The log is compared by identity (held, so never
     reused), the rest by stat."""
-    return (view.events, _stat_key(os.path.join(project.home, "delivered", sminos.reader_key(session) + ".json")),
+    # A projected log (sminos_members.ProjectedLog) by its key, which moves with any file of the log.
+    return (getattr(view.events, "key", view.events),
+            _stat_key(os.path.join(project.home, "delivered", sminos.reader_key(session) + ".json")),
             _stat_key(sminos.holder_module().home(create=False)), _stat_key(rl10.revoked_path()),
             _stat_key(sminos.sibling_module("sminos_policy").policy_path()), hold_inputs(session))
 
@@ -915,7 +963,7 @@ def hold_inputs(session):
 
 
 def _same_reads(a, b):
-    return a[0] is b[0] and a[1:] == b[1:]
+    return (a[0] is b[0] or isinstance(a[0], tuple) and a[0] == b[0]) and a[1:] == b[1:]
 
 
 def _fell_due(reads):
@@ -1004,7 +1052,7 @@ def deliver_owed(project, view):
         sminos.daemon_log("delivery: what is owed to closed sessions of %s could not be reported: %s" % (
             project.name, e))
     total, reached = 0, []
-    to = sminos.addressees(view.events)
+    to = sminos.delivery_addressees(project, view.events)
     present = set()
     for m in view.members:
         if not (m.local and m.session) or m.session not in to:
@@ -1186,7 +1234,7 @@ def owe_restatement(project, writer, seq, e):
             return None
         if not same:
             held.setdefault(sid, {})[e["kind"]] = at
-    sminos.nudge_daemon()
+    sminos.nudge_daemon(project.id)
     return "owed"
 
 
@@ -1355,7 +1403,8 @@ def tick_all(quiet=False, nudge=None):
     for this tick), then the channel pass over
     every channel (channel_pass): the caches forgotten first, one
     seat read and one harness-session read shared across the projects, then
-    the derivation duty, and the tick's end marked (mark_tick). A project
+    the derivation duty, daemon.log rotated when it grew past its bound
+    (sminos.rotate_daemon_log), and the tick's end marked (mark_tick). A project
     whose tick fails is skipped, the failure kept as its record's error and
     said (daemon.log, and the loop's output) when it is a new one; a claimed
     machine name stops everything (MachineClaimed)."""
@@ -1406,6 +1455,8 @@ def tick_all(quiet=False, nudge=None):
     derive_duty()
     bridge_duty()
     override_duty()
+    spawn_duty()
+    sminos.rotate_daemon_log()
     mark_tick()
 
 
@@ -1482,7 +1533,7 @@ def _reply_said(st, line):
 _CHANNEL_FAILED = {}   # channel id → the failure its pass last said, so a failure that keeps failing is said once
 
 
-def channel_pass(channels, all_seats):
+def channel_pass(channels, all_seats, unclean=None, paced=None, failed=None):
     """The channels' turn of a tick (CH1, Interfaces §6): no channel is
     ticked as a project (none of rejoin_former, publish_state,
     publish_titles, restate_withheld, publish_renames, deliver_owed, the
@@ -1500,16 +1551,28 @@ def channel_pass(channels, all_seats):
     first. `channels`:
     those known here (sminos.known_kinds' channels), a loop over nothing on
     a machine that knows none. A channel whose pass fails is said in
-    daemon.log when the failure is a new one."""
+    daemon.log when the failure is a new one. `unclean` (a set), when
+    given, gets the id of each channel whose pass failed or left something
+    owed (sminos_channels.deliver's `left`). `paced(channel id)` gives
+    deliver's `paced` for that channel; `failed` (a dict), when given, gets
+    each channel's failed or paced heads (deliver's `failed`), by id."""
     for c in sorted(channels, key=lambda c: (c.name, c.id)):
         try:
             sminos.view_of(c, all_seats, titles=False)
             sminos.channels_module().carry_due(c, wake_until=time.time())
             sminos.channels_module().carry_words(c)
-            sminos.channels_module().deliver(c)
+            left, heads = [], []
+            sminos.channels_module().deliver(c, left=left, paced=paced(c.id) if paced is not None else None,
+                                             failed=heads)
+            if left and unclean is not None:
+                unclean.add(c.id)
+            if heads and failed is not None:
+                failed[c.id] = heads
         except MachineClaimed:
             raise
         except (Exception, SystemExit) as e:  # noqa: BLE001 — one channel's failure is not the daemon's
+            if unclean is not None:
+                unclean.add(c.id)
             failed = repr(e)
             if _CHANNEL_FAILED.get(c.id) != failed:
                 sminos.daemon_log("the pass of channel %s failed: %s" % (c.name, failed))
@@ -1549,7 +1612,7 @@ def thread_end_every():
     return _seconds("SMINOS_THREAD_END_EVERY", THREAD_END_EVERY)
 
 
-def sweep_threads():
+def sweep_threads(running=None, only=None, grace=None, absent=None, ending_ok=True, visit=None):
     """The thread sweep (Interfaces §8), called by the daemon's loop and by
     `daemon tick`, its stop pass at every call (§6, rows 7 and 8): a thread
     whose current session no process holds gets `stopped` (a time) in its
@@ -1587,13 +1650,26 @@ def sweep_threads():
     its clock starts again at its next stop. Nothing else ends a thread by
     the rule: no reading verb, no hook. Each ending pass ends by starting
     the ticket board's settle (start_board_settle), which it does not wait
-    for."""
+    for.
+
+    `daemon run` on the projection (sminos_loop) calls it with what it
+    keeps from facts: `running` ({session: record}, the session layer's
+    live()), `only` (the threads a fact or a deadline names; the others'
+    candidates stand as they were), `grace` (STOP_GRACE: a candidate is
+    marked once its process has been gone that long, not after two passes),
+    `absent` (fn(session): the session layer's positive absence; an
+    uncertain one is no candidate) and `ending_ok` (False: no ending pass
+    now, whatever the spacing; the loop runs it on a deadline of its own). It returns the
+    soonest time (epoch s) a candidate's grace ends, or a starting wake's, None for none; `visit` (a
+    set), when given, gets the id of each thread whose grace it read, a starting wake's included, for the
+    deadline's sweep to look at."""
     threads = sminos.threads_module()
-    running = {}
-    for r in sminos.peer_records():
-        sid = r.get("sessionId")
-        if isinstance(sid, str) and sid and sid not in running and sminos.peer_running(r):
-            running[sid] = r
+    if running is None:
+        running = {}
+        for r in sminos.peer_records():
+            sid = r.get("sessionId")
+            if isinstance(sid, str) and sid and sid not in running and sminos.peer_running(r):
+                running[sid] = r
     path = os.path.join(sminos.root(), "daemon", THREAD_SWEEP)
     try:
         held = sminos.json_at(path)
@@ -1601,16 +1677,33 @@ def sweep_threads():
         held = {}
     held = held if isinstance(held, dict) else {}
     before = held.get("candidates") if isinstance(held.get("candidates"), dict) else {}
+    since_before = held.get("since") if isinstance(held.get("since"), dict) else {}
     noted = held.get("noted") if isinstance(held.get("noted"), dict) else {}
     ending = _ts_float(held.get("ending"))
     now, after = time.time(), thread_end_after()
-    spaced = now - max(_ENDING[0], ending) >= thread_end_every() and now >= _CENSUS_RETRY["at"]
-    landed = census_tick()   # a quiet tick's one stat; a recorded run supervised, a landing taken once
+    if not ending_ok:
+        spaced = landed = False
+    else:
+        spaced = now - max(_ENDING[0], ending) >= thread_end_every() and now >= _CENSUS_RETRY["at"]
+        landed = census_tick()   # a quiet tick's one stat; a recorded run supervised, a landing taken once
     ending_pass = spaced or landed
     candidates, due, kept = {}, [], {}
+    since = {}
+    if only is not None:
+        # The threads not named keep their candidacy as it was.
+        candidates = {k: v for k, v in before.items() if k not in only}
+        since = {k: v for k, v in since_before.items() if k in candidates}
+    soonest = None
     board = sminos.sibling_module("sminos_tasks").Reading()   # read at the first due thread, once for the pass
-    for t in threads.all_threads():
+    if only is not None and not ending_pass:
+        # The threads named alone, copied: the rest are passed by below, so not copied for it (a flip's sweep).
+        live = [threads._json_copy(t) for t in threads._live_threads() if t["thread"] in only]
+    else:
+        live = threads.all_threads()
+    for t in live:
         tid, cur = t["thread"], t["current"]
+        if only is not None and tid not in only and not ending_pass:
+            continue
         if not cur or t.get("pending") or threads.record_ended(t):
             continue
         try:
@@ -1629,8 +1722,16 @@ def sweep_threads():
                 if remove:
                     threads.update(tid, {}, remove=remove, guard=lambda r, cur=cur: r["current"] == cur)
                 continue
-            if sminos.wake_module().starting(t, cur) is not None:
-                continue   # a wake's job still starting (its grace not passed): neither marked nor ended
+            job = sminos.wake_module().starting(t, cur)
+            if job is not None:
+                # A wake's job still starting (its grace not passed): neither marked nor ended; looked at again
+                # once its grace ends.
+                ends = (sminos._ts_epoch(job.get("at")) or now) + sminos.wake_module()._seconds(
+                    "WAKE_GRACE", sminos.wake_module().WAKE_GRACE)
+                soonest = ends if soonest is None else min(soonest, ends)
+                if visit is not None:
+                    visit.add(tid)
+                continue
             if threads.waking(t, cur).get("job"):
                 # Its grace passed and no process holds the session: that launch failed, counted under the wake
                 # lock (a busy one is the next tick's), and the thread is swept as any other from here.
@@ -1649,13 +1750,29 @@ def sweep_threads():
                     due.append((tid, cur, t["stopped"]))
             if t.get("stopped") and t.get("swept") == t["stopped"]:
                 continue
-            if not t.get("stopped") and before.get(tid) != cur:
+            if not t.get("stopped") and absent is not None and not absent(cur):
+                continue   # uncertain, never evidence of an end (E2): no candidate, and no stop
+            if not t.get("stopped") and grace is not None:
+                # Gone for STOP_GRACE (E5: a duration, not a count of passes), never while its wake lock is held.
+                if resume_locked(tid):
+                    continue
+                first = _ts_float(since_before.get(tid)) if before.get(tid) == cur else 0.0
+                first = first or now
+                if now - first < grace:
+                    candidates[tid], since[tid] = cur, first
+                    soonest = first + grace if soonest is None else min(soonest, first + grace)
+                    if visit is not None:
+                        visit.add(tid)
+                    continue
+            elif not t.get("stopped") and before.get(tid) != cur:
                 if not resume_locked(tid):
                     candidates[tid] = cur
                 continue
             with resume_lock_out(tid) as out:
                 if out:
                     stop_and_close(threads, tid, cur, t.get("stopped"))
+                else:
+                    sminos.deferred("the stop of %s: its wake lock is held" % tid)
         except (OSError, sminos.LockBusy) as e:
             sminos.daemon_log("the thread sweep could not mark %s: %s" % (tid, e or "its lock is busy"))
     said = noted
@@ -1671,14 +1788,16 @@ def sweep_threads():
                 ending = now   # kept for the next process (daemon tick): a pass with nothing due writes nothing
         start_board_settle()   # after the pass's ends: a thread it ended loses its claims in that settle
     else:
-        board_again()
-    if candidates != before or ending != _ts_float(held.get("ending")) or said != noted:
+        board_tick()
+    if candidates != before or ending != _ts_float(held.get("ending")) or said != noted or since != since_before:
         try:
             sminos.write_json(daemon_path(THREAD_SWEEP), {"candidates": candidates,
+                                                          **({"since": since} if since else {}),
                                                           **({"ending": ending} if ending else {}),
                                                           **({"noted": said} if said else {})})
         except OSError as e:
             sminos.daemon_log("the thread sweep could not keep its candidates: %s" % e)
+    return soonest
 
 
 def _ts_float(x):
@@ -1715,6 +1834,8 @@ def end_due(threads, due, noted, ask=True):
             with resume_lock_out(tid) as out:
                 if out:
                     end_stopped(threads, tid, cur, stopped, owned.asked)
+                else:
+                    sminos.deferred("the end of %s: its wake lock is held" % tid)
         except (OSError, sminos.LockBusy, sminos.LogWriteFailed) as e:
             sminos.daemon_log("the thread sweep could not end %s: %s" % (tid, e or "its lock is busy"))
     if not (left and ask):
@@ -1771,7 +1892,7 @@ def end_stopped(threads, tid, cur, stopped, asked=None):
     (`asked`; sminos_threads.asked_all). The events appended."""
     t = threads.get(tid)
     if t is None or t["current"] != cur or t.get("pending") or threads.record_ended(t) \
-            or t.get("stopped") != stopped or not threads.asked_all(t, asked) or sminos.running_now(cur) \
+            or t.get("stopped") != stopped or not threads.asked_all(t, asked) or not sminos.absent_now(cur) \
             or (threads.thread_of(cur) or {}).get("thread") != tid or sminos.wake_module().starting(t, cur):
         return []
     return sminos.end_by_rule(t, stopped, asked, period=thread_end_after())
@@ -1788,19 +1909,36 @@ def stop_and_close(threads, tid, cur, stopped):
     closing — goes through the same lock and the same checks."""
     t = threads.get(tid)
     if t is None or t["current"] != cur or t.get("pending") or threads.record_ended(t) \
-            or t.get("stopped") != stopped or sminos.running_now(cur) or sminos.wake_module().starting(t, cur):
+            or t.get("stopped") != stopped or not sminos.absent_now(cur) or sminos.wake_module().starting(t, cur):
         return
     if not stopped:
         stopped = sminos.now()
+        # Absence asked again under the record's lock, where the mark is written (E2): a holder that resumed
+        # while the lock was waited for gets no stop.
         if not threads.update(tid, {"stopped": stopped},
-                              guard=lambda r: r["current"] == cur and not r.get("stopped")):
+                              guard=lambda r: r["current"] == cur and not r.get("stopped") and sminos.absent_now(cur)):
             return
         t = dict(t, stopped=stopped)
     # What the thread's state publishes is what a wake would decide: its last turn read whole, once (M1; kept by
     # the transcript's stat, so no later tick reads it again).
     sminos.wake_module().last_turn(cur, whole=True)
     if t.get("swept") != stopped:
-        sminos.close_questions(t)
+        # Asked again right before each closing append and once more under its writer's locks, after their
+        # waits (E2): a process that started since keeps its questions open, the rest closing at a later sweep.
+        # The record is read whole (it is replaced, never written in place), not under its lock: that lock is
+        # taken before a writer's elsewhere (a transition's append), never after one.
+        refused = []
+
+        def still():
+            r = threads.get(tid)
+            ok = r is not None and r["current"] == cur and r.get("stopped") == stopped \
+                and not r.get("pending") and sminos.absent_now(cur)
+            if not ok:
+                refused.append(True)
+            return ok
+        sminos.close_questions(t, still=still)
+        if refused:
+            return   # not swept: what stayed open is the next sweep's, asked again then
         threads.update(tid, {"swept": stopped}, guard=lambda r: r["current"] == cur and r.get("stopped") == stopped)
 
 
@@ -1980,8 +2118,9 @@ def _identity(rec, start_of=_start_now):
 def census_running(d):
     """Whether the census recorded in `d` (census-run.json) still runs, never
     waiting: the handle this process holds when it names the same pid, else
-    the process the record names (_identity; a zombie of this process's
-    reaped as derive_running reaps one); None when that cannot be told now."""
+    the process the record names (_identity; a child of this process's
+    without a handle reaped by wait_unheld); None when that cannot be told
+    now."""
     global _CENSUS
     if _CENSUS is not None and _CENSUS.pid == d.get("pid"):
         if _CENSUS.poll() is None:
@@ -1992,9 +2131,7 @@ def census_running(d):
     if not same:
         return same
     try:
-        return os.waitpid(int(d["pid"]), os.WNOHANG)[0] == 0
-    except ChildProcessError:
-        return True   # not this process's child: one a `daemon tick` started
+        return wait_unheld(int(d["pid"]))   # one a `daemon tick` started runs while it exists
     except (OSError, ValueError):
         return False
 
@@ -2133,7 +2270,7 @@ def start_board_settle():
     (a machine that does not use the board). Returns "started", "in
     flight", "no task plugin", or why neither. A pass that finds one in
     flight leaves one more owed (_BOARD_AGAIN), started by the first tick
-    after it is done (board_again): a thread that pass ended may have been
+    after it is done (board_tick): a thread that pass ended may have been
     asked about before its end."""
     global _BOARD
     _BOARD_AGAIN[0] = False
@@ -2160,11 +2297,17 @@ def start_board_settle():
     return "started"
 
 
-def board_again():
-    """The settle an ending pass left owed (start_board_settle), started at
-    a tick once the one in flight is done; a poll, and a lock tried, only
-    while one is owed."""
-    if _BOARD_AGAIN[0] and (_BOARD is None or _BOARD.poll() is not None):
+def board_tick():
+    """Each sweep that is no ending pass: this process's settle child reaped
+    once it has ended, and the settle an ending pass left owed
+    (start_board_settle) started once none is in flight; a poll while a
+    child is held, a lock tried only while one is owed. Reaped here, not at
+    the next ending pass an hour on: a restart in place in between took its
+    handle and left its zombie for the life of the pid."""
+    global _BOARD
+    if _BOARD is not None and _BOARD.poll() is not None:
+        _BOARD = None
+    if _BOARD_AGAIN[0] and _BOARD is None:
         start_board_settle()
 
 
@@ -2353,18 +2496,17 @@ def derive_running(d):
     pid = d.get("pid")
     if not (pid and sminos.pid_alive(pid) and sminos.proc_start(pid) == d.get("start")):
         return False
-    # A child of this process it holds no handle on: one started before
-    # `daemon run` restarted in place, which keeps the pid and its children.
-    # Reaped here once it has ended, since its zombie reads as alive.
-    try:
-        return os.waitpid(int(pid), os.WNOHANG)[0] == 0
-    except ChildProcessError:
-        return True  # not this process's child: another's derivation
+    # A child of this process it holds no handle on (one started before
+    # `daemon run` restarted in place, which keeps the pid and its children)
+    # is reaped once it has ended, since its zombie reads as alive; another
+    # process's derivation runs while it exists.
+    return wait_unheld(int(pid))
 
 
 def derive_duty():
     """Duty 6: every five minutes, `derive --all` as a child process this tick does
-    not wait for — a fork's model call can take minutes, and the delivery
+    not wait for, its output in daemon.log (--changes: a member's reason for
+    not deriving it said when it changes) — a fork's model call can take minutes, and the delivery
     interval must not; one derivation in flight at a time, across every
     process that ticks here: the check, the start, and the record of the
     child's pid are one step under daemon/derive.lock, released at once (the
@@ -2387,7 +2529,7 @@ def derive_duty():
             return
         with open(os.path.join(sminos.root(), "daemon.log"), "a") as out:
             _DERIVE = subprocess.Popen([sys.executable, os.path.join(sminos.SCRIPT_DIR, "sminos.py"), "derive", "--all",
-                                        "--refreshes", str(DERIVE_REFRESHES)],
+                                        "--refreshes", str(DERIVE_REFRESHES), "--changes"],
                                        stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                        start_new_session=True)
         rec["derive"] = {"pid": _DERIVE.pid, "start": sminos.proc_start(_DERIVE.pid), "started": time.time()}
@@ -2490,6 +2632,14 @@ def override_duty():
     sweep_holder_deliveries()
     sweep_cleared()
     sweep_tasks()
+
+
+def spawn_duty():
+    """Sweep detached SpawnThread workers, expired fast-return pending-acks,
+    owed outcome messages, and expired spawn records (no-op when no spawns dir exists)."""
+    if not os.path.isdir(os.path.join(sminos.root(), "spawns")):
+        return
+    sminos.sibling_module("sminos_agent_threads").duty()
 
 
 def sweep_tasks():
@@ -2793,7 +2943,8 @@ def sweep_overrides():
     naming the session and the target; the session itself already resolves
     as though it were absent (session_project). A cached launch directory
     (`launch/<id>.json`) and the kept states of a session's subagents
-    (`subagents/<id>.json`) go by the transcript's rule alone, and a recorded
+    (`subagents/<id>.json`, and its loops' ledgers in `subagents/<id>/`) go
+    by the transcript's rule alone, and a recorded
     config dir (`config-dirs/<id>.json`, last: what is judged before it looks
     for the transcript there) once its session runs no more and its
     transcript is gone. A launch directory and a config dir stay while the
@@ -2810,7 +2961,8 @@ def sweep_overrides():
             continue
         for name in names:
             sid, ext = os.path.splitext(name)
-            if ext != ".json" or not sminos.UUID_RE.fullmatch(sid):
+            ledgers = sub == sminos.SUBAGENT_STATES and not ext and os.path.isdir(os.path.join(d, name))
+            if not (ext == ".json" or ledgers) or not sminos.UUID_RE.fullmatch(sid):
                 continue
             if sub in ("launch", sminos.CONFIG_DIRS) and sheet.holds_role(sid):
                 continue   # where the sheet's sweep looks for the transcript (sweep_sheets), a keeper's too (C8)
@@ -2826,6 +2978,9 @@ def sweep_overrides():
                 why = "it names no project" if not pid else "that project is not known here" if target is None \
                     else sminos.join_refusal(target)
             if not why:
+                continue
+            if ledgers:
+                shutil.rmtree(os.path.join(d, name), ignore_errors=True)
                 continue
             try:
                 os.unlink(os.path.join(d, name))
@@ -2897,16 +3052,148 @@ def restart_in_place():
     the same interpreter with its options, script and arguments. The pid
     stays, so launchd or systemd sees no exit and applies no restart
     throttle. Across the exec go the pid, stdin, stdout and stderr (the
-    service's log), the environment, the working directory and any child
-    still running (a derivation, which derive_running reaps once it ends);
-    every other descriptor is closed, the run lock's with it, which the new
-    image takes again; signal handlers fall back to their defaults until it
-    sets them. The uplink is stopped before. Returns only when the exec
-    failed (OSError): code that fails to import exits from the new image, and
-    the service manager restarts it under its throttle."""
+    service's log), the environment, the working directory and every child,
+    running or ended and not yet reaped, whose handle stays behind (the new
+    image reaps them: inherit_children); every other descriptor is closed,
+    the run lock's with it, which the new image takes again; signal handlers
+    fall back to their defaults until it sets them. The uplink is stopped
+    before. Returns only when the exec failed (OSError): code that fails to
+    import exits from the new image, and the service manager restarts it
+    under its throttle."""
     sys.stdout.flush()
     sys.stderr.flush()
     os.execv(sys.executable, [sys.executable] + sys.orig_argv[1:])
+
+
+_INHERITED = set()   # the children this image found at its start (inherit_children), until reaped
+_INHERITED_LOCK = threading.Lock()   # held by their one waiter, wait_unheld, on whichever thread asks
+_INHERITED_READ = [False]   # this process's children were read at its start: `daemon run`'s, once ps answered
+
+
+def children_of(pid):
+    """The pids whose parent is `pid` in the process table as `ps` reads it
+    now, ended ones not yet reaped included, that ps's own left out; None
+    when it cannot be read."""
+    try:
+        ps = subprocess.Popen(["ps", "-A", "-o", "pid=", "-o", "ppid="], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    except OSError:
+        return None
+    try:
+        out, _ = ps.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        ps.kill()
+        ps.communicate()
+        return None
+    if ps.returncode != 0:
+        return None
+    found = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1] == str(pid) and int(parts[0]) != ps.pid:
+            found.append(int(parts[0]))
+    return found
+
+
+def inherit_children():
+    """`daemon run`'s start, before its image starts a child: every child
+    this process has now was started by an image before a restart in place
+    (restart_in_place), whose handle on it went with that image: a settle,
+    a census, a derivation, ended or still running. From here wait_unheld
+    is their one waiter (reap_inherited, and the readers of a recorded
+    child). Returns how many there are; none are kept when the table could
+    not be read, and wait_unheld then waits as it did before."""
+    found = children_of(os.getpid())
+    if found is None:
+        return 0
+    with _INHERITED_LOCK:
+        _INHERITED.update(found)
+        _INHERITED_READ[0] = True
+        return len(_INHERITED)
+
+
+def wait_unheld(pid):
+    """Whether a process this one holds no handle on still runs, never
+    waiting, asked by reap_inherited and by a reader that has told the pid
+    is the process its record names (census_running, derive_running). A
+    child inherit_children found is waited on here alone, under one lock:
+    False once it has ended (reaped now, and forgotten), True while it
+    runs; its pid is reserved until then, so it is never another
+    process's when waited on. Once `daemon run` has read its children, any
+    other pid is never waited on: every child its image starts has a handle,
+    whose own the exit is. Before that, or in any other verb, it is waited
+    on as it was before this was kept: reaped once ended (a child of this
+    process: False), and one that is no child of this process runs while
+    it exists."""
+    with _INHERITED_LOCK:
+        if pid not in _INHERITED and _INHERITED_READ[0]:
+            return sminos.pid_alive(pid)
+        try:
+            if os.waitpid(pid, os.WNOHANG)[0] == 0:
+                return True
+        except ChildProcessError:
+            if pid not in _INHERITED:
+                return sminos.pid_alive(pid)
+        _INHERITED.discard(pid)
+        return False
+
+
+def reap_inherited():
+    """The children inherit_children found that have ended, reaped
+    (wait_unheld, each by its own pid: never any child); one still running
+    is looked at again at the next call, and nothing is done once none is
+    left. Called by `daemon run`'s loop after each tick or batch. Returns
+    how many it reaped."""
+    if not _INHERITED:
+        return 0
+    return sum(1 for pid in list(_INHERITED) if not wait_unheld(pid))
+
+
+# `daemon run` raises its soft descriptor limit to this (at most its hard
+# limit) at start, and its uplink inherits it: launchd gives a daemon 256,
+# and the uplink holds one descriptor a bridged session (M0 of the events
+# spec measured 305 at 300 sessions), the waiter one a watched directory on
+# macOS.
+NOFILE_WANT = 65536
+
+
+def raise_nofile(want=NOFILE_WANT):
+    """(before, now): the soft RLIMIT_NOFILE raised to `want`, or as near as
+    the hard limit and the kernel allow; unchanged when already there or
+    when nothing could be set."""
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = want if hard == resource.RLIM_INFINITY else min(want, hard)
+    if soft != resource.RLIM_INFINITY and soft >= target:
+        return soft, soft
+    if soft == resource.RLIM_INFINITY:
+        return soft, soft
+    for t in (target, 10240, 4096):
+        if t <= soft:
+            break
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (t, hard))
+            return soft, t
+        except (ValueError, OSError):
+            continue
+    return soft, soft
+
+
+def start_projection():
+    """The waiter thread (sminos_projection, M1 of the events spec), started;
+    None when it could not start. It drives nothing yet: today's tick does
+    every duty, so its failure is logged and changes no behavior."""
+    try:
+        projection = sminos.sibling_module("sminos_projection")
+        import resource
+        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+        budget = None if soft == resource.RLIM_INFINITY else max(0, soft - projection.FD_RESERVE)
+        p = projection.Projection(fd_budget=budget, log=sminos.daemon_log)
+        p.start()
+        return p
+    except Exception as e:  # noqa: BLE001
+        sminos.daemon_log("the waiter did not start: %r" % e)
+        return None
 
 
 def nudged_at():
@@ -3135,11 +3422,59 @@ def cmd_run(a):
     # tick in hand ends, then the loop.
     signal.signal(signal.SIGTERM, lambda *_: stop.append(True))
     sminos.daemon_log("daemon run started (pid %d, every %gs)" % (os.getpid(), interval))
+    # Before this image starts a child: each child now is an earlier image's, ended ones reaped at once.
+    kept = inherit_children()
+    if kept:
+        reaped = reap_inherited()
+        sminos.daemon_log("daemon run (pid %d): %d child%s left by an image before a restart in place, %d reaped "
+                          "now%s" % (os.getpid(), kept, "" if kept == 1 else "ren", reaped,
+                                     ", the rest once they end" if _INHERITED else ""))
+    before, now = raise_nofile()
+    if now != before:
+        sminos.daemon_log("daemon run (pid %d): descriptor limit raised from %s to %s" % (os.getpid(), before, now))
     code = own_code()
+    waiter = start_projection()
+    looping = waiter is not None and sminos.sibling_module("sminos_loop").loop_wanted()
+    shadow = sminos.sibling_module("sminos_projection").Shadow(waiter, log=sminos.daemon_log) \
+        if waiter and not looping else None
+    members = sminos.sibling_module("sminos_members").Shadow(waiter, log=sminos.daemon_log) \
+        if waiter and not looping else None
+    feed = None
+    if looping:
+        # The uplink's baseline and deltas (sminos_feed, M4 of the events spec): bound before the uplink starts,
+        # so it finds the provider it will be served by; served once the loop's first flush is made.
+        try:
+            feed = sminos.sibling_module("sminos_feed").Server().bind()
+        except OSError as e:
+            sminos.daemon_log("daemon run (pid %d): the uplink's feed could not be bound (%s): the uplink runs on a "
+                              "projection of its own" % (os.getpid(), e))
     uplink = UplinkSupervisor()
     uplink.start()
+    executor = None
+    if looping and sminos.sibling_module("sminos_executor").enabled():
+        # The thin CLI's executor (sminos_executor, M6 of the events spec): today's verbs, warm, in each caller's
+        # context; SMINOS_THIN=0 in this environment starts none, and every CLI takes today's path.
+        executor = sminos.sibling_module("sminos_executor").Supervisor(sminos.daemon_log)
+        executor.start()
     watch = profile.Watch("run")   # `daemon profile --of run`: looked for at a new nudge only
     try:
+        if looping:
+            # The tick replaced by facts, obligations and deadlines (sminos_loop, M3 of the events spec);
+            # SMINOS_DAEMON_LOOP=tick keeps today's loop below.
+            got = run_loop(waiter, interval, stop, watch, code, uplink, feed, executor)
+            if got is True:
+                return
+            if executor is not None:
+                executor.stop()   # the tick serves no thin call: no queries, so none is taken
+                executor = None
+            if got != "tick":
+                stop.append(True)
+            elif feed is not None:
+                feed.refuse("daemon run's loop runs the tick: no projection serves the feed")
+        if not stop:
+            # The tick keeps no Task Board status (M5): its mark withdrawn, so every mod runs `task status`.
+            sminos.sibling_module("sminos_task_status").withdraw()
+            sminos.sibling_module("sminos_threads_status").withdraw()   # and no threads status (M10)
         while not stop:
             started, nudge = time.time(), nudged_at()
             watch.look(nudge)
@@ -3150,7 +3485,12 @@ def cmd_run(a):
                 sminos.die(str(e), 1)
             except Exception as e:  # noqa: BLE001 — the loop outlives one bad tick
                 sminos.daemon_log("tick failed: %r" % e)
+            reap_inherited()
             watch.after_pass()
+            if shadow is not None:
+                shadow.maybe_compare()   # on this thread: today's reader uses the caches the tick owns
+            if members is not None:
+                members.maybe_compare()   # the member rows' owner thread: the tick's (sminos_members)
             sys.stdout.flush()
             changed = own_code()
             if changed != code:
@@ -3169,6 +3509,8 @@ def cmd_run(a):
                     # Gone before the exec: a daemon that restarts into earlier scripts keeps its pid and writes no
                     # file of its own, and a moved sheet's transition must see it as the earlier daemon it is (N9).
                     sheet_file(False)
+                    if waiter is not None:
+                        waiter.stop()
                     try:
                         restart_in_place()
                     except OSError as e:
@@ -3179,8 +3521,70 @@ def cmd_run(a):
                 time.sleep(0.05)
     finally:
         uplink.stop()
+        if executor is not None:
+            executor.stop()
+        if feed is not None:
+            feed.close()
+        if waiter is not None:
+            waiter.stop()
         sheet_file(False)
     sminos.daemon_log("daemon run stopped (pid %d)" % os.getpid())
+
+
+def run_loop(waiter, interval, stop, watch, code, uplink, feed=None, executor=None):
+    """`daemon run` on the projection (sminos_loop.Loop) until SIGTERM or a
+    change of its code, which, once its scripts hold still, stops the
+    uplink and restarts in place as the tick's loop does. Its code is
+    looked at every `interval` (T7: a slow timer, not after every pass).
+    True when it returned because the restart in place failed or was
+    refused (the caller exits); "tick" when the loop never started (its
+    waiter failed or was not ready: the caller runs the tick's loop)."""
+    loop = sminos.sibling_module("sminos_loop").Loop(waiter, interval=interval, feed=feed, queries=executor is not None)
+    loop.watch = watch
+    looked = [time.time()]
+
+    def between():
+        reap_inherited()
+        watch.after_pass()
+        sys.stdout.flush()
+        if time.time() - looked[0] < interval:
+            return False
+        looked[0] = time.time()
+        return own_code() != code
+
+    try:
+        changed = loop.run(stop, between)
+    except MachineClaimed as e:
+        sminos.daemon_log("refused: %s" % e)
+        sminos.die(str(e), 1)
+    if changed == sminos.sibling_module("sminos_loop").FALLBACK:
+        return "tick"
+    if not changed or stop:
+        return False
+    settle_code(own_code(), stop)
+    if stop:
+        return False
+    me = os.getpid()
+    sminos.daemon_log("daemon run (pid %d): its code changed; restarting in place on the new code" % me)
+    print("%s its code changed: restarting in place on the new code" % sminos.now())
+    if not uplink.stop():
+        sminos.daemon_log("daemon run (pid %d): its uplink did not stop; exiting instead, for the service manager to "
+                          "restart it" % me)
+        return True
+    if stop:
+        return False
+    sheet_file(False)
+    if executor is not None:
+        executor.stop()
+    if feed is not None:
+        feed.close()
+    waiter.stop()
+    try:
+        restart_in_place()
+    except OSError as e:
+        sminos.daemon_log("daemon run (pid %d): could not restart in place (%s); exiting for the service manager to "
+                          "restart it" % (me, e))
+    return True
 
 
 def sheet_file(write):
@@ -3244,9 +3648,31 @@ def service_env():
     where devcloud finds its seed key and profile (DEVCLOUD_SEED_FILE,
     DEVCLOUD_PROFILE) when this environment sets them, since the census
     asks devcloud, whose exit 6 is only as good as the environment it was
-    asked in (T1's M5)."""
+    asked in (T1's M5). SMINOS_DAEMON_LOOP, SMINOS_UPLINK_LOOP,
+    SMINOS_TASKS_STATUS, SMINOS_BRIDGE_PUSH, SMINOS_THIN, SMINOS_OWN_READ,
+    SMINOS_UPLOAD_READ and M7's other read levers (SMINOS_SWEEP_RELIST,
+    SMINOS_START_AHEAD, SMINOS_GUESS_SCAN, SMINOS_ORG_REREAD,
+    SMINOS_MIGRATE_REREAD) when set: the rollbacks to the tick's loop, the
+    polling uplink, the mods' own `task status`, the bridges' probes,
+    today's CLI path (no executor), the delivery path's whole read of a
+    recipient's own files (sminos.own_membership), the upload pass's
+    whole read of a writer (sminos_hublog.HubLog.events_past), and each
+    read M7 keyed by stat or cursor read as before (each named in its
+    function's docstring), and M8's levers (SMINOS_REQUESTS_ONLY: the
+    requests readers' whole bridge streams; SMINOS_BRIDGE_BEAT=every: the
+    bridge mod's heartbeat posted every beat, which reaches the sessions
+    the service launches, launch_env carrying its environment, and a
+    session started elsewhere only from its own environment;
+    SMINOS_PEER_REREAD=1: every engine record parsed at each fresh read,
+    sminos._peer_file)
+    (`SMINOS_DAEMON_LOOP=tick sminos daemon install`, then the service
+    reloaded) hold for the service it installs."""
     env = {"SMINOS_HOME": sminos.root(), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-    for k in ("DAEMON_HOST", "DEVCLOUD_SEED_FILE", "DEVCLOUD_PROFILE"):
+    for k in ("DAEMON_HOST", "DEVCLOUD_SEED_FILE", "DEVCLOUD_PROFILE", "SMINOS_DAEMON_LOOP", "SMINOS_UPLINK_LOOP",
+              "SMINOS_TASKS_STATUS", "SMINOS_BRIDGE_PUSH", "SMINOS_THIN", "SMINOS_OWN_READ",
+              "SMINOS_UPLOAD_READ", "SMINOS_SWEEP_RELIST", "SMINOS_START_AHEAD", "SMINOS_GUESS_SCAN",
+              "SMINOS_ORG_REREAD", "SMINOS_MIGRATE_REREAD", "SMINOS_REQUESTS_ONLY", "SMINOS_BRIDGE_BEAT",
+              "SMINOS_PEER_REREAD"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     for k in sminos.gateway_env_keys():
@@ -3421,11 +3847,85 @@ def spent_positions(project):
     return sum(len({s for s in seqs if type(s) is int}) for seqs in spent.values() if isinstance(seqs, list))
 
 
+def waiter_status(run):
+    """`daemon status`'s lines on the running loop's waiter (M1 of the events
+    spec), from its daemon/waiter.json: coverage (full or degraded, and why),
+    the oldest fact not yet processed, a repair in progress, and the presence
+    shadow. Nothing when no loop runs; a loop of older code writes no file."""
+    if not run:
+        return []
+    m = re.match(r"pid (\d+)", run)
+    try:
+        with open(daemon_path("waiter.json")) as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        return ["waiter: none reported (a daemon of earlier code, or one starting)"]
+    if not isinstance(s, dict) or not m or s.get("pid") != int(m.group(1)):
+        return ["waiter: none reported by this daemon (a daemon of earlier code, or one starting)"]
+    age = lambda t: sminos.short_age(max(0.0, time.time() - float(t)))  # noqa: E731
+    w = s.get("watches") or {}
+    lim = s.get("limits") or {}
+    head = "waiter: %s, coverage %s" % (s.get("waiter"), s.get("coverage"))
+    why = s.get("why") or []
+    if why:
+        head += " (%s)" % "; ".join(why)
+    out = [head]
+    parts = ["%d director%s and %d file%s watched, %d process%s" % (
+        w.get("dirs", 0), "y" if w.get("dirs") == 1 else "ies", w.get("files", 0), "" if w.get("files") == 1 else "s",
+        w.get("pids", 0), "" if w.get("pids") == 1 else "es")]
+    if lim.get("nofile"):
+        parts.append("descriptor limit %s" % lim["nofile"])
+    if lim.get("inotifyWatches"):
+        parts.append("inotify watches allowed %s, instances %s" % (lim["inotifyWatches"], lim.get("inotifyInstances")))
+    out.append("  " + ", ".join(parts))
+    p = s.get("pass") or {}
+    pokes = s.get("pokes") or {}
+    facts = s.get("facts") or {}
+    out.append("  last pass %s ago (%s ms, by %s), every %gs; %d facts, %d recovered by a pass or repair; pokes %s"
+               % (age(p["at"]) if p.get("at") else "never", p.get("ms", "-"), p.get("by", "-"),
+                  float(s.get("sweepEvery") or 0), facts.get("facts", 0), facts.get("recovered", 0),
+                  "received %d" % pokes.get("received", 0) if pokes.get("listening")
+                  else "off (%s)" % (pokes.get("why") or "no socket")))
+    if s.get("oldestPending"):
+        out.append("  oldest unprocessed fact: %s old" % age(s["oldestPending"]))
+    else:
+        out.append("  no fact waiting")
+    sh = s.get("shadow") or {}
+    if sh.get("compared"):
+        line = "  presence shadow: %d comparisons with today's reader, %d mismatch%s" % (
+            sh["compared"], sh.get("mismatches", 0), "" if sh.get("mismatches") == 1 else "es")
+        last = sh.get("last")
+        if last:
+            line += " (last %s ago: %s)" % (age(last["at"]), last.get("session"))
+        out.append(line)
+    ms = s.get("members") or {}
+    if ms.get("compared"):
+        line = "  member shadow: %d project views compared with view_of, %d mismatch%s" % (
+            ms["compared"], ms.get("mismatches", 0), "" if ms.get("mismatches") == 1 else "es")
+        last = ms.get("last")
+        if last:
+            line += " (last %s ago: %s)" % (age(last["at"]), last.get("project"))
+        out.append(line)
+    lp = s.get("loop") or {}
+    if lp:
+        d = lp.get("deliveries") or {}
+        out.append("  loop: on the projection, %d batches, %d project turns (%d full), %d delivery passes "
+                   "(%d failed, %d paced), %d pending, %d whole-log reads, started in %s ms"
+                   % (lp.get("batches", 0), lp.get("turns", 0), lp.get("full", 0), d.get("passes", 0),
+                      d.get("failed", 0), d.get("paced", 0), lp.get("pending", 0), lp.get("whole", 0),
+                      lp.get("startMs", "?")))
+    if time.time() - float(s.get("updated") or 0) > 3 * float(s.get("sweepEvery") or 60):
+        out.append("  (its report is %s old: the waiter may be stuck)" % age(s.get("updated") or 0))
+    return out
+
+
 def cmd_status(_a):
     run = held_by(run_lock_path())
     ticked = last_tick()
     print(("daemon: running (%s)" % run if run else "daemon: not running here")
           + (", last tick %s ago" % sminos.short_age(max(0.0, time.time() - ticked)) if ticked else ""))
+    for line in waiter_status(run):
+        print(line)
     for line in uplink_status():
         print(line)
     projects = sorted(sminos.known_logs(), key=lambda p: (p.name, p.id))   # a channel's log is uploaded too
@@ -3452,6 +3952,14 @@ def cmd_status(_a):
     if d.get("started"):
         print("derive: last started %s ago%s" % (sminos.short_age(max(0, time.time() - float(d["started"]))),
                                                  ", still running" if derive_running(d) else ""))
+    pause = sminos.derive_pause_read()
+    if pause.get("since"):
+        try:
+            until = float(pause.get("until") or 0)
+            print("derive: forks paused since %s (daemon.log says why)%s" % (
+                sminos._utc(float(pause["since"])), ", until %s" % sminos._utc(until) if until > time.time() else ""))
+        except (TypeError, ValueError):
+            pass
 
 
 # `daemon owed`: what this machine still owes, read beside a running daemon
@@ -3593,7 +4101,7 @@ def member_owed(project, out, failed):
     outcomes = sminos.sibling_module("sminos_outcomes")
     events = sminos.log_read(project)
     info = sminos._projection(events)
-    to = sminos.addressees(events)
+    to = sminos.delivery_addressees(project, events)
     closed = outcomes.closed_sessions(types.SimpleNamespace(info=info))
     cut, gone = rl10.cut_over(), []
     for sid, r in sorted(info.items()):

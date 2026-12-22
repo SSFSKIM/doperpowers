@@ -198,3 +198,67 @@ export async function tellAgent($: EngineInterface, ref: unknown, text: unknown,
   const r = await $.session.send({ to: { agentId: found.agent.id }, text: `${TELL_LINE}\n${text}` })
   return r.isDelivered ? { ok: true, result: { sent: true } } : { ok: false, error: r.reason }
 }
+
+/** A subagent id as the peer delivery takes it: sminos's agent address's part (sminos.AGENT_ID_RE). */
+const PEER_AGENT_ID = /^[A-Za-z0-9_-]{1,64}$/
+
+/**
+ * `peer-tell` (Phase 2 sminos mod tools spec, C3): a peer's message from the
+ * project or channel log, which this session's deliverer
+ * (`sminos_control.deliver_agent`) hands to one subagent of the session, into
+ * that agent's queue through the engine's own send, as the message's own text:
+ * the sender is named in it, and no TELL_LINE claims it for the person. A
+ * distinct mode from the desk's `tell`, which keeps refusing an agent that is
+ * not running: here an ended agent is revived from its transcript, as
+ * SendMessage revives one, so the list is not asked first. The engine's refusal
+ * (an agent it does not know, one the person stopped) is the answer's: a
+ * definite non-delivery (`code: 'refused'`), which the deliverer falls back to
+ * the main loop on, labelled. Not in OPS, the desk's capability list: no desk
+ * or device sends it, and a bridge before it answers `unknown op`, a refusal too.
+ */
+const PEER_KEY_MAX = 256
+const PEER_KEY_RE = /^[^\u0000-\u001f\u007f]{1,256}$/
+
+export async function peerTellAgent($: EngineInterface, agentId: unknown, text: unknown, key?: unknown, expectedSession?: unknown): Promise<Answer> {
+  if (typeof agentId !== 'string' || !PEER_AGENT_ID.test(agentId) || typeof text !== 'string' || text.trim() === '') {
+    return { ok: false, error: 'peer-tell needs an agent id and the text', code: 'bad-request' }
+  }
+  if (key !== undefined && (typeof key !== 'string' || !PEER_KEY_RE.test(key))) {
+    return { ok: false, error: 'peer-tell key must be a printable string (1..256 chars)', code: 'bad-request' }
+  }
+  if (expectedSession !== undefined && (typeof expectedSession !== 'string' || expectedSession.trim() === '')) {
+    return { ok: false, error: 'peer-tell session must be a non-empty string', code: 'bad-request' }
+  }
+  // /clear can leave the old child alive while the engine already serves the successor.
+  // Check isEnding after the id read; don't yield again before deduplication and send.
+  if ((expectedSession !== undefined && (await $.session.id()) !== expectedSession) || state.isEnding) {
+    return { ok: false, error: 'session changed', code: 'refused' }
+  }
+  const { peerKeys, peerInFlight } = state
+  if (key !== undefined && peerKeys.has(key)) {
+    return { ok: true, result: { sent: true, deduplicated: true } }
+  }
+  const pending = key === undefined ? undefined : peerInFlight.get(key)
+  if (pending) return await pending
+
+  // Two bridge commands may overlap while the engine is still deciding the first.
+  const work = $.session.send({ to: { agentId }, text }).then<Answer>((r) =>
+    r.isDelivered ? { ok: true, result: { sent: true } } : { ok: false, error: r.reason, code: 'refused' },
+  )
+  if (key === undefined) return work
+  peerInFlight.set(key, work)
+  try {
+    const answer = await work
+    if (answer.ok) {
+      peerKeys.add(key)
+      while (peerKeys.size > PEER_KEY_MAX) {
+        const oldest = peerKeys.values().next().value
+        if (oldest === undefined) break
+        peerKeys.delete(oldest)
+      }
+    }
+    return answer
+  } finally {
+    peerInFlight.delete(key)
+  }
+}

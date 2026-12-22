@@ -32,7 +32,7 @@ the milestone's "Proves"; Interfaces §2 to §5).
   nothing.
 - The wake: a thread's own change that times out on the wake lock fails and
   a quiet tick after it changes nothing; a launch paused before it records
-  its job and a `resume` paused between its check and its stop, each with
+  its job and a `halt` paused between its check and its stop, each with
   the operation attempted meanwhile from another process and from the
   caller that holds the wake lock, which writes nothing and leaves the wake
   as it would have been (the engine's processes and launches, the job and
@@ -66,6 +66,7 @@ sys.path.insert(0, HERE)
 from test_threads import Killed, Machine, sminos, threads  # noqa: E402
 from test_wake import wait_for  # noqa: E402
 from test_wake_delivery import Deliveries  # noqa: E402
+from seat_fixture import seed_seat  # noqa: E402
 import sminos_channels as channels  # noqa: E402
 
 SCRIPTS = os.path.join(os.path.dirname(HERE), "skills", "sminos", "scripts")
@@ -101,11 +102,11 @@ class Store(Machine):
         self.assertEqual(t["opened"], "human")
         return t["thread"], sid, proc
 
-    def spawned(self):
-        """A live session given a seat (`seat add --session`): (thread id, session, process)."""
+    def spawned(self, alias="w"):
+        """A live session with a seat: (thread id, session, process)."""
         sid, proc = self.session()
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        seed_seat("g", alias, session=sid, cwd=self.root, status="idle")
+        self.reconcile()  # establish the session's owners so local requests can be judged here
         t = threads.thread_of(sid)
         self.assertEqual(t["opened"], "spawned")
         return t["thread"], sid, proc
@@ -334,9 +335,7 @@ class OwnChange(Store):
         # A session that is no longer the thread's, and none.
         self.assertEqual(channels.change(tid, DESK, "add", str(uuidlib.uuid4())), channels.Outcome("failed", "moved"))
         self.assertEqual(channels.change(tid, DESK, "add", ""), channels.Outcome("failed", "vacant"))
-        code, out = self.cli("seat", "add", "g", "vacant")
-        self.assertEqual(code, 0, out)
-        vacant = next(s for s in sminos.seats() if s["alias"] == "vacant")["seat_id"]
+        vacant = seed_seat("g", "vacant", cwd=self.root)
         self.assertEqual(channels.change(vacant, DESK, "add", ""), channels.Outcome("failed", "vacant"))
         # Between two projects: a move whose destination's joined is not written yet.
         self.write_own(sid, [{"kind": "retired", "reason": "moved", "project": "", "thread": tid}])
@@ -798,9 +797,10 @@ class WakeInFlight(Deliveries):
         self.assertEqual(self.launches(), 1, "the engine's launch count: one")
         self.assertEqual(self.processes(sid), 1, "one process holds the session")
 
-    def test_a_resume_paused_between_its_check_and_its_stop(self):
-        tid, sid = self.human_thread()
-        code, out = self.say("@%s first" % sid[:8])
+    def test_a_halt_paused_between_its_check_and_its_stop(self):
+        seat = self.seat()
+        tid, sid = seat["seat_id"], seat["current"]
+        code, out = self.cli("say", "--to", "@w", "first")
         self.assertEqual(code, 0, out)
         self.assertTrue(wait_for(lambda: self.processes(sid) == 1))
         launched = self.launches()
@@ -815,11 +815,16 @@ class WakeInFlight(Deliveries):
             ok = real_job(thread_id, session, short, *a, **k)
             job.append((ok, short, threads.waking(threads.get(tid), sid).get("job")))
             return ok
-        with mock.patch.object(sminos, "claude_stop", stop), mock.patch.object(threads, "wake_job", wake_job):
-            code, out = self.cli("resume", sid[:8], "start over")
+        with mock.patch.object(sminos, "claude_stop", stop):
+            code, out = self.cli("halt", "@w")
+        self.assertEqual(code, 0, out)
+        self.assert_nothing_written(tid, sid, seen[0])
+        self.assertEqual(self.processes(sid), 0)
+        self.assertEqual(self.launches(), launched)
+        with mock.patch.object(threads, "wake_job", wake_job):
+            code, out = self.cli("say", "--to", "@w", "start over")
         self.assertEqual(code, 0, out)
         self.assertIn("(woken)", out)
-        self.assert_nothing_written(tid, sid, seen[0])
         [(ok, short, held)] = job
         self.assertTrue(ok, "the wake after the stop recorded its job")
         self.assertEqual(held["short"], short)

@@ -4,11 +4,13 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 
 ## Modules
 
-- `sminos` — launcher of `sminos.py`.
+- `sminos` — launcher of `sminos.py`, through `sminos_cli.py`, which imports it so its bytecode is cached (its docstring says why; the daemon still runs `sminos.py`).
 - `lib.sh` — sourced shell half: registry root and host/boot identity for the board's dispatchers.
 - `sminos.py` — the CLI and core: projects, members, seats, the log, delivery, derive, find.
 - `sminos_daemon.py` — `daemon` verbs: the tick loop, git mirror, duties, sweeps, the service.
 - `sminos_doors.py` — a keyed door's ledger under `$SMINOS_HOME/doors/<door>/`: each key applied once, its lock and K2's table (FV3), shared by the channel and words doors.
+- `sminos_agent_threads.py` — detached worker for `SpawnThread` (`spawn --thread`, `thread-worker`, two-phase `thread-ack`, `duty()` sweep) and `sminos env` (`ListEnv`).
+- `sminos_registry.py` — read-only `sminos registry -` CLI door (`all`, `threads`, `subagents`, `channels`, `who`) under `sminos.LISTING`.
 - `sminos_archive.py` — a hub project's log archived to its git remote by the designated machine.
 - `sminos_audience.py` — which writer stream an event goes under, from the endpoint's audience frames.
 - `sminos_bridge.py` — the bridge mod's child serving a session's endpoint socket, and `sminos watch`.
@@ -18,6 +20,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_codes.py` — canonical JSON and base64url, byte for byte as the desk writes them.
 - `sminos_control.py` — the control verbs (steer, interrupt, decide, answer, …) and a delivery's last hop.
 - `sminos_fork.py` — forks of a session (btw, fork agent, headless) and find's fresh model call; no verb.
+- `sminos_handoff.py` — delivery across a background fork: the journal’s transfer and the evidence of a push the job missed. A carried event’s local delivery position (`sminos.position`) is not its log writer: the signed event and the address named in outcomes stay as written.
 - `sminos_holder.py` — the bridge child's gate client on MAWS lane B's holder socket, relaying to the mod.
 - `sminos_holder_deliveries.py` — per-process gate/legacy mode and durable delivery receipts.
 - `sminos_hub.py` — `hub` verbs: this machine's org identity as its endpoint gave it.
@@ -25,10 +28,17 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_jobs.py` — subagents, background jobs and MCP status, from transcript rows and the bridge's and engine's facts.
 - `sminos_marks.py` — Python port of to-human's `<message>` parser (`tests/marks_parity.py`).
 - `sminos_media.py` — a desk upload's files, written link-safely under the session's directory.
-- `sminos_on.py` — `spawn --on <vm>|new`: a session opened on a devcloud VM.
+- `sminos_peer.py` — peer-machine RL2 RPC client (`rl10.json` `peer-hello` door, `spawn --on <host>`, remote `halt`/`retire`, `peer-query` + atomic `peer-tombstone` recovery) and isolated target executors (`--exec-spawn`, `--exec-stop`).
 - `sminos_outcomes.py` — outcomes of delivering events written outside this machine, recorded for the hub.
 - `sminos_owed.py` — versioned files of what the uplink still owes the hub across restarts.
 - `sminos_plane.py` — the session plane: presence, subscriptions, transcript indexes and their warmer.
+- `sminos_projection.py` — `daemon run`'s projection of the machine kept from facts (the events spec, `docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md`): coverage and recovery, the session layer, the waiter thread, `daemon/waiter.json`, the nudge's writer pass, the presence shadow (on the tick's loop only).
+- `sminos_members.py` — the projection's member layer (the events spec's M2): per-writer cursors over every project's log, each session's `_projection` row kept from them, member rows through `sminos.view_parts` (view_of's own rule), the addressed index delivery reads (`Delivery`, `ProjectedLog`), addresses, bindings and departures; the member shadow against view_of (on the tick's loop only).
+- `sminos_loop.py` — `daemon run`'s loop on the projection (the events spec's M3): facts, obligations and deadlines instead of the tick, delivery on worker threads, git and the slow passes on a side thread. `SMINOS_DAEMON_LOOP=tick` keeps the old loop (and the polling uplink with it); `daemon tick` still runs it.
+- `sminos_feed.py` — the projection's baseline and deltas from `daemon run` to the uplink over `daemon/feed.sock` (the events spec's M4, E8), and the uplink's own read-only projection when no provider answers; its docstring states the contract.
+- `sminos_thin.py` — the CLI's half of the thin path (the events spec's M6, E7): `say`, `who`, `list` and `record` handed to `daemon run`'s executor over `daemon/cli.sock`, today's path when refused; imports nothing of sminos.py. `SMINOS_THIN=0` takes today's path (in the daemon's environment, it starts no executor).
+- `sminos_executor.py` — the thin path's server: the forkserver `daemon run` keeps (one child per call runs today's `sminos.main` in the caller's context), and `Served` / `Queries`, a served say's resolution and delivery asked of the loop over `daemon/query.sock`. Its docstring states the acceptance boundary (`go`), what a child refuses, and the one intended difference (no reconciliation of its own).
+- `sminos_poke.py` — a writer's hint about its own write (the events spec's poke datagram, E8): its shape, a reader's rules, sending that never blocks.
 - `sminos_policy.py` — the machine's policy (read_only, ceiling) and its known checkouts.
 - `sminos_profile.py` — `daemon profile`: a live loop profiles itself on request.
 - `sminos_records.py` — each session's machine-held record: owners, origin, inference, access.
@@ -38,15 +48,21 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_rpc.py` — RPCs from members' devices: ordered checks, ledger, execution, outcomes.
 - `sminos_sheet.py` — the question sheet's record: its door, reader, step shell and `sheet` verbs.
 - `sminos_sheet_step.py` — the question sheet's state machine as a pure function.
+- `sminos_spawned.py` — `list --spawned --json`: the threads the calling session spawned (its spawn requests, and members whose origin names it), each with its member row's state and the latest say between the two; the threads mod's read.
 - `sminos_subagents.py` — `list --subagents`: each subagent's lifecycle from the bridge, else from disk.
-- `sminos_tasks.py` — the Task Board (`sminos task`): one store a machine under `$SMINOS_HOME/tasks/`, its door, its verbs and the start line. Its module docstring states the store's step and lock rules; read it before adding a writer. Its `keeps` is the three-day rule's exemption (D7), asked by `sweep_threads` and `end_by_rule`. Its `send` tells the asker through `sminos.board_notice` or the bridge's `tell`, and its `hourly` is the daemon's duty for the store; the docstrings say when each runs.
+- `sminos_tasks.py` — the Task Board (`sminos task`): one store a machine under `$SMINOS_HOME/tasks/`, its door, its verbs and the start line. Its module docstring states the store's step and lock rules; read it before adding a writer. Its `keeps` is the three-day rule's exemption (D7), asked by `sweep_threads` and `end_by_rule`. Its `send` tells the asker through `sminos.board_notice_event` or the bridge's `tell`, its readers' `delivery_of` says what became of a notice from sminos's receipt, and its `hourly` is the daemon's duty for the store; the docstrings say when each runs.
+- `sminos_task_status.py` — the Task Board's per-session status `daemon run` keeps for the mods (`daemon/tasks-status/`, the events spec's M5): the answer `task status` prints, kept current from facts and deadlines, and its producer mark.
+- `sminos_threads_status.py` — each spawner's threads `daemon run` keeps for the threads mod (`daemon/threads-status/`, the events spec's M10): `list --spawned --json`'s answer from `sminos_spawned.rows`, kept current from facts and the mark's beat, and its producer mark.
 - `sminos_task_files.py` — the Task Board's files: the kinds, the copies beside the store, staging, a file's read and the hourly sweep, every reach beneath directory descriptors; its docstring states which lock each takes.
+- `sminos_task_links.py` — the Task Board's writer's reading: the links to files a text holds, held to `types/tasks/examples/links.json`, and the places and names never copied.
 - `sminos_threads.py` — lane A thread records, the lifecycle stamp, the membership reducer and its journal.
 - `sminos_tui.py` — the org chart as a terminal screen.
-- `sminos_uplink.py` — `daemon uplink`: the endpoint connection, its writer lanes, the main-thread pump.
+- `sminos_uplink.py` — `daemon uplink`: the endpoint connection, its writer lanes, the main-thread pump; on the projection's feed it reacts to facts and owes per scope (its docstring's "On the projection"). `SMINOS_UPLINK_LOOP=poll` keeps the polling uplink.
 - `sminos_visibility.py` — `access` and `share`: who may reach a session, as its owner sets it.
+- `sminos_waiter.py` — one kernel queue for a process's hints and deadlines: kqueue on macOS, epoll with inotify and pidfds on Linux.
 - `sminos_wake.py` — what waking a stopped thread reads and says, with no effects of its own.
 - `sminos_words_act.py` — `sminos words act`, the door of the owner's replies from a surface: a reply recorded once a key, its session resolved by strict reads; its docstring states how the apply finds its own effect.
+- `sminos_worktrees.py` — sminos-managed git worktrees for `spawn --worktree` and clean locked removal on `retire`.
 - `sminos_words.py` — the words door's reply store (the hosted store's H6, G-words): one file a reply under `doors/words/replies/`, never in a log; `sminos.deliver_reply` is its one deliverer, on the endpoint's word.
 
 ## Where to stop and read first
@@ -57,6 +73,7 @@ Each entry names an area where a plausible change breaks something across module
 - **The state root and migration**: `main` migrates the root before most verbs, one way; some verbs dispatch first. Read `migrate`'s docstring and the head of `main`. Try a working copy under a temporary `HOME` and `SMINOS_HOME`, as `tests/run-sminos-tests.sh` does.
 - **Older copies on one machine**: they share the store and the log. Read the comment in `record_files` before adding a file at the `$SMINOS_HOME` root, and run `tests/test-older-cli.sh` (it needs the network) after a change of shape.
 - **Whose words an event is**: `words_route`, `WordsGate` and `notice_of`. Read them before adding a deliverer or changing what counts as a person's words. A reply's event (`reply_event`) is no log's and is pushed only under its delivery's mark (the comment above `words_module`, `hand_over`).
+- **Settling an event for a session**: every place that moves a session's settled prefix past an event, or marks it revoked, calls `notice_receipt` right after (the comment above `RECEIPTS_MAX`): a new one that does not leaves a notice of the board's reading as unknown.
 - **Reach and who may push**: `sminos_audience.reach_capable`, `audience_of`, `deliver_reach` and the comment above `_REACH_PERMITS`. Read them before changing a push path.
 - **A session's policy**: `sminos_records.set_policy` and `add_owner` (both move `policyRev`, which the endpoint's audiences are matched by). Read the module docstring before writing a record.
 - **The uplink's consumer thread and channel verdicts**: `Link.on_reach`, `keep_channel_word` and `sminos_channels.carry_words`. A blocked consumer stalls the stream; read them before adding work there.
@@ -67,6 +84,9 @@ Each entry names an area where a plausible change breaks something across module
 - **Channels**: the `sminos_channels` module docstring, `known_projects`, `speak`, `record_in_pools`, and `sminos_holder_deliveries.key_hash` (a receipt's key includes the session; a channel's debt is the thread's, `sminos_channels.owed`). `tests/channel_wire.py` and `test_channels_say.py`'s `SameAsBase` hold the wire and the project path.
 - **Engine files**: the comment block on the engine's config dirs in `sminos.py`, `session_config_dir`, `speaks_for`, `engine_spare`.
 - **Caches**: `forget_caches` and `file_bytes`. Read both before adding a cache or a file read through it.
+- **The waiter thread in `daemon run`** (`sminos_projection`) shares the process with the loop, which owns those caches: it calls only the sminos functions its module docstring names. The member layer (`sminos_members`) is folded and queried on the loop's thread; the waiter only notes paths for it. A new writer of a file under `$SMINOS_HOME` that a later consumer reads pokes it (`sminos.poked`). `sminos_loop`'s docstring states which work runs on which of its threads and what each obligation's reason to run again is; an irreversible effect (an end, a stop, a release) asks `sminos.absent_now` at its boundary (E2).
+- **A served CLI call** runs in a fork of the executor, which imported sminos once: a module global computed at import from the environment, the process or its location is the executor's unless `sminos_executor._context` carries it (the environment read at import is checked, IMPORT_ENV; paths named from SCRIPT_DIR are rerooted; `os.getpid` names the caller). A new such global, a verb's read of its own ancestry, or a module that loads Objective-C or CoreFoundation at import (FORK_UNSAFE) breaks the served path; `tests/test_thin.py` holds each.
+- **A session's row in the log's projection** is folded per session (`sminos.projection_step` moves only its own session's row) and finished per project (`projection_finish`); `sminos_members` relies on both, and `tests/test_members.py` holds its rows equal to `_projection`'s. A change to either keeps that so.
 - **macOS protected folders**: the section comment in `sminos.py`, `read_refused`, `git_refused`, and `launch_refused` (for a child sminos starts on its own). A wrong read blocks the daemon on a privacy dialog.
 - **A directory's project**: the section comment on the project rule in `sminos.py` and `decision`; MAWS applies the same rule, held by vendored vectors.
 - **Contracts with other plugins**: devcloud reads a host's `say` exit codes (`devcloud/boot/devcloudlib/notices.py`, the comments in `cmd_say`) and `who --thread` / `vm owned-by` (`sminos_threads.owned_by`). sminos calls the `task` plugin's `held` and `settle` (the ticket board spec's §9, frozen on the plugin's side) through `sminos_threads.ask_task` alone, from the guide (`board_line`), after a retire or a remove (`board_after_end`) and in the ending pass (`sminos_daemon.start_board_settle`); the plugin asks `who --thread` while it runs, so no call is made under a thread's lock or inside `thread_transition`. The tests reach its stand-in, `tests/task_standin.py`, through `SMINOS_TASK`, which when set is the only place looked at: a test that strips the `SMINOS_*` variables keeps it, or it runs this tree's plugin against GitHub.
@@ -75,6 +95,6 @@ Each entry names an area where a plausible change breaks something across module
 ## Pinned files and commands
 
 - `tests/vectors/maws/*.json` and their pins are written by `tests/vectors/maws/sync.sh <MAWS checkout> <commit> [<file>]`; `tests/rl10-conversation.json` is MAWS's fixture, its source in `tests/rl10-conversation.source.json`. Re-copy them; an edit breaks parity with MAWS.
-- `bash sminos/tests/run-sminos-tests.sh` (from the repository root) runs the hermetic suite; `SMINOS_PART=core|suites-a|suites-b|suites-c|channels` picks the part a CI gate runs (`.github/ci-kit.yml`).
+- `bash sminos/tests/run-sminos-tests.sh` (from the repository root) runs the hermetic suite; `SMINOS_PART=core|suites-a|suites-b|suites-c|suites-d|channels` picks the part a CI gate runs (`.github/ci-kit.yml`).
 - `python3 -B sminos/tests/rl10_conformance.py sminos/skills/sminos/scripts sminos/tests/rl10-conversation.json` replays the RL10 conversation.
 - `sminos/tests/bench_scale.py` (`run`, `tick`, `opens`, `verbs`, each given the scripts directory) measures the daemon's idle cost; `.github/ci-kit.yml`'s `sminos-idle` has the gate's arguments.

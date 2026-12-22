@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a dismissal of an id the store does not hold: unknown; nothing changes but the kept verdict",
+ "exit": 0,
+ "name": "dismiss-unknown",
+ "now": "2026-11-27T16:15:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c125\",\"act\":\"dismiss\",\"task\":\"t9\",\"revision\":1,\"text\":\"\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c125\",\"act\":\"dismiss\",\"verdict\":\"unknown\",\"task\":\"t9\"}\n",
+ "world": null
+}

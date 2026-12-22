@@ -6,7 +6,9 @@
 # run by bun: it starts processes, which a kit test does not), and the checks of
 # the plugin's contract files, which a kit test cannot read (the kit loads no
 # file but code): the declaration a client reads against the view's gate, and
-# the table of which run a fold line reads, through labelOf, under its digest.
+# the table of which run a fold line reads, through labelOf, under its digest;
+# and every envelope of the question sheet's published set, as the view reads
+# a sheet answer.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -15,3 +17,4 @@ command -v bun >/dev/null || { echo "to-human tests need bun" >&2; exit 1; }
 bun "$root/tests/mods/session-places.ts"
 bun "$root/tests/mods/maws-surface.ts"
 bun "$root/tests/mods/fold-label-cases.ts"
+bun "$root/tests/mods/sheet-envelopes.ts"

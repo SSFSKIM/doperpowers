@@ -52,8 +52,9 @@ HEAD_RE = re.compile(r"\[sminos chat (\S+) (\S+/press:\d+) from (\S+) → @you(?
 
 # MAWS's reading of a delivered frame, ported from src/shared/engine/peer-envelope.ts at MAWS c8ec32b44
 # (SMINOS_REPLY_LINE, SMINOS_NOTE, SMINOS_CHAT_HEAD and sminosParts); JavaScript's `$` without the m flag is `\Z`.
-SMINOS_REPLY_LINE = re.compile(r'(?:^|\n)\[To reply, run in Bash: /[^\n"]*/sminos say "@[^\s"/]+/[^\s"/]+ '
-                               r'<your reply>"\]\Z')
+SMINOS_REPLY_LINE = re.compile(
+    r'(?:^|\n)(?:\[To reply, run in Bash: /[^\n"]*/sminos say "@[^\s"/]+/[^\s"/]+ <your reply>"\]'
+    r'|\[To reply, use MessageAgent with to: "@[^\s"/]+/[^\s"/]+"\])\Z')
 SMINOS_NOTE = re.compile(r"\n\n\[sminos\] ([^\n]*)\Z")
 SMINOS_CHAT_HEAD = re.compile(r"^\[sminos chat .+? \S+:\d+ from ")
 ENVELOPE = re.compile(r"\A<cross-session-message(?: [a-z_-]+=\"[^\"]*\")*>\n(.*)\n</cross-session-message>\Z", re.S)
@@ -765,6 +766,14 @@ class Ledger(Rig):
             self.assertTrue(self.deliver(r, "words").startswith("failed:"))
         self.assertEqual(self.outcome(r), "failed")
         self.assertIn("gave up delivering reply %s" % r["key"], self.daemon_log())
+
+    def test_a_signed_press_cannot_go_to_the_exiting_process_or_be_readdressed(self):
+        sid, _ = self.live()
+        r = self.reply(sid)
+        with mock.patch.object(sminos, "continued_in", return_value=str(uuidlib.uuid4())):
+            self.assertEqual(self.deliver(r, "words"), "ended")
+        self.assertEqual(self.outcome(r), "ended")
+        self.assertEqual((self.bridge, self.inbox(sid)), ([], []))
 
     def test_a_retired_session_and_a_thread_gone_on_settle_ended_with_nothing_handed_over(self):
         tid, sid = self.human_thread()

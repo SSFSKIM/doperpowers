@@ -19,6 +19,31 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/home" "$work/cwd"
 printf 'line one\nline two\nline three\n' > "$work/cwd/notes.txt"
+# The module before C9's Track H (sminos 1.91.0), for §S8's row 6: extracted by `git archive` as
+# test-older-cli.sh's `pinned` does, fetched from origin by its id where the clone lacks it.
+pin=3cc2887b53ded4806265e6f63e4df80aab328078
+if ! git -C "$repo" cat-file -e "$pin^{commit}" 2>/dev/null && ! git -C "$repo" fetch -q --depth=1 origin "$pin"; then
+  echo "FAIL sminos 1.91.0 (revision ${pin:0:8}) cannot be had from this clone or from origin" >&2
+  exit 1
+fi
+mkdir -p "$work/earlier"
+git -C "$repo" archive "$pin" sminos | tar -x -C "$work/earlier"
+grep -q '"version": "1.91.0"' "$work/earlier/sminos/.claude-plugin/plugin.json" || { echo "FAIL revision ${pin:0:8} is not sminos 1.91.0" >&2; exit 1; }
+# The module before C9's Track V (sminos 1.93.0, Track H's merge), for §S8's row 14: extracted the same way.
+vpin=b29c30b5f3cdefcd6a1572ec40d37a835b286c13
+if ! git -C "$repo" cat-file -e "$vpin^{commit}" 2>/dev/null && ! git -C "$repo" fetch -q --depth=1 origin "$vpin"; then
+  echo "FAIL sminos 1.93.0 (revision ${vpin:0:8}) cannot be had from this clone or from origin" >&2
+  exit 1
+fi
+mkdir -p "$work/earlier-v"
+git -C "$repo" archive "$vpin" sminos | tar -x -C "$work/earlier-v"
+grep -q '"version": "1.93.0"' "$work/earlier-v/sminos/.claude-plugin/plugin.json" || { echo "FAIL revision ${vpin:0:8} is not sminos 1.93.0" >&2; exit 1; }
+# C9's Track V: M0's three recordings (sheet-video-reads.gen.py), a text under a recording's name, and a recording
+# one byte past the 64 MiB one video may be, sparse (the step refuses it by its size before a byte is read).
+cp "$root/tests/mods/sheet-video/rec.mp4" "$root/tests/mods/sheet-video/rec.mov" "$root/tests/mods/sheet-video/rec.webm" "$work/cwd/"
+printf 'export SAMPLE_SETTING=placeholder\n' > "$work/cwd/env.mp4"
+head -c 64 "$work/cwd/rec.mp4" > "$work/cwd/big.mp4"
+python3 -c 'import sys; open(sys.argv[1], "r+b").truncate(64 * 2 ** 20 + 1)' "$work/cwd/big.mp4"
 
 cat > "$work/check.ts" <<TS
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -27,7 +52,9 @@ import { dirname } from 'node:path'
 import { askCall, sheetForTests, type Port } from '$root/hooks/mods/sheet.tsx'
 import { ASYNC_RESULT } from '$root/hooks/mods/ask.tsx'
 import type { AskSnapshot } from '$root/types/sminos.d.ts'
-import { DESCRIPTION, INPUT_SCHEMA, blocksOf, deliveriesHeld, floorOfLines, floorOfSearch, floorOfSheetText, floorSearchArgs, heldKeys, landedSearchArgs, parseResult, rowLines, searchedKeys, sentSearchArgs, surfaceOf } from '$root/hooks/mods/sheet-model.tsx'
+import { READ_ACTS } from '$root/tests/mods/sheet-video-reads.ts'
+import { createHash } from 'node:crypto'
+import { DESCRIPTION, INPUT_SCHEMA, validateCall, entryProblem, blocksOf, deliveriesHeld, floorOfLines, floorOfSearch, floorOfSheetText, floorSearchArgs, heldKeys, landedSearchArgs, parseResult, rowLines, searchedKeys, sentSearchArgs, surfaceOf } from '$root/hooks/mods/sheet-model.tsx'
 
 const HOME = '$work/home'
 const CWD = '$work/cwd'
@@ -79,6 +106,69 @@ const wrong = properties.filter(([name, text]) => (name === 'path' || name === '
 check("every property carries C1's description for its field; path and lines none", wrong.length === 0 && properties.length === Object.keys(c1).length + 2, wrong)
 check("every field C1 describes is a property", Object.keys(c1).every((name) => properties.some(([n]) => n === name)), Object.keys(c1))
 
+// C9's Track H: C1's stub registers the option the module registers (each property's type, bound and values), and
+// the stub and the module both take the set's stored call of html-preview, whose options mark their previews.
+type Props = Record<string, Record<string, unknown>>
+const stub = JSON.parse(execFileSync('python3', ['-c', 'import json, sys; sys.path.insert(0, sys.argv[1]); import question_sheet; print(json.dumps(question_sheet.sheet_tool_def()))', '$repo/tests/output-styles'], { encoding: 'utf8' }))
+const shape = (props: Props) => Object.keys(props).sort().map((k) => [k, props[k]?.type, props[k]?.maxLength ?? null, props[k]?.enum ?? null])
+const stubOption = stub.input_schema.properties.ask.items.properties.options.items.properties as Props
+const moduleOption = ((INPUT_SCHEMA.\$defs as Record<string, { properties: Props }>).option as { properties: Props }).properties
+check("C1's stub registers the option the module registers: each property's type, bound and values", JSON.stringify(shape(stubOption)) === JSON.stringify(shape(moduleOption)), [shape(stubOption), shape(moduleOption)])
+const storedCalls = JSON.parse(readFileSync('$root/types/sheet/grammar/result.examples.json', 'utf8')) as { input: { ask?: { question: string }[] } }[]
+const htmlCall = storedCalls.find((c) => c.input.ask?.[0]?.question === 'Which layout should the settings page take?')
+const stubTakes = spawnSync('python3', ['-c', 'import json, sys; sys.path.insert(0, sys.argv[1]); import question_sheet; question_sheet.validate(json.loads(sys.argv[2])); print("ok")', '$repo/tests/output-styles', JSON.stringify(htmlCall?.input ?? null)], { encoding: 'utf8' })
+check("C1's stub takes the set's stored call of html-preview", htmlCall !== undefined && stubTakes.stdout.trim() === 'ok', [stubTakes.stdout, stubTakes.stderr])
+check('the module takes it too', htmlCall !== undefined && validateCall(htmlCall.input) === undefined, htmlCall && validateCall(htmlCall.input))
+// The stub judges as the module does where presence and value part: a marked option whose preview is null is a
+// typed member the call does not take (denied whole), and an empty preview on a multi-select question is a preview
+// there (its entry refused alone).
+const stubJudges = (input: unknown) => JSON.parse(execFileSync('python3', ['-c', [
+  'import json, sys', 'sys.path.insert(0, sys.argv[1])', 'import question_sheet as q', 'inp = json.loads(sys.argv[2])',
+  'try:\n    q.validate(inp)\n    denied = None\nexcept q.InputError as e:\n    denied = str(e)',
+  'print(json.dumps({"denied": denied, "fault": None if denied else q.entry_fault(1, inp["ask"][0])}))',
+].join('\n'), '$repo/tests/output-styles', JSON.stringify(input)], { encoding: 'utf8' })) as { denied: string | null; fault: string | null }
+const nullPreview = { ask: [{ question: 'Which?', options: [{ label: 'A', preview: null, previewFormat: 'html' }, { label: 'B' }] }] }
+const nullJudged = stubJudges(nullPreview)
+check('a marked option whose preview is null: the module and the stub both deny the call',
+  typeof validateCall(nullPreview) === 'string' && typeof nullJudged.denied === 'string', [validateCall(nullPreview), nullJudged])
+const emptyOnMulti = { ask: [{ question: 'Which?', multiSelect: true, options: [{ label: 'A', preview: '', previewFormat: 'html' }, { label: 'B' }] }] }
+const emptyJudged = stubJudges(emptyOnMulti)
+check('an empty marked preview on a multi-select question: both take the call and refuse the entry alone, in one clause',
+  validateCall(emptyOnMulti) === undefined && emptyJudged.denied === null
+  && entryProblem(emptyOnMulti.ask[0] as Parameters<typeof entryProblem>[0]) === "an option's preview needs a single-select question"
+  && emptyJudged.fault === "entry 1, an option's preview needs a single-select question",
+  [validateCall(emptyOnMulti), entryProblem(emptyOnMulti.ask[0] as Parameters<typeof entryProblem>[0]), emptyJudged])
+const nullRecommended = { ask: [{ question: 'Which?', options: [{ label: 'A', recommended: null }, { label: 'B' }] }] }
+const recommendedJudged = stubJudges(nullRecommended)
+check('an option whose recommended is null: the module and the stub both deny the call',
+  typeof validateCall(nullRecommended) === 'string' && typeof recommendedJudged.denied === 'string',
+  [validateCall(nullRecommended), recommendedJudged])
+// §S8's row 6: the module before this track denies that call whole, previewFormat a parameter it does not know.
+const earlierModel = await import('$work/earlier/sminos/hooks/mods/sheet-model.tsx')
+const earlierDenial = earlierModel.validateCall(htmlCall?.input) as string | undefined
+check("the earlier module denies html-preview's call whole, as a parameter it does not know",
+  typeof earlierDenial === 'string' && earlierDenial.includes('An unexpected parameter \`ask[0].options[0].previewFormat\` was provided'), earlierDenial)
+// Row 5's module half (its step half is test_sheet_preview.py's, which builds the same revision): the agent revises
+// q1 without the marker and without the Sidebar's 9,222-character preview, over the earlier module's 8,000 cap, and
+// that module takes the call.
+type Option = Record<string, unknown>
+const htmlEntry = htmlCall?.input.ask?.[0] as unknown as { options: Option[] } | undefined
+const rowFive = htmlEntry && { ask: [{ ...htmlEntry, id: 'q1', options: htmlEntry.options.map((o, i) => Object.fromEntries(
+  Object.entries(o).filter(([k]) => k !== 'previewFormat' && !(i === 0 && k === 'preview')))) }] }
+const rowFiveDenial = rowFive && earlierModel.validateCall(rowFive)
+check("the earlier module takes row 5's revise: q1, no marker, the Sidebar's preview dropped",
+  rowFive !== undefined && rowFiveDenial === undefined
+  && rowFive.ask[0].options.every((o) => typeof o.preview !== 'string' || o.preview.length <= 8000), rowFiveDenial)
+
+type RecordedAct = { spec: { path: string }; call: unknown; own: { received: { file_path: string }; origin: { plugin: string; tier: string }; trace: unknown[] }[] }
+const PLAIN: Record<string, string> = { mp4: 'prov-a/1', mov: 'prov-a/9', webm: 'prov-a/17' }
+const recordedRefusal = (path: string): RecordedAct | undefined => {
+  const key = PLAIN[path.split('.').at(-1) ?? '']
+  const raw = key === undefined ? undefined : READ_ACTS[key]
+  if (raw === undefined) return undefined
+  const own = (JSON.parse(raw) as RecordedAct).spec.path
+  return JSON.parse(raw.split(JSON.stringify(own)).join(JSON.stringify(path))) as RecordedAct
+}
 const logs: string[] = []
 const CAP = 4 * 1024 * 1024
 const ran: string[] = []
@@ -105,14 +195,24 @@ const port: Port = {
     return { realPath: realpathSync(path), size: s.size, mtimeMs: s.mtimeMs }
   },
   check: async () => ({ decision: 'allow' }),
-  // Read as the engine answers it for a text (C0's P3): the lines asked for.
+  // Read as the engine answers it for a text (C0's P3): the lines asked for. A file under a recording's name is
+  // refused as 2.1.337 refuses it (M0's plain call of that type, its path made this one's), and the sheet's own hook
+  // on Read sees what M0's module saw of it.
   readFile: async (input) => {
+    const recorded = recordedRefusal(String(input.file_path))
+    if (recorded !== undefined) {
+      for (const own of recorded.own) sheetForTests.sheet().reading?.push({ path: own.received.file_path, origin: { ...own.origin, plugin: 'sminos' }, trace: own.trace })
+      return recorded.call
+    }
     const lines = readFileSync(String(input.file_path), 'utf8').split('\n').slice(0, -1)
     const offset = Number(input.offset ?? 1)
     const taken = lines.slice(offset - 1, input.limit === undefined ? undefined : offset - 1 + Number(input.limit))
     return { result: { type: 'text', file: { filePath: input.file_path, content: taken.join('\n') + '\n', numLines: taken.length, startLine: offset, totalLines: lines.length } }, text: '' }
   },
   cwd: async () => CWD,
+  root: async () => CWD,
+  settings: async () => ({}),
+  build: async () => '2.1.337',
   transcript: async () => undefined,
   agents: async () => [],
   messages: async () => ({ messages: [], api: [] }),
@@ -710,6 +810,57 @@ const routesAsMain = spawnSync('perl', landedSearchArgs('$work/agent-routes.json
 check("an agent's search takes a route's row for no send's; the main conversation's search still takes both",
   routesAsSend.status === 1 && routesAsSend.stdout === '' && JSON.stringify(searchedKeys(routesAsMain.stdout.split('\\n')).sort()) === '["kr000001","kr000002"]',
   { send: [routesAsSend.status, routesAsSend.stdout], main: [routesAsMain.status, routesAsMain.stdout] })
+
+// C9's Track V, the module against the real step (M4's Proves): a call with a recording of each type ends with the
+// record's videos, each file under videos/ the recording, and show naming them.
+const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex')
+const allUnder = (dir: string): string[] =>
+  existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? allUnder(\`\${dir}/\${d.name}\`) : d.isFile() ? [\`\${dir}/\${d.name}\`] : [])) : []
+const SV = '5eed0000-0000-4000-8000-00000000c3c1'
+await sheetForTests.sessionStarted(port, 'startup', SV, '$work/none.jsonl')
+const recordings = ['rec.mp4', 'rec.mov', 'rec.webm']
+const withVideo = await call('toolu_v1', { ask: [{ question: 'Which recording shows the fault?', context: 'The run: ![run](rec.mp4)', references: [{ path: 'notes.txt' }, ...recordings.map((path) => ({ path }))] }] })
+check('a call with a recording of each type is added', 'result' in withVideo && withVideo.result.startsWith('Added q1.'), withVideo)
+const sv = JSON.parse(readFileSync(\`\${HOME}/sheet/\${SV}/state.json\`, 'utf8'))
+const keptVideos = sv.questions[0]?.videos as { place: number; path: string; abs: string; sha256: string; bytes: number; mediaType: string }[] | undefined
+const bytesOf = (name: string) => readFileSync(\`\${CWD}/\${name}\`)
+check("the record's videos: each recording at its place, its type, its length, its resolved path, its hash",
+  JSON.stringify(keptVideos?.map((v) => [v.place, v.path, v.mediaType, v.bytes, v.abs, v.sha256])) === JSON.stringify(recordings.map((name, i) => [i + 2, name, ['video/mp4', 'video/quicktime', 'video/webm'][i], bytesOf(name).length, realpathSync(\`\${CWD}/\${name}\`), sha(bytesOf(name))]))
+  && sv.questions[0]?.references?.length === 1, sv.questions[0])
+check('each file under videos/ is the recording its name is the hash of, and nothing else is there',
+  JSON.stringify(readdirSync(\`\${HOME}/sheet/\${SV}/videos\`).sort()) === JSON.stringify(recordings.map((name) => sha(bytesOf(name))).sort())
+  && recordings.every((name) => readFileSync(\`\${HOME}/sheet/\${SV}/videos/\${sha(bytesOf(name))}\`).equals(bytesOf(name))), readdirSync(\`\${HOME}/sheet/\${SV}/videos\`))
+const shownV = sminos(['sheet', 'show', '--session', SV])
+check('show names each recording in its place, after the file', /file: notes\.txt\n.*video: rec\.mp4\n.*video: rec\.mov\n.*video: rec\.webm/s.test(shownV.stdout), shownV.stdout)
+
+// The bound for one video, through the real step: a recording one byte past it refuses its entry alone, before a byte
+// of it is read, and the call's other entry applies; a text under a recording's name, in an entry with a text and a
+// recording, refuses that entry whole in Read's words, and nothing of the entry is under sheet/.
+const SW = '5eed0000-0000-4000-8000-00000000c3c2'
+await sheetForTests.sessionStarted(port, 'startup', SW, '$work/none.jsonl')
+const refusedV = await call('toolu_w1', { ask: [
+  { question: 'Too long?', references: [{ path: 'big.mp4' }] },
+  { question: 'Mixed?', references: [{ path: 'notes.txt' }, { path: 'rec.mp4' }, { path: 'env.mp4' }] },
+  { question: 'The other?' },
+] })
+const refusedText = 'result' in refusedV ? refusedV.result : ''
+const words = 'This tool cannot read binary files. The file appears to be a binary .mp4 file. Use a skill for this file type if one is available, or a shell command or script that can read the format.'
+check('the other entry applies, the one past the bound and the one with no video bytes are refused alone, each with its clause',
+  refusedText.startsWith('Added q1 (entry 3).') && refusedText.includes('entry 1, the reference big.mp4 could not be read: the video is 64 MB, past the 64 MB the sheet keeps for one') && refusedText.includes(\`entry 2, the reference env.mp4 could not be read: \${words}\`), refusedText)
+const sw = JSON.parse(readFileSync(\`\${HOME}/sheet/\${SW}/state.json\`, 'utf8'))
+check('the record holds the other entry alone', sw.questions.length === 1 && sw.questions[0].question === 'The other?' && sw.questions[0].videos === undefined, sw.questions)
+const swFiles = [...allUnder(\`\${HOME}/sheet/\${SW}\`), ...allUnder(\`\${HOME}/sheet/.staging/\${SW}\`)]
+const refusedHashes = new Set(['env.mp4', 'rec.mp4', 'big.mp4'].map((name) => sha(bytesOf(name))))
+check("no file of the record or of its staging holds a refused file's bytes, and none is a temporary file",
+  swFiles.every((f) => !refusedHashes.has(sha(readFileSync(f))) && !f.split('/').at(-1)!.startsWith('.tmp-')), swFiles)
+check('no file anywhere under sheet/ holds the text under a recording\'s name, nor a temporary file',
+  allUnder(\`\${HOME}/sheet\`).every((f) => sha(readFileSync(f)) !== sha(bytesOf('env.mp4')) && !f.split('/').at(-1)!.startsWith('.tmp-')))
+
+// §S8's row 14: the module before this track (sminos 1.93.0) refuses a recording with Read's reason, as it always did:
+// M0's plain call of an MP4, read by that module's own capturedOf.
+const earlierV = await import('$work/earlier-v/sminos/hooks/mods/sheet-model.tsx')
+const plainAnswer = (JSON.parse(READ_ACTS['prov-a/1'] ?? '{}') as { call: { text: string } }).call
+check("the earlier module refuses a recording with Read's reason", JSON.stringify(earlierV.capturedOf(plainAnswer)) === JSON.stringify({ ok: false, reason: plainAnswer.text }), earlierV.capturedOf(plainAnswer))
 
 process.exit(failed === 0 ? 0 : 1)
 TS

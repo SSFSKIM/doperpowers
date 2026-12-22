@@ -100,14 +100,12 @@ class Reply(unittest.TestCase):
         return r.stdout
 
     def reply(self, rows):
-        """The reply `sminos reply` prints for a seat whose transcript holds `rows`."""
+        """The reply `sminos.transcript_reply` extracts for a session whose transcript holds `rows`."""
         type(self).seats += 1
         session = "abc0%04d-0000-4000-8000-000000000001" % self.seats
         (self.transcripts / (session + ".jsonl")).write_text("".join(json.dumps(r) + "\n" for r in rows))
-        seat = "seat-%d" % self.seats
-        self.cli("seat", "add", "reply", seat, "--session", session)
-        out = self.cli("reply", seat)
-        return out.split("--- latest reply ---\n", 1)[1].strip()
+        sminos.forget_caches()
+        return sminos.transcript_reply(session).strip()
 
     def test_a_turn_that_ended_on_a_final_message_replies_with_the_message(self):
         rows = [Rows.prompt(), Rows.text("Reading the logs.", stop="tool_use"),

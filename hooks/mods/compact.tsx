@@ -1,4 +1,4 @@
-import type { EngineInterface, On, SessionStartInput, TurnCompleteInput } from 'claude-code'
+import type { EngineInterface, On, SessionStartInput, TurnCompleteInput, TurnUsage } from 'claude-code'
 
 /**
  * The tool as the model names it, `mcp__<plugin>__<name>` with the plugin's
@@ -20,32 +20,43 @@ export function thresholdOf(window: number): number {
 }
 
 /**
- * The offer's gate: a turn's end is offered a compaction from `floor`
- * tokens on, once the context has grown `step` since the last offer. The
- * floor is where the tool's own guidance turns to "any reasonable
- * checkpoint" (`EARLY_BELOW`); below it the model compacts unasked once
- * the work at hand is done, and is not spent a step on an offer. The step
- * keeps a conversation that adds a few k a turn from being asked every
- * turn, while a working turn (tens of k) is asked each time. `DOPERPOWERS_COMPACT_OFFER_FLOOR` and `_STEP` (tokens) override
- * them for a launch; 0 and 0 is an offer at every turn's end.
+ * The context line's gate: from `floor` tokens on, one line each time the
+ * main conversation's context reaches the next mark, `floor` plus a whole
+ * number of `step`s (150k, 200k, 250k, ...). The line is a reading for the
+ * model, never a prompt: nothing waits on it and no turn starts for it.
+ * `DOPERPOWERS_COMPACT_CONTEXT_FLOOR` and `_STEP` (tokens) override them for
+ * a launch; a step of 0 is a line at every growth from the floor on.
  */
-export type OfferGate = { floor: number; step: number }
-export const OFFER_GATE: OfferGate = { floor: 300_000, step: 70_000 }
+export type ContextGate = { floor: number; step: number }
+export const CONTEXT_GATE: ContextGate = { floor: 150_000, step: 50_000 }
 
 /**
- * Below this, an offer says compacting is not necessarily recommended: the
- * guidance's "under about 300k" band, where only a clean checkpoint is
- * worth it. The default floor is this figure, so only a launch that lowers
- * the floor is offered below it.
+ * The mark a context of `tokens` has reached under `gate`, if it is past the
+ * mark `last` the previous line stood for (0 before any, or after a
+ * compaction); undefined when no line is due.
  */
-export const EARLY_BELOW = 300_000
+export function markDue(tokens: number, last: number, gate: ContextGate): number | undefined {
+  if (tokens < gate.floor) {
+    return undefined
+  }
+  const mark = gate.step === 0 ? tokens : gate.floor + Math.floor((tokens - gate.floor) / gate.step) * gate.step
+  return mark > last ? mark : undefined
+}
+
+/** What a response was answered over: its input tokens, cache-read and cache-written included (the status line's figure). */
+export function inputOf(usage: Pick<TurnUsage, 'input_tokens' | 'cache_read_input_tokens' | 'cache_creation_input_tokens'>): number {
+  return usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens
+}
+
+const k = (value: number) => `${Math.round(value / 1000)}k`
 
 /**
- * Whether a turn ending at `tokens` is offered a compaction. `last` is the
- * figure the previous offer carried, 0 before any or after a compaction.
+ * The context line as the model reads it: the context's size against where
+ * the harness compacts on its own, in thousands (`(context: 250k/467k)`).
+ * The size alone where that point could not be read.
  */
-export function offerDue(tokens: number | undefined, last: number, gate: OfferGate): boolean {
-  return tokens !== undefined && tokens >= gate.floor && tokens - last >= gate.step
+export function contextLine(tokens: number, threshold: number | undefined): string {
+  return threshold === undefined ? `(context: ${k(tokens)})` : `(context: ${k(tokens)}/${k(threshold)})`
 }
 
 export const RESUME_DEFAULT = 'Continue from the summary.'
@@ -70,22 +81,13 @@ export function readRequest(args: Record<string, unknown>): CompactRequest {
 
 const n = (value: number) => value.toLocaleString('en-US')
 
-/** How the offer's gate reads in the guidance. */
-function gateText(gate: OfferGate): string {
-  if (gate.floor === 0 && gate.step === 0) {
-    return 'at the end of every turn'
-  }
-  const from = gate.floor === 0 ? 'at the end of each turn' : `at the end of each turn from ${n(gate.floor)} tokens on`
-  return gate.step === 0 ? from : `${from}, once it has grown ${n(gate.step)} since the last time`
-}
-
 /**
  * The compact tool as the model reads it once loaded: what a call does and
- * how to make it. When to make one is the guidance's.
+ * how to make it. When to make one is the guidance's alone.
  */
 export function describeCompact(): string {
   return [
-    'Compact your own context at a reasonable checkpoint of your choosing. Runs when',
+    'Compacts your own context. Runs when',
     'this turn ends: you write the summary that replaces the conversation',
     '(standard instructions plus your `instructions`), then `resume` is',
     'submitted to you as the next prompt. Background shells, monitors, MCP',
@@ -100,37 +102,28 @@ export function describeCompact(): string {
 }
 
 /**
- * When to compact, carried in every loop's plugin MCP server instructions:
- * in view from the first request on, while the tool waits behind ToolSearch.
- * `threshold` is where the engine compacts on its own; undefined when the
- * window could not be read.
+ * Everything on when to compact, carried in every loop's plugin MCP server
+ * instructions: in view from the first request on, while the tool waits
+ * behind ToolSearch, and the one place it is said. `threshold` is where the
+ * engine compacts on its own; undefined when the window could not be read.
  */
-export function compactGuidance(threshold: number | undefined, gate: OfferGate = OFFER_GATE): string {
-  const own = threshold === undefined ? "near the window's end" : `at about ${n(threshold)}`
-  const before = gate.floor === 0 ? '' : ` Until the first time, you are under ${n(gate.floor)}.`
+export function compactGuidance(threshold: number | undefined, gate: ContextGate = CONTEXT_GATE): string {
+  const own = threshold === undefined ? "near the window's end" : `at about ${n(threshold)} tokens`
+  // The example a mark the window can reach: 250k, or the first mark where 250k is past the threshold.
+  const sample = Math.max(gate.floor, 250_000)
+  const example = contextLine(threshold !== undefined && sample > threshold ? gate.floor : sample, threshold)
+  const cadence = gate.step === 0 ? 'as it grows' : `at each ${n(gate.step)} more`
   return [
-    'mcp__doperpowers__compact compacts your own context, in the main',
-    'conversation only (a subagent or a fork cannot); ToolSearch with',
-    '"select:mcp__doperpowers__compact" loads it.',
+    'mcp__doperpowers__compact compacts your own context (main conversation only; subagents and forks cannot).',
     '',
-    'Let the work decide when: at a checkpoint your own summary can carry it',
-    'across. Size only sets how small a checkpoint will do, and is never a',
-    'reason to hurry. You write the summary with the whole conversation in',
-    'view and the last few messages stay verbatim, so nothing needs saving',
-    "beforehand: no note to yourself on disk, no state restated in the call's",
-    'arguments. Stale content degrades your reading of the rest and every call',
-    're-reads the whole context, so a checkpoint frees room for the work ahead',
-    'and cuts cost; both grow with tokens, not percent: 300k of a 1M window is',
-    '300k, not "only 30%". Under about 300k, compact when the work at hand is',
-    'done or little of substance remains; from 300k, at any reasonable',
-    'checkpoint; past 600k only while the',
-    `work needs what is in context verbatim. The harness compacts on its own ${own}: a backstop, not the plan.`,
-    `You are told the size ${gateText(gate)} (a message from the doperpowers plugin, carrying the offer).${before}`,
-    'You can compact unasked at any checkpoint, mid-turn included. Not during',
-    'a design discussion, whose state is the conversation itself (once the',
-    'design is written down, that is the checkpoint), nor while something is',
-    'pending: a question to the human, a decision you are weighing, a subagent',
-    'or job whose result you will judge against what sent it.',
+    `The harness compacts on its own ${own}, a backstop rather than the plan. When you face a moment you think is the right time to compact, compact with mcp__doperpowers__compact (alone, then end your turn), unasked and mid-turn included.`,
+    `From ${n(gate.floor)} tokens on you see your context's size ${cadence}, as a line like ${example}: a reading, not a request; it needs no reply.`,
+    '',
+    'A right time is a clean checkpoint your summary can carry the work across. Under ~300k, compact once the work at hand is done or little of substance remains; from 300k on, at any reasonable checkpoint.',
+    'Not during an active design discussion whose state is the conversation itself (wait until written down), or while a question, decision, subagent, or job you need to judge is pending.',
+    '',
+    "Every compaction (manual or auto, main session or subagent) summarizes the conversation for your next self, so nothing needs saving beforehand: no note to yourself on disk, no state restated in the call's arguments.",
+    'Do not keep ad-hoc memory, status, or pending logs on disk across resets — leave session state to the compaction summary and durable state to the repo, git, and workflow-required records.',
   ].join('\n')
 }
 
@@ -141,82 +134,22 @@ export function compactGuidance(threshold: number | undefined, gate: OfferGate =
  */
 const SERVER_BLOCK = /^## doperpowers\n[^\n]*$/m
 
-/** The delta's text with the plugin's block carrying `guidance`; a delta without the block is left as it is. */
+/** How every version of the guidance has begun. */
+const GUIDANCE_OPENING = 'mcp__doperpowers__compact compacts your own context'
+
+/**
+ * The delta's text with the plugin's block carrying `guidance`; a delta
+ * without the block, or whose block already carries guidance of any version,
+ * is left as it is. After a reload the engine runs the hook again over the
+ * text it answered before, in a message every live loop has cached, so any
+ * change there (another copy, or this version's wording in place of an
+ * earlier one's) rewrites each loop's whole context. A running loop keeps
+ * the guidance it was first given until its next compaction.
+ */
 export function withGuidance(text: string, guidance: string): string {
-  return text.replace(SERVER_BLOCK, () => `## doperpowers\n${guidance}`)
-}
-
-export type ContextFigures = {
-  /** Input tokens the last response was answered over. */
-  tokens?: number
-  /** The window the engine compacts against. */
-  window: number
-}
-
-/**
- * The figures as the offer states them: the last response's input tokens,
- * the compaction window, and where the engine compacts on its own. No
- * percentage: the model is to weigh the count itself, which a share of a 1M
- * window understates.
- */
-export function usageText(context: ContextFigures, threshold: number): string {
-  const own = `The harness compacts on its own at about ${n(threshold)} tokens.`
-  if (context.tokens === undefined) {
-    return `Context: no model response yet this session; window ${n(context.window)} tokens. ${own}`
-  }
-  return `Context: ${n(context.tokens)} tokens; window ${n(context.window)}. ${own}`
-}
-
-/**
- * The offer, as a prompt of the plugin's that starts a turn of its own once
- * the turn it follows has ended (the model reads it under "The doperpowers
- * plugin sent a message:", and the report view folds it into the working
- * record, which a Stop hook's row could not be). The decline is a line, not
- * silence: an answer with no text costs the engine's "no visible output"
- * nudge, one more step. Below `EARLY_BELOW` it says compacting is not
- * necessarily recommended.
- */
-export function offerText(context: ContextFigures, threshold: number): string {
-  const early =
-    context.tokens !== undefined && context.tokens < EARLY_BELOW
-      ? [
-          `Below ${n(EARLY_BELOW)} tokens, compacting is not necessarily recommended unless this is a`,
-          'clean checkpoint: no key execution, decision, design or architecting pending that',
-          "needs the prior context's information and nuance as a whole.",
-        ]
-      : []
-  return [
-    usageText(context, threshold),
-    ...early,
-    'If you truly think this is the right time to compact, you can compact now with',
-    'mcp__doperpowers__compact (alone, then end your turn; if it is not loaded, ToolSearch',
-    'with "select:mcp__doperpowers__compact" loads it; the doperpowers MCP server',
-    "instructions say when a checkpoint is worth it). Otherwise reply \"Not compacting.\"",
-    '(one line, a reason optional) and end your turn.',
-  ].join('\n')
-}
-
-/**
- * What an offer says instead when a compaction stood between its submission
- * and its turn (a `/compact` the person queued, the model compacting in a
- * turn the person queued ahead of it): its figures are gone, and it cannot
- * be withdrawn without the engine's "Prompt dropped by a hook" notice.
- */
-export function compactedOfferText(): string {
-  return [
-    'Context: compacted since this offer was made, so there is nothing to decide now.',
-    'Reply "Not compacting." (one line) and end your turn.',
-  ].join('\n')
-}
-
-/**
- * Whether a prompt is an offer: what `offerText` writes opens with the
- * figures and asks for the decline line. Read from the text rather than
- * remembered, so a module reloaded while its offer waits in the queue still
- * knows the offer's turn when it starts.
- */
-export function isOfferText(text: string): boolean {
-  return text.startsWith('Context: ') && text.includes('reply "Not compacting."')
+  return text.replace(SERVER_BLOCK, (block) =>
+    block.startsWith(`## doperpowers\n${GUIDANCE_OPENING}`) ? block : `## doperpowers\n${guidance}`,
+  )
 }
 
 /**
@@ -261,39 +194,22 @@ export function notRunText(request: CompactRequest, why: string): string {
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
- * The request the compact tool took this turn, spent at the turn's end;
- * where the engine compacts on its own, read at session start; whether the
- * tool is registered (a session the offer may name it in); the offer's gate
- * and the figure its last offer carried; whether a Stop hook beneath set
- * `preventContinuation` in this main turn; the offer in flight, `queued`
- * once submitted and `entering` once it passed `prompt.submit`, until its
- * turn starts, and whether a compaction has stood since it was submitted;
- * whether the running main turn is an offer's own; and the hold on prompts
- * the person types over a turn that called compact, from the call until the
- * compaction's outcome or the request's drop.
+ * The request the compact tool took this turn, spent at the turn's end; the
+ * context line's gate, read once from the environment; the mark the last
+ * line stood for; and the hold on prompts the person types over a turn that
+ * called compact, from the call until the compaction's outcome or the
+ * request's drop.
  */
 let pending: CompactRequest | undefined
-let threshold: number | undefined
-let registered = false
-let gate: OfferGate = OFFER_GATE
-let lastOffered = 0
-let prevented = false
-let offer: 'queued' | 'entering' | undefined
-let compactedSinceOffer = false
-let offerTurn = false
+let gate: ContextGate | undefined
+let lastMark = 0
 let held: { released: Promise<void>; release: () => void } | undefined
 
 /** Forgets all of it; for tests, which share this module. */
 export function resetCompact() {
   pending = undefined
-  threshold = undefined
-  registered = false
-  gate = OFFER_GATE
-  lastOffered = 0
-  prevented = false
-  offer = undefined
-  compactedSinceOffer = false
-  offerTurn = false
+  gate = undefined
+  lastMark = 0
   held = undefined
 }
 
@@ -311,12 +227,9 @@ function release() {
   held = undefined
 }
 
-/** A main-conversation compaction stood: the baseline starts over, and an offer in flight lost its figures. */
+/** A main-conversation compaction stood: the next line starts over from the floor. */
 function compacted() {
-  lastOffered = 0
-  if (offer !== undefined) {
-    compactedSinceOffer = true
-  }
+  lastMark = 0
 }
 
 /**
@@ -331,29 +244,51 @@ async function compactionWindow($: EngineInterface): Promise<{ tokens?: number; 
 }
 
 /** The gate, with each figure the environment overrides (a whole number of tokens). */
-async function gateOf($: EngineInterface): Promise<OfferGate> {
+async function gateOf($: EngineInterface): Promise<ContextGate> {
   const figure = (value: string | undefined, fallback: number) => {
     const parsed = value === undefined ? NaN : Number(value)
     return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback
   }
   return {
-    floor: figure(await $.env.get('DOPERPOWERS_COMPACT_OFFER_FLOOR'), OFFER_GATE.floor),
-    step: figure(await $.env.get('DOPERPOWERS_COMPACT_OFFER_STEP'), OFFER_GATE.step),
+    floor: figure(await $.env.get('DOPERPOWERS_COMPACT_CONTEXT_FLOOR'), CONTEXT_GATE.floor),
+    step: figure(await $.env.get('DOPERPOWERS_COMPACT_CONTEXT_STEP'), CONTEXT_GATE.step),
   }
 }
 
 /**
- * Session start: reads the window and the gate and registers the tool. Only
- * a session with a person at the prompt gets it: a headless (-p / SDK)
- * session has no compactor a plugin can call.
+ * The context line due for the main conversation's context at `tokens`,
+ * where it reached a new mark; undefined when none is. Only a session that
+ * draws on a surface gets one, as only such a session gets the guidance
+ * that explains it. The mark is spent here, so a line refused or lost on
+ * its way is not retried.
+ */
+async function dueLine($: EngineInterface, tokens: number | undefined): Promise<string | undefined> {
+  if (tokens === undefined) {
+    return undefined
+  }
+  gate ??= await gateOf($)
+  // A shrink no session.compact event told of (a compaction on another path).
+  if (tokens < lastMark) {
+    lastMark = 0
+  }
+  const mark = markDue(tokens, lastMark, gate)
+  if (mark === undefined) {
+    return undefined
+  }
+  lastMark = mark
+  if ((await $.session.surfaces()).length === 0) {
+    return undefined
+  }
+  const threshold = await compactionWindow($).then(({ window }) => thresholdOf(window), () => undefined)
+  return contextLine(tokens, threshold)
+}
+
+/**
+ * Session start: registers the tool. Only a session with a person at the
+ * prompt gets it: a headless (-p / SDK) session has no compactor a plugin
+ * can call.
  */
 export async function compactStart($: EngineInterface, _: SessionStartInput) {
-  try {
-    threshold = thresholdOf((await compactionWindow($)).window)
-  } catch (error) {
-    $.ui.log(`compact: the window could not be read: ${message(error)}`)
-  }
-  gate = await gateOf($)
   await $.tool.register({
     name: 'compact',
     description: describeCompact(),
@@ -369,16 +304,14 @@ export async function compactStart($: EngineInterface, _: SessionStartInput) {
       },
     },
   })
-  registered = true
 }
 
 /**
  * Turn start: a request still pending is stale (its turn ended by an
  * interruption or an error, not by the model's answer) and is dropped, so a
  * turn the person starts is not compacted behind them, and the person's
- * prompts it held go. The turn an entering
- * offer starts is the offer's own. A subagent's turn start (it carries the
- * agentId) is not the main conversation's and passes.
+ * prompts it held go. A subagent's turn start (it carries the agentId) is
+ * not the main conversation's and passes.
  */
 export function compactTurnStart(e: { agentId?: string }) {
   if (e.agentId !== undefined) {
@@ -386,102 +319,6 @@ export function compactTurnStart(e: { agentId?: string }) {
   }
   pending = undefined
   release()
-  prevented = false
-  offerTurn = offer === 'entering'
-  if (offerTurn) {
-    offer = undefined
-  }
-}
-
-/**
- * The main conversation's Stop, as the hooks beneath answered it: whether
- * one set `preventContinuation`, which withholds the offer at this turn's
- * end. The last Stop of the turn decides.
- */
-export function compactStop(e: { agent_id?: string }, answered: { preventContinuation?: true }) {
-  if (e.agent_id === undefined) {
-    prevented = answered.preventContinuation === true
-  }
-}
-
-/**
- * The offer, where one is due at the end of a main turn the model answered
- * and asked no compaction in: submitted as the plugin's prompt, which the
- * engine runs as a turn of its own once the session is idle, behind any
- * prompt the person queued. None at the end of an offer's own turn, while
- * one waits to enter, when a Stop hook beneath prevented continuation, in a
- * session without the tool (headless), or when the figures cannot be read.
- * The submission is not awaited: it resolves once the offer's turn starts,
- * after this hook has returned.
- */
-async function offerAtTurnEnd($: EngineInterface) {
-  if (!registered || offerTurn || offer !== undefined || prevented) {
-    return
-  }
-  let context: ContextFigures
-  try {
-    context = await compactionWindow($)
-  } catch (error) {
-    $.ui.log(`compact: the figures could not be read at the turn's end: ${message(error)}`)
-    return
-  }
-  // A compaction on a path that raised no session.compact event is still
-  // observed here, even below the offer's floor.
-  if (context.tokens !== undefined && context.tokens < lastOffered) {
-    lastOffered = 0
-  }
-  if (!offerDue(context.tokens, lastOffered, gate)) {
-    return
-  }
-  const baseline = lastOffered
-  lastOffered = context.tokens ?? 0
-  compactedSinceOffer = false
-  offer = 'queued'
-  const settled = (why: string | undefined) => {
-    if (offer === 'queued') {
-      // It never passed this module's prompt.submit: the engine removed it
-      // from the queue before it ran, or a hook above answered it. It never
-      // ran, so the baseline it replaced comes back, unless a compaction
-      // has started the baseline over since.
-      offer = undefined
-      if (!compactedSinceOffer) {
-        lastOffered = baseline
-      }
-    }
-    if (why !== undefined) {
-      $.ui.log(`compact: the offer did not enter · ${why}`, { to: 'debug' })
-    }
-  }
-  void $.prompt
-    .submit({ text: offerText(context, threshold ?? thresholdOf(context.window)) })
-    .then((entered) => settled(entered.drop))
-    .catch((error: unknown) => settled(message(error)))
-}
-
-/**
- * The offer as it enters, its figures read again: a prompt the person
- * queued, or a notification, runs ahead of it and grows the context in its
- * turn. The figure it carries becomes the last offer's. After a compaction
- * that stood since it was submitted, or with no figure to read (the engine
- * has none until the first response after a compaction), it says there is
- * nothing to decide. Figures that cannot be read leave the text as written.
- */
-async function enteringOffer($: EngineInterface, text: string): Promise<string> {
-  if (compactedSinceOffer) {
-    return compactedOfferText()
-  }
-  let context: ContextFigures
-  try {
-    context = await compactionWindow($)
-  } catch (error) {
-    $.ui.log(`compact: the offer's figures could not be read again: ${message(error)}`, { to: 'debug' })
-    return text
-  }
-  if (context.tokens === undefined) {
-    return compactedOfferText()
-  }
-  lastOffered = context.tokens
-  return offerText(context, threshold ?? thresholdOf(context.window))
 }
 
 /**
@@ -490,8 +327,8 @@ async function enteringOffer($: EngineInterface, text: string): Promise<string> 
  * turns), then the `resume` prompt, or where the compaction did not run (a
  * waiting prompt's turn began first, a hook skipped it, it failed) what
  * tells the model so; one or the other is submitted, so a session nobody
- * watches never stalls on a turn the model ended to be compacted. Else the
- * offer, where it is due. The person's prompts held over the turn go once
+ * watches never stalls on a turn the model ended to be compacted. The
+ * person's prompts held over the turn go once
  * the compaction's outcome is in. A main turn that ended otherwise
  * (interrupted, refused, an error) drops its request and lets them go. A
  * subagent's turn ends are not the main conversation's and pass.
@@ -506,7 +343,6 @@ export async function compactTurnComplete($: EngineInterface, e: TurnCompleteInp
     return
   }
   if (pending === undefined) {
-    await offerAtTurnEnd($)
     return
   }
   const request = pending
@@ -567,12 +403,29 @@ export function registerCompact(on: On) {
     return next(e)
   })
 
-  // Read, never answered: the settings hooks beneath (smns-record.sh) keep
-  // their say, and a Stop that adds nothing draws no row.
-  on('classic.Stop', { hook_event_name: 'Stop' }, async (_, e, next) => {
-    const result = await next(e)
-    compactStop(e, result)
-    return result
+  // A main step that calls tools: the context line where its response left
+  // a new mark, appended as a row for the model, which rides the next
+  // request beside the tools' results (a system message there) and starts
+  // no turn, so a long turn of tool calls sees its context grow. A step that
+  // ends the turn leaves its mark to the next prompt (below): a row appended
+  // then would wait for a request after that prompt's first, or land after a
+  // compaction made in between.
+  on('turn.step', { turnId: /./ }, async function* ($, e, next) {
+    const answered = yield* next(e)
+    if (e.agentId === undefined && answered.toolUses.length > 0 && answered.usage !== null) {
+      try {
+        const line = await dueLine($, inputOf(answered.usage))
+        if (line !== undefined) {
+          const stored = await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: line }] } })
+          if (stored.deny !== undefined) {
+            $.ui.log(`compact: the context line was refused · ${stored.deny}`, { to: 'debug' })
+          }
+        }
+      } catch (error) {
+        $.ui.log(`compact: no context line after a step · ${message(error)}`, { to: 'debug' })
+      }
+    }
+    return answered
   })
 
   // After core closed the turn, whatever it ended in (a turn's reason is
@@ -582,26 +435,6 @@ export function registerCompact(on: On) {
     await compactTurnComplete($, e)
     return result
   })
-
-  // The offer on its way into the session (a prompt of this plugin's goes
-  // through every hook of it but the one that submitted it): its figures
-  // read again, and the turn it starts marked as its own. Another prompt of
-  // the plugin's (the resume prompt) passes untouched, as does any prompt
-  // when this hook fails.
-  on('prompt.submit', { origin: { kind: 'plugin', name: 'doperpowers' } }, async ($, e, next) => {
-    if (!isOfferText(e.text)) {
-      return next(e)
-    }
-    const text = await enteringOffer($, e.text)
-    offer = 'entering'
-    const result = await next(text === e.text ? e : { ...e, text })
-    // Refused beneath (a hook, a settings hook's block): the offer stays
-    // spent, so a hook that always refuses costs no submission every turn.
-    if (result.drop !== undefined) {
-      offer = undefined
-    }
-    return result
-  }).catch((_, e, next) => next(e))
 
   // A prompt the person types over the turn that called compact waits for
   // the compaction. Let through, it is queued and starts its turn the moment
@@ -616,8 +449,15 @@ export function registerCompact(on: On) {
   // runs (no turnId) has already taken the session for its turn when it
   // reaches this hook (the engine reserves it first), so holding it would
   // only stall it.
-  on('prompt.submit', { origin: { kind: 'composer' } }, async ($, e, next) => {
-    if (e.turnId !== undefined && held !== undefined) {
+  // Every prompt, whoever sent it, then carries the context line where the
+  // last response left a new mark, as context the model reads beside it and
+  // the person never sees: the first request of the turn it starts (or of
+  // the running turn it is delivered into) is where it lands. After a
+  // compaction the engine has no figure until the next response, so the
+  // resume prompt and a prompt held over the compaction carry none, nor does
+  // one whose hold ran out while the compaction was still running.
+  on('prompt.submit', { text: /^/ }, async ($, e, next) => {
+    if (e.origin.kind === 'composer' && e.turnId !== undefined && held !== undefined) {
       const left = next.budget.remainingMs - HOLD_SPARE_MS
       let timer: { cancel: () => void } | undefined
       await Promise.race([
@@ -626,7 +466,18 @@ export function registerCompact(on: On) {
       ])
       timer?.cancel()
     }
-    return next(e)
+    // A hold that ran out with the compaction still under way: the figure is
+    // the conversation's from before it, which the prompt will not run on.
+    if (held !== undefined) {
+      return next(e)
+    }
+    let line: string | undefined
+    try {
+      line = await dueLine($, (await $.session.usage()).context.tokens)
+    } catch (error) {
+      $.ui.log(`compact: no context line on a prompt · ${message(error)}`, { to: 'debug' })
+    }
+    return next(line === undefined ? e : { ...e, context: [...(e.context ?? []), line] })
   }).catch((_, e, next) => next(e))
 
   // Guidance rides server instructions while the tool waits behind ToolSearch.

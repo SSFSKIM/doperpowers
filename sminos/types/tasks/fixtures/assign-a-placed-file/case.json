@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "task",
+  "assign",
+  "--class",
+  "needed",
+  "--title",
+  "Rotate the signing key",
+  "--attach",
+  "shots/console.png",
+  "--body-file",
+  "body.md"
+ ],
+ "covers": "an assign with --attach shots/console.png whose body writes ![the console](console.png): the image names an attached file, so its path, which names no file of the directory, is copied by nothing and said by nothing (the card opens the attached file); the file attached as any",
+ "cwd": "src",
+ "exit": 0,
+ "name": "assign-a-placed-file",
+ "now": "2026-11-27T16:05:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a1",
+ "stderr": "",
+ "stdin": null,
+ "stdout": "t2 needed \"Rotate the signing key\"\n",
+ "world": null
+}

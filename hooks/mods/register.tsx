@@ -1,12 +1,16 @@
 import type { On } from 'claude-code'
 
 import { registerAppeal } from './appeal'
+import { registerBashTrim } from './bash-trim'
 import { registerCompact } from './compact'
 import { registerEndRun } from './end-run'
 import { registerForkGuard } from './fork-guard'
 import { registerInterim } from './interim'
 import { registerKairos } from './kairos'
 import { registerReload } from './reload'
+import { registerRestoredSkills } from './restored-skills'
+import { registerResumeAgent } from './resume-agent'
+import { registerWorkflowRelay } from './workflow-relay'
 
 /**
  * The plugin's one hooks module: each mod registers its own hooks. The engine
@@ -31,4 +35,8 @@ export function register(on: On) {
   registerCompact(on)
   registerInterim(on)
   registerEndRun(on)
+  registerWorkflowRelay(on)
+  registerResumeAgent(on)
+  registerBashTrim(on)
+  registerRestoredSkills(on)
 }

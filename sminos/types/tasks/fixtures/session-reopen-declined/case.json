@@ -1,0 +1,18 @@
+{
+ "argv": [
+  "task",
+  "reopen",
+  "t2",
+  "--comment",
+  "the console still asks for a login"
+ ],
+ "covers": "a session's reopen of a declined task; the store as it was",
+ "exit": 3,
+ "name": "session-reopen-declined",
+ "now": "2026-11-27T16:25:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a2",
+ "stderr": "sminos: task reopen: t2 is declined: only a done task is reopened\n",
+ "stdin": null,
+ "stdout": "",
+ "world": null
+}

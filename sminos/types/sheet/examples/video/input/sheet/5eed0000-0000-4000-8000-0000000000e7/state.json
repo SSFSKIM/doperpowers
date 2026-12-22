@@ -1,0 +1,112 @@
+{
+ "calls": [],
+ "closed": {
+  "q1": {
+   "answer": "\"Does the login flow in these recordings match the design?\" → Yes.",
+   "asker": "main",
+   "at": "2026-11-23T10:00:00.000Z",
+   "header": "Login flow",
+   "how": "answered",
+   "key": "page-e700a001",
+   "places": [
+    1
+   ],
+   "question": "Does the login flow in these recordings match the design?",
+   "receipt": "Yes",
+   "revision": 1
+  }
+ },
+ "import": {
+  "calls": {},
+  "never": false
+ },
+ "inbox": {
+  "offset": 129,
+  "skipped": 0
+ },
+ "log": {
+  "next": 4,
+  "owed": [],
+  "projects": {
+   "q1": "1c0de000-0000-5000-8000-0000000000aa",
+   "q2": "1c0de000-0000-5000-8000-0000000000aa"
+  }
+ },
+ "nextId": 3,
+ "pending": [
+  {
+   "acceptedAt": "2026-11-23T10:00:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:59:00.000Z",
+   "by": "page",
+   "id": "q1",
+   "images": [],
+   "key": "page-e700a001",
+   "kind": "answer",
+   "picks": [
+    "Yes"
+   ],
+   "question": {
+    "askedAt": "2026-11-23T09:01:00.000Z",
+    "asker": "main",
+    "header": "Login flow",
+    "multiSelect": false,
+    "options": [
+     "Yes",
+     "No"
+    ],
+    "question": "Does the login flow in these recordings match the design?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false,
+   "text": ""
+  }
+ ],
+ "questions": [
+  {
+   "askedAt": "2026-11-23T09:02:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Sign00e7",
+   "header": "Sign-up flow",
+   "id": "q2",
+   "multiSelect": false,
+   "options": [
+    {
+     "label": "Yes",
+     "recommended": true
+    },
+    {
+     "label": "No"
+    }
+   ],
+   "question": "And the sign-up flow in this one?",
+   "references": [],
+   "revision": 1,
+   "videos": [
+    {
+     "abs": "/Users/me/work/proj/recordings/signup.mp4",
+     "bytes": 83,
+     "kind": "video",
+     "mediaType": "video/mp4",
+     "mtimeMs": 1763888500000,
+     "path": "recordings/signup.mp4",
+     "place": 1,
+     "sha256": "e897f04dafca4f8208b128734f8ee6d895286132e5f8a6fbc0ff66292722fd45",
+     "size": 83
+    }
+   ]
+  }
+ ],
+ "seq": 4,
+ "session": "5eed0000-0000-4000-8000-0000000000e7",
+ "v": 1,
+ "verdicts": {
+  "page-e700a001": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q1",
+   "kind": "answer",
+   "verdict": "applied"
+  }
+ }
+}

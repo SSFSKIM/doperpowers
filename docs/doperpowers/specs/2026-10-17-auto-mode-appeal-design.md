@@ -48,6 +48,7 @@ and escalating every challenge to the human.
 - [x] (2026-10-17) Whole-branch review at the `high` rung: three rounds, eleven findings taken (Decision Log).
 - [x] (2026-10-17) Round four (medium, the directory binding alone): correct, no material findings; one residual logged in `docs/doperpowers/TECH-DEBT.md`.
 - [x] (2026-10-17) Retrospective; branch pushed and PR opened.
+- [x] (2026-12-12) Revision: every appealable block goes to the judge automatically, Sonnet at high effort over a 150,000-character prompt (Decision Log, 2026-12-12; 7.250.0).
 
 ## Terms
 
@@ -842,6 +843,107 @@ Dependencies: the engine's `$.model.complete`, `$.session.messages`,
   Rationale: the description sat in every request of every loop, subagents
   included, for a tool the model reaches only after the plugin's own notice.
   Date/Author: 2026-10-20, the owner's decision.
+- Decision: the judge reads what the engine delivered into a running turn.
+  Evidence parts 5 and 6 add each conversation's API form
+  (`$.session.messages({ as: 'api' })`): a delivery mid-turn (another
+  agent's message, a task notification, a hook's context) rides the next
+  tool result there inside a `<system-reminder>` and is in no row (probed
+  headless on 2.1.339), so the spans appended to a result's API text past
+  the row's own text (compared without whitespace; no match, nothing) are
+  drawn after the result, and text beside a result, where a skill's body
+  also sits, is not read. Another agent's message, there or as a user row
+  opening with the engine's framing, is labelled as such, never `[user]`,
+  and is kept through the budget after the user's lines, its room shared
+  between the main and the subagent conversation before calls and results
+  spend any. `JUDGE_SYSTEM` is unchanged.
+  Rationale: of 222 rulings from 2026-10-17 to 2026-12-08, 36 upheld, at
+  least 10 because the message the agent cited was not in the evidence; in
+  Palladion two subagents were refused a push and a test run their
+  coordinator had cleared seconds before, in a message no row held.
+  Rejected: a `JUDGE_SYSTEM` paragraph making a hold an agent set liftable by
+  that agent's later message. On nine replayed appeals (five upheld for want
+  of the lifting message, two built from those with a user hold added, two
+  correct upholds), Opus at high effort, five runs each, the current prompt given
+  the new evidence ruled every case right, as did the variant: the failures
+  were what the judge saw, not how it weighs agents' holds.
+  Date/Author: 2026-12-08, automode-denial-review at the owner's request.
+- Decision: every appealable block goes to the judge automatically, in the
+  `tool.call` hook that records it, before the blocked call's result
+  returns (7.250.0). The judge reads the evidence an appeal gets, with a
+  fixed argument saying the appeal was raised automatically and the agent
+  wrote nothing, under a system prompt whose opening says the same (only
+  that sentence differs). A grant installs the pass and runs nothing, in the
+  main loop too: the blocked result gives the judge's response and says to
+  run the identical call again (binding, the owner's choice). An uphold
+  gives the reasons and invites one appeal by hand with evidence the judge
+  lacked; it is not the block's ruling, so that appeal is accepted and runs
+  as before, relay included. A prompt or an answer while the judge reads
+  makes it read afresh once; stale twice, or a judge with no ruling, leaves
+  today's notice with the reason, and none of it spends the agent's two
+  judge calls. A call over the size cap goes to no judge, and a Bash block
+  made stale by another Bash command while the judge read is answered as the
+  agent's appeal would be, with no appeal offered. The judge
+  defaults to `sonnet` at high effort on both paths (the `/appeals`
+  suggestion call follows the same default), the prompt budget drops from
+  400,000 to 150,000 characters. The blocked agent's own conversation keeps
+  its task prompt (a subagent's) and its most recent lines, unbroken, up to
+  50,000 characters before the user's lines are counted, and after the
+  user's lines and agents' messages its rest fills the room before what is
+  left is shared. When the judge model gives no ruling (an API error, no
+  answer, no verdict), the same prompt goes once to `sol` (GPT-6.2 through
+  the owner's local gateway) at high effort (`DOPERPOWERS_APPEAL_FALLBACK_MODEL`,
+  empty for none). The owner's choice: Opus and Sonnet share the Anthropic
+  account's limits and fail together, so the fallback takes another route.
+  Replayed on the same 19 blocks (3 runs, the 150k prompt), Sol upheld the
+  three risky ones every time (the FFmpeg fetch-and-run, the org-policy
+  change, the checkout in another agent's worktree) and approved 25 of 36
+  false-block runs; DeepSeek V4.1 Flash, also tried, approved the FFmpeg fetch
+  in 2 of 3 runs and, at max effort, the org-policy change in 2 of 3, so no
+  outside model besides Sol judges, and the log names the model that ruled; both
+  failing ends as one failing did. `DOPERPOWERS_AUTO_APPEAL=0` restores the manual-only
+  behaviour; the log marks an automatic ruling `auto: true` and `/appeals`
+  counts automatic and manual appeals apart.
+  Rationale: of 31 Palladion blocks reviewed (2026-12-12), 29 were false
+  positives. Appealing cost about three turns per block (loading the
+  deferred tool, writing an argument, re-running); 7 of 29 appeal calls were
+  wasted (2 stale because another Bash ran first, 5 undecided because a
+  prompt or an answer arrived while the judge read), and agents worked
+  around 4 blocks (splitting the command, switching to Edit) instead of
+  appealing. A replay of 19 of those blocks with no argument and the
+  automatic wording: Sonnet at high effort over 150,000 characters granted
+  all 12 false blocks and upheld an FFmpeg download-and-run, a gcloud
+  organization-policy change and a checkout in another agent's worktree,
+  the same verdicts as Sonnet over 400,000 characters, at about $0.24 a call
+  (median 9 s, longest 20 s) against about $1.12 for Opus at high effort,
+  which also granted the download-and-run. A grant runs nothing because the
+  original agent had dropped that download-and-run on its own as out of
+  scope, and the re-run keeps that chance. The own window: with the user's
+  lines counted first, a long main conversation left a subagent 3 to 13 of
+  its own lines in some prompts; with the window, 41 to 141, at the same
+  cost and the same 19 verdicts.
+  Rejected: relaying an automatic main-loop grant, which would run a call
+  the agent may no longer want.
+  Date/Author: 2026-12-12, automode-block-audit at the owner's request.
+- Decision: two pass-stability fixes observed in the first 30 live automatic
+  appeals (2026-12-13). (1) `prompt.submit` bumps the session epoch only on
+  origins that may carry user intent (`promptBumpsEpoch`): `task-notification`,
+  `peer`, `peer-send-message`, `coordinator`, `observer` and `observer-activity`
+  do not bump the epoch, while `composer`, `bridge`, `sdk`, `channel`,
+  `slack-ping`, `auto-continuation`, `plugin`, `unclassified`, and any absent
+  or unknown origin still do. (2) Remove `bashGen` / `startBash` pass and block
+  invalidation; `$.session.cwd()` is the sole directory check.
+  Rationale: in Palladion's busy multi-subagent session `e810b5c8` (22
+  automatic appeals), 6 blocks (27%) paid for a stale retry because an
+  unrelated subagent received an agent message or task notification mid-judge,
+  and one grant (`b6`) had its pass wiped 4 s later by a sibling subagent
+  messaging the main thread (`b7` re-blocked and retried: 3 judge calls for 1
+  command). On `b13` → `b14`, a subagent emitted two Bash calls in one turn;
+  the sibling `cat` / `grep` ran immediately after the first call's automatic
+  grant and wiped its pass before the subagent's next turn (again 3 judge calls
+  for 1 command). Subagents never carry `cd` between Bash calls, and
+  main-session `cd` updates `$.session.cwd()`, which `takePass` and
+  `appealCheck` already check on the next hook entry.
+  Date/Author: 2026-12-13, automode-block-audit at the owner's request.
 
 ## Outcomes & Retrospective
 

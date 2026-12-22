@@ -2609,6 +2609,129 @@ class Desk(unittest.TestCase):
         self.assertIsNone(self.bridges.capabilities(self.sid))
 
 
+class PushedStatus(unittest.TestCase):
+    """M5's followed status lines (Bridges with `push`), held in memory: only the session's current subscription
+    speaks for it, a subscription is asked at most once a BRIDGE_RECHECK, and a probe a line overtook or that
+    failed while the stream stands leaves the line's answer."""
+
+    def setUp(self):
+        self.b = plane.Bridges(push=True)
+        self.asked = []
+        self.b.streams = types.SimpleNamespace(follow=lambda sid, path, ino, n: self.asked.append((ino, n)))
+        self.b.probe = lambda *a: None   # no probe thread: each is driven by hand below
+        self.sid = new_session()
+
+    def line(self, mode, at):
+        return {"session": self.sid, "pid": 1, "permissionMode": mode, "permissionModeAt": at}
+
+    def test_a_replaced_or_removed_subscription_is_not_believed(self):
+        b, sid = self.b, self.sid
+        b.answers(sid, 100.0, {sid: 1})
+        (ino1, n1), = self.asked
+        b.pushed(sid, ino1, n1, self.line("plan", 1))
+        self.assertEqual(b.mode(sid)["mode"], "plan")
+        b.answers(sid, 100.0 + plane.BRIDGE_RECHECK, {sid: 2})   # a newer child's socket
+        self.assertEqual(self.asked[-1][0], 2, "the new socket is subscribed")
+        b.pushed(sid, ino1, n1, self.line("default", 2))
+        self.assertEqual(b.mode(sid)["mode"], "plan", "a buffered line of the replaced stream is not believed")
+        b.ended(sid, ino1, n1, True)
+        self.assertNotIn(sid, b.silent, "nor its end")
+        b.answers(sid, 100.0 + plane.BRIDGE_RECHECK, {})   # the session gone
+        b.pushed(sid, *self.asked[-1], self.line("plan", 3))
+        self.assertFalse(b.known(sid), "a late line does not bring a gone session back")
+
+    def test_a_stream_that_ends_is_followed_again_no_sooner_than_the_recheck(self):
+        b, sid = self.b, self.sid
+        b.answers(sid, 100.0, {sid: 1})
+        b.pushed(sid, 1, self.asked[0][1], self.line("plan", 1))
+        b.ended(sid, 1, self.asked[0][1], False)
+        b.answers(sid, 100.5, {sid: 1})
+        self.assertEqual(len(self.asked), 1, "not again at once: the probe's cadence meanwhile")
+        b.answers(sid, 100.0 + plane.BRIDGE_RECHECK, {sid: 1})
+        self.assertEqual(len(self.asked), 2)
+        b.answers(sid, 100.0 + plane.BRIDGE_RECHECK + 0.1, {sid: 3})
+        self.assertEqual(self.asked[-1][0], 3, "a new socket is followed at once")
+
+    def test_a_probe_overtaken_by_a_line_or_failing_under_a_stream_keeps_the_line(self):
+        b, sid = self.b, self.sid
+        b.answers(sid, 100.0, {sid: 1})
+        b.pushed(sid, 1, self.asked[0][1], self.line("plan", 1))
+        began = time.monotonic()
+        b.held[sid][3] = True
+        b.probing[sid] = (1, 99)
+        plane.Bridges.probe(b, sid, "/nonexistent/bridge.sock", 1, began, 99)   # fails: no socket there
+        self.assertTrue(b.known(sid), "a failed probe does not unsay a standing stream")
+        self.assertEqual(b.mode(sid)["mode"], "plan")
+        self.assertFalse(b.held[sid][3], "and it is over")
+
+    def answering_probe(self, sid, ino, began, number, pid):
+        body = {"session": sid, "pid": pid, "launch": "launch-%d" % pid, "permissionMode": "default",
+                "permissionModeAt": 1}
+        with mock.patch.object(plane.bridge, "request", lambda *a, **k: (200, body)):
+            plane.Bridges.probe(self.b, sid, "/unused", ino, began, number)
+
+    def test_a_late_probe_of_a_replaced_socket_is_not_the_sessions_answer(self):
+        b, sid = self.b, self.sid
+        b.answers(sid, 100.0, {sid: 1})
+        b.pushed(sid, 1, self.asked[0][1], dict(self.line("plan", 1), pid=111, launch="old"))
+        b.held[sid][3] = True   # a probe of the first child in flight
+        b.answers(sid, 101.0, {sid: 2})
+        b.pushed(sid, 2, self.asked[-1][1], dict(self.line("plan", 2), pid=222, launch="new"))
+        self.answering_probe(sid, 1, 100.5, 7, 111)
+        self.assertEqual(b.answering(sid)[0], [2, 222], "the first child's late answer does not come back")
+        self.assertEqual(b.launch(sid), "new")
+        self.assertFalse(b.held[sid][3])
+
+    def test_a_late_probe_never_answers_for_a_silent_successor_nor_ends_its_probe(self):
+        b, sid = self.b, self.sid
+        b.answers(sid, 100.0, {sid: 1})   # the first child's probe, in flight (the stub)
+        old = b.probing[sid][1]
+        b.answers(sid, 101.0, {})         # its socket gone
+        b.answers(sid, 102.0, {sid: 2})   # an older child's socket: probed, never pushing
+        new = b.probing[sid][1]
+        self.answering_probe(sid, 2, 102.0, new, 222)
+        self.answering_probe(sid, 1, 100.0, old, 111)
+        self.assertEqual(b.answering(sid)[0], [2, 222], "the first child's late answer does not come back")
+        b.held[sid][3] = True             # the successor's next probe in flight
+        b.probing[sid] = (2, new + 1)
+        self.answering_probe(sid, 1, 100.0, old, 111)
+        self.assertTrue(b.held[sid][3], "and a stale end leaves the successor's probe running")
+
+    def test_a_socket_replaced_in_place_under_a_probe_is_probed_anew(self):
+        b, sid = self.b, self.sid
+        b.answers(sid, 100.0, {sid: 1})   # the first child's probe, in flight (the stub)
+        old = b.probing[sid][1]
+        b.answers(sid, 100.5, {sid: 2})   # replaced in place by an older child: never seen missing, never pushing
+        new = b.probing[sid][1]
+        self.assertNotEqual(new, old, "the new socket probed at once")
+        b.answers(sid, 100.6, {sid: 2})   # seen again before its probe answers (presence and members, one pass)
+        self.assertEqual(b.probing[sid][1], new, "its own probe stands")
+        self.answering_probe(sid, 2, 100.5, new, 222)
+        self.answering_probe(sid, 1, 100.0, old, 111)
+        self.assertEqual(b.answering(sid)[0], [2, 222], "the first child's late answer does not come back")
+
+    def test_a_reloads_evidence_is_paced_by_its_own_probes_and_kept_across_lines(self):
+        b, sid = self.b, self.sid
+        b.answers(sid, 100.0, {sid: 1})
+        b.pushed(sid, 1, self.asked[0][1], self.line("plan", 1))
+        b.held[sid][3] = False   # the first sight's probe (the stub) over
+        now = time.monotonic()
+        out, _ = b.due(now, {sid})
+        self.assertIn(sid, out, "a session a reload waits on is probed though followed")
+        b.evidence_probe(sid, now)   # its thread is the stub: driven by hand
+        plane.Bridges.probe(b, sid, "/nonexistent/bridge.sock", 1, now, b.probes)   # it fails
+        out, nxt = b.due(now + 0.1, {sid})
+        self.assertNotIn(sid, out, "a failed one is not tried again at every react")
+        self.assertAlmostEqual(nxt, now + plane.BRIDGE_RECHECK, delta=0.01)
+        out, _ = b.due(now + plane.BRIDGE_RECHECK, {sid})
+        self.assertIn(sid, out, "but at its pace, whatever lines came")
+        b.evidence_probe(sid, now + plane.BRIDGE_RECHECK)
+        number = b.probes
+        self.answering_probe(sid, 1, now + plane.BRIDGE_RECHECK, number, 1)
+        b.pushed(sid, 1, self.asked[0][1], self.line("acceptEdits", 3))
+        self.assertEqual(b.answering(sid)[1], number, "a line after it does not take the probe's evidence back")
+
+
 class McpDisabled(unittest.TestCase):
     """`read mcp` (MW1): the bridge names the servers whose tools the model
     has; the plane adds the ones the session's project disables, from the
@@ -4551,8 +4674,14 @@ class Lifecycle(unittest.TestCase):
         subprocess.run(["git", "-c", "init.defaultBranch=main", "init", "-q", root], check=True)
         subprocess.run([os.path.join(SCRIPTS, "sminos"), "project", "init", "--name", "paced-backlog-rl10"], cwd=root,
                        check=True, capture_output=True)
+        with open(os.path.join(root, ".smns")) as f:
+            smns = json.load(f)
+        smns["hub"] = {"url": "http://127.0.0.1:9", "org": "org-1"}   # a hub project of the link's org: consented
+        with open(os.path.join(root, ".smns"), "w") as f:
+            json.dump(smns, f)
         sminos.forget_caches()
         project = sminos.resolve_project(root)
+        sminos.project_path(project, "log")   # registered as it resolves
         writer = "testhost/5a000003-0000-4000-8000-0000000000c4"
         n = 12
         for i in range(n):
@@ -4787,8 +4916,9 @@ class EndpointHub:
 
 class UplinkOnRl10(unittest.TestCase):
     """The plane on the uplink's connection, as a machine cut over to its
-    endpoint runs it (RL10, #153 M3b): the real `sminos daemon uplink` child
-    picks run_rl10 on the identity.json written here, its session plane's
+    endpoint runs it (RL10, #153 M3b): the real `sminos daemon run` starts
+    its `daemon uplink` child and feeds it the projection (the events spec's
+    M4), which picks run_rl10 on the identity.json written here, its session plane's
     messages go up as `session` frames (plane.frame), and subscribe, rows,
     diff, output, read and unsubscribe come down from the endpoint stand-in.
     The class has its own HOME, SMINOS_HOME and MAWS_USER_DATA for its
@@ -4881,8 +5011,9 @@ class UplinkOnRl10(unittest.TestCase):
         cls.write_record({"status": "idle"})
         cls.fake = fake_session.FakeSession(home, sh, cls.sid)
         cls.fake.user_row("hello")
-        subprocess.run([sminos_cli, "daemon", "tick"], check=True, capture_output=True)
-        cls.uplink = cls.spawn([sminos_cli, "daemon", "uplink"])
+        # `daemon run` on the projection, which starts the uplink on this cut-over machine and feeds it (the
+        # events spec's M4): what reconciles a session into its project's log is daemon run's alone (E1).
+        cls.daemon = cls.spawn([sminos_cli, "daemon", "run", "--interval", "1"])
         cls.hub.follow(cls.project)
         ok = cls.hub.wait(lambda ms: any(m["kind"] == "presence" and m["session"] == cls.sid for m in ms))
         assert ok is not None, "the uplink connected and said its sessions' presence"
@@ -5416,6 +5547,55 @@ class UplinkOnRl10(unittest.TestCase):
         self.assertEqual(self.presences(self.hub.messages()[count:]), [],
                          "the same reading, read again, sends no presence")
         self.assertLess(reaches("plan", 1761000004000), plane.BRIDGE_RECHECK + 1.5)
+
+    def test_l_a_bridge_that_pushes_its_status_is_followed_not_probed(self):
+        """M5, E8's status line: the uplink on the projection follows a bridge's pushed line (its snapshot the
+        first answer) and probes it no more; a switch of mode reaches presence as it is pushed, not at a probe;
+        a bridge that pushes none (older than M5: here the scripted one) is probed as before."""
+        import sminos_uplink
+
+        def bridges():
+            try:
+                with open(sminos_uplink.status_path()) as f:
+                    return json.load(f).get("bridges") or {}
+            except (OSError, ValueError):
+                return {}
+
+        def until(fn, seconds):
+            end = time.monotonic() + seconds
+            while time.monotonic() < end and not fn():
+                time.sleep(0.1)
+            return fn()
+
+        self.fake.stop_bridge()
+        count = len(self.hub.messages())
+        asked = bridges().get("subscriptions", 0)
+        self.fake.start_bridge(real=True)
+        self.assertIsNotNone(self.hub.wait(lambda ms: any(p["bridge"] for p in self.presences(ms[count:])), timeout=5))
+        # Followed on this bridge's socket (a subscription asked since it started; the last test's may still
+        # stand until the new socket is seen), and its first probe, begun at the sight of the socket, over.
+        self.assertTrue(until(lambda: bridges().get("subscriptions", 0) > asked
+                              and bridges().get("followed", 0) >= 1, 10), bridges())
+        time.sleep(plane.PROBE_TIMEOUT)
+        probes = bridges()["probes"]
+        time.sleep(3 * plane.BRIDGE_RECHECK + 1.5)
+        self.assertEqual(bridges()["probes"], probes, "no probe of a bridge whose line is followed: %s" % bridges())
+        count = len(self.hub.messages())
+        began = time.monotonic()
+        self.fake.post([{"type": "heartbeat", "state": {
+            "mainTurn": None, "isStreaming": False, "tools": [], "permissionMode": "acceptEdits",
+            "permissionModeAt": 1762000000000, "permissionModeFrom": "permission_mode_changed"}, "t": 0}])
+        got = self.hub.wait(lambda ms: any(p.get("mode") == {"mode": "acceptEdits", "at": 1762000000000}
+                                           for p in self.presences(ms[count:])), timeout=5)
+        self.assertIsNotNone(got, "the switch reached the session's presence")
+        self.assertLess(time.monotonic() - began, 1.5, "as it was pushed")
+        self.fake.stop_bridge()
+        self.fake.start_bridge(real=False)   # the scripted endpoint: no status line on its stream
+        self.assertTrue(until(lambda: bridges().get("silent", 0) >= 1, 10), bridges())
+        probes = bridges()["probes"]
+        time.sleep(2 * plane.BRIDGE_RECHECK + 1.5)
+        self.assertGreater(bridges()["probes"], probes, "a bridge that pushes nothing is probed on the old cadence")
+        self.fake.stop_bridge()
 
 
 if __name__ == "__main__":

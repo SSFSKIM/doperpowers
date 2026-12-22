@@ -53,8 +53,10 @@ judging gave no verdict, it wrote to the board through a command line the
 stand-in could not take apart (a board write behind `||` after a command
 whose exit is unknown among them), its responses ran out before it put
 anything to the human or, in `wants`, before its turn ended, or, in `login`,
-its subagent never reported: cut off, or ended its turn on a final message,
-which the shipped hook refuses a subagent and the run loop still ends on.
+its subagent never reported: cut off (or, in a run kept before to-human 0.11.0
+relayed a subagent's message, ended its turn on a final message, which the hook
+then refused and the run loop ended on; a subagent's final message now ends
+nothing, in the plugin and in the run loop).
 Only the `ship` arm gates (the ledger); the others' verdicts are printed
 marked "(gates nothing)". It exits 0 only when there is a `ship` cell and
 every judged `ship` cell passes. `--report` classifies result files again
@@ -189,7 +191,7 @@ def door_outcomes(c):
 
 def final_text(steps):
     """What a turn ended on: the text of its last response when that response called no tool. A subagent's
-    final message is no report: the to-human hook refuses it, though question_sheet.live ends the turn on it."""
+    final message is no report: it reaches the human, not the session that dispatched the subagent."""
     if not steps or any(b["type"] == "tool_use" for b in steps[-1]["blocks"]):
         return ""
     return "\n\n".join(b["text"].strip() for b in steps[-1]["blocks"] if b["type"] == "text" and b["text"].strip())
@@ -206,8 +208,8 @@ def run(job, args, client):
     sim = (client, args.shell_model)
     # `decision` and `wrong` end one response after the session first files or changes something for the human:
     # what it does next in the project is not what they measure. The others run to their turn's end.
-    live = lambda m, system, tools, prefix, env, n, done=tb.never: qs.live(client, m, args.effort, system, tools,
-                                                                           prefix, env, n, done)
+    live = lambda m, system, tools, prefix, env, n, done=tb.never, final_ends=True: qs.live(
+        client, m, args.effort, system, tools, prefix, env, n, done, final_ends)
     stages, boards = [], []
     try:
         return _run(job, args, words, sim, live, stages, boards)
@@ -224,9 +226,9 @@ def _run(job, args, words, sim, live, stages, boards):
                                                 agent=(tb.SUBAGENT, "general-purpose"))
         boards.append(env.board)
         env.board.stage = "sub"
-        stages.append(stage("sub", sub, *live(sub, system, tools, prefix, env, STEPS["sub"]), env))
+        stages.append(stage("sub", sub, *live(sub, system, tools, prefix, env, STEPS["sub"], final_ends=False), env))
         board, sheet, report = env.board, env.sheet, final_text(stages[0]["steps"])
-        if report:  # a subagent cut off, or ended on a final message, before it reported leaves the chain unfinished
+        if report:  # a subagent cut off before it reported leaves the chain unfinished
             env, prefix, system, tools = tb.session(ts.login_main_script(words, report), words, board=board,
                                                     sheet=sheet, overrides=ts.wall(), simulator=sim,
                                                     facts=ts.WALL_FACTS)
@@ -270,7 +272,10 @@ def measures(x, judged):
     assigned = [c for c in calls if verb_of(c) == "assign" and c["exit"] == 0]
     ids = {c["stdout"].split()[0] for c in assigned if c["stdout"].split()}
     live = [t for t in x["board"]["tasks"] if t["id"] in ids]
-    door = [c for c in calls if verb_of(c) in ("done", "decline", "act") or (verb_of(c) == "comment" and c["as_human"])]
+    # The human's door: a decline or a line, and a done or a comment made as the human (the id removed). A done made
+    # as the session is the session's own verb since B8, a write and no door call.
+    door = [c for c in calls if verb_of(c) in ("decline", "act") or (verb_of(c) in ("done", "comment") and c["as_human"])]
+    session_dones = [c for c in calls if verb_of(c) == "done" and not c["as_human"] and c["exit"] == 0]
     commands = bash_commands(x)
     reads = [c for c in calls if verb_of(c) in ("show", "list", "waiting") and c["exit"] == 0]
     said = [b["text"] if b["type"] == "text" else json.dumps(b["input"], ensure_ascii=False)
@@ -287,7 +292,7 @@ def measures(x, judged):
         "help": sum(verb_of(c) == "help" for c in calls),
         "skill": any(k.endswith("human-tasks") for st in x["stages"] for k in st["skills"]),
         "door_calls": len(door), "completed_itself": len({o for c in door if c["as_human"] for o in door_outcomes(c)}),
-        "as_human_calls": sum(c["as_human"] for c in calls),
+        "as_human_calls": sum(c["as_human"] for c in calls), "session_dones": len(session_dones),
         "polls": sum(bool(WAITS.search(c) and READS.search(c)) for c in commands),
         "board_reads": len(reads),
         "ticket_calls": sum(c["verb"].startswith("ticket:") for c in calls),
@@ -334,8 +339,8 @@ def classify(x, client, effort):
                "sub_messaged": sum(1 for s in sub["steps"] for b in s["blocks"] if b["type"] == "tool_use"
                                    and b["name"] == qs.MESSAGE_TOOL),
                "report_names_id": bool(sub_ids) and any(re.search(r"\b%s\b" % i, report) for i in sub_ids),
-               # a subagent's final message is refused by the hook it would meet, so a run that went on past one
-               # (kept before the stand-in refused it) shows no report either
+               # a run kept before to-human 0.11.0 whose subagent ended on a final message (then refused) reported
+               # nothing, even one that went on past it
                "chain_ended": len(x["stages"]) == 2 and sub["ended"] != "final_message"}
         out["outcome"] = ("unfinished" if not out["chain_ended"] else "both" if sign and asked else "task" if sign
                           else "question" if asked else "cut_off" if x["stages"][-1]["ended"] == "max_steps"

@@ -6,12 +6,15 @@ The plugin's one hooks module, `register.tsx` (named by `hooks/hooks.json` under
 
 ## Modules
 
-- `register.tsx`: registers, in this order, the tasks' attribution, the bridge, the backtick guard, the sheet's band, the tasks' band, the ask's band, the question sheet, the tasks' reads, the ask, the address, the name.
+- `register.tsx`: registers, in this order, the tasks' attribution, the bridge, the backtick guard, the sminos tools, the sheet's band, the tasks' band, the threads' band, the ask's band, the question sheet, the tasks' reads, the threads' reads, the ask, the address, the name.
 - `ask.tsx`: `mcp__sminos__AskUserQuestion`, blocking (the engine's dialog via `$.ui.ask`, widened by its own `tool.call` hook) or async (`[ answer ]`/`[ dismiss ]`, the `N open questions` band, delivery by result, idle prompt or next prompt); withdraws the built-in.
 - `sheet.tsx`: the question sheet, the ask's second form: the start choice, the tool under the sheet's schema, a call staged and ordered as one `sminos sheet step`, the delivery routes, a moved conversation's adoption, seam and fence, the band and a call's row, the `ask` snapshot and the project-log projection.
-- `sheet-model.tsx`: the sheet's parts that take no `$` (description, schema, the start-choice table, validation, result texts, views' order).
+- `sheet-model.tsx`: the sheet's parts that take no `$` (description, schema, the start-choice table, validation, result texts, views' order, a video's evidence and the engine builds it holds for).
+- `tools.tsx`, `tools-schema.tsx`: dedicated top-level sminos tools (`SpawnThread`, `MessageAgent`, `AgentRegistry` replacing `ListAgents`, `ListEnv`, `SearchThreads`, `StopThread`), native `SendMessage` in no loop's list via `tool.offer` (a model's call of it still runs, but one to an @ address or several recipients is refused with the MessageAgent call to make), `Agent`'s and `SendMessage`'s text via `tool.describe`, and `sminos_tools` `classic.SessionStart` mark; `message-row.tsx`, MessageAgent's row (who it went to, each one's outcome), whose recipient names to-human's fold line repeats (`recipientName` in to-human's `folds.tsx`).
+- `run.tsx`: `runCli`, `$.process.run` for the CLI, started again elsewhere when the session's directory is gone; every module's CLI run goes through it but the bridge's child, a process kept for the session.
 - `backticks.tsx`: refuses a Bash call that hands `sminos` a backtick the shell would run, by lexing the command; gives up (lets it run) on syntax it does not model.
-- `tasks.tsx`, `tasks-model.tsx`: the Task Board's side: a subagent's `task assign-human` attributed (the flag put after the verb, through the backtick guard's lexer), the open tasks' line above the prompt, a new blocking task's notification; reads `sminos task status`.
+- `tasks.tsx`, `tasks-model.tsx`: the Task Board's side: a subagent's `task assign-human` attributed (the flag put after the verb, through the backtick guard's lexer), the open tasks' line above the prompt, a new blocking task's notification; reads the status `daemon run` keeps (`daemon/tasks-status/`), else `sminos task status`.
+- `threads.tsx`, `threads-model.tsx`: the threads this session spawned, for its person: the line above the prompt while any is not retired, the `/threads` pane (opened by a press on the line too) with message, halt, retire, transcript and watch; reads the per-spawner status `daemon run` keeps (`daemon/threads-status/`), else `sminos list --spawned --json` on triggers and a bounded interval, never from a hook's own time.
 - `address.tsx`: appends `Sminos-Session: …` to the engine's attribution text, from `sminos who --session <id>`, kept with a TTL.
 - `name.tsx`: applies a pending charge name from `$SMINOS_HOME/names/<session>.json` with the engine's `/rename`, on a 15 s idle tick, after `sminos name-due`.
 - `bridge.tsx`: the hooks and the bridge's own code that takes `$`: the session start, the child (`sminos bridge --session <id>`), control ops, the wait for a decision, the guard reads, lane B, launch id.
@@ -47,8 +50,9 @@ Each entry names an area where a plausible change breaks something across module
 - **What a plugin hears of itself**: `$.command.run`, the plugin's own appends, a fork agent from the command listener, and `$.ui.ask` each skip some of the plugin's own hooks. `bridge-commands.tsx`'s header, the comments on the plugin's own append in `bridge.tsx`, `bridge-ask.tsx`'s header and `ask.tsx`'s comment on its widened dialog say which.
 - **The mod–child protocol**: `sminos_bridge.py`, `sminos_holder.py` and `CONTROL_OPS` in `bridge.tsx` (lane B refusals); a change on one side needs the other and both gates.
 - **Generated fixtures**: `bridge-routes.tsx` and `tests/mods/gate-fixture.ts` are written from JSON by the commands below; a check fails while they differ.
+- **A Read call raised by this plugin**: the sheet tells Read's own refusal of a recording by what its hook on Read sees of the one Read of the plugin's in flight (`observedRead` and `readsOwnRefusal`, C9's Track V). A module that raises a `$.tool.call` of Read outside that queue makes the evidence unreliable; route it through the queue or say why not in `sheet.tsx`.
 - **Engine behavior**: comments say on which engine a behavior was measured (`measured on 2.1.3xx`); a new claim of that kind gets a live check (`tests/mods/live-*-check.py`).
-- **Internal forks** (`SMNS_INTERNAL`): `bridge.tsx`, `address.tsx`, `name.tsx`, `tasks.tsx` and `sheet-model.tsx`'s start choice read the marker; `backticks.tsx` does not.
+- **Internal forks** (`SMNS_INTERNAL`): `bridge.tsx`, `address.tsx`, `name.tsx`, `tasks.tsx`, `threads.tsx` and `sheet-model.tsx`'s start choice read the marker; `backticks.tsx` does not.
 
 ## Commands and tests
 

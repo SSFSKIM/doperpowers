@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a dismissal with no note: the closing's text empty",
+ "exit": 0,
+ "name": "dismiss-no-note",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c121\",\"act\":\"dismiss\",\"task\":\"t2\",\"revision\":1,\"text\":\"\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c121\",\"act\":\"dismiss\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":1,\"state\":\"done\"}\n",
+ "world": null
+}

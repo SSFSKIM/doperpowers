@@ -282,7 +282,7 @@ class Welcome(Machine):
         self.assertEqual(ep.hellos[0][1], hello, "the hello is the connection's first line")
         self.assertEqual(hello["token"], ep.token)
         self.assertEqual(hello["protocol"], {"major": 1, "minor": 0})
-        self.assertEqual(hello["capabilities"], ["audience", "record", "locations", "channels"],
+        self.assertEqual(hello["capabilities"], ["audience", "record", "locations", "channels", "peer-rpc"],
                          "its archive copies only the admitted projection (O18 D9); it executes record.* (MAWS O8 M6b); "
                          "it keeps and acknowledges the org frame's locations (the project registry's §D); "
                          "it sends a thread's declared channels on its member frame (CH1, X5)")
@@ -1309,6 +1309,11 @@ class Raised(Machine):
     def test_a_raise_past_the_lanes_bound_keeps_the_socket_and_is_decided_from_its_draw(self):
         ep = self.endpoint(policy={"read_only": False, "ceiling": "default"})
         self.uplink()
+        # The welcome cuts the machine over; the session's join waited for it, and a standalone uplink reconciles
+        # nothing (the events spec's E1, M4): reconciled here as `daemon run` would.
+        wait_for(lambda: self.identity())
+        sminos.forget_caches()
+        sminos.reconcile(self.own)
         ep.wait(lambda f: f["t"] == "member" and f.get("session") == S1 and f.get("launch") == self.LAUNCH)
         whole = {"file_path": "/w/huge", "content": "y" * (17 << 20)}
         for rid in ("toolu_huge1", "toolu_huge2"):

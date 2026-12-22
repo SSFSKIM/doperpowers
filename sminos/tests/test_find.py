@@ -182,7 +182,7 @@ class Call(Finding):
         self.assertIn("ci-owner [%s]" % sid[:8], out)
 
     def test_no_words_is_usage_and_the_old_flags_are_refused(self):
-        for argv in (["find"], ["find", "  "], ["find", "x", "--org"], ["find", "x", "--stopped"]):
+        for argv in (["find"], ["find", "  "], ["find", "x", "--stopped"], ["find", "x", "--bogus"]):
             with self.subTest(argv=argv):
                 code, out, err = self.run_cli(*argv)
                 self.assertEqual(code, 2, out + err)
@@ -314,7 +314,8 @@ class Corpus(Finding):
         self.assertEqual(code, 1, out + err)
         self.assertEqual(prompts, [], "no call")
         self.assertEqual(err, "sminos: find: the prompt is %d characters, over find's budget of %d; narrow it with "
-                              "list --org <words>\n" % (budget - 100 - len("short question") + 1000, budget))
+                              "--project / --machine / --here / --channel, or list --org <words>\n"
+                              % (budget - 100 - len("short question") + 1000, budget))
 
     def test_the_question_is_capped_at_a_thousand_characters(self):
         self.remote(alias="someone")
@@ -597,6 +598,102 @@ class Gate(Finding):
                               stdin_text="q", cleanup=cleanup)
         self.assertTrue(self.calls()[0]["marker"], "it ran marked")
         self.assertEqual(os.listdir(os.path.join(os.environ["SMINOS_HOME"], "internal")), [], "and was unmarked")
+
+
+
+
+class ScopeFilters(Finding):
+    """C5: `sminos find` accepts list's scope filters and applies them before FIND_PROMPT_MAX."""
+
+    def test_project_machine_here_union_state_and_budget_narrowing(self):
+        other = self.repo("other")
+        q = self.project_of(other)
+        local_sid, _ = self.session(name="local-idle")
+        caller_sid, _ = self.session(name="me")
+        beta_sid = self.remote(machine="beta", alias="beta-idle", state="idle")
+        gamma_sid = self.remote(machine="gamma", alias="gamma-busy", state="busy")
+        other_sid = self.remote(p=q, machine="beta", alias="other-proj", state="idle")
+        retired_sid = self.remote(machine="beta", alias="retired-one", state="idle")
+        sminos.log_append(self.p, "beta/%s" % retired_sid, "retired", session=retired_sid, reason="retire")
+        self.reconcile(self.p)
+        self.reconcile(q)
+        sminos.forget_caches()
+        os.environ["CLAUDE_CODE_SESSION_ID"] = caller_sid
+
+        # --project narrows to q alone
+        code, _, err, prompts = self.answered(NONE, "q?", "--project", q.name)
+        self.assertEqual(code, 4, err)
+        self.assertIn("[%s] other-proj" % other_sid[:8], prompts[0])
+        for absent in (local_sid, beta_sid, gamma_sid, caller_sid):
+            self.assertNotIn("[%s]" % absent[:8], prompts[0])
+
+        # --here narrows to this machine only, still excluding caller
+        code, _, err, prompts = self.answered(NONE, "q?", "--here")
+        self.assertEqual(code, 4, err)
+        self.assertIn("[%s] local-idle" % local_sid[:8], prompts[0])
+        for absent in (beta_sid, gamma_sid, other_sid, caller_sid):
+            self.assertNotIn("[%s]" % absent[:8], prompts[0])
+
+        # --here --machine gam UNIONS local machine with gamma prefix (matching row_matches)
+        code, _, err, prompts = self.answered(NONE, "q?", "--here", "--machine", "gam")
+        self.assertEqual(code, 4, err)
+        self.assertIn("[%s] local-idle" % local_sid[:8], prompts[0])
+        self.assertIn("[%s] gamma-busy" % gamma_sid[:8], prompts[0])
+        self.assertNotIn("[%s]" % beta_sid[:8], prompts[0])
+        self.assertNotIn("[%s]" % caller_sid[:8], prompts[0])
+
+        # Cross-dimension intersection: --project self.p --machine beta --state idle
+        code, _, err, prompts = self.answered(NONE, "q?", "--project", self.p.name, "--machine", "beta", "--state", "idle")
+        self.assertEqual(code, 4, err)
+        self.assertIn("[%s] beta-idle" % beta_sid[:8], prompts[0])
+        for absent in (local_sid, gamma_sid, other_sid, retired_sid, caller_sid):
+            self.assertNotIn("[%s]" % absent[:8], prompts[0])
+
+        # --state retired reveals retired rows without needing --all
+        code, _, err, prompts = self.answered(NONE, "q?", "--state", "retired")
+        self.assertEqual(code, 4, err)
+        self.assertIn("[%s] retired-one" % retired_sid[:8], prompts[0])
+        self.assertNotIn("[%s]" % beta_sid[:8], prompts[0])
+
+        # Narrowing runs BEFORE FIND_PROMPT_MAX: unfiltered fails budget, --project q succeeds
+        _, _, _, full_prompts = self.answered(NONE, "q?")
+        _, _, _, narrow_prompts = self.answered(NONE, "q?", "--project", q.name)
+        self.assertLess(len(narrow_prompts[0]), len(full_prompts[0]))
+        mid_budget = (len(narrow_prompts[0]) + len(full_prompts[0])) // 2
+        with mock.patch.object(sminos, "FIND_PROMPT_MAX", mid_budget):
+            c_full, _, _, p_full = self.answered(NONE, "q?")
+            self.assertEqual((c_full, p_full), (1, []), "unfiltered exceeds budget and calls nothing")
+            c_narrow, _, err_n, p_narrow = self.answered(NONE, "q?", "--project", q.name)
+            self.assertEqual(c_narrow, 4, err_n)
+            self.assertEqual(len(p_narrow), 1, "filtered corpus fits under budget and runs")
+
+    def test_channel_filter_narrows_to_channel_members(self):
+        in_ch = self.remote(machine="beta", alias="in-chan", state="idle")
+        out_ch = self.remote(machine="beta", alias="not-in-chan", state="idle")
+        ch = sminos.make_project("ch-team-01", "team-alpha", "", "")
+        with mock.patch.object(sminos.channels_module(), "find_channel", return_value=ch),                 mock.patch.object(sminos.channels_module(), "roster",
+                                  return_value=[(self.p, next(m for m in sminos.members(self.p) if m.session == in_ch))]):
+            code, _, err, prompts = self.answered(NONE, "q?", "--channel", "team-alpha")
+        self.assertEqual(code, 4, err)
+        self.assertIn("[%s] in-chan" % in_ch[:8], prompts[0])
+        self.assertNotIn("[%s]" % out_ch[:8], prompts[0])
+
+    def test_find_state_gone_includes_retired_machine_members(self):
+        gone_sid = self.remote(machine="old-box", alias="from-old-box", state="idle")
+        live_sid = self.remote(machine="beta", alias="from-beta", state="idle")
+        orig_retired = sminos.machine_retired
+        with mock.patch.object(sminos, "machine_retired",
+                               side_effect=lambda name: True if name == "old-box" else orig_retired(name)):
+            # Default unfiltered find excludes retired-machine gone members
+            code_def, _, err_def, p_def = self.answered(NONE, "q?")
+            self.assertEqual(code_def, 4, err_def)
+            self.assertIn("[%s] from-beta" % live_sid[:8], p_def[0])
+            self.assertNotIn("[%s]" % gone_sid[:8], p_def[0])
+            # Explicit --state gone includes retired-machine gone members, matching `list --state gone`
+            code_g, _, err_g, p_g = self.answered(NONE, "q?", "--state", "gone")
+            self.assertEqual(code_g, 4, err_g)
+            self.assertIn("[%s] from-old-box" % gone_sid[:8], p_g[0])
+            self.assertNotIn("[%s]" % live_sid[:8], p_g[0])
 
 
 if __name__ == "__main__":

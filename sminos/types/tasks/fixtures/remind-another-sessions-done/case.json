@@ -1,0 +1,19 @@
+{
+ "argv": [
+  "task",
+  "remind",
+  "--session",
+  "5eed0000-0000-4000-8000-0000000000a1",
+  "--source",
+  "startup"
+ ],
+ "covers": "the start line with another session's done alone waiting: the count and the other sessions' sentence",
+ "exit": 0,
+ "name": "remind-another-sessions-done",
+ "now": "2026-11-27T16:25:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a1",
+ "stderr": "",
+ "stdin": null,
+ "stdout": "t2.1\nTasks you assigned to the human: 1 open (1 blocking).\nOther sessions marked tasks you assigned done: t2. Read one: sminos task show t2\n",
+ "world": null
+}

@@ -53,5 +53,10 @@
   "home": "fixtures/revise/after",
   "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c210\",\"act\":\"defer\",\"task\":\"t1\",\"revision\":2.0,\"text\":\"\",\"until\":\"2099-12-10\",\"wake\":null}",
   "why": "a defer whose revision is written with a fraction (version 8)"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c211\",\"act\":\"dismiss\",\"task\":\"t1\",\"revision\":2.0,\"text\":\"already merged\"}",
+  "why": "a dismiss whose revision is written with a fraction (version 9)"
  }
 ]

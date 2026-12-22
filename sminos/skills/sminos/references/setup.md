@@ -4,7 +4,7 @@ The one-time work: a project's `.smns` and its mirror, a machine's
 place at the desk hub, the daemon, and the machine's policy. The CLI,
 `sminos`, is on every session's PATH through the sminos plugin's `bin/`
 (its program is `skills/sminos/scripts/sminos`); `sminos help` describes
-every verb, the operator's rare ones (`meta`, `seat add`, `sync`,
+every verb, the operator's rare ones (`meta`, `sync`,
 `remove`, `migrate`, `chart`, `tui`) included. It runs on the first
 `python3` on PATH, which must be 3.10 or newer; an older one (macOS's
 own `/usr/bin/python3` is 3.9) stops, saying what fixes it.
@@ -66,8 +66,8 @@ per writer, so two machines never write one file. With a `remote` in
 repository on a reachable host works) and no hub, `log/` is a git mirror
 of it, and members on the project's other machines appear in `list`
 with `@<machine>`. Without a daemon, a message reaches a local member
-only at the moment it is sent; one that failed waits for the recipient's
-next `chat`.
+only at the moment it is sent; one that failed is pushed with the next
+message sent to that member, or once a daemon runs.
 
 **The import is one-way.** The first sminos call on a machine imports
 the per-host family chats (`chats/<host-seat-id>.jsonl`) into their
@@ -187,7 +187,7 @@ second one's daemon refuses, naming the claim, until one sets
 
 ## The machine's policy
 
-    sminos daemon policy [--read-only on|off] [--ceiling MODE|settings]
+    sminos daemon policy [--read-only on|off] [--ceiling MODE|settings] [--peer-rpc on|off]
 
 The owner's bound on what reaches this machine from outside it: the
 desk, the hub, other machines. With no flags it prints the policy.
@@ -198,7 +198,11 @@ machine's own sessions still reach each other. `--ceiling` is the
 loosest permission mode a session spawned from outside may run under
 (`plan`, `default`, `acceptEdits`, `auto`, `dontAsk`,
 `bypassPermissions`); `settings`, the default, follows your settings'
-`defaultMode`. The policy is read at every use, so a change holds from
+`defaultMode`. `--peer-rpc on|off` (default `on`) controls whether other
+enrolled machines whose owners are a subset of this machine's owners may
+run peer RPCs (`SpawnThread`, `StopThread`, remote `halt`/`retire`) here;
+turning it `off` refuses peer-machine RPCs without blocking human desk
+RPCs. The policy is read at every use, so a change holds from
 the next delivery. A policy file that cannot be read keeps the machine
 read-only until `daemon policy` writes it again. It is the owner's
 setting: report it, and change it only when they ask.

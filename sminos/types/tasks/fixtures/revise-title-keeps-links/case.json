@@ -1,0 +1,18 @@
+{
+ "argv": [
+  "task",
+  "revise",
+  "t1",
+  "--title",
+  "Read the notes"
+ ],
+ "covers": "a revise that changes the title alone: links as they were, nothing copied or said",
+ "exit": 0,
+ "name": "revise-title-keeps-links",
+ "now": "2026-11-27T16:05:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a1",
+ "stderr": "",
+ "stdin": null,
+ "stdout": "t1 revision 2\n",
+ "world": null
+}

@@ -666,7 +666,7 @@ assert_contains "$(cat "$SMINOS_HOME/daemon.log" 2>/dev/null)" "the bridge of se
 assert_contains "$(field_of "$L" text)" "[sminos chat ctldemo" "the text is the frame the inbox would carry"
 assert_contains "$(field_of "$L" text)" "read the plan" "with the message"
 assert_equals "$([ -s "$T/rover-inbox" ] && echo framed || echo none)" "none" "and nothing went to the inbox socket"
-set +e; OUT="$(cd "$R" && "$SMINOS" send rover "check the tests" 2>&1)"; RC=$?; set -e
+set +e; OUT="$(cd "$R" && "$SMINOS" send --session "$SID" rover "check the tests" 2>&1)"; RC=$?; set -e
 assert_rc 0 "$RC" "send to a bridged member exits 0"
 L="$(last_op "$T/lines-b" deliver)"
 assert_contains "$(field_of "$L" text)" "[sminos message from human id=" "send's own frame went through the bridge"
@@ -719,10 +719,10 @@ assert_equals "$(head -1 <<<"$CONTENT")" '<cross-session-message from-name="peer
   "but its inbox, in the engine's peer envelope naming the sender"
 assert_contains "$(sed -n 2p <<<"$CONTENT")" "[sminos chat ctldemo 5f000005:" "around the frame the bridge would have carried"
 REPLY_LINE="$(tail -2 <<<"$CONTENT" | head -1)"
-assert_equals "$REPLY_LINE" "[To reply, run in Bash: $(cd "$(dirname "$SMINOS")" && pwd -P)/sminos say \"@$P1/5f000005 <your reply>\"]" \
-  "its last line says how to answer the sending session: the CLI's path, the sender by project and short"
+assert_equals "$REPLY_LINE" "[To reply, use MessageAgent with to: \"@$P1/5f000005\"]" \
+  "its last line says how to answer the sending session via MessageAgent with project and short"
 assert_equals "$(tail -1 <<<"$CONTENT")" "</cross-session-message>" "closed"
-set +e; OUT="$(cd "$R" && CLAUDE_CODE_SESSION_ID="$PEER_SID" "$SMINOS" send rover "a peer's direct word" --from scout 2>&1)"; RC=$?; set -e
+set +e; OUT="$(cd "$R" && CLAUDE_CODE_SESSION_ID="$PEER_SID" "$SMINOS" send --session "$SID" rover "a peer's direct word" --from scout 2>&1)"; RC=$?; set -e
 assert_rc 0 "$RC" "a peer's send to a bridged member exits 0"
 assert_equals "$(count_op "$T/lines-b" deliver)" "$N" "and does not use the bridge either"
 until_true 100 grep -q "direct word" "$T/rover-inbox" || true
@@ -794,11 +794,10 @@ assert_rc 0 "$RC" "a peer's say into another project exits 0"
 until_true 100 grep -q "across projects" "$T/rover-inbox" || true
 CONTENT="$(field_of "$(grep "across projects" "$T/rover-inbox" | tail -1)" message.content)"
 REPLY_LINE="$(tail -2 <<<"$CONTENT" | head -1)"
-assert_contains "$REPLY_LINE" "say \"@$P2/5f000005 <your reply>\"]" "its reply line names the sender's own project"
-REPLY_CMD="${REPLY_LINE#\[To reply, run in Bash: }"
-REPLY_CMD="${REPLY_CMD%\]}"
-REPLY_CMD="${REPLY_CMD/<your reply>/the answer}"
-set +e; OUT="$(cd "$R" && CLAUDE_CODE_SESSION_ID="$SID" bash -c "$REPLY_CMD" 2>&1)"; RC=$?; set -e
+assert_equals "$REPLY_LINE" "[To reply, use MessageAgent with to: \"@$P2/5f000005\"]" "its reply line names the sender's own project"
+REPLY_TO="${REPLY_LINE#\[To reply, use MessageAgent with to: \"}"
+REPLY_TO="${REPLY_TO%\"\]}"
+set +e; OUT="$(cd "$R" && CLAUDE_CODE_SESSION_ID="$SID" "$SMINOS" say --to "$REPLY_TO" "the answer" 2>&1)"; RC=$?; set -e
 assert_rc 0 "$RC" "the reply line runs as written from the recipient's project"
 assert_contains "$OUT" "in ctlsecond" "recorded in the sender's project"
 assert_contains "$OUT" "peerone: recorded" "addressed to the sender"

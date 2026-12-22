@@ -295,7 +295,7 @@ class Connection:
 # `complete`, resolves by them (§E.1 to §E.3) and acknowledges each kept `gen` (`locations-kept`), so the machine's
 # MAWS makes stored statements only for it. `channels` (CH1, the channels-and-threads design's X5): a lane A thread's
 # member frame carries its declared channels while the welcome lists it, which MAWS counts for the machine's `known`.
-CAPABILITIES = ("audience", "record", "locations", "channels")
+CAPABILITIES = ("audience", "record", "locations", "channels", "peer-rpc")
 
 
 def hello_frame(token, version, policy):

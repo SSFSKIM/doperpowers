@@ -1,0 +1,34 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a tell of another session's done (form 5), its wake true and nothing sent: made due and sent in the fifth form, which may wake",
+ "exit": 0,
+ "name": "tell-form-5",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c129\",\"act\":\"tell\",\"task\":\"t1\",\"session\":\"5eed0000-0000-4000-8000-0000000000a3\",\"keys\":[\"t1.1\"]}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c129\",\"act\":\"tell\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":1,\"state\":\"done\",\"told\":\"now\",\"keys\":[\"t1.1\"]}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a3": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [
+   {
+    "answer": "sent",
+    "liveOnly": false,
+    "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "session": "5eed0000-0000-4000-8000-0000000000a3",
+    "text": "[tasks v5] Another session marked t1 done, a task you assigned. Its note is in the task: sminos task show t1"
+   }
+  ],
+  "running": [
+   "5eed0000-0000-4000-8000-0000000000a3"
+  ]
+ }
+}

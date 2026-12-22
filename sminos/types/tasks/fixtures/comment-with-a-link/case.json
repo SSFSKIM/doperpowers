@@ -1,0 +1,18 @@
+{
+ "argv": [
+  "task",
+  "comment",
+  "t1",
+  "the run's log: [run](run.log)"
+ ],
+ "covers": "an agent's comment that links a file: its copy, and the record on the comment's entry",
+ "cwd": "src",
+ "exit": 0,
+ "name": "comment-with-a-link",
+ "now": "2026-11-27T16:05:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a1",
+ "stderr": "linked: copied run.log (32 bytes)\n",
+ "stdin": null,
+ "stdout": "t1 comment 1\n",
+ "world": null
+}

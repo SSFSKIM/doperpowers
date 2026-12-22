@@ -345,7 +345,8 @@ scene() {
   printf '{"project": "%s", "name": "app", "hub": {"org": "org-1"}}\n' "$APP" > "$T/sa/app/.smns"
   live_pid
   session_record alder "$SA" "$LIVE_PID" "$T/sa/app"
-  run_in "$T/sa/app" "$SMINOS" seat add crew sable --session "$SS"
+  run_in "$T/sa/app" python3 -B "$SCRIPT_DIR/seat_fixture.py" crew sable --session "$SS" --status idle
+  assert_rc 0 "$RC" "seed sable in app"
   live_pid
   local s_pid=$LIVE_PID
   session_record sable "$SS" "$s_pid" "$T/sa/app"
@@ -525,7 +526,8 @@ speak_machines() {
   printf '{"project": "%s", "name": "app", "hub": {"org": "org-1"}}\n' "$APP" > "$T/pa/app/.smns"
   live_session alder "$SA" "$T/pa/app"
   live_session xeno "$SX" "$T/pa/app"
-  run_in "$T/pa/app" "$SMINOS" seat add crew sable --session "$SS"
+  run_in "$T/pa/app" python3 -B "$SCRIPT_DIR/seat_fixture.py" crew sable --session "$SS" --status idle
+  assert_rc 0 "$RC" "seed sable in app"
   live_session sable "$SS" "$T/pa/app" bg
   "$SMINOS" daemon tick >/dev/null 2>&1 || true
   ended sable
@@ -744,7 +746,7 @@ speak_scene() {
   assert_contains "$(sed -n 2p <<<"$frame")" "[sminos chat desk-integration " "its header names the channel"
   assert_contains "$frame" "[sminos] A note from sminos on this machine" "with the [sminos] line"
   b_line="@$desk/${TA:0:8}"
-  assert_contains "$frame" "say \"$b_line <your reply>\"]" "its reply line names the channel's id and A's thread"
+  assert_contains "$frame" "[To reply, use MessageAgent with to: \"$b_line\"]" "its reply line names the channel's id and A's thread"
   assert_equals "$(asked_about "$EPB" "@birch one")" "[\"reach? $desk\"]" \
     "beta asked its endpoint reach? under the channel's id, nothing else"
 
@@ -796,7 +798,7 @@ speak_scene() {
   until_true got alder "five, from X" || true
   frame="$(content_with "$T/alder.received" "five, from X")"
   assert_contains "$(sed -n 2p <<<"$frame")" "(not in desk-integration)" "A's frame says its sender is outside"
-  assert_contains "$frame" "say \"@$APP/${SX:0:8} <your reply>\"]" "its reply line names X in X's project"
+  assert_contains "$frame" "[To reply, use MessageAgent with to: \"@$APP/${SX:0:8}\"]" "its reply line names X in X's project"
   scene_cmd "alpha, as A" "$T/pa/app" "$SA" say "@$APP/${SX:0:8} six, to X"
   assert_rc 0 "$RC" "A's answer recorded"
   until_true got xeno "six, to X" || true

@@ -154,7 +154,7 @@ class Senders(Deliveries):
         if path == "say":
             return self.say("@%s %s" % (target.alias if target.kind == "seat" else short, text), sender=sender)
         if path == "send":
-            return self.send(target.alias if target.kind == "seat" else short, text, sender=sender)
+            return self.send(target.sid, text, sender=sender)
         return self.say("@%s %s" % (short, text), sender=sender, cwd=self.other)
 
     def wave(self, target, paths, n, k, first=0):
@@ -460,8 +460,13 @@ class Between(Senders):
         self.peer_set(proc, nameSource="auto")
         return received
 
-    def test_a_hand_off_settles_what_was_held_and_pushes_it_to_neither_session(self):
-        target = self.human()
+    def test_a_hand_off_pushes_what_was_held_to_the_job_once(self):
+        self.held_to_job(self.human())
+
+    def test_a_seats_held_messages_follow_its_session_into_the_job(self):
+        self.held_to_job(self.seated("keeper"))
+
+    def held_to_job(self, target):
         msgs = self.held_by_failure(target)
         launched = self.launches()
         job = str(uuidlib.uuid4())
@@ -471,9 +476,9 @@ class Between(Senders):
         self.due()
         self.tick()
         self.tick()
-        self.assert_settled(target.sid, msgs, ("ended",))   # in the hand-off's advance: the thread went on in the job
-        self.assert_only(msgs, None)   # nothing of the session left pushed into the job, nor anywhere
-        self.assertEqual(self.received(received), [])
+        self.assert_settled(target.sid, msgs, None)
+        self.assert_only(msgs, received)
+        self.assert_in_order(self.received(received), msgs)
         self.assertEqual(self.launches(), launched, "nothing woken")
 
     def test_a_clear_leaves_the_messages_to_the_session_they_were_for_woken_and_never_to_the_new_one(self):
@@ -521,8 +526,7 @@ class Between(Senders):
         msgs = self.held_by_failure(target)
         launched = self.launches()
         new, proc = self.session(name="w-new")
-        code, out = self.cli("seat", "add", s["group"], "w", "--session", new)
-        self.assertEqual(code, 0, out)
+        self.assertTrue(sminos.refill_seat(self.p, s, target.sid, new, ""))
         self.end(proc)
         self.assert_settled(target.sid, msgs, ("ended",))   # in the refill's entry
         self.due()
@@ -605,7 +609,8 @@ class Race(Senders):
             token = "r-%d-%d." % (self.waves, j)
             env = dict({k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"},
                        CLAUDE_CODE_SESSION_ID=s)
-            argv = ["send", target.sid[:8], token] if path == "send" else ["say", "@%s %s" % (target.sid[:8], token)]
+            argv = (["send", "--session", target.sid, target.sid, token] if path == "send" else
+                    ["say", "@%s %s" % (target.sid[:8], token)])
             procs.append(subprocess.Popen([sys.executable, "-B", SCRIPT] + argv, env=env, text=True,
                                           cwd=self.other if path == "project" else self.root,
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE))

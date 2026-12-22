@@ -421,6 +421,9 @@ export type BridgeState = {
   generation: number
   respawnMs: number
   heartbeat?: Timer
+  /** The state the last heartbeat posted carried (its JSON), and when it went (bridge.tsx's beat). */
+  beatSaid?: string
+  beatAt: number
   queue: BridgeEvent[]
   isPosting: boolean
   /** The poster loop (started in session.start) and, while it sleeps, what wakes it. */
@@ -647,6 +650,8 @@ export type BridgeState = {
    * the note.
    */
   agentStops: Set<AgentStop>
+  peerKeys: Set<string>
+  peerInFlight: Map<string, Promise<Answer>>
   /**
    * The desk's uploads this module holds (bridge-media.tsx): what `$.state`
    * kept for the session, reconciled once (`mediaLoad`), then every upload the
@@ -729,6 +734,8 @@ const fresh = (): BridgeState => ({
   askEndedAgents: new Set(),
   lastResponse: { toolUseIds: [], texts: [] },
   agentStops: new Set(),
+  peerKeys: new Set(),
+  peerInFlight: new Map(),
   media: [],
   mediaWrites: Promise.resolve(),
   mediaWake: { isSubmitted: false },
@@ -738,6 +745,7 @@ const fresh = (): BridgeState => ({
   isUnreadSaid: false,
   generation: 0,
   respawnMs: RESPAWN_FIRST_MS,
+  beatAt: 0,
   queue: [],
   isPosting: false,
   isPosterRunning: false,

@@ -1,0 +1,41 @@
+{
+ "argv": [
+  "task",
+  "reopen",
+  "t1",
+  "--comment",
+  "the console still asks for a login"
+ ],
+ "covers": "a reopen, by a session that did not ask it, of a task the human marked done, its asker running: open at the next revision; one act more and the outcome of a comment's kind, no words, wake false, form 6 and by the closer, which the comment names; sent after the step: one notice in the sixth form, for the live alone, that quotes nothing of the comment",
+ "exit": 0,
+ "name": "session-reopen-another",
+ "now": "2026-11-27T16:20:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a2",
+ "stderr": "",
+ "stdin": null,
+ "stdout": "t1 reopened: revision 2\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   },
+   "5eed0000-0000-4000-8000-0000000000a2": {
+    "alias": "relay-fix",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [
+   {
+    "answer": "sent",
+    "liveOnly": true,
+    "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "session": "5eed0000-0000-4000-8000-0000000000a1",
+    "text": "[tasks v6] Another session reopened t1, a task you assigned. Its comment is in the task: sminos task show t1"
+   }
+  ],
+  "running": [
+   "5eed0000-0000-4000-8000-0000000000a1"
+  ]
+ }
+}

@@ -79,6 +79,23 @@ check("entry-local rules pass the schema", accepts({"ask": [entry(multiSelect=Tr
       accepts({"ask": [entry(options=[{"label": "A"}, {"label": "A"}])]}) and
       accepts({"ask": [entry(multiSelect=True, options=[{"label": "A", "preview": "x"}])]}))
 
+# C9's Track H: an option's previewFormat, markdown or html; a preview to 20,000 characters in the schema
+check("previewFormat html and markdown pass the schema",
+      accepts({"ask": [entry(options=[{"label": "T", "preview": "<p>t</p>" * 2400, "previewFormat": "html"},
+                                      {"label": "M", "preview": "m", "previewFormat": "markdown"}])]}))
+check("a previewFormat outside the two is a schema fault",
+      refuses({"ask": [entry(options=[{"label": "T", "preview": "p", "previewFormat": "svg"}])]}, "previewFormat"))
+check("a preview past 20,000 characters is a schema fault",
+      refuses({"ask": [entry(options=[{"label": "T", "preview": "p" * 20001, "previewFormat": "html"}])]}, "at most 20000"))
+check("a Markdown preview of 8,001 passes the schema: the entry's own rule refuses it",
+      accepts({"ask": [entry(options=[{"label": "M", "preview": "m" * 8001}])]}))
+check("the entry's two rules of the marker",
+      qs.entry_fault(1, entry(options=[{"label": "T", "previewFormat": "html"}]))
+      == "entry 1, an option's previewFormat needs a preview"
+      and qs.entry_fault(2, entry(options=[{"label": "M", "preview": "m" * 8001, "previewFormat": "markdown"}]))
+      == "entry 2, a Markdown preview is at most 8,000 characters"
+      and qs.entry_fault(3, entry(options=[{"label": "T", "preview": "h" * 20000, "previewFormat": "html"}])) is None)
+
 # -- the stub's results (§2.2, C2's grammar sminos/types/sheet/grammar/result.md)
 
 fs = ss.make_fs()

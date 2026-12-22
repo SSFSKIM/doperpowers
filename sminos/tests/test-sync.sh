@@ -10,7 +10,7 @@
 # welcome, proves the one-machine cases: a live member that joined under a
 # former name joined again under the new one (also on a connection already
 # open, with the daemon saying once that its session still writes under the
-# former name), the seat, send and retirement after the rename; projects
+# former name), the seat, delivery and retirement after the rename; projects
 # leaving the hub; an arrival whose shape is refused never entering the log
 # and reported up as `rejected`, the positions the endpoint spent, and
 # delivery past them; hello and the machine's presence before any upload on
@@ -112,7 +112,9 @@ says() { # count label — `say` as the operator, from the working directory
   for i in $(seq 1 "$1"); do "$SMINOS" say "$2 $i" >/dev/null; done
 }
 start_daemon() { # → DAEMON_PID (of the machine `as` named last)
-  "$SMINOS" daemon run --interval 1 >> "$SMINOS_HOME/run.out" 2>&1 & DAEMON_PID=$!
+  # A .smns edited and a title moved are no file events (the events spec's E6, T1): they are found at the daemon's
+  # pass, every 3 s here.
+  SMINOS_SWEEP_EVERY=3 "$SMINOS" daemon run --interval 1 >> "$SMINOS_HOME/run.out" 2>&1 & DAEMON_PID=$!
   PIDS+=("$DAEMON_PID")
 }
 membership() { # log-file → its session's latest joined/retired (with the reason) and the titles the file holds
@@ -284,7 +286,8 @@ printf '{"pid":%s,"sessionId":"%s","name":"mb","nameSource":"derived","kind":"bg
 printf '{"pid":%s,"sessionId":"%s","name":"nb","nameSource":"derived","kind":"interactive","status":"idle","cwd":"%s"}\n' \
   "$RNB_PID" "$RNB" "$RR" > "$HOME/.claude/sessions/nb.json"
 printf '[{"id": "mbshort", "sessionId": "%s", "state": "idle"}]\n' "$RMB" > "$STUB_STATE/agents.json"
-"$SMINOS" seat add rlproj mb --session "$RMB" >/dev/null 2>&1
+python3 -B "$SCRIPT_DIR/seat_fixture.py" rlproj mb --session "$RMB" >/dev/null 2>&1
+"$SMINOS" meta set rlproj/mb short mbshort >/dev/null
 run "$SMINOS" list --json
 assert_contains "$OUT" '"machine": "betaold"' "RL10: the seat mb and the session nb join as betaold"
 assert_equals "$(find "$RLOG" -name 'betaold.*.jsonl' | wc -l | tr -d ' ')" 2 "RL10: beta's log holds its own two writers"
@@ -330,14 +333,14 @@ assert_equals "$(printf '%s\n' "$OUT" | python3 -c 'import json, sys
 print(sorted((r["alias"], r["machine"], r["local"]) for r in json.load(sys.stdin)))')" \
   "[('mb', 'beta', True), ('nb-renamed', 'beta', True)]" "RL10: beta keeps mb and nb-renamed its own"
 
-# ---- the seat, the session, send, retirement and new writers after the
+# ---- the seat, the session, delivery, retirement and new writers after the
 # endpoint's welcome renamed the machine. What reaches a session from this
 # machine's terminal goes on the endpoint's verdict (`words`); the seat's
 # retirement, and the session of a machine now named betaold, are at the end
 # of this file's RL10 cases, which deliver to mb until then.
 echo "RL10: after the rename:"
-run "$SMINOS" send mb "after the rename"
-assert_equals "$RC" 0 "RL10: send reaches the seat"
+run "$SMINOS" say --to @mb "after the rename"
+assert_equals "$RC" 0 "RL10: say --to reaches the seat"
 until_true 200 grep -q "after the rename" "$T/rmb.received" || true
 assert_contains "$(cat "$T/rmb.received")" "after the rename" "RL10: through its inbox"
 assert_equals "$(rq "[f['event']['text'] for c, f in F if f.get('t') == 'words?' and f['event'].get('text') == 'after the rename']")" \
@@ -411,31 +414,34 @@ assert_equals "$(rq "sorted({e['writer'] for c, e in up('$RPID') if e['writer'].
 
 # ---- projects that stop being hub projects of this org
 echo "RL10: projects that leave the hub:"
-for q in q1 q2 q3; do
+for q in q1 q2 q3 q4; do
   mkdir -p "$T/r/$q"
   gitq init -q "$T/r/$q"
   (cd "$T/r/$q" && "$SMINOS" project init --name "$q" --hub >/dev/null && "$SMINOS" say "first in $q" >/dev/null)
 done
 rqid() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["project"])' "$T/r/$1/.smns"; }
-RQ1="$(rqid q1)" RQ2="$(rqid q2)" RQ3="$(rqid q3)"
-rq_up() { [ "$(rq "all(any(e['writer'] == 'beta/human' for c, e in up(p)) for p in ['$RQ1', '$RQ2', '$RQ3'])")" = true ]; }
+RQ1="$(rqid q1)" RQ2="$(rqid q2)" RQ3="$(rqid q3)" RQ4="$(rqid q4)"
+rq_up() { [ "$(rq "all(any(e['writer'] == 'beta/human' for c, e in up(p)) for p in ['$RQ1', '$RQ2', '$RQ3', '$RQ4'])")" = true ]; }
 until_true 200 rq_up || true
 if rq_up; then pass "RL10: three more hub projects open and upload"; else fail "RL10: three more hub projects open and upload"; fi
 R_CONN="$(rq "d['current']")"
 python3 - "$T/r" <<'PY'
 import json, sys
 for q, change in (("q1", lambda d: d.update(hub={"url": "https://elsewhere.example"})), ("q2", lambda d: d["hub"].update(org="org-2")),
-                  ("q3", lambda d: d.pop("hub"))):
+                  ("q3", lambda d: d.pop("hub")), ("q4", lambda d: d.pop("hub"))):
     path = "%s/%s/.smns" % (sys.argv[1], q)
     d = json.load(open(path)); change(d); json.dump(d, open(path, "w"))
 PY
+# q4: said at once, before any scan or pass could see the edit. Leaving is the owner withdrawing consent, and an
+# upload cannot be taken back: the uplink asks the files at the upload (Link.withdrawn, the events spec's E8).
+(cd "$T/r/q4" && "$SMINOS" say "at once after q4 left the hub" >/dev/null 2>&1 && "$SMINOS" say "again at once in q4" >/dev/null 2>&1)
 # Left, whichever scans saw the three edits: daemon.log has named each one,
 # and the connection up now, made since, has opened rlproj and none of them.
 rl_left() {
   local said q
   said="$(grep "no longer a hub project of org org-1" "$T/r/s/daemon.log" || true)"
-  for q in q1 q2 q3; do grep -Eq "[ ,]$q(,|:|$)" <<<"$said" || return 1; done
-  [ "$(rq "d['current'] is not None and d['current'] > $R_CONN and any(c == d['current'] and f.get('t') == 'hello' and f.get('project') == '$RPID' for c, f in F) and not any(c == d['current'] and f.get('t') == 'hello' and f.get('project') in ('$RQ1', '$RQ2', '$RQ3') for c, f in F)")" = true ]
+  for q in q1 q2 q3 q4; do grep -Eq "[ ,]$q(,|:|$)" <<<"$said" || return 1; done
+  [ "$(rq "d['current'] is not None and d['current'] > $R_CONN and any(c == d['current'] and f.get('t') == 'hello' and f.get('project') == '$RPID' for c, f in F) and not any(c == d['current'] and f.get('t') == 'hello' and f.get('project') in ('$RQ1', '$RQ2', '$RQ3', '$RQ4') for c, f in F)")" = true ]
 }
 until_true 200 rl_left || true
 R_LEFT="$(rq "d['current'] or 0")"   # the connection made once all three had left
@@ -450,10 +456,12 @@ assert_equals "$(rl_text_up "beta after the projects left" && echo up)" up "RL10
 for q in q1 q2 q3; do
   assert_equals "$(rq "[e.get('text') for c, e in up('$(rqid "$q")')]")" "[\"first in $q\"]" "RL10: $q's later say never reaches the endpoint"
 done
+assert_equals "$(rq "[e.get('text') for c, e in up('$RQ4')]")" '["first in q4"]' \
+  "RL10: a say made at once after its checkout's .smns left the hub is never uploaded, nor anything else of q4"
 assert_contains "$(grep "no longer a hub project of org org-1" "$T/r/s/daemon.log")" "q1" "RL10: a malformed hub ends the project's sync, saying so"
 assert_contains "$(grep "no longer a hub project of org org-1" "$T/r/s/daemon.log")" "q2" "RL10: so does a hub of another org"
 assert_contains "$(grep "no longer a hub project of org org-1" "$T/r/s/daemon.log")" "q3" "RL10: and a .smns that names no hub"
-assert_equals "$(rq "sorted({f['project'] for c, f in F if c >= $R_LEFT and f.get('t') == 'hello' and f.get('project') in ('$RQ1', '$RQ2', '$RQ3')})")" "[]" \
+assert_equals "$(rq "sorted({f['project'] for c, f in F if c >= $R_LEFT and f.get('t') == 'hello' and f.get('project') in ('$RQ1', '$RQ2', '$RQ3', '$RQ4')})")" "[]" \
   "RL10: beta's new connection opens none of them at the endpoint"
 
 # ---- refused before the log: the endpoint verifies, and what sminos still
@@ -796,7 +804,8 @@ printf '{"pid":%s,"sessionId":"%s","name":"mb","nameSource":"derived","kind":"bg
 printf '{"pid":%s,"sessionId":"%s","name":"nb","nameSource":"derived","kind":"interactive","status":"idle","cwd":"%s"}\n' \
   "$YNB_PID" "$YNB" "$YRB" > "$HOME/.claude/sessions/nb.json"
 printf '[{"id": "mbshort", "sessionId": "%s", "state": "idle"}]\n' "$YMB" > "$STUB_STATE/agents.json"
-"$SMINOS" seat add syncproj mb --session "$YMB" >/dev/null
+python3 -B "$SCRIPT_DIR/seat_fixture.py" syncproj mb --session "$YMB" >/dev/null
+"$SMINOS" meta set syncproj/mb short mbshort >/dev/null
 run "$SMINOS" list --json
 assert_contains "$OUT" '"machine": "betaold"' "RL10: the seat mb and the session nb join as betaold"
 assert_equals "$(find "$YBLOG" -name '*.jsonl' | sed 's|.*/||; s|\..*||' | sort | uniq -c | awk '{print $2 "=" $1}' | tr '\n' ' ')" "betaold=2 " \

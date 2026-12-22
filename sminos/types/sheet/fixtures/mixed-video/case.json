@@ -1,0 +1,27 @@
+{
+ "covers": "the acceptance's sheet for a video: mixed's question whose options mark their preview html, its question with neither, and a third with three recordings; a queued answer to the one with neither is applied, the other two are byte for byte what they were and the recordings' files stay (§S8's rows 9 to 17 are run on it)",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "drain",
+  "keys": [
+   "page-4501a001"
+  ],
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "mixed-video",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000045",
+ "verdicts": {
+  "page-4501a001": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q2",
+   "kind": "answer",
+   "verdict": "applied"
+  }
+ }
+}

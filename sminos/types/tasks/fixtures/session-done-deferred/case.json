@@ -1,0 +1,18 @@
+{
+ "argv": [
+  "task",
+  "done",
+  "t2",
+  "--note",
+  "ran the migration"
+ ],
+ "covers": "a session's done of a deferred task: closed, deferred null; the deferral's outcome as it was, and the done's the second",
+ "exit": 0,
+ "name": "session-done-deferred",
+ "now": "2026-11-27T16:15:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a2",
+ "stderr": "",
+ "stdin": null,
+ "stdout": "t2 done\n",
+ "world": null
+}

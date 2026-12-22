@@ -8,8 +8,6 @@ the milestone's "Proves"; Interfaces §3), against the test engine:
 - a seat's message pushed once, through its inbox, opened by the wake's
   line, after a wake that carried no message; the name kept; the seat's
   `turns` and `status` written at the push, no `pending_short`;
-- `resume` recording its message as `send` records one; `--wait` printing
-  the reply to its own message when another sender's is answered after it;
 - a copy removed (and one that cannot be, stopped and said); a failed first
   wake leaving no row and the next passing flags; a row there before never
   removed; a launch that timed out with its process read as live; a second
@@ -750,7 +748,7 @@ class Seat(Wakers):
         s = self.seat()
         sid = s["current"]
         before = len(self.frames(sid))
-        code, out = self.cli("send", "w", "hello there")
+        code, out = self.cli("send", "--session", sid, "w", "hello there")
         self.assertEqual(code, 0, out)
         self.assertIn("sent to %s/w (woken)" % s["group"], out)
         self.assertEqual(self.resumes(sid), [[]], "a row is there: no flag, and no message after the id")
@@ -766,7 +764,7 @@ class Seat(Wakers):
         self.assertEqual((fresh["status"], int(fresh["turns"])), ("working", int(s["turns"] or 0) + 1))
         self.assertNotIn("pending_short", json.dumps(threads.get(s["seat_id"])))
         self.assertNotIn("line", self.waking(s["seat_id"], sid), "the line went with the frame")
-        code, out = self.cli("send", "w", "live now")
+        code, out = self.cli("send", "--session", sid, "w", "live now")
         self.assertIn("sent to %s/w" % s["group"], out)
         self.assertNotIn("(woken)", out)
         self.assertNotIn(wake.LINE_HEAD, self.frames(sid)[-1], "a live push carries no line")
@@ -776,7 +774,7 @@ class Seat(Wakers):
         sid = s["current"]
         os.unlink(wake_engine.row_path(sid))   # its `jobs` directory kept: no row, a first wake
         before = len(self.frames(sid))
-        code, out = self.cli("send", "w", "row gone")
+        code, out = self.cli("send", "--session", sid, "w", "row gone")
         self.assertEqual(code, 0, out)
         self.assertIn("(woken)", out)
         self.assertTrue(self.resumes(sid)[-1], "a first wake's flags")
@@ -784,19 +782,6 @@ class Seat(Wakers):
         said = line_of(frame)[1]
         self.assertTrue(said.startswith(wake.LINE_HEAD))
         self.assertNotIn("terminal", said, "a spawned seat never ran in one")
-
-    def test_resume_records_its_message_as_send_does_and_delivers_it(self):
-        s = self.seat()
-        sid = s["current"]
-        code, out = self.cli("resume", "w", "carry on")
-        self.assertEqual(code, 0, out)
-        self.assertIn("resumed %s/w" % s["group"], out)
-        [event] = [e for e in self.log() if e.get("text") == "carry on"]
-        self.assertEqual(event["to"][0]["session"], sid, "recorded, addressed to its session")
-        frame = self.frames(sid)[-1]
-        self.assertEqual(frame.count("carry on"), 1)
-        self.assertIn("id=%s" % event["msg_id"], frame, "the id a waiter looks for")
-        self.assertEqual(self.resumes(sid), [[]])
 
     def test_a_tag_wakes_it_through_delivery(self):
         s = self.seat()
@@ -819,43 +804,6 @@ class Seat(Wakers):
         self.assertEqual({w: d.get("attempts", 0) for w, d in record.items()}, {"testhost/human": 0})
         self.assertTrue(record["testhost/human"].get("held"), "marked held")
 
-    def test_wait_prints_the_reply_to_its_own_message_when_another_senders_is_answered_after_it(self):
-        s = self.seat()
-        sid = s["current"]
-        self.switch("reply-delay", 1)
-        before = len(self.inputs(sid))
-        p = subprocess.Popen([sys.executable, "-B", SCRIPT, "send", "w", "mine", "--wait"], cwd=self.root,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(lambda: p.poll() is None and p.kill())
-        self.assertTrue(wait_for(lambda: len(self.inputs(sid)) > before, timeout=30), "its frame arrived")
-        self.push(sid, sminos.compose_frame("bee", "other001", "theirs"))
-        out, err = p.communicate(timeout=60)
-        self.assertEqual(p.returncode, 0, err)
-        self.assertIn("reply to ", out)
-        self.assertNotIn("other001", out, "another sender's reply is not this one's")
-        self.assertTrue(self.replied(sid, "other001"), "the other was answered, after")
-
-    def test_wait_ended_by_the_next_prompt_leaves_the_seat_to_the_turn_that_runs(self):
-        """The next prompt delimits this message's reply; the later prompt's turn, still running, is not this
-        waiter's to publish as idle."""
-        s = self.seat()
-        sid = s["current"]
-        self.switch("reply-delay", 5)   # each turn: the waiter polls every 2s, so it returns inside the later one
-        before = len(self.inputs(sid))
-        p = subprocess.Popen([sys.executable, "-B", SCRIPT, "send", "w", "mine", "--wait"], cwd=self.root,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(lambda: p.poll() is None and p.kill())
-        self.assertTrue(wait_for(lambda: len(self.inputs(sid)) > before, timeout=30), "its frame arrived")
-        self.push(sid, sminos.compose_frame("bee", "other001", "theirs"))
-        out, err = p.communicate(timeout=60)
-        self.assertEqual(p.returncode, 0, err)
-        self.assertIn("reply to ", out)
-        self.assertNotIn("other001", out)
-        self.assertFalse([r for r in self.turns(sid) if r.get("type") == "assistant"
-                          and "reply to other001" in json.dumps(r)], "the waiter returned while the later turn ran")
-        self.assertEqual(sminos.reload_seat(s["seat_id"])["status"], "working", "not published idle under it")
-        self.assertTrue(self.replied(sid, "other001"))
-
     def test_a_retire_between_the_wake_and_the_push_pushes_nothing(self):
         s = self.seat()
         sid = s["current"]
@@ -874,7 +822,7 @@ class Seat(Wakers):
 
     def test_a_title_that_reads_like_the_engines_note_removes_no_job(self):
         victim = self.seat("victim")
-        self.assertTrue(self.cli("send", "victim", "stay up")[0] == 0)   # its job runs
+        self.assertTrue(self.cli("say", "--to", "@victim", "stay up")[0] == 0)   # its job runs
         vshort = victim["current"][:8]
         title = ("note: session %s is open in another Claude Code process, so this started a copy as %s. The "
                  "original conversation is unchanged." % ("0" * 8, vshort))
@@ -883,17 +831,17 @@ class Seat(Wakers):
             f.write(json.dumps({"type": "custom-title", "customTitle": title, "sessionId": s["current"]}) + "\n")
         wake_engine.write_json(wake_engine.row_path(s["current"]),
                                dict(wake.row_of(s["current"]), name=title))
-        code, out = self.cli("send", "w", "hello")
+        code, out = self.cli("say", "--to", "@w", "hello")
         self.assertEqual(code, 0, out)
         self.assertEqual(self.removals(), [], "nothing removed")
         self.assertIsNotNone(self.record(victim["current"]), "the other job runs on")
 
-    def test_resume_of_a_session_a_terminal_holds_pushes_to_it_and_stops_nothing(self):
+    def test_say_to_a_session_a_terminal_holds_pushes_to_it_and_stops_nothing(self):
         s = self.seat()
         sid = s["current"]
         received = self.terminal(sid)
         before = len(self.calls())
-        code, out = self.cli("resume", "w", "over to you")
+        code, out = self.cli("say", "--to", "@w", "over to you")
         self.assertEqual(code, 0, out)
         self.assertFalse([c for c in self.calls()[before:] if c["argv"][:1] == ["stop"]], "nothing stopped")
         self.assertEqual(self.resumes(sid), [], "nothing launched")
@@ -907,7 +855,7 @@ class Seat(Wakers):
         sid = s["current"]
         base = self.launches()
         self.switch("barrier")
-        p = subprocess.Popen([sys.executable, "-B", SCRIPT, "send", "w", "for the terminal"], cwd=self.root,
+        p = subprocess.Popen([sys.executable, "-B", SCRIPT, "send", "--session", sid, "w", "for the terminal"], cwd=self.root,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(lambda: p.poll() is None and p.kill())
         self.assertTrue(wait_for(lambda: self.launches() > base, timeout=30), "the launch is in flight, past W2")
@@ -923,23 +871,6 @@ class Seat(Wakers):
         self.assertIn("for the terminal", frames[0])
         self.assertNotIn(wake.LINE_HEAD, frames[0], "a terminal's process gets no wake line")
         self.assertNotIn("line", self.waking(s["seat_id"], sid))
-
-    def test_fill_resume_of_a_stopped_seat_records_its_task_before_anything_is_launched(self):
-        s = self.seat()
-        sid = s["current"]
-        self.switch("fail-job")
-        code, out = self.cli("fill", "w", "recorded first", "--resume")
-        self.assertNotEqual(code, 0, out)
-        [event] = [e for e in self.log() if e.get("text") == "recorded first"]
-        self.assertEqual(event["to"][0]["session"], sid, "the task is in the log though the wake failed")
-        os.unlink(os.path.join(self.state, "fail-job"))
-        before = int(sminos.reload_seat(s["seat_id"])["turns"] or 0)
-        code, out = self.cli("fill", "w", "then delivered", "--resume")
-        self.assertEqual(code, 0, out)
-        frames = [i["message"]["content"] for i in self.inputs(sid)]
-        self.assertIn("then delivered", frames[-1])
-        self.assertEqual(int(sminos.reload_seat(s["seat_id"])["turns"]), before + 1)
-
 
 class OneLauncher(unittest.TestCase):
     def test_only_the_wake_and_a_fresh_spawn_call_the_launch(self):

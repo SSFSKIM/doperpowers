@@ -1,0 +1,96 @@
+{
+ "closed": {},
+ "hidden": [],
+ "open": [
+  {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Video0043",
+   "context": "The design is the image; the first recording is the flow as built.\n\n![the design](docs/login.png)\n\n![as built](recordings/login.mp4)\n",
+   "handle": "q1",
+   "header": "Login flow",
+   "id": "q1",
+   "multiSelect": false,
+   "options": [
+    {
+     "label": "Yes",
+     "recommended": true
+    },
+    {
+     "label": "No"
+    }
+   ],
+   "question": "Does the login flow in these recordings match the design?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/login.ts",
+     "bytes": 294,
+     "changed": true,
+     "kind": "text",
+     "mtimeMs": 1763888100000,
+     "numLines": 12,
+     "path": "src/login.ts",
+     "sha256": "0d4d6c95334d7c788ba001a08253f64e92cef08eaceeece0635e371ea9855066",
+     "size": 294,
+     "startLine": 1,
+     "totalLines": 12
+    },
+    {
+     "abs": "/Users/me/work/proj/docs/login.png",
+     "bytes": 68,
+     "changed": true,
+     "kind": "image",
+     "mediaType": "image/png",
+     "mtimeMs": 1763887000000,
+     "path": "docs/login.png",
+     "sha256": "36c907715b80d7cdad0e196256966a3353b771387aefb1116d8769dacc81b675",
+     "size": 68
+    }
+   ],
+   "revision": 1,
+   "videos": [
+    {
+     "abs": "/Users/me/work/proj/recordings/login.mp4",
+     "bytes": 83,
+     "changed": true,
+     "kind": "video",
+     "mediaType": "video/mp4",
+     "mtimeMs": 1763888200000,
+     "path": "recordings/login.mp4",
+     "place": 2,
+     "sha256": "e897f04dafca4f8208b128734f8ee6d895286132e5f8a6fbc0ff66292722fd45",
+     "size": 83
+    },
+    {
+     "abs": "/Users/me/work/proj/recordings/login.mov",
+     "bytes": 81,
+     "changed": true,
+     "kind": "video",
+     "mediaType": "video/quicktime",
+     "mtimeMs": 1763888300000,
+     "path": "recordings/login.mov",
+     "place": 3,
+     "sha256": "cb0c9e56eea53a7b0333ba326c127d7f48c06865eb520c393cde883c8b6e756f",
+     "size": 81
+    },
+    {
+     "abs": "/Users/me/work/proj/recordings/login.webm",
+     "bytes": 84,
+     "changed": true,
+     "kind": "video",
+     "mediaType": "video/webm",
+     "mtimeMs": 1763888400000,
+     "path": "recordings/login.webm",
+     "place": 5,
+     "sha256": "db947b7c63bc73ad67128a52fddd20561f45d23097da5c865e148010219ef2db",
+     "size": 84
+    }
+   ]
+  }
+ ],
+ "pending": [],
+ "sent": [],
+ "seq": 2,
+ "session": "5eed0000-0000-4000-8000-000000000043",
+ "v": 1
+}

@@ -2,8 +2,8 @@
 
 `doperpowers` is a personal fork of `obra/superpowers` — a multi-harness plugin
 (mostly *skills*) that gives coding agents a full software-development
-methodology (brainstorm → worktree → plan → subagent-driven TDD → review →
-finish), and the marketplace of five sibling plugins beside it.
+methodology (brainstorm → worktree → architecture spec → build with TDD →
+review → finish), and the marketplace of six sibling plugins beside it.
 
 The fork is for personal use. Staying in sync with upstream is **not** a goal,
 so tracked upstream files may be edited directly — do not contort a design into
@@ -66,13 +66,13 @@ A part's detail is in the `CLAUDE.md` nearest its code.
 |------|-----------|
 | `skills/` | The core product: one dir per skill, each with its `SKILL.md`. |
 | `agents/` | Registered agents (`doperpowers:<name>`), each definition its own contract and model pin. No `CLAUDE.md` here: every `.md` in `agents/` registers as an agent. |
-| `hooks/` | The plugin's shell hooks and, under `mods/`, its function hooks (compact and appeal tools, kairos button, plugin reload, interim filter). |
+| `hooks/` | The plugin's shell hooks and, under `mods/`, its function hooks (compact and appeal tools, kairos button, plugin reload, interim filter, Bash output trim). |
 | `bin/` | On every session's Bash PATH: `query-transcript`, which runs its skill's program. |
 | `output-styles/` | Styles the harness loads from the plugin (no `CLAUDE.md` here: every `.md` loads as a style). `to-human.md`'s `maws-to-human-contract: 6` is the message-tool shape MAWS parses; 7 is MAWS's own. |
 | `.claude-plugin/` | Manifest and dev marketplace. `workflows` registers review-code's workflow as `doperpowers:code-review`; callers pass that name, since the Workflow tool refuses a `scriptPath` into the plugin cache. |
 | `.codex-plugin/`, `.agents/` | Codex: the local plugin manifest and its dev marketplace. |
 | `codex/agents/` | Codex ports (TOML) of the review roles, installed into `~/.codex/agents/` by hand; outside `agents/` because every `.md` there registers. `tests/codex/test-native-agents.py` holds each port to its source. |
-| `devcloud/`, `to-human/`, `sminos/`, `web/`, `task/` | The sibling plugins, each versioned on its own: devcloud (opt-in: the secrets guard, the Linux host image, the `devenv` and `vm` skills), to-human (the report view and the message tool), sminos (standalone: the project family, its CLI and daemon, the bridge, the ask tool), web (the fetch tool and its clipper), task (the `task` CLI, the agents' one command for tickets on a repository's GitHub board and tasks on the human's board, which sminos keeps, with the `tickets` and `human-tasks` skills). |
+| `devcloud/`, `to-human/`, `sminos/`, `web/`, `task/`, `antigravity/` | The sibling plugins, each versioned on its own: devcloud (opt-in: the secrets guard, the Linux host image, the `devenv` and `vm` skills), to-human (the report view and the message tool), sminos (standalone: the project family, its CLI and daemon, the bridge, the ask tool), web (the fetch tool and its clipper), task (the `task` CLI, the agents' one command for tickets on a repository's GitHub board and tasks on the human's board, which sminos keeps, with the `tickets` and `human-tasks` skills), antigravity (opt-in: runs Gemini 4 Neon via unmodified `agy acp` both as `antigravity:neon` subagents with worktree isolation and as a main-session `/model` option with a Claude-harness MCP bridge). |
 | `application-agents/` | Deployed agent applications that are not skills. |
 | `infra/` | Hosts of the archived board machinery (`worker-host/`, the `board-sweep` plist); none runs. |
 | `devenv/` | This repository's own development environment, for devcloud hosts and the Macs. |
@@ -97,7 +97,7 @@ it is present only once cloned into `evals/` (setup in its README), and
 ## Working conventions here
 
 - **Version bumps.** Bump a plugin's version in the same commit as its change,
-  with `scripts/bump-version.sh` (`--plugin devcloud|to-human|sminos|web|task` for
+  with `scripts/bump-version.sh` (`--plugin devcloud|to-human|sminos|web|task|antigravity` for
   the others), never by hand: one version lives in several manifests
   (`.version-bump.json`). The marketplace installs by version number alone,
   so a change under a number the cache already holds never reaches a session.
@@ -113,17 +113,24 @@ it is present only once cloned into `evals/` (setup in its README), and
   a host's managed settings likewise: `to-human@doperpowers`,
   `sminos@doperpowers`, `doperpowers@doperpowers`, outermost first), which
   seats those three outside every user-tier plugin; no dependency can.
-- **Agent definitions.** The pins of `plan-executor`, `task-executor`
-  (opus/high) and `task-reviewer` (sol/xhigh) change only on an explicit
-  instruction, whatever model wrote the spec: the frontier's work is the design
-  and the spec; running the plan is close-frontier work. The executors cannot
-  ask the human: what needs the human comes back up the dispatch chain for the
-  main session to ask and relay. The engine hands every subagent every MCP
-  tool, so every definition withholds the session-only ones
-  (`mcp__doperpowers__compact`, `mcp__sminos__AskUserQuestion`,
-  `mcp__to-human__message`) through `disallowedTools`; the reviewers and
-  `adversarial-reviewer` block `Agent` and `Skill` too, so a review cannot
-  start one inside itself. `autoCompactWindow` compacts 33k below its value.
+- **Agent definitions.** The pin of `plan-executor` (opus/high) changes only on
+  an explicit instruction, whatever model wrote the spec: the frontier's work
+  is the design and the spec (or empirical, architecture-coupled builds kept
+  direct in the design session); running a settled spec in a handoff is
+  close-frontier work. `plan-executor` cannot
+  ask the human: what needs an answer from the human comes back up the
+  dispatch chain for the main session to ask and relay; a subagent can only
+  tell them something, with the message tool. The engine hands every subagent
+  every MCP tool, so every definition withholds the session-only ones
+  (`mcp__doperpowers__compact`, `mcp__sminos__AskUserQuestion`) through
+  `disallowedTools`; the reviewers and
+  `adversarial-reviewer` block `Agent`, `Skill` and `mcp__doperpowers__workflow`
+  too, so a review cannot start one inside itself. `autoCompactWindow` compacts 33k below its value.
+- **Fable's routes are on Opus for now.** Opus 5.6 overtook Fable 5.2, so
+  execspec's design-heavy spec review and `advisor`'s override for
+  taste-heavy work moved to `opus` (PR #945). When a Fable newer than 5.2 is
+  out, tell your human partner and propose moving them back;
+  `adversarial-reviewer` stays on `astra` either way.
 - **The public face follows the tree.** `README.md` and `docs/whats-inside.md`
   are what a visitor reads; a skill, agent or hook added, retired or made
   manual changes its row in `whats-inside.md` in the same change.

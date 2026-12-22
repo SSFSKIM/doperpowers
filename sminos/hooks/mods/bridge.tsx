@@ -33,7 +33,7 @@ import { OBSERVER_REASON, controlsOf } from './bridge-controls'
 import { READ_KINDS, readKind } from './bridge-reads'
 import { endOrphanedSideQuestions, sideQuestion } from './bridge-btw'
 import { askTurnEnded, endOrphanedAsks, forkQuestion, noteMainResponse } from './bridge-ask'
-import { engineError, forNotes, notifiedStops, stopAgent, tellAgent } from './bridge-agent-ops'
+import { engineError, forNotes, notifiedStops, peerTellAgent, stopAgent, tellAgent } from './bridge-agent-ops'
 import { acceptMedia, claimMedia, mediaLoaded, mediaPassedOn, mediaTurnEnded, mediaTurnStarted, observeMediaResult } from './bridge-media'
 import { abandonedStep, admission, enterStep, holderLoaded, isHolderLoaded, leaveStep, mainTurnOver, mainTurnStarted, onHolderLine, promptRow, promptSettled, promptSubmitted, receiptsAdmitted, receiptsStopped, sessionStarted, stoppedStep, waitAtFence } from './bridge-holder'
 import { receiptRow, receiptsCarried } from './bridge-receipts'
@@ -135,8 +135,9 @@ export { FOLLOW_REASON, PANEL_REASON, SELF_REASON, UNKNOWN_REASON, UNMEASURED_RE
  *   release fence (O12 M4a): the gate's arms installed and acknowledged,
  *   each main-loop request asked of the host before it goes, the origin
  *   of each main turn, and the receipts' reports and releases;
- * - bridge-moved.tsx (which takes `$`): a session that left this process for
- *   the background host (← in the terminal), said on the stream with where it
+ * - bridge-moved.tsx (which takes `$`, and runs the CLI through run.tsx,
+ *   which is no bridge module): a session that left this process for the
+ *   background host (← in the terminal), said on the stream with where it
  *   goes on, and each delivery refused with that.
  *
  * The desk's ops (spec 2026-10-22-desk-control-surface-design.md): `read`
@@ -152,6 +153,19 @@ export { FOLLOW_REASON, PANEL_REASON, SELF_REASON, UNKNOWN_REASON, UNMEASURED_RE
 type TurnStepStream = HookStream<TurnStepChunk, TurnStepResult>
 
 export const HEARTBEAT_MS = 5_000
+/**
+ * A heartbeat whose state is the one the last carried is posted at most this
+ * often (the events spec's M8: at 300 sessions the posts were most of the
+ * bridges' cost); one whose state moved goes at the beat that sees it, and a
+ * mode switch at once (observeMode). The child says its status line again at
+ * a heartbeat once STATUS_LEASE (30 s) old, so a subscriber hears from a
+ * quiet session at least every 55 s, inside the uplink's 75 s expiry. The
+ * beat itself keeps HEARTBEAT_MS: it also catches a missed session switch,
+ * an unknown turn, and refreshes agents and the catalog.
+ * SMINOS_BRIDGE_BEAT=every, in the session's environment, posts every beat
+ * (the rollback, until M9).
+ */
+export const HEARTBEAT_POST_MS = 25_000
 const RESPAWN_MAX_MS = 60_000
 /** A child that lived this long ended for a reason of its own: start again quickly. */
 const STABLE_MS = 30_000
@@ -299,7 +313,7 @@ function observeMode($: EngineInterface, mode: unknown, from: string) {
       state.permissionMode = { mode, at, from }
       if (isChange) {
         $.state.set(MODE, state.permissionMode).catch((error: unknown) => $.ui.log(`bridge: the permission mode is not kept for a reload: ${message(error)}`, { to: 'debug' }))
-        emit({ type: 'heartbeat', state: turnState() })
+        postBeat(at)
       }
     },
     (error: unknown) => $.ui.log(`bridge: a report of the permission mode was not read: ${message(error)}`, { to: 'debug' }),
@@ -333,7 +347,7 @@ export const READS = ['status', 'catalog', ...READ_KINDS]
  * nudge that the session's question sheet drain its inbox (sheet.tsx), which
  * a MAWS-run session's observer answers too: no control.
  */
-const CONTROL_OPS = new Set(OPS.filter((op) => op !== 'ping' && op !== 'read' && op !== 'sheet'))
+const CONTROL_OPS = new Set([...OPS.filter((op) => op !== 'ping' && op !== 'read' && op !== 'sheet'), 'peer-tell'])
 /** An observer's refusal: MAWS controls this session (its lane B), and two controllers on one session is what observing prevents. */
 export const LANE_B = 'lane-b'
 /** The lane verdict kept for a module reload (types/sminos.d.ts): the process's, so a reload never re-opens the provisional window. */
@@ -482,6 +496,8 @@ function commandAnswer($: EngineInterface, command: Command): Answered | Promise
       return stopAgent($, command.agentId, command.from, command.resolvedAgentId)
     case 'tell':
       return tellAgent($, command.agentId, command.text, command.resolvedAgentId)
+    case 'peer-tell':
+      return peerTellAgent($, command.agentId, command.text, command.key, command.session)
     case 'media':
       return acceptMedia($, command)
     case 'ask':
@@ -1764,6 +1780,7 @@ function startChild($: EngineInterface, session: string) {
   if (state.place === 'off') {
     return
   }
+  state.beatSaid = undefined   // a new child hears the next beat, whatever the last one carried
   const generation = ++state.generation
   state.socket = undefined
   state.nonce = undefined
@@ -1872,6 +1889,14 @@ function awaitNextSession(tries = 0) {
 }
 
 /** The heartbeat; and the session's id read again, the fallback for a change of session missed. */
+/** A heartbeat posted now, carrying the turn's state (HEARTBEAT_POST_MS says when one goes). */
+function postBeat(at: number) {
+  const shown = turnState()
+  state.beatSaid = JSON.stringify(shown)
+  state.beatAt = at
+  emit({ type: 'heartbeat', state: shown })
+}
+
 async function beat($: EngineInterface) {
   try {
     const session = await $.session.id()
@@ -1882,7 +1907,11 @@ async function beat($: EngineInterface) {
     $.ui.log(`bridge: the session id could not be read: ${message(error)}`, { to: 'debug' })
   }
   await isTurnStillUnknown()
-  emit({ type: 'heartbeat', state: turnState() })
+  const at = await $.clock.now()
+  if (JSON.stringify(turnState()) !== state.beatSaid || at - state.beatAt >= HEARTBEAT_POST_MS ||
+      (await $.env.get('SMINOS_BRIDGE_BEAT').catch(() => undefined)) === 'every') {
+    postBeat(at)
+  }
   // Gone from this process (bridge-moved.tsx): no read here can work any more.
   if (state.moved !== undefined) {
     return

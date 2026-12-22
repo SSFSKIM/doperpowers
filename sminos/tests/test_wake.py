@@ -58,7 +58,7 @@ def line_of(content):
     envelope's body is the pushed text, an empty line, the line (one line opening with `[sminos] `), then the reply
     line alone when the frame names a session to answer; None when it carries none so placed."""
     body = re.fullmatch(r"<cross-session-message[^>]*>\n(.*)\n</cross-session-message>", content, re.S).group(1)
-    m = re.fullmatch(r"(.*[^\n])\n\n(\[sminos\] [^\n]*)(?:\n\[To reply, run in Bash: [^\n]*\])?", body, re.S)
+    m = re.fullmatch(r"(.*[^\n])\n\n(\[sminos\] [^\n]*)(?:\n\[To reply, (?:run in Bash|use MessageAgent with to): [^\n]*\])?", body, re.S)
     return (m.group(1), m.group(2)) if m else None
 
 
@@ -381,6 +381,22 @@ class Flags(Wakes):
         self.assertEqual(wake.first_flags(rec, {"mode": "auto", "model": ""}, "auto", False),
                          (["--permission-mode", "auto", "--model", "m"], ["--settings", "--mcp-config", "--agent"]))
 
+    def test_spawned_thread_first_flags_carries_agent_while_human_keeps_it_missing(self):
+        argv = ["claude", "--bg", "--permission-mode", "auto", "--model", "opus", "--agent", "reviewer", "task"]
+        opts, drop = threads.launch_options(argv), threads.launch_dropped(argv)
+        spawned = {**self.human(options=opts, dropped=drop), "opened": "spawned"}
+        flags, missing = wake.first_flags(spawned, {"mode": "", "model": ""}, "auto", False)
+        self.assertEqual(flags, ["--permission-mode", "auto", "--model", "opus", "--agent", "reviewer"])
+        self.assertEqual(missing, [])
+        argv_out = wake.wake_argv(spawned["current"], flags)
+        self.assertIn("--agent", argv_out)
+        self.assertEqual(argv_out[argv_out.index("--agent") + 1], "reviewer")
+        # Human-opened thread still omits --agent from first_flags
+        human = self.human(options=opts, dropped=drop)
+        h_flags, h_missing = wake.first_flags(human, {"mode": "", "model": ""}, "auto", False)
+        self.assertNotIn("--agent", h_flags)
+        self.assertIn("--agent", h_missing)
+
 
 class Noted(Wakes):
     def test_the_hook_notes_what_it_dropped_and_an_unreadable_vector_neither(self):
@@ -487,7 +503,7 @@ class Literal(unittest.TestCase):
         said = (" [sminos] first\nkept [sminos] inside\n [sminos] second\r\n [sminos] after crlf\u2028 [sminos] after "
                 "ls\n[sminos]tight\n[sminos chat x]\n [sminos] spaced")
         self.assertEqual(sminos.compose_frame("a", "abcd1234", text).split("\n", 1)[1], said)
-        self.assertEqual(sminos.compose_chat_frame("p", "w:1", "a", "@you", 0, text).split("\n", 1)[1], said)
+        self.assertEqual(sminos.compose_chat_frame("p", "w:1", "a", "@you", text).split("\n", 1)[1], said)
         self.assertEqual(sminos.compose_frame("a", "abcd1234", "plain\ntext"), "[sminos message from a id=abcd1234]\n"
                          "plain\ntext", "a text with no such line is as it was")
 
@@ -634,8 +650,7 @@ class NotWoken(Wakes):
 
     def test_a_seat_s_directory_is_where_its_session_runs(self):
         sid, proc = self.session()
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("w", sid)
         self.transcript(sid, rows(prompt("auto"), answer("m")))
         seat_id = next(s["seat_id"] for s in sminos.seats())
         rec = threads.get(seat_id)
@@ -867,8 +882,7 @@ class Field(Wakes):
 
     def test_a_seat_refilled_and_given_its_occupant_again(self):
         old, proc = self.session()
-        code, out = self.cli("seat", "add", "g", "w", "--session", old)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("w", old)
         seat_id = next(s["seat_id"] for s in sminos.seats())
         threads.wake_failed(seat_id, old, "x")
         threads.wake_done(seat_id, old, saved=True)
@@ -884,8 +898,7 @@ class Field(Wakes):
 
     def test_an_older_copy_s_move_of_a_seat_drops_it(self):
         old, proc = self.session()
-        code, out = self.cli("seat", "add", "g", "w", "--session", old)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("w", old)
         seat_id = next(s["seat_id"] for s in sminos.seats())
         threads.wake_failed(seat_id, old, "x")
         other = str(uuidlib.uuid4())
@@ -913,8 +926,7 @@ class Field(Wakes):
 
     def test_a_seat_holds_it_and_list_json_shows_none_of_it(self):
         sid, proc = self.session()
-        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
-        self.assertEqual(code, 0, out)
+        self.seed_seat("w", sid)
         seat_id = next(s["seat_id"] for s in sminos.seats())
         self.assertTrue(threads.wake_failed(seat_id, sid, "x"))
         self.assertEqual(threads.waking(threads.get(seat_id))["failed"], 1)

@@ -5,7 +5,7 @@ import { describe, expect, mock, test, tier } from 'claude-code/testing'
 import type { Folds, OpenFold, StoredFolds } from '../../types/to-human'
 import type { Ask, KeptRow, Step } from '../../hooks/mods/folds'
 import { LABEL_SYSTEM, follow, labelOf, lineOf, newTracker, published, registerFolds, stepsOf, stored as storedOf, storedRuns, summaryOf, takeUp } from '../../hooks/mods/folds'
-import { FINAL_ANSWER, MESSAGE_TOOL } from '../../hooks/mods/message'
+import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED } from '../../hooks/mods/message'
 import { newView, placeAll } from '../../hooks/mods/to-human'
 
 tier('user')
@@ -30,10 +30,18 @@ const row = (door: string, uuid: string, origin: Record<string, unknown> = { kin
   ({ door, uuid, origin, message: { type: 'user', role: 'user', content }, ...extra }) as KeptRow
 
 /** A task's notification as the engine writes it (a background command's, an agent's). */
-const notification = (toolUseId: string, status: string) =>
-  `<task-notification>\n<task-id>b6vqvwqvj</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<output-file>/tmp/b6vqvwqvj.output</output-file>\n<status>${status}</status>\n<summary>Agent "probe agent" ${status}</summary>\n</task-notification>`
+const notification = (toolUseId: string, status: string, summary = `Agent "probe agent" ${status}`) =>
+  `<task-notification>\n<task-id>b6vqvwqvj</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<output-file>/tmp/b6vqvwqvj.output</output-file>\n<status>${status}</status>\n<summary>${summary}</summary>\n</task-notification>`
 
 const DOORS = ['prompt', 'delivery'] as const
+
+/** The question sheet's envelope (sminos/types/sheet/examples/: an answer with a pick and a note) and the engine's words after a plugin's prompt it keeps. */
+const SHEET_ENVELOPE = [
+  '[sheet v1] The human answered questions on your sheet.',
+  'q3 "Should the cache key include the locale?" → Yes. Their text: "and the region"',
+  '<sheet-delivery>{"v":1,"keys":["page-e5a00003"],"answered":[{"id":"q3","revision":1,"picks":[1],"text":"and the region","images":[]}],"dismissed":[]}</sheet-delivery>',
+].join('\n')
+const PLUGIN_FRAMING = "\n\nThis is how Claude Code surfaces a prompt a plugin submits between turns — it starts this turn in the user's place. Address the message above."
 
 describe('stepsOf: what each kept row does', () => {
   test('an unmarked text is a note; a marked one is a read row; a mixed one also opens the next run with its note', () => {
@@ -96,7 +104,26 @@ describe('stepsOf: what each kept row does', () => {
         { kind: 'delivery', id: 'd3', text: '[sminos message from mini-doperpowers id=0a1b2c3d] hi' },
       ])
       expect(stepsOf(userRow('d4', door, { kind: 'plugin', name: 'sminos', asUser: true }, '[sminos message from human id=0a1b2c3d] hi'), new Set())).toEqual([{ kind: 'read', id: 'd4' }])
+      // The person's words the bridge sends unframed (a desk's or MAWS's composer) are theirs and cut the run; its wake is the run's.
+      expect(stepsOf(userRow('d5', door, { kind: 'plugin', name: 'sminos', asUser: true }, 'run echo hi, please'), new Set())).toEqual([{ kind: 'read', id: 'd5' }])
+      const wake = '[sminos bridge]\nA message for you was added to the conversation after your turn was stopped.'
+      expect(stepsOf(userRow('d6', door, { kind: 'plugin', name: 'sminos', asUser: true }, wake), new Set())).toEqual([{ kind: 'delivery', id: 'd6', text: wake }])
     }
+  })
+
+  test("the question sheet's answer at an idle prompt is read, and opens the next run with its envelope; the ask's answer is read", () => {
+    const sheet = `The sminos plugin sent a message:\n${SHEET_ENVELOPE}${PLUGIN_FRAMING}`
+    expect(stepsOf(userRow('s1', 'prompt', { kind: 'plugin', name: 'sminos' }, sheet), new Set())).toEqual([
+      { kind: 'read', id: 's1' },
+      { kind: 'delivery', id: 's1', text: sheet },
+    ])
+    const ask = 'The sminos plugin sent a message:\nThe human responded to your async AskUserQuestion (call toolu_01): User has answered your questions: "Which?"="A".'
+    expect(stepsOf(userRow('s2', 'prompt', { kind: 'plugin', name: 'sminos' }, ask), new Set())).toEqual([{ kind: 'read', id: 's2' }])
+    // Another plugin's copy of an envelope is its delivery, as the view draws it.
+    const copy = `The cua plugin sent a message:\n${SHEET_ENVELOPE}${PLUGIN_FRAMING}`
+    expect(stepsOf(userRow('s3', 'prompt', { kind: 'plugin', name: 'cua' }, copy), new Set())).toEqual([{ kind: 'delivery', id: 's3', text: copy }])
+    // One sminos's bridge sent as the person's words, which the sheet's idle route never does, is the person's whole.
+    expect(stepsOf(userRow('s4', 'prompt', { kind: 'plugin', name: 'sminos', asUser: true }, SHEET_ENVELOPE), new Set())).toEqual([{ kind: 'read', id: 's4' }])
   })
 
   test("a channel's message is a delivery: the engine gives its drawing a sender, which the kept row lacks", () => {
@@ -113,7 +140,9 @@ describe('stepsOf: what each kept row does', () => {
       stepsOf(response('a1', use('toolu_agent', 'Agent', { prompt: 'go' })), spawns)
       expect(stepsOf(userRow('f1', door, { kind: 'task-notification' }, notification('toolu_agent', 'failed')), spawns)).toEqual([{ kind: 'read', id: 'f1' }])
       expect(stepsOf(userRow('f2', door, { kind: 'task-notification' }, notification('toolu_agent', 'completed')), spawns)[0]?.kind).toBe('delivery')
-      expect(stepsOf(userRow('f3', door, { kind: 'task-notification' }, notification('toolu_bg', 'failed')), spawns)[0]?.kind).toBe('delivery')
+      expect(stepsOf(userRow('f3', door, { kind: 'task-notification' }, notification('toolu_bg', 'failed', 'Background command "probe" failed with exit code 1')), spawns)[0]?.kind).toBe('delivery')
+      // An agent's failure whose spawn this tracker never kept (a reload, a resume) is known by its words.
+      expect(stepsOf(userRow('f4', door, { kind: 'task-notification' }, notification('toolu_unkept', 'failed', 'Agent "probe agent" failed: Agent terminated early due to an API error')), spawns)).toEqual([{ kind: 'read', id: 'f4' }])
     }
   })
 
@@ -144,6 +173,13 @@ describe('stepsOf: what each kept row does', () => {
       expect(stepsOf(kept, new Set())).toEqual([])
     }
   })
+
+  test("a subagent's message relayed to main is a read row: a notice no model reads, which the person reads", () => {
+    const relayed = { door: 'note', uuid: 'r1', origin: { kind: 'plugin', name: 'to-human' }, message: { type: 'system', name: RELAYED, content: [text('From subagent "x":\n\nhi')] } } as unknown as KeptRow
+    expect(stepsOf(relayed, new Set())).toEqual([{ kind: 'read', id: 'r1' }])
+    // Another plugin's named notice is its note.
+    expect(stepsOf({ ...relayed, message: { ...relayed.message, name: 'notes.recap' } } as KeptRow, new Set())).toEqual([])
+  })
 })
 
 describe('lineOf: one call as one line', () => {
@@ -158,6 +194,34 @@ describe('lineOf: one call as one line', () => {
     expect(lineOf('Glob', { pattern: '**/*.tsx' })).toBe('Search "**/*.tsx"')
     expect(lineOf('SendMessage', { to: 'main', summary: 'the review is in', message: 'Done.' })).toBe('Message to main: the review is in')
     expect(lineOf('SendMessage', { to: 'a1b2', message: 'Done.' })).toBe('Message to a1b2')
+    // Recipients by the names they end in: the log, project or channel an address goes through is left out.
+    expect(lineOf('MessageAgent', { to: '@doperpowers/worker', message: 'hi' })).toBe('Message to worker')
+    expect(lineOf('MessageAgent', { to: '@ebb30c31-6f6e-414d-9a40-c7be37616d06/master-landing-architect', message: 'hi' })).toBe('Message to master-landing-architect')
+    expect(lineOf('MessageAgent', { to: ['@ops/a', '@ops/b', 'parent'], message: 'hi' })).toBe('Message to a, b, parent')
+    expect(lineOf('MessageAgent', { to: '@sminos-dianosis', message: 'hi' })).toBe('Message to sminos-dianosis')
+    expect(lineOf('MessageAgent', { to: '@doperpowers/"my thread"', message: 'hi' })).toBe('Message to my thread')
+    // A subagent of another session, by its agent id.
+    expect(lineOf('MessageAgent', { to: '@doperpowers/224621e3-c23b-4219-b137-be4f443d9c73.a85f1c37a51205dcd', message: 'hi' })).toBe('Message to subagent a85f1c37a51205dcd')
+    // Broadcasts and notes say so.
+    expect(lineOf('MessageAgent', { to: '@all', message: 'hi' })).toBe('Broadcast to the project')
+    expect(lineOf('MessageAgent', { to: '@org', message: 'hi' })).toBe('Broadcast to the org')
+    expect(lineOf('MessageAgent', { to: '@here', message: 'hi' })).toBe('Broadcast to this machine')
+    expect(lineOf('MessageAgent', { to: '@fleet/all', message: 'hi' })).toBe('Broadcast to fleet')
+    expect(lineOf('MessageAgent', { to: '@log', message: 'hi' })).toBe('Note in the project log')
+    expect(lineOf('MessageAgent', { to: '@fleet/log', message: 'hi' })).toBe("Note in fleet's log")
+    expect(lineOf('MessageAgent', {})).toBe('MessageAgent')
+    expect(lineOf('SpawnThread', { name: 'worker', host: 'mini', prompt: 'run' })).toBe('Spawn worker on mini')
+    expect(lineOf('SpawnThread', { name: 'worker', prompt: 'run' })).toBe('Spawn worker')
+    expect(lineOf('SpawnThread', { host: 'mini', prompt: 'run' })).toBe('Spawn thread on mini')
+    expect(lineOf('SpawnThread', { prompt: 'run' })).toBe('Spawn thread')
+    expect(lineOf('SpawnThread', {})).toBe('SpawnThread')
+    expect(lineOf('AgentRegistry', {})).toBe('List agents')
+    expect(lineOf('AgentRegistry', { scope: 'org' })).toBe('List agents (org)')
+    expect(lineOf('AgentRegistry', { scope: ['MAWS', 'doperpowers'] })).toBe('List agents (MAWS, doperpowers)')
+    expect(lineOf('ListEnv', {})).toBe('List hosts')
+    expect(lineOf('SearchThreads', { query: 'RL2 handshake' })).toBe('Search threads "RL2 handshake"')
+    expect(lineOf('StopThread', { target: '@doperpowers/worker', mode: 'halt' })).toBe('Halt @doperpowers/worker')
+    expect(lineOf('StopThread', { target: '@doperpowers/worker', mode: 'retire' })).toBe('Retire @doperpowers/worker')
     expect(lineOf('Skill', { skill: 'doperpowers:execspec' })).toBe('Skill doperpowers:execspec')
     expect(lineOf('ToolSearch', { query: 'select:Monitor', max_results: 1 })).toBe('Tool search "select:Monitor"')
     expect(lineOf('mcp__web__fetch', { url: 'https://example.com' })).toBe('web: fetch')
@@ -239,6 +303,15 @@ describe('follow: the runs the rows make', () => {
   test('a mixed message closes the run before it and opens the next with its own record', () => {
     const tracker = tracked(call('a1', 'toolu_1', 'List the files'), result('u1', 'toolu_1'), response('a2', text('<message>Found it.</message>\nChecking the rest.')))
     expect(published(tracker)).toEqual({ folds: { shape: 1, runs: [{ first: 'toolu_1', last: 'toolu_1' }] }, fold: { first: 'a2', isLive: true }, foldLast: 'a2' })
+  })
+
+  test("the sheet's answer at an idle prompt closes the run before it and opens the next with its envelope", () => {
+    const tracker = tracked(
+      call('a1', 'toolu_1', 'List the files'), result('u1', 'toolu_1'),
+      userRow('p1', 'prompt', { kind: 'plugin', name: 'sminos' }, `The sminos plugin sent a message:\n${SHEET_ENVELOPE}${PLUGIN_FRAMING}`),
+      call('a2', 'toolu_2', 'Apply the answer'),
+    )
+    expect(published(tracker)).toEqual({ folds: { shape: 1, runs: [{ first: 'toolu_1', last: 'toolu_1' }] }, fold: { first: 'p1', line: 'Apply the answer', isLive: true }, foldLast: 'toolu_2' })
   })
 
   test('prompts taken in mid-turn stand in the run they fall in: one run', () => {

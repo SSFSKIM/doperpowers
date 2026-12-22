@@ -12,7 +12,9 @@ const B = '`'
 const REFUSED: [string, string, string][] = [
   ['a double-quoted body', `sminos say "@peer the fix is in ${B}parse()${B}"`, 'parse()'],
   ['a bare word', `sminos say @peer ${B}ls${B}`, 'ls'],
-  ['a send', `sminos send peer "run ${B}make check${B} first"`, 'make check'],
+  ['a say --to', `sminos say --to @peer "run ${B}make check${B} first"`, 'make check'],
+  ['a hidden send', `sminos send --session 11111111-1111-4111-8111-111111111111 -- 11111111-1111-4111-8111-111111111111 "run ${B}make check${B} first"`, 'make check'],
+  ['a halt', `sminos halt "@${B}id${B}"`, 'id'],
   ['a spawn task', `sminos spawn helper "read ${B}notes.md${B}" --brief "owns notes"`, 'notes.md'],
   ['a steer', `sminos steer peer "stop at ${B}main${B}"`, 'main'],
   ['an option value', `sminos spawn helper "x" --brief "owns ${B}docs/${B}"`, 'docs/'],
@@ -166,6 +168,8 @@ describe('refusal', () => {
     expect(text).toContain('would have run `docker desktop stop` as a command on this machine')
     expect(text).toContain("sminos say - <<'EOF'")
     expect(text).toContain('$(...)')
+    expect(text).not.toContain('resume')
+    expect(text).not.toContain('fill')
   })
 
   test('a long span is cut, its lines joined', () => {

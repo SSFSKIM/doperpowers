@@ -1,0 +1,26 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a tell naming another session's reopen (form 6): its wake is false, so its null send is the board's own choice, and it is passed over; nothing is sent",
+ "exit": 0,
+ "name": "tell-passes-over-a-reopen",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c130\",\"act\":\"tell\",\"task\":\"t2\",\"session\":\"5eed0000-0000-4000-8000-0000000000a3\",\"keys\":[\"t2.2\"]}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c130\",\"act\":\"tell\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":2,\"state\":\"open\",\"told\":\"now\",\"keys\":[]}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a3": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [],
+  "running": [
+   "5eed0000-0000-4000-8000-0000000000a3"
+  ]
+ }
+}

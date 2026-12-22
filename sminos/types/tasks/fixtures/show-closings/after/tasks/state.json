@@ -1,0 +1,211 @@
+{
+ "applied": {
+  "5eed0000-0000-4000-8000-00000000c132": {
+   "at": "2026-11-27T16:20:00.000Z",
+   "digest": "87aa7c602884b03c061186f52909236453d14cfe9d14fb53b792c297b524b989",
+   "task": "t2",
+   "verdict": {
+    "act": "dismiss",
+    "key": "5eed0000-0000-4000-8000-00000000c132",
+    "revision": 2,
+    "state": "done",
+    "task": "t2",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
+  "5eed0000-0000-4000-8000-00000000c133": {
+   "at": "2026-11-27T16:20:00.000Z",
+   "digest": "d2e82d25592ed10af9a7e18f8339cc7703c3cf29baf8afcf525c84abb21223a3",
+   "task": "t3",
+   "verdict": {
+    "act": "dismiss",
+    "key": "5eed0000-0000-4000-8000-00000000c133",
+    "revision": 1,
+    "state": "done",
+    "task": "t3",
+    "v": 1,
+    "verdict": "applied"
+   }
+  }
+ },
+ "nextId": 4,
+ "seq": 8,
+ "successors": {},
+ "tasks": {
+  "t1": {
+   "acts": 1,
+   "agentSeq": 3,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": null
+    }
+   ],
+   "body": "Open the console and sign in. Done when the dashboard loads.",
+   "born": 1,
+   "class": "blocking",
+   "closed": {
+    "at": "2026-11-27T16:15:00.000Z",
+    "by": {
+     "alias": "relay-fix",
+     "project": "1c0de000-0000-5000-8000-0000000000aa",
+     "session": "5eed0000-0000-4000-8000-0000000000a2",
+     "thread": null
+    },
+    "how": "done",
+    "seq": 4,
+    "text": "ran the migration"
+   },
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t1",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:15:00.000Z",
+     "by": {
+      "alias": "relay-fix",
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a2",
+      "thread": null
+     },
+     "endedLine": null,
+     "form": 5,
+     "key": "t1.1",
+     "kind": "done",
+     "revision": 2,
+     "send": null,
+     "seq": 4,
+     "shown": null,
+     "text": "ran the migration",
+     "wake": true
+    }
+   ],
+   "project": null,
+   "revision": 2,
+   "seenSeq": 1,
+   "state": "done",
+   "tags": [],
+   "title": "Log in to the cloud console",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
+  },
+  "t2": {
+   "acts": 0,
+   "agentSeq": 6,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": null
+    }
+   ],
+   "body": "",
+   "born": 2,
+   "class": "needed",
+   "closed": {
+    "at": "2026-11-27T16:20:00.000Z",
+    "dismissed": true,
+    "how": "done",
+    "seq": 7,
+    "text": "already merged"
+   },
+   "closings": [
+    {
+     "at": "2026-11-27T16:15:00.000Z",
+     "by": {
+      "alias": null,
+      "project": null,
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "thread": null
+     },
+     "how": "done",
+     "seq": 5,
+     "text": "ran the migration"
+    },
+    {
+     "at": "2026-11-27T16:20:00.000Z",
+     "dismissed": true,
+     "how": "done",
+     "seq": 7,
+     "text": "already merged"
+    }
+   ],
+   "comments": [
+    {
+     "at": "2026-11-27T16:20:00.000Z",
+     "by": {
+      "agent": null,
+      "alias": null,
+      "session": "5eed0000-0000-4000-8000-0000000000a1"
+     },
+     "n": 1,
+     "outcome": null,
+     "seq": 6,
+     "text": "the console still asks for a login"
+    }
+   ],
+   "createdAt": "2026-11-27T16:05:00.000Z",
+   "due": "2027-01-05",
+   "id": "t2",
+   "outcomes": [],
+   "project": null,
+   "revision": 2,
+   "seenSeq": 2,
+   "state": "done",
+   "tags": [
+    "keys"
+   ],
+   "title": "Rotate the signing key",
+   "updatedAt": "2026-11-27T16:20:00.000Z"
+  },
+  "t3": {
+   "acts": 0,
+   "agentSeq": 3,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": null
+    }
+   ],
+   "body": "",
+   "born": 3,
+   "class": "optional",
+   "closed": {
+    "at": "2026-11-27T16:20:00.000Z",
+    "dismissed": true,
+    "how": "done",
+    "seq": 8,
+    "text": ""
+   },
+   "closings": [
+    {
+     "at": "2026-11-27T16:20:00.000Z",
+     "dismissed": true,
+     "how": "done",
+     "seq": 8,
+     "text": ""
+    }
+   ],
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t3",
+   "outcomes": [],
+   "project": null,
+   "revision": 1,
+   "seenSeq": 3,
+   "state": "done",
+   "tags": [],
+   "title": "Approve the invoice",
+   "updatedAt": "2026-11-27T16:20:00.000Z"
+  }
+ },
+ "v": 1,
+ "version": 1
+}

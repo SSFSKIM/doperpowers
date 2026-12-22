@@ -1,0 +1,243 @@
+{
+ "after": {
+  "sheet/5eed0000-0000-4000-8000-000000000c23/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000c23/state.json": {
+   "calls": [
+    {
+     "callId": "toolu_v123",
+     "result": "Added q2 (entry 2).\nNot done: entry 1, the reference config/.env.mp4 could not be read: This tool cannot read binary files. The file appears to be a binary .mp4 file. Use a skill for this file type if one is available, or a shell command or script that can read the format.."
+    }
+   ],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 3,
+    "owed": [
+     {
+      "choices": [
+       "Yes",
+       "No"
+      ],
+      "kind": "question",
+      "n": 2,
+      "src": "sheet:5eed0000-0000-4000-8000-000000000c23:q2",
+      "text": [
+       "Ship the migration today?"
+      ]
+     }
+    ],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 3,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-23T09:01:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Auth0001",
+     "header": "Auth method",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "description": "The provider's flow; nothing stored here.",
+       "label": "OAuth",
+       "recommended": true
+      },
+      {
+       "description": "WebAuthn; needs a fallback on old devices.",
+       "label": "Passkeys"
+      },
+      {
+       "label": "Magic link"
+      }
+     ],
+     "question": "Which auth method should the login use?",
+     "references": [],
+     "revision": 1
+    },
+    {
+     "askedAt": "2026-11-24T10:00:00.000Z",
+     "asker": "main",
+     "callId": "toolu_v123",
+     "header": "Migration",
+     "id": "q2",
+     "multiSelect": false,
+     "options": [
+      {
+       "label": "Yes",
+       "recommended": true
+      },
+      {
+       "label": "No"
+      }
+     ],
+     "question": "Ship the migration today?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 3,
+   "session": "5eed0000-0000-4000-8000-000000000c23",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "effects": {
+   "applied": [],
+   "owed": 1,
+   "result": "Added q2 (entry 2).\nNot done: entry 1, the reference config/.env.mp4 could not be read: This tool cannot read binary files. The file appears to be a binary .mp4 file. Use a skill for this file type if one is available, or a shell command or script that can read the format..",
+   "skipped": 0,
+   "verdicts": {}
+  },
+  "ok": true
+ },
+ "before": {
+  "sheet/5eed0000-0000-4000-8000-000000000c23/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000c23/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-23T09:01:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Auth0001",
+     "header": "Auth method",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "description": "The provider's flow; nothing stored here.",
+       "label": "OAuth",
+       "recommended": true
+      },
+      {
+       "description": "WebAuthn; needs a fallback on old devices.",
+       "label": "Passkeys"
+      },
+      {
+       "label": "Magic link"
+      }
+     ],
+     "question": "Which auth method should the login use?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 2,
+   "session": "5eed0000-0000-4000-8000-000000000c23",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "a call given inline whose first entry names a text and a file Read refused by its name as an .mp4, whose bytes are an env line: the step judges the bytes, refuses the entry whole in Read's own words, and keeps nothing of either file (no refs/, no videos/); the call's other entry applies (version 6)",
+ "event": {
+  "acked": [],
+  "call": {
+   "asker": "main",
+   "callId": "toolu_v123",
+   "entries": [
+    {
+     "captures": [
+      {
+       "abs": "/work/proj/src/env.ts",
+       "content": "export const env = 1;\n",
+       "kind": "text",
+       "mtimeMs": 1763888400000,
+       "numLines": 1,
+       "ok": true,
+       "size": 22,
+       "startLine": 1,
+       "totalLines": 1
+      },
+      {
+       "abs": "/work/proj/config/.env.mp4",
+       "base64": "QVBJX1RPS0VOPW5vdC1hLXJlYWwtdG9rZW4K",
+       "kind": "video",
+       "mtimeMs": 1763888400000,
+       "ok": true,
+       "readRefusal": "This tool cannot read binary files. The file appears to be a binary .mp4 file. Use a skill for this file type if one is available, or a shell command or script that can read the format.",
+       "size": 27
+      }
+     ],
+     "entry": {
+      "question": "Is this the config the login reads?",
+      "references": [
+       {
+        "path": "src/env.ts"
+       },
+       {
+        "path": "config/.env.mp4"
+       }
+      ]
+     }
+    },
+    {
+     "header": "Migration",
+     "options": [
+      {
+       "label": "Yes",
+       "recommended": true
+      },
+      {
+       "label": "No"
+      }
+     ],
+     "question": "Ship the migration today?"
+    }
+   ]
+  },
+  "event": "call",
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "call-video-not-a-video",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000c23",
+ "tz": "UTC"
+}

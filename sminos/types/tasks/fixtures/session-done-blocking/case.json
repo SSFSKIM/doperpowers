@@ -1,0 +1,41 @@
+{
+ "argv": [
+  "task",
+  "done",
+  "t1",
+  "--note",
+  "ran the migration"
+ ],
+ "covers": "a session's done of a blocking task another session asked, that asker running: done, its closing's by the closer; the outcome of kind done, form 5, its by the closer and its wake true (the class's default), made due in the step and sent after it in a step of its own: one notice in the fifth form, which quotes nothing of the note and may wake",
+ "exit": 0,
+ "name": "session-done-blocking",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a2",
+ "stderr": "",
+ "stdin": null,
+ "stdout": "t1 done\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   },
+   "5eed0000-0000-4000-8000-0000000000a2": {
+    "alias": "relay-fix",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [
+   {
+    "answer": "sent",
+    "liveOnly": false,
+    "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "session": "5eed0000-0000-4000-8000-0000000000a1",
+    "text": "[tasks v5] Another session marked t1 done, a task you assigned. Its note is in the task: sminos task show t1"
+   }
+  ],
+  "running": [
+   "5eed0000-0000-4000-8000-0000000000a1"
+  ]
+ }
+}

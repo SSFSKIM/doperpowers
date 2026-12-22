@@ -1,6 +1,6 @@
 ---
 name: human-tasks
-description: The human's task board, where everything you want your human partner to do goes — any act, from a login, a permission or a purchase to a review, a merge or a check on their phone; what is not on it is not guaranteed to be done soon, and a message to them names a task in a line, not its steps. What a task is, its classes, the `task` verbs that assign and change one, and how what they did comes back. For work that needs the human to do anything, and for a task you assigned that they completed, declined or commented on.
+description: The human's task board — where any act needed from your human partner goes (logins, permissions, purchases, reviews, checks). Task classes, task verbs for assigning/revising/closing tasks, attachments, and handling their responses.
 ---
 
 # The human's task board
@@ -31,8 +31,10 @@ flag.
   session that assigned it as a message naming the task, and is named again
   at that session's next start. Their words are read with
   `sminos task show t<n>`.
-- "Done" is the human's word about their step. `task reopen t<n> --comment
-  "..."` puts a done task back on the board.
+- Any session marks a task done once its act is done, saying what was
+  done: `task done t<n> --note "..."`. `task reopen t<n> --comment "..."`
+  puts a done task back on the board, whoever marked it done. Where
+  another session assigned the task, that session is told of either.
 - A task the human deferred is still open, and yours to revise, comment
   on or withdraw: they chose when to come back to it, and the message
   that tells you says until when.
@@ -40,6 +42,11 @@ flag.
   attaches them to what they do. The body places a file where its Markdown
   names it, `![the console](console.png)`; `sminos task show t<n>` prints
   the path of each file's copy, the human's among them.
+- A file a body or a comment links by its path, `[the report](docs/report.md)`,
+  is copied to the board when the words are written, as the file is then:
+  the human opens that copy from a browser, and the file itself in the
+  app. The command says what it copied and what it could not; a later
+  change to the file reaches the board by a revise or a new comment.
 - A block of HTML in the body is drawn in a frame on the task's card, where
   scripts run and reach the public internet over https. `task --help` says
   what a frame is given.

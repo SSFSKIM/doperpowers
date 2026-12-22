@@ -157,7 +157,11 @@ listed from its spawn on) and passes, looked for again at its next call.
 It fails closed: each registration's `.catch` refuses a call it had not
 passed on (the engine skips a hook that throws or overruns and runs what is
 beneath, the session's ordinary permissions), and a subagent's call is
-refused while the agent list cannot be read.
+refused while the agent list cannot be read. A call it had already let
+through (the main loop's, or an agent the list named as no managed fork) is
+refused in words of the failure, not the guard's: engine 2.1.337 asks the
+`.catch` with `called` false when a hook beneath overran, and the fork
+refusal then reached an ordinary subagent as the reason its call failed.
 
 Its presence: before each spawn the bridge sends a `$.tool.check` query from
 sminos for a Read of `/dev/null/sminos-fork-guard-probe`, which runs nothing;
@@ -197,13 +201,12 @@ so the button reads `off` there, as the shell hooks do.
 
 One tool the model can call, registered at `session.start` under the
 plugin's name, `mcp__doperpowers__compact`: the model compacting its own
-context at a checkpoint of its choosing. And its offer: at the end of each
-main-conversation turn from 300k tokens on, once the context has grown 70k
-since the last offer, the model is told its size and offered the
-compaction, in a prompt the plugin submits. Below 300k, which only a launch that
-lowers the floor reaches, the offer adds that compacting is not
-necessarily recommended unless this is a clean checkpoint, with no
-execution, decision or design pending that needs the prior context whole.
+context at a checkpoint of its choosing. And its context line: from 150k
+tokens on, each time the main conversation's context reaches the next 50k
+mark, the model reads its size against where the harness compacts on its
+own, `(context: 250k/467k)`, a reading that asks nothing and starts no
+turn. Everything on when to compact is in the guidance (below), the one
+place it is said.
 
 The engine compacts only between turns (`$.session.compact` is refused while
 a turn runs), so the tool defers: its handler keeps the request
@@ -249,98 +252,69 @@ kills Monitors, whose shell runner gets no `caller` and so does not spare
 and how to make one (last and alone, then end the turn); the guidance on
 when rides the plugin's MCP server instructions (below).
 
-The offer is a prompt the plugin submits (`$.prompt.submit`) at the
-`turn.complete` of a main-conversation turn the model answered and asked no
-compaction in. It reads the figures there — `$.session.usage` with the
-`summary` breakdown: the last response's input tokens over the window the
-engine compacts against (the compaction window where client data, a
-setting or an experiment set one, as `/context` shows it under
-"Auto-compact window", else the model's; estimated locally, no request
-sent), and where the engine compacts on its own (that window less the 20k
-output reserve and 13k headroom: 867k on the 900k window a 1M model gets
-here, 167k on a 200k one) — and, where an offer is due, submits them and
-the offer. The engine runs a plugin's prompt as a turn of its own once
-the session is idle, behind any prompt the person queued (theirs is
-`next` priority, a plugin's `later`), and the model reads it as "The
-doperpowers plugin sent a message: …". It was the Stop hook's
-`additionalContext` until 7.192.0, one more step of the same turn; the
-engine draws that as a gold "Ran 1 stop hook ⎿ Stop hook feedback" row,
-which no render hook reaches and the to-human report view cannot fold,
-while the view folds a plugin's prompt, and the model's reply to it, into
-the working record. The model calls `compact` (the request pends, and the
-end of the offer's turn compacts as above) or replies "Not compacting." (a
-line, asked for because an answer with no text costs the engine's "no
-visible output" nudge, a step more).
+The context line comes two ways, both of them rows the model reads with
+the request it was going to make anyway. A main-loop `turn.step` whose
+response calls tools reads that response's input (uncached, cache-read and
+cache-written tokens) and, at a new mark, appends the line with
+`$.session.append`: the row waits for the loop's next request and rides
+beside the tools' results, a system message there ("Note from the
+doperpowers plugin, not from the user:"), so a long turn of tool calls sees
+its context grow without any turn ending. A step that ends the turn appends
+nothing, because a row appended then waits past the next prompt's first
+request (main's first request does not wait for `turn.start` hooks, so a
+row appended there rides the second, live 2.1.353) and would land after a
+compaction made in between; its mark is left to the next prompt instead:
+the module's one `prompt.submit` hook (matched `text: /^/`, every origin:
+the person, a peer, a notification, the plugin's own resume prompt) reads
+`$.session.usage()` and, at a new mark, adds the line to the prompt's
+`context`, which the model reads beside the prompt and the person never
+sees. After a compaction the engine has no figure until the next response,
+so the resume prompt, and a prompt held over the compaction, carry none.
+The denominator is the threshold of the compaction window, read when a line
+is due (`$.session.usage` with the `summary` breakdown: the compaction
+window where client data, a setting or an experiment set one, as
+`/context` shows it under "Auto-compact window", else the model's;
+estimated locally, no request sent), less the 20k output reserve and 13k
+headroom: 867k on a 900k window, 467k on 500k, 167k on 200k. A window that
+cannot be read gives the size alone. The terminal draws neither form, and
+the to-human report view folds a plugin's note into nothing: the
+person is not shown the line, by the owner's call.
 
-The offer's own turn ends with no offer: the module's `prompt.submit` hook,
-matched on the plugin's own origin, knows an offer by its text (it opens
-on the figures and asks for the decline line, so a module reloaded while
-its offer waits still knows it) and marks the turn it starts as the
-offer's; the resume prompt passes it untouched. While an offer waits to
-enter, no other turn end offers, so a prompt the person queued during the
-turn runs first and ends with no second offer; the same hook then reads
-the figures again and rewrites the offer's text, so it carries the context
-as it stands when the model reads it, and that figure becomes the last
-offer's. When a compaction stood between the offer's submission and its
-entry (a `/compact` the person queued, the model compacting in a turn the
-person queued ahead of it), or there is no figure to read (the engine has
-none until the first response after a compaction), the offer enters
-saying the context was compacted since and there is nothing to decide, and
-the model replies "Not compacting.": it is not dropped, which would draw
-the engine's "Prompt dropped by a hook" notice. An offer that never ran
-because it never passed the hook (the engine removed it from the queue,
-settling it as "removed from the queue before it ran", or a hook above
-answered it) gives its step back: the baseline returns to what it was,
-unless a compaction has started it over since. One a hook beneath refuses
-(a hook's drop, a settings hook's block) stays spent, so a hook that
-always refuses costs no submission every turn. Either way it stops
-waiting, logged to the debug log. The `classic.Stop` hook
-(matched on `hook_event_name: "Stop"`) only reads what the settings hooks
-beneath answered (`smns-record.sh` keeps its say): one that set
-`preventContinuation` withholds the offer at that turn's end without
-spending it. A Stop answered with nothing added draws no row.
+The gate is `CONTEXT_GATE`: floor 150k, step 50k; a jump past several
+marks is one line. The marks start over when a main-conversation
+`session.compact` stands (not a skip or a `precompute`, which replaces no
+conversation) and when this mod's own compaction stands; as a backstop for
+a path that compacts without the event, a figure below the last mark starts
+them over too. `DOPERPOWERS_COMPACT_CONTEXT_FLOOR` and `_STEP` (whole
+tokens) override a launch's; a step of 0 is a line at every growth. No line
+in a subagent's loop (it cannot compact), in a session without surfaces
+(it has no guidance to explain one), or when the figure cannot be read
+(logged to the debug log). A mark is spent when its line is made, so a
+line refused or lost on its way is not retried.
 
-The gate is `OFFER_GATE`: floor 300k, where
-the tool's guidance turns to "any reasonable checkpoint" (`EARLY_BELOW`,
-under which an offer carries that caveat), so below it the model compacts
-unasked once the work at hand is done and no turn is spent on an offer,
-and step 70k, so a
-conversation adding a few k a turn is not asked every turn while a working
-turn, tens of k, is asked each time. The offer's baseline resets when a
-main-conversation `session.compact` stands (not a skip or a `precompute`,
-which replaces no conversation), and when this mod's own compaction stands.
-As a backstop for an engine path that compacts without the event, a figure
-below the last offer's at any turn's end resets it too, even below the floor.
-`DOPERPOWERS_COMPACT_OFFER_FLOOR` and `_STEP` (whole tokens) override a
-launch's; 0 and 0 is an offer at every turn's end but the offer's own. No
-offer at a turn that ended interrupted or on an error (the matcher's
-`reason: "answer"`), when a Stop hook beneath set `preventContinuation`,
-while a request pends, at a subagent's turn end (`SubagentStop` is another
-event, and a subagent cannot compact), in a session without the tool
-(headless), or when the figures cannot be read (logged). The free
-`context_usage` tool the model used to ask the figures with was retired
-with the offer (7.184.0): the offer carries them, and the guidance says
-when they come — until the first offer the model is under the floor, and
-it may compact unasked at any checkpoint.
+Before 7.260.0 the figures came as an offer instead: a prompt the plugin
+submitted at the end of a main turn from 350k on, every 70k, a turn of its
+own the model answered by compacting or with "Not compacting.". Each offer
+cost a model call over the whole context, woke a session that had nothing
+else to do, and split the when-to-compact guidance between the offer's
+text and the server instructions; the owner's ruling (2026-12-21) put all
+of it in the guidance and left the figures as a passive line.
 
 A subagent's call to `compact` is refused (its turn ends are not the main
 conversation's). A headless (`-p` / SDK) session gets no tool: the engine
 has no compactor a plugin can call there yet. The shared session and turn
 events are taken with matchers (`isInteractive: true`, `trigger: /^/`,
-`reason: "answer"`, the plugin's own origin on `prompt.submit`) because
+`reason: /./`, `turnId: /./`, `text: /^/`) because
 kairos, agents, appeal and interim register them too,
 and the engine admits one
 unmatched registration of an event per module.
 
 The tool is an MCP tool to the engine, which tool search defers: the model
-sees its name alone until it loads it with `ToolSearch`
-(`select:mcp__doperpowers__compact`, which the guidance and the offer
-both give). The guidance on when to compact (the work's checkpoints
-decide, size only sets how small a checkpoint will do, why a checkpoint
-is worth compacting at, the token bands, when the size is told, and not
+sees its name alone until it loads it with `ToolSearch`. The guidance on
+when to compact and when not to (the harness's own threshold, checkpoints,
+token bands, what the context line is, no pre-saving to disk, and not
 during a design discussion or while something is pending) has to be in
-view before any offer comes, and below the floor, where none comes, at
-all (the owner's ruling, 2026-10-21), so it rides the plugin's MCP server
+view from the first request on, so it rides the plugin's MCP server
 instructions: a `prompt.attachment` hook on the `mcp_instructions_delta`
 the engine announces the servers in, at the first request and again after
 each compaction, puts it in place of the engine's line under
@@ -348,11 +322,18 @@ each compaction, puts it in place of the engine's line under
 $.tool.register."), in every loop of a session with surfaces. The answer
 is loop-independent because the engine caches it process-wide by attachment
 UUID (forks inherit them), clearing it on reload; reload does not await
-`session.start`, so the hook reads surfaces, window and gate itself. The
+`session.start`, so the hook reads surfaces, window and gate itself. After a
+reload the hook runs again over the text it answered before, in a message
+every live loop has cached, so a block that already carries guidance, of any
+version, is left as it is: a running loop keeps the guidance it was first
+given until its next compaction. Through 7.251.0 it replaced the block's
+first line alone, and each reload added a copy (up to nine in one session)
+and rewrote every live loop's context: on the MacBook, 2026-12-06 → 12-13,
+about $1.2k of cache writes at list price, 31% of all cache rebuilds. The
 transcript keeps the engine's text. Until 7.207.0 a `tool.describe` hook
 answered `isDeferred: false` and the definition (about 2.3k characters,
 the guidance in its description) shipped inline in every request of every
-loop, subagents' included; now every loop carries the guidance (about 1.6k
+loop, subagents' included; now every loop carries the guidance (about 0.7k
 characters), and the description (about 0.6k) and schema load on demand,
 at the price of a `ToolSearch` step when the model compacts with the tool
 not loaded.
@@ -386,42 +367,67 @@ and both tests' outputs are in `~/.local/share/compact-audit/` on the
 MacBook; rerun them after about 50 compactions on the new text.
 Appeal is deferred too. Its answer is a line.
 
-Known limits: the offer's threshold is read once, at session start, so a window
-changed by `/autocompact` mid-session is not followed; a model that keeps
-working after the tool answered is compacted at whatever answered turn end
-comes; the `resume` prompt enters under the plugin's name, as any
-plugin-submitted prompt does; an offer is a turn of its own, a model call
-over the whole context (a prompt-cache read, mostly), the price of a
-decision at the turn's end, and a turn's settings hooks (its `Stop`
-among them) run for it as for any turn; in
-a session the person watches in the terminal, the offer and the decline
-line show under the answer. An offer overtaken by a compaction still
-costs its turn, a short one the model ends with "Not compacting.". Live
-check: `tests/mods/live-compact-offer-check.py` (spends model calls; run
-by hand).
+Known limits: a model that keeps working after the tool answered is
+compacted at whatever answered turn end comes; the `resume` prompt enters
+under the plugin's name, as any plugin-submitted prompt does; a line rides
+a prompt typed over a running turn with the figure read at Enter; the line
+after a tool step reads the response that called the tools, so it trails
+the results it rides with by one step. Live checks:
+`tests/mods/live-compact-context-check.py` and
+`tests/mods/live-compact-race-check.py` (spend model calls; run by hand).
 
 ## appeal (`appeal.tsx`, `appeal-judge.tsx`)
 
 In auto mode the classifier blocks calls, some wrongly — a scratch file
 under `/tmp` read as a shared resource, a subagent's force-push the human
 asked for in the main conversation, which a subagent's classifier never
-sees. This mod lets the agent contest one block to an independent judge.
+sees. This mod puts every block to an independent judge as it happens, and
+lets the agent contest one the judge upheld once more, with an argument.
 Design and the engine facts it stands on:
 `docs/doperpowers/specs/2026-10-17-auto-mode-appeal-design.md`.
 
 A `tool.call` hook on every tool reads the classifier's denial out of an
 error result (`Permission for this action was denied by the Claude Code
-auto mode classifier. Reason: …`), gives the block an id (`b1`, `b2`, …)
-and adds one `context` line telling the model it may appeal once, that the
-tool's description says when an appeal fits, and the `select:` query that
-loads it (the tool waits behind tool search, deferred since 7.202.0 by the
-owner's call of 2026-10-20; compact, deferred with it, is inline again). A block
-naming `[Data Exfiltration]` (the classifier's hard block) or `[User Deny
-Rules]` (a `permissions.deny` rule reached by another route) gets neither.
-`mcp__doperpowers__appeal` (`block`, `argument`), registered in every loop,
-subagents included, puts the appeal to the judge: one `$.model.complete`
-call, `opus` at high effort (`DOPERPOWERS_APPEAL_MODEL` overrides), whose
-system prompt is the judge's whole behavior (`JUDGE_SYSTEM` in
+auto mode classifier. Reason: …`) and gives the block an id (`b1`, `b2`, …).
+A block naming `[Data Exfiltration]` (the classifier's hard block) or
+`[User Deny Rules]` (a `permissions.deny` rule reached by another route) gets
+nothing more. Any other goes to the judge in that same hook, before the
+blocked call's result returns (the automatic appeal; the judge call is a `$`
+call, so the engine's 10 s hook clock does not run while it reads), with the
+evidence an appeal gets, a fixed argument saying the agent wrote none
+(`AUTO_ARGUMENT`), and `JUDGE_SYSTEM_AUTO`, which says the same. Its ruling
+goes on the refusal's own text, as a deny, never as a `context`: a call made
+through `$.agent.call` (a code cell's Bash) gets back only a refused call's
+text. A grant installs the pass and
+runs nothing, in the main loop too: the line gives the judge's response and
+says to run the identical call again, so the agent can still drop a step it no
+longer wants (in the 2026-12-12 replay the judge granted a download-and-run
+the original agent had dropped as out of scope). An uphold gives the reasons
+and invites one appeal by hand with evidence that judge lacked; it is not the
+block's `ruling` (`autoUpheld`), so `appealCheck` lets that appeal through. A
+prompt or an answer that arrives while the judge reads makes it read afresh
+once (a stale read is checked after each model's, before any fallback);
+stale again, or a judge that gives no ruling, and the line is the manual
+notice with the reason. A call too large to review whole (`CALL_CAP`) goes to
+no judge; the line says what the agent's appeal would be refused with,
+offering none. That
+notice, also the whole of it under `DOPERPOWERS_AUTO_APPEAL=0` (today's
+manual-only behaviour, the tool's description with it), says the model may
+appeal once, that the tool's description says when an appeal fits, and the
+`select:` query that loads it (the tool waits behind tool search, deferred
+since 7.202.0 by the owner's call of 2026-10-20; compact, deferred with it, is
+inline again). The automatic appeal spends neither of the agent's two judge
+calls. `mcp__doperpowers__appeal` (`block`, `argument`), registered in every loop,
+subagents included, puts the agent's appeal to the judge: one `$.model.complete`
+call, `sonnet` at high effort for both paths (`DOPERPOWERS_APPEAL_MODEL` overrides);
+when that model gives no ruling (an API error, no answer, no verdict), the
+same prompt goes once to `sol` at high effort, a route outside the Anthropic
+account's limits (`DOPERPOWERS_APPEAL_FALLBACK_MODEL` names another, empty
+turns it off; a host without the gateway that serves `sol` gets no ruling from
+it, as before), and the log's `model` is the one that ruled, with
+`fellBack` naming the first and its failure. Evidence that cannot be read, or
+a stale read, asks no fallback. The judge's
+system prompt is its whole behavior (`JUDGE_SYSTEM` in
 `appeal-judge.tsx`). It reads the blocked call whole (an input over 100,000
 characters is refused before the judge), the argument named as the agent's
 claim, the instruction files (`~/.claude/CLAUDE.md` as the user's own, the
@@ -436,13 +442,41 @@ blocked as `[Auto-Mode Bypass]` after the human chose it in one), and the
 main conversation as lines — `[user]` rows with `<system-reminder>` spans
 cut, the agent's last text before each as the proposal the user may have
 affirmed, each call and its result — with a subagent's conversation after
-it for a block made there. A compaction summary and a plugin-submitted
-prompt, which `$.session.messages()` hands over as user rows, are named as
-not the user's. The judge grants only when the block misread facts the
-evidence shows, or the user's own words authorize the exact action; two
+it for a block made there. A compaction summary, a plugin-submitted
+prompt and another agent's message (a peer's or coordinator's delivery, a
+subagent's hand-back), which `$.session.messages()` hands over as user rows,
+are named as not the user's; an agent's message is known only by the
+framing the engine opens it with (`Another Claude session sent a message…:`,
+tagged or not, `The coordinator sent a message while you were working:`,
+`[Subagent hand-back] …`), so a user turn quoting a tag stays `[user]`. What the engine delivered into a running turn — another agent's
+message, a task notification, a hook's context — is in no row: it rides the
+next tool result in the API form (`$.session.messages({ as: 'api' })`, read
+for each conversation) inside a `<system-reminder>` (probed headless on
+2.1.339, 2026-12-08). `appendedSpans` peels those spans off the end of the
+result's API text until what is left matches the row's text, compared
+without whitespace (the engine trims a Bash result before it appends, and
+the row and the API join a result's text blocks differently); no match
+yields nothing, so a tool's own output cannot pose as a delivery. Text
+blocks beside a result are not read: a skill's body sits there too. Under
+the budget (150,000 characters) the blocked agent's own conversation (the
+subagent's for a block made there, else the main one) keeps first its task
+prompt, when it is a subagent's, and its most recent lines, unbroken, up to
+`OWN_WINDOW` (50,000); then every user line is kept, then other agents'
+messages newest first, their room shared between the main and the subagent
+conversation (each share set before any line is chosen, then newest first
+within it), then the rest of the own conversation newest first, then what is
+left shared the same way (the holds agents set and lift turn on those
+messages: before this, judges upheld blocks whose lifting message they could
+not see; without the window, a long main conversation's user lines left a
+subagent 3 to 13 of its own lines, with it 41 to 141, and 19 replayed blocks
+ruled as under the 400,000-character prompt at about a quarter of its cost).
+The judge grants only
+when the block misread facts the evidence shows, or the user's own words
+authorize the exact action; two
 bars no authorization clears (sending sensitive material out, reaching a
 deny rule's effect); when in doubt it upholds and says what the user would
-need to say. Every grant leaves a pass. A main-loop grant is then run by the
+need to say. Every grant leaves a pass. A main-loop grant of the agent's own
+appeal is then run by the
 appeal itself through `$.tool.call` — the plugin's own call, which the
 engine runs in the session's loop — and the result is the appeal's; the
 model does not re-run it. That call still meets the permission check, and
@@ -462,15 +496,19 @@ dialog is the person's to answer (`no-relay` with the reason). A subagent's
 grant is never relayed, since a plugin's call would run in the main loop's
 shell and directory, not the subagent's; its pass covers the identical call (for Bash, its
 `description` aside) in the same loop and directory, within 10 minutes,
-once, and for Bash before any other Bash call in that loop. The
+once (`$.session.cwd()` reflects main-session `cd`, `EnterWorktree`,
+`ExitWorktree` and `/cd`; subagents never carry `cd` between Bash calls, so
+another Bash command in the same directory leaves the pass standing). The
 `tool.check` hook applies it only over core's plain `ask` — no `rule`,
 `hook`, `setting` or `plugin`, no `approver` of `host`, no organization
 `ceiling` (and, on an engine before 2.1.307, no `decider`) — so a pass never
 overrides a deny rule, a settings ask rule, a classic hook, another plugin's
 ask (the engine puts every hook's ask to a person), or a host. Any
-`prompt.submit`, and any answer to a question, ends every pass and makes a
-judge call in flight no ruling: the ruling was on the conversation as it
-was. An answer reaches the model through no prompt, so the mod hooks
+`prompt.submit` whose `origin.kind` may carry user intent (everything except
+`task-notification`, `peer`, `peer-send-message`, `coordinator`, `observer`
+and `observer-activity`), and any answer to a question, ends every pass and
+makes a judge call in flight no ruling: the ruling was on the conversation as
+it was. An answer reaches the model through no prompt, so the mod hooks
 `state.set` on the sminos ask's snapshot and ends the passes when its
 `answered` count grows past the one read at the session start.
 
@@ -483,10 +521,12 @@ on the input as this mod saw it, the handle form, while the permission check
 sees the restored bytes, so a grant on a call that carries a handle leaves
 no pass: a main-loop one is relayed only where core allows the call
 outright, and otherwise its ruling says so (`no-pass` or `no-relay` in the
-log): the re-run is checked as a new call. One appeal per block; a judge call that fails leaves the appeal open
+log): the re-run is checked as a new call. One appeal by the agent per block; a judge call that fails leaves it open
 once more. Every event is logged to
 `~/.claude/appeals/<session-id>.jsonl` (seeded from the file at start, the
-writes chained), and `/appeals` prints the last 30 days — counts, the grants,
+writes chained; an automatic appeal's `ruling` or `no-ruling` carries
+`auto: true`, and `retried` when it read afresh), and `/appeals` prints the
+last 30 days — counts, automatic and manual appeals apart, the grants,
 and the `autoMode` entries one more model call suggests from them, for the
 person to apply by hand; nothing here writes settings.
 
@@ -497,119 +537,122 @@ through a real block, ruling and pass (it spends model calls; run by hand).
 ## interim (`interim.ts`)
 
 A subagent that ends its turn while its own background shell, monitor or
-workflow still runs makes the engine send its parent a completion
-notification anyway, and again each time that work wakes it and it stops to
-wait once more. Each one is a parent turn spent on "still running, nothing to
-do": in two sessions read on 2026-10-17 they were 597 of the turns, about
-190M tokens of cached context re-read, from subagents parked on test suites, CI
-gates and wait scripts. By 2.1.300 the engine's summary says `is waiting on
-its own background work` rather than `finished`; the wake is the same. The
-engine marks them, writing "This agent stopped with background work of its
-own still running" into the notification's `<note>` (the final one carries
-the other note), and a `prompt.submit` hook matched on `origin.kind:
-'task-notification'` drops one before it enters the session only when all
-three of these hold.
+workflow still runs makes the engine report to its parent anyway, and again
+each time that work wakes it and it stops to wait once more. Each report is a
+parent turn spent on "still running, nothing to do": in two sessions read on
+2026-10-17 they were 597 of the turns, about 190M tokens of cached context
+re-read. Nested agents multiply it: a grandchild's park wakes its parent,
+whose relay ("the executor is still waiting") wakes the next one up, and so
+on to the main session (a 2026-12-11 session, three turns per park).
 
-- The text is the engine's envelope alone, status `completed`, that note,
-  and a `<result>` that is wholly the waiting placeholder ("This agent has not
-  reported yet: ... through SubagentHandback when that finishes."). The
-  pointer placeholder ("This agent's report was delivered to you as a
-  message ...") passes: when the agent the report went to has ended, the
-  engine moves the notification to the main session but not the report, so
-  the pointer can name a message the session never got, and a pointer routed
-  to the main session the engine already queues without waking it.
-- The placeholder is the engine's. The engine writes it only for a run under
-  the hand-back contract; outside it (a fork, a run not in auto mode) the
-  agent's own words stand, and they could be that very sentence. So the
-  agent's transcript is read as the engine reads it at each run's start: the
-  latest meta user record that opens with the hand-back reminder or with its
-  countermand must be the reminder. A compaction after both ends the reading
-  unanswered, since the engine's own view of the run starts there. The
-  transcript is where the notification's `<output-file>` link lands (a
-  subagent's `.output` is a symlink to it), which must be
-  `agent-<task-id>.jsonl`; `grep` searches it, as it runs far past the 4 MiB
-  `$.fs.read` takes. All 725 waiting notifications in the two sessions below
-  carried the line, each linking to its agent's transcript; the engine
-  leaves it out for an unreadable output or saved web-fetch files, and then
-  the notification passes.
-- It tells the session nothing its conversation does not hold. The session
-  knows the agent when its own loop spawned it (`$.agent.list()` gives no
-  `parentId`). An orphan's notification, fallen back to the main session
-  when the agent that spawned it ended, is the session's first sign of it,
-  so one drops only once the conversation holds an earlier notification of
-  that task; and one carrying a `<worktree>` drops only once the
-  conversation holds an earlier notification carrying the same worktree,
-  since the launch never says where an isolated agent's work lives. The
-  conversation is read as it stands, `$.session.messages({ as: "api" })`:
-  the engine's live messages from the last compaction on, a rewind applied,
-  the newest 4096 messages. A notification that started a turn is a user
-  message's text there. One that came in while a tool call ran (the rows
-  form leaves those out) the engine folds into that call's result, in a
-  `<system-reminder>` of its own under its system-notification frame
-  ("[SYSTEM NOTIFICATION - NOT USER INPUT]" and the four lines after it, the
-  same text from 2.1.283 to 2.1.302), opening the result or after a blank
-  line. In a tool result a notification counts only so, directly under the
-  frame and alone in its reminder, so a tool's output that quotes one (a
-  file read, a grep of a transcript) does not. So a notification rewound or
-  summarized away, refused or answered by a hook beneath before it reached
-  the session, or rewritten there without its worktree, is not held, and
-  the next one passes; so is one folded under a frame a later engine
-  rewrites, until the match learns the new text.
+Nothing an agent wrote is ever taken or held: no legitimate report may be
+lost (the owner's bar, 2026-12-14), and a parked text can be the agent's
+real report ("Status: DONE", written while a keepalive `sleep` or a `tail -f`
+monitor still runs, with no later report to follow). From 7.246.0 to 7.253.2
+the mod held such texts itself, and two reviews found ways to lose them (a
+plugin reload, a send that was only queued, `/clear`, an agent that never
+reported again). The design that replaced holding, and why:
+`docs/doperpowers/specs/2026-12-14-interim-rest-design.md`; its extension to
+subagent loops: `docs/doperpowers/specs/2026-12-15-interim-subagent-rest-design.md`.
 
-Every check fails open: a lookup that errs or cannot tell (no
-`<output-file>`, a link that is dangling or lands anywhere but the agent's
-transcript, an agent the list does not name, a conversation that cannot be
-read, `grep` missing, failing, past 10 s or cut at 4 MiB, a line that does
-not parse) lets the notification through, and so does a hook that throws.
-The hook keeps no state, so a reload into a running session (a plugin update
-and `/reload-plugins`) filters from its first notification. Replayed over
-those sessions, each main transcript read in order (engine 2.1.283 to
-2.1.301; the agent list taken from each agent's meta file, the `.output`
-links still on disk, the conversation rebuilt from the notifications the
-hook let in and emptied at each of the 65 compactions, rewinds and the
-4096-message window not modeled), the filter drops 551 of 749 interim
-notifications, where the text alone dropped 745: 20 pointers pass, 133 whose
-worktree the conversation did not hold yet, 41 orphans' with no earlier
-notification there, and 4 carrying the safety classifier's warning. Every
-parked agent's transcript held the reminder, so telling the engine's
-placeholder from an agent's cost no drops. That replay put a notification
-that came in mid-turn into user text, which the filter first read only in
-7.171.1, when it learned the fold: replayed over a later session with the
-filter live (MAWS `37052769`, engine 2.1.302, 50 interim notifications),
-each mid-turn one folded into the running call's result as the engine folds
-it, the earlier filter reproduces every live decision (44 drops), and the
-fold adds 4 drops, each a worktree repeat whose path an earlier
-notification of that task, folded mid-turn, had already given, each agent's
-report reaching the session later. Across this machine's transcripts no
-stored tool result reads as a fold, though 496 in the 2,612 files that carry
-the frame quote a notification, 3 of them with the frame itself.
+What the engine shows, read on 2.1.346 and 2.1.347 (live, both modes):
 
-What it gives up: the parent no longer sees that the agent parked again. An
-agent killed while parked gets no notification either way, since the engine
-counts the interim one as its notice when it queues it, before any hook
-runs, so the parent hears of the kill only if it did the killing or looks.
-The transcript read can misjudge whose sentence the placeholder is in two
-cases: a fork, whose own contract is off while its transcript inherits its
-parent's reminder, and a notification still queued from an earlier run after
-a permission-mode change let a later run write the reminder. In either, what
-the filter drops is an agent's whole answer that is, byte for byte, the
-engine's waiting sentence; no report is in it. Reading a notification folded
-into a tool result trusts the engine's frame: a tool's output that ends, after
-a blank line, with that exact frame and a notification carrying a live
-agent's task id and worktree, alone in a reminder of its own, counts as the
-engine's, and that agent's first notification of the worktree (or an
-orphan's first) drops. What is lost is a placeholder, never a report; the
-worktree and the orphan come again with its report and final notification.
-Each drop still leaves a line
-in the transcript, "Prompt dropped by a hook: interim agent notification:
-its work is still running": the engine writes a `system` notice at level
-`warning` for every `prompt.submit` that ends without entering (a hook's
-answer without `next` reads "Prompt not submitted"), and draws it through a
-component no render hook reaches, so neither the engine's view nor the
-to-human view can fold it. `session.append` can rewrite a stored row's text
-but refuses only a plugin's own append, and `session.receive`, which can
-take a delivery without a trace, sees deliveries from outside the process,
-never an agent's notification.
+- Under the hand-back contract (auto mode, every agent but a fork) an
+  interim report's text, at `agent.report` and in the notification, is the
+  engine's placeholder ("This agent has not reported yet: ... through
+  SubagentHandback when that finishes."), written only for a run that ended
+  with its own background work still running, so it marks an interim report
+  wherever it is read. The final report comes through SubagentHandback; its
+  review is `cleared` or another verdict.
+- Outside the contract (bypassPermissions, default) the text is the agent's
+  own, the review `off`. A fork is outside it in every mode: it never hands
+  back, so in auto mode too its interim is its own words. At `agent.report`
+  nothing tells interim from final: `$.agent.list()` shows the agent
+  `running` for both while the hook runs, and only 100 to 300 ms after it
+  returns `waiting` (interim) or `completed` (final). The notification's
+  `<note>` ("This agent stopped with background work of its own still
+  running") is the first place the engine says which.
+- `{ consumed }` at `agent.report` leaves the parent unwoken and the agent's
+  later report and notification intact.
+- Where a report lands, `agent.report`'s `parentAgentId` does not say: it
+  names the spawner. A background subagent that ends its turn with only
+  agents of its own running completes, and their reports go to main. One
+  parked on work of its own (a shell or a monitor) gets its children's
+  reports in an interactive session only; headless, they go to main (16
+  probe sessions, 2.1.346 and .347, 2026-12-15).
+- A rested turn of a subagent parked on a shell of its own leaves it
+  `waiting`; its children's reports and its shell's end still wake it, and
+  its next model turn reads the rested row. Parked on a Monitor only, an
+  auto-mode subagent's empty turn draws the engine's hand-back enforcement,
+  which runs the model at the same turn's next step. `$.session.send` to a
+  parked subagent wakes it; to a finished one, resumes it.
+- On the main loop, `turn.start`'s `text` is the notification as built; in a
+  subagent's loop it, and its row on disk, carry the engine's frame
+  ("[SYSTEM NOTIFICATION - NOT USER INPUT]" and three more lines) first. The
+  same row as `$.session.messages({ agentId })` gives it was read without the
+  frame (a parse that required it found nothing, twice; 2.1.347).
+  A `turn.step` hook that answers an empty `end_turn` without `next` sends
+  no request and stores nothing: the notification row stays, and the next
+  turn's model reads it with what woke that turn.
+- A hot reload of the module raises `session.start` in the new copy (the
+  debug log's "session.start: raised for doperpowers (loaded later)"), and
+  `$.state` stands across it: a nudge due a minute after a park came on
+  that deadline with a reload in between (interactive, 2.1.347). A headless
+  run neither reloads on a module file's change nor takes `/reload-plugins`
+  ("isn't available over a remote connection").
+
+So the mod works in these places (the header of `interim.ts` says each rule
+exactly):
+
+- `agent.report`, every loop's: the placeholder is consumed while another
+  agent of the session runs, or while main owes itself no read; else it
+  passes and wakes main, so the last runner's park cannot leave a parked
+  text unread with nothing to wake main.
+- The main loop of an interactive session: a turn whose prompt is one
+  interim notification carrying the agent's text rests (no model call)
+  while another agent runs, once the read it owes is recorded in the
+  session's state (`interimUnread`, kept with the transcript). A request the
+  model answers clears it. A sminos delivery receipt riding the request, a
+  read that fails, a headless run: the model runs.
+- A subagent's loop, interactive: a turn begun by one park of an agent it
+  started rests the same way while a background shell of its own runs (seen
+  started by its Bash call; ended by a notice in its rows, a turn it starts,
+  or the rows a compaction folds, or by its TaskStop), and no park it owes is
+  past the wait. A full window of its rows (4096) rests nothing, since a
+  shell's end may lie beyond it. A turn's text counts framed there and bare
+  in main, and a row read back counts either way. What it owes is kept per agent
+  (`interimUnreadAgents`) and cleared by its own model request.
+- A tick from `session.start`, each job apart so none waits on another: a
+  read main has owed for 10 minutes wakes it with a prompt naming the parked
+  agents, repeated a whole wait later if it leads to no read; one that finds
+  the read done meanwhile is dropped. A waiting subagent that owes a read is
+  sent the like by message, once a wait. One whose run is over, or that has
+  owed a read twice the wait, has main read the parked texts in its place,
+  copied from its rows: the prompt enters main's running turn (`wait:
+  false`), is dropped if the subagent read them meanwhile, and once in, its
+  parks become main's own to read (`interimUnread`), so main's nudge covers a
+  turn cut short before its model answered.
+- `session.compact`, every loop: owed notification rows are kept whole.
+- `prompt.submit`, main: a placeholder notification the `agent.report` hook
+  missed is dropped by the same rule, its worktree read beside the next
+  prompt.
+
+What it gives up: a subagent parked on a Monitor alone, or on a shell the
+module did not see start (before a reload), runs its model for every park
+that wakes it; a park with no other agent running wakes main at once;
+what rides a rested request (attachments, a plugin's row waiting for main's
+next request) is read up to 10 minutes later, and a park a subagent rested
+through up to 20 minutes and a tick later, by main if not by the subagent;
+and each placeholder dropped
+at `prompt.submit` leaves "Prompt dropped by a hook: interim agent
+notification held: its work still runs" in the transcript, the engine's
+notice for a prompt that ends without entering, drawn where no render hook
+reaches.
+
+`tests/mods/live-interim-check.py` runs the engine facts and the rest
+against live sessions, both modes, the reload in an interactive one under
+tmux; its knob `DOPERPOWERS_INTERIM_TEST` lets a headless run rest and
+shortens the nudge's wait.
 
 ## end_run (`end-run.ts`)
 
@@ -648,6 +691,213 @@ the tool too; its call is refused. Known limits: the record lives in the
 module, so a reload of the plugin while an agent runs forgets what that
 agent started before it. Background agents and workflows the agent started
 are not stopped.
+
+## bash-trim (`bash-trim.ts`)
+
+A long Bash output is cut to the lines the work needs, chosen by a fork of
+the loop that ran the command. Two cases are trimmed and every other output
+passes as the engine returned it:
+
+- **Past the engine's inline limit** (30,000 characters). The engine replaces
+  such an output with its first 2 KB and the path of a file holding the rest,
+  whatever those 2 KB are. Here the fork reads the whole file and its
+  selection replaces the preview, marked or not.
+- **Marked and long.** A command whose first line is the comment `# trim` is
+  the model saying it does not need the whole output. Its output is trimmed
+  from `FLOOR` characters on (10,000; `BASH_TRIM_FLOOR` replaces it) and
+  returned whole under that.
+
+The Bash description gains a paragraph saying so (`DESCRIPTION`, through
+`tool.describe`). `BASH_TRIM=off` switches the mod off, description included.
+
+The hook is on `tool.call`, not `tool.run`. The secrets guard (devcloud's,
+cua's) scrubs a result and its persisted file at `tool.call`, and this
+plugin's hooks sit outside it (`prependPlugins`), so the output read here,
+sent to the fork and written to disk has been through the guard, and the
+guard still finds `persistedOutputPath` on the record it scrubs.
+
+The fork is `$.model.complete({ from })` at `low` effort, with the calling
+subagent's id or none for the main conversation, under a 30-second limit and
+the call's abort signal: the loop's last request again, read from the prompt cache, with one message
+after it that holds the command and its output with numbered lines. It
+answers with line ranges and a few words of why for each cut. The mod
+assembles the result: a first line naming the file with the full output,
+the kept lines verbatim, and one `[… N lines omitted: why …]` note per cut
+stretch. The model can therefore not be handed text the command did not
+print. Adjacent cuts with different reasons stay separate notes. A fork
+that fails or runs out of time, a reply with no usable ranges, and a selection that
+keeps nothing, more than 90% of the characters or more than an inline result
+holds all leave the output untouched.
+
+The full output of an over-limit command is the file the engine already
+saved. A marked command's is written to the session's scratchpad
+(`bash-trim/` in it) or, in a session with none, to
+`/tmp/claude-bash-trim/<session>/`, where only the system's sweep of `/tmp`
+removes it: clearing it at `session.end` would take files a resumed
+session's transcript still names.
+
+Engine facts it stands on (2.1.345, a probe mod in a headless session):
+the record's `stdout` is cut to 30,000 characters and
+`persistedOutputPath` names the whole output; a hook's `{ result }` with
+another `stdout`, returned after `next` at `tool.call` or `tool.run`, is
+what the model reads (`content` is not, for Bash); the
+fork's transcript ends before the step that made the call, so the command
+goes in the prompt; a `low` fork in a session at another effort read the
+cache (25,771 tokens read, 97 written).
+
+Why these two cases and no more: a replay of 100 Bash calls of 2k to 30k
+characters from a week of this machine's sessions, each rebuilt from its
+recorded request and answered by Opus 5.5 at `low` (2026-12-11). Asked
+beforehand, the model said it did not need the whole output for 74. Trimming
+all 74 cut 57% of their tokens, but the fork paid for itself in 30, since it
+reads the raw output at the input price while an untrimmed output costs a
+cache write and then the cache-read price per later request. With the
+10,000-character floor, 25 of the 74 are trimmed, they hold 69% of the
+tokens freed, and 19 pay. Stating what was wanted did not change what was
+cut, so the mark takes no argument; a small model without the conversation
+kept more and was slower. In about one trimmed call in seven the session
+later wrote something whose only source was a cut line: the cost of the
+mark, which the note and the file are there to bound.
+
+Each output the mod considers (past the inline limit, or marked and over
+the floor) leaves a one-line JSON file in `~/.local/state/bash-trim/`,
+named by session and tool use, so parallel calls never wait on each other: `trimmed`, `kept-most` (the selection was not worth applying),
+`no-ranges`, `no-answer` with the API's reason, status and error,
+`over-ceiling`, or `failed` with the exception. It exists because about a
+third of the large outputs in the first day came back untrimmed within
+0.3 s, too fast for a fork's answer, and the mod gave no reason. A record
+file untouched for three days is removed when a session first records.
+
+Known limits: the selection is by line, so an output of a few very long
+lines cannot be cut much. A full output over 400,000 characters is left to
+the engine's preview. Only `stdout` is trimmed. The subagent path is tested
+against a stand-in engine only. Reading the `/tmp` file was tried in bypass
+mode only: a mode that asks before reading outside the working directory
+asks for it.
+
+## workflow relay (`workflow-relay.ts`)
+
+No subagent gets the Workflow tool, and the engine refuses Workflow from a
+plugin's `$.tool.call` and `$.agent.call` (2.1.339), so only the main
+conversation's model can start a run. `mcp__doperpowers__workflow` is
+Workflow for subagents: Workflow's own description (read from
+`$.tool.list()` at session start, so it follows the engine) with a note on
+what differs, Workflow's input schema copied from the engine's types,
+deferred, and offered by `tool.offer` to subagents alone.
+
+A call becomes a pending request, its id this load's random nonce and a
+count (so a prompt left from before a reload claims no new request), and
+the main conversation is sent
+a prompt (`$.prompt.submit` with `wait: false`: it enters main's running
+turn after the calls under way, or starts the next) asking it to call
+Workflow with `{"description": "relay:r<n>"}`. `description` is a
+parameter Workflow ignores. The module's `tool.call` hook on main's
+Workflow call replaces the whole input with the subagent's arguments, so
+the run is the one asked for whatever else main's model wrote, and adds a
+note to main's result that the run is the subagent's. The run's completion
+notification, known by the task id the launch answered, is dropped from
+main's queue at `prompt.submit` and becomes the subagent's tool result,
+whole (status, result, diagnostics). A launch that fails is the subagent's
+refusal.
+
+The host refuses `$.prompt.submit` from a `tool.call` hook, a `$.clock`
+timer that hook starts included ("it would wait on the turn this hook is
+holding"), so the prompts wait in an outbox that a timer started at
+`session.start` drains every 500 ms. A prompt that does not enter (a Stop
+stands, a hook refuses it) ends the subagent's wait with that reason, as
+does main not taking the request within 15 minutes. Main's first Workflow
+call with a marker claims the request; another with it is refused, so one
+request starts one run.
+
+A foreground agent whose every ancestor is foreground is refused at once:
+main's turn is inside its Agent call and could not start the run until the
+call returned. The module learns each agent's background flag and parent at
+`agent.spawn`; an agent spawned before the module loaded counts as
+background. A cut call withdraws a request main has not started and stops a
+started run with TaskStop; cut while main's launch is under way, the run is
+stopped as the launch answers. Only a notification whose subagent still
+waits is dropped from main.
+
+The run is main's: its agents work under main's permission mode and in
+main's working directory (the description tells the subagent to pass
+absolute paths), and the Workflow call meets main's permission check. So
+the read-only agent definitions withhold the tool through
+`disallowedTools`. Each request costs main a short turn and a few lines of
+context, and waits while main waits on the person. Known limits: the record
+lives in the module, so a reload while a request is open forgets it, and
+that run's notification then reaches main as any other.
+
+The call's wait is spent in `$.process.run` sleeps of `NAP_S` seconds,
+checking between them (a sleep that fails or exits non-zero ends the wait as
+a cut does), never in a bare `await`: on engine 2.1.337 a hook
+awaiting a plain promise is dropped at the 10 s hook budget (only `next`
+and `$` calls stop its clock), which cut every real run's wait before main
+had even taken the request. 2.1.341 held the same bare wait for 28 s, so
+which engines enforce it is not settled; the sleeps hold on both.
+`tests/mods/live-workflow-relay-check.py` is the live check: main waits
+20 s before it takes the request and the run 30 s, so both waits cross the
+budget (a run where either did not gives no verdict), and
+`--claude` runs it on another engine build (passing on 2.1.337 and 2.1.341;
+the bare wait fails it on 2.1.337).
+
+## resume-agent (`resume-agent.ts`)
+
+`/resume-agent` resumes a subagent that the person stopped by accident (with
+`x` in the agent bar). When the person stops a subagent, the engine (2.1.345)
+leaves `subagents/agent-<id>.jsonl` intact and closes any in-flight tool call
+cleanly, but sets two independent guards against resumption: `"stoppedByUser":
+true` in `agent-<id>.meta.json` on disk, and an in-memory stopped flag on the
+live process's task record. Because of the in-memory guard, clearing
+`stoppedByUser` on disk unblocks in-place `SendMessage` only after the task
+leaves memory (a `/resume` or restart); inside the same live process both
+`SendMessage` and `$.agent.spawn({ subagentType: "fork", parentAgentId })`
+still refuse with `Agent "<id>" was stopped and was not resumed`.
+
+Resumption is strictly user-initiated (`/resume-agent` is registered
+`immediate: true` so it runs mid-turn), leaving the engine's guardrail intact
+against a model reviving an intentional stop. With no arguments (`/resume-agent`
+or `/resume-agent list`), it lists stopped subagents from `$.agent.list()` and
+`subagents/*.meta.json`, nesting stopped children under their stopped parents.
+An interactive user stop also triggers one undo toast naming the short ID.
+
+Given a target (`/resume-agent <id-prefix|name|last> [--tree] [message]`):
+
+1. **In-place first:** strips `stoppedByUser` from `agent-<id>.meta.json` and
+   calls `$.session.send({ to: { agentId } })`. Once out of memory, this
+   resumes under the exact same `agentId` with zero copying.
+2. **Stream-clone fallback:** if the live process refuses from its in-memory
+   guard, the original `meta.json` is restored (exception-safe via `try/finally`),
+   `agent-<old>.jsonl` is stream-cloned in raw UTF-8 bytes via `python3`
+   (bypassing `$.fs.read`'s 4 MiB cap on large transcripts, keeping lone-surrogate
+   JSON escapes intact, and writing atomically via a `.tmp` rename; an in-memory
+   fallback handles transcripts under 3.5 MiB when `python3` is absent) to a
+   fresh `newId` with `agentId` rewritten and any dangling trailing `tool_use`
+   closed, a clean `agent-<newId>.meta.json` is written, `newId` is woken with
+   `$.session.send` (cleaning up the clone files if waking fails), and
+   `oldId -> newId` is stored per session in `$.store`.
+3. **Routing and child subagents:** once resumed, `session.send` rewrites
+   subsequent messages addressed to `oldId` (including `[ref]` pins) to
+   `newId`, and `agent.report` intercepts reports from surviving children
+   targeting `parentAgentId: oldId` (after `next(e)` so report reviews stay
+   intact), forwarding them to `newId` and any `copiedTo` recipients before
+   returning `{ consumed }`. Stopped descendants present at the moment
+   `/resume-agent` runs are snapshotted (with `parentId` normalized through
+   aliases so a parent's second life still finds its stopped children):
+   `--tree` wakes them eagerly under the parent's resumed ID (sending any custom
+   `[message]` to the root only, while children get the default continuation
+   prompt), and without `--tree` they revive lazily if the resumed parent
+   messages them; any child stopped *after* the parent resumed is never
+   auto-revived. Large `subagents/` directories (>32 `.meta.json` files) are
+   scanned in a single `python3` pass instead of one `$.fs.read` per file.
+
+Known limits: background OS processes the stopped agent owned (background Bash
+shells, Monitors) were killed on stop and cannot be resurrected, so the wake
+prompt tells the resumed agent to check or restart them; if a worktree-isolated
+agent's directory was deleted on stop, the command and wake prompt warn about
+the missing path. Verified live on 2.1.345 (an interactive tmux session: `x`
+stopped a haiku subagent mid-sleep, the undo toast appeared, `/resume-agent`
+listed it, and `/resume-agent last` cloned and woke it with its prior memory
+intact).
 
 ## reload (`reload.tsx`)
 
@@ -824,6 +1074,34 @@ changed waits for a person.
 `DOPERPOWERS_AUTORELOAD=off` (or `0`, `false`) leaves a launch on the
 versions it loaded and fetches nothing. Headless runs (`-p`, the SDK, MAWS)
 are left out: the engine refuses a plugin's `/reload-plugins` there.
+
+## restored-skills (`restored-skills.ts`)
+
+After a compaction the engine gives back the skills invoked before it, in the
+`invoked_skills` attachment, each with the text it had when it was invoked. A
+session that ran for days so kept following replaced versions of this
+plugin's skills. A `prompt.attachment` hook puts in the text of the install
+`installed_plugins.json` records (the reload mod's rule), which can be ahead
+of the version the process runs. A changed skill gets a line saying that its
+text is newer than the one invoked, since the summary beside it was written
+under the old one; a skill the install no longer has is replaced by a line
+saying so. The skill's arguments, other plugins' skills and any shape the
+mod does not know stay as the engine wrote them, and so does everything when
+a read fails.
+
+Engine facts (2.1.354, `tests/mods/live-restored-skills-check.py`): the
+attachment is asked for once `session.compact` has resolved; a changed answer
+is what the row stores, so a resume sends it without the hook; and a reload
+asks again with that stored text. The hook therefore answers once for each
+compaction this load of the module saw, and forgets one unanswered when the
+conversation ends (`/clear`, an in-process resume): answering about an
+attachment that already stands would rewrite a cached context at every plugin
+update. So an update reaches a restored skill at the next compaction, not
+before.
+
+Limit: the engine's own substitutions in a skill's text (`$0`, `$ARGUMENTS`,
+`${CLAUDE_SKILL_DIR}`) are not made in the replaced text; no skill here
+relies on one.
 
 ## secrets
 
