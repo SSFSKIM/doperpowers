@@ -8582,11 +8582,6 @@ def project_view(project):
     return view_of(project)[:2]
 
 
-# [fn(project, view, sig, all_seats, titles)]: told of every View view_of draws, with the signature of the log
-# files it read and the seat read and title mode it drew with (sminos_members.Shadow, which compares the
-# projection's member rows with the tick's own views); empty, nothing.
-VIEW_TAP = []
-
 # [fn(project, titles) → a View or None]: `daemon run`'s threads status (sminos_threads_status), around its own
 # rows() alone, under no_reconcile on the loop's thread: the View view_of would draw from the log as it stands,
 # drawn from the member layer's rows after a read of the project's files by stat key (view_parts' rule over
@@ -8686,8 +8681,6 @@ def view_of(project, all_seats=None, titles=True):
         view = View([], [], [], events, {}, len(appended))
         if titles:
             views[project.id] = view
-        if VIEW_TAP:
-            VIEW_TAP[0](project, view, sig, all_seats, titles)
         return view
     # The projection of a log no file of which moved is the one made last:
     # a read-only View, as the generation's cache (_VIEWS) shares it too.
@@ -8702,8 +8695,6 @@ def view_of(project, all_seats=None, titles=True):
     view = View(out, rows, retired, events, info, len(appended), ended)
     if titles:
         views[project.id] = view
-    if VIEW_TAP:
-        VIEW_TAP[0](project, view, sig, all_seats, titles)
     return view
 
 
