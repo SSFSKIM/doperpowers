@@ -14,6 +14,7 @@ Bare file names are this directory's; other paths are the repository's. `registe
 | `workflow-relay.ts` | `mcp__doperpowers__workflow`: a subagent's Workflow call, started by the main session's model and answered with the run's result. |
 | `resume-agent.ts` | `/resume-agent`: lists and resumes user-stopped subagents (in place when out of memory, else stream-cloned to a new ID with `session.send` and `agent.report` rerouting). |
 | `reload.tsx` | Applies a plugin update another process installed, by `/reload-plugins`, and empties the rows that run leaves. |
+| `restored-skills.ts` | Puts the installed version's text in place of the one first invoked, in the doperpowers skills a compaction gives back to the model. |
 
 `/secret KEY` is the `cua` plugin's; the secrets guard is devcloud's (`devcloud/`).
 
