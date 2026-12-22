@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "kept"
+ ],
+ "covers": "sminos task kept inside a session: refused as the door is; the store as it was",
+ "exit": 3,
+ "name": "kept-in-a-session",
+ "now": "2026-11-27T16:50:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a1",
+ "stderr": "sminos: task kept: this act is the human's, and an agent's session does not make it for them: the human acts from a terminal that is no session, or from a surface (CLAUDE_CODE_SESSION_ID is set here). A session that has done a task's act marks it done with: sminos task done <id> --note \"what was done\"\n",
+ "stdin": null,
+ "stdout": "",
+ "world": null
+}

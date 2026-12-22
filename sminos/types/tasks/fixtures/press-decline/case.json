@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "the same of a decline",
+ "exit": 0,
+ "name": "press-decline",
+ "now": "2026-11-27T16:45:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c301\",\"act\":\"decline\",\"task\":\"t2\",\"revision\":1,\"text\":\"not mine to rotate\",\"wake\":null,\"press\":{\"at\":\"2026-11-27T16:07:30.250Z\"}}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c301\",\"act\":\"decline\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":1,\"state\":\"declined\",\"outcome\":\"t2.1\",\"told\":\"next-start\"}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [],
+  "running": []
+ }
+}

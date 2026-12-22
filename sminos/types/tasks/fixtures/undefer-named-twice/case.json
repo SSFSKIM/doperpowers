@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "an undefer that named its deferral, handed again once that is gone: the key is looked at first, so the first verdict, and nothing changes",
+ "exit": 0,
+ "name": "undefer-named-twice",
+ "now": "2026-11-27T16:45:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c320\",\"act\":\"undefer\",\"task\":\"t2\",\"deferral\":\"t2.1\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c320\",\"act\":\"undefer\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":1,\"state\":\"open\"}\n",
+ "world": null
+}

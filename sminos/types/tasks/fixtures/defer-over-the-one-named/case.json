@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a deferral drawn over the one that stands: applied, replacing it",
+ "exit": 0,
+ "name": "defer-over-the-one-named",
+ "now": "2026-11-27T16:45:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c317\",\"act\":\"defer\",\"task\":\"t2\",\"revision\":1,\"text\":\"after the holidays\",\"until\":\"2099-12-24\",\"wake\":null,\"deferral\":\"t2.1\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c317\",\"act\":\"defer\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":1,\"state\":\"open\",\"outcome\":\"t2.2\",\"told\":\"next-start\"}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [],
+  "running": []
+ }
+}

@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "kept"
+ ],
+ "covers": "a line that is no line of the door's refuses the whole call, as the door does, and no line is answered",
+ "exit": 2,
+ "name": "kept-a-bad-line",
+ "now": "2026-11-27T16:50:00.000Z",
+ "session": null,
+ "stderr": "sminos: task kept: line 2: a undefer line has no field revision\n",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c300\",\"act\":\"done\",\"task\":\"t2\",\"revision\":1,\"text\":\"rotated\",\"wake\":null,\"press\":{\"at\":\"2026-11-27T16:07:30.250Z\"}}\n{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c322\",\"act\":\"undefer\",\"task\":\"t1\",\"revision\":1}\n",
+ "stdout": "",
+ "world": null
+}

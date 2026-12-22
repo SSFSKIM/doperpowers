@@ -64,7 +64,7 @@ none: a start the engine did not make a background worker waits for no move's
 row because a record is near, and /fork keeps C8's bounded wait; it prints each
 run's time, the SessionStart's source and the probes seen, then the
 environment each kind of new session starts with (the spare and both moves'
-successors among them). The starts the flip lost a question at (sminos 1.131.1), with no model call: a scripted model
+successors among them). The starts the flip lost a question at (sminos 1.132.1), with no model call: a scripted model
 (scripted_model.py) answers their sessions, makes the tool calls and keeps what the engine offers a model. today-move: a
 session on today's tool with a question open, moved by ← and by `/background` while a surface is alive: its successor
 keeps today's tool and the question, whose answer from outside reaches its conversation, and a later start of the
@@ -2874,7 +2874,7 @@ class Sheet(LB.Live):
                            ["%.2f" % t if t is not None else "unmeasured" for t in control],
                            "" if measured else "; %s" % [g.get("note") for g in runs[form][True] + runs[form][False] if g.get("note")]))
 
-    # -- the starts the flip lost a question at (sminos 1.131.1)
+    # -- the starts the flip lost a question at (sminos 1.132.1)
 
     def scripted(self):
         """A scripted model whose prompts `RUN-today`, `RUN-sheet` call the question tool in today's form and in the

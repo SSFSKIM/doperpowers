@@ -6,7 +6,8 @@ docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md, §23 and �
 docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md, §29 and §30; from version 8, its child B8's
 docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md, §38 and §39; from version 9, the same document's §43 and §44;
 from version 10, its child B10's docs/doperpowers/plans/2026-12-06-task-board-b10-delivered.md, §53; from version 11,
-its child B9's docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md, §48 and §49).
+its child B9's docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md, §48 and §49; from version 12, the
+composite's D4 and X1 to X3 themselves, for the hosted store's H6, this repository's #723).
 MAWS's children pin a copy.
 
 Every store, every `after`, every verdict, every reader's answer and every text here is written by hand from the
@@ -32,7 +33,7 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SET = os.path.join(os.path.dirname(HERE), "types", "tasks")
-SET_VERSION = 11         # the set's publication (README, "Versions"); the store's own version stays 1
+SET_VERSION = 12         # the set's publication (README, "Versions"); the store's own version stays 1
 FILES = {}               # path in the set -> bytes
 CASES = []
 
@@ -52,8 +53,9 @@ def jline(obj):
 
 
 def digest(line):
-    """`applied[key].digest`: the SHA-256 of the line as canonical JSON (keys sorted, compact, UTF-8)."""
-    return sha(json.dumps(line, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+    """`applied[key].digest`: the SHA-256 of the line as canonical JSON (keys sorted, compact, UTF-8), without its
+    `press` (version 12)."""
+    return sha(json.dumps({k: v for k, v in line.items() if k != "press"}, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
 
 
 def put(path, data):
@@ -120,6 +122,11 @@ def ref(name):
 
 AGENT = open_obj({"id": {"type": "string", "pattern": "^[A-Za-z0-9_.@-]{1,128}$"},
                   "name": one_of({"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"}, NULL)}, ["id", "name"])
+# Version 12 (H6): when an act was pressed. On a line and in a reader's answer exactly `at`; in the store beside the `at`
+# of each record the act made, absent where the line said nothing.
+PRESS = obj({"at": ref("time")}, ["at"])
+STORED_PRESS = open_obj({"at": ref("time")}, ["at"])
+READER_PRESS = one_of(PRESS, NULL)
 ASKER = open_obj({"thread": one_of(ref("uuid"), NULL), "session": ref("uuid"), "alias": one_of(T_STR, NULL),
                   "agent": one_of(ref("agent"), NULL)}, ["thread", "session", "alias", "agent"])
 BY_AGENT = open_obj({"session": ref("uuid"), "alias": one_of(T_STR, NULL), "agent": one_of(ref("agent"), NULL)},
@@ -141,23 +148,24 @@ COMMENT_PROPS = {"n": T_INT1, "seq": T_INT1, "by": one_of({"type": "string", "co
                  "at": ref("time"), "text": {"type": "string", "minLength": 1, "maxLength": 10000},
                  "outcome": one_of(ref("outcomeKey"), NULL), "files": FILES8,
                  "wordless": {"type": "boolean", "const": True},
-                 "links": arr(ref("link"), minItems=1, maxItems=8)}
+                 "links": arr(ref("link"), minItems=1, maxItems=8), "press": STORED_PRESS}
 COMMENT_REQ = ["n", "seq", "by", "at", "text", "outcome"]
 COMMENT = open_obj(COMMENT_PROPS, COMMENT_REQ)
-READER_COMMENT = open_obj(dict(COMMENT_PROPS, files=arr(ref("file"), maxItems=8), links=arr(ref("link"), maxItems=8)),
-                          COMMENT_REQ + ["files", "links"])
+READER_COMMENT = open_obj(dict(COMMENT_PROPS, files=arr(ref("file"), maxItems=8), links=arr(ref("link"), maxItems=8),
+                               press=READER_PRESS), COMMENT_REQ + ["files", "links", "press"])
 # Version 9 (B8's §43): who closed a task. A closer is a session, as a session's done or reopen records it; a closing
 # with no `by` is the human's. A dismissal is a done's closing marked `dismissed`, its note the human's.
 CLOSER = open_obj({"thread": one_of(ref("uuid"), NULL), "session": ref("uuid"), "alias": one_of(T_STR, NULL),
                    "project": one_of(T_STR, NULL)}, ["thread", "session", "alias", "project"])
 CLOSED = open_obj({"how": {"type": "string", "enum": ["done", "declined", "withdrawn"]}, "seq": T_INT1,
                    "at": ref("time"), "text": {"type": "string", "maxLength": 10000}, "by": ref("closer"),
-                   "dismissed": {"type": "boolean", "const": True}}, ["how", "seq", "at", "text"])
+                   "dismissed": {"type": "boolean", "const": True}, "press": STORED_PRESS},
+                  ["how", "seq", "at", "text"])
 # A reader's entry of `closings` (closing_entry): a dismissal, or a session's done, and nothing else of it.
 CLOSING_HEAD = {"how": {"type": "string", "const": "done"}, "seq": T_INT1, "at": ref("time"),
                 "text": {"type": "string", "maxLength": 10000}}
 READER_CLOSING = one_of(
-    obj(dict(CLOSING_HEAD, dismissed={"type": "boolean", "const": True}), ["how", "seq", "at", "text", "dismissed"]),
+    obj(dict(CLOSING_HEAD, dismissed={"type": "boolean", "const": True}, press=PRESS), ["how", "seq", "at", "text", "dismissed"]),
     obj(dict(CLOSING_HEAD, by=ref("closer")), ["how", "seq", "at", "text", "by"]))
 SEND = one_of(
     NULL,
@@ -179,7 +187,7 @@ OUTCOME_PROPS = {"key": ref("outcomeKey"), "seq": T_INT1,
                  # Version 8: a deferral's outcome says so by its own `deferred`, its kind a comment's (B8's L2).
                  "deferred": one_of(open_obj({"until": one_of(T_DATE, NULL)}, ["until"]), NULL),
                  # Version 9: the session that made it, another session's done (form 5) or reopen (form 6).
-                 "by": one_of(ref("closer"), NULL)}
+                 "by": one_of(ref("closer"), NULL), "press": STORED_PRESS}
 OUTCOME_REQ = ["key", "seq", "kind", "at", "revision", "text", "wake", "shown", "send", "endedLine"]
 # `retold` only once set, `form` (version 6) only from a door that writes it: a store of an earlier sminos lacks both
 OUTCOME = open_obj(OUTCOME_PROPS, OUTCOME_REQ)
@@ -188,8 +196,9 @@ OUTCOME = open_obj(OUTCOME_PROPS, OUTCOME_REQ)
 DELIVERY_STATES = ["delivered", "woken", "owed", "not-delivered", "unknown"]
 DELIVERY = one_of(NULL, obj({"state": {"type": "string", "enum": DELIVERY_STATES}, "at": one_of(ref("time"), NULL),
                              "answer": one_of(T_STR, NULL)}, ["state", "at", "answer"]))
-READER_OUTCOME = open_obj(dict(OUTCOME_PROPS, files=arr(ref("file"), maxItems=8), delivery=DELIVERY),
-                          OUTCOME_REQ + ["retold", "form", "files", "deferred", "by", "delivery"])   # always given
+READER_OUTCOME = open_obj(dict(OUTCOME_PROPS, files=arr(ref("file"), maxItems=8), delivery=DELIVERY,
+                               press=READER_PRESS),
+                          OUTCOME_REQ + ["retold", "form", "files", "deferred", "by", "delivery", "press"])   # always given
 TASK_PROPS = {
     "id": ref("taskId"), "revision": T_INT1, "state": {"type": "string", "enum": STATES},
     "class": {"type": "string", "enum": CLASSES},
@@ -210,11 +219,11 @@ TASK_PROPS["deferred"] = one_of(ref("deferral"), NULL)
 TASK_PROPS["closings"] = arr(ref("closed"))
 TASK_PROPS["links"] = arr(ref("link"), minItems=1, maxItems=20)     # version 11
 DEFERRAL = open_obj({"seq": T_INT1, "at": ref("time"), "until": one_of(T_DATE, NULL),
-                     "text": {"type": "string", "maxLength": 10000}, "outcome": ref("outcomeKey")},
-                    ["seq", "at", "until", "text", "outcome"])
+                     "text": {"type": "string", "maxLength": 10000}, "outcome": ref("outcomeKey"),
+                     "press": STORED_PRESS}, ["seq", "at", "until", "text", "outcome"])
 TASK = open_obj(TASK_PROPS, TASK_REQ)
 REOPEN = open_obj({"seq": T_INT1, "at": ref("time"), "text": {"type": "string", "maxLength": 10000},
-                   "was": ref("closed")}, ["seq", "at", "text", "was"])
+                   "was": ref("closed"), "press": STORED_PRESS}, ["seq", "at", "text", "was"])
 TARGET = obj({"session": ref("uuid"), "thread": one_of(ref("uuid"), NULL), "project": one_of(T_STR, NULL),
               "project_name": one_of(T_STR, NULL),
               "state": {"type": "string", "enum": ["running", "stopped", "ended", "gone", "unknown"]},
@@ -258,7 +267,7 @@ VERDICT = one_of(
     verdict(["dismiss"], "applied", {**TRS, "state": {"type": "string", "const": "done"}}, ["task", "revision", "state"]),
     verdict(["reopen", "undefer"], "open", REOPENED_TRS, ["task", "revision", "state"]),
     verdict(["done", "decline"], "stale", TRS, ["task", "revision", "state"]),
-    verdict(["defer", "dismiss"], "stale", REOPENED_TRS, ["task", "revision", "state"]),
+    verdict(["defer", "undefer", "dismiss"], "stale", REOPENED_TRS, ["task", "revision", "state"]),
     verdict(["reopen"], "stale", {**TRS, "state": {"type": "string", "enum": CLOSED_STATES}},
             ["task", "revision", "state"]),
     verdict(["done", "decline", "comment"], "closed", TRS, ["task", "revision", "state"]),
@@ -271,6 +280,9 @@ VERDICT = one_of(
     verdict(["done", "decline", "comment"], "refused", {"reason": {"type": "string", "const": "file-missing"}},
             ["reason"]),
     verdict(["defer"], "refused", {"reason": {"type": "string", "const": "until-past"}}, ["reason"]))
+# Version 12 (H6): what `sminos task kept` prints for a line, the verdict the door keeps for it or, where it keeps none
+# under the line's key, a word that is no verdict of the door's.
+KEPT = one_of(ref("verdict"), verdict(ACTS, "not-kept", {}, []))
 APPLIED = open_obj({"task": ref("taskId"), "at": ref("time"), "digest": T_SHA, "verdict": ref("verdict")},
                    ["task", "at", "digest", "verdict"])
 SUCCESSOR = open_obj({"session": ref("uuid"), "thread": one_of(ref("uuid"), NULL), "at": ref("time")},
@@ -281,6 +293,8 @@ SAID = {"type": "string", "minLength": 1, "maxLength": 10000}
 
 
 def line(act, fields, optional=None):
+    if act not in ("shown", "tell"):    # version 12: each of the human's lines may say when it was pressed
+        optional = dict(optional or {}, press=PRESS)
     return obj({**HEAD, "act": {"type": "string", "const": act}, "task": ref("taskId"), **fields, **(optional or {})},
                ["v", "key", "act", "task"] + list(fields))
 
@@ -289,6 +303,8 @@ def line(act, fields, optional=None):
 # (B7's §29); their names distinct, which the subset cannot say (examples/rejected.json). A comment's text may be
 # empty where it names files, and only there.
 LINE_FILES = arr(obj({"id": T_SHA, "name": T_NAME}, ["id", "name"]), minItems=1, maxItems=8)
+# Version 12 (H6): the deferral a defer or an undefer was drawn over, by its outcome's key, or null for none.
+LINE_DEFERRAL = {"deferral": one_of(ref("outcomeKey"), NULL)}
 LINE = one_of(
     line("done", {"revision": T_INT1, "text": TEXT, "wake": WAKE_CHOICE}, {"files": LINE_FILES}),
     line("decline", {"revision": T_INT1, "text": SAID, "wake": WAKE_CHOICE}, {"files": LINE_FILES}),
@@ -299,8 +315,9 @@ LINE = one_of(
     line("tell", {"session": ref("uuid"), "keys": arr(ref("outcomeKey"), minItems=1, maxItems=1000)}),
     line("reopen", {"revision": T_INT1, "text": TEXT}),
     # Version 8 (B8's §38): the human's deferral, to a day or with no date (null), and its undoing.
-    line("defer", {"revision": T_INT1, "text": TEXT, "until": one_of(T_DATE, NULL), "wake": WAKE_CHOICE}),
-    line("undefer", {}),
+    line("defer", {"revision": T_INT1, "text": TEXT, "until": one_of(T_DATE, NULL), "wake": WAKE_CHOICE},
+         LINE_DEFERRAL),
+    line("undefer", {}, LINE_DEFERRAL),
     # Version 9 (B8's §43): the human's dismissal, a done that tells nobody.
     line("dismiss", {"revision": T_INT1, "text": TEXT}))
 WAITING_ROW = obj({"key": ref("outcomeKey"), "task": ref("taskId"), "state": {"type": "string", "enum": STATES},
@@ -308,9 +325,9 @@ WAITING_ROW = obj({"key": ref("outcomeKey"), "task": ref("taskId"), "state": {"t
                    "at": ref("time"), "wake": {"type": "boolean"}, "shown": SHOWN, "send": ref("send"),
                    "retold": one_of(ref("time"), NULL), "form": T_INT1,
                    "deferred": one_of(obj({"until": one_of(T_DATE, NULL)}, ["until"]), NULL),
-                   "by": one_of(ref("closer"), NULL), "target": ref("target")},
+                   "by": one_of(ref("closer"), NULL), "press": READER_PRESS, "target": ref("target")},
                   ["key", "task", "state", "kind", "seq", "at", "wake", "shown", "send", "retold", "form", "deferred",
-                   "by", "target"])
+                   "by", "press", "target"])
 
 DEFS = {"time": T_TIME, "uuid": T_UUID, "taskId": T_TASK, "outcomeKey": T_OKEY, "agent": AGENT, "asker": ASKER,
         "comment": COMMENT, "closed": CLOSED, "send": SEND, "outcome": OUTCOME, "task": TASK, "verdict": VERDICT,
@@ -356,6 +373,7 @@ LIST_SCHEMA = schema("sminos task list --json (X3; §3)",
 SHOW_SCHEMA = schema("sminos task show --json (X3; §3)",
                      obj({"v": V1, "set": T_SET, "seq": T_INT0, "task": ref("readerTask")},
                          ["v", "set", "seq", "task"]), ["readerTask"])
+KEPT_SCHEMA = schema("One line sminos task kept prints (version 12)", KEPT, [])
 STAGE_SCHEMA = schema("sminos task stage (B7's §29): the file copied into the store",
                       obj({"v": V1, "set": T_SET, "file": obj({"id": T_SHA, "kind": {"type": "string", "enum": KINDS},
                                                                "bytes": T_INT0}, ["id", "kind", "bytes"])},
@@ -878,7 +896,7 @@ case("tell-passes-over-no-wake", "a tell naming an outcome whose act asked no wa
 CUT_OFF = store(5, 3, [copy.deepcopy(T1_SHOWN), dict(copy.deepcopy(M_T2_DECLINED))], applied=NO_WAKE["applied"])
 CUT_OFF["tasks"]["t2"]["outcomes"][0]["shown"] = {"at": at(2), "session": S3}
 OWED_ROW = {"key": "t1.1", "task": "t1", "state": "done", "kind": "done", "seq": 3, "at": at(1), "wake": True,
-            "shown": {"at": at(2), "session": S3}, "send": None, "retold": None, "form": 1, "deferred": None, "by": None,
+            "shown": {"at": at(2), "session": S3}, "send": None, "retold": None, "form": 1, "deferred": None, "by": None, "press": None,
             "target": {"session": S3, "thread": None, "project": None, "state": "gone", "runner": "maws",
                        "wake": None, "why": "", "via": "self", "project_name": None}}
 case("waiting-owed-after-shown", "waiting --json after a launch's start hook marked two acts shown and its deliverer "
@@ -1396,18 +1414,21 @@ def own_delivery(o):
 def read_as(t, deferred, delivery=None):
     """A task as `list --json` prints it, its members in the order the reader writes them: the stored task's (its
     file's, sorted), with `deferred`, `files`, `reopens`, `closings`, `project_name`, `target` and `updated` in place
-    or after them; each outcome likewise with `retold`, `form`, `files`, `deferred`, `by` and `delivery`. Its
+    or after them; each outcome likewise with `retold`, `form`, `files`, `deferred`, `by`, `delivery` and
+    `press`. Its
     `deferred` is the one that stands. Every `by` and entry of `closings` the fixtures write reads, so each is given
     as stored. `delivery`: {outcome key: its delivery} where the step's world judges one; else own_delivery's."""
     r = json.loads(dump(t))
     r["deferred"] = json.loads(dump(deferred)) if deferred is not None else None
     r["outcomes"] = [dict(o, retold=o.get("retold"), form=o.get("form", 1), files=[], deferred=o.get("deferred"),
-                          by=o.get("by"), delivery=(delivery or {}).get(o["key"], own_delivery(o)))
+                          by=o.get("by"), delivery=(delivery or {}).get(o["key"], own_delivery(o)),
+                          press=o.get("press"))
                      for o in r["outcomes"]]
-    r["comments"] = [dict(c, files=[], links=c.get("links", []) if c["by"] != "human" else [])
+    r["comments"] = [dict(c, files=[], links=c.get("links", []) if c["by"] != "human" else [], press=c.get("press"))
                      for c in r["comments"]]
-    # An entry of `closings` as closing_entry gives it: how, seq, at, text, then `dismissed` or `by`.
-    closings = [{k: c[k] for k in ("how", "seq", "at", "text", "dismissed" if c.get("dismissed") else "by")}
+    # An entry of `closings` as closing_entry gives it: how, seq, at, text, then `dismissed` (and `press`) or `by`.
+    closings = [{k: c[k] for k in ("how", "seq", "at", "text", "dismissed" if c.get("dismissed") else "by", "press")
+                 if k in c}
                 for c in r.get("closings", [])]
     r.update(files=[], links=r.get("links", []), reopens=r.get("reopens", []), closings=closings,
              updatedAt=t["updatedAt"],
@@ -2064,6 +2085,235 @@ case("show-links", "show --json over a task and an agent's comment that carry li
      held=[NOTES, SHOTL, RUNLOG])
 
 
+# ------------------------------------------------------------------ a press (version 12; the composite's D4, H6)
+
+# Acts pressed at 16:07 where t1's and t2's machine could not be reached, and applied there at 16:45: `at`, `seq`,
+# `updatedAt` and the key's entry are the step's, and `press` stands beside the `at` of each record the act made. A
+# line's digest has no `press`.
+PRESSED, APPLIED_AT = "2026-11-27T16:07:30.250Z", at(9)
+
+
+def pressed(line_, when=PRESSED):
+    return dict(line_, press={"at": when})
+
+
+def drawn_over(line_, okey):
+    """A defer or an undefer naming the deferral it was drawn over: its outcome's key, or null for none."""
+    return dict(line_, deferral=okey)
+
+
+def press_on(t, *fields, when=PRESSED):
+    """The task with `press` on each record its last act made: its last outcome, comment, reopen or entry of
+    `closings` (a list), its `closed` or its `deferred`."""
+    t = copy.deepcopy(t)
+    for f in fields:
+        (t[f][-1] if isinstance(t[f], list) else t[f])["press"] = {"at": when}
+    return t
+
+
+def door(name, covers, line_, before, verdict_, changed=None, now=APPLIED_AT, world=STOPPED):
+    """One line at the door over `before`: `changed` the task as it left it (None: none but the kept verdict)."""
+    left = [changed if changed is not None and t["id"] == changed["id"] else t for t in before["tasks"].values()]
+    argv_, stdin_ = act(line_)
+    case(name, covers, now, argv_, before,
+         store(before["seq"] + 1, before["nextId"], left,
+               applied={**before["applied"], **applied(line_, line_["task"], now, verdict_)}),
+         jline(verdict_) + "\n", stdin=stdin_, threads=[TH1], world=world)
+
+
+def on(n, act_, task_, **f):
+    return {"v": 1, "key": key(n), "act": act_, "task": task_, **f}
+
+
+def says(n, act_, verdict_, task_=None, state="open", revision=1, **f):
+    where = {"task": task_, "revision": revision, "state": state} if task_ is not None else {}
+    return {"v": 1, "key": key(n), "act": act_, "verdict": verdict_, **where, **f}
+
+
+PR_DONE = pressed(on(300, "done", "t2", revision=1, text="rotated", wake=None))
+PR_DONE_V = says(300, "done", "applied", "t2", "done", outcome="t2.1", told="next-start")
+PR_T2 = press_on(dict(wrote(DF_T2, APPLIED_AT), state="done", acts=1,
+                      closed={"how": "done", "seq": 3, "at": APPLIED_AT, "text": "rotated"},
+                      outcomes=[outcome("t2.1", 3, "done", APPLIED_AT, 1, "rotated", False, form=2)]),
+                 "closed", "outcomes")
+PR_STORE = store(3, 3, [DF_T1, PR_T2], applied=applied(PR_DONE, "t2", APPLIED_AT, PR_DONE_V))
+door("press-done", "a done pressed at 16:07 and applied at 16:45: the closing and the outcome keep `press` beside the "
+     "step's `at`, and seq, updatedAt and the key's entry are the step's", PR_DONE, DF, PR_DONE_V, PR_T2)
+
+PR_DECLINE = pressed(on(301, "decline", "t2", revision=1, text="not mine to rotate", wake=None))
+door("press-decline", "the same of a decline", PR_DECLINE, DF,
+     says(301, "decline", "applied", "t2", "declined", outcome="t2.1", told="next-start"),
+     press_on(dict(wrote(DF_T2, APPLIED_AT), state="declined", acts=1,
+                   closed={"how": "declined", "seq": 3, "at": APPLIED_AT, "text": "not mine to rotate"},
+                   outcomes=[outcome("t2.1", 3, "declined", APPLIED_AT, 1, "not mine to rotate", False, form=2)]),
+              "closed", "outcomes"))
+
+PR_COMMENT = pressed(on(302, "comment", "t2", text="which key?", wake=None))
+door("press-comment", "the same of the human's comment: on the comment and on its outcome", PR_COMMENT, DF,
+     says(302, "comment", "applied", "t2", outcome="t2.1", told="next-start"),
+     press_on(dict(wrote(DF_T2, APPLIED_AT), acts=1,
+                   comments=[{"n": 1, "seq": 3, "by": "human", "at": APPLIED_AT, "text": "which key?",
+                              "outcome": "t2.1"}],
+                   outcomes=[outcome("t2.1", 3, "comment", APPLIED_AT, 1, "which key?", False, form=2)]),
+              "comments", "outcomes"))
+
+PR_REOPEN = pressed(reopen_line(303, "t1", 2, REASON), "2026-11-27T16:20:00.000Z")
+door("press-reopen", "the same of a reopen: on the reopen's record, the closing it undid as it was", PR_REOPEN, DONE6,
+     reopen_verdict(303, "applied", "t1", 3, "open"),
+     press_on(reopened(T1_DONE6, 5, APPLIED_AT, REASON), "reopens", when="2026-11-27T16:20:00.000Z"))
+
+PR_DISMISS = pressed(dismiss_line(304, "t2", 1, "already merged"))
+door("press-dismiss", "the same of a dismissal: on the closing, and on the same record in closings", PR_DISMISS, DF,
+     dismiss_verdict(304, "applied", task="t2", revision=1, state="done"),
+     press_on(dismissed(DF_T2, 3, APPLIED_AT, "already merged"), "closed", "closings"))
+
+PR_DEFER = pressed(drawn_over(defer_line(305, "t2", 1, NOTE_D), None))
+PR_DEFER_V = defer_verdict(305, "applied", task="t2", revision=1, state="open", outcome="t2.1", told="next-start")
+PR_T2_DEF = press_on(deferred_task(DF_T2, 3, APPLIED_AT, LATER, NOTE_D), "deferred", "outcomes")
+door("press-defer", "a deferral pressed over a task that showed none (deferral null), which still has none: applied; "
+     "`press` on the outcome and on the task's deferral", PR_DEFER, DF, PR_DEFER_V, PR_T2_DEF)
+
+PR_UNDEFER = pressed(drawn_over(undefer_line(306, "t2"), "t2.1"))
+door("press-undefer", "an undefer pressed over the deferral that stands (deferral its outcome's key): applied; it makes "
+     "no record, so when it was pressed is kept nowhere, and updatedAt is the step's", PR_UNDEFER, DEFERRED,
+     defer_verdict(306, "applied", "undefer", task="t2", revision=1, state="open"),
+     dict(DF_T2_DEF, deferred=None, updatedAt=APPLIED_AT))
+
+PR_SEEN = pressed(on(307, "seen", "t2", seq=2))
+door("press-seen", "a seen that says when: taken as any seen, which records no time", PR_SEEN, DF,
+     says(307, "seen", "applied", "t2"))
+
+AHEAD = "2026-11-27T18:00:00.000Z"
+PR_AHEAD = pressed(on(308, "done", "t2", revision=1, text="rotated", wake=None), AHEAD)
+door("press-ahead-of-the-clock", "a time later than the machine's clock, another clock's error: the act is applied, and "
+     "`press` is the step's own time", PR_AHEAD, DF,
+     says(308, "done", "applied", "t2", "done", outcome="t2.1", told="next-start"),
+     press_on(dict(wrote(DF_T2, APPLIED_AT), state="done", acts=1,
+                   closed={"how": "done", "seq": 3, "at": APPLIED_AT, "text": "rotated"},
+                   outcomes=[outcome("t2.1", 3, "done", APPLIED_AT, 1, "rotated", False, form=2)]),
+              "closed", "outcomes", when=APPLIED_AT))
+
+PR_OLD_DAY = pressed(defer_line(309, "t2", 1, until="2026-11-27"), "2026-11-26T09:00:00.000Z")
+door("press-defer-until-past", "a deferral to a day that was ahead when it was pressed and has come when it is applied: "
+     "refused, until-past, the day judged by the step's date", PR_OLD_DAY,
+     store(2, 3, [DF_T1, dict(DF_T2, createdAt="2026-11-26T08:00:00.000Z")]),
+     defer_verdict(309, "refused", reason="until-past"))
+
+for name, covers, line_, before in (
+        ("press-same-line-with-a-time", "a line applied with no time, by a door of before version 12, handed again with "
+         "one: the same press, so the first verdict, and nothing changes, no `press` added", pressed(DONE_LINE), DONE),
+        ("press-same-line-another-time", "a pressed line handed again with another time: the first verdict, and nothing "
+         "changes, the time first given kept", pressed(PR_DONE, "2026-11-27T16:09:00.000Z"), PR_STORE),
+        ("press-same-line-no-time", "a pressed line handed again with none: the first verdict, and nothing changes",
+         {k: v for k, v in PR_DONE.items() if k != "press"}, PR_STORE)):
+    argv, stdin = act(line_)
+    case(name, covers, at(10), argv, before, before,
+         jline(DONE_VERDICT if before is DONE else PR_DONE_V) + "\n", stdin=stdin)
+
+# The deferral a line was drawn over (L6's `undefer` names no revision, and a deferral moves none).
+TWICE = store(4, 3, [DF_T1, deferred_task(DF_T2_DEF, 4, at(3), LATER2, NOTE_D2)],
+              applied={**DEFERRED["applied"], **applied(DEF5, "t2", at(3), DEF5_V)})
+for n, name, covers, line_, before, v in (
+        (310, "undefer-another-deferral", "an undefer drawn over the first deferral, where the human has since deferred "
+         "the task to another day: stale, and the newer deferral stands", drawn_over(undefer_line(310, "t2"), "t2.1"),
+         TWICE, defer_verdict(310, "stale", "undefer", task="t2", revision=1, state="open")),
+        (311, "undefer-deferral-gone", "an undefer drawn over a deferral that was undone meanwhile: stale, where a line "
+         "that names none is answered open", drawn_over(undefer_line(311, "t2"), "t2.1"),
+         store(4, 3, [DF_T1, dict(DF_T2_DEF, deferred=None, updatedAt=at(3))],
+               applied={**DEFERRED["applied"], **applied(UNDEF, "t2", at(3), UNDEF_V)}),
+         defer_verdict(311, "stale", "undefer", task="t2", revision=1, state="open")),
+        (312, "undefer-none-shown", "an undefer drawn over no deferral, where none stands: open",
+         drawn_over(undefer_line(312, "t2"), None), DF,
+         defer_verdict(312, "open", "undefer", task="t2", revision=1, state="open")),
+        (313, "undefer-day-come-named", "an undefer naming the deferral whose day has come: it is that task's last, so "
+         "not stale, and no longer stands, so open", drawn_over(undefer_line(313, "t1"), "t1.1"), CAME,
+         defer_verdict(313, "open", "undefer", task="t1", revision=1, state="open")),
+        (314, "defer-over-none-shown", "a deferral drawn over a task that showed none, where the human has deferred it "
+         "since: stale, and the newer deferral stands", drawn_over(defer_line(314, "t2", 1), None), DEFERRED,
+         defer_verdict(314, "stale", task="t2", revision=1, state="open")),
+        (315, "defer-over-another-deferral", "a deferral drawn over the first deferral, where another stands: stale",
+         drawn_over(defer_line(315, "t2", 1), "t2.1"), TWICE,
+         defer_verdict(315, "stale", task="t2", revision=1, state="open")),
+        (316, "defer-stale-before-until-past", "a deferral drawn over none, to a day that has come, where another "
+         "stands: stale, judged before the day", drawn_over(defer_line(316, "t2", 1, until=PAST), None), DEFERRED,
+         defer_verdict(316, "stale", task="t2", revision=1, state="open"))):
+    door(name, covers + "; nothing changes but the kept verdict", line_, before, v)
+
+DO_OVER = drawn_over(defer_line(317, "t2", 1, NOTE_D2, until=LATER2), "t2.1")
+door("defer-over-the-one-named", "a deferral drawn over the one that stands: applied, replacing it", DO_OVER, DEFERRED,
+     defer_verdict(317, "applied", task="t2", revision=1, state="open", outcome="t2.2", told="next-start"),
+     deferred_task(DF_T2_DEF, 4, APPLIED_AT, LATER2, NOTE_D2))
+for n, name, okey, how in ((318, "defer-day-come-named", "t1.1", "by its key"),
+                           (319, "defer-day-come-none-shown", None, "as none")):
+    door(name, "a deferral drawn over one whose day has come, named %s: that one is no decision any more, so applied"
+         % how, drawn_over(defer_line(n, "t1", 1), okey), CAME,
+         defer_verdict(n, "applied", task="t1", revision=1, state="open", outcome="t1.2", told="next-start"),
+         deferred_task(CAME_T1, 3, APPLIED_AT, LATER, ""), world=None)
+
+DO_KEPT = drawn_over(undefer_line(320, "t2"), "t2.1")
+DO_KEPT_V = defer_verdict(320, "applied", "undefer", task="t2", revision=1, state="open")
+DO_STORE = store(4, 3, [DF_T1, dict(DF_T2_DEF, deferred=None, updatedAt=at(3))],
+                 applied={**DEFERRED["applied"], **applied(DO_KEPT, "t2", at(3), DO_KEPT_V)})
+argv, stdin = act(DO_KEPT)
+case("undefer-named-twice", "an undefer that named its deferral, handed again once that is gone: the key is looked at "
+     "first, so the first verdict, and nothing changes", APPLIED_AT, argv, DO_STORE, DO_STORE,
+     jline(DO_KEPT_V) + "\n", stdin=stdin)
+argv, stdin = act(undefer_line(320, "t2"))
+case("undefer-named-key-reused", "the same undefer naming no deferral, under the same key: what a line names is part of "
+     "it, so another line: refused, key-reused", APPLIED_AT, argv, DO_STORE, DO_STORE,
+     jline(defer_verdict(320, "refused", "undefer", reason="key-reused")) + "\n", stdin=stdin)
+
+# What the door keeps, asked and not applied.
+KEPT_FILE = dict(on(321, "comment", "t1", text="see this", wake=None), files=[named(PROOF, "shot.png")])
+
+
+def not_kept(line_):
+    return {"v": 1, "key": line_["key"], "act": line_["act"], "verdict": "not-kept"}
+
+
+KEPT_LINES = [pressed(PR_DONE, "2026-11-27T16:09:00.000Z"), dict(PR_DONE, text="rotated twice"), KEPT_FILE,
+              dismiss_line(322, "t9", 1)]
+KEPT_SAID = [PR_DONE_V, says(300, "done", "refused", reason="key-reused"), not_kept(KEPT_FILE), not_kept(KEPT_LINES[3])]
+case("kept", "what the door keeps for four lines: the verdict first given to this line, whatever time it carries now; "
+     "key-reused for another line under that key; not-kept for one it has not met, whose file is not staged, and for "
+     "one of a task it does not hold. Nothing is applied, kept or sent", at(10), ["task", "kept"], PR_STORE, PR_STORE,
+     "".join(jline(v) + "\n" for v in KEPT_SAID), stdin="".join(jline(x) + "\n" for x in KEPT_LINES))
+KEPT_STALE = store(3, 3, [DF_T1, DF_T2], applied=applied(dismiss_line(123, "t1", 2), "t1", at(3), dismiss_verdict(
+    123, "stale", task="t1", revision=1, state="open")))
+case("kept-a-refusal", "a kept verdict that applied nothing (stale) is given like any other", at(10), ["task", "kept"],
+     KEPT_STALE, KEPT_STALE, jline(KEPT_STALE["applied"][key(123)]["verdict"]) + "\n",
+     stdin=jline(dismiss_line(123, "t1", 2)) + "\n")
+case("kept-no-store", "no store: not-kept, and none is made", at(10), ["task", "kept"], None, None,
+     jline(not_kept(KEPT_FILE)) + "\n", stdin=jline(KEPT_FILE) + "\n")
+case("kept-a-bad-line", "a line that is no line of the door's refuses the whole call, as the door does, and no line is "
+     "answered", at(10), ["task", "kept"], PR_STORE, PR_STORE, "", exit_=2,
+     stdin=jline(PR_DONE) + "\n" + jline(on(322, "undefer", "t1", revision=1)) + "\n",
+     stderr="sminos: task kept: line 2: a undefer line has no field revision\n")
+refused("kept-in-a-session", "sminos task kept inside a session: refused as the door is", at(10), ["task", "kept"],
+        PR_STORE, 3, "kept",
+        "this act is the human's, and an agent's session does not make it for them: the human acts from a terminal "
+        "that is no session, or from a surface (CLAUDE_CODE_SESSION_ID is set here). A session that has done a task's "
+        "act marks it done with: sminos task done <id> --note \"what was done\"", session=S1)
+
+# The readers over pressed acts: a deferral that stands and a dismissal later reopened, each `press` on its record.
+SP_DISMISS = pressed(dismiss_line(323, "t2", 1, "already merged"))
+SP_REOPEN = pressed(reopen_line(324, "t2", 1, REASON), "2026-11-27T16:12:00.000Z")
+SP_DEFER = pressed(drawn_over(defer_line(325, "t2", 2, NOTE_D), None), "2026-11-27T16:14:00.000Z")
+SP_T2 = press_on(dismissed(wrote(T2_NEW, at(1)), 3, at(4), "already merged"), "closed", "closings")
+SP_T2 = press_on(reopened(SP_T2, 4, at(5), REASON), "reopens", when="2026-11-27T16:12:00.000Z")
+SP_T2 = press_on(deferred_task(SP_T2, 5, at(6), LATER, NOTE_D), "deferred", "outcomes",
+                 when="2026-11-27T16:14:00.000Z")
+SP = store(5, 3, [wrote(T1_NEW, at(0)), SP_T2], applied={
+    **applied(SP_DISMISS, "t2", at(4), dismiss_verdict(323, "applied", task="t2", revision=1, state="done")),
+    **applied(SP_REOPEN, "t2", at(5), reopen_verdict(324, "applied", "t2", 2, "open")),
+    **applied(SP_DEFER, "t2", at(6), defer_verdict(325, "applied", task="t2", revision=2, state="open", outcome="t2.1",
+                                                   told="next-start"))})
+case("show-press", "show --json of a task dismissed, reopened and deferred by presses: `press` on the outcome, the "
+     "entry of closings, the reopen and the closing in its `was`, and the deferral that stands, whose `outcome` is the "
+     "key a defer or an undefer names it by; updatedAt the last step's", at(7), ["task", "show", "t2", "--json"], SP, SP,
+     jline({"v": 1, "set": SET_VERSION, "seq": 5, "task": read_as(SP_T2, SP_T2["deferred"])}) + "\n")
+
+
 # ------------------------------------------------------------------ examples: every value, every shape
 
 T3, T9 = tid("b3"), tid("b9")                                      # a thread that ended, a thread a /clear left
@@ -2140,16 +2390,17 @@ def every_value():
     # form 4 with its own `deferred`, its asker's thread running, so it is told now, for the live alone.
     n = len(combos) + 1
     dline = {"v": 1, "key": key(100 + n), "act": "defer", "task": "t%d" % n, "revision": 1, "text": "after the release",
-             "until": "2099-12-10", "wake": None}
+             "until": "2099-12-10", "wake": None, "press": {"at": PRESSED}}     # version 12: pressed, then applied
     applied_.update(applied(dline, "t%d" % n, at(3), {"v": 1, "key": key(100 + n), "act": "defer",
                                                        "verdict": "applied", "task": "t%d" % n, "revision": 1,
                                                        "state": "open", "outcome": "t%d.1" % n, "told": "now"}))
     o = dict(outcome("t%d.1" % n, 20 + n, "comment", at(3), 1, "after the release", False,
-                     send=dict(sent_live, project=PROJECT), form=4), deferred={"until": "2099-12-10"})
+                     send=dict(sent_live, project=PROJECT), form=4), deferred={"until": "2099-12-10"},
+             press={"at": PRESSED})
     tasks.append(task("t%d" % n, "needed", "Task %d" % n, n, at(0), project=PROJECT, askers=[in_t1], acts=1,
                       outcomes=[o], updatedAt=at(3),
                       deferred={"seq": 20 + n, "at": at(3), "until": "2099-12-10", "text": "after the release",
-                                "outcome": "t%d.1" % n}))
+                                "outcome": "t%d.1" % n, "press": {"at": PRESSED}}))
     # Version 9 (B8's §43): t14 marked done by another session (form 5, its outcome's `by` the closer, told now and
     # sent for the live alone); t15 marked done by its own session, then reopened by another (form 6), so its
     # `closings` hold a closing a reopen undid; t16 dismissed by the human. No door line made form 5 or 6: no verdict
@@ -2171,11 +2422,12 @@ def every_value():
                outcomes=[dict(outcome("t%d.1" % n, 21 + n, "comment", at(4), 2, "", False, form=6), by=closer)])
     n += 1
     dline = {"v": 1, "key": key(100 + n), "act": "dismiss", "task": "t%d" % n, "revision": 1,
-             "text": "already merged"}
+             "text": "already merged", "press": {"at": PRESSED}}
     applied_.update(applied(dline, "t%d" % n, at(4), {"v": 1, "key": key(100 + n), "act": "dismiss",
                                                        "verdict": "applied", "task": "t%d" % n, "revision": 1,
                                                        "state": "done"}))
-    gone = {"how": "done", "seq": 22 + n, "at": at(4), "text": "already merged", "dismissed": True}
+    gone = {"how": "done", "seq": 22 + n, "at": at(4), "text": "already merged", "dismissed": True,
+            "press": {"at": PRESSED}}
     tasks += [t14, t15, task("t%d" % n, "optional", "Task %d" % n, n, at(0), project=PROJECT, askers=[in_t1],
                              state="done", closed=gone, closings=[dict(gone)], updatedAt=at(4))]
     last["outcomes"][0]["retold"] = at(4)
@@ -2208,14 +2460,15 @@ T3_REOPENED = reopened(dict(task("t3", "optional", "Approve the invoice", 3, at(
 # is deferred until a day in 2099, the human's note on it, its outcome a comment's kind of form 4.
 T4_DEFERRED = deferred_task(wrote(task("t4", "needed", "Renew the domain", 6, at(3), project=PROJECT), at(3)), 7,
                             at(4), LATER, NOTE_D)
-T4_DEFERRED["outcomes"] = [dict(o, retold=None, files=[], by=None, delivery=None) for o in T4_DEFERRED["outcomes"]]
+T4_DEFERRED["outcomes"] = [dict(o, retold=None, files=[], by=None, delivery=None, press=None) for o in T4_DEFERRED["outcomes"]]
 # Version 9: every reader's task carries `closings` and every outcome `by`; t5 was marked done by another session.
 T5_CLOSER = {"thread": None, "session": S2, "alias": "relay-fix", "project": PROJECT}
 T5_SESSION_DONE = dict(task("t5", "needed", "Sign the release", 8, at(4), project=PROJECT), state="done", acts=1,
                        updatedAt=at(5), closed={"how": "done", "seq": 9, "at": at(5), "text": "signed it",
                                                 "by": T5_CLOSER},
                        outcomes=[dict(outcome("t5.1", 9, "done", at(5), 1, "signed it", False, form=5),
-                                      retold=None, files=[], deferred=None, by=T5_CLOSER, delivery=None)])
+                                      retold=None, files=[], deferred=None, by=T5_CLOSER, delivery=None,
+                                      press=None)])
 # Version 10 (B10's §53): every reader's outcome carries `delivery`; t6 holds five comments of the human, each told by
 # a notice that sminos answered `owed` but one, which woke its session at once, and each of the five states of what
 # became of it: delivered and not delivered by a receipt's word and time, woken by the sending's own answer, owed,
@@ -2227,13 +2480,14 @@ T6_SAID = [("the March one", "owed", {"state": "delivered", "at": at(8), "answer
            ("both", "owed", {"state": "unknown", "at": None, "answer": None})]
 T6_TOLD = task("t6", "needed", "Pick the account", 10, at(5), project=PROJECT, acts=5, updatedAt=at(7), comments=[
     {"n": n, "seq": 10 + n, "by": "human", "at": at(5 + n // 3), "text": text, "outcome": "t6.%d" % n, "files": [],
-     "links": []}
+     "links": [], "press": None}
     for n, (text, _, _) in enumerate(T6_SAID, 1)], outcomes=[
     dict(outcome("t6.%d" % n, 10 + n, "comment", at(5 + n // 3), 1, text, False, form=2,
                  send={"state": "sent", "how": "notice", "at": at(5 + n // 3), "session": S1, "agent": None,
                        "liveOnly": answer != "woken", "project": PROJECT, "answer": answer,
                        "event": {"writer": "testhost/human", "seq": 400 + n}}),
-         wake=answer == "woken", retold=None, files=[], deferred=None, by=None, delivery=d)
+         wake=answer == "woken", retold=None, files=[], deferred=None, by=None, delivery=d,
+         press=None)
     for n, (text, answer, d) in enumerate(T6_SAID, 1)])
 put("examples/list.json", dump({"v": 1, "set": SET_VERSION, "seq": 15, "tasks": [
     dict(wrote(T1_REV, at(2)), reopens=[], files=[], links=[], deferred=None, closings=[], project=PROJECT,
@@ -2251,9 +2505,9 @@ put("examples/list.json", dump({"v": 1, "set": SET_VERSION, "seq": 15, "tasks": 
 # A task with a file, an agent's comment with one, a human's comment of a file and no words (its files those of its
 # outcome, its stored text the board's own) and a done with a video: what the readers give a surface.
 SHOW_WORDLESS = dict(outcome("t1.1", 3, "comment", at(2), 1, "", False, form=3), retold=None,
-                     files=[rec(PROOF, "shot.png")], deferred=None, by=None, delivery=None)
+                     files=[rec(PROOF, "shot.png")], deferred=None, by=None, delivery=None, press=None)
 SHOW_DONE = dict(outcome("t1.2", 4, "done", at(3), 1, "rotated", False, form=3), retold=None,
-                 files=[rec(CLIP, "proof.mov")], deferred=None, by=None, delivery=None)
+                 files=[rec(CLIP, "proof.mov")], deferred=None, by=None, delivery=None, press=None)
 # Version 11: a task whose body links a file and an agent's comment that links another, each with its linked copy.
 put("examples/show.json", dump({"v": 1, "set": SET_VERSION, "seq": 4, "task": dict(
     task("t1", "needed", TITLE1, 1, at(0),
@@ -2262,16 +2516,18 @@ put("examples/show.json", dump({"v": 1, "set": SET_VERSION, "seq": 4, "task": di
          files=[rec(CONSOLE, "console.png")], links=[lrec(NOTES, "notes.md", at(0))],
          comments=[{"n": 1, "seq": 2, "by": {"session": S3, "alias": None, "agent": None}, "at": at(1),
                     "text": "the page after step 2, and [the log](run.log)", "outcome": None,
-                    "files": [rec(CONSOLE2, "console.png")], "links": [lrec(RUNLOG, "run.log", at(1))]},
+                    "files": [rec(CONSOLE2, "console.png")], "links": [lrec(RUNLOG, "run.log", at(1))], "press": None},
                    {"n": 2, "seq": 3, "by": "human", "at": at(2), "text": "(1 file)", "wordless": True,
-                    "outcome": "t1.1", "files": [rec(PROOF, "shot.png")], "links": []}],
+                    "outcome": "t1.1", "files": [rec(PROOF, "shot.png")], "links": [],
+                    "press": None}],
          closed={"how": "done", "seq": 4, "at": at(3), "text": "rotated"}, outcomes=[SHOW_WORDLESS, SHOW_DONE]),
     reopens=[], deferred=None, closings=[], project_name=None, target=TARGET_MAWS, updated=True)}))
 WAITING_TARGET = {T1: TARGET_RUNNING, T3: TARGET_ENDED, None: TARGET_MAWS}
 put("examples/waiting.json", dump({"v": 1, "set": SET_VERSION, "seq": EVERY["seq"], "waiting": [
     {"key": o["key"], "task": t["id"], "state": t["state"], "kind": o["kind"], "seq": o["seq"], "at": o["at"],
      "wake": o["wake"], "shown": o["shown"], "send": o["send"], "retold": o.get("retold"), "form": o["form"],
-     "deferred": o.get("deferred"), "by": o.get("by"), "target": WAITING_TARGET[t["askers"][0]["thread"]]}
+     "deferred": o.get("deferred"), "by": o.get("by"), "press": o.get("press"),
+     "target": WAITING_TARGET[t["askers"][0]["thread"]]}
     for t in EVERY["tasks"].values() for o in t["outcomes"] if o["shown"] is None]}))
 put("examples/lines.json", dump([DONE_LINE, DECLINE_LINE, COMMENT_LINE, SEEN_LINE, SHOWN_LINE, TELL1,
                                  dict(DONE_LINE, key=key(9), wake=True), dict(COMMENT_LINE, key=key(10), wake=False),
@@ -2279,7 +2535,11 @@ put("examples/lines.json", dump([DONE_LINE, DECLINE_LINE, COMMENT_LINE, SEEN_LIN
                                  dict(DECLINE_LINE, key=key(76), files=[named(CLIP, "why.mov")]),
                                  F_COMMENT_LINE, F_WORDLESS_LINE,
                                  dict(F_DONE_LINE, key=key(77), files=[named(PROOF, "a.png"), named(CLIP, "b.mov")]),
-                                 DEF1, DEF2, DEF4, UNDEF, DM1, DM2]))
+                                 DEF1, DEF2, DEF4, UNDEF, DM1, DM2,
+                                 # version 12: each of the human's lines pressed, and a deferral named
+                                 PR_DONE, PR_DECLINE, PR_COMMENT, pressed(F_COMMENT_LINE), PR_REOPEN, PR_DISMISS,
+                                 PR_DEFER, PR_UNDEFER, PR_SEEN, DO_OVER, drawn_over(undefer_line(312, "t2"), None)]))
+put("examples/kept.json", dump(KEPT_SAID + [DEF1_V, not_kept(TELL1)]))
 put("examples/stage.json", dump({"v": 1, "set": SET_VERSION, "file": {"id": CLIP["id"], "kind": "video/quicktime",
                                                                       "bytes": len(CLIP["data"])}}))
 # Lines the schema takes and the door refuses (exit 2, nothing applied): its two wire rules the subset cannot say.
@@ -2296,7 +2556,9 @@ REJECTED = [
     ("a done whose files name one name twice (version 7)", None, "files"),
     ("a defer whose until is a day the calendar does not have (version 8)", '"until":"2026-02-30"', "defer"),
     ("a defer whose revision is written with a fraction (version 8)", '"revision":2.0', "defer"),
-    ("a dismiss whose revision is written with a fraction (version 9)", '"revision":2.0', "dismiss")]
+    ("a dismiss whose revision is written with a fraction (version 9)", '"revision":2.0', "dismiss"),
+    ("a done pressed at a time the clock does not have (version 12)", "2026-11-27T25:00:00.000Z", "press"),
+    ("a done pressed on a day the calendar does not have (version 12)", "2026-02-30T09:00:00.000Z", "press")]
 
 
 def rejected():
@@ -2310,6 +2572,8 @@ def rejected():
         elif form == "files":
             text = ('{"v":1,"key":"%s","act":"done","task":"t1","revision":2,"text":"","wake":null,"files":'
                     '[{"id":"%s","name":"a.png"},{"id":"%s","name":"a.png"}]}' % (k, PROOF["id"], CLIP["id"]))
+        elif form == "press":
+            text = jline(dict(DONE_LINE, key=k, press={"at": field}))
         elif form == "seen":
             text = '{"v":1,"key":"%s","act":"seen","task":"t1","seq":2.0}' % k
         elif form == "comment":
@@ -2371,7 +2635,21 @@ put("examples/invalid.json", dump([
     {"why": "a dismiss with files", "home": "fixtures/revise/after",
      "line": jline(dict(dismiss_line(226, "t1", 2), files=[named(PROOF, "a.png")]))},
     {"why": "a dismiss with no revision", "home": "fixtures/revise/after",
-     "line": jline({k: v for k, v in dismiss_line(227, "t1", 2).items() if k != "revision"})}]))
+     "line": jline({k: v for k, v in dismiss_line(227, "t1", 2).items() if k != "revision"})}] + [
+    # Version 12: when a line was pressed, and the deferral it was drawn over.
+    {"why": why, "home": "fixtures/revise/after", "line": jline(dict(line_, key=key(330 + i), **more))}
+    for i, (why, line_, more) in enumerate((
+        ("a done whose press is a bare time", DONE_LINE, {"press": PRESSED}),
+        ("a done whose press is null", DONE_LINE, {"press": None}),
+        ("a done whose press has no at", DONE_LINE, {"press": {}}),
+        ("a done whose press has more than at", DONE_LINE, {"press": {"at": PRESSED, "proof": "x"}}),
+        ("a done pressed at a time with no milliseconds", DONE_LINE, {"press": {"at": "2026-11-27T16:07:30Z"}}),
+        ("a shown with a press", SHOWN_LINE, {"press": {"at": PRESSED}}),
+        ("a tell with a press", TELL1, {"press": {"at": PRESSED}}),
+        ("a done that names a deferral", DONE_LINE, {"deferral": None}),
+        ("a dismiss that names a deferral", DM1, {"deferral": "t1.1"}),
+        ("a defer whose deferral is no outcome's key", DEF1, {"deferral": "t2"}),
+        ("an undefer whose deferral is an object", UNDEF, {"deferral": {"outcome": "t2.1"}})))]))
 put("examples/verdicts.json", dump(
     [DONE_VERDICT, DECLINE_VERDICT, COMMENT_VERDICT, SEEN_VERDICT, SHOWN_VERDICT, TELL1_VERDICT, TELL2_VERDICT] +
     [dict(DONE_VERDICT, key=key(11 + i), told=t) for i, t in enumerate(TOLD)] +
@@ -2392,7 +2670,9 @@ put("examples/verdicts.json", dump(
     # Version 9: a dismiss's verdicts.
     [DM1_V, dismiss_verdict(123, "stale", task="t1", revision=1, state="open"),
      dismiss_verdict(124, "closed", task="t1", revision=2, state="declined"), dismiss_verdict(125, "unknown", task="t9"),
-     dismiss_verdict(120, "refused", reason="key-reused")]))
+     dismiss_verdict(120, "refused", reason="key-reused")] +
+    # Version 12: an undefer that names a deferral which does not stand.
+    [defer_verdict(310, "stale", "undefer", task="t2", revision=1, state="open")]))
 
 
 # ------------------------------------------------------------------ the texts (X6; §5), word for word
@@ -2846,7 +3126,7 @@ The first line is the keys of the outcomes `acted` names, in its order, which th
 
 for name, body in (("state", STATE_SCHEMA), ("act-line", LINE_SCHEMA), ("verdict", VERDICT_SCHEMA),
                    ("list", LIST_SCHEMA), ("show", SHOW_SCHEMA), ("waiting", WAITING_SCHEMA),
-                   ("stage", STAGE_SCHEMA)):
+                   ("stage", STAGE_SCHEMA), ("kept", KEPT_SCHEMA)):
     put("schema/%s.schema.json" % name, dump(body))
 
 put("README.md", """# The Task Board's published set
@@ -2858,7 +3138,8 @@ X6 of `docs/doperpowers/specs/2026-11-27-task-board-design.md`; its child B1's e
 `docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md`, §29 and §30; from version 8 its child B8's,
 `docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md`, §38 and §39, and from version 9 §43 and §44; from version
 10 its child B10's, `docs/doperpowers/plans/2026-12-06-task-board-b10-delivered.md`, §53; from version 11 its child
-B9's, `docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md`, §48 and §49). Every file here is
+B9's, `docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md`, §48 and §49; from version 12 the
+composite's own D4 and X1 to X3, for the hosted store's H6, this repository's #723). Every file here is
 written by
 `sminos/tests/tasks-contract.gen.py`, by hand from those documents, never by an implementation;
 `sminos/tests/test_tasks_contract.py` holds sminos to it. A change after the set is published is a ruling of the
@@ -2874,8 +3155,9 @@ composite's writer, and raises `version` in `MANIFEST.json`.
 | `schema/verdict.schema.json` | one verdict the door prints, and `applied[key].verdict` (§3) |
 | `schema/list.schema.json`, `show.schema.json`, `waiting.schema.json` | the readers' `--json` (§3) |
 | `schema/stage.schema.json` | what `sminos task stage` prints (version 7) |
+| `schema/kept.schema.json` | one line `sminos task kept` prints (version 12): a verdict, or `not-kept` |
 | `examples/state.json` | a store holding an outcome for each value of `send` and a verdict for each `told` |
-| `examples/lines.json`, `verdicts.json`, `list.json`, `show.json`, `waiting.json`, `stage.json` | one of each shape |
+| `examples/lines.json`, `verdicts.json`, `list.json`, `show.json`, `waiting.json`, `stage.json`, `kept.json` | one of each shape |
 | `examples/rejected.json` | lines the schema takes and the door refuses (exit 2, nothing applied), each as the JSON text sent, with the home it is sent to |
 | `examples/links.json` | the table of the writer's reading (version 11): `[{text, links: [{path, written, image}], why}]`, `links` every link the writer reads in `text`, in order |
 | `examples/invalid.json` | lines the schema refuses, and the door with them (exit 2, nothing applied), in the same shape |
@@ -3249,6 +3531,54 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   step whose replace fails for want of room is made once more with no linked copy, each link then not kept. A
   session's `done` note and `withdraw` reason copy nothing: `linked: a note carries no copy of <path>: a file the
   human should open goes in a comment`. The human's words link nothing.
+- **When an act was pressed** (version 12; the composite's D4). An act pressed where the task's machine cannot be
+  reached waits, for days at most, and is then handed to the door. Any of the human's lines (`done`, `decline`,
+  `comment`, `reopen`, `defer`, `undefer`, `dismiss`, and a surface's `seen`) may carry `press`, exactly
+  `{"at": "<time>"}`, the time it was pressed in the set's one form (`YYYY-MM-DDTHH:MM:SS.mmmZ`), a time the calendar
+  and the clock have (`examples/rejected.json`). A `shown` or a `tell` that holds one, or a `press` of any other
+  shape, refuses the whole call (exit 2).
+  - *It is no part of the line's digest*, which is taken over the line without it. The same line under its key with a
+    time, with none or with another time is one press: it is answered the first verdict and changes nothing, the time
+    first given kept. So is one a door of before version 12 applied with no time.
+  - *What the store keeps.* Each record the act makes keeps `press: {at}` beside its own `at`: the outcome and, with
+    it, the human's comment, the closing or the deferral; a reopen's record; a dismissal's closing and its entry of
+    `closings`. A line with no `press` leaves none. A time later than the step's own, another machine's clock running
+    ahead, is not believed: `press.at` is then the step's, so `press.at` is never after the `at` beside it. An
+    `undefer` and a `seen` make no record that names a time, so theirs is kept nowhere.
+  - *`at` stays the time the board recorded the act*, the step's, and so do `seq`, `updatedAt`, a sending's `since`
+    and the time under the key. Whatever orders or ends by a time reads those and never `press`: the history's order
+    (`seq`), the 30 days a closed task is kept and listed, the days an outcome that asked for a wake keeps its session,
+    whether a sending is overdue. A deferral's day is judged by the machine's date when the line is applied
+    (`until-past`), whenever it was pressed.
+  - *The act's time is `press.at` where there is one, else `at`*, and that is what a surface draws. The readers give
+    `press` on every outcome, every comment and every `waiting` row, null where there is none, and on a closing, an
+    entry of `closings`, a reopen and a deferral where they hold one. `sminos task show` and the text form of `waiting`
+    print the pressed time, with `(applied <time>)` after it where the two differ to the minute. The notices, the start
+    line and the ended line name no time.
+
+  A door before version 12 refuses a whole call that holds a line with `press` or `deferral` (exit 2): a machine sends
+  either only to a door whose reader says `set` 12 or more, and to an older one hands the line without its `press`.
+  An older sminos keeps the member in a store it writes, and reads the act at its `at`.
+- **The deferral a line was drawn over** (version 12). A deferral moves no revision, and an `undefer` names none, so
+  a line that waited could undo a deferral made since. A `defer` and an `undefer` may carry `deferral`: the key of the
+  outcome of the deferral the surface showed (a reader's task gives it, `deferred.outcome`), or null where the task
+  showed none. The door judges it in the act's own step, after the key, an unknown id, `closed` and a `defer`'s
+  revision, and before `until-past` and an undefer's `open`: `stale`, with the task's revision and state as they
+  stand, where the deferral that stands is not the one named, another or none, and nothing changes. A deferral whose
+  day has come is no decision any more: until another act takes its place it matches its own key and null alike, so a
+  `defer` naming either applies and an `undefer` naming either answers `open`. A line without the member is judged as
+  before version 12. It is part of the line and of its digest: the same act naming another deferral, or none, under
+  the same key is `key-reused`. A `stale` whose `revision` is the line's own is one the deferral decided.
+- **What the door keeps for a line** (version 12). `sminos task kept` reads lines as `sminos task act` does, at most
+  50, each checked alike, and prints one object a line, in their order: the verdict kept under the line's key where the
+  kept digest is the line's, as the door printed it; `refused`, `key-reused`, where it is another line's; and
+  `{"v":1,"key","act","verdict":"not-kept"}` where nothing is kept under the key. `not-kept` is no verdict: no store
+  holds it and the door never answers it. It applies nothing, keeps nothing, sends nothing, takes no lock and makes no
+  store; a file a line names is not looked for, so a surface that must fetch a press's files asks before it stages
+  them. Its exits are the door's: 0 when every line was answered, 2 for a line that is no line of the door's (nothing
+  is answered), 3 for a caller that is a session, 1 for a store that cannot be read or is of a newer version than the
+  door writes. An answer is of the store as it stood: a line handed to the door meanwhile is answered by the door, by
+  its key, all the same. A sminos before version 12 has no such verb (exit 2).
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
   start line with no part prints nothing after it.
 
@@ -3357,6 +3687,20 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   one; and `show --json` over a task and a comment with linked copies. `examples/state.json` and `show.json` hold
   linked copies. Every existing fixture's `before` and `after` are as they were; a reader's answer in one says
   `set` 11 and gives `links`. The store's `version` stays 1.
+- **12** (2026-12-22, the tasks gate of the hosted store's H6): an act pressed while its machine could not be reached. A
+  line's `press` on every act of the human's and on `seen`, outside the line's digest; `press` on an outcome, a human's
+  comment, a closing, an entry of `closings`, a reopen and a deferral, optional in the store; on the readers `press` on
+  every outcome, comment and `waiting` row, required, null where none, and optional on the others; `show` and `waiting`
+  print it. A `defer`'s and an `undefer`'s `deferral`, and an undefer's verdict `stale`. `sminos task kept` with
+  `schema/kept.schema.json` and `examples/kept.json`. `set` 12 (the schemas' `set` stays an integer of at least 7). No
+  notice, start line or ended line changes. New fixtures: a done, a decline, a comment, a reopen, a dismissal, a
+  deferral, an undefer and a `seen`, each pressed; a time ahead of the machine's clock; a day that came while its press
+  waited; the same line with a time, with another and with none; an undefer and a defer naming a deferral another has
+  replaced, one undone, none, and one whose day has come; an undefer that named its deferral twice, and one naming none
+  under its key; `kept` over four lines, over a refusal, with no store, with a line the door refuses and inside a
+  session; and `show --json` over pressed acts. `examples/state.json` holds a pressed deferral and a pressed dismissal;
+  `examples/invalid.json` and `rejected.json` lines with either member. Every existing fixture's `before` and `after`
+  are as they were; a reader's answer in one says `set` 12 and gives `press`. The store's `version` stays 1.
 
 ## Pinning
 
