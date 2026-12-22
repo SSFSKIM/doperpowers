@@ -75,6 +75,7 @@ from test_wake import wait_for  # noqa: E402
 import sminos_channels as channels  # noqa: E402
 import sminos_hublog as hublog  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 import channel_wire as wire  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "skills", "manager", "scripts"))
@@ -614,7 +615,7 @@ class Verb(Lead):
 
     def uploaded(self):
         """The channel-lead events a Link uploads under the channel's id."""
-        link = uplink.Link(dict(CRED, machine=sminos.host_name()), {}, transport=mock.Mock(number=1))
+        link = fed_link.link(dict(CRED, machine=sminos.host_name()), {})
         self.addCleanup(link.close)
         link.generation = 1
         link.log_lane = link.session_lane = Lane()
@@ -723,7 +724,7 @@ class LeadOf(Lead):
 
 class Post(Lead):
     def link(self, reach=False):
-        link = uplink.Link(dict(CRED, machine=sminos.host_name()), {}, transport=mock.Mock(number=1))
+        link = fed_link.link(dict(CRED, machine=sminos.host_name()), {})
         self.addCleanup(link.close)
         link.generation = 1
         link.log_lane = link.session_lane = Lane()
@@ -735,11 +736,10 @@ class Post(Lead):
         return link
 
     def ask_pass(self, link):
-        """One tick's passes as Link.tick runs them: the members the plane reads, the upload pass (an own post is
-        asked about only once it has gone up), then the words pass."""
+        """One react's passes: the members as the feed gives them, the upload pass (an own post is asked about only
+        once it has gone up), then the words pass."""
         sminos.forget_caches()
-        link.next_member_read = 0.0
-        link.members(time.monotonic())
+        fed_link.members(link)
         sminos.forget_caches()
         link.upload(link.logs[DESK])
         link.ask_words({})

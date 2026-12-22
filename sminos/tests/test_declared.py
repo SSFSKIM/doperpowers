@@ -39,6 +39,7 @@ import sminos_policy as policy  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_rpc as rpc  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 
 ORG, MACHINE, URL = "org-decl", "decl-mac", "http://127.0.0.1:9"
 CRED = {"org": ORG, "hub": URL, "machine": MACHINE, "key": None}
@@ -168,7 +169,7 @@ class Declared(unittest.TestCase):
         self.assertEqual(paths(machine["message"]["body"]["checkouts"]), [self.plain, self.plain2])
 
     def test_c_its_hello_holds_it(self):
-        link = uplink.Link(CRED, {}, transport=mock.Mock(number=1))
+        link = fed_link.link(CRED, {})
         self.addCleanup(link.close)
         link.generation = 1
         link.log_lane = link.session_lane = Lane()

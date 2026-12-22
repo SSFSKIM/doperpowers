@@ -45,6 +45,7 @@ import sminos  # noqa: E402
 import sminos_daemon as daemon  # noqa: E402
 import sminos_profile as profile  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 import endpoint_standin  # noqa: E402
 from rl10_identity import write_identity  # noqa: E402
 
@@ -140,36 +141,42 @@ class Home(unittest.TestCase):
 class IdleCost(Home):
     def link(self):
         cred = {"org": "org-1", "hub": "http://127.0.0.1:9", "machine": "testhost", "key": None}
-        link = uplink.Link(cred, {}, transport=mock.Mock(number=1))
+        link = fed_link.link(cred, {})
         self.addCleanup(link.close)
         link.generation = 1
         link.log_lane = link.session_lane = Lane()
         link.members_before = lambda project, sessions: True
+        fed_link.whole_pass(link, reconcile=False)   # its first pass, as after a welcome
         return link
 
-    def test_an_uplink_tick_with_no_nudge_reads_no_request(self):
+    @staticmethod
+    def react(link):
+        """The uplink's react once its feed has told what was written before it."""
+        fed_link.caught_up(link)
+        link.react()
+
+    def test_an_uplink_react_with_no_nudge_reads_no_request(self):
         link = self.link()
-        link.tick()
         paths = Paths()
         with paths.counting():
             for _ in range(5):
-                link.tick()
-        self.assertEqual(paths.about_profiles(), [], "an un-nudged tick never looks for a profile request")
+                self.react(link)
+        self.assertEqual(paths.about_profiles(), [], "an un-nudged react never looks for a profile request")
 
-    def test_a_nudged_uplink_tick_looks_once_and_takes_its_own_request(self):
+    def test_a_nudged_uplink_react_looks_once_and_takes_its_own_request(self):
         link = self.link()
-        link.tick()
         self.request("run")
         sminos.nudge_daemon()
         paths = Paths()
         with paths.counting():
-            link.tick()
-        self.assertEqual(paths.about_profiles(), [profile.request_path("uplink")], "one look, at its own request")
+            self.react(link)
+        # A nudge comes to the uplink as two touches (its poke, and daemon/nudge's write): a look at each.
+        self.assertEqual(set(paths.about_profiles()), {profile.request_path("uplink")}, "only at its own request")
         self.assertTrue(os.path.exists(profile.request_path("run")), "the other process's request is left")
         os.unlink(profile.request_path("run"))
         req = self.request("uplink")
         sminos.nudge_daemon()
-        link.tick()
+        self.react(link)
         self.assertFalse(os.path.exists(profile.request_path("uplink")), "taken")
         _, got = self.result("uplink", req)
         self.assertEqual(got["of"], "uplink")
