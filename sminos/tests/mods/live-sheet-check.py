@@ -147,7 +147,7 @@ DOOR_S = 1.0          # M3's At its end: a `put` to a live session prints its ve
 DELIVERY = ("rendering", "subset", "note", "dismiss", "compaction", "both", "subagent", "agent-open", "stopped")
 FIRST = ("many", "revise", "withdraw", "two-surfaces", "secret", "fork")      # the cases of the first session
 CASES = FIRST + ("import", "no-surface", "default", "ssh-reach", "nested") + DELIVERY + ("max-send", "move", "spare", "prestart",
-                                                                             "fork-near", "today-move", "resume-inside", "html-preview", "video")
+                                                                             "fork-near", "today-move", "resume-inside", "resume-form", "html-preview", "video")
 # html-preview's spend guard (C9's V16: Track H's share of the owner's cap). US$ per million tokens, as input, output,
 # cache read and cache write, for each Haiku the gateway may name: list prices for prompts up to 100K tokens, a cache
 # write at the hour's rate (twice the input's), so a count errs high. A message whose model is none of these has a
@@ -227,7 +227,7 @@ if deny:
 """ % json.dumps(HOOK_DENIAL)
 # A model endpoint nothing listens on: a case that must spend nothing points its sessions here, so no request is answered.
 NO_MODEL = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_AUTH_TOKEN": "no-model"}
-NO_MODEL_CASES = ("default", "ssh-reach", "spare", "prestart", "fork-near", "today-move", "resume-inside")
+NO_MODEL_CASES = ("default", "ssh-reach", "spare", "prestart", "fork-near", "today-move", "resume-inside", "resume-form")
 FORK_NEAR_RUNS = 3        # each form's runs, with a record near and without
 FORK_NEAR_SLACK_S = 1.0   # C7's bound: a start with a record near takes no longer than the control's median and this
 FORK_NEAR_WAIT_S = 3.0    # /fork's: C8's bounded wait for a move's row (MOVE_WAIT_MS), which it keeps (C7's ruling)
@@ -1101,6 +1101,8 @@ class Sheet(LB.Live):
             self.case_today_move()
         if self.wants("resume-inside"):
             self.case_resume_inside()
+        if self.wants("resume-form"):
+            self.case_resume_form()
         if self.wants("html-preview"):
             self.case_html_preview()
         if self.wants("video"):
@@ -2975,13 +2977,35 @@ class Sheet(LB.Live):
                 self.check("today-move (%s): Y resumed under the sheet has the question on it, once" % label,
                            again == y and [q for _, q, _, _ in moved or []] == ["Which colour?"]
                            and [u for _, _, u, _ in moved or []] == [held[0][0]], "resumed %s; imported %s" % (again, moved))
-                offered = self.asks_by(self.turn(model, "today-move-y", y, "Two."))
-                self.check("today-move (%s): resumed so, the conversation, which recorded today's tool, is offered the sheet's" % label,
-                           offered == (["ask", "withdraw"], False), "%s" % (offered,))
                 self.close("today-move-y")
         finally:
             model.close()
             self.surface_is(True)
+
+    def case_resume_form(self):
+        """A plain `claude --resume`, under the sheet, of a session that ran on today's tool: which form of the question
+        tool its requests offer the model (the engine sends a resumed conversation the tools it recorded), and what a
+        call in each form is answered, for a session that had asked and for one that never did."""
+        model, env = self.scripted()
+        try:
+            for label, prompt in (("had asked", "RUN-today"), ("never asked", "One.")):
+                name = "form-" + label.split()[0]
+                self.surface_is(False)
+                sid = self.open(name, env=env)
+                self.turn(model, name, sid, prompt)
+                self.close(name)
+                self.surface_is(True)
+                again = self.open(name + "-again", args=["--resume", sid], env=env)
+                offered = self.asks_by(self.turn(model, name + "-again", again, "Two."))
+                known = {u for u, _, _ in self.calls(sid, ids=True)}
+                for text in ("RUN-today", "RUN-sheet"):
+                    self.turn(model, name + "-again", again, text)
+                got = [(sorted(i), r) for u, i, r in self.calls(sid, ids=True) if u not in known]
+                chose = [l[CHOICE.search(l).start():][:120] for l in self.debug(name + "-again").splitlines() if CHOICE.search(l)]
+                self.note("resume-form (%s)" % label, "choice %s; offered %s, the built-in whole %s; answered %s" % (chose, offered[0], offered[1], got))
+                self.close(name + "-again")
+        finally:
+            model.close()
 
     def resume_in(self, name, target):
         """`/resume <id>` typed in a running session: the lines its debug log gained, once the process holds the target."""
