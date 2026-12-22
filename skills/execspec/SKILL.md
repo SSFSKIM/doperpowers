@@ -65,7 +65,7 @@ Write the spec early, before the goal and the reasons behind the plan live only 
 
 Tell your human partner the goal and end state as you understand them, with the spec's path; those are theirs to correct. The roadmap is yours to revise as the work teaches. When the work is already authorized, start on it while they read. The architectural review of step 3 applies once the spec binds architecture; a roadmap alone does not need it.
 
-Then work from the roadmap. Build a well-scoped item directly, and give one whose design is settled but warrants its own spec, or its own children (doperpowers:decomposing), that document, linked from the roadmap. When an attempt finishes, take the next one that bears on the end state: the work is done when the end state is reached, not when the current assignments run out. When the roadmap holds more standing parallel work than one agent can own, organize a team ([references/orchestrating-teams.md](references/orchestrating-teams.md)).
+Then work from the roadmap. Build a well-scoped item directly, in an isolated workspace and with the branch review step 4 describes (the roadmap itself stays open), and give one whose design is settled but warrants its own spec, or its own children (doperpowers:decomposing), that document, linked from the roadmap. When an attempt finishes, take the next one that bears on the end state: the work is done when the end state is reached, not when the current assignments run out. When the roadmap holds more standing parallel work than one agent can own, organize a team ([references/orchestrating-teams.md](references/orchestrating-teams.md)).
 
 ## Revising a spec
 

@@ -25,6 +25,9 @@ in whatever form:
   `[binding — <joint-view reason>]`, and contracts with an id and an owner.
   State the exact shape where it is settled; otherwise name the child that
   will settle it. Unmarked text is advisory.
+- **How children are verified:** the `doperpowers:review-code` rung a child's
+  branch gets, a default with any exceptions. A `direct` child has no other
+  document to name it.
 - **Where each child stands:** not started and what it waits for, in flight,
   landed, or parked; the composite's commit when it was dispatched
   (`Base SHA`, or `pre-cut` if it landed before the composite existed), which
@@ -56,7 +59,9 @@ in whatever form:
 
 - *Inline*, when the joint design is what the children need to read together.
 - *A linked architecture spec*, when it is long and most children need only
-  part of it: each child names the parts it inherits.
+  part of it: each child names the parts it inherits. Binding decisions stay
+  in the composite, since the lineage check reads only this file's history;
+  the link carries their reasoning and the advisory design.
 - *An interface ledger beside the composite*, when parallel children extend
   one contract before landing.
 
