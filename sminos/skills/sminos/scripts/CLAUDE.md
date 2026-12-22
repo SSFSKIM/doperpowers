@@ -20,6 +20,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_codes.py` — canonical JSON and base64url, byte for byte as the desk writes them.
 - `sminos_control.py` — the control verbs (steer, interrupt, decide, answer, …) and a delivery's last hop.
 - `sminos_fork.py` — forks of a session (btw, fork agent, headless) and find's fresh model call; no verb.
+- `sminos_handoff.py` — delivery across a background fork: the journal’s transfer and the evidence of a push the job missed. A carried event’s local delivery position (`sminos.position`) is not its log writer: the signed event and the address named in outcomes stay as written.
 - `sminos_holder.py` — the bridge child's gate client on MAWS lane B's holder socket, relaying to the mod.
 - `sminos_holder_deliveries.py` — per-process gate/legacy mode and durable delivery receipts.
 - `sminos_hub.py` — `hub` verbs: this machine's org identity as its endpoint gave it.

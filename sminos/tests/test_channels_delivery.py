@@ -431,6 +431,40 @@ class HandOff(Channel):
         self.reconcile()
         return job, jreceived
 
+    def test_the_threads_record_can_recover_a_settled_enqueue_without_rewinding(self):
+        tid, old, proc, received = self.live_member()
+        job = str(uuidlib.uuid4())
+        self.handoff_transcript(old, job)
+        path = sminos.transcript_now(old)
+        with open(path, "a") as f:
+            f.write(json.dumps(dict(type="continued-in", continuedInSessionId=job, timestamp=sminos.now(ms=True))) + "\n")
+            e = self.message((old, tid), text="queued")
+            f.write(json.dumps(dict(type="queue-operation", operation="enqueue", timestamp=sminos.now(ms=True))) + "\n")
+        sminos.delivered_settle(self.chan(DESK), tid, W1, e["seq"])
+        _, jp = self.session(kind="bg", sid=job, name="job")
+        box = self.inbox(job, jp, "j")
+        self.end(proc)
+        self.reconcile()
+        self.deliver()
+        self.deliver()
+        self.assertEqual(len(self.got(box, "queued")), 1)
+        self.assertEqual(self.settled(tid, W1), e["seq"])
+
+    def test_a_live_broadcast_during_the_fork_waits_for_the_jobs_inbox(self):
+        tid, old, proc, received = self.live_member()
+        job = str(uuidlib.uuid4())
+        self.handoff_transcript(old, job)
+        self.message((old, tid), text="overlap", wake=True)
+        self.deliver()
+        self.assertEqual(self.got(received, "overlap"), [])
+        _, jp = self.session(kind="bg", sid=job, name="job")
+        box = self.inbox(job, jp, "j")
+        self.end(proc)
+        self.reconcile()
+        self.deliver()
+        self.deliver()
+        self.assertEqual(len(self.got(box, "overlap")), 1)
+
     def test_d6_a_message_pushed_to_a_live_member_is_settled_in_the_threads_record_and_in_no_sessions(self):
         tid, old, oproc, received = self.live_member()
         a = self.message((old, tid), text="before")

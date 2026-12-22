@@ -592,7 +592,7 @@ class Deliveries:
             for e, outcome in result.get("outcomes", ()):
                 if isinstance(outcome, str) and outcome.startswith("failed"):
                     self.stats["failed"] += 1
-                    self.fail_at[(job.key, e["writer"], e["seq"])] = now
+                    self.fail_at[(job.key, sminos.position(e), e["seq"])] = now
                     retry = now + loop.interval
             self.prune(job)
             if result.get("paced"):
@@ -617,6 +617,8 @@ class Deliveries:
                     loop.at(due, ("turn", project.id, LOG))
             # Clean only when nothing is left owed: a failed push keeps its own paced retry (above), and what
             # waits on a dependency is asked again at the scope's pace, at a nudge, and by every pass.
+            if result.get("handoff"):
+                loop.unclean(("project", project.id), FULL)   # the job may have joined before continued-in
             if result.get("pending") or retry is not None:
                 loop.unclean(scope)
             else:
@@ -1871,6 +1873,12 @@ class Loop:
                         self.logs.sync(p)
                         view = self.members.drawn(p, self.inputs.seats)
                     D.notice_former_writers(p, view, record)
+            elif kind == LOG:
+                # A late import or stale sender moves no membership row, so
+                # no full reconciliation is otherwise due for this write.
+                for sid in set(view.events.lineage()[0].values()):
+                    row = view.info.get(sid) or {}
+                    sminos.forward_late(p, view.events, sid, row.get("joined"), row.get("latest") or {})
             if kind in (FULL, STATE) and D.shared(p):
                 out["published"] += D.publish_state(p, view, record, hold=self.state_hold)
                 if kind == FULL:
@@ -2044,7 +2052,7 @@ class Loop:
         whole backlog was held and whose reads stand is passed by). `present`
         gets each recipient key looked at. Whether all were handed over."""
         D = self.D
-        to = sminos.addressees(view.events)
+        to = sminos.delivery_addressees(p, view.events)
         present = set() if present is None else present
         for m in members:
             if not (m.local and m.session) or m.session not in to:

@@ -4025,11 +4025,15 @@ def owed(d, events, record=None):
         if record is None:
             return None
     out = []
+    recovered = sminos.carried_entries(record)
     for e in addressed_threads(events).get(d.thread, ()):
         if (e.get("thread") == d.thread and not sminos.agent_target(e, d.thread)) or not _past(e, d.boundary):
             continue
         w = sminos._delivery(record, e["writer"])
-        if e["seq"] > w["settled"] and e["seq"] not in w.get("revoked", ()):
+        source = recovered.get((e["writer"], e["seq"]))
+        if source:
+            out.append(sminos.CarriedEvent(e, source, record))
+        elif e["seq"] > w["settled"] and e["seq"] not in w.get("revoked", ()):
             out.append(e)
     return out
 
@@ -4237,7 +4241,7 @@ def deliver(channel, left=None, paced=None, failed=None):
             if left is not None:
                 left.append(t["thread"])
             continue
-        heads = [(t["thread"], e["writer"], e["seq"]) for e, x in result.get("outcomes", ())
+        heads = [(t["thread"], sminos.position(e), e["seq"]) for e, x in result.get("outcomes", ())
                  if isinstance(x, str) and x.startswith("failed")]
         if failed is not None:
             failed.extend(heads)

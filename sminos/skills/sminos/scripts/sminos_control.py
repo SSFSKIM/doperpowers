@@ -98,7 +98,7 @@ def deliver(session, project, event, text, thread=None, fallback=True):
     (`#` is in no project's or channel's id). `fallback`: whether a refused
     text goes on as an inbox frame, as the warning says (a reply's does not)."""
     scope = project if thread is None else "%s#%s" % (project, thread)
-    body = {"op": "deliver", "key": {"project": scope, "writer": event["writer"], "seq": event["seq"]}, "text": text}
+    body = {"op": "deliver", "key": {"project": scope, "writer": S.position(event), "seq": event["seq"]}, "text": text}
     try:
         r = post_command(B.endpoint(session), body)
     except Unanswered as e:
@@ -255,6 +255,14 @@ def push_live(peer, session, text, event=None, project=None, words=None, marker=
     elif said is not None:
         text = "%s\n\n%s" % (text.rstrip("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"), said)
     _routes(peer, session, text, event, project, words, marker, **({} if thread is None else {"thread": thread}))
+    # The fork can land inside the write itself. Do not publish a success
+    # for an enqueue on the wrong side of it. The project carry will check
+    # both conversations; a channel keeps the very same obligation.
+    if event is not None and not S.reply_event(event) and not S.agent_of(event, session) \
+            and (job := S.continued_in(session)):
+        if thread is None or not any(S.sibling_module("sminos_handoff").in_fork(project, sid, event)
+                                     for sid in (session, job)):
+            raise S.PushHeld("session %s went on in a background job during delivery" % session[:8])
     if line is not None:
         S.wake_line_pushed(line[0], session, line[1])
 

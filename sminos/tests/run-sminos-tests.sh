@@ -425,6 +425,8 @@ run_suites_a() {
     fail "list --spawned: the threads a session spawned, and its last exchange with each (test_list_spawned.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_view_race.py"; then pass "a view holds what another process joined during its reconciliation (test_view_race.py)"; else
     fail "a view holds what another process joined during its reconciliation (test_view_race.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_background_handoff.py"; then pass "message delivery through a background hand-off"; else
+    fail "message delivery through a background hand-off"; fi
   if python3 -B "$SCRIPT_DIR/test_threads.py"; then pass "every member a thread: its record, the stamp, the reader rule, the journal (test_threads.py)"; else
     fail "every member a thread: its record, the stamp, the reader rule, the journal (test_threads.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_threads_stopped.py"; then pass "a closed session stays: stopped, held, its sender told, a /clear (test_threads_stopped.py)"; else

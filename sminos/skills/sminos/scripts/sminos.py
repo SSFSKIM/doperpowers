@@ -213,6 +213,7 @@ Exit codes: 0 ok, 1 harness/runtime failure, 2 usage error, 3 held recipient
 
 import argparse
 import calendar
+import collections
 import datetime
 import contextlib
 import fcntl
@@ -4668,6 +4669,51 @@ def delivered_entries(d):
     return out
 
 
+# A moved obligation has its own local delivery position. A signed event (including
+# its writer and recipients) is never rewritten. Only this process's selection can
+# attach the local slot: no field a sender writes is trusted to redirect a message.
+class CarriedEvent(dict):
+    def __init__(self, event, source, record):
+        super().__init__(event)
+        self.source = source
+        self.recovered = carry_slot(source, event, recovered=True) in record
+        self.slot = carry_slot(source, event, self.recovered)
+
+
+def carry_slot(source, e, recovered=False):
+    return "%s:%s:%s:%s" % ("!retry" if recovered else "!carry", source, e["seq"], e["writer"])
+
+
+def carried_address(key, seq):
+    """(addressed session, writer) for one local slot, else None."""
+    if key.startswith(("!carry:", "!retry:")):
+        parts = key.split(":", 3)
+        if len(parts) == 4 and UUID_RE.fullmatch(parts[1]) and parts[2] == str(seq):
+            return parts[1], parts[3]
+    return None
+
+
+def position(e):
+    """The writer key for local delivery state only, never a log or wire identity."""
+    return getattr(e, "slot", e["writer"])
+
+
+def recipient(e, session):
+    """The address the sender knows, which outcomes and notice receipts must name."""
+    return getattr(e, "source", session)
+
+
+def carried_entries(record):
+    """{(writer, seq): original session} still owed here. A slot has the
+    ordinary shape, pending until settled; an old reader round-trips it."""
+    out = {}
+    for k, entry in record.items():
+        seq = entry.get("pending")
+        if seq is not None and (addr := carried_address(k, seq)):
+            out[addr[1], seq] = addr[0]
+    return out
+
+
 def _delivery(record, writer):
     return record.get(writer) or {"settled": 0, "pending": None, "attempts": 0}
 
@@ -5011,9 +5057,8 @@ def stale_hold(record, session, e):
     """Whether `e` was decided held for a thread the session no longer fills
     (it went on in a job, or the thread ended and the id is another
     thread's now): that obligation is not this thread's, and its text is
-    pushed to no process of another thread (settled `recorded`, as the
-    continuation rule settles what a session handed off was owed)."""
-    thread = _delivery(record, e["writer"]).get("held", {}).get(e["seq"])
+    pushed to no process of another thread (settled `recorded`)."""
+    thread = _delivery(record, position(e)).get("held", {}).get(e["seq"])
     if thread is None:
         return False
     now = threads_module().stamp(session)
@@ -5029,7 +5074,7 @@ def held_unreadable(record, e):
     session), so it stays owed, held `unknown` for that thread, and is
     pushed nothing, asked about nothing and counted nothing until the
     record reads again."""
-    thread = _delivery(record, e["writer"]).get("held", {}).get(e["seq"])
+    thread = _delivery(record, position(e)).get("held", {}).get(e["seq"])
     return thread if thread and threads_module().unreadable(thread) else ""
 
 
@@ -5057,7 +5102,7 @@ def held_record(project, session, alias, sender, via, text, msg_id, thread):
         e = record_message(project, session, alias, sender, via, text, msg_id, deliver=False)
         if isinstance(e, WaitingSend):
             return e, "queued"
-        delivered_held(project, session, e["writer"], e["seq"], thread)
+        delivered_held(project, session, position(e), e["seq"], thread)
         return e, "held" if threads_module().stamp(session) == thread else "stale"
 
 
@@ -5079,12 +5124,12 @@ def held_decided(project, session, e, outcome, owing=None):
         record = _writable(project, owing.thread)
         if hold_why(outcome):
             if not e.get("wake"):
-                delivered_held(project, owing.thread, e["writer"], e["seq"], owing.thread)
+                delivered_held(project, owing.thread, position(e), e["seq"], owing.thread)
             return outcome
         return held_owed(project, session, record, e, outcome, owing)
     record = delivered_load(project, session)
     if hold_why(outcome):
-        delivered_held(project, session, e["writer"], e["seq"], getattr(outcome, "thread", None))
+        delivered_held(project, session, position(e), e["seq"], getattr(outcome, "thread", None))
         return outcome
     return held_owed(project, session, record, e, outcome)
 
@@ -5103,14 +5148,14 @@ def held_owed(project, session, record, e, outcome, owing=None):
     project, and an event for the live alone is never held (held_decided),
     whatever mark an earlier build left on it."""
     if owing is not None:
-        if e.get("wake") or e["seq"] not in _delivery(record, e["writer"]).get("held", {}):
+        if e.get("wake") or e["seq"] not in _delivery(record, position(e)).get("held", {}):
             return outcome
         if outcome != "recorded" and not outcome.startswith("failed"):
             return outcome
         if not thread_owed(session) or latest_membership(own_membership(owing.project, session)) != "joined":
             return outcome
         return "held:not pushed to its process yet (%s)" % outcome
-    if e["seq"] not in _delivery(record, e["writer"]).get("held", {}) or stale_hold(record, session, e):
+    if e["seq"] not in _delivery(record, position(e)).get("held", {}) or stale_hold(record, session, e):
         return outcome
     if outcome != "recorded" and not outcome.startswith("failed"):
         return outcome
@@ -5140,9 +5185,12 @@ def delivered_revoke(project, session_uuid, writer, seq):
     if seq in w.get("revoked", ()):
         return True
     e = {"writer": writer, "seq": seq}
+    addressed = session_uuid
+    if (addr := carried_address(writer, seq)):
+        addressed, e["writer"] = addr
     outcomes = sibling_module("sminos_outcomes")
     if sibling_module("sminos_policy").outside_origin(e) \
-            and not outcomes.record(project, e, session_uuid, outcomes.REFUSED_REVOKED, None):
+            and not outcomes.record(project, e, addressed, outcomes.REFUSED_REVOKED, None):
         return False
     revoked = list(w.get("revoked", ())) + [seq]
     if w["pending"] == seq:
@@ -5170,12 +5218,12 @@ def revoke_owed(project, member, revoked):
     marked = []
     with flocked(project_path(project, "delivered", reader_key(session) + ".lock")):
         record = delivered_load(project, session)
-        for e in _owed(log_read(project, to_session=session), session, record):
-            noted = _delivery(record, e["writer"]).get("pushed")
+        for e in _owed(log_read(project), session, record):
+            noted = _delivery(record, position(e)).get("pushed")
             if not rl10.event_revoked(e, revoked) or (noted and noted[0] == e["seq"]) \
                     or holder_module().handed(project.id, session, e) is not False:
                 continue
-            if delivered_revoke(project, session, e["writer"], e["seq"]):
+            if delivered_revoke(project, session, position(e), e["seq"]):
                 notice_receipt(project, session, e, sibling_module("sminos_outcomes").REFUSED_REVOKED)
                 holder_module().settled(project.id, session, e)
                 marked.append(e)
@@ -5280,6 +5328,7 @@ def notice_receipt(project, session, e, outcome, at=None, owing=None):
         return
     try:
         word = outcome() if callable(outcome) else outcome
+        session = recipient(e, session)
         path = project_path(project, "delivered", reader_key(session) + ".notices.json")
         try:
             notices = _receipts_of(json_at(path))
@@ -5359,7 +5408,11 @@ def notice_debt(project_id, session, writer, seq, memo=None):
             return None
         w = view["record"].get(writer) if view["record"] is not _NO_RECORD else None
         if w and (seq <= w["settled"] or seq in w.get("revoked", ())):
-            return "settled"
+            if "moved" not in view:
+                t = threads_module().thread_of(session)
+                view["moved"] = carried_entries(delivered_load_strict(view["project"], t["current"])) \
+                    if t and t["current"] and t["current"] != session else {}
+            return "owed" if view["moved"].get((writer, seq)) == session else "settled"
         if "local" not in view:
             m = member_row(view["project"], view["session"])
             view["local"] = m is not None and m.local
@@ -6363,6 +6416,9 @@ def positions_to(project, session):
     out = {}
     for e in log_read(project, to_session=session):
         out[e["writer"]] = max(out.get(e["writer"], 0), int(e["seq"]))
+    for key, entry in delivered_load(project, session).items():
+        if entry.get("pending") and carried_address(key, entry["pending"]):
+            out[key] = entry["pending"]
     return out
 
 
@@ -6590,6 +6646,8 @@ def _reconcile(project, events, local, by_session, all_seats=None, memberships=N
     # stopped thread, which no reconciliation retires (M3); the lane is asked of no other.
     stopped = {t["current"] for t in human if t["current"] and not threads.record_ended(t) and not t.get("pending")}
     for sid, e in joined.items():
+        if latest[sid] == "retired" and sid not in busy:
+            forward_late(project, events, sid, e, effect[sid])
         if latest[sid] != "joined" or sid in local or sid in busy or not is_self(str(e.get("machine") or ""), sid):
             continue
         seat = by_session.get(sid)
@@ -6616,6 +6674,16 @@ def _reconcile(project, events, local, by_session, all_seats=None, memberships=N
     # internal fork's, for none.
     own = (os.environ.get("CLAUDE_CODE_SESSION_ID")
            if os.environ.get(MEMBER_MARK) and not os.environ.get("SMNS_INTERNAL") else None)
+    # A job can join before the engine writes its predecessor's marker.
+    # Its first join already tried predecessor(); don't wait for the old
+    # process to exit to notice the other order.
+    for sid, ev in local.items():
+        peer = ev.get("peer") or {}
+        if sid not in busy and latest.get(sid) == "joined" and peer.get("kind") == "interactive" \
+                and (job := continued_in(sid)) and latest.get(job) == "joined" and job not in busy \
+                and not any(x.get("reason") == "continued" and x.get("to") == job for x in _own_events(project, sid)):
+            out += hand_off(project, sid, job, peer)
+            busy.update((sid, job))
     for sid, ev in local.items():
         seat, peer = by_session.get(sid), ev.get("peer")
         if sid in busy:
@@ -7720,6 +7788,17 @@ def predecessor(project, session):
 _HANDOFF_REFUSED = set()   # (old, new) whose absorption this process refused (hand_off): said once, never retried
 
 
+def forward_late(project, events, sid, joined, last):
+    """What arrived addressed to a former id after the carry. Look only
+    while the local retirement stands; transfer rechecks it under lock."""
+    if last.get("reason") != "continued" or not UUID_RE.fullmatch(str(last.get("to") or "")) \
+            or not is_self(str((joined or {}).get("machine") or ""), sid):
+        return
+    mine = addressees(events).get(sid, ())
+    if mine and _owed(mine, sid, delivered_load(project, sid)):
+        sibling_module("sminos_handoff").transfer(project, sid, last["to"], last.get("thread"), end=last)
+
+
 def hand_off(project, old, new, old_peer=None):
     """Record that the member `old` stood for continues in session `new`
     (continued_in), and return the events appended. The continuation is
@@ -7826,11 +7905,7 @@ def hand_off(project, old, new, old_peer=None):
     try:
         out = thread_transition(project, thread["thread"], "absorb" if other_id else "advance",
                                 owed + [{"kind": "joined", "session": new, **joined}], fields=fields, guard=guard,
-                                other=other_id, carry=[old, new], absorbs=True, lock_until=_RECORD_DEADLINE,
-                                # What is owed to the session left (held for it included) is settled as it goes
-                                # on in the job, and stays in the log, pushed to neither: a later reuse of the
-                                # id, as a thread of its own, is pushed none of it.
-                                settle=old)
+                                other=other_id, carry=[old, new], absorbs=True, lock_until=_RECORD_DEADLINE)
     except LockBusy:
         deferred("the hand-off of %s to %s: a lock" % (old[:8], new[:8]))
         return []
@@ -7905,7 +7980,9 @@ def carry_hand_offs(project, entry):
         # frontier's second review, C2), and nothing is published there (ensure_record).
         ensure_record(project, new, former=[old])
         return carried(project, old, new)
-    return carry_hand_off(project, old, new) and carried(project, old, new)
+    thread = next((e.get("thread") for e in entry["events"] if e["kind"] == "joined"), None)
+    return (carry_hand_off(project, old, new) and carried(project, old, new)
+            and sibling_module("sminos_handoff").transfer(project, old, new, thread))
 
 
 def carried(project, old, new):
@@ -7934,6 +8011,8 @@ def hand_off_untracked(project, old, new, old_peer=None):
         return latest_membership(evs) == "joined"
 
     carry_hand_off(project, old, new)
+    if not sibling_module("sminos_handoff").transfer(project, old, new):
+        return []
     out = []
     seat = next((s for s in seats() if s["current"] == old and (p := seat_project(s)) and p.id == project.id), None)
     if seat:
@@ -8816,12 +8895,17 @@ def _owed(events, session, record):
     # its own (agent_of) or is the outcome of a SpawnThread request (SPAWN_MARK).
     # An event marked revoked (delivered_revoke) is owed no more.
     out = []
+    moved = carried_entries(record)
     for e in events:
+        source = moved.get((e["writer"], e["seq"]))
+        if source and addressed_to(e, source):
+            out.append(CarriedEvent(e, source, record))
+            continue
         if e["writer"].startswith("legacy/") or (writer_session(e["writer"]) == session
                                                  and not agent_of(e, session) and not e.get(SPAWN_MARK)) \
                 or not addressed_to(e, session):
             continue
-        w = _delivery(record, e["writer"])
+        w = _delivery(record, position(e))
         if e["seq"] > w["settled"] and e["seq"] not in w.get("revoked", ()):
             out.append(e)
     return out
@@ -8838,6 +8922,29 @@ def _owed_kept(events, to, session, record):
     if held is None or held[0] != record:
         held = kept[session] = (record, _owed(to.get(session, ()), session, record))
     return held[1]
+
+
+def delivery_addressees(project, events):
+    """addressees with the local obligations transferred to jobs. The
+    projection selects these by their original offsets (Delivery.owed);
+    the CLI uses the original addressee's share of the same merged log."""
+    to = addressees(events)
+    extra = {}
+    for sid in _lineage_index(events)[0]:
+        record = delivered_load(project, sid)
+        moved = carried_entries(record)
+        if not moved:
+            continue
+        if hasattr(events, "for_delivery"):
+            found = events.for_delivery(sid).owed(sid, record)
+            if found is not None:
+                extra[sid] = _owed(found, sid, record)
+                continue
+        mine = list(to.get(sid, ()))
+        for source in set(moved.values()):
+            mine.extend(e for e in to.get(source, ()) if moved.get((e["writer"], e["seq"])) == source)
+        extra[sid] = _owed(sorted(mine, key=lambda e: (e["writer"], e["seq"])), sid, record)
+    return collections.ChainMap(extra, to) if extra else to
 
 
 def addressees(events):
@@ -8872,7 +8979,7 @@ def owed(project, member):
     session = member.session
     if not session:
         return []
-    return _owed(log_read(project, to_session=session), session, delivered_load(project, session))
+    return _owed(log_read(project), session, delivered_load(project, session))
 
 
 def nudge_daemon(project=None):
@@ -9365,9 +9472,14 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
         try:
             for writer, queue in streams.items():
                 outside = policy.outside_origin({"writer": writer}) if o is None else False
-                noted = _delivery(record, writer).get("pushed")
                 for i, e in enumerate(queue):
-                    if i == 0 and paced is not None and paced(writer, _delivery(record, writer), e):
+                    entry = _delivery(record, position(e))
+                    noted = entry.get("pushed")
+                    if continued_in(session):
+                        result["handoff"] = True
+                        result["pending"] += len(queue) - i
+                        break
+                    if i == 0 and paced is not None and paced(position(e), entry, e):
                         # A failed push not due again (`paced`: the daemon's retry deadline, E5 of the events
                         # spec): left as it is, no attempt counted.
                         result["pending"] += len(queue)
@@ -9435,7 +9547,7 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
                         # addressed event of it decided held now, as the first is.
                         for later in queue[i + 1:]:
                             if not later.get("wake"):
-                                delivered_held(project, key, writer, later["seq"],
+                                delivered_held(project, key, position(later), later["seq"],
                                                getattr(outcome, "thread", None) if o is None else o.thread)
                     concluded = _conclude(project, member, session, e, outcome, outside, **_kw(o))
                     result["outcomes"].append((e, outcome))   # once concluded: a stopped pass (PassLost) reports none
@@ -9477,22 +9589,26 @@ def _conclude(project, member, session, e, outcome, outside, owing=None):
     key = session if owing is None else owing.thread
     if holder_waiting(outcome):
         return False
+    if isinstance(e, CarriedEvent) and outcome == "recorded" and not stale_hold(delivered_load(project, key), session, e):
+        # A job may not have its inbox yet. Broadcasts never wake it, but
+        # its launch gap is not a stopped target at the time of the send.
+        return False
     if outcome.startswith("failed"):
         if owing is not None and not channels_module().still_owed(owing, e):
             # A push that failed before its text reached a session (an inbox write, a receipt's push) across a
             # hand-off, a removal or an end: the thread's no more, so no attempt of its is counted.
             raise PassLost()
-        if delivered_fail(project, key, e["writer"], e["seq"]) < DELIVERY_ATTEMPTS:
+        if delivered_fail(project, key, position(e), e["seq"]) < DELIVERY_ATTEMPTS:
             return False
         daemon_log("gave up delivering %s (%s) to %s after %d attempts: %s" % (
             event_ref(e), project.name, session, DELIVERY_ATTEMPTS, outcome))
     if owing is None and outside and outcome != outcomes.REFUSED_REACH \
-            and not outcomes.record(project, e, session, outcome, member):
+            and not outcomes.record(project, e, recipient(e, session), outcome, member):
         if outcome in PUSHED:
-            delivered_pushed(project, session, e["writer"], e["seq"], outcome)
+            delivered_pushed(project, session, position(e), e["seq"], outcome)
         return False
     evidence = notice_evidence(project, key, e, outcome, owing)   # before the settlement removes what it reads (T12)
-    delivered_settle(project, key, e["writer"], e["seq"])
+    delivered_settle(project, key, position(e), e["seq"])
     if evidence is not None:
         notice_receipt(project, key, e, evidence[0], at=evidence[1])
     return True
@@ -9537,6 +9653,11 @@ def holder_owed(project, member, session, e, owing=None):
     the session's delivery lock (with `owing`, a channel's, the thread's: its
     receipt found by the thread beside the session)."""
     hd = holder_module()
+    if owing is not None:
+        source = next((x.get("session") for x in e.get("to", ()) if isinstance(x, dict)
+                       and x.get("thread") == owing.thread), None)
+        if isinstance(source, str) and source and source != session and hd.admitted(project.id, source, e, owing.thread):
+            return "sent"
     if not hd.exists(project.id, session, e, **_th(owing)):
         return None
     peer = peer_for_session(session)
@@ -9622,6 +9743,10 @@ def holder_push(project, member, session, e, words=None, retry=False, due=False,
     a wake (woken_unpushed: `held:starting` while the thread is still owed
     it). A wake that took no hold (a busy lock, the session live) is
     followed by a live push to the peer read afresh."""
+    if continued_in(session):
+        return "held:background hand-off"
+    if isinstance(e, CarriedEvent) and sibling_module("sminos_handoff").in_fork(project, session, e):
+        return "sent"
     if owing is not None and not channels_module().still_owed(owing, e):
         raise PassLost()
     home = project if owing is None else owing.project
@@ -9876,7 +10001,7 @@ class WordsGate:
             return "unchecked"
         if not self.rl10.event_revoked(e, revoked):
             return None
-        if not delivered_revoke(self.project, key or session, e["writer"], e["seq"]):
+        if not delivered_revoke(self.project, key or session, position(e), e["seq"]):
             return "unmarked"
         # B10's receipt, written here, where the whole event is: delivered_revoke is handed a writer and a seq alone.
         # The mark is a new one: the event was chosen as owed, so it was not marked.
@@ -10109,6 +10234,8 @@ def _verdict_choice(project, session, event, owing, log=None):
     normalize first (_channel_choice), and the thread's selection
     (sminos_channels.first_owed). `log` (a DeliveryLog of the uplink on the
     projection): the owed events from its index (_first_owed_in)."""
+    if continued_in(session):
+        return None
     if owing is None:
         record = delivered_load_strict(project, session)
         if log is not None:
@@ -10171,7 +10298,7 @@ def deliver_verdict(project, member, event, verdict, owing=None, word=None, log=
                 return None
             record, e = got
             outside = policy.outside_origin(e) if o is None else not channels_module().appended_here(project, e)
-            noted = _delivery(record, e["writer"]).get("pushed")
+            noted = _delivery(record, position(e)).get("pushed")
             if o is not None and not channels_module().still_owed(o, e, reach=word is not None):
                 raise PassLost()   # before anything is decided of it, an earlier pass's receipt accepted included
             if word is not None and channels_module().take_word(o, e, word, verdict) is None:
@@ -10279,14 +10406,14 @@ def words_unanswered(project, member, event, why, log=None):
                 e = _first_owed(session, event["writer"], log_read(project), record)
             if e is None or e["seq"] != event["seq"]:
                 return None
-            _check_unfenced(_delivery(record, e["writer"]), e["writer"], e["seq"])
-            if hold_now(session):   # under the delivery lock, afresh: a held session counts no attempt
+            _check_unfenced(_delivery(record, position(e)), e["writer"], e["seq"])
+            if continued_in(session) or hold_now(session):   # under the delivery lock, afresh: a held session counts no attempt
                 return 0
             if held_owed(project, session, record, e, "failed:unanswered") != "failed:unanswered":
                 return 0   # decided held, its thread live: a missing verdict is no refusal, and settles nothing
             _conclude(project, member, session, e, "failed:%s" % why,
                       sibling_module("sminos_policy").outside_origin(e))
-            return _delivery(delivered_load_strict(project, session), e["writer"]).get("attempts")
+            return _delivery(delivered_load_strict(project, session), position(e)).get("attempts")
         except (PositionsUnread, DeliveryUnreadable) as err:
             daemon_log("delivery deferred in %s: %s" % (project.name, err))
             return None
@@ -10386,6 +10513,8 @@ def reply_end(r):
     if at is None or doors.clock() - at > doors.KEPT:
         return "expired"
     session = r["session"]
+    if continued_in(session):
+        return "ended"   # the press proof binds this session alone, not its successor (H6 G7)
     try:
         project = member_project_strictly(session)
         if project is None or project.id != r["project"]:
@@ -10448,7 +10577,8 @@ def deliver_reply(key, word=None, asked=None):
         if end is None:
             return None
         if end:
-            daemon_log("reply %s (%s) to %s settled %s: nothing delivered" % (key, project.name, session, end))
+            reason = " (the session continued in a background job)" if end == "ended" and continued_in(session) else ""
+            daemon_log("reply %s (%s) to %s settled %s%s: nothing delivered" % (key, project.name, session, end, reason))
             return _reply_settle(project, session, r, end)
         member = _reply_member(project, session, r)
         e = r["event"]
@@ -10717,10 +10847,10 @@ def words_due(project, members, owing=None, log=None):
     if owing is not None:
         channels = channels_module()
         return _owed_by_thread(owing, events, lambda o, record, w, e: (
-            words_route(project, e) == "ask" and (_delivery(record, w).get("pushed") or [None])[0] != e["seq"]
+            words_route(project, e) == "ask" and (_delivery(record, position(e)).get("pushed") or [None])[0] != e["seq"]
             and not (read_only and not channels.appended_here(project, e))
             and not holder.exists(project.id, o.session, e, o.thread)))
-    to = addressees(events)
+    to = delivery_addressees(project, events)
     out = {}
     for m in members:
         if not m.session or m.session not in to:
@@ -10730,7 +10860,7 @@ def words_due(project, members, owing=None, log=None):
         for e in _owed_kept(events, to, m.session, record):
             firsts.setdefault(e["writer"], e)
         due = [e for w, e in sorted(firsts.items())
-               if words_route(project, e) == "ask" and (_delivery(record, w).get("pushed") or [None])[0] != e["seq"]
+               if words_route(project, e) == "ask" and (_delivery(record, position(e)).get("pushed") or [None])[0] != e["seq"]
                and not (read_only and policy.outside_origin(e)) and not holder.exists(project.id, m.session, e)
                and not held_unreadable(record, e)]
         if due and not hold_for(m.session):   # a held session is asked about nothing (M3)
@@ -10765,7 +10895,7 @@ def reach_due(project, members, owing=None, log=None):
         channels = channels_module()
 
         def due(o, record, w, e):
-            if (_delivery(record, w).get("pushed") or [None])[0] == e["seq"] \
+            if (_delivery(record, position(e)).get("pushed") or [None])[0] == e["seq"] \
                     or (read_only and not channels.appended_here(project, e)) or records.unreadable(o.session):
                 return False
             if holder.exists(project.id, o.session, e, o.thread):
@@ -10786,7 +10916,7 @@ def reach_due(project, members, owing=None, log=None):
                 verdict = words.words(e)
             return gate.needs(e, o.session, verdict)
         return _owed_by_thread(owing, events, due)
-    to = addressees(events)
+    to = delivery_addressees(project, events)
     out = {}
     for m in members:
         if not m.session or m.session not in to or records.unreadable(m.session):
@@ -10797,7 +10927,7 @@ def reach_due(project, members, owing=None, log=None):
             firsts.setdefault(e["writer"], e)
         due = []
         for w, e in sorted(firsts.items()):
-            if (_delivery(record, w).get("pushed") or [None])[0] == e["seq"] \
+            if (_delivery(record, position(e)).get("pushed") or [None])[0] == e["seq"] \
                     or (read_only and policy.outside_origin(e)) or held_unreadable(record, e):
                 continue
             if holder.exists(project.id, m.session, e):
@@ -10849,7 +10979,7 @@ def deliver_reach(project, member, event, verdict, reason=None, owing=None, word
                 return None
             record, e = got
             outside = policy.outside_origin(e) if o is None else not channels_module().appended_here(project, e)
-            noted = _delivery(record, e["writer"]).get("pushed")
+            noted = _delivery(record, position(e)).get("pushed")
             if o is not None and not channels_module().still_owed(o, e, reach=word is not None):
                 raise PassLost()   # before anything is decided of it, an earlier pass's receipt accepted included
             if word is not None and channels_module().take_word(o, e, word, verdict) is None:
@@ -10948,8 +11078,10 @@ def push_event(project, member, session, e, words=None, owing=None, looked=None)
     elif member.seat is None and retired_for_push(project, session, e):
         return "recorded"
     verdict = {} if words is None else {"words": words}   # a machine not cut over calls as it always has
-    outcome = push_member(member, frame_of(project, e, words=words),
-                          not e.get("wake"),
+    frame = frame_of(project, e, words=words)
+    if getattr(e, "recovered", False):
+        frame += "\n\n[sminos] Recovered after a background move. You may already have seen this message."
+    outcome = push_member(member, frame, not e.get("wake"),
                           session=session, event=e, project=project, **verdict, **_th(owing),
                           **({} if looked is None else {"looked": looked}))
     if outcome == "recorded" and e.get(SPAWN_MARK) and writer_session(e["writer"]) == session and owing is None:
@@ -17607,6 +17739,8 @@ def bound_peer(peer, session):
         if hold:
             raise PushHeld("session %s is held: %s" % (session[:8], hold), hold=hold)
         raise SendFailed("before", "session %s runs in no process that answers now" % session[:8])
+    if continued_in(session):
+        raise PushHeld("session %s is going on in a background job" % session[:8])
     if peer is not None and not one_peer(now, peer):
         raise PushHeld("session %s runs in another process than the one looked at: pushed at its next pass"
                        % session[:8])
@@ -21569,6 +21703,9 @@ class SendDelivery:
             return
         self.queue = [e for e in _owed(self.events, session, record)
                       if e["writer"] == writer and e["seq"] <= event["seq"]]
+        if continued_in(session) or any(isinstance(e, CarriedEvent) for e in self.queue):
+            self.held = "its delivery follows the conversation into the background job"
+            return
         # A send shares deliver_next's lock. Honor its writer's handoff
         # before routing anything, even if the agent's bridge has since gone.
         noted = _delivery(record, writer).get("pushed")
