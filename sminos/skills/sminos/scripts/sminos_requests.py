@@ -108,10 +108,7 @@ def events_path():
     the mod's heartbeats and the chunks included, which at hundreds of
     sessions were most of what its stream carried); a bridge older than M5
     ignores the query and sends every line, which the reader passes over as
-    before. SMINOS_REQUESTS_ONLY=0 subscribes to every line (the rollback,
-    until M9)."""
-    if os.environ.get("SMINOS_REQUESTS_ONLY") == "0":
-        return "/events"
+    before."""
     return "/events?only=" + ",".join(TAKEN)
 
 

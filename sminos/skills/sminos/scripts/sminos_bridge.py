@@ -182,7 +182,7 @@ SUBSCRIBER_LEASE = 60.0        # s: a quiet subscription looks once this long wh
 POLL_HOLD_MAX = 20000          # ms: the mod's poll is held this long at most, under its 30 s fetch bound
 SETTLED_KEPT = 100             # recent settlements a late subscriber still sees
 PRESENCE_EVERY = 0.25          # s: the session record read this often while a dialog is drawn and no watch on it
-#                                can be had (SMINOS_BRIDGE_WATCH=0 says none is to be had)
+#                                can be had
 WINDOW_MARGIN_MS = 200         # a background window's decision must reach the mod before its deadline
 ANSWER_WAIT_MS = 5000          # an async question's answer or dismissal, relayed to the mod
 EXPORTS_QUEUED = 1000          # the mod's exports waiting for the log; past it, the Stop hook's export has them
@@ -2006,12 +2006,6 @@ def _tell_superseded(s):
         s.close()
 
 
-def _watch_wanted():
-    """Whether a dialog's watch on the session record may be had: SMINOS_BRIDGE_WATCH=0 says none is, and the
-    record is read every PRESENCE_EVERY while a dialog is drawn (the rollback, and what a failed watch falls to)."""
-    return os.environ.get("SMINOS_BRIDGE_WATCH", "1") != "0"
-
-
 class Idle:
     """The child's main thread, on one kernel queue (sminos_waiter, its inotify instance taken only while a
     dialog's watch stands; E4 of docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md): it accepts on the
@@ -2022,7 +2016,7 @@ class Idle:
     The observation (Bridge.observe) is armed only while a dialog is drawn: a watch on the session's own record,
     armed before the read it is armed for, the record read at once when a dialog is drawn (a raise, or a
     background window's start, a deadline here) and again at each hint the watch gives; a record replaced (its
-    watch gone) is watched again by path and read. Where no watch can be had (an error, SMINOS_BRIDGE_WATCH=0)
+    watch gone) is watched again by path and read. Where no watch can be had (an error)
     it is read every PRESENCE_EVERY, for as long as a dialog is drawn, trying the watch again each time."""
 
     def __init__(self, bridge, server, parent, path, mine):
@@ -2120,7 +2114,7 @@ class Idle:
                 self.polling = False
             return
         read = bool(fresh)
-        if not self.armed and _watch_wanted():
+        if not self.armed:
             try:
                 w.watch_own_file(b.presence)   # armed before the read it is armed for (E6)
                 self.armed = True

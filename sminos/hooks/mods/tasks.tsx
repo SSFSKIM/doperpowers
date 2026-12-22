@@ -39,8 +39,7 @@ import { runCli } from './run'
  * When any fails (no producer, an older or newer one, a stopped one, a
  * session it has not written yet) the look is the command's read below, a
  * read forced once as the files stop being trusted, and it comes back to the
- * files when all hold again. `SMINOS_TASKS_FILES=0` keeps the command's read
- * alone (the rollback). The answer is the same either way: the producer
+ * files when all hold again. The answer is the same either way: the producer
  * writes what `task status` prints.
  *
  * **When the mod reads the command.** At the start; then at each tool call, prompt and
@@ -292,7 +291,7 @@ async function sminosHome($: EngineInterface): Promise<string> {
 }
 
 /** The engine, as the tasks' mod reaches it: closures made here, in its own hook. */
-function portOf($: EngineInterface, home: string, files: boolean, remote = false): TasksPort {
+function portOf($: EngineInterface, home: string, remote = false): TasksPort {
   const command = `${$.plugin.root}/skills/sminos/scripts/sminos`
   const store = `${home}/tasks/state.json`
   const statOf = (path: string) =>
@@ -306,7 +305,7 @@ function portOf($: EngineInterface, home: string, files: boolean, remote = false
     statOf,
     readText: (path) => $.fs.read(path),
     now: () => $.clock.now(),
-    statusDir: files ? `${home}/daemon/tasks-status` : undefined,
+    statusDir: `${home}/daemon/tasks-status`,
     remote,
     session: () => $.session.id(),
     notify: (text) => void $.ui.notify(text).catch((error: unknown) => $.ui.log(`tasks: the notification failed (${message(error)})`, { to: 'debug' })),
@@ -365,8 +364,7 @@ export function registerTasks(on: On) {
     if ((await $.env.get('SMNS_INTERNAL')) !== undefined || tasks.port !== undefined) {
       return result
     }
-    const port = portOf($, await sminosHome($), (await $.env.get('SMINOS_TASKS_FILES')) !== '0',
-      Boolean(await $.env.get('SSH_CONNECTION')))
+    const port = portOf($, await sminosHome($), Boolean(await $.env.get('SSH_CONNECTION')))
     tasks.port = port
     $.clock.every(TICK_MS, () => tick(port))
     void look(port)
