@@ -178,8 +178,10 @@ class IdleCost(Home):
         paths, nudges = Paths(), self.nudges(link)
         with paths.counting():
             self.react(link)
-        # A nudge comes to the uplink as two touches in one take (its poke, and daemon/nudge's write): one look.
-        self.assertEqual(len(nudges), 2, nudges)
+        # A nudge comes to the uplink as more than one touch in one take (its poke, and daemon/nudge's write, which
+        # inotify may report twice): one look all the same.
+        self.assertIn(("nudge", "poke"), nudges)
+        self.assertGreater(len(nudges), 1, nudges)
         self.assertEqual(paths.about_profiles(), [profile.request_path("uplink")], "one look, at its own request")
         self.assertTrue(os.path.exists(profile.request_path("run")), "the other process's request is left")
         # An older copy's nudge is the touch alone: one fact, one look.
@@ -189,7 +191,7 @@ class IdleCost(Home):
         paths = Paths()
         with paths.counting():
             self.react(link)
-        self.assertEqual(nudges, [("nudge", "changed")])
+        self.assertTrue(nudges and set(nudges) == {("nudge", "changed")}, nudges)
         self.assertEqual(paths.about_profiles(), [profile.request_path("uplink")], "one look for the bare touch")
         os.unlink(profile.request_path("run"))
         req = self.request("uplink")
