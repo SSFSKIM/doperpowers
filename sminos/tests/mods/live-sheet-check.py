@@ -30,9 +30,9 @@ passed.
 Cases (M3's): many, revise, withdraw, two-surfaces, secret, fork (one
 terminal session asks, revises, withdraws; a subagent's acts; the door;
 the refused references; its copies by --fork-session and /branch, and what
-each copy's first context says), then no-surface, default (C7's flip: with no
-setting given a session takes the sheet while the stand-in is alive and today's
-tool once it is stopped; no model call), ssh-reach (C6.4: under SSH a
+each copy's first context says), then no-surface, default (with no setting
+given a session has today's tool and no record though the stand-in is alive;
+no model call), ssh-reach (C6.4: under SSH a
 version-2 stand-in that names the session's project is the sheet, one that
 names another is today's tool, each for its reason; no model call) and nested
 (sessions of their own). `many` comes first whatever is asked: the cases after it act on
@@ -2361,36 +2361,30 @@ class Sheet(LB.Live):
             self.surface_up()
 
     def case_default(self):
-        """C7's flip, with no model call: a session opened with no setting given (the env file names none) takes the
-        sheet while the stand-in is alive, its record made at its start, and today's tool once the stand-in is stopped,
-        with no record."""
-        for label, up, want in (("the stand-in alive", True, "sheet: sheet (terminal): the surface standin is alive and suits"),
-                                ("the stand-in stopped", False, "sheet: today: no surface is alive")):
-            if up != bool(self.surfaces_alive()):
-                self.surface_up() if up else self.surface_down()
-            name = "default-%d" % len(self.results)
-            sid = self.open(name, env=NO_MODEL)
-            try:
-                line = wait_for("the choice's debug line", 60,
-                                lambda: next((l for l in self.debug(name).splitlines() if CHOICE.search(l)), None))
-                chose = line[CHOICE.search(line).start():]
-            except TimeoutError:
-                chose = None
-            try:
-                wait_for("the record", 30 if up else 3, lambda: self.has_record(sid))
-            except TimeoutError:
-                pass
-            # The choice is logged before the tool is registered, and either handler that fails to register it says so
-            # and goes on (the sheet's handler still starts the record): such a line fails the case. The registered
-            # schema itself is not observed with no model (TECH-DEBT 73); the model cases see the tool in use.
-            unregistered = [l for l in self.debug(name).splitlines() if UNREGISTERED.search(l)]
-            self.check("default (%s): with no setting given, %s, %s, and no handler logged a failed registration" % (
-                           label, "the sheet" if up else "today's tool", "its record made at its start" if up else "no record"),
-                       chose == want and self.has_record(sid) == up and not unregistered,
-                       "choice %r; record %s; %s" % (chose, self.has_record(sid), [l[-160:] for l in unregistered[:2]]))
-            self.close(name)
+        """With no model call: a session opened with no setting given (the env file names none) has today's tool and no
+        record, though the stand-in is alive."""
         if not self.surfaces_alive():
             self.surface_up()
+        name = "default-%d" % len(self.results)
+        sid = self.open(name, env=NO_MODEL)
+        try:
+            line = wait_for("the choice's debug line", 60,
+                            lambda: next((l for l in self.debug(name).splitlines() if CHOICE.search(l)), None))
+            chose = line[CHOICE.search(line).start():]
+        except TimeoutError:
+            chose = None
+        try:
+            wait_for("the record", 3, lambda: self.has_record(sid))
+        except TimeoutError:
+            pass
+        # The choice is logged before the tool is registered, and a handler that fails to register it says so and goes
+        # on: such a line fails the case. The registered schema itself is not observed with no model (TECH-DEBT 73).
+        unregistered = [l for l in self.debug(name).splitlines() if UNREGISTERED.search(l)]
+        self.check("default: with no setting given, today's tool with a surface alive, no record, and no handler logged a "
+                   "failed registration",
+                   chose == "sheet: today: the setting is off" and not self.has_record(sid) and not unregistered,
+                   "choice %r; record %s; %s" % (chose, self.has_record(sid), [l[-160:] for l in unregistered[:2]]))
+        self.close(name)
 
     def cards_up(self, projects):
         """A version-2 stand-in (sheet_surface.py --v 2) naming `projects`, beside the local one."""
@@ -2601,8 +2595,8 @@ class Sheet(LB.Live):
 
         def holders(y=None):
             """The rows of X's transcripts (and Y's, once known) that deliver the key: a route's in a main
-            conversation, or the agent's send's row (a user row from this plugin as the coordinator) in that agent's
-            own transcript. Each line is parsed on its own: one being written is skipped, no other."""
+            conversation, or the agent's send's row (a user row, or a queued attachment, from this plugin as the
+            coordinator) in that agent's own transcript. Each line is parsed on its own: one being written is skipped, no other."""
             sids = (x,) if y is None else (x, y)
             out = ["main of %s" % "XY"[sid == y] for sid in sids if self.carrying(sid, key)]
             for sid in sids:
@@ -2617,9 +2611,14 @@ class Sheet(LB.Live):
                             r = json.loads(line)
                         except ValueError:
                             continue
-                        if isinstance(r, dict) and r.get("type") == "user" \
-                                and r.get("origin") == {"kind": "coordinator", "plugin": "sminos"} \
-                                and any(key in b[0] for b in blocks(text_of((r.get("message") or {}).get("content")))):
+                        if not isinstance(r, dict):
+                            continue
+                        a = r.get("attachment") if r.get("type") == "attachment" else None
+                        a = a if isinstance(a, dict) and a.get("type") == "queued_command" else None
+                        origin, said = (a.get("origin"), a.get("prompt")) if a else \
+                            (r.get("origin"), (r.get("message") or {}).get("content")) if r.get("type") == "user" else (None, None)
+                        if origin == {"kind": "coordinator", "plugin": "sminos"} \
+                                and any(key in b[0] for b in blocks(text_of(said))):
                             out.append("agent in %s" % "XY"[sid == y])
                             break
             return sorted(set(out))
@@ -2930,7 +2929,7 @@ class Sheet(LB.Live):
                 {"question": "Which colour?", "header": "Colour", "options": described("Red", "Blue"), "multiSelect": False}]}}],
             "sheet": [{"name": SHEET_TOOL, "input": {"ask": [
                 {"question": "Which fruit?", "header": "Fruit", "options": described("Apple", "Pear")}]}}]})
-        return model, dict(model.env, CLAUDE_CODE_DEBUG_LOGS_DIR=self.workers, DEBUG_SDK="1")
+        return model, dict(model.env, SMINOS_QUESTION_SHEET="1", CLAUDE_CODE_DEBUG_LOGS_DIR=self.workers, DEBUG_SDK="1")
 
     def surface_is(self, up):
         if up != bool(self.surfaces_alive()):
