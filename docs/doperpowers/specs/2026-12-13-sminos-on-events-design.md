@@ -37,7 +37,7 @@ Terms:
 - [x] (2026-12-15) M6 — the thin CLI (served by `daemon run`'s executor; item 7 proved; item 4's `say` leg measured only in the test home, sequential, on macOS: its active-scenario proof on both platforms moved to M7 by the MacBook's load, as the design session ruled; Outcomes, M6).
 - [x] (2026-12-16) M7 — the residue: reads that grow with history or fleet (component proofs; each fix flat, or its remaining scaling stated as inherent — a registration's and a known file's stat — or taken by M8 — a qualified say's per-seat-directory check, the start's joins before the baseline, the executor's RSS — as the design session ruled; Outcomes, M7).
 - [x] (2026-12-17) M8 — scale acceptance: Linux at full scale on GitHub-hosted runners (items 1, 3, 5, 6, 9–11 proved; item 2 met on Linux under the bar as the owner restated it on 2026-12-17, with the fixed part's mean at 1.35% against 1.5%; item 4's local, inbound and say bars not met, and kept as goals by the owner's ruling, with the redesigns as tickets); macOS measured up to 30 sessions, with no 300-session run by the owner's ruling (2026-12-19) and item 3's hot log at the bar there (#916), and the remote trace not proved (its plan and prerequisites recorded); levers tuned by measurement, each with its rollback (Outcomes, M8).
-- [ ] M9 — retire the old paths (after at least a week of soak on the owner's Mac with no rollback lever used).
+- [x] (2026-12-22) M9 — retire the old paths: every rollback lever and the path only it kept are gone, each bound check replaced by one of the same guarantee; the waiter's failure degrades instead of falling to the tick (the design session's rulings of 2026-12-22); merged once the week of soak from 2026-12-16T20:07Z closes with no lever used (Outcomes, M9).
 - [x] (2026-12-20) M10 — the threads status file: `daemon run` keeps each spawner's `list --spawned --json` answer for the threads mod, from facts, with a beat narrowed to the rows no local fact covers and a rolling pass bounding every other input to 300 s (the design session's rulings of 2026-12-20). The quiet cost at 10×10 is 0.045–0.058% of a core local, and 0.23% all-remote, recorded as ruled; the restructure is #926 (Outcomes, M10).
 
 ## Architecture & Binding Commitments
@@ -1005,9 +1005,76 @@ Today's code launched 15 processes a second at 300 live. M8 launches none while 
 - **What M8 records as not proved** (above) is M9's to settle first or carry on.
 - **The bench workflow stays for re-runs:** push to `bench/sminos/<name>` with a matrix in `sminos/tests/bench-matrix.json`. It never runs on a PR. Its artifacts are public, synthetic figures only.
 
+### M9 — the old paths retired
+
+What landed (sminos 1.131.0). Every rollback lever is gone, with the path only it kept. `git grep` reads none of them anywhere; the only mention left is `sminos_daemon.RETIRED_LEVERS`, the tuple behind the log line below, and its test. The soak ran from 2026-12-16T20:07Z with no lever set in the service's environment or any session's, no traceback in `daemon.log`, every delivery pass succeeding, and the daemon restarting in place onto each merge (the design session's check). Its live figures on the owner's MacBook, CPU time from `ps` over 300 s windows for `daemon run` and the uplink, are the macOS item 2 figures the Acceptance preamble points to:
+
+| when (Z) | `daemon run` | uplink | context |
+|---|---|---|---|
+| 12-19 15:00 | 2.83%, 2.30% | 1.55%, 1.31% | two windows |
+| 12-19 18:47 | 2.80% | 1.54% | |
+| 12-20 20:26 | 6.53% | 3.98% | load 34, about 3× the usual activity; the uplink rose in step |
+| 12-21 18:47 | 1.10% | 0.93% | load 5–9 |
+| 12-22 06:00 | 3.70% | 3.36% | load 280–315, 28 sessions open; sminos was not what loaded the machine |
+
+**The levers, each with what replaced the checks bound to its path:**
+- **`SMINOS_DAEMON_LOOP=tick`**: `daemon run`'s tick loop, the M1/M2 live shadows that ran only beside it (`sminos_projection.Shadow`, `sminos_members.Shadow`, `sminos.VIEW_TAP`), and the M5/M10 producers' withdrawals under it.
+  - The shadow's guarantee (item 8) is held by `test_members_golden`'s golden cases, by `WaiterFed` (a real waiter feeding the member layer from facts alone, compared with `view_of` through a join, a status, a move and a charge; it fails with the waiter stopped) and by `test_members`' fuzz.
+  - The children reaped after a restart in place: `test_daemon_children`, on the loop.
+  - `sheet.json` at the start, the stop and the restart in place: `test_sheet_moved::TheDaemonsFile`, on `run_loop`.
+  - A producer that stops leaves its mark to age, and the mod falls back (`test_threads_status::Stopped`, the mod's stalled-producer cases).
+  - The one-shot `daemon tick` stays (the rulings above).
+- **`SMINOS_UPLINK_LOOP=poll`**: the polling uplink (`Link.tick`, its member read, the plane's periodic presence and member reads) and, with it, the hub log's hot-writer look and its polling delivery (`HubLog.deliver`, `rejoin_former`).
+  - M4's rollback-path runs, by hand, are replaced by the same suites on the events path, in every `SMINOS_PART` on CI (`test_session_plane`, `test_policy_requests`' `UplinkOnRl10`).
+  - The in-process fixtures that built a `Link` with no feed now run on a standalone feed (`tests/fed_link.py`).
+  - `wire_scene`'s comparison keeps the merge base's polling uplink as its oracle, and WireSameAsBase passes.
+  - `bench_scale`'s polling call-count gate goes; the `sminos-idle` gate already judges the projection.
+- **`SMINOS_BRIDGE_PUSH=0`** (probes alone). The probes stay, for a silent stream (N5), at `BRIDGE_RECHECK`, and the RW2 RPC's reload evidence still rests on them.
+- **`SMINOS_TASKS_STATUS=0`** and **`SMINOS_TASKS_FILES=0`**. The mod's fallback to `task status` for an incompatible or stalled producer stays (N5), held by the mod's stalled, other-protocol and other-epoch cases.
+- **`SMINOS_BRIDGE_WATCH=0`**. A watch that cannot be had still falls to the 0.25 s read: `test_bridge_events` now reaches it through an injected watch failure.
+- **`SMINOS_THIN=0`**, client and daemon side. Today's path with no compatible daemon stays (item 7: `test_thin`'s no-daemon, other-code and interpreter cases). A comparison against today's path beside a live daemon runs it as `sminos_cli.py` does past the thin client (`import sminos; sminos.main()`). The tests that set the lever with no daemon running lost nothing; RW2's profiles run no `daemon run`.
+- **M7's reads** (`SMINOS_OWN_READ`, `SMINOS_UPLOAD_READ`, `SMINOS_SWEEP_RELIST`, `SMINOS_START_AHEAD`, `SMINOS_GUESS_SCAN`, `SMINOS_ORG_REREAD`, `SMINOS_MIGRATE_REREAD`) and **M8's** (`SMINOS_REQUESTS_ONLY`, `SMINOS_BRIDGE_BEAT`, `SMINOS_PEER_REREAD`). Each equivalence test keeps its comparison against the old read, now computed by the test: the old function called directly where production still has it (`_own_events`, a whole `append_verbatim`), otherwise a copy of the old read in the test file. The requests reader is tested on a bridge that ignores `?only=`, as one older than M5 does.
+- A case whose only subject was a lever went: `test_own_membership::test_lever`, `test_thin`'s lever-in-the-daemon case, the mods' `SMINOS_TASKS_FILES=0` and `SMINOS_BRIDGE_BEAT=every` cases, and `test_loop`'s start-ahead lever case. The per-case list, with what now holds each, is in the PR.
+
+**What changed beside removal, as the design session ruled (the rulings above):**
+- `daemon run` started with a retired lever in its environment writes one line naming it as no longer read, and runs on the events path (`test_loop::RetiredLevers`). `service_env` passes no lever.
+- The waiter's failure. When the kernel interface cannot be had, the waiter thread runs on `sminos_projection.Blind`: deadlines, the wake pipe and the poke socket through poll(2), every watch refused. Coverage is degraded, `daemon status` says why, the coverage pass runs every 5 s (`BLIND_EVERY`), and each pass tries the kernel again. Once it works, `daemon run` restarts in place onto it and coverage is full. A blind standalone uplink ends the same way, for its supervisor to start it again on a real waiter.
+  - Proved by `test_loop::WaiterWithoutKernel`: degraded; a say with no poke and no nudge delivered in 0.6–4.0 s; full after the restart in place, same pid. `test_uplink_events::BlindStandalone` covers the uplink, and `test_waiter::KernelRetry` shows retries leak no descriptor.
+  - A setup still running past `READY_WAIT` is shown as "not ready", degraded (`test_projection::NotReadyMidScan`), and nothing is delivered until it finishes: the limit the design session accepted.
+  - `daemon run` exits for its service manager only when the projection's setup fails otherwise.
+- One `daemon profile` look per feed take that holds a nudge, where a nudge's poke and its touch had made two (`test_daemon_profile`).
+
+**The bench after removal** (GitHub-hosted runners, `bench/sminos/m9*`; head d96a57d90 against base 300e9ffed, the scripts before M9). Linux at 300 live was run four times each, since single runs differ by more than the change:
+- Quiet, the medians: `daemon run` 0.59% → 0.55%, uplink 0.73% → 0.65%, so the fixed part is 1.32% → 1.20% against item 2's 1.5%. Bridges 0.95% → 1.01%.
+- Active, the medians: `daemon run` 40.4% → 40.3%, uplink 30.3% → 30.6%; CPU per send 64.9 → 65.2 ms; p95 local 90.7 → 81.9 ms, say 288.6 → 295.1 ms, inbound 70.0 → 62.6 ms, own event 7.7 → 7.8 ms, presence 23.4 → 20.2 ms, prompt 29.2 → 30.2 ms. Every run missed nothing.
+- The 300-session `b` scenarios and the 30-session `a` run once each, within the same spread.
+- The macOS runner at 30 live (one run each; the hosted runner's load figure is no bar there, so `--max-load` was lifted for it). In `a`, quiet `daemon run` was 0.81% → 0.46% and the uplink 0.66% → 0.41%. Active p95 latencies were at or under base's, and nothing was missed. In head's `b`, every scenario was valid, overflow's recovery included. Base's `b` was cancelled by the runner and not run again: the Linux pairs and head's own validity carry that comparison.
+- The review fixes that followed (the not-ready snapshot, the descriptor unwind, the blind uplink's end, one profile look a take) touch no quiet or delivery path's cost.
+
+**M8's not proved, settled or carried on:**
+- macOS at 300 sessions: carried on, by the owner's ruling (2026-12-19).
+- The remote trace: carried on. It waits on a devcloud VM (the owner's t89) and the owner's one `cloudflared access login`.
+- Item 4's local, inbound and say bars on Linux: carried on as goals, by the owner's ruling (2026-12-17); the redesigns are #901–#903.
+- A flip's cost from 30 to 300 live, and the store-rewrite frequency: carried on, not measured. The bench has no flip scenario, and building one is new bench work outside M9's scope.
+
+**Review.** `doperpowers:review-code` at high, three rounds. The last round's verdict was correct, with nits only.
+- **Round 1** (two reviewers, the daemon side and the uplink side) fixed six findings:
+  - the not-ready status, written as a minimal snapshot and never by walking the waiter's tables from another thread;
+  - a refused waiter's wake pipe, which leaked at every retry;
+  - a blind standalone uplink, which never recovered;
+  - the requests reader on a bridge that ignores `?only=`;
+  - one profile look for each nudge;
+  - a member's state checked at an incremental look, not after a forced refresh.
+- **Round 1 dismissed** a finding that a setup which hangs should deliver: that is the limit above, which the design session accepted.
+- **Round 2** fixed:
+  - a waiter thread that ends before its ready event is set, which now ends the run, where before it waited forever;
+  - a pid reused between two looks, now proved on the projection, not on the test's copy of the old reader.
+- **Round 2 logged** in #89 a refused auxiliary watch in the uplink's setup. It has been there since M4; the poll lever was manual and never a fallback.
+- **Round 3** logged its two remaining nits in #89.
+
 ### M10 — the threads status file (producer)
 
-What landed: `daemon run` keeps each spawner's threads status for the threads mod, in the shape of E8's row. The files and the mark live under `daemon/threads-status/`. The producer is `sminos_threads_status.Producer` on `sminos_loop`; the module docstring lists what moves a row and the rules it keeps. The tick loop withdraws the mark. There is no lever. The mod's swap to the file belongs to agent-thread-spawn.
+What landed: `daemon run` keeps each spawner's threads status for the threads mod, in the shape of E8's row. The files and the mark live under `daemon/threads-status/`. The producer is `sminos_threads_status.Producer` on `sminos_loop`; the module docstring lists what moves a row and the rules it keeps. The tick loop withdrew the mark until M9 removed that loop. There is no lever. The mod's swap to the file belongs to agent-thread-spawn.
 
 `status` is built by the command's own `sminos_spawned.rows` under `no_reconcile`, with these changes:
 - **The row function**, each agreed with agent-thread-spawn through the design session. The command's answer is unchanged, held in process by `test_list_spawned.Memos`.
