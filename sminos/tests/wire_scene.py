@@ -39,6 +39,7 @@ sys.path.insert(0, SCRIPTS)
 import sminos  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 
 CRED = {"org": ORG, "hub": "http://127.0.0.1:9", "machine": MACHINE, "key": None}
 sminos.write_json(rl10.identity_path(), {"org": ORG, "hub": CRED["hub"], "name": MACHINE, "former": {},
@@ -88,7 +89,7 @@ try:
         def close(self):
             pass
 
-    link = uplink.Link(CRED, {}, transport=mock.Mock(number=1))
+    link = fed_link.link(CRED, {})
     link.generation = 1
     link.log_lane = link.session_lane = Lane()
     link.reach = True

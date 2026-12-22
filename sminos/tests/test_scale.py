@@ -919,7 +919,7 @@ class CheckoutsFromTheReadOnRl10(unittest.TestCase):
 
     def setUp(self):
         self.cred = {"machine": MACHINE, "org": ORG, "hub": "http://127.0.0.1:9"}
-        self.link = uplink.Link(self.cred, {}, transport=mock.Mock(number=1))
+        self.link = fed_link.link(self.cred, {})
         self.addCleanup(self.link.close)
         self.link.log_lane = self.Lane()
         self.sid = str(uuid.uuid4())

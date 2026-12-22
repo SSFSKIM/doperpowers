@@ -39,6 +39,7 @@ import sminos_audience as au  # noqa: E402
 import sminos_hublog as hublog  # noqa: E402
 import sminos_records as records  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 
 SCRIPTS = tw.SCRIPTS
 A, B, C = "a" * 32, "b" * 32, "c" * 32          # member ids
@@ -471,7 +472,7 @@ class Streams(tw.Machine):
         sminos.view_of(self.p)
         link = self.link()
         link.welcomed_rl10({"t": "welcome", "capabilities": ["access", "reach"], "policy": None})
-        link.members(0.0)
+        fed_link.members(link)
         self.assertEqual(link.members_sent[S]["access"], "private")
         link.log_lane.take()
         path = records.record_path(S)
@@ -499,7 +500,7 @@ class Streams(tw.Machine):
         sminos.view_of(self.p)
         link = self.link()
         link.welcomed_rl10({"t": "welcome", "capabilities": ["access", "reach"], "policy": None})
-        link.members(0.0)
+        fed_link.members(link)
         self.assertIn(S, link.members_sent, "listed while its record reads")
         sent_before = len(link.log_lane.take())
         self.assertGreater(sent_before, 0)

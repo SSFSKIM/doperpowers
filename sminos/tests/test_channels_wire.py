@@ -59,6 +59,7 @@ import sminos_records as records  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_threads as threads  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 import sminos_hublog as hublog  # noqa: E402
 import test_threads as T1  # noqa: E402 — its fixtures by module
 from test_channels_requests import OTHER, SAME_ID, SIGNER, Requests  # noqa: E402
@@ -511,7 +512,7 @@ class FrameKey(unittest.TestCase):
         return next(m for m in sminos.view_of(self.app).members if m.session == sid)
 
     def link(self, serves=True):
-        link = uplink.Link(CRED, {}, transport=mock.Mock(number=1))
+        link = fed_link.link(CRED, {})
         self.addCleanup(link.close)
         link.generation = 1
         link.log_lane = link.session_lane = Lane()
@@ -693,7 +694,7 @@ class Asks(Requests, T1.Sessions):
         super().setUp()
 
     def link(self, reach=True, serves=True, open_desk=True):
-        link = uplink.Link(dict(CRED, machine=sminos.host_name()), {}, transport=mock.Mock(number=1))
+        link = fed_link.link(dict(CRED, machine=sminos.host_name()), {})
         self.addCleanup(link.close)
         link.generation = 1
         link.log_lane = link.session_lane = Lane()
@@ -709,7 +710,7 @@ class Asks(Requests, T1.Sessions):
         due now), then the words pass. The ask itself reads frames as they are (C1)."""
         sminos.forget_caches()
         link.next_member_read = 0.0
-        link.members(time.monotonic())
+        fed_link.members(link)
         sminos.forget_caches()
         link.ask_words({})
 
@@ -1560,7 +1561,7 @@ class Asks(Requests, T1.Sessions):
         tid, sid, _ = self.human()
         self.remote(DESK, "add", sid, tid)
         link = self.link()
-        link.members(time.monotonic())
+        fed_link.members(link)
         sent = dict(link.members_sent[sid])
         self.record(sid, owners=["@machine", "member-9"])   # its owners changed: the frame on the lane is stale
         sminos.forget_caches()
@@ -1573,7 +1574,7 @@ class Asks(Requests, T1.Sessions):
                           and f.get("session") == sid][-1], link.members_sent[sid], "the current frame first")
         tid2, sid2, _ = self.human()
         self.remote(DESK, "add", sid2, tid2)
-        link.members(time.monotonic() + 2 * uplink.plane.MEMBERS_WHOLE)
+        fed_link.members(link)
         link.members_sent[sid2] = {**link.members_sent[sid2], "project": ELSEWHERE}   # read before it moved
         sminos.forget_caches()
         with mock.patch.object(link.plane, "refresh", side_effect=AssertionError("a view was read")), \
@@ -1819,7 +1820,7 @@ class Messages(Delivering):
         sminos.forget_caches()
 
     def link(self, serves=True, reach=True):
-        link = uplink.Link(dict(CRED, machine=sminos.host_name()), {}, transport=mock.Mock(number=1))
+        link = fed_link.link(dict(CRED, machine=sminos.host_name()), {})
         self.addCleanup(link.close)
         link.generation = 1
         link.log_lane = link.session_lane = Lane()
@@ -1834,7 +1835,7 @@ class Messages(Delivering):
         took."""
         sminos.forget_caches()
         link.next_member_read = 0.0
-        link.members(time.monotonic())
+        fed_link.members(link)
         sminos.forget_caches()
         at = time.monotonic()
         link.ask_words({})
@@ -2246,7 +2247,7 @@ class Messages(Delivering):
             "thread": stid})
         sminos.forget_caches()
         link.next_member_read = 0.0
-        link.members(time.monotonic())
+        fed_link.members(link)
         link.upload(hl)
         self.assertTrue(any(x["seq"] == e["seq"] for f in link.log_lane.sent if f.get("t") == "events"
                             for x in f["events"] if x["writer"] == e["writer"]), "its upload went")
@@ -2537,7 +2538,7 @@ class Messages(Delivering):
             self.assertLess(time.monotonic() - at, 1.0)
         self.assertEqual([f for f in link.log_lane.sent if f.get("t") == "events"], [], "the frame waits")
         link.next_member_read = 0.0
-        link.members(time.monotonic())
+        fed_link.members(link)
         link.upload(hl)
         sent = link.log_lane.sent
         [up] = [n for n, f in enumerate(sent) if f.get("t") == "events"]

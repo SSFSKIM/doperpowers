@@ -50,6 +50,7 @@ import sminos  # noqa: E402
 import sminos_hublog as hublog  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 from rl10_identity import write_identity  # noqa: E402
 
 S1 = "6f000001-0000-4000-8000-0000000000f1"
@@ -143,7 +144,7 @@ class Machine(unittest.TestCase):
 
     def link(self):
         cred = {"org": "org-1", "hub": "http://127.0.0.1:9", "machine": "testhost", "key": None}
-        link = uplink.Link(cred, {}, transport=mock.Mock(number=1))
+        link = fed_link.link(cred, {})
         self.addCleanup(link.close)
         link.generation = 1
         link.log_lane = link.session_lane = Lane()
@@ -189,7 +190,9 @@ class UplinkState(Machine):
     def test_one_pass_reads_it_once(self):
         """The draw's dead and voided, and the host pass's cursor: one read.
         A write's continuation, which reads it to change it, runs between
-        ticks (the lane's ("sent", thens)), not in the pass."""
+        reacts (the lane's ("sent", thens)), not in the pass; the window's
+        look after the draw (owes_upload) asks it again, a stat while it
+        holds still."""
         link = self.link()
         link.log_lane = link.session_lane = Lane(run_thens=False)
         sminos.log_append(self.p, self.w, "say", to=[], text="one")
@@ -197,12 +200,13 @@ class UplinkState(Machine):
                        store=sminos.HOST_STORE)   # the cursor is at 1
         self.hl.on_have({"have": {}})
         self.hl.notices_owed = False
-        with mock.patch.object(self.hl, "state", wraps=self.hl.state) as state:
+        calls = Calls()
+        with calls.counting():
             link.upload_pass(self.hl, None)
         kinds = [f.get("t") for f in link.log_lane.sent]
         self.assertIn("events", kinds, "a fresh draw uploaded")
         self.assertIn("session", kinds, "and the host pass sent")
-        self.assertEqual(state.call_count, 1)
+        self.assertLessEqual(len(calls.of("open", self.path)), 1, "read once in the pass")
 
     def test_a_save_and_an_outside_rename_are_seen_at_the_next_read(self):
         self.assertEqual(self.hl.host_sent(), {self.w: 1})
@@ -1247,12 +1251,14 @@ class BridgeAnswers(Machine):
         self.assertEqual(got, [False, False])
         self.assertEqual(calls.of("stat"), [], "the listing stands for the stats")
         self.settled(bridges, S1)
-        begun = bridges.probes
+        begun, subs = bridges.probes, bridges.figures["subscriptions"]
         bridges.answers(S1, 1.0, plane.bridge_socks())
         self.assertEqual(bridges.probes, begun, "the same socket, probed within BRIDGE_RECHECK: not again")
         self.socket_file(S1)
         bridges.answers(S1, 1.0, plane.bridge_socks())
-        self.assertEqual(bridges.probes, begun + 1, "a replaced socket: probed at the next listing")
+        # Its status line asked for too (a subscription is numbered among the probes, Bridges).
+        self.assertEqual(bridges.figures["subscriptions"], subs + 1, "a replaced socket: followed again")
+        self.assertEqual(bridges.probes, begun + 2, "and probed at the next listing")
         self.settled(bridges, S1)
         os.unlink(path)
         self.assertFalse(bridges.answers(S1, 2.0, plane.bridge_socks()))
