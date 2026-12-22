@@ -1353,6 +1353,19 @@ class HubLog:
                     # for a later pass, until the thread ends or NOTICE_KEPT passes.
                     left.append(n)
                     continue
+            else:
+                # A project's notice names its sending session. Follow the
+                # first continuation after that send, even if the id has
+                # since joined again. A refill is not a continuation.
+                seen = set()
+                while session not in seen and sminos.UUID_RE.fullmatch(session):
+                    seen.add(session)
+                    move = next((e for e in sminos._own_events(self.project, session)
+                                 if e.get("kind") == "retired" and (
+                                     e["seq"] > n["seq"] if e["writer"] == n["writer"] else e["ts"] >= n["ts"])), None)
+                    if not move or move.get("reason") != "continued" or not sminos.UUID_RE.fullmatch(str(move.get("to"))):
+                        break
+                    session = move["to"]
             peer = sminos.peer_for_session(session)
             if not peer:
                 left.append(n)

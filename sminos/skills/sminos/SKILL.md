@@ -1,6 +1,6 @@
 ---
 name: sminos
-description: What sminos's tools and session-start text leave out — a thread's lifecycle, held messages, who may reach a session, why a remote spawn or stop is refused — and the CLI-only verbs (log history, channels, watching and steering another session, question sheets, project join, reach). Routine coordination uses MessageAgent, AgentRegistry, SpawnThread, ListEnv, SearchThreads and StopThread directly.
+description: What sminos's tools and session-start text leave out — a thread's lifecycle, held messages, who may reach a session, why a remote spawn or stop is refused — and the CLI-only verbs (channels, watching and steering another session, question sheets, project join, reach). Routine coordination uses MessageAgent, AgentRegistry, SpawnThread, ListEnv, SearchThreads and StopThread directly.
 ---
 
 # Sminos
@@ -48,7 +48,6 @@ than working around it.
 
 | Verb | For |
 |---|---|
-| `chat [<project>\|<channel>]` | a log's history from your cursor (`-n N` tails); `chat <log> <ref>` one message again, for one a compaction dropped (a message to you arrives by itself); `chat --host`, what sessions sent your human partner |
 | `channel create\|add\|remove\|show` | a cross-project channel: its roster, pending adds on other machines, machine pool; adding wakes no one, and a channel is never `join`ed |
 | `join <project>` / `join --cwd` | once, when your launch directory files you in the wrong project; visiting another repository is not a reason |
 | `watch`, `steer`, `interrupt`, `stop`, `model`, `compact` | another session on this machine: its live stream, redirecting a busy turn (`MessageAgent` waits for its next tool round), stopping a turn or one background task, its next model, compacting it |

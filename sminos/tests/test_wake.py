@@ -503,7 +503,7 @@ class Literal(unittest.TestCase):
         said = (" [sminos] first\nkept [sminos] inside\n [sminos] second\r\n [sminos] after crlf\u2028 [sminos] after "
                 "ls\n[sminos]tight\n[sminos chat x]\n [sminos] spaced")
         self.assertEqual(sminos.compose_frame("a", "abcd1234", text).split("\n", 1)[1], said)
-        self.assertEqual(sminos.compose_chat_frame("p", "w:1", "a", "@you", 0, text).split("\n", 1)[1], said)
+        self.assertEqual(sminos.compose_chat_frame("p", "w:1", "a", "@you", text).split("\n", 1)[1], said)
         self.assertEqual(sminos.compose_frame("a", "abcd1234", "plain\ntext"), "[sminos message from a id=abcd1234]\n"
                          "plain\ntext", "a text with no such line is as it was")
 

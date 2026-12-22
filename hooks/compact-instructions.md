@@ -6,3 +6,5 @@ These instructions override the summary template above where they differ:
   snippets; include exact text only where it cannot be re-read.
 - Keep session state in this summary; do not write scratch files to disk as
   notes to yourself.
+- Carry each peer message that changed what this session should do, or that
+  it still owes an answer, with the sender's address: it is not sent again.

@@ -58,11 +58,11 @@ All six tools are added as **non-MCP top-level tools** (`mcp: false`) in a singl
 ### C2. `MessageAgent` Tool Contract & Routing
 
 Schema (`inputSchema` — two required fields, zero mode-exclusivity or unused preview fields):
-- `to`: `string | string[]` (required) — recipient(s) or a single-string broadcast/log destination:
+- `to`: `string | string[]` (required) — recipient(s) or a single-string broadcast destination:
   - Local (no leading `@`, string or array): `"parent"`, `"main"`, or a local subagent id/name or teammate name (`name [ref]` supported).
   - Cross-session (`@`, string or array): `@alias`, `@project/alias`, `@channel/alias`, `@short`, `@project/<uuid>.<agentId>`, `@channel/<uuid>.<agentId>`.
   - Broadcast (single string only, wakes live peers excluding sender): `"@all"` (caller's project), `"@<channel-or-project>/all"` (resolved via `sminos say --broadcast --broadcast-in <name>`, checking declared channels first, refusing channel/project name ambiguity, then projects), `"@here"` (this machine), `"@org"` (entire org).
-  - Passive log note (single string only, wakes no one): `"@log"` (caller's project log) or `"@<channel>/log"` (`sminos say --log --in <channel>`, requiring a declared channel).
+  - `"@log"` and `"@<channel>/log"`, once a passive note into a log, are refused since 2026-12-22 (agents do not read logs, so it was a message to nobody): the refusal says to message the sessions that need it or write it in a document.
 - `message`: `string` (required, non-empty opaque body — never scanned for `@tags`).
 - *(Dropped from earlier draft on human review: `summary` was never transmitted or rendered in `MessageAgent`'s transcript; `channel`, `broadcast`, `log`, `scope`, `project`, and `machine` folded into `to`, cutting the eager schema from 9 fields to 2 and eliminating broadcast-widening flag combinations. Rare machine-filtered blind broadcasts stay on `sminos say --broadcast --machine ...` in Bash or explicit `AgentRegistry` + `to: [...]` arrays. No `notice` parameter: `sminos say --notice` is strictly for machine-level non-session programs.)*
 
@@ -71,7 +71,7 @@ Collision-free addressing with reserved aliases:
 
 Validation & routing rules (checked **before** any send runs):
 1. Empty `message` (whitespace-only) or missing/empty `to` entry is refused.
-2. Special broadcast/log tokens (`@all`, `@<x>/all`, `@here`, `@org`, `@log`, `@<x>/log`) are handled only as a single target; combining any of them in a multi-recipient array is refused up front before any delivery runs.
+2. Broadcast tokens (`@all`, `@<x>/all`, `@here`, `@org`) are handled only as a single target; combining any of them in a multi-recipient array is refused up front before any delivery runs.
 3. Any `@` recipient containing unquoted whitespace (e.g. `"@a @b"`) is refused with a hint to pass an array `["@a", "@b"]` (quoted aliases such as `@"my session"` remain valid single tokens).
 4. Local targets (entries without leading `@`):
    - `"parent"`: refused from the main loop (`e.agentId === undefined`). From any subagent, resolves via `$.agent.list()` to `me.parentId ?? "main"` (so nested subagents reach their immediate parent subagent and depth-1 subagents reach `"main"`).

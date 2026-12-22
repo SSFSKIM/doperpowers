@@ -159,15 +159,14 @@ class Cursor:
     session's lifecycle events of the file as (rank, event); `rmax`, each
     writer's highest ts so far in the file, over every event of it (`say`s
     too): an event's rank (merge_rank)."""
-    __slots__ = ("key", "born", "offset", "head", "guard", "tail", "by_sid", "rmax", "smax", "to", "chat")
+    __slots__ = ("key", "born", "offset", "head", "guard", "tail", "by_sid", "rmax", "smax", "to")
 
     def __init__(self):
         self.key, self.born, self.offset, self.head, self.guard, self.tail = None, None, 0, b"", b"", b""
         self.by_sid, self.rmax, self.smax = {}, {}, {}
-        # The delivery indexes (M3): {session: {writer: Refs}} of the events addressed to each session
-        # (sminos.addressees' rule), and {writer: array of seqs} of its chat events that are no copy (frame_of's
-        # unread count). Seqs, ranks and byte offsets only: an event is read back from its line when owed.
-        self.to, self.chat = {}, {}
+        # The delivery index (M3): {session: {writer: Refs}} of the events addressed to each session
+        # (sminos.addressees' rule). Seqs, ranks and byte offsets only: an event is read back from its line when owed.
+        self.to = {}
 
     def in_order(self, events):
         """Whether `events` ((offset, event)), appended, each come after their
@@ -195,7 +194,7 @@ class Cursor:
         return out
 
     def index(self, r, e, off):
-        """The event in the delivery indexes; the sessions it is addressed to.
+        """The event in the delivery index; the sessions it is addressed to.
         Every session an entry names is indexed, whatever installation it is
         bound to: bound_here is asked when what is owed is drawn
         (Delivery.owed), so an installation id that cannot be read now
@@ -205,11 +204,6 @@ class Cursor:
         w = e["writer"]
         if not (SEQ_MIN <= e["seq"] <= SEQ_MAX):
             return ()
-        if e["kind"] in sminos.CHAT_KINDS and "copy" not in e:
-            held = self.chat.get(w)
-            if held is None:
-                held = self.chat[w] = array("q")
-            held.append(e["seq"])
         to = e.get("to")
         if not isinstance(to, list) or not to or "copy" in e:
             return ()
@@ -980,6 +974,8 @@ class Logs:
         if p is None:
             return False
         here = installation()
+        if sminos.carried_entries(record):
+            return True
         for path in p.to_files.get(sid) or ():
             c = p.cursors.get(path)
             for w, refs in ((c.to.get(sid) or {}).items() if c is not None else ()):
@@ -1054,30 +1050,28 @@ class Logs:
         p.lineage = (p.gen, out)
         return out
 
-    def delivery(self, home, sid=None):
+    def delivery(self, home, sid=None, sources=()):
         """A Delivery: what a delivery to `sid` in the project reads of its
         log (Delivery's docstring), taken on the owner thread; with no
         `sid`, every recipient's (addressees)."""
         p = self.projects.get(os.path.abspath(home))
-        return Delivery(p, sid)
+        return Delivery(p, sid, sources)
 
 
 class Delivery:
     """What a delivery reads of one project's log, from the member layer's
     indexes rather than the whole log (E3: active cost does not grow with
     history): the events addressed to a session past its settled prefix,
-    read back from their lines, and the unread count of a frame. Taken on
-    the owner thread (it holds a snapshot of the cursors and their index
+    read back from their lines. Taken on the owner thread (it holds a snapshot of the cursors and their index
     objects, which the owner only appends to or replaces), and read on
     any: a delivery worker's. `owed(sid, record)` is None when a line read
     back is not the event indexed (the file moved since): the caller reads
     the whole log instead."""
 
-    def __init__(self, p, sid=None):
+    def __init__(self, p, sid=None, sources=()):
         self.home = p.home if p is not None else None
         cursors = dict(p.cursors) if p is not None else {}
-        self.chat = [(w, arr) for c in cursors.values() for w, arr in list(c.chat.items())]
-        sids = [sid] if sid is not None else (list(p.to_files) if p is not None else [])
+        sids = [sid, *sources] if sid is not None else (list(p.to_files) if p is not None else [])
         self.to = {}
         for s in sids:
             refs = []
@@ -1114,6 +1108,17 @@ class Delivery:
                 (rank, w, seq, path, off)
                 for rank, seq, off in r.above(settled, here)
                 if not own or seq in r.self_owed)
+        # A transferred position still lives at the original recipient's
+        # offset. Never replay that recipient's history or manufacture an event.
+        for (w, seq), source in sminos.carried_entries(record).items():
+            for path, named, r in self.to.get(source, ()):
+                if named == w:
+                    j = bisect.bisect_left(r.seqs, seq)
+                    if j < len(r.seqs) and r.seqs[j] == seq and r.bound(j, here):
+                        by_writer.setdefault(w, []).append((r.ranks[j], w, seq, path, r.offs[j]))
+                        break
+            else:
+                return None   # the delivery snapshot predates this carry
         # Each writer's in its seq order (a writer split over two files, its clock gone back, ranks them apart),
         # the writers merged by their heads' ranks, as the log's merge takes them.
         streams = [sorted(xs, key=lambda x: x[2]) for xs in by_writer.values()]
@@ -1139,20 +1144,6 @@ class Delivery:
             for f in files.values():
                 f.close()
         return out
-
-    def unread(self, e, session, cursor):
-        """frame_of's unread count of a project's frame, from the chat index:
-        the chat events that are no copy, of other writers than the
-        session's, past its cursor, but `e`."""
-        n = 0
-        for w, arr in self.chat:
-            if sminos.writer_session(w) == session:
-                continue
-            n += len(arr) - bisect.bisect_right(arr, cursor.get(w, 0))
-        if e["kind"] in sminos.CHAT_KINDS and "copy" not in e and sminos.writer_session(e["writer"]) != session \
-                and e["seq"] > cursor.get(e["writer"], 0):
-            n -= 1
-        return n
 
 
 class ProjectedLog:
@@ -1209,7 +1200,12 @@ class ProjectedLog:
     def for_delivery(self, sid):
         """What deliver_next reads of this log for `sid` (DeliveryLog),
         taken here, on the owner thread, for any thread to read."""
-        return DeliveryLog(self.project, self.logs.delivery(self.home, sid))
+        previous, sources = self.logs.lineage(self.home)[0], set()
+        cur = sid
+        while cur in previous and previous[cur] not in sources:
+            cur = previous[cur]
+            sources.add(cur)
+        return DeliveryLog(self.project, self.logs.delivery(self.home, sid, sources))
 
 
 class AddressedMap:
@@ -1252,9 +1248,8 @@ class AddressedMap:
 
 class DeliveryLog:
     """What one delivery reads of a projected log (deliver_next's `log`): the
-    events addressed to its session past the settled prefix (`owed`) and a
-    frame's unread count (`unread`), from a Delivery taken on the owner
-    thread; anything else (an iteration) the log read whole, as
+    events addressed to its session past the settled prefix (`owed`), from a
+    Delivery taken on the owner thread; anything else (an iteration) the log read whole, as
     deliver_next reads it with no `log`."""
 
     def __init__(self, project, delivery):
@@ -1263,9 +1258,6 @@ class DeliveryLog:
 
     def owed(self, session, record):
         return self.d.owed(session, record)
-
-    def unread(self, e, session, cursor):
-        return self.d.unread(e, session, cursor)
 
     def _events(self):
         if self._whole is None:

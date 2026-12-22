@@ -767,6 +767,14 @@ class Ledger(Rig):
         self.assertEqual(self.outcome(r), "failed")
         self.assertIn("gave up delivering reply %s" % r["key"], self.daemon_log())
 
+    def test_a_signed_press_cannot_go_to_the_exiting_process_or_be_readdressed(self):
+        sid, _ = self.live()
+        r = self.reply(sid)
+        with mock.patch.object(sminos, "continued_in", return_value=str(uuidlib.uuid4())):
+            self.assertEqual(self.deliver(r, "words"), "ended")
+        self.assertEqual(self.outcome(r), "ended")
+        self.assertEqual((self.bridge, self.inbox(sid)), ([], []))
+
     def test_a_retired_session_and_a_thread_gone_on_settle_ended_with_nothing_handed_over(self):
         tid, sid = self.human_thread()
         r = self.reply(sid)

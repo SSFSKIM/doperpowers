@@ -327,12 +327,13 @@ Git and board events are not copied into the log: a message names a commit,
 PR, or ticket by its id and the reader follows it. The log holds what
 crosses sessions and nothing a session or the repository already keeps.
 
-**Cursors.** A reader's cursor is a map writer → seq in
-`cursors/<session-uuid>.json`. `sminos chat` with no flags prints what is
-above the cursor (at most 30, then `+N earlier`) and advances it; `chat -n
-N` tails the last N without moving it; `chat --since <ts>` reads from a
-time. A pushed frame's `unread N` is the count above the cursor at push
-time. The per-message `delivered` map rewritten in place today leaves: an
+**Reading.** Nothing is kept of who read what: a message to a session
+reaches it by itself, and the log is read by a person or whoever maintains
+sminos. `sminos chat` prints the last 30 messages, `chat -n N` the last N,
+`chat --since <ts>` those from a time. (Readers had cursors, and a pushed
+frame an `unread N` counted above them, until 2026-12-22: the count ran into
+the thousands, since it took in what other members said to each other, and
+sessions polled the log for it.) The per-message `delivered` map rewritten in place today leaves: an
 append-only file is never rewritten, and delivery is the deliverer's local
 record (`delivered/`, §4), not the message's.
 
@@ -604,8 +605,9 @@ the tree.
 
 `sminos chat [<project>] [-n N] [--since TS] [--host] [--kind K] [--json]`
 reads the merged log (§3); the member-facing frame becomes
-`[sminos chat <project-name> <writer-short>:<seq> from <alias> → @you | unread N]`,
-the id letting a member recognise a repeat (§4).
+`[sminos chat <project-name> <writer-short>:<seq> from <alias> → @you]`,
+the id letting a member recognise a repeat (§4); one pushed before
+2026-12-22 may end `| unread N]`.
 
 ## 8. The mirror and the daemon
 

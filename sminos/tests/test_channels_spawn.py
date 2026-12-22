@@ -152,8 +152,8 @@ class Placed(Spawns):
         task = self.child["task"]
         for cid, name in ((DESK, "desk"), (LOBBY, "lobby")):
             self.assertIn('You are being placed in the channel "%s", as your spawner asked: once that is recorded on '
-                          'your machine, `sminos list %s` shows you there, `sminos chat %s` reads it, and `sminos say '
-                          '--in %s "…"` speaks in it.' % (name, cid, cid, cid), task)
+                          'your machine, `sminos list %s` shows you there, and `sminos say '
+                          '--in %s "…"` speaks in it.' % (name, cid, cid), task)
         self.assertIn("spawned by the operator.\n\nYou are being placed", task, "after the spawner, a paragraph of its own")
 
     def test_the_help_says_what_a_spawn_with_channels_and_the_pool_do(self):

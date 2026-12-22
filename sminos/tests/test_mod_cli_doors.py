@@ -837,7 +837,7 @@ class ModCliDoorsTest(unittest.TestCase):
         def read(ref):
             a = argparse.Namespace(ref=ref, json=False, since=None, n=None)
             with contextlib.redirect_stdout(io.StringIO()) as out:
-                sminos.chat_read(log, a, ev, ev, "k", lambda e: True, lambda e, label: e["text"])
+                sminos.chat_read(log, a, ev, ev, lambda e, label: e["text"])
             return out.getvalue()
         with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as refused:
             read("e1000e01:1")

@@ -174,7 +174,7 @@ def listing():
                 continue
             if records.released(records.read(sid)) is None or answering(sid):
                 continue
-            to = sminos.addressees(events) if to is None else to
+            to = sminos.delivery_addressees(p, events) if to is None else to
             out += [entry(p, sid, e) for e in owed_to(p, sid, to)] + (replies_to(snap, p.id, sid) or [])
     return document(out)
 
@@ -241,7 +241,7 @@ def project_pass(project, view):
         raw = (m.record or {}).get("released") if m.local and m.session else None
         if not isinstance(raw, dict):
             continue
-        to = sminos.addressees(view.events) if to is None else to
+        to = sminos.delivery_addressees(project, view.events) if to is None else to
         snap = replies_now() if snap is None else snap
         peer = sminos.peer_for_session(m.session)
         if peer is not None:

@@ -40,8 +40,9 @@ launched, for example) cannot create one: reuse an existing channel, or have
 the first spawned peer create it, and coordinate from outside.
 
 What must outlive a session goes in the repository: the spec, shared
-contracts, measured results. The channel carries live coordination, with
-`@<channel>/log` for notes that need no reply.
+contracts, measured results. A message reaches only those it is sent to and
+nobody rereads it later, so a finding other peers will need goes in the spec
+or a ledger it links.
 
 A thread whose turn has ended does not wake itself. Message it directly:
 channel broadcasts reach live peers only. `sminos:sminos` covers held
