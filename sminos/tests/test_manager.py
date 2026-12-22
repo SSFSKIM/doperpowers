@@ -553,7 +553,7 @@ class Deliveries(unittest.TestCase):
         """H9: a channel's frame from an outsider says ` (not in <channel>)` after its alias, before the label; the
         sender read back is the alias alone, bare or quoted, and a project's frame is read as before."""
         def sender(log, alias, label):
-            [f] = W.frames(S.compose_chat_frame(log, "beta/x:1", alias, "@you", 0, "hi", label))
+            [f] = W.frames(S.compose_chat_frame(log, "beta/x:1", alias, "@you", "hi", label))
             return f[1], f[5]
         for label in ("", ", owned by someone@example.com", " (owners unverified)"):
             self.assertEqual(sender("desk", "worker", " (not in desk)" + label), ("worker", "desk"), label)

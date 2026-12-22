@@ -1,6 +1,6 @@
 {
   "name": "doperpowers",
-  "version": "7.268.0",
+  "version": "7.268.1",
   "description": "A development methodology for Claude Code: a design you approve, one living spec, test-first builds, and review by another model family.",
   "type": "module",
   "keywords": [

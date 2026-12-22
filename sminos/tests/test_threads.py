@@ -2477,22 +2477,18 @@ class PrivateHandOff(Hub):
         self.assertEqual(reach_of(job), reach_of(old), "carried by the module itself")
         self.assertFalse([e for e in self.plain(job) if e["kind"] == "joined"])
 
-    def test_a_cursor_or_override_that_cannot_be_written_keeps_the_entry_open(self):
-        for what in ("cursor_save", "write_override"):
-            with self.subTest(what=what):
-                self.fresh()
-                old, oproc, tid = self.member()
-                if what == "write_override":
-                    sminos.write_override(old, self.p.id)
-                job, _ = self.job(old)
-                self.end(oproc)
-                with mock.patch.object(sminos, what, side_effect=OSError("read-only")), self.quiet():
-                    self.reconcile()
-                self.assertEqual(threads.get(tid)["pending"]["carry"], [old, job], "open")
-                self.assertFalse([e for e in self.own(job) if e["kind"] == "joined" and e.get("thread") == tid])
-                self.reconcile()
-                self.assert_finished(tid, (old, job))
-                self.assertEqual(threads.in_effect(self.own(job))["thread"], tid)
+    def test_an_override_that_cannot_be_written_keeps_the_entry_open(self):
+        old, oproc, tid = self.member()
+        sminos.write_override(old, self.p.id)
+        job, _ = self.job(old)
+        self.end(oproc)
+        with mock.patch.object(sminos, "write_override", side_effect=OSError("read-only")), self.quiet():
+            self.reconcile()
+        self.assertEqual(threads.get(tid)["pending"]["carry"], [old, job], "open")
+        self.assertFalse([e for e in self.own(job) if e["kind"] == "joined" and e.get("thread") == tid])
+        self.reconcile()
+        self.assert_finished(tid, (old, job))
+        self.assertEqual(threads.in_effect(self.own(job))["thread"], tid)
 
     def test_a_retirement_an_older_copy_wrote_still_carries_the_reach_first(self):
         old, job, tid = self.handing()

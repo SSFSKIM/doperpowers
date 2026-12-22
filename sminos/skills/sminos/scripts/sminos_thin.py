@@ -223,7 +223,7 @@ def _unknown(root, argv):
                    "known (the next Stop or SessionStart records again)")
         sys.exit(0)
     _say("%s: daemon run's executor ended before the call finished, so whether it took effect is not known: check "
-         "before you run it again (sminos chat shows what was recorded)" % what)
+         "before you run it again" % what)
     sys.exit(EXIT_UNKNOWN)
 
 

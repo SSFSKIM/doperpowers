@@ -614,7 +614,12 @@ until_true y_follows "$YEPB" "$YKPID" True || true
 assert_equals "$(y_follow "$YEPB" "$YKPID")" True "RL10: beta follows chkproj, of which it has no checkout"
 YRKB="$T/yb/chkproj"
 cp -R "$YRK" "$YRKB"
-run_in "$YRKB" "$SMINOS" chat
+# Registered as a first write there registers it (project_path), with no session of its own.
+run_in "$YRKB" env SCRIPTS="$SCRIPTS" python3 -B -c 'import os, sys
+sys.path.insert(0, os.environ["SCRIPTS"])
+import sminos
+sminos.project_path(sminos.resolve_project(os.getcwd()), "log")'
+assert_rc 0 "$RC" "RL10: beta's checkout of chkproj is registered"
 until_true y_follows "$YEPB" "$YKPID" False || true
 assert_equals "$(y_follow "$YEPB" "$YKPID")" False "RL10: a registered checkout, no session, makes beta hold it: hello again without follow"
 y_offered() {

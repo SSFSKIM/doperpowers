@@ -41,7 +41,7 @@ OWNED = ", owned by one@example.com"
 
 
 def chat(sender, label=""):
-    return S.compose_chat_frame("hp", "6d0000ff:1", sender, "@you", 0, "hello", label)
+    return S.compose_chat_frame("hp", "6d0000ff:1", sender, "@you", "hello", label)
 
 
 class Written(unittest.TestCase):

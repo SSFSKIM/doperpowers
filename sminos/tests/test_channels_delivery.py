@@ -420,32 +420,6 @@ class Framed(Channel):
 # ------------------------------------------------------------ the thread for the debt, the session for the process
 
 
-    def test_a_channels_unread_count_leaves_out_the_threads_own_messages_and_no_others(self):
-        tid, sid, received = self.live()
-        chan = self.chan(DESK)
-        other = str(uuidlib.uuid4())
-        before = [
-            {"writer": sminos.writer_id(sid), "seq": 1, "kind": "say", "thread": other, "text": "as another thread"},
-            {"writer": "%s/%s" % (FAR, str(uuidlib.uuid4())), "seq": 1, "kind": "say", "thread": tid,
-             "text": "the thread's own, from its earlier session"},
-        ]
-        e = {"writer": W1, "seq": 9, "kind": "say", "from": "sender", "thread": SENDER_THREAD, "text": "now",
-             "to": [{"session": sid, "alias": "a", "thread": tid}]}
-        frame = sminos.frame_of(chan, e, before + [e], sid, {}, thread=tid)
-        self.assertIn("| unread 1]", frame, "what this session said as another thread is unread to this one")
-        p_frame = sminos.frame_of(self.p, e, before + [e], sid, {})
-        self.assertIn("| unread 1]", p_frame, "a project's count by the session, as before")
-
-    def test_a_projects_frames_count_by_the_sessions_own_cursor_and_a_channels_by_the_threads_key(self):
-        tid, sid, _ = self.live()
-        sminos.cursor_save(self.p, sid, {"w": 3})
-        self.assertEqual(sminos.delivery_cursor(self.p, sid), {"w": 3}, "a project's: the session's, as before")
-        chan = self.chan(DESK)
-        sminos.cursor_save(chan, tid, {"w": 5})   # an older copy's key, the bare id
-        sminos.cursor_save(chan, channels.THREAD_CURSOR % tid, {"w": 2})
-        o = channels.owing(chan, threads.get(tid), channels.own_row(threads.get(tid)))
-        self.assertEqual(sminos.delivery_cursor(chan, o.thread, o), {"w": 2}, "a channel's: the thread's own key")
-
 
 class HandOff(Channel):
     def handed(self, old, oproc):

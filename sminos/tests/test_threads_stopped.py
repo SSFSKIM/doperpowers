@@ -359,9 +359,9 @@ class Hold(Rig):
             "from": "x", "to": [{"session": sid, "alias": "alpha"}], "text": "taken before it exited"})
         real = sminos.holder_owed
 
-        def owed(project, member, session, e, events, cursor):
+        def owed(project, member, session, e):
             return "sent" if e["seq"] == admitted["seq"] and e["writer"] == admitted["writer"] else \
-                real(project, member, session, e, events, cursor)
+                real(project, member, session, e)
         with mock.patch.object(sminos, "holder_owed", side_effect=owed):
             got = sminos.deliver_next(self.p, self.member(sid))
         outcomes = {(e["writer"], e["seq"]): o for e, o in got["outcomes"]}
@@ -554,9 +554,9 @@ class Hold(Rig):
             "from": "human", "to": [{"session": sid, "alias": "alpha"}], "text": "after"})
         real = sminos.holder_owed
 
-        def owed(project, member, session, e, events, cursor):
+        def owed(project, member, session, e):
             return "sent" if (e["writer"], e["seq"]) == (admitted["writer"], admitted["seq"]) else \
-                real(project, member, session, e, events, cursor)
+                real(project, member, session, e)
         policy = sminos.sibling_module("sminos_policy")
         with mock.patch.object(policy, "read_only", return_value=True), \
                 mock.patch.object(sminos, "holder_owed", side_effect=owed):

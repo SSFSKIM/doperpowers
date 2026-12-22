@@ -1167,7 +1167,7 @@ for the session, is started as before.
 
 `MessageAgent`'s call draws its own row (`message-row.tsx`): `Message → <who>`
 with what each recipient is (a thread and its project or channel, a
-subagent by its own name and task, a broadcast, a log note), each one's
+subagent by its own name and task, a broadcast, a log note in an old row), each one's
 outcome from the result, and the body's first line; its result row draws
 nothing beside it, and ctrl+o draws the call as the engine does. The
 outcomes are the call's own record, made as it ran (who each local recipient

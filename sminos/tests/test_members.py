@@ -198,8 +198,7 @@ class RowsFromCursors(unittest.TestCase):
 
     def check_delivery(self, store):
         """M3: what the duties and a delivery read from the indexes equals what they read of the whole log:
-        _memberships, each session's owed events past a settled prefix (sminos._owed of addressees), and a
-        frame's unread count (frame_of's)."""
+        _memberships, and each session's owed events past a settled prefix (sminos._owed of addressees)."""
         sminos._LOG_FILES.clear()
         sminos._MERGED.clear()
         whole = sminos._store_whole(store.project, "log")[1]
@@ -218,11 +217,6 @@ class RowsFromCursors(unittest.TestCase):
             got = sminos._owed(store.logs.delivery(store.project.home, sid).owed(sid, record) or [], sid, record)
             self.assertEqual([(e["writer"], e["seq"]) for e in got], [(e["writer"], e["seq"]) for e in want], sid)
             self.assertEqual(got, want)
-            cursor = {w: rng.randint(0, 30) for w in {e["writer"] for e in whole}}
-            for e in [x for x in whole if x["kind"] == "say"][-3:]:
-                expect = sum(1 for x in whole if x is not e and x["kind"] in sminos.CHAT_KINDS and "copy" not in x
-                             and sminos.writer_session(x["writer"]) != sid and x["seq"] > cursor.get(x["writer"], 0))
-                self.assertEqual(d.unread(e, sid, cursor), expect)
 
     def test_fuzz(self):
         """Random changes of every kind, each followed by a comparison with today's whole-log projection."""

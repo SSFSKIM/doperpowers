@@ -7,3 +7,5 @@ These instructions override the summary template above where they differ:
 - Keep session state in this summary — no ad-hoc note or running log to
   yourself on disk. If one exists, carry its still-open state here instead of
   pointing your next self to read or append to it.
+- Carry each peer message that changed what this session should do, or that
+  it still owes an answer, with the sender's address: it is not sent again.

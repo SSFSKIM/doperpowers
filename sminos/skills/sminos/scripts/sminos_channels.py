@@ -2835,39 +2835,21 @@ def owing_for(channel, thread):
     return owing(channel, record, own_row(record)), ""
 
 
-SESSION_CURSOR = "session-%s"   # a channel's chat cursor of a session that is no thread (chat)
-THREAD_CURSOR = "thread-%s"     # a thread's: its chat's and its frames' (sminos.delivery_cursor)
-
-
-def chat(channel, a, session):
+def chat(channel, a):
     """cmd_chat's read over a channel's log (§6), by sminos.chat_read: the
     channel's own view first (view_of, which reconciles a channel as a
     channel), never sminos.reconcile, which would run a project's
     reconciliation over what an older copy joined into it; a line whose
     event carries `from_project` with the frame's clause after its sender;
     `--host` refused. Any reader that can read the log may: a channel bounds
-    no one's reach. The reader is its thread (stamp): the cursor is kept
-    under it (`thread-<id>`, the key its frames count by too), so a
-    hand-off carries nothing, and the thread's own messages are not
-    unread, whichever of its sessions wrote them (sminos.frame_of's rule).
-    A session that is no thread, and a person at a terminal, read as in a
-    project: the cursor the session's (`session-<id>`) or the terminal's,
-    its own writer's messages not unread. Neither key is one an older copy
-    writes (a bare session id), nor are they each other's: a seat's thread
-    id is its first session's, which may read here, as a session that is
-    no thread or through an older copy."""
+    no one's reach."""
     if a.host:
         sminos.die(HOST_IS_PROJECTS % channel.name, 1)
     sminos.view_of(channel)
     kinds = tuple(a.kind) if a.kind else sminos.CHAT_KINDS
     events = sminos.log_read(channel)
     pool = [e for e in events if e["kind"] in kinds]
-    thread = sminos.threads_module().stamp(session) if session else ""
-    me = sminos.writer_id(session or None)
     sminos.chat_read(channel, a, events, pool,
-                     THREAD_CURSOR % thread if thread else SESSION_CURSOR % session if session else "",
-                     (lambda e: e.get("thread") != thread) if thread else
-                     (lambda e: sminos.writer_base(e["writer"]) != me),
                      lambda e, label: sminos.chat_line(
                          e, (" (not in %s)" % channel.name if e.get("from_project") else "") + label(e)))
 
