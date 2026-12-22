@@ -794,6 +794,12 @@ const fromSend = sentIn(['ks000001', 'ks000002', 'ks000003'], Buffer.byteLength(
 check("a subagent's transcript read from the send finds that send's row alone, as a send's; one before it, and another plugin's, are not",
   fromSend.status === 0 && JSON.stringify(searchedKeys(fromSend.stdout.split('\\n'))) === '["ks000002"]' && fromSend.stdout.includes('"kind":"send"'), [fromSend.status, fromSend.stdout, fromSend.stderr])
 const fromStart = sentIn(['ks000001', 'ks000002'], 0)
+// The same send read by an agent inside a tool call: an attachment, its origin and its text the attachment's own.
+const queuedRow = (key: string, plugin = 'sminos') => { const { origin, message } = JSON.parse(sendRow(key, plugin)); return JSON.stringify({ type: 'attachment', isSidechain: true, agentId: 'a1', attachment: { type: 'queued_command', prompt: message.content, origin, isMeta: true } }) + '\\n' }
+writeFileSync('$work/agent-queued.jsonl', queuedRow('ks000001') + queuedRow('ks000002') + queuedRow('ks000003', 'other'))
+const queued = sentIn(['ks000001', 'ks000002', 'ks000003'], Buffer.byteLength(queuedRow('ks000001')), '$work/agent-queued.jsonl')
+check("a send the agent read inside a tool call, stored as a queued attachment, is found as a send's; another plugin's is not",
+  queued.status === 0 && JSON.stringify(searchedKeys(queued.stdout.split('\\n'))) === '["ks000002"]' && queued.stdout.includes('"kind":"send"'), [queued.status, queued.stdout, queued.stderr])
 check('read from byte 0 it finds both sends', JSON.stringify(searchedKeys(fromStart.stdout.split('\\n')).sort()) === '["ks000001","ks000002"]', fromStart.stdout)
 const mainSearch = spawnSync('perl', landedSearchArgs('$work/agent.jsonl', ['ks000001', 'ks000002']).slice(1), { encoding: 'utf8' })
 check("the main conversation's search takes no send's row for a route's", mainSearch.status === 1 && mainSearch.stdout === '', [mainSearch.status, mainSearch.stdout])

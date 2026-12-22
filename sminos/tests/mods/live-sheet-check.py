@@ -2560,8 +2560,8 @@ class Sheet(LB.Live):
 
         def holders(y=None):
             """The rows of X's transcripts (and Y's, once known) that deliver the key: a route's in a main
-            conversation, or the agent's send's row (a user row from this plugin as the coordinator) in that agent's
-            own transcript. Each line is parsed on its own: one being written is skipped, no other."""
+            conversation, or the agent's send's row (a user row, or a queued attachment, from this plugin as the
+            coordinator) in that agent's own transcript. Each line is parsed on its own: one being written is skipped, no other."""
             sids = (x,) if y is None else (x, y)
             out = ["main of %s" % "XY"[sid == y] for sid in sids if self.carrying(sid, key)]
             for sid in sids:
@@ -2576,9 +2576,14 @@ class Sheet(LB.Live):
                             r = json.loads(line)
                         except ValueError:
                             continue
-                        if isinstance(r, dict) and r.get("type") == "user" \
-                                and r.get("origin") == {"kind": "coordinator", "plugin": "sminos"} \
-                                and any(key in b[0] for b in blocks(text_of((r.get("message") or {}).get("content")))):
+                        if not isinstance(r, dict):
+                            continue
+                        a = r.get("attachment") if r.get("type") == "attachment" else None
+                        a = a if isinstance(a, dict) and a.get("type") == "queued_command" else None
+                        origin, said = (a.get("origin"), a.get("prompt")) if a else \
+                            (r.get("origin"), (r.get("message") or {}).get("content")) if r.get("type") == "user" else (None, None)
+                        if origin == {"kind": "coordinator", "plugin": "sminos"} \
+                                and any(key in b[0] for b in blocks(text_of(said))):
                             out.append("agent in %s" % "XY"[sid == y])
                             break
             return sorted(set(out))
