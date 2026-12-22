@@ -14076,15 +14076,13 @@ def sheet_form(inp):
     return isinstance(inp, dict) and "questions" not in inp and ("ask" in inp or "withdraw" in inp)
 
 
-def _asked_of_sheet_form(inp):
-    """The questions the async ask took of a call of the sheet's form (sheet-model.tsx, fromSheet): the new ones with
-    2 to 4 options, four at most, each once."""
-    out = []
-    for q in inp.get("ask") if isinstance(inp.get("ask"), list) else []:
-        options = q.get("options") if isinstance(q, dict) else None
-        if isinstance(options, list) and "id" not in q and 2 <= len(options) <= 4 and q not in out:
-            out.append(q)
-    return out[:4]
+def _asked_of_sheet_form(inp, text):
+    """The questions the async ask took of a call of the sheet's form: the new entries, less those its result names
+    as not asked (sheet-model.tsx, fromSheet)."""
+    line = next((x for x in text.split("\n") if x.startswith("Not asked: ")), "")
+    refused = {int(n) for n in re.findall(r"(?:^Not asked: |\. )entry ([0-9]+), ", line)}
+    entries = inp.get("ask") if isinstance(inp.get("ask"), list) else []
+    return [q for i, q in enumerate(entries, 1) if isinstance(q, dict) and "id" not in q and i not in refused]
 
 
 def _ask_events(records):
@@ -14124,7 +14122,7 @@ def _ask_events(records):
         src = _maws_asked(text) if name == MAWS_ASK_TOOL else (call if taken else None)
         if src is None:
             continue
-        questions = _asked_of_sheet_form(inp) if converted else [q for q in inp.get("questions") or [] if isinstance(q, dict)]
+        questions = _asked_of_sheet_form(inp, text) if converted else [q for q in inp.get("questions") or [] if isinstance(q, dict)]
         out.append((i, {"kind": "question", "text": [str(q.get("question") or "") for q in questions],
                         "choices": [str(o.get("label") or "") for q in questions
                                     for o in q.get("options") or [] if isinstance(o, dict)], "src": src}))

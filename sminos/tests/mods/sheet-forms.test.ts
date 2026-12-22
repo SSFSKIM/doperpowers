@@ -1,7 +1,7 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 
 import { ASYNC_RESULT, asyncAsks, rebuildAsks } from '../../hooks/mods/ask'
-import { SHEET_TOOL, fromSheet, fromToday, validateCall } from '../../hooks/mods/sheet-model'
+import { SHEET_TOOL, fromSheet, fromToday, onSheetResult, validateCall } from '../../hooks/mods/sheet-model'
 import { ALIVE, SHEET_OFF, defaultStep, harness, linesOf, ok } from './sheet-harness'
 import type { StepEvent, StepScript } from './sheet-harness'
 
@@ -88,11 +88,14 @@ describe("the sheet serves, the call is in today's form", () => {
     const { h } = await onSheet()
     const { result } = await answerOf(h, { questions: [{ ...PORT, question: 'q'.repeat(9000) }] })
     expect(result?.split('\n').at(-1)).toBe('Not carried onto the sheet: the end of the question (entry 1).')
+    const unknown = 'Outcome not known yet.\nThe sheet did not answer.'
+    expect(onSheetResult(unknown, false, [])).toBe(unknown)
+    expect(onSheetResult(unknown, false, ['the end of the question (entry 1)'])).toBe(`${unknown}\nIf the sheet took them, not carried onto it: the end of the question (entry 1).`)
   })
 
   test("a call with parts of both forms, or whole in neither, is denied in the sheet's words and orders nothing", async () => {
     const { h } = await onSheet()
-    for (const input of [{ questions: [PORT], ask: [{ question: 'x' }] }, { questions: [PORT], withdraw: ['q1'] }, { questions: [{ ...PORT, options: [PORT.options[0]] }] }, { questions: [PORT], other: 1 }]) {
+    for (const input of [{ questions: [PORT], ask: [{ question: 'x' }] }, { questions: [PORT], withdraw: ['q1'] }, { questions: [{ ...PORT, options: [PORT.options[0]] }] }, { questions: [PORT], other: 1 }, { questions: [{ ...PORT, id: 'q3' }] }, { questions: [{ ...PORT, context: 'x', references: [{ path: 'a' }] }] }, { questions: [{ ...PORT, options: [{ ...PORT.options[0], recommended: true }, PORT.options[1]] }] }]) {
       expect((await answerOf(h, input)).deny).toContain('An unexpected parameter `questions` was provided')
     }
     expect(h.steps.filter((s) => s.event === 'call')).toEqual([])

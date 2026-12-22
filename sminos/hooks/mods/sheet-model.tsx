@@ -352,9 +352,23 @@ export function entryProblem(entry: Entry): string | undefined {
 // tool that does not serve now. Each tool therefore answers a whole call of the other's form by turning it into its
 // own; the two below say what goes where, and name what goes nowhere.
 
-/** Whether a call has the shape of today's form alone: `questions`, and neither part of the sheet's. */
+const TODAY_QUESTION = ['question', 'header', 'options', 'multiSelect']
+const TODAY_OPTION = ['label', 'description', 'preview']
+
+/**
+ * Whether a call has the shape of today's form alone: `questions`, with no
+ * part of the sheet's beside it nor any field of another form inside it (an
+ * `id` on a question asks for a revise, which must not become a second question).
+ */
 export function isTodayCall(input: unknown): input is { questions: unknown; async?: unknown } {
-  return isRecord(input) && 'questions' in input && !('ask' in input) && !('withdraw' in input)
+  const isOnly = (value: unknown, keys: readonly string[]) => !isRecord(value) || Object.keys(value).every((key) => keys.includes(key))
+  const each = (value: unknown, holds: (item: unknown) => boolean) => !Array.isArray(value) || value.every(holds)
+  return (
+    isRecord(input) &&
+    'questions' in input &&
+    isOnly(input, ['questions', 'async']) &&
+    each(input.questions, (q) => isOnly(q, TODAY_QUESTION) && (!isRecord(q) || each(q.options, (o) => isOnly(o, TODAY_OPTION))))
+  )
 }
 
 /** The schema's bounds, in characters. */
@@ -403,10 +417,11 @@ export function fromToday(questions: readonly AskQuestion[]): { call: SheetInput
 /**
  * The result of a call of today's form that the sheet answered: the sheet's
  * own, its first line as the grammar has it, then where the questions went,
- * and what the sheet had no place for. A call that added nothing has the
- * sheet's alone.
+ * and what the sheet had no place for, also where the outcome is not known
+ * yet. A call that added nothing has the sheet's alone.
  */
 export function onSheetResult(result: string, isWaiting: boolean, unplaced: readonly string[]): string {
+  if (result.startsWith('Outcome not known yet.') && unplaced.length > 0) return `${result}\nIf the sheet took them, not carried onto it: ${unplaced.join('; ')}.`
   if (!result.startsWith('Added ')) return result
   return [
     result,

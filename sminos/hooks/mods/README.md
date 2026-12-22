@@ -340,7 +340,7 @@ the sheet may go on calling with `questions`, and one that goes the other
 way with `ask`. Whichever tool serves answers a whole call of the other's
 form as the same questions in its own (`fromToday` and `fromSheet` in
 `sheet-model.tsx`), told apart by the call's fields alone; a call with
-fields of both, or whole in neither form, is refused in the words of the
+fields of both (an `id` on a question of today's form too), or whole in neither form, is refused in the words of the
 one that serves. On the sheet, each question is an entry; a text past its
 field's bound, and a preview of a multi-select question, go into the
 entry's `context`; the result is the sheet's own and then a line saying
