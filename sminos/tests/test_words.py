@@ -686,12 +686,13 @@ class Members(Machine):
 
     def test_a_members_state_moves_its_frame(self):
         """A project not open on the stream: its member's engine record
-        moved (its state) is in the feed's rows, and the state in them is
-        the state sent; nothing moved, nothing goes."""
+        moved (its state) is in the feed's rows at the first incremental
+        look after it (no whole pass forced), and the state in them is the
+        state sent; nothing moved, nothing goes."""
         p = self.project("alpha")
         self.session(p, S1)
         link = self.link()
-        fed_link.members(link)
+        fed_link.members(link)   # the baseline: one whole pass
         self.assertEqual([(f["session"], f["state"]) for f in link.session_lane.take()], [(S1, "idle")])
         sessions = os.path.join(os.environ["HOME"], ".claude", "sessions")
         path = next(os.path.join(sessions, n) for n in os.listdir(sessions)
@@ -699,9 +700,12 @@ class Members(Machine):
         rec = json.loads(Path(path).read_text())
         rec["status"] = "busy"
         Path(path).write_text(json.dumps(rec))
-        fed_link.members(link)
+        link.next_backstop = time.monotonic() + 3600   # no backstop pass stands in for the incremental one
+        fed_link.caught_up(link)
+        link.react()
         self.assertEqual([(f["session"], f["state"]) for f in link.session_lane.take()], [(S1, "busy")])
-        fed_link.members(link)
+        fed_link.caught_up(link)
+        link.react()
         self.assertEqual(link.session_lane.take(), [])
 
     def test_whole_after_each_welcome_in_every_project_known_here(self):

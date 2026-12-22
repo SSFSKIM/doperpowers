@@ -348,6 +348,43 @@ class StatusTest(Base):
             self.assertFalse(same.of("heartbeat"), "the reader's subscription is written no heartbeat")
             self.assertGreaterEqual(subs, 1)
 
+    def test_the_requests_reader_on_a_bridge_that_ignores_its_query(self):
+        """N5: a bridge older than M5 ignores `?only=` and writes the reader every line, the mod's heartbeats
+        included. The child here is made one by taking the query off the reader's request on its way (the
+        reader still asks with it); the reader still yields exactly its snapshot, the raise and the settlement,
+        in order."""
+        import queue
+        from unittest import mock
+        import sminos_requests as R
+        c = self.child()
+        asked = []
+        real = R.bridge._UnixConnection.request
+
+        def older(conn, method, url, *a, **k):
+            asked.append(url)
+            return real(conn, method, url.split("?", 1)[0], *a, **k)
+        items = queue.Queue()
+        with mock.patch.object(R.bridge, "endpoint", lambda sid: c.sock), \
+                mock.patch.object(R.bridge._UnixConnection, "request", older):
+            reader = R.Reader("s", items, lambda: None)
+            reader.start()
+            self.addCleanup(reader.close)
+            self.assertEqual(items.get(timeout=10)[1], "snapshot")
+            self.assertEqual(asked, [R.events_path()], "the reader asked with its query")
+            for i in range(3):
+                c.post({"type": "heartbeat", "state": {**MODE, "permissionModeAt": 1761000000000 + i}, "t": i})
+            c.raise_("toolu_ro")
+            c.post({"type": "heartbeat", "state": MODE, "t": 9})
+            c.post({"type": "settled", "request": "toolu_ro", "winner": "terminal", "outcome": "allow",
+                    "by": "terminal"})
+            c.post({"type": "heartbeat", "state": MODE, "t": 10})
+            got = [items.get(timeout=10) for _ in range(2)]
+            self.assertEqual([k for _, k, _ in got], ["raised", "settled"])
+            self.assertEqual(got[0][2].get("request"), "toolu_ro")
+            time.sleep(0.3)
+            self.assertTrue(items.empty(), "no other line is yielded: %r" % (
+                [items.get_nowait()[1] for _ in range(items.qsize())],))
+
     def test_a_subscriber_gone_while_nothing_was_said_is_let_go_at_its_lease(self):
         """The daemon expires a stream that says nothing (a session whose mod stopped beating); its handler,
         with nothing to write, finds the closed peer at the subscriber lease and ends."""
