@@ -241,6 +241,57 @@ describe('a /resume inside a running process', () => {
     expect(h.timers).toHaveLength(1)
   })
 
+  test("a pass still asking for the session left acts on nothing for it: no evidence that it chose today's tool is written, and the resumed session's own pass is not joined to it", async () => {
+    const move = { storage: X, keeper: X, keeperGen: 0, due: 'adopt' as const }
+    let release: () => void = () => {}
+    let isHeld = false
+    const fallback = { ...move, due: 'fallback' as const, why: 'today' as const, seam: { record: X, keeperGen: 0, transcript: `/t/${X}.jsonl`, end: 0, keys: [], readAt: '2026-11-24T10:00:30.000Z' } }
+    const h = harness({
+      env: BG,
+      files: NEAR,
+      probes: async (argv) => {
+        if (argv.includes(S2)) return { ...NONE, move: fallback }
+        if (!argv.includes('--wait')) {
+          isHeld = true
+          await new Promise<void>((r) => (release = r))
+          return { ...ALIVE, move }
+        }
+        return { ...ALIVE, move: { ...move, waits: 'an earlier sminos daemon runs' } }
+      },
+      step: (event, n) => (event.event === 'fallback' ? JSON.stringify({ ok: true, fallback: { record: X, why: 'today', withdrew: [], notDelivered: [] } }) : defaultStep(event, n)),
+    })
+    await h.classicStart('fork')
+    await h.start()
+    await h.settle()
+    expect(choiceOf(h)).toMatchObject({ choice: 'sheet', move: 'unsettled' })
+    await h.elapse(5_000)
+    expect(isHeld).toBe(true)
+    await h.classicStart('resume', S2)
+    await h.settle()
+    expect(choiceOf(h)).toMatchObject({ choice: 'today', session: S2 })
+    expect(h.steps.filter((s) => s.event === 'fallback').map((s) => s.session)).toEqual([S2])
+    release()
+    await h.settle()
+    expect(h.files.has(`${HOME}/sheet/.today/${S1}`)).toBe(false)
+    expect(h.steps.filter((s) => s.event === 'fallback')).toHaveLength(1)
+  })
+
+  test("under today's tool a /clear or a /branch moves the session kept, so a /resume back to the first is chosen for again", async () => {
+    for (const source of ['clear', 'fork']) {
+      let holds = false
+      const h = harness({ probes: () => (holds ? { ...NONE, record: true, role: 'keeper', storage: S1, open: 1 } : NONE), files: { [`${HOME}/sheet/${S1}/state.json`]: '{}' } })
+      await h.start()
+      await h.classicStart('startup')
+      await h.classicStart(source, S2)
+      expect(choiceOf(h)).toMatchObject({ choice: 'today', session: S2 })
+      // The first session ran under the sheet elsewhere meanwhile, and left a question open.
+      holds = true
+      await h.classicStart('resume', S1)
+      await h.settle()
+      expect(choiceOf(h)).toMatchObject({ choice: 'sheet', session: S1, started: S1 })
+    }
+  })
+
   test('a reload after it keeps the choice made for the session resumed', async () => {
     const { h } = await resumeInside(ALIVE, predecessor)
     const reloaded = harness({ session: S2, kept: h.kept, probe: ALIVE, files: { [`${HOME}/sheet/${S2}/state.json`]: '{}' } })

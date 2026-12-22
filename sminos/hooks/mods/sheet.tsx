@@ -478,7 +478,7 @@ type Sheet = {
   /** The session whose start the choice found could be a move's successor's (N10): its start alone asks for the move. */
   moveAskedFor?: string
   /** The move's pass running (N11), one at a time, and what the last one found. */
-  passing?: Promise<PassOutcome>
+  passing?: { session: string; pass: Promise<PassOutcome> }
   lastPass?: PassOutcome
   /** Calls of the tool in flight: no adopting start is ordered meanwhile (N12). */
   calling: number
@@ -2100,6 +2100,9 @@ async function movePass(port: Port, session: string, given?: Probe): Promise<Pas
   let probe = given
   for (let tries = 0; tries < 3; tries++) {
     probe ??= await probeOf(port, session, sheet.remote, { wait: 0 })
+    // The process went on to another session while it was asked (a /resume, a /clear): the choice standing now is that
+    // one's, and nothing is written or ordered by it for the session left, whose next start looks again.
+    if (sheet.kept?.session !== session) return 'none'
     const outcome = await actOnMove(port, session, probe)
     if (outcome !== 'again') return outcome
     probe = undefined
@@ -2107,20 +2110,19 @@ async function movePass(port: Port, session: string, given?: Probe): Promise<Pas
   return 'failed'
 }
 
-/** One pass at a time; what it found is kept for the call that follows (N13). */
+/** One pass at a time for a session; what it found is kept for the call that follows (N13). */
 function runPass(port: Port, session: string, given?: Probe): Promise<PassOutcome> {
-  if (sheet.passing === undefined) {
-    const passing = movePass(port, session, given).then((outcome) => {
-      if (sheet.kept?.session === session) sheet.lastPass = outcome
-      if (outcome === 'settled') settleMove(session)
-      return outcome
-    })
-    sheet.passing = passing
-    void passing.finally(() => {
-      if (sheet.passing === passing) sheet.passing = undefined
-    })
-  }
-  return sheet.passing
+  if (sheet.passing?.session === session) return sheet.passing.pass
+  const pass = movePass(port, session, given).then((outcome) => {
+    if (sheet.kept?.session === session) sheet.lastPass = outcome
+    if (outcome === 'settled') settleMove(session)
+    return outcome
+  })
+  sheet.passing = { session, pass }
+  void pass.finally(() => {
+    if (sheet.passing?.pass === pass) sheet.passing = undefined
+  })
+  return pass
 }
 
 /** What a probe's move makes due, acted on. A failed read, of the move or of what it makes due, is `failed`: never "no move". */
@@ -2200,6 +2202,7 @@ async function fallBack(port: Port, session: string, move: Move): Promise<PassOu
     return 'settled'
   }
   const found = seam.keys.length === 0 ? [] : await searchHeld(port, seam.transcript, seam.keys, seam.end)
+  if (sheet.kept?.session !== session) return 'none'
   if (found === undefined) {
     return 'failed'
   }
@@ -3498,6 +3501,8 @@ export function registerSheet(on: On) {
     const again = port !== undefined && e.source === 'resume' && isChosenAgain(e.session_id) ? await chooseAgain($, port, e.session_id, e.transcript_path) : undefined
     if (port === undefined || !isSheetChosen()) {
       if (port !== undefined && again !== undefined) afterChoice(port, e.session_id, again)
+      // A /clear or a /branch under another tool: the choice stands, for the session the process is in now.
+      if (again === undefined && sheet.kept !== undefined && sheet.kept.session !== e.session_id) keep({ session: e.session_id, ...LEFT_BEHIND })
       return next(e)
     }
     let context: string | undefined
