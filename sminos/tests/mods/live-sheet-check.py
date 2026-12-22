@@ -74,7 +74,12 @@ sheet in place and delivers it; one on the sheet that resumes a moved conversati
 place, and back in its own session the sheet again. A resumed conversation is offered the question tool as it recorded
 it, not as it stands registered (measured on 2.1.355), so the tool answers a call in either form: resume-form resumes
 under the sheet a session that asked through today's tool and one that never asked, prints the form each is offered, and
-calls in both forms. The question sheet's C9 (plan
+calls in both forms. The closing run's (2026-12-23), scripted too, with no model call: typed-fork: `/fork` typed in a
+session with questions open: the copy starts with an empty sheet, the first request it makes of a model says so, and the
+first id it asks under is past every id that request's conversation holds; the original's questions stay its own, and an
+answer to one reaches the original alone. pressed: a press's line (C10), its question bound, pressed some minutes before
+`sminos sheet put` appended it to a stopped session's record: resumed, the envelope says it was answered when it was
+pressed and not when it was appended, once. The question sheet's C9 (plan
 docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md, M2): html-preview, in a session of its own: the model,
 told what three options' previews are (two small HTML documents, one Markdown) and not how the tool marks them, writes
 `previewFormat: "html"` on the two; the record keeps it there and nowhere else, `show` marks the two `(HTML
@@ -150,7 +155,8 @@ DOOR_S = 1.0          # M3's At its end: a `put` to a live session prints its ve
 DELIVERY = ("rendering", "subset", "note", "dismiss", "compaction", "both", "subagent", "agent-open", "stopped")
 FIRST = ("many", "revise", "withdraw", "two-surfaces", "secret", "fork")      # the cases of the first session
 CASES = FIRST + ("import", "no-surface", "default", "ssh-reach", "nested") + DELIVERY + ("max-send", "move", "spare", "prestart",
-                                                                             "fork-near", "today-move", "resume-inside", "resume-form", "html-preview", "video")
+                                                                             "fork-near", "today-move", "resume-inside", "resume-form", "typed-fork", "pressed",
+                                                                             "html-preview", "video")
 # html-preview's spend guard (C9's V16: Track H's share of the owner's cap). US$ per million tokens, as input, output,
 # cache read and cache write, for each Haiku the gateway may name: list prices for prompts up to 100K tokens, a cache
 # write at the hour's rate (twice the input's), so a count errs high. A message whose model is none of these has a
@@ -230,7 +236,11 @@ if deny:
 """ % json.dumps(HOOK_DENIAL)
 # A model endpoint nothing listens on: a case that must spend nothing points its sessions here, so no request is answered.
 NO_MODEL = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_AUTH_TOKEN": "no-model"}
-NO_MODEL_CASES = ("default", "ssh-reach", "spare", "prestart", "fork-near", "today-move", "resume-inside", "resume-form")
+NO_MODEL_CASES = ("default", "ssh-reach", "spare", "prestart", "fork-near", "today-move", "resume-inside", "resume-form",
+                  "typed-fork", "pressed")
+COPY_LINE = "[sheet v1] This conversation is a copy: its question sheet starts empty."     # a copy's first context
+PRESSED_AGO_S = 7 * 60    # pressed: how long before the door's append the press was
+ACROSS_STOP = re.compile(r"\(asked ([-0-9: ]{16}), answered ([-0-9: ]{16}), while this session was stopped\)")
 FORK_NEAR_RUNS = 3        # each form's runs, with a record near and without
 FORK_NEAR_SLACK_S = 1.0   # C7's bound: a start with a record near takes no longer than the control's median and this
 FORK_NEAR_WAIT_S = 3.0    # /fork's: C8's bounded wait for a move's row (MOVE_WAIT_MS), which it keeps (C7's ruling)
@@ -1106,6 +1116,10 @@ class Sheet(LB.Live):
             self.case_resume_inside()
         if self.wants("resume-form"):
             self.case_resume_form()
+        if self.wants("typed-fork"):
+            self.case_typed_fork()
+        if self.wants("pressed"):
+            self.case_pressed()
         if self.wants("html-preview"):
             self.case_html_preview()
         if self.wants("video"):
@@ -3087,6 +3101,110 @@ class Sheet(LB.Live):
         finally:
             model.close()
 
+    def case_typed_fork(self):
+        """`/fork` typed in X with two questions open: the background host makes the copy, whose prompts come through its
+        bridge, as a desk's do."""
+        model, env = self.scripted()
+        name, job, copy = "typed-fork", None, None
+        try:
+            self.surface_is(True)
+            x = self.open(name, env=env)
+            for _ in range(2):
+                self.turn(model, name, x, "RUN-sheet")
+            asked = [q["id"] for q in (self.show(x) or {}).get("open", [])]
+            before = set(self.jobs())
+            self.say(name, "/fork")
+            job, state = wait_for("the fork's job", 30, lambda: next(
+                ((j, s) for j, s in self.jobs().items() if j not in before), None))
+            copy = state["sessionId"]
+            wait_for("the copy's record", 30, lambda: self.has_record(copy))
+            wait_for("the copy's bridge", 60, lambda: self.ping(copy))
+            empty = (self.show(copy) or {}).get("open")
+            t0 = time.time()
+            self.prompt_to(copy, "RUN-sheet")
+            wait_for("the copy's question", 60, lambda: (self.read_state(copy) or {}).get("questions"))
+            self.idle(copy, 60)
+            # The scripted model answers no other session now, so every request since is the copy's.
+            sent = model.since(t0)
+            first = json.dumps(sent[0]["messages"]) if sent else ""
+            results = [text_of(b.get("content")) for m in (sent[0]["messages"] if sent else []) if isinstance(m.get("content"), list)
+                       for b in m["content"] if b.get("type") == "tool_result"]
+            held = sorted({int(n) for r in results for n in re.findall(r"\bq(\d+)\b", r)})
+            got = [r for _, r in self.calls(copy) if r]
+            added = re.match(r"Added q(\d+)\.", got[-1] if got else "")
+            own = [q["id"] for q in (self.show(copy) or {}).get("open", [])]
+            self.check("typed-fork: /fork typed with questions open: the copy's sheet starts empty",
+                       asked == ["q1", "q2"] and copy != x and empty == [], "X's open %s; the copy %s; its open %s" % (asked, copy, empty))
+            told = [t for t in self.first_contexts(copy) if t.startswith(COPY_LINE)]
+            self.check("typed-fork: the copy's first context says so, in the first request it makes of a model",
+                       first.count(COPY_LINE) == 1 and len(told) == 1,
+                       "%d in the first of %d requests; the context %r" % (first.count(COPY_LINE), len(sent), told))
+            self.check("typed-fork: the first id the copy asks under is past every id its conversation holds",
+                       held and added and int(added.group(1)) > held[-1] and own == ["q" + added.group(1)],
+                       "the conversation holds %s; the results in the copy %s; its open %s" % (["q%d" % n for n in held], got, own))
+            r = self.cli("sheet", "answer", "--session", x, "q1", "--pick", "Pear")
+            key = ((json.loads(r.stdout) if r.returncode == 0 else {}).get("results") or [{}])[0].get("key", "-")
+            landed = self.landed(x, [key], 60)
+            self.idle(x, 60)
+            in_x, in_copy = self.carrying(x, key), self.carrying(copy, key)
+            still = [q["id"] for q in (self.show(x) or {}).get("open", [])]
+            self.check("typed-fork: an answer to the original's question reaches the original once and never the copy",
+                       landed and len(in_x) == 1 and not in_copy and still == ["q2"]
+                       and [q["id"] for q in (self.show(copy) or {}).get("open", [])] == own,
+                       "X's rows %r; the copy's %d; X's open %s" % ([t[:200] for _, t, _ in in_x], len(in_copy), still))
+        finally:
+            if job is not None:
+                self.stop_job(job, copy)
+            self.close(name)
+            model.close()
+
+    def case_pressed(self):
+        """A press's line as a machine that was handed one puts it (test_sheet_press.py's `press` and `bound`), pressed
+        PRESSED_AGO_S before the append, the session stopped between."""
+        model, env = self.scripted()
+        try:
+            self.surface_is(True)
+            sid = self.open("pressed", env=env)
+            self.turn(model, "pressed", sid, "RUN-sheet")
+            self.close("pressed")
+            wait_for("the session's process gone", 30, lambda: sid not in [s for _, s in self.presences()])
+            q = self.state(sid)["questions"][0]
+            scripts = os.path.join(self.plugin, "skills", "sminos", "scripts")
+            digest = subprocess.run([sys.executable, "-B", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); import sminos; "
+                                     "print(sminos.sibling_module('sminos_sheet').question_digest(json.load(sys.stdin)))", scripts],
+                                    env=self.local_env(), input=json.dumps(q), capture_output=True, text=True, check=True).stdout.strip()
+            pressed = time.time() - PRESSED_AGO_S
+            at = datetime.datetime.fromtimestamp(pressed, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (pressed % 1 * 1000)
+            key = "desk-%s" % uuid.uuid4().hex[:16]
+            code, out, err = self.put(sid, [{"v": 1, "key": key, "kind": "answer", "id": q["id"], "revision": q["revision"], "picks": ["Pear"],
+                                             "by": "desk", "press": {"at": at},
+                                             "bound": {"id": q["id"], "revision": q["revision"], "digest": digest}}])
+            with open(os.path.join(self.smh, "sheet", sid, "press.jsonl")) as f:
+                line = json.loads(f.read().splitlines()[-1])
+            appended = datetime.datetime.strptime(line["at"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=datetime.timezone.utc).timestamp()
+            self.check("pressed: put to a stopped session, a press's line waits in the press file under the door's own time",
+                       code == 0 and [r.get("state") for r in (out or {}).get("results", [])] == ["queued"] and line["press"] == {"at": at}
+                       and appended - pressed >= PRESSED_AGO_S, "exit %s %s %s; pressed %s, appended %s" % (code, out, err, at, line["at"]))
+            self.open("pressed-again", args=["--resume", sid], env=env)
+            body = self.turn(model, "pressed-again", sid, "Two.")
+            self.landed(sid, [key], 30)
+            rows = self.carrying(sid, key)
+            said = next((l for l in (rows[0][1] if rows else "").splitlines() if ACROSS_STOP.search(l)), "")
+            minute = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t))
+            times = ACROSS_STOP.search(said)
+            self.check("pressed: resumed, the envelope says the answer was given when it was pressed, not when it was appended, once",
+                       len(rows) == 1 and json.dumps(body["messages"]).count(key) == 1 and times
+                       and times.group(2) == minute(pressed) != minute(appended) and "Pear" in said,
+                       "pressed %s, appended %s; the envelope's line %r; rows %d" % (minute(pressed), minute(appended), said, len(rows)))
+            st = self.read_state(sid) or {}
+            self.check("pressed: applied once, its verdict and outcome recorded, nothing left pending or open",
+                       not st.get("questions") and not st.get("pending") and "deliveredAt" in (st.get("closed") or {}).get("q1", {})
+                       and st.get("press", {}).get("skipped") == 0,
+                       "closed %s; pending %s; press %s" % (st.get("closed"), st.get("pending"), st.get("press")))
+            self.close("pressed-again")
+        finally:
+            model.close()
+
     def typed_row(self, name, sid, mark):
         """A prompt typed with no model: whether its user row reached the session's transcript, the turn that fails
         over (no retry) and the session idle."""
@@ -3225,6 +3343,11 @@ class Sheet(LB.Live):
         if got.get("took") is not None and starts != 1:
             got["took"] = None      # not one start in the copy's own lines: the choice is no one's for sure
         got["note"] = "job %s made %.2f s after the key; %s, %d session.start raised in it since" % (job, made - t0, how, starts)
+        self.stop_job(job, sid)
+        return got
+
+    def stop_job(self, job, sid):
+        """A background session stopped by `claude stop`, or by its presence's pid where that did not end it."""
         subprocess.run(["claude", "stop", job], cwd=self.work, env=dict(self.local_env(), **NO_MODEL),
                        capture_output=True, text=True, timeout=60)
         try:
@@ -3233,7 +3356,6 @@ class Sheet(LB.Live):
             for pid, s in self.presences():
                 if s == sid:
                     os.kill(pid, signal.SIGTERM)
-        return got
 
     def copy_log(self, sid, since):
         """A background session's own lines from `since` on, and how they were found: the file of the workers' logs the
