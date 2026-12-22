@@ -1,8 +1,8 @@
 import type { EngineInterface, On, ToolDescribeResult } from 'claude-code'
 
 import type { AskSnapshot, SheetKept } from '../../types/sminos'
-import { askChoiceMade, conversationAsks, deferAskToChoice, readTodayAsks, serveAsk, yieldAsk } from './ask'
-import type { HeldMessage } from './ask'
+import { askChoiceMade, conversationAsks, deferAskToChoice, readTodayAsks, serveAsk, validateQuestions, yieldAsk } from './ask'
+import type { AskInput, HeldMessage } from './ask'
 import { isUnbound } from './bridge-state'
 import { runCli } from './run'
 import {
@@ -43,6 +43,7 @@ import {
   floorSearchArgs,
   hasVideoName,
   foreclosedResult,
+  fromToday,
   hasSubagent,
   heldKeys,
   isAdoptable,
@@ -50,10 +51,12 @@ import {
   isNewer,
   isRouteRow,
   isSheetCall,
+  isTodayCall,
   isVideoRouteBuild,
   keysIn,
   landedSearchArgs,
   movedAsks,
+  onSheetResult,
   outcomeNotice,
   parseResult,
   readInput,
@@ -2779,9 +2782,24 @@ function outcomeOf(port: Port, gen: Gen, callId: string, effects: Effects, why: 
  * is settled: its recorded result, a foreclosed call's `Nothing done.`, or,
  * after three settles with none, `Outcome not known yet.`; refused by the
  * fence (C8, N6), it answers FENCED.
+ * A whole call of today's form is answered as the same questions in the
+ * sheet's (`fromToday`), its result saying so after the sheet's own.
  */
 export async function askCall(port: Port, e: Record<string, unknown>): Promise<{ deny: string } | { result: string }> {
   const input = Object.fromEntries(Object.entries(e).filter(([key]) => !RESERVED.has(key)))
+  const today = todayOnSheet(input)
+  if (today === undefined) {
+    return sheetCall(port, e, input)
+  }
+  const answer = await sheetCall(port, e, today.call)
+  return 'deny' in answer ? answer : { result: onSheetResult(answer.result, input.async === false, today.unplaced) }
+}
+
+/** A call of today's form, whole by its own rules, as the sheet's; undefined for any other. */
+const todayOnSheet = (input: unknown) => (isTodayCall(input) && validateQuestions(input) === undefined ? fromToday((input as AskInput).questions) : undefined)
+
+/** The call itself, in the sheet's form: `e` is the call as the engine dispatched it, `input` what it asks. */
+async function sheetCall(port: Port, e: Record<string, unknown>, input: Record<string, unknown>): Promise<{ deny: string } | { result: string }> {
   const denial = validateCall(input)
   if (denial !== undefined) {
     return { deny: denial }
@@ -3796,12 +3814,14 @@ export function registerSheet(on: On) {
   // whole row. A call still running, refused whole, or cut is the engine's.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     const { tool, input, output, isRunning, isErrored, isInterrupted, isExpanded } = e.props
-    const parsed = tool === SHEET_TOOL && isSheetCall(input) && !isRunning && !isErrored && !isInterrupted && isExpanded !== true ? parseResult(resultTextOf(output)) : undefined
-    if (parsed === undefined || !isSheetCall(input)) {
+    const parsed = tool === SHEET_TOOL && !isRunning && !isErrored && !isInterrupted && isExpanded !== true ? parseResult(resultTextOf(output)) : undefined
+    // A call the sheet answered may be stored in today's form (`askCall`).
+    const call = parsed === undefined ? undefined : isSheetCall(input) ? input : todayOnSheet(input)?.call
+    if (parsed === undefined || call === undefined) {
       return next(e)
     }
     const ids = parsed.form === 'sentences' ? [...parsed.added, ...parsed.revised].map((item) => item.id) : []
-    const lines = rowLines(input, parsed, rowFacts(ids))
+    const lines = rowLines(call, parsed, rowFacts(ids))
     const head = await next(e)
     const { Box, Text } = $.ui.resolve(e)
     return (

@@ -14070,13 +14070,31 @@ def _maws_asked(text):
     return ask if isinstance(ask, str) and ask else None
 
 
+def sheet_form(inp):
+    """Whether an ask tool's input is of the question sheet's form (hooks/mods/sheet-model.tsx, isSheetCall). The
+    form does not say which tool answered: either answers a call of the other's (the result does)."""
+    return isinstance(inp, dict) and "questions" not in inp and ("ask" in inp or "withdraw" in inp)
+
+
+def _asked_of_sheet_form(inp):
+    """The questions the async ask took of a call of the sheet's form (sheet-model.tsx, fromSheet): the new ones with
+    2 to 4 options, four at most, each once."""
+    out = []
+    for q in inp.get("ask") if isinstance(inp.get("ask"), list) else []:
+        options = q.get("options") if isinstance(q, dict) else None
+        if isinstance(options, list) and "id" not in q and 2 <= len(options) <= 4 and q not in out:
+            out.append(q)
+    return out[:4]
+
+
 def _ask_events(records):
     """(record index, event) for the async asks the records hold, in record
     order: a `question` for each tool_use of an ask tool called async (the
     plugin's with `async` not false, MAWS's with `blocking` false) whose paired
     tool_result is that tool's acceptance (for the plugin's, the result is
     what says: a call written before `async` defaulted to true has no key
-    whether it blocked or not), and an `answered` for each delivery
+    whether it blocked or not; a call of the sheet's form has the acceptance
+    with notes after it), and an `answered` for each delivery
     (the plugin's) or steer (MAWS's) of an answer. Each src is the call id;
     for MAWS's, the askId its acceptance and steer name, which is the call id
     unless the engine named no call to MAWS (then MAWS's request id). A
@@ -14101,10 +14119,12 @@ def _ask_events(records):
         text = _result_text(res.get("content")) if res is not None and res.get("is_error") is not True else None
         if text is None:
             continue
-        src = _maws_asked(text) if name == MAWS_ASK_TOOL else (call if text == ASYNC_RESULT else None)
+        converted = name in ASK_TOOLS and sheet_form(inp)
+        taken = text.startswith(ASYNC_RESULT + "\n") if converted else text == ASYNC_RESULT
+        src = _maws_asked(text) if name == MAWS_ASK_TOOL else (call if taken else None)
         if src is None:
             continue
-        questions = [q for q in inp.get("questions") or [] if isinstance(q, dict)]
+        questions = _asked_of_sheet_form(inp) if converted else [q for q in inp.get("questions") or [] if isinstance(q, dict)]
         out.append((i, {"kind": "question", "text": [str(q.get("question") or "") for q in questions],
                         "choices": [str(o.get("label") or "") for q in questions
                                     for o in q.get("options") or [] if isinstance(o, dict)], "src": src}))

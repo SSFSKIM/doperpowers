@@ -1,4 +1,5 @@
 import type { AskSnapshot, SheetKept } from '../../types/sminos'
+import type { AskQuestion } from './ask'
 
 /**
  * The question sheet's model: everything of the sheet's mod that takes no `$`
@@ -343,6 +344,138 @@ export function entryProblem(entry: Entry): string | undefined {
     return 'a Markdown preview is at most 8,000 characters'
   }
   return undefined
+}
+
+// ------------------------------------------------------------------ the call's other form
+
+// A resumed conversation is offered the schema it recorded (engine 2.1.355), so the model may call in the form of the
+// tool that does not serve now. Each tool therefore answers a whole call of the other's form by turning it into its
+// own; the two below say what goes where, and name what goes nowhere.
+
+/** Whether a call has the shape of today's form alone: `questions`, and neither part of the sheet's. */
+export function isTodayCall(input: unknown): input is { questions: unknown; async?: unknown } {
+  return isRecord(input) && 'questions' in input && !('ask' in input) && !('withdraw' in input)
+}
+
+/** The schema's bounds, in characters. */
+const MAX = { question: 2000, header: 60, label: 200, description: 500, context: 8000 }
+
+/**
+ * The questions of a call of today's form (one its own rules let through) as a
+ * call of the sheet's. A text past its field's bound stands cut in its field,
+ * and whole in the entry's `context`, as does a preview of a multi-select
+ * question, which the sheet has none for; `unplaced` names what `context` had
+ * no room for.
+ */
+export function fromToday(questions: readonly AskQuestion[]): { call: SheetInput; unplaced: string[] } {
+  const unplaced: string[] = []
+  const ask = questions.map((q, i): Entry => {
+    let context = ''
+    /** `text` whole in the context under `title`, or `lost` named. */
+    const place = (title: string, text: string, lost: string) => {
+      const next = `${context === '' ? '' : `${context}\n\n`}${title}\n\n${text}`
+      if (codePoints(next) <= MAX.context) context = next
+      else unplaced.push(`${lost} (entry ${i + 1})`)
+    }
+    /** `text` within `max`, the whole of it placed when it is longer. */
+    const fit = (text: string, max: number, what: string) => {
+      if (codePoints(text) <= max) return text
+      place(`${(what[0] as string).toUpperCase()}${what.slice(1)}, in full:`, text, `the end of ${what}`)
+      return cut(text, max - 1)
+    }
+    const question = fit(q.question, MAX.question, 'the question')
+    const header = fit(q.header, MAX.header, 'the header')
+    const options = q.options.map((o): Option => {
+      const label = fit(o.label, MAX.label, 'an option')
+      const description = fit(o.description, MAX.description, `the description of "${label}"`)
+      if (o.preview !== undefined && q.multiSelect) place(`The preview of "${label}":`, o.preview, `the preview of "${label}"`)
+      return {
+        label,
+        ...(description !== '' && { description }),
+        ...(o.preview !== undefined && !q.multiSelect && { preview: fit(o.preview, MARKDOWN_PREVIEW_MAX, `the preview of "${label}"`) }),
+      }
+    })
+    return { question, ...(header !== '' && { header }), options, ...(q.multiSelect && { multiSelect: true }), ...(context !== '' && { context }) }
+  })
+  return { call: { ask }, unplaced }
+}
+
+/**
+ * The result of a call of today's form that the sheet answered: the sheet's
+ * own, its first line as the grammar has it, then where the questions went,
+ * and what the sheet had no place for. A call that added nothing has the
+ * sheet's alone.
+ */
+export function onSheetResult(result: string, isWaiting: boolean, unplaced: readonly string[]): string {
+  if (!result.startsWith('Added ')) return result
+  return [
+    result,
+    `This session's questions now go on the question sheet: this call returned at once${isWaiting ? ' and did not wait for the answer, though it asked to' : ''}; the answers reach you in a later message, so go on with what does not depend on them.`,
+    ...(unplaced.length > 0 ? [`Not carried onto the sheet: ${unplaced.join('; ')}.`] : []),
+  ].join('\n')
+}
+
+/** Today's tool's bounds: a call's questions, and a question's options. */
+const TODAY = { questions: 4, least: 2, most: 4 }
+
+/**
+ * A call of the sheet's form (one `validateCall` let through) as today's
+ * tool's: the questions it can ask, each with the words of its own question
+ * (`own`: its text here holds the context and the files above them), and
+ * `notes`, what the tool answers beside them. From the input alone, so an ask
+ * is read back from the transcript as it was asked.
+ */
+export function fromSheet(call: SheetInput): { questions: AskQuestion[]; own: string[]; notes: string[] } {
+  const questions: AskQuestion[] = []
+  const own: string[] = []
+  const refused: string[] = []
+  const hidden: string[] = []
+  const revised: string[] = []
+  for (const [i, entry] of (call.ask ?? []).entries()) {
+    if (entry.id !== undefined) {
+      revised.push(entry.id)
+      continue
+    }
+    const files = (entry.references ?? []).map(({ path, lines }) => (lines === undefined ? path : `${path} (lines ${lines[0]} to ${lines[1]})`))
+    const question = [...(entry.context ? [entry.context] : []), ...(files.length > 0 ? [`Files: ${files.join(', ')}`] : []), entry.question].join('\n\n')
+    const options = (entry.options ?? []).map(({ label, description, preview, previewFormat, recommended }) => ({
+      label: recommended === true ? `${label} (Recommended)` : label,
+      description: description ?? '',
+      ...(preview !== undefined && previewFormat !== 'html' && { preview }),
+    }))
+    const count = options.length
+    const problem =
+      entryProblem(entry) ??
+      (count < TODAY.least || count > TODAY.most
+        ? `it has ${count === 0 ? 'no options' : `${count} option${count === 1 ? '' : 's'}`}, and a question takes ${TODAY.least} to ${TODAY.most} here; ask it so, or in your own text`
+        : new Set(options.map((o) => o.label)).size < count
+          ? 'two options share a label'
+          : questions.some((q) => q.question === question)
+            ? 'it is asked twice'
+            : questions.length === TODAY.questions
+              ? `a call asks at most ${TODAY.questions} questions here; ask it in another`
+              : undefined)
+    if (problem !== undefined) {
+      refused.push(`entry ${i + 1}, ${problem}`)
+      continue
+    }
+    for (const o of entry.options ?? []) {
+      if (o.preview !== undefined && o.previewFormat === 'html') hidden.push(`the HTML preview of "${o.label}" (entry ${i + 1})`)
+    }
+    questions.push({ question, header: entry.header || 'Question', options, multiSelect: entry.multiSelect === true })
+    own.push(entry.question)
+  }
+  const names = [...revised, ...(call.withdraw ?? [])]
+  return {
+    questions,
+    own,
+    notes: [
+      'This session has no question sheet now: its questions have no ids, and none can be revised or withdrawn.',
+      ...(refused.length > 0 ? [`Not asked: ${refused.join('. ')}.`] : []),
+      ...(hidden.length > 0 ? [`Not shown: ${hidden.join('; ')}.`] : []),
+      ...(names.length > 0 ? [`Not done: ${names.length === 1 ? `${names[0]} stands as it was` : `${names.slice(0, -1).join(', ')} and ${names.at(-1)} stand as they were`}.`] : []),
+    ],
+  }
 }
 
 // ------------------------------------------------------------------ references (I5 Capture, C0's P3)

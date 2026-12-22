@@ -332,6 +332,30 @@ field descriptions, and the built-in is withdrawn (`Withdrawn in this
 session: ask through mcp__sminos__AskUserQuestion, …`). Otherwise the
 sheet's hooks pass everything on and the ask is as above.
 
+**A call in the other form.** The engine offers a resumed conversation the
+tool as it recorded it, its schema included, not as it stands registered
+(measured on 2.1.355), and it does not check a call against the registered
+schema. So a session that asked through today's tool and is resumed under
+the sheet may go on calling with `questions`, and one that goes the other
+way with `ask`. Whichever tool serves answers a whole call of the other's
+form as the same questions in its own (`fromToday` and `fromSheet` in
+`sheet-model.tsx`), told apart by the call's fields alone; a call with
+fields of both, or whole in neither form, is refused in the words of the
+one that serves. On the sheet, each question is an entry; a text past its
+field's bound, and a preview of a multi-select question, go into the
+entry's `context`; the result is the sheet's own and then a line saying
+where the questions went, that the call returned at once (one with `async`
+false reads that it did not wait) and what had no place. Under today's
+tool, the new questions are one async ask: `context` and the references'
+paths stand above the question in its text, the recommended option's label
+ends in ` (Recommended)`; the result is an async ask's and then lines
+naming what it could not do: a question without two to four options, one
+past four in a call, an HTML preview, a revise and a withdrawal (a call
+with nothing to ask reads `Nothing asked.`). The conversation keeps the
+call as the model made it, so a reader takes who answered from the result,
+not from the input's form: the rows, the ask's rebuild from a transcript
+(`asksIn`), the project log and the manager's window do.
+
 **A call.** The input is `{ask, withdraw}`, at least one of them
 non-empty and an id at most once across both: `ask` takes 1 to 20 entries (a
 question; a header; up to twelve options of a label, a description, a
@@ -557,7 +581,7 @@ open questions · <surface url>/s/<session> · 2 answers go with your next
 message`, or `the page is unreachable: sminos sheet show <first 8>` when
 no surface suits. Between steps it refreshes the link from the
 registrations' heartbeats alone (every third tick); a step's view is the
-full rule. A call of the sheet's form draws, in every session, the
+full rule. A call the sheet answered draws, in every session, the
 engine's head and one line a question it added or revised (`q7 Auth method
 — <the question's first sentence ending in "?", else its first sentence>`)
 and one a withdrawal; each line becomes its receipt once the question left
@@ -650,6 +674,7 @@ parser and the rows that land one, the notices, the band's and the row's
 lines, the snapshot, a video's evidence, builds and places); `sheet.tsx`
 the hooks. Tests `tests/mods/sheet-model.test.ts`, `tests/mods/sheet.test.ts`,
 `tests/mods/sheet-start.test.ts` (the starts and the in-process `/resume` above),
+`tests/mods/sheet-forms.test.ts` (a call in the other form),
 `tests/mods/sheet-delivery.test.ts`, `tests/mods/sheet-drawing.test.ts`,
 `tests/mods/sheet-video.test.ts` (on `tests/mods/sheet-harness.ts`, whose
 recorded Reads are M0's, `tests/mods/sheet-video-reads.ts`, written by

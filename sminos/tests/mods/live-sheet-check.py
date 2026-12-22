@@ -71,7 +71,10 @@ keeps today's tool and the question, whose answer from outside reaches its conve
 successor under the sheet imports it. resume-inside: a `/resume` typed in a running process, for which the engine raises
 no session.start: a process on today's tool that resumes a session whose sheet holds an answer given meanwhile takes the
 sheet in place and delivers it; one on the sheet that resumes a moved conversation's predecessor takes today's tool in
-place, and back in its own session the sheet again. The question sheet's C9 (plan
+place, and back in its own session the sheet again. A resumed conversation is offered the question tool as it recorded
+it, not as it stands registered (measured on 2.1.355), so the tool answers a call in either form: resume-form resumes
+under the sheet a session that asked through today's tool and one that never asked, prints the form each is offered, and
+calls in both forms. The question sheet's C9 (plan
 docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md, M2): html-preview, in a session of its own: the model,
 told what three options' previews are (two small HTML documents, one Markdown) and not how the tool marks them, writes
 `previewFormat: "html"` on the two; the record keeps it there and nowhere else, `show` marks the two `(HTML
@@ -2983,9 +2986,9 @@ class Sheet(LB.Live):
             self.surface_is(True)
 
     def case_resume_form(self):
-        """A plain `claude --resume`, under the sheet, of a session that ran on today's tool: which form of the question
-        tool its requests offer the model (the engine sends a resumed conversation the tools it recorded), and what a
-        call in each form is answered, for a session that had asked and for one that never did."""
+        """A plain `claude --resume`, under the sheet, of a session that ran on today's tool, one that had asked and one
+        that never did: which form of the question tool its requests offer the model, which the check prints and does
+        not judge, and a call in each form put on the sheet."""
         model, env = self.scripted()
         try:
             for label, prompt in (("had asked", "RUN-today"), ("never asked", "One.")):
@@ -3002,7 +3005,15 @@ class Sheet(LB.Live):
                     self.turn(model, name + "-again", again, text)
                 got = [(sorted(i), r) for u, i, r in self.calls(sid, ids=True) if u not in known]
                 chose = [l[CHOICE.search(l).start():][:120] for l in self.debug(name + "-again").splitlines() if CHOICE.search(l)]
-                self.note("resume-form (%s)" % label, "choice %s; offered %s, the built-in whole %s; answered %s" % (chose, offered[0], offered[1], got))
+                self.note("resume-form (%s)" % label, "choice %s; offered %s, the built-in whole %s" % (chose, offered[0], offered[1]))
+                asked = [q["question"] for q in (self.read_state(sid) or {}).get("questions") or []]
+                first = ["Which colour?"] if label == "had asked" else []       # the one asked before, moved onto the sheet
+                self.check("resume-form (%s): under the sheet a call in today's form and one in the sheet's are both put on "
+                           "it, the first told so" % label,
+                           asked == first + ["Which colour?", "Which fruit?"] and len(got) == 2
+                           and all(re.match(r"Added q\d+\.", r) for _, r in got) and "now go on the question sheet" in got[0][1]
+                           and "now go on the question sheet" not in got[1][1],
+                           "choice %s; on the sheet %s; answered %s" % (chose, asked, got))
                 self.close(name + "-again")
         finally:
             model.close()
@@ -3029,9 +3040,8 @@ class Sheet(LB.Live):
             p0 = self.open("inside-p", env=env)
             before = self.asks_by(self.turn(model, "inside-p", p0, "One."))
             since = self.resume_in("inside-p", a)
-            try:
-                wait_for("the answer delivered", 60, lambda: (self.read_state(a) or {}).get("pending") == []
-                         and not (self.read_state(a) or {}).get("questions"))
+            try:       # an answer owed across a stop leaves with the next message
+                wait_for("the start's drain", 30, lambda: "q1" in ((self.read_state(a) or {}).get("closed") or {}))
             except TimeoutError:
                 pass
             self.idle(a, 60)
@@ -3058,11 +3068,13 @@ class Sheet(LB.Live):
             before = self.asks_by(self.turn(model, "inside-q", q0, "One."))
             since = self.resume_in("inside-q", x)
             after = self.asks_by(self.turn(model, "inside-q", x, "RUN-today"))
+            self.turn(model, "inside-q", x, "RUN-sheet")
             held = self.pending_asks(x)
-            self.check("resume-inside: a process on the sheet that resumes a moved conversation's predecessor offers today's "
-                       "tool, which asks; the record stays its successor's, untouched",
-                       before == (["ask", "withdraw"], False) and after == (["async", "questions"], False)
-                       and [q for _, q in held] == ["Which colour?"] and self.keeper(x) == y
+            # What the request offers is not the check's: the engine sends the form the conversation recorded.
+            self.check("resume-inside: in a process on the sheet that resumes a moved conversation's predecessor today's "
+                       "tool answers a call in either form and asks; the record stays its successor's, untouched",
+                       before == (["ask", "withdraw"], False) and self.keeper(x) == y
+                       and sorted(q for _, q in held) == ["Which colour?", "Which fruit?"]
                        and [q["id"] for q in (self.read_state(x) or {}).get("questions") or []] == ["q1"],
                        "before %s, after %s; open %s; keeper %s; the log's %s" % (
                            before, after, held, self.keeper(x), [l[-200:] for l in since().splitlines() if "sheet: " in l][:6]))
