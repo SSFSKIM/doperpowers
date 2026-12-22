@@ -184,9 +184,11 @@ class IdleCost(Home):
         self.assertGreater(len(nudges), 1, nudges)
         self.assertEqual(paths.about_profiles(), [profile.request_path("uplink")], "one look, at its own request")
         self.assertTrue(os.path.exists(profile.request_path("run")), "the other process's request is left")
-        # An older copy's nudge is the touch alone: one fact, one look.
+        # An older copy's nudge is the touch alone (nudge_daemon's, with no poke): one look.
         nudges.clear()
         nudge = os.path.join(os.environ["SMINOS_HOME"], "daemon", "nudge")
+        with open(nudge, "a"):
+            pass
         os.utime(nudge, (time.time() + 1, time.time() + 1))
         paths = Paths()
         with paths.counting():
