@@ -696,9 +696,12 @@ export const FALLBACK_KEYS = 5_000
  * and the setting off it starts no process.
  */
 /** The environment variables the choice reads, each read only when its row is reached. */
-export type ChoiceEnv = 'SMNS_INTERNAL' | 'MAWS_QUESTION_SHEET' | 'MAWS_NATIVE_TO_HUMAN' | 'SSH_CONNECTION' | 'SMINOS_QUESTION_SHEET' | 'CLAUDE_CODE_SESSION_KIND'
+export type ChoiceEnv = 'SMNS_INTERNAL' | 'MAWS_QUESTION_SHEET' | 'MAWS_NATIVE_TO_HUMAN' | 'SSH_CONNECTION' | 'SMINOS_QUESTION_SHEET' | 'CLAUDE_CODE_SESSION_KIND' | 'CLAUDE_BG_SOURCE'
 
 export type StartSource = 'startup' | 'resume' | 'fork' | 'clear'
+
+/** What a conversation holds of today's tool: an ask still open, none, or a read that was not definite. */
+export type TodayHeld = 'open' | 'none' | 'unread'
 
 export type ChoiceReads = {
   kept: SheetKept | undefined
@@ -718,6 +721,11 @@ export type ChoiceReads = {
    * this session's (N10): directory listings, no process.
    */
   near: () => Promise<boolean>
+  /**
+   * Whether the conversation a fork starts with holds an open ask of today's tool that is on no sheet; `unread` where
+   * the read was not definite. Read only where a background fork would otherwise take the sheet (heldByToday).
+   */
+  todayAsks: () => Promise<TodayHeld>
   /** The probe; with `move`, it asks for a move, its probe waiting up to `move.wait` ms for the row; given `within`, stopped past that many ms. */
   probe: (remote: boolean, move?: { wait: number }, within?: number) => Promise<Probe | undefined>
   /** The process's clock in ms, and a pause of it: what bounds the probe's asks under MAWS's proof. */
@@ -775,7 +783,10 @@ export const isAdoptable = (probe: Probe | undefined): boolean => probe?.move?.d
  * a move's successor (a `fork` or a `resume` with a record near) asks for a
  * move, and takes the sheet where adoption is due and nothing waits, whatever
  * the setting and the surfaces say, as the drain rule does. Under the proof
- * a probe that reads no role is asked again within PROOF_PROBE_MS (C7).
+ * a probe that reads no role is asked again within PROOF_PROBE_MS (C7), and
+ * only a `resume` asks for a move: a fork MAWS starts is a copy. A background
+ * fork a move handed nothing, whose conversation holds open asks of today's
+ * tool, keeps that tool (heldByToday): a fork's record never imports them.
  */
 export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
   const log: string[] = []
@@ -793,15 +804,24 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
   if (isSet(maws)) {
     const refusal = proofRefusal(maws, reads.session)
     if (refusal === undefined) {
-      // A predecessor's row stands above the proof (N3, N14): MAWS's reader cannot see an unadopted move.
-      if (await reads.hasRecord()) {
-        const probe = await roleProbe(reads, isSet(await reads.env.SSH_CONNECTION()), log)
-        const why = probe === undefined ? "this conversation's place on its sheet could not be read (the probe gave no answer)" : predecessorWhy(probe)
-        if (why !== undefined) {
-          return done({ choice: reads.isInteractive ? 'today' : 'none', why })
-        }
+      // A predecessor's row stands above the proof (N3, N14): MAWS's reader cannot see an unadopted move. Nor can it see
+      // a successor's: one resumed here that never adopted looks once for its move, as a terminal's resume does (N10).
+      const hasRecord = await reads.hasRecord()
+      const look = (await reads.near()) && ((await reads.source()) ?? 'resume') === 'resume' ? { wait: 0 } : undefined
+      const remote = hasRecord || look !== undefined ? isSet(await reads.env.SSH_CONNECTION()) : false
+      const probe = hasRecord ? await roleProbe(reads, remote, log, look) : look !== undefined ? await reads.probe(remote, look) : undefined
+      const why = hasRecord && probe === undefined ? "this conversation's place on its sheet could not be read (the probe gave no answer)" : predecessorWhy(probe)
+      if (why !== undefined) {
+        return done({ choice: reads.isInteractive ? 'today' : 'none', why })
       }
-      return done({ choice: 'sheet', runner: 'maws', why: `MAWS_QUESTION_SHEET names this session in form ${MAWS_FORM}` })
+      const move = look === undefined ? {} : { move: { asked: 'resume' as const, ...(probe !== undefined && { probe }) } }
+      if (isAdoptable(probe)) {
+        return done({ choice: 'sheet', runner: 'maws', why: ADOPTED_WHY, ...move })
+      }
+      if (probe?.move?.waits !== undefined) {
+        log.push(waitsLine(probe.move))
+      }
+      return done({ choice: 'sheet', runner: 'maws', why: `MAWS_QUESTION_SHEET names this session in form ${MAWS_FORM}`, ...move })
     }
     log.push(`sheet: MAWS_QUESTION_SHEET ${refusal}: not taken as MAWS's proof`)
   }
@@ -824,7 +844,7 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
   const chosen = (row: Omit<Chosen, 'log' | 'move'>): Chosen => {
     const move = probe?.move
     if (move != null && move.waits !== undefined && row.why !== ADOPTED_WHY) {
-      log.push(`sheet: a move from ${move.keeper.slice(0, 8)} waits: ${move.waits}`)
+      log.push(waitsLine(move))
     }
     return done(asked === undefined ? row : { ...row, move: { asked, ...(probe !== undefined && { probe }) } })
   }
@@ -860,6 +880,10 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
     }
   }
   if (probe?.surface != null) {
+    const why = await heldByToday(reads, probe)
+    if (why !== undefined) {
+      return chosen({ choice: 'today', why })
+    }
     return chosen({ choice: 'sheet', runner: 'terminal', why: `the surface ${probe.surface.name} is alive and suits` })
   }
   return chosen({ choice: 'today', why: todayWhy(probe, remote) })
@@ -872,12 +896,12 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
  * lets the session drain its sheet in this process; where none is read the choice is `none`, and the engine's own
  * question tool stays.
  */
-async function roleProbe(reads: ChoiceReads, remote: boolean, log: string[]): Promise<Probe | undefined> {
+async function roleProbe(reads: ChoiceReads, remote: boolean, log: string[], look?: { wait: number }): Promise<Probe | undefined> {
   const started = await reads.clock.now()
   let pauses = 0
   // The time spent since the first ask, never less than the pauses taken: a clock that does not move still ends it.
   const spent = async () => Math.max((await reads.clock.now()) - started, pauses * PROOF_PROBE_PAUSE_MS)
-  let probe = await reads.probe(remote)
+  let probe = await reads.probe(remote, look)
   // An ask stopped at the bound answers nothing: the last that did answer says why no role was read.
   let answered = probe
   while ((probe === undefined || probe.role === 'unknown') && (await spent()) + PROOF_PROBE_PAUSE_MS < PROOF_PROBE_MS) {
@@ -887,7 +911,7 @@ async function roleProbe(reads: ChoiceReads, remote: boolean, log: string[]): Pr
     const left = PROOF_PROBE_MS - (await spent())
     if (left <= 0) break
     log.push(`sheet: the probe ${why}: asked again`)
-    probe = await reads.probe(remote, undefined, left)
+    probe = await reads.probe(remote, look, left)
     answered = probe ?? answered
   }
   return probe ?? answered
@@ -901,6 +925,25 @@ async function roleProbe(reads: ChoiceReads, remote: boolean, log: string[]): Pr
 async function mayBeMoveWorker(reads: ChoiceReads): Promise<boolean> {
   return (await reads.env.CLAUDE_CODE_SESSION_KIND()) === 'bg'
 }
+
+/**
+ * Why a start that would take the sheet keeps today's tool, or undefined. A move's worker whose predecessor asked
+ * through today's tool finds no record to adopt, and its own, a fork's, never imports: the question would be on no
+ * surface of the conversation that goes on. A fork that starts under today's tool holds the asks of the conversation
+ * it copied as its own, and its later start under the sheet imports them (the composite's §9). So does a /fork, which
+ * the engine starts the same way; a terminal's --fork-session is a copy, whose parent keeps its asks. A spare the
+ * background host starts ahead of use (doperpowers#710) holds no conversation and is never a move's worker. Where a
+ * move was found, what it makes due stands: nothing is read.
+ */
+async function heldByToday(reads: ChoiceReads, probe: Probe): Promise<string | undefined> {
+  if (probe.move != null || !(await mayBeMoveWorker(reads)) || (await reads.env.CLAUDE_BG_SOURCE()) === 'spare') return undefined
+  if (((await reads.source()) ?? 'fork') !== 'fork') return undefined
+  const held = await reads.todayAsks()
+  if (held === 'none') return undefined
+  return held === 'open' ? "a moved conversation's open questions are in today's tool" : "whether this conversation holds open questions of today's tool could not be read"
+}
+
+const waitsLine = (move: Move): string => `sheet: a move from ${move.keeper.slice(0, 8)} waits: ${move.waits}`
 
 /** Why a session with the setting on has today's tool (C6.4's §S3), the first condition that holds. */
 function todayWhy(probe: Probe | undefined, remote: boolean): string {
@@ -1077,6 +1120,20 @@ const FOOTER = /^New ids continue from q([1-9][0-9]{0,8})\.$/
 const FORK_LINE =
   '[sheet v1] This conversation is a copy: its question sheet starts empty. Questions asked before the copy belong to the conversation it was copied from, and their answers will not come here; ask again what you still need.'
 const LOST_LINE = "[sheet v1] The question sheet's record was not found, so the sheet starts empty; questions asked earlier are no longer open."
+/** The import's line in a start's context (sminos_sheet_step.py's `moved`), whose items each name their ask's call. */
+const MOVED_LINE = 'Moved onto the sheet from the earlier question tool: '
+const MOVED_CALL = /\(call ([A-Za-z0-9_-]+), question [0-9]+\)/g
+const MOVED_REST = /\band [0-9]+ more, q[1-9][0-9]*(?: to q[1-9][0-9]*)?: sminos sheet show/
+
+/**
+ * The asks of today's tool a conversation's text (a transcript's, or its api form as JSON) says were moved onto a
+ * sheet: they read open to today's tool, whose words hold no answer of theirs. `isAll` where the line was cut before
+ * it named each.
+ */
+export function movedAsks(text: string): { calls: Set<string>; isAll: boolean } {
+  const lines = text.split(MOVED_LINE).slice(1).map((rest) => rest.slice(0, 40_000))
+  return { calls: new Set(lines.flatMap((line) => [...line.matchAll(MOVED_CALL)].map((m) => m[1] as string))), isAll: lines.some((line) => MOVED_REST.test(line)) }
+}
 const EMPTY_START = / New ids start at q([1-9][0-9]{0,8})\.$/
 const ENVELOPE_HEADS = ['[sheet v1] The human answered questions on your sheet.', '[sheet v1] The human dismissed questions on your sheet; no answer will come for them.']
 const BLOCK_LINE = /^<sheet-delivery>(.*)<\/sheet-delivery>$/

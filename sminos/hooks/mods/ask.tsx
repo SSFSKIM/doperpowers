@@ -490,9 +490,31 @@ let isServing = false
  */
 let isYielded = false
 
-/** The sheet takes this session's questions: the ask stands aside (I11). */
+/**
+ * The sheet takes this session's questions: the ask stands aside (I11), at the process's start or at an in-process
+ * /resume, where it served the session before: that session's asks are forgotten here, as at any session change.
+ */
 export function yieldAsk() {
   isYielded = true
+  isServing = false
+  isLatched = false
+  external = undefined
+  forgetAsyncAsks()
+  keep = undefined
+}
+
+/**
+ * The sheet gives the questions back (an in-process /resume of a session that takes today's tool): the ask serves
+ * again, its tool registered in place of the sheet's. The session's asks are taken up by this mod's SessionStart hook,
+ * which runs after the sheet's.
+ */
+export async function serveAsk() {
+  if (!isYielded || own === undefined) return
+  isYielded = false
+  isServing = true
+  external = own.out
+  keep = own.keep
+  await own.start()
 }
 
 /** Whether the ask has yielded to the sheet. */
@@ -614,6 +636,7 @@ export function resetAsk() {
   external = undefined
   keep = undefined
   isYielded = false
+  own = undefined
   isChoiceAwaited = false
   adoption = undefined
 }
@@ -1233,6 +1256,8 @@ const outOf = ($: EngineInterface): Out => ({
 
 /** The session's own `Out`, made as it started: undefined where the tool does not serve. */
 let external: Out | undefined
+/** What the process's session.start made for the tool to serve through, kept while the ask is yielded (serveAsk). */
+let own: { out: Out; keep: (snapshot: AskSnapshot) => void; start: () => Promise<void> } | undefined
 
 /** A route delivered `items`: their asks read delivered. */
 function delivered(out: Out, items: readonly Delivery[]) {
@@ -1610,6 +1635,14 @@ const HOOK_CONTEXT = /<system-reminder>\n[^\n]*? hook additional context: ([\s\S
  */
 async function historyAsks($: EngineInterface): Promise<OpenAsk[]> {
   const [messages, api] = await Promise.all([$.session.messages(), $.session.messages({ as: 'api' })])
+  return conversationAsks(messages, api)
+}
+
+/** What `historyAsks` reads of a message the engine holds. */
+export type HeldMessage = { role: string; text: string; toolUses: readonly { tool_use_id: string; tool: string; input?: unknown; text?: string; isError?: boolean }[] }
+
+/** The async asks of a conversation in the engine's two forms: `historyAsks`, for a caller that read them itself (the sheet's start choice). */
+export function conversationAsks(messages: readonly HeldMessage[], api: readonly { role: string; content: unknown }[]): OpenAsk[] {
   const rows: Row[] = []
   const prompt = (text: string) => {
     if (isPluginPrompt(text)) {
@@ -1762,13 +1795,22 @@ export function registerAsk(on: On) {
   // whatever decides when the tool would otherwise register.
   on('session.start', { isInteractive: true }, async ($, e, next) => {
     const maws = await $.env.get('MAWS_NATIVE_TO_HUMAN')
-    if (isYielded || (maws !== undefined && maws !== '')) {
+    if (maws !== undefined && maws !== '') {
+      return next(e)
+    }
+    own = {
+      out: outOf($),
+      keep: (snapshot) => void $.state.set(KEPT, snapshot).catch((error: unknown) => $.ui.log(`ask: the asks are not kept for a reload: ${message(error)}`, { to: 'debug' })),
+      // Both tools were described under the sheet: described afresh.
+      start: () => askStart($).then(() => $.ui.invalidate('tool.describe')),
+    }
+    if (isYielded) {
       return next(e)
     }
     isServing = true
     // An answer from outside the terminal comes in no hook of this mod's: it
     // is delivered through the session's own `$`.
-    external = outOf($)
+    external = own.out
     // A module loaded into a running session (a reload) takes up the asks
     // the one before it kept; one starting with the process finds none.
     try {
@@ -1777,7 +1819,7 @@ export function registerAsk(on: On) {
         restore(before)
         $.ui.invalidate('ui.render')
       }
-      keep = (snapshot) => void $.state.set(KEPT, snapshot).catch((error: unknown) => $.ui.log(`ask: the asks are not kept for a reload: ${message(error)}`, { to: 'debug' }))
+      keep = own.keep
       save()
     } catch (error) {
       $.ui.log(`ask: the asks are not kept for a reload: ${message(error)}`, { to: 'debug' })
@@ -2003,10 +2045,12 @@ export function registerAsk(on: On) {
     return { ...described, description, isDeferred: false } as ToolDescribeResult
   })
   on('tool.describe', { tool: 'AskUserQuestion' }, async ($, e, next) => {
-    if (isYielded) {
-      return next(e)
-    }
     const described = await next(e)
+    if (isYielded) {
+      // Kept for a session the ask serves again (serveAsk).
+      builtinDescription = described.description
+      return described
+    }
     if (builtinDescription !== described.description) {
       $.ui.log(`ask: the built-in's description read (${described.description.length} characters)`, { to: 'debug' })
     }

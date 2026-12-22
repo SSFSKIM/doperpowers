@@ -274,7 +274,11 @@ is a ruling of the composite's writer and a new manifest `version`.
 **The setting and the start choice.** At its first `session.start` a
 process chooses how the session asks, and keeps the choice in `$.state`
 (`{plugin: 'sminos', key: 'sheet'}`, `SheetKept` in `types/sminos.d.ts`), so
-a reload and a `/clear` keep it: the choice is the process's, made once. In order: a kept choice; a kept `ask`
+a reload, a `/clear` and a `/branch` keep it. A `/resume` typed in a running terminal
+brings another session, whose questions may be in the other tool: the engine
+raises no `session.start` for it, so the choice is made again at its
+SessionStart, by the same order below the kept choice, and the process switches in place (`chooseAgain`: the tool registered
+again under the other schema, the ask yielding or serving again). In order: a kept choice; a kept `ask`
 snapshot and no kept choice (a module before this one served the ask) is
 today's tool; `SMNS_INTERNAL` is none; `MAWS_QUESTION_SHEET` of `2:` and this
 session's id is the sheet with MAWS as runner (the launch contract MAWS's
@@ -292,11 +296,17 @@ probe for a move (`--move`, a fork waiting up to 3 s for the row) and is the
 sheet where adoption is due; a record that holds an
 open question, a pending outcome (an answer or a dismissal) or a queued
 line is the sheet (by whichever probe answered, the one after the setting
-too); then
+too); under MAWS's proof a resume beside another record's keeper's looks for a move too, once,
+and adopts as a terminal's does (a fork MAWS starts is a copy and looks for none); then
 `SMINOS_QUESTION_SHEET` (on for `1`, `true`, `on`, `yes`, off for `0`,
 `false`, `off`, `no`, in any case; unset, or any other word, is on,
 `SHEET_DEFAULT`) with a
-surface alive that suits is the sheet; anything else is today's
+surface alive that suits is the sheet, but for a background worker that
+starts as a fork with no move found and whose conversation holds an open ask of today's tool
+(or could not be read for one): it may be a move's successor whose
+predecessor asked there, and since a fork's record never imports, today's tool keeps
+the question, which a later start under the sheet moves onto it
+(`heldByToday`; a terminal's `--fork-session` takes the sheet); anything else is today's
 tool. A surface is a registration under `$SMINOS_HOME/sheet/surfaces/`
 (MAWS's daemon writes `mawsd.json`, version 1 and `local`; its endpoint
 writes `mawsd-cards.json`, version 2: the machine's cards address in the
@@ -530,7 +540,8 @@ move is the seam (`effects.seam`): the landing search, stopped at the row that
 moved the conversation (`--end`), lands the keys delivered before it and
 clears the rest to be owed here, once retried after 30 s when it could not
 run. A fork whose row was not yet written keeps probing (3 s, then 5, 15
-and 60 s, and after each call that settles) and, once the move is due, adopts
+and 60 s, and after each call that settles; so does a resume MAWS runs whose
+one look found a move it could not settle) and, once the move is due, adopts
 by a start ordered again or falls back (`sminos sheet fallback`: the
 predecessor's questions withdrawn, its owed outcomes marked not delivered),
 a choice of today's tool writing `sheet/.today/<session>` first. The
@@ -638,12 +649,13 @@ the start choice, the result texts and their parser, the floor, the block's
 parser and the rows that land one, the notices, the band's and the row's
 lines, the snapshot, a video's evidence, builds and places); `sheet.tsx`
 the hooks. Tests `tests/mods/sheet-model.test.ts`, `tests/mods/sheet.test.ts`,
+`tests/mods/sheet-start.test.ts` (the starts and the in-process `/resume` above),
 `tests/mods/sheet-delivery.test.ts`, `tests/mods/sheet-drawing.test.ts`,
 `tests/mods/sheet-video.test.ts` (on `tests/mods/sheet-harness.ts`, whose
 recorded Reads are M0's, `tests/mods/sheet-video-reads.ts`, written by
 `sheet-video-reads.gen.py` from MAWS's fixtures) and
 `tests/mods/test-sheet-step.sh` against the real step; live check `tests/mods/live-sheet-check.py` (it spends model
-calls; `--guard-plugin <dir>` loads the owner's secrets guard for its
+calls but in its no-model cases, `today-move` and `resume-inside` among them; `--guard-plugin <dir>` loads the owner's secrets guard for its
 `secret` case).
 
 ## bridge (`bridge.tsx`)
