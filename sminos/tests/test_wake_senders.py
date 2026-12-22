@@ -460,8 +460,13 @@ class Between(Senders):
         self.peer_set(proc, nameSource="auto")
         return received
 
-    def test_a_hand_off_settles_what_was_held_and_pushes_it_to_neither_session(self):
-        target = self.human()
+    def test_a_hand_off_pushes_what_was_held_to_the_job_once(self):
+        self.held_to_job(self.human())
+
+    def test_a_seats_held_messages_follow_its_session_into_the_job(self):
+        self.held_to_job(self.seated("keeper"))
+
+    def held_to_job(self, target):
         msgs = self.held_by_failure(target)
         launched = self.launches()
         job = str(uuidlib.uuid4())
@@ -471,9 +476,9 @@ class Between(Senders):
         self.due()
         self.tick()
         self.tick()
-        self.assert_settled(target.sid, msgs, ("ended",))   # in the hand-off's advance: the thread went on in the job
-        self.assert_only(msgs, None)   # nothing of the session left pushed into the job, nor anywhere
-        self.assertEqual(self.received(received), [])
+        self.assert_settled(target.sid, msgs, None)
+        self.assert_only(msgs, received)
+        self.assert_in_order(self.received(received), msgs)
         self.assertEqual(self.launches(), launched, "nothing woken")
 
     def test_a_clear_leaves_the_messages_to_the_session_they_were_for_woken_and_never_to_the_new_one(self):
