@@ -9,8 +9,8 @@ Linux alike:
 - the session layer's presence facts against today's reader
   (sminos_plane.Records.scan): a start, a status change, a death by kill,
   a reused pid, a same-pid /clear, two holders of one session, a torn
-  record, a spare, a registered config dir, a clean exit; the shadow that
-  compares them in `daemon run`;
+  record, a spare, a registered config dir, a clean exit, and a zombie
+  as the one expected difference;
 - item 11 on a real `daemon run`: `daemon status` shows the waiter's
   coverage, an injected overflow degraded and back to full, and the
   descriptor limit raised from launchd's 256.
@@ -39,7 +39,7 @@ CLI = str(SCRIPTS / "sminos.py")
 BASE = os.path.realpath(tempfile.mkdtemp(prefix="smj.", dir="/tmp"))
 for var in ("SMINOS_RL10", "MAWS_USER_DATA", "CLAUDE_CODE_SESSION_ID", "DAEMON_HOME", "AGORA_HOME", "DAEMON_HOST",
             "MAWS_LANE", "SMNS_MEMBER", "SMNS_INTERNAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR",
-            "SMINOS_WAITER_INJECT", "SMINOS_WAITER_TRACE", "SMINOS_SWEEP_EVERY", "SMINOS_SHADOW_EVERY"):
+            "SMINOS_WAITER_INJECT", "SMINOS_WAITER_TRACE", "SMINOS_SWEEP_EVERY"):
     os.environ.pop(var, None)
 os.environ.update(HOME=os.path.join(BASE, "home"), SMINOS_HOME=os.path.join(BASE, "s"), SMINOS_DERIVE_EVERY="0")
 sys.path.insert(0, str(SCRIPTS))
@@ -441,23 +441,6 @@ class SessionsTest(Engine):
         kill(pid)
         self.assertTrue(wait_for(lambda: self.p.sessions.generation > g))
 
-    def test_k_the_shadow_agrees_and_confirms_only_a_lasting_difference(self):
-        pid = self.holder()
-        self.record(pid)
-        self.start()
-        self.agree()
-        s = P.Shadow(self.p, every=0.01)
-        self.assertEqual(s.compare(), {})
-        self.assertEqual(s.figures["agreed"], 1)
-        real = self.p.sessions.live
-        self.p.sessions.live = lambda: {SID: {**real()[SID], "status": "busy"}}
-        self.assertEqual(s.compare(), {}, "once is a race")
-        self.assertIn(SID, s.compare(), "twice is a mismatch")
-        self.assertEqual(s.figures["mismatches"], 1)
-        self.assertTrue(wait_for(lambda: P_read(P.status_path(self.sh))["shadow"].get("mismatches") == 1),
-                        "the status file says so")
-
-
     def test_l_a_zombie_is_absent_here_and_an_expected_difference_to_todays_reader(self):
         child = subprocess.Popen(["sleep", "60"])   # ours, so it stays a zombie until we reap it
         self.addCleanup(lambda: (kill(child.pid), child.wait()))
@@ -468,10 +451,9 @@ class SessionsTest(Engine):
         self.assertTrue(wait_for(lambda: W.process_state(child.pid) == "zombie"))
         self.assertTrue(wait_for(lambda: SID not in self.p.sessions.live(), 10), "the exit hint ends it")
         self.assertIn(SID, plane.Records().scan(), "today's reader: kill(0) still succeeds on a zombie")
-        s = P.Shadow(self.p, every=0.01)
-        s.compare()
-        self.assertEqual(s.compare(), {}, "not a mismatch")
-        self.assertEqual((s.figures["expected"], s.figures["mismatches"]), (1, 0))
+        mine, theirs = P.presence_view(self.p.sessions.live()), P.presence_view(plane.Records().scan())
+        self.assertEqual({s for s in set(mine) | set(theirs) if mine.get(s) != theirs.get(s)}, {SID},
+                         "the zombie is the one difference")
         self.assertEqual(self.p.sessions.presence(SID), "absent")
 
     def test_m_an_unreadable_record_past_its_rereads_is_uncertain_never_absent(self):
@@ -921,20 +903,57 @@ class QuietPassTest(unittest.TestCase):
         self.sweep()
         self.assertIn(("changed", cold), {(f.kind, f.path) for f in self.facts}, "the pass reached its known files")
 
-    def test_h_the_lever_lists_every_directory_every_pass(self):
-        os.environ["SMINOS_SWEEP_RELIST"] = "1"
-        try:
-            cov = P.Coverage(self.w, self.sh, self.facts.append)
-        finally:
-            del os.environ["SMINOS_SWEEP_RELIST"]
-        cov.arm(self.sh, "home")
-        listed, real = [], cov._entries
-        cov._entries = lambda path: (listed.append(path), real(path))[1]
-        cov.rescan("sweep")
-        self.assertEqual(set(listed), set(cov.dirs))
+    def test_h_a_keyed_pass_finds_what_a_pass_listing_every_directory_finds(self):
+        """The oracle is the pass before M7, kept here: every directory listed at every pass (unmoved never
+        true). After writes, removals, a new project and a replaced directory, both find the same facts."""
+        w = W.Waiter()
+        self.addCleanup(w.close)
+        facts = []
+        oracle = P.Coverage(w, self.sh, facts.append)
+        oracle.unmoved = lambda d, path, st: False
+        oracle.arm(self.sh, "home")
+        self.sweep()
+        oracle.rescan("sweep")
+        facts.clear()
+        self.write(os.path.join(self.log(1), "m.new.jsonl"))
+        self.write(os.path.join(self.log(2), "m.s0.jsonl"), old=False)
+        os.unlink(os.path.join(self.log(3), "m.s1.jsonl"))
+        fresh = os.path.join(self.sh, "projects", "p77", "log")
+        os.makedirs(fresh)
+        self.write(os.path.join(fresh, "m.s.jsonl"))
+        shutil.rmtree(self.log(4))
+        os.makedirs(self.log(4))
+        self.write(os.path.join(self.log(4), "m.after.jsonl"))
+        mine = set()
+        for _ in range(3):   # a racy listing is listed again: three passes settle both
+            self.sweep()
+            mine |= {(f.kind, f.path) for f in self.facts}
+            oracle.rescan("sweep")
+        self.assertEqual(mine, {(f.kind, f.path) for f in facts})
+        self.assertEqual(set(self.cov.files), set(oracle.files))
+        self.assertEqual(set(self.cov.dirs), set(oracle.dirs))
+        self.assertIn(("changed", os.path.join(fresh, "m.s.jsonl")), mine)
+        self.assertIn(("gone", os.path.join(self.log(3), "m.s1.jsonl")), mine)
 
 
 # ------------------------------------------------------------------ item 11
+
+
+class NotReady(unittest.TestCase):
+    def test_a_setup_not_done_is_said_degraded_and_nothing_once_ready(self):
+        """The loop's thread says a setup that ran past READY_WAIT (Projection.not_ready), and writes nothing once
+        the waiter is ready: the setup's own status is the one that stands."""
+        home = tempfile.mkdtemp(dir=BASE)
+        os.makedirs(os.path.join(home, "daemon"))
+        p = P.Projection(home=home)
+        p.not_ready()
+        r = P_read(P.status_path(home))
+        self.assertEqual((r["coverage"], r["why"], r["pid"]),
+                         ("degraded", ["the waiter is not ready (its setup runs)"], os.getpid()))
+        os.unlink(P.status_path(home))
+        p.ready.set()
+        p.not_ready()
+        self.assertFalse(os.path.exists(P.status_path(home)))
 
 
 class DaemonTest(unittest.TestCase):
@@ -945,7 +964,7 @@ class DaemonTest(unittest.TestCase):
     def setUpClass(cls):
         d = tempfile.mkdtemp(dir=BASE)
         cls.env = dict(os.environ, HOME=os.path.join(d, "h"), SMINOS_HOME=os.path.join(d, "s"),
-                       SMINOS_WAITER_INJECT="1", SMINOS_SWEEP_EVERY="2", SMINOS_SHADOW_EVERY="0.5")
+                       SMINOS_WAITER_INJECT="1", SMINOS_SWEEP_EVERY="2")
         os.makedirs(os.path.join(cls.env["HOME"], ".claude", "sessions"))
         os.makedirs(os.path.join(cls.env["SMINOS_HOME"], "projects", "p1", "log"))
         cls.holder = orphan()
@@ -985,7 +1004,6 @@ class DaemonTest(unittest.TestCase):
         self.assertIn("waiter: %s, coverage full" % W.KIND, out)
         self.assertIn("no fact waiting", out)
         self.assertGreaterEqual(self.report()["limits"]["nofile"], 4096, "raised from launchd's 256")
-        # M3: `daemon run` is on the projection (sminos_loop); the presence shadow ran beside today's tick only.
         self.assertTrue(wait_for(lambda: (self.report().get("loop") or {}).get("batches"), 30))
         self.assertIn("loop: on the projection", self.status())
         self.assertEqual(self.report()["sessions"]["live"], 1)

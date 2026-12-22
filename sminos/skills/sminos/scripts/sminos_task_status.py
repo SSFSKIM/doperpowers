@@ -45,9 +45,7 @@ beat of the mark that falls while work is owed is stamped by the run that does i
 FRESH_MS old: the same goes for a loop that stalls. A rolling whole pass every WHOLE_EVERY computes every answer
 again whatever the facts said: the bound on anything a fact missed (dirty until clean, as sminos_loop's scopes).
 
-`SMINOS_TASKS_STATUS=0` turns the producer off (its mark withdrawn at start, so every mod falls back at once);
-the tick's loop (SMINOS_DAEMON_LOOP=tick) withdraws it too. Its files are no input of the projection's: the
-directory is not watched.
+Its files are no input of the projection's: the directory is not watched.
 """
 
 import json
@@ -83,18 +81,6 @@ def mark_path(root=None):
 
 def session_path(sid, root=None):
     return os.path.join(status_dir(root), "%s.json" % sid)
-
-
-def enabled():
-    return os.environ.get("SMINOS_TASKS_STATUS", "1") != "0"
-
-
-def withdraw(root=None):
-    """No producer here (turned off, or the tick's loop): the mark removed, so every mod falls back at once."""
-    try:
-        os.unlink(mark_path(root))
-    except OSError:
-        pass
 
 
 def _write(path, body):

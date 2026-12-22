@@ -2,8 +2,8 @@
 every project's log, each session's row folded from them, and the member
 rows, addresses, bindings and departures read from those rows (E1, E3 and
 E4 of docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md, its
-M2). Nothing reads it for an effect yet: `daemon run`'s tick still draws
-every member from `sminos.view_of`, and `Shadow` compares the two.
+M2). `daemon run`'s loop draws every member from it; `differences` is its
+equivalence with `sminos.view_of`, which the golden tests and the fuzz hold.
 
 **Cursors (E3).** Each writer file of a project's `log/` has a cursor: its
 stat key, the bytes folded (through the last newline), a guard (the bytes
@@ -44,7 +44,7 @@ order could differ.
 
 **Threads.** `note(path, kind)` is the waiter thread's (any thread's): it
 only records a path to read. Everything else runs on one owner thread,
-the one that owns sminos's caches (the tick's in `daemon run`): `drain`
+the one that owns sminos's caches (the loop's in `daemon run`): `drain`
 folds what was noted, `sync(project)` re-reads a project's files by stat
 key (fresh against writes nobody announced), and the queries assemble
 member rows with today's rule (`sminos.view_parts`) from these rows and
@@ -67,14 +67,11 @@ import os
 import re
 from array import array
 import threading
-import time
 
 import sminos
 
 GUARD = 32               # the bytes before a cursor checked at each append: a rewrite in place is a reset
 HEAD = 512               # and the file's first bytes (its first event, most often whole)
-SHADOW_EVERY = 10.0      # the member shadow's comparison, at most this often
-SHADOW_FULL = 300.0      # and every project's, info included, this often
 WORDS = ("state", "titled")   # a session's own word: its row moves, nothing a reconciliation reads does
 AGE_FIELDS = ("state_age", "active_age", "charge_age", "summary_age")
 
@@ -1493,88 +1490,3 @@ def differences(theirs, mine, info=False):
         sids = sorted(s for s in set(theirs.info) | set(mine.info) if theirs.info.get(s) != mine.info.get(s))
         out.append(("info", sids[:5], len(sids)))
     return out
-
-
-class Shadow:
-    """The projection's member rows against the tick's own view of each
-    project (sminos.view_of, through its tap), on the tick's thread. A view
-    is compared only when the projection's files are those the view read
-    (its signature): the same bytes on both sides, so any difference is
-    one. A view holding an append that waits for its writer's head (no
-    file has it yet) is not compared: the projection holds what the files
-    hold. Compared at most every SHADOW_EVERY for the projects whose log
-    moved since their last comparison, and every SHADOW_FULL for all of
-    them, their rows (info) included."""
-
-    def __init__(self, projection=None, members=None, every=None, log=None):
-        self.p = projection
-        self.m = members or Members(projection.logs if projection is not None else None)
-        try:
-            self.every = every or float(os.environ.get("SMINOS_MEMBER_SHADOW_EVERY") or SHADOW_EVERY)
-        except ValueError:
-            self.every = SHADOW_EVERY
-        self.log = log or (lambda line: None)
-        self.taken = {}           # project id → (project, view, sig) the tick drew last
-        self.compared = {}        # project id → the sig last compared
-        self.next = 0.0
-        self.next_full = 0.0
-        self.figures = {"compared": 0, "agreed": 0, "mismatches": 0, "skipped": 0, "last": None, "at": None, "ms": 0}
-        sminos.VIEW_TAP[:] = [self.tap]
-
-    def close(self):
-        if sminos.VIEW_TAP and sminos.VIEW_TAP[0] == self.tap:
-            sminos.VIEW_TAP[:] = []
-
-    def tap(self, project, view, sig, all_seats=None, titles=False):
-        self.taken[project.id] = (project, view, sig, all_seats, titles)
-
-    def maybe_compare(self):
-        if self.p is not None and (not self.p.ready.is_set() or self.p.failed):
-            return None
-        if time.monotonic() < self.next:
-            return None
-        self.next = time.monotonic() + self.every
-        try:
-            return self.compare(full=time.monotonic() >= self.next_full)
-        except Exception as e:  # noqa: BLE001 — the shadow never fails a tick
-            self.log("member shadow failed: %r" % e)
-            return None
-
-    def compare(self, full=False):
-        began = time.monotonic()
-        if full:
-            self.next_full = time.monotonic() + SHADOW_FULL
-        found = {}
-        f = self.figures
-        self.m.logs.drain()
-        for pid, (project, view, sig, all_seats, titles) in sorted(self.taken.items(), key=lambda x: x[0]):
-            if not full and self.compared.get(pid) == sig:
-                continue
-            if any(e.get("seq") is None for e in view.events[-8:]):
-                f["skipped"] += 1
-                continue
-            # The projection's view drawn first, with the tick's own seat read and title mode, then its files
-            # checked against the ones the tick's view read: a write since makes it a later comparison's.
-            mine = self.m.view(project, all_seats=all_seats, titles=titles, fresh=True)
-            if self.m.logs.keys(project.home) != {path: key for path, key in sig if key is not None}:
-                f["skipped"] += 1
-                continue
-            self.compared[pid] = sig
-            diff = differences(view, mine, info=full)
-            f["compared"] += 1
-            if diff:
-                found[pid] = diff
-            else:
-                f["agreed"] += 1
-        self.taken.clear()
-        f["at"] = time.time()
-        f["ms"] = round((time.monotonic() - began) * 1000, 1)
-        if found:
-            f["mismatches"] += len(found)
-            pid, diff = sorted(found.items())[0]
-            f["last"] = {"project": pid, "diff": repr(diff)[:600], "at": time.time()}
-            self.log("member shadow: the projection and view_of differ in %d project(s), first %s: %r"
-                     % (len(found), pid, diff[:2]))
-        if self.p is not None:
-            self.p.note_members(dict(f))
-        return found
