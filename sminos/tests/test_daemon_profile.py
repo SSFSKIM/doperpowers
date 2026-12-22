@@ -150,6 +150,14 @@ class IdleCost(Home):
         return link
 
     @staticmethod
+    def nudges(link):
+        """The nudge touches the link takes from its feed from here on, (cls, kind) each."""
+        seen, touched = [], link.touched
+        link.touched = lambda t: (seen.append((t["cls"], t.get("kind"))) if t.get("cls") == "nudge" else None,
+                                  touched(t))[1]
+        return seen
+
+    @staticmethod
     def react(link):
         """The uplink's react once its feed has told what was written before it."""
         fed_link.caught_up(link)
@@ -167,12 +175,22 @@ class IdleCost(Home):
         link = self.link()
         self.request("run")
         sminos.nudge_daemon()
+        paths, nudges = Paths(), self.nudges(link)
+        with paths.counting():
+            self.react(link)
+        # A nudge comes to the uplink as two touches in one take (its poke, and daemon/nudge's write): one look.
+        self.assertEqual(len(nudges), 2, nudges)
+        self.assertEqual(paths.about_profiles(), [profile.request_path("uplink")], "one look, at its own request")
+        self.assertTrue(os.path.exists(profile.request_path("run")), "the other process's request is left")
+        # An older copy's nudge is the touch alone: one fact, one look.
+        nudges.clear()
+        nudge = os.path.join(os.environ["SMINOS_HOME"], "daemon", "nudge")
+        os.utime(nudge, (time.time() + 1, time.time() + 1))
         paths = Paths()
         with paths.counting():
             self.react(link)
-        # A nudge comes to the uplink as two touches (its poke, and daemon/nudge's write): a look at each.
-        self.assertEqual(set(paths.about_profiles()), {profile.request_path("uplink")}, "only at its own request")
-        self.assertTrue(os.path.exists(profile.request_path("run")), "the other process's request is left")
+        self.assertEqual(nudges, [("nudge", "changed")])
+        self.assertEqual(paths.about_profiles(), [profile.request_path("uplink")], "one look for the bare touch")
         os.unlink(profile.request_path("run"))
         req = self.request("uplink")
         sminos.nudge_daemon()

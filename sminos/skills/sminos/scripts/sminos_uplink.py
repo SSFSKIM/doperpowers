@@ -3337,6 +3337,10 @@ class Link:
                 w.members = True   # a bridge's launch rides its frame
         for t in ch.touches:
             self.touched(t)
+        if any(t.get("cls") == "nudge" for t in ch.touches):
+            # `daemon profile`: one look a take, its window beginning after this react. One nudge is two
+            # touches (its poke, and daemon/nudge's write), which a take holds together once both have come.
+            profile.noticed("uplink")
         for ident in ch.synced:
             for pid, (asked, _, sids) in list(self.sync_asked.items()):
                 if asked == ident:
@@ -3434,8 +3438,7 @@ class Link:
             if pid:
                 w.words.add(pid)   # a head moved: what the record owes next is asked (a kept verdict's successor)
         elif cls == "nudge":
-            profile.noticed("uplink")   # `daemon profile`: its window begins after this react
-            self.nudged(pid)
+            self.nudged(pid)   # and `daemon profile`'s look, once for the take (take_feed)
 
     def resync_words(self):
         """The words index's projects read again by their files (a baseline,
@@ -3613,6 +3616,11 @@ class Link:
         if self.feed.mode == "provider" and self.feed.source.lost_for() > feed_mod.LOST_AFTER:
             raise FeedLost("the provider's feed has been gone %.0f s (%s)" % (
                 self.feed.source.lost_for(), self.feed.source.why))
+        if self.feed.mode == "standalone" and self.feed.source.p.recovered:
+            # Its own projection ran blind (no kernel waiter at its start) and can have one now: only daemon
+            # run's loop restarts a projection in place, so this one ends, and the restart builds it on a waiter.
+            raise FeedLost("the uplink's own projection can have a kernel waiter again (it was refused: %s)"
+                           % self.feed.source.p.blind)
         changed = self.plane.bridges.take_changed()
         if changed:
             self.want.presence |= self.sessions_projects(changed)
