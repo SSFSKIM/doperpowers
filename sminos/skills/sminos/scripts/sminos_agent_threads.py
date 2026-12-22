@@ -1034,7 +1034,7 @@ def tell(rec):
             # unsettled. The transcript, not the old delivery prefix, proves arrival.
             old = sminos.writer_session(event["writer"])
             record = sminos.delivered_load_strict(project, sid)
-            if any(sminos.carry_slot(old, event, retry) in record for retry in (False, True)):
+            if sminos.carry_slot(old, event) in record:
                 return deliver_outcome(project, member, event)
             if sminos.frame_landed(project, old, event):
                 with contextlib.suppress(OSError, ValueError, sminos.PositionsUnread):

@@ -4032,7 +4032,7 @@ def owed(d, events, record=None):
         w = sminos._delivery(record, e["writer"])
         source = recovered.get((e["writer"], e["seq"]))
         if source:
-            out.append(sminos.CarriedEvent(e, source, record))
+            out.append(sminos.CarriedEvent(e, source))
         elif e["seq"] > w["settled"] and e["seq"] not in w.get("revoked", ()):
             out.append(e)
     return out
@@ -4232,7 +4232,7 @@ def deliver(channel, left=None, paced=None, failed=None):
         chosen = owed(d, events, record)
         # A push may already be settled but still queued in a predecessor.
         # Check under the delivery lock before counting that frontier final.
-        if not chosen and not (record and len(t["sessions"]) > 1 and getattr(record, "checked", "") != session):
+        if not chosen and not (record and len(t["sessions"]) > 1 and "!fork:" + session not in record):
             continue
         o = owing(channel, t, own_row(t))
         if o is None:

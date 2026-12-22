@@ -1071,7 +1071,7 @@ class Delivery:
     def __init__(self, p, sid=None, sources=()):
         self.home = p.home if p is not None else None
         cursors = dict(p.cursors) if p is not None else {}
-        sids = [sid, *set(sources)] if sid is not None else (list(p.to_files) if p is not None else [])
+        sids = [sid, *sources] if sid is not None else (list(p.to_files) if p is not None else [])
         self.to = {}
         for s in sids:
             refs = []
@@ -1200,7 +1200,11 @@ class ProjectedLog:
     def for_delivery(self, sid):
         """What deliver_next reads of this log for `sid` (DeliveryLog),
         taken here, on the owner thread, for any thread to read."""
-        sources = sminos.carried_entries(sminos.delivered_load(self.project, sid)).values()
+        previous, sources = self.logs.lineage(self.home)[0], set()
+        cur = sid
+        while cur in previous and previous[cur] not in sources:
+            cur = previous[cur]
+            sources.add(cur)
         return DeliveryLog(self.project, self.logs.delivery(self.home, sid, sources))
 
 

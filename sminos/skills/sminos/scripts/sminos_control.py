@@ -261,13 +261,12 @@ def push_live(peer, session, text, event=None, project=None, words=None, marker=
         if err.phase != "after":
             raise
         uncertain = err
-    # The fork can land inside the write itself. Do not publish a success
-    # for an enqueue on the wrong side of it. The project carry will check
-    # both conversations; a channel keeps the very same obligation.
-    if event is not None and not S.reply_event(event) and not S.agent_of(event, session) \
-            and (job := S.moving_to(session)):
-        if thread is None or not any(S.sibling_module("sminos_handoff").in_fork(project, sid, event)
-                                     for sid in (session, job)):
+    # A receipt is proved only by its admission. Plain pushes, including
+    # a whole batch, leave one note before any position can be settled.
+    if event is not None and not S.reply_event(event) and not S.agent_of(event, session):
+        if marker is None and isinstance(project, S.Project):
+            S.sibling_module("sminos_handoff").note(project, session, carried or [event])
+        if S.moving_to(session):
             raise S.PushHeld("session %s went on in a background job during delivery" % session[:8])
     if uncertain is not None:
         raise uncertain

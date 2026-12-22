@@ -3,7 +3,6 @@
 import os.path, runpy  # noqa: E401
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import contextlib
-import datetime
 import json
 import os
 import sys
@@ -71,17 +70,9 @@ class Background(DaemonRun, Rig):
         self.tick()
         self.tick()
         self.assertEqual("".join(self.inbox(self.job)).count(e["text"]), 1)
+        self.assertIn("possibly repeated", self.inbox(self.job)[0])
 
-    def test_no_queue_row_or_clock_is_needed_to_rescue_a_push(self):
-        self.event("no-row")
-        self.event("second")
-        S.deliver_next(self.p, self.member(self.old))
-        self.move()
-        self.start()
-        self.tick()
-        self.assertEqual(len(self.inbox(self.job)), 2)
-
-    def test_the_last_enqueue_written_before_the_lock_is_seen(self):
+    def test_the_last_push_noted_before_the_lock_is_seen(self):
         target = S.project_path(self.p, "delivered", self.old + ".lock")
         lock = S.flocked
         e = self.event("last-token")
@@ -90,7 +81,7 @@ class Background(DaemonRun, Rig):
         @contextlib.contextmanager
         def finish_first(path, *a, **kw):
             if path == target:
-                self.append(self.old, type="queue-operation", operation="enqueue", timestamp=S.now(ms=True))
+                S.sibling_module("sminos_handoff").note(self.p, self.old, [e])
                 S.delivered_settle(self.p, self.old, self.writer, e["seq"])
             with lock(path, *a, **kw):
                 yield
@@ -140,6 +131,36 @@ class Background(DaemonRun, Rig):
         self.tick()
         self.assertEqual([len(self.inbox(sid)) for sid in (self.old, middle, last)], [0, 0, 1])
 
+    def test_a_broadcast_addressed_to_the_job_waits_for_its_inbox(self):
+        self.move()
+        self.end(self.proc)
+        _, starting = self.live(sid=self.job, kind="bg")
+        self.reconcile()
+        self.event("during-start", wake=True, to=[{"session": self.job}])
+        self.tick()
+        self.end(starting)
+        self.live(sid=self.job, kind="bg", inbox=True)
+        self.tick()
+        self.assertIn("during-start", "".join(self.inbox(self.job)))
+
+    def test_without_a_move_a_held_broadcast_still_arrives_on_reopen(self):
+        e = self.event("held-before-stop", wake=True)
+        S.delivered_held(self.p, self.old, self.writer, e["seq"], self.tid)
+        self.end(self.proc)
+        self.tick()
+        self.live(sid=self.old, inbox=True)
+        self.tick()
+        self.assertIn("held-before-stop", "".join(self.inbox(self.old)))
+
+    def test_an_unrelated_enqueue_cannot_resurrect_an_unpushed_broadcast(self):
+        e = self.event("not-pushed", wake=True)
+        S.delivered_settle(self.p, self.old, self.writer, e["seq"])
+        self.append(self.old, type="queue-operation", operation="enqueue", timestamp=S.now(ms=True))
+        self.move()
+        self.start()
+        self.tick()
+        self.assertEqual(self.inbox(self.job), [])
+
     def test_a_carried_broadcast_to_a_stopped_job_cannot_block_the_next_wake(self):
         self.event("live-only", wake=True)
         self.move()
@@ -173,11 +194,12 @@ class Background(DaemonRun, Rig):
         last = self.event("second-token")
         send = S.SendDelivery(self.p, self.old, self.writer, last)
         self.addCleanup(send.release)
-        send.push(None, self.old, True)
-        send.settle()
+        with mock.patch.object(S.sibling_module("sminos_handoff"), "TAIL", 1):
+            send.push(None, self.old, True)
+            send.settle()
+            self.move()
+            self.start()
         self.assertEqual(len(self.inbox(self.old)), 1)
-        self.move()
-        self.start()
         self.tick()
         self.tick()
         frames = "".join(self.inbox(self.job))
@@ -197,11 +219,11 @@ class Background(DaemonRun, Rig):
         self.assertEqual(loop.turns.get(self.p.id), L.LOG)
 
     def test_a_batch_already_in_the_fork_is_not_pushed_again_even_after_a_crash(self):
-        self.transcript(self.job)
         batch = [self.event("first", msg_id="1"), self.event("second", msg_id="2")]
-        self.frame_row(self.old, "\n\n".join(S.frame_of(self.p, e) for e in batch))
         self.move()
         self.start()
+        self.transcript(self.job)
+        self.frame_row(self.job, "\n\n".join(S.frame_of(self.p, e) for e in batch))
         self.tick()
         self.assertEqual(self.inbox(self.job), [])
 
@@ -238,25 +260,6 @@ class Background(DaemonRun, Rig):
             S.deliver_next(self.p, self.member(self.job), log=self.projected().for_delivery(self.job))
         frames = "".join(self.inbox(self.job))
         self.assertEqual((frames.count("one"), frames.count("two")), (1, 1))
-
-    def test_a_push_settled_after_the_fork_but_only_enqueued_is_rescued_not_the_copy_in_the_fork(self):
-        # The queue row for a peer names neither the frame nor the event. An older sender already said sent.
-        self.transcript(self.job)
-        kept = self.event("present-token")
-        fork = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=14)
-        self.move(fork.strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
-        for sid in (self.old, self.job):
-            self.append(sid, type="attachment", attachment={"type": "queued_command", "prompt": "envelope",
-                        "origin": {"kind": "peer", "body": S.frame_of(self.p, kept)}})
-        lost = self.event("lost-token")
-        self.append(self.old, type="queue-operation", operation="enqueue", timestamp=S.now(ms=True))
-        S.delivered_settle(self.p, self.old, self.writer, lost["seq"])
-        self.start()
-        self.tick()
-        self.tick()
-        frames = "".join(self.inbox(self.job))
-        self.assertEqual((frames.count("lost-token"), frames.count("present-token")), (1, 0))
-        self.assertIn("may already have seen", frames)
 
     def test_carry_replays_after_destination_write_and_a_stale_target_still_follows(self):
         self.event("before-token")
@@ -320,19 +323,6 @@ class Background(DaemonRun, Rig):
         self.tick()
         self.tick()
         self.assertEqual("".join(self.inbox(self.job)).count("broadcast-token"), 1)
-
-    def test_the_job_gets_a_new_message_but_not_a_second_copy_of_a_frame_that_landed_late(self):
-        e = self.event("already-in-fork")
-        self.move()
-        self.start()
-        self.transcript(self.job)
-        self.append(self.job, type="user", message={"content": S.frame_of(self.p, e)},
-                    origin={"kind": "plugin", "name": "sminos"})
-        self.event("for-successor", to=[{"session": self.job}])
-        self.tick()
-        self.tick()
-        frames = "".join(self.inbox(self.job))
-        self.assertEqual((frames.count("already-in-fork"), frames.count("for-successor")), (0, 1))
 
     def test_a_remote_event_keeps_its_body_and_reports_the_addressed_session_after_a_new_verdict(self):
         self.p = self.p._replace(hub="hub")

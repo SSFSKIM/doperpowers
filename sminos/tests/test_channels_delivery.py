@@ -431,25 +431,6 @@ class HandOff(Channel):
         self.reconcile()
         return job, jreceived
 
-    def test_the_threads_record_can_recover_a_settled_enqueue_without_rewinding(self):
-        tid, old, proc, received = self.live_member()
-        job = str(uuidlib.uuid4())
-        self.handoff_transcript(old, job)
-        path = sminos.transcript_now(old)
-        with open(path, "a") as f:
-            f.write(json.dumps(dict(type="continued-in", continuedInSessionId=job, timestamp=sminos.now(ms=True))) + "\n")
-            e = self.message((old, tid), text="queued")
-            f.write(json.dumps(dict(type="queue-operation", operation="enqueue", timestamp=sminos.now(ms=True))) + "\n")
-        sminos.delivered_settle(self.chan(DESK), tid, W1, e["seq"])
-        _, jp = self.session(kind="bg", sid=job, name="job")
-        box = self.inbox(job, jp, "j")
-        self.end(proc)
-        self.reconcile()
-        self.deliver()
-        self.deliver()
-        self.assertEqual(len(self.got(box, "queued")), 1)
-        self.assertEqual(self.settled(tid, W1), e["seq"])
-
     def test_a_racing_push_the_job_has_since_inherited_is_not_retried(self):
         tid, old, proc, _ = self.live_member()
         job = str(uuidlib.uuid4())
@@ -544,7 +525,7 @@ class HandOff(Channel):
         e = self.message((old, tid), text="settling")
         real, seen = sminos.delivered_settle, {}
 
-        def settle(project, key, writer, seq, **kw):
+        def settle(project, key, writer, seq):
             if project.id == DESK and not seen:
                 # The test inbox itself writes no transcript. Here the
                 # engine took the frame before it forked.
@@ -558,10 +539,10 @@ class HandOff(Channel):
                 other = self.apart()
                 time.sleep(1.0)
                 seen["waited"] = other.poll() is None
-                real(project, key, writer, seq, **kw)
+                real(project, key, writer, seq)
                 seen["other"] = other
                 return
-            real(project, key, writer, seq, **kw)
+            real(project, key, writer, seq)
         with mock.patch.object(sminos, "delivered_settle", settle):
             self.deliver()
         out, err = seen["other"].communicate(timeout=60)

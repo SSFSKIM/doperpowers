@@ -109,8 +109,8 @@ class Senders(Deliveries):
         real_ended, real_sent = outcomes.settle_ended, sminos.SendDelivery.settle
         real_landed = sminos.SendDelivery.landed
 
-        def settle(project, session, writer, seq, **kw):
-            real_settle(project, session, writer, seq, **kw)
+        def settle(project, session, writer, seq):
+            real_settle(project, session, writer, seq)
             self.settled_by.setdefault((session, writer, int(seq)), why[-1] if why else "?")
 
         def conclude(project, member, session, e, outcome, outside):
