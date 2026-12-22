@@ -89,7 +89,7 @@ Phase 1 only: the parts that change no default. Phase 2 (`SHEET_DEFAULT`, retiri
 
 ### Logged instead of fixed
 
-- TECH-DEBT row 71: the session manager's transcript window and the sheet.
+- TECH-DEBT row 71: the session manager's transcript window and the sheet (fixed since, doperpowers #963).
 - TECH-DEBT row 72: the `to-human` view and a sheet answer's envelope (fixed since, doperpowers #771).
 - TECH-DEBT row 73: the live case `default` does not observe the registered schema.
 
@@ -98,7 +98,8 @@ Phase 1 only: the parts that change no default. Phase 2 (`SHEET_DEFAULT`, retiri
 - `origin/main` merged at `9092d162e` (sminos 1.130.5; `2e1b495b9`), then at `bdc73ff55` (two design documents alone). This branch is sminos 1.131.0. Not merged: the merge is the release, and it waits for the dispatcher's word.
 - Conflicts, six files: both manifests take the version above main's; TECH-DEBT keeps rows 71 to 73, which main left free (its next is 74), so no reference changed; `docs/whats-inside.md` and `sminos/README.md` keep main's new tools beside this branch's words for the ask tool; the live check's case list holds `default` beside main's `html-preview` and `video`.
 - What main changed around the question tools, read against the flip: the ask's previews follow the built-in's description, and the hook that registers its tool again is reached only where the ask serves, so it never replaces the sheet's; the Antigravity bridge offers the sheet's schema where the tool's description names a question sheet, which the sheet's first sentence does; `to-human`'s output style names the tool and says nothing of its form; the internal forks carry `SMNS_INTERNAL`, so they take no sheet; main's new live check of the inbox runs in a sminos home of its own, with no surface. Nothing else needed a change. One cosmetic difference: `to-human` draws its unread count on the ask's line, found by its `[ answer ]`; the sheet's line has none, so under the sheet the count stands on the view's own line.
-- Row 71 still holds: `manager_window.py`'s classifier, given a sheet call, its result and its envelope as an idle prompt and as a result's context, returns no entry, and an async answer of today's tool returns `answered`. Row 72 is fixed on main (#771): the answer's labels and note are drawn as the person's prompt, with only the envelope folded.
+- Row 71 held at this merge: `manager_window.py`'s classifier, given a sheet call, its result and its envelope as an idle prompt and as a result's context, returns no entry, and an async answer of today's tool returns `answered`. The dispatcher ruled that it be fixed before the flip, and #963 did (below). Row 72 is fixed on main (#771): the answer's labels and note are drawn as the person's prompt, with only the envelope folded.
 - Gates: `2e1b495b9` GREEN 13/13, https://github.com/SSFSKIM/doperpowers/actions/runs/51011985267. The head's run is in the pull request.
 - Review: medium, what the merge changed (`9092d162e..2e1b495b9`): no findings.
 - No live check ran on the refreshed branch; the last is the one at `8430710e5` above.
+- `origin/main` merged again at `6099cce64` (#963, sminos 1.130.6: `manager transcript` reads the sheet's calls and envelopes, so the flip hides no question or answer from it). Three conflicts: both manifests keep 1.131.0, and TECH-DEBT takes main's struck row 71 beside this branch's 72 and 73. The merge brought no change to a file of the flip's own.

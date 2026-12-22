@@ -306,12 +306,12 @@ A *bridge delivery row* takes one of the forms `bridge.tsx` writes: an idle sess
 | `peer <alias>` | another session's message | `[sminos chat …]` / `[sminos message from …]` frames (`compose_chat_frame`, `compose_frame`), the engine's `cross-session-message` envelope (`PEER_TAG`) |
 | `session` | the session's prose | assistant text blocks, except the response a hook made up (`answeredWithoutRequest`) |
 | `→you` | a message to the owner, whole | message-tool calls (`MESSAGE_TOOLS`, read as `sminos._sent_text` does) and `<message>` spans (`sminos.extract_marks`) |
-| `asked` / `answered` | a question to the owner and its answer | `sminos._ask_events`, `sminos._deliveries` |
+| `asked` / `answered` | a question to the owner and its answer; a question sheet's carries its id (`q3`), a revise is `asked` again as replacing it, and an answer quotes the question and labels before the owner's own text | `sminos._ask_events`, `sminos._deliveries`; for the sheet, `sminos_sheet_step.read_result` and `read_envelope` |
 | `compacted` | a compaction summary | user rows with `isCompactSummary` |
 | `interrupted` | an Esc or a bridge interrupt | `[Request interrupted by user]` (`INTERRUPT_MARKER`), the bridge's cut-off row (`CUT_OFF_LINE`) |
 | `tool` | one line per tool call | `tool_use` blocks: name and its most telling argument (a command, a path, a pattern, a description), cut to 160 characters |
 | `agent` | a subagent spawned | `Agent`/`Workflow` calls: description and type; the first 600 characters of its result |
-| `notice` | a background task finished, or a wake sminos generated | rows of origin `task-notification` (`sminos_jobs._plain_notification`); the bridge's wakes (`[sminos bridge]`, `WAKE_LINE`) |
+| `notice` | a background task finished, a wake sminos generated, or a question the session withdrew from its question sheet | rows of origin `task-notification` (`sminos_jobs._plain_notification`); the bridge's wakes (`[sminos bridge]`, `WAKE_LINE`) |
 | `boundary` | the lineage moved to the next session id | emitted by the walker |
 
 Everything else (tool results other than an agent's, thinking, images, system reminders, hook context, attachments not listed) is left out. A row the classifier cannot place is left out, never guessed into `you`: inventing the owner's words is the worst error this reader can make.

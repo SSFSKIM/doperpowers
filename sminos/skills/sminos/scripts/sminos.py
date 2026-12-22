@@ -13941,6 +13941,8 @@ DELIVERY_RE = re.compile(r"The human responded to your async AskUserQuestion \(c
 # The engine's framing before a prompt the ask's plugin submitted, under
 # either plugin's name (ask.tsx PLUGIN_PROMPTS).
 PLUGIN_PROMPTS = ("The sminos plugin sent a message:\n", "The doperpowers plugin sent a message:\n")
+# How every item the question sheet puts in the main conversation opens (sminos_sheet_step, hooks/mods/sheet-model.tsx).
+SHEET_ITEM = "[sheet v1] "
 # The engine's framing after the text of a prompt a plugin submitted.
 PLUGIN_FRAMING = "\n\nThis is how Claude Code surfaces a prompt a plugin submits"
 # MAWS's ask tool, which a session under MAWS asks through instead (MAWS owns
@@ -13985,17 +13987,21 @@ def _result_text(content):
 def _delivery_texts(record):
     """The texts of a record that can deliver an answer, as ask.tsx reads
     them: a context attachment's entries, and a prompt the plugin submitted.
-    Never the model's own rows, a tool's output, or the human quoting one."""
+    Never the model's own rows, a tool's output, or the human quoting one; nor
+    an item of the question sheet's, whose questions and labels the session
+    wrote and which could quote a delivery (its answers are the record's)."""
     if record.get("type") == "attachment":
         att = record.get("attachment")
         if isinstance(att, dict) and att.get("type") == "hook_additional_context":
             content = att.get("content")
-            return [t for t in (content if isinstance(content, list) else [content]) if isinstance(t, str)]
+            return [t for t in (content if isinstance(content, list) else [content])
+                    if isinstance(t, str) and not t.startswith(SHEET_ITEM)]
         return []
     if record.get("type") != "user":
         return []
     return [t for t in (b.get("text") for b in _blocks(record, "text"))
-            if isinstance(t, str) and t.startswith(PLUGIN_PROMPTS)]
+            if isinstance(t, str) and t.startswith(PLUGIN_PROMPTS)
+            and not t.startswith(tuple(p + SHEET_ITEM for p in PLUGIN_PROMPTS))]
 
 
 def _deliveries(text):
