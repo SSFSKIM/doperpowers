@@ -1075,6 +1075,34 @@ changed waits for a person.
 versions it loaded and fetches nothing. Headless runs (`-p`, the SDK, MAWS)
 are left out: the engine refuses a plugin's `/reload-plugins` there.
 
+## restored-skills (`restored-skills.ts`)
+
+After a compaction the engine gives back the skills invoked before it, in the
+`invoked_skills` attachment, each with the text it had when it was invoked. A
+session that ran for days so kept following replaced versions of this
+plugin's skills. A `prompt.attachment` hook puts in the text of the install
+`installed_plugins.json` records (the reload mod's rule), which can be ahead
+of the version the process runs. A changed skill gets a line saying that its
+text is newer than the one invoked, since the summary beside it was written
+under the old one; a skill the install no longer has is replaced by a line
+saying so. The skill's arguments, other plugins' skills and any shape the
+mod does not know stay as the engine wrote them, and so does everything when
+a read fails.
+
+Engine facts (2.1.354, `tests/mods/live-restored-skills-check.py`): the
+attachment is asked for once `session.compact` has resolved; a changed answer
+is what the row stores, so a resume sends it without the hook; and a reload
+asks again with that stored text. The hook therefore answers once for each
+compaction this load of the module saw, and forgets one unanswered when the
+conversation ends (`/clear`, an in-process resume): answering about an
+attachment that already stands would rewrite a cached context at every plugin
+update. So an update reaches a restored skill at the next compaction, not
+before.
+
+Limit: the engine's own substitutions in a skill's text (`$0`, `$ARGUMENTS`,
+`${CLAUDE_SKILL_DIR}`) are not made in the replaced text; no skill here
+relies on one.
+
 ## secrets
 
 `/secret KEY` moved to the `cua` plugin (SSFSKIM/cua, `hooks/mods/`) on
