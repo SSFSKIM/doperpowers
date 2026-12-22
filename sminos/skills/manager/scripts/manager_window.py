@@ -8,7 +8,8 @@ without parsing them.
 
 Each row is classified into one entry kind (KINDS) from the frames sminos's own readers know: the async ask's
 questions and deliveries (sminos._ask_events), the message tools (sminos._sent_text), `<message>` spans
-(sminos.extract_marks), task notifications (sminos_jobs._plain_notification), the bridge's notes
+(sminos.extract_marks), the question sheet's calls and envelopes (sminos_sheet_step.read_result, read_envelope),
+task notifications (sminos_jobs._plain_notification), the bridge's notes
 (sminos_jobs.STOP_NOTE, INTERRUPT_ORIGINS) and tool summaries (sminos_bridge._tool_summary). Where no reader
 exists the classifier keys on the constants the bridge writes (hooks/mods/bridge.tsx: STEER_LINE, WAKE_LINE,
 INTERRUPT_MARKER, CUT_OFF_LINE) and on the engine's row origins. A row it cannot place is left out: the worst
@@ -26,6 +27,7 @@ import sminos as S
 import sminos_bridge as B
 import sminos_jobs as jobs
 import sminos_marks
+import sminos_sheet_step as Q
 import sminos_subagents as SA
 
 DEFAULT_MAX_CHARS = 400_000
@@ -47,6 +49,12 @@ OWNER_ORIGINS = ("composer", "human", "bridge")
 MAWS_ENTRYPOINT = "sdk-ts"
 AGENT_TOOLS = ("Agent", "Task", "Workflow")
 NATIVE_ASK = "AskUserQuestion"
+# The question sheet's (hooks/mods/sheet-model.tsx): the hooks whose context carries its deliveries, the rows its own
+# start's search takes (LANDED_SEARCH); the notice that settles a call answered `Outcome not known yet.`
+# (outcomeNotice); and MAWS's ring (RING), a prompt MAWS sends so that the envelope rides it, no words of the owner's.
+SHEET_HOOKS = ("tool.call", "prompt.submit")
+SHEET_NOTICE_RE = re.compile(r"\[sheet v1\] Your earlier call \(([^)\n]*)\) (?:changed nothing;[^\n]*|did change the sheet: ([^\n]*))")
+SHEET_RING = "The human answered questions on your sheet.\u2060"
 
 TOOL_CHARS = 160
 AGENT_RESULT_CHARS = 600
@@ -218,7 +226,10 @@ class Classifier:
     a message tool's call is the owner's message from its call (its input's text, as sminos._sent_text reads
     it), withdrawn when its result is an error; an agent's line takes the first characters of its result; a
     blocking question its answer (`answered`, source `blocking`). The async ask's questions and answers are read
-    at the end over the rows that can hold them (sminos._ask_events; source `async`). A `you·desk` entry says
+    at the end over the rows that can hold them (sminos._ask_events; source `async`). The question sheet's are read
+    as they come: a call's questions once its result names their ids, a revise as `asked` again, a withdrawal as a
+    `notice`, and what the owner answered or dismissed from the envelopes its routes carry (`answered`, source
+    `async`), where the question and labels are quoted and `wrote` opens the owner's own text. A `you·desk` entry says
     how it came (`via`: `composer`, a MAWS launch's composer; `bridge`, a bridge delivery).
     `chars`: the rendered size of the entries so far, for the window's budget."""
 
@@ -231,6 +242,9 @@ class Classifier:
         self.ask_rows = []       # (row seq, row) for _ask_events
         self.ask_calls = set()
         self.calls = set()       # every tool call id seen, before the window or in it
+        self.sheet_calls = {}    # the question sheet's calls with no known outcome: id -> [input, (seq, sub, ts), entry]
+        self.sheet_asked = {}    # the sheet's question ids seen asked -> the question
+        self.sheet_keys = set()  # the answers' keys read: an envelope delivered again tells nothing new
         self.seq = 0
         self.chars = 0
 
@@ -295,6 +309,8 @@ class Classifier:
                     text = inp.get("text")
                     if isinstance(text, str) and text.strip():
                         self.pending[cid] = ("message", self.seq, n, self._add(n, ts, "→you", text), ts)
+                elif _sheet_call(b):
+                    self.sheet_calls[cid] = [inp, (self.seq, n, ts), None]
                 elif name in S.ASK_TOOLS or name == S.MAWS_ASK_TOOL or name == NATIVE_ASK:
                     if not _blocking_ask(b):
                         self.ask_calls.add(cid)    # an async ask: _ask_events reads it
@@ -324,7 +340,9 @@ class Classifier:
         for n, b in enumerate(S._blocks(row, "tool_use")):
             cid = str(b.get("id") or "")
             self.calls.add(cid)
-            if _blocking_ask(b):
+            if _sheet_call(b):
+                self.sheet_calls[cid] = [b["input"], None, None]
+            elif _blocking_ask(b):
                 self.pending[cid] = ("ask", 0, n, None, row.get("timestamp"))
 
     def _distant_answer(self, block, row, cid):
@@ -349,8 +367,94 @@ class Classifier:
             return False
         return isinstance(result, dict) and result.get("status") == "answered" and result.get("askId") == cid
 
+    # ---- the question sheet
+
+    def _drop(self, entry):
+        self.out = [x for x in self.out if x[2] is not entry]
+        self.chars -= len(render(entry)) + 1
+
+    def _sheet_result(self, cid, text):
+        """What a sheet's call did, by its result's first line, at the call's place: `asked` for what it added and
+        revised, a `notice` for what it withdrew. A call whose outcome was not known is kept until its notice."""
+        inp, place, entry = self.sheet_calls.pop(cid)
+        got = Q.read_result(text)
+        if entry is not None:
+            self._drop(entry)
+        if got is None or got["form"] == "nothing":
+            return
+        entries = [e for e in inp.get("ask") or [] if isinstance(e, dict)] if isinstance(inp.get("ask"), list) else []
+        if got["form"] == "unknown":
+            entry = None
+            if entries and place is not None:
+                entry = self._add(place[1], place[2], "asked", "(the sheet had not said yet whether it took these) " +
+                                  "\n".join(_card(e) for e in entries), seq=place[0])
+            self.sheet_calls[cid] = [inp, place, entry]
+            return
+        fresh = [e for e in entries if "id" not in e]
+        lines = []
+        for k, x in enumerate(got["added"]):
+            e = _nth(entries, x["entry"]) if "entry" in x else _nth(fresh, k + 1)
+            lines.append((x["id"], e, ""))
+        for x in got["revised"]:
+            lines.append((x["id"], next((e for e in entries if e.get("id") == x["id"]), {}),
+                          " (revised: replaces %s as asked before)" % x["id"]))
+        for i, e, _ in lines:
+            self.sheet_asked[i] = str(e.get("question") or "")
+        if place is None:       # called before the window
+            return
+        seq, sub, ts = place
+        if lines:
+            self._add(sub, ts, "asked", "\n".join("%s%s %s" % (i, how, _card(e)) for i, e, how in lines), seq=seq)
+        if got["withdrew"]:
+            self._add(sub, ts, "notice", "The session withdrew from its question sheet, needing no answer now: "
+                      + "; ".join(map(self._named, got["withdrew"])), seq=seq)
+
+    def _named(self, i, question=None):
+        question = question or self.sheet_asked.get(i)
+        return "%s %s" % (i, _quoted(question)) if question else i
+
+    def _sheet(self, ts, texts):
+        """Whether the texts of a row the sheet's routes write hold an item of the sheet's, its envelope read: what
+        the owner answered and dismissed. A stored context names the hook it came by and not its plugin, so what tells
+        the sheet's from another's is that the text opens as the sheet's do, as its own search takes it. The owner's
+        text is the envelope's as its block states it, and what the session wrote (the question, the labels) is
+        quoted, so none of that reads as theirs."""
+        mine = [t for t in texts if t.startswith("[sheet v1] ")]
+        for text in mine:
+            for line in text.split("\n\n"):       # the notices stand above the rest, a line each
+                notice = SHEET_NOTICE_RE.fullmatch(line.strip())
+                if notice is None and not line.startswith("[sheet v1] The subagent "):
+                    break
+                if notice and notice.group(1) in self.sheet_calls:
+                    self._sheet_result(notice.group(1), notice.group(2) or "Nothing done.")
+            got = Q.read_envelope(text)
+            if got is None or self.sheet_keys.issuperset(got["keys"]):
+                continue
+            self.sheet_keys.update(got["keys"])
+            lines = []
+            for a in got["answered"]:
+                said = []
+                if a["picks"]:
+                    said.append("picked " + (_quoted(a["labels"]) if a["labels"] is not None else
+                                             "option " + ", ".join(map(str, a["picks"]))))
+                if a["text"]:
+                    said.append("wrote " + _quoted(a["text"]) + (
+                        " (only its beginning%s)" % ("; whole in " + a["file"] if a["file"] else "") if a["cut"] else ""))
+                if a["images"]:
+                    said.append("%d image%s" % (a["images"], "" if a["images"] == 1 else "s"))
+                lines.append("%s → %s" % (self._named(a["id"], a["question"]), "; ".join(said) or "answered with nothing"))
+            lines += ["%s → dismissed, no answer will come" % self._named(i) for i in got["dismissed"]]
+            self._add(0, ts, "answered", "\n".join(lines), source="async")
+        return bool(mine)
+
     def _settle(self, block, ts, row):
         cid = str(block.get("tool_use_id") or "")
+        if cid in self.sheet_calls:
+            if block.get("is_error") is True:      # refused whole: the sheet is as it was
+                del self.sheet_calls[cid]
+            else:
+                self._sheet_result(cid, S._result_text(block.get("content")))
+            return
         held = self.pending.pop(cid, None)
         if held is None:
             if self._distant_answer(block, row, cid):
@@ -361,8 +465,7 @@ class Classifier:
         what, seq, sub, call, called = held
         if block.get("is_error") is True:
             if what == "message":    # refused, failed or interrupted: it sent nothing
-                self.out = [x for x in self.out if x[2] is not call]
-                self.chars -= len(render(call)) + 1
+                self._drop(call)
             return
         elif what == "agent":
             result = S._result_text(block.get("content")).strip()
@@ -393,6 +496,8 @@ class Classifier:
                 break
         for b in results:
             self._settle(b, ts, row)
+        if self._sheet(ts, _sheet_prompts(row)):
+            return
         if any(S.DELIVERY_RE.search(t) for t in S._delivery_texts(row)):
             self._ask_row(row)    # an async ask's answer
             return
@@ -419,6 +524,8 @@ class Classifier:
         att = row.get("attachment") if isinstance(row.get("attachment"), dict) else {}
         ts = row.get("timestamp")
         if att.get("type") == "hook_additional_context":
+            if att.get("hookName") in SHEET_HOOKS and self._sheet(ts, S._delivery_texts(row)):
+                return
             if any(S.DELIVERY_RE.search(t) for t in S._delivery_texts(row)):
                 self._ask_row(row)
             return
@@ -443,7 +550,7 @@ class Classifier:
 
     def _owner(self, row, ts, text):
         """A row an affirmative origin says the owner typed."""
-        if text.lstrip().startswith(S.COMMAND_ROW_TAGS):
+        if text.lstrip().startswith(S.COMMAND_ROW_TAGS) or text == SHEET_RING:
             return
         if any(S._maws_answer(t) for t in S._maws_steer_texts(row)):
             self._ask_row(row)    # a MAWS ask's answer: `answered`
@@ -532,6 +639,44 @@ def _blocking_ask(block):
     name, inp = block.get("name"), block.get("input") if isinstance(block.get("input"), dict) else {}
     return name == NATIVE_ASK or (name in S.ASK_TOOLS and inp.get("async") is False) or \
         (name == S.MAWS_ASK_TOOL and inp.get("blocking") is not False)
+
+
+def _sheet_call(block):
+    """Whether a tool call is of the question sheet's form (sheet-model.tsx, isSheetCall): the plugin's ask tool
+    under the sheet's schema."""
+    inp = block.get("input")
+    return block.get("name") in S.ASK_TOOLS and isinstance(inp, dict) and "questions" not in inp \
+        and ("ask" in inp or "withdraw" in inp)
+
+
+def _sheet_prompts(row):
+    """The texts of a prompt sminos itself submitted (the sheet's idle route), without the engine's framing; none
+    for any other row, a prompt the bridge sent as the person's (`asUser`) included."""
+    origin = row.get("origin")
+    if not (isinstance(origin, dict) and origin.get("kind") == "plugin" and origin.get("name") == "sminos"
+            and origin.get("asUser") is not True):
+        return []
+    out = []
+    for b in S._blocks(row, "text"):
+        text = b.get("text") if isinstance(b.get("text"), str) else ""
+        frame = next((p for p in S.PLUGIN_PROMPTS if text.startswith(p)), "")
+        cut = text.rfind(S.PLUGIN_FRAMING)
+        out.append(text[len(frame):cut if cut >= 0 else len(text)])
+    return out
+
+
+def _nth(entries, n):
+    return entries[n - 1] if 0 < n <= len(entries) else {}
+
+
+def _card(e):
+    """One of a sheet call's questions, as an async ask's is told: its text and its options."""
+    return _question([str(e.get("question") or "")],
+                     [str(o.get("label") or "") for o in e.get("options") or [] if isinstance(o, dict)])
+
+
+def _quoted(text):
+    return json.dumps(text, ensure_ascii=False)
 
 
 def owner_present(entry):
