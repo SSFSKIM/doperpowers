@@ -345,6 +345,13 @@ class Classifier:
             elif _blocking_ask(b):
                 self.pending[cid] = ("ask", 0, n, None, row.get("timestamp"))
 
+    def _source_calls(self, row):
+        """The tool calls of the row a result row names as its call's (`sourceToolAssistantUUID`), searched for back
+        from the window's seek point; None where it names none or it is not found."""
+        src = row.get("sourceToolAssistantUUID")
+        found = self.lookup(src) if self.lookup is not None and isinstance(src, str) and S.UUID_RE.fullmatch(src) else None
+        return None if found is None else S._blocks(found, "tool_use")
+
     def _distant_answer(self, block, row, cid):
         """Whether a result whose call this classifier never saw (it lies before the window's seek point) is a
         blocking question's answer. The row names its call (`sourceToolAssistantUUID`), which is found by an
@@ -353,11 +360,9 @@ class Classifier:
         result, which names this call (`{"status": "answered", "askId": <the call>}`)."""
         if block.get("is_error") is True or cid in self.calls:
             return False
-        src = row.get("sourceToolAssistantUUID")
-        if self.lookup is not None and isinstance(src, str) and S.UUID_RE.fullmatch(src):
-            call = self.lookup(src)
-            if call is not None:
-                return any(b.get("id") == cid and _blocking_ask(b) for b in S._blocks(call, "tool_use"))
+        calls = self._source_calls(row)
+        if calls is not None:
+            return any(b.get("id") == cid and _blocking_ask(b) for b in calls)
         record = row.get("toolUseResult")
         if isinstance(record, dict) and "questions" in record and "answers" in record:
             return True
@@ -373,10 +378,12 @@ class Classifier:
         self.out = [x for x in self.out if x[2] is not entry]
         self.chars -= len(render(entry)) + 1
 
-    def _sheet_result(self, cid, text):
-        """What a sheet's call did, by its result's first line, at the call's place: `asked` for what it added and
-        revised, a `notice` for what it withdrew. A call whose outcome was not known is kept until its notice."""
+    def _sheet_result(self, cid, text, now):
+        """What a sheet's call did, by its result's first line: `asked` for what it added and revised, a `notice` for
+        what it withdrew, at the call's place, or at the result's (`now`) where the call lies before the window,
+        whose reader was shown nothing of it. A call whose outcome was not known is kept until its notice."""
         inp, place, entry = self.sheet_calls.pop(cid)
+        place = place or (self.seq, 0, now)
         got = Q.read_result(text)
         if entry is not None:
             self._drop(entry)
@@ -385,7 +392,7 @@ class Classifier:
         entries = [e for e in inp.get("ask") or [] if isinstance(e, dict)] if isinstance(inp.get("ask"), list) else []
         if got["form"] == "unknown":
             entry = None
-            if entries and place is not None:
+            if entries:
                 entry = self._add(place[1], place[2], "asked", "(the sheet had not said yet whether it took these) " +
                                   "\n".join(_card(e) for e in entries), seq=place[0])
             self.sheet_calls[cid] = [inp, place, entry]
@@ -399,12 +406,12 @@ class Classifier:
             lines.append((x["id"], next((e for e in entries if e.get("id") == x["id"]), {}),
                           " (revised: replaces %s as asked before)" % x["id"]))
         for i, e, _ in lines:
-            self.sheet_asked[i] = str(e.get("question") or "")
-        if place is None:       # called before the window
-            return
+            if e:
+                self.sheet_asked[i] = str(e.get("question") or "")
         seq, sub, ts = place
         if lines:
-            self._add(sub, ts, "asked", "\n".join("%s%s %s" % (i, how, _card(e)) for i, e, how in lines), seq=seq)
+            self._add(sub, ts, "asked", "\n".join("%s%s %s" % (i, how, _card(e) if e else "(its words are in a call before this window)")
+                                                 for i, e, how in lines), seq=seq)
         if got["withdrew"]:
             self._add(sub, ts, "notice", "The session withdrew from its question sheet, needing no answer now: "
                       + "; ".join(map(self._named, got["withdrew"])), seq=seq)
@@ -414,19 +421,26 @@ class Classifier:
         return "%s %s" % (i, _quoted(question)) if question else i
 
     def _sheet(self, ts, texts):
-        """Whether the texts of a row the sheet's routes write hold an item of the sheet's, its envelope read: what
-        the owner answered and dismissed. A stored context names the hook it came by and not its plugin, so what tells
+        """The sheet's items among the texts of a row its routes write: what the owner answered and dismissed, by its
+        envelopes, and what an earlier call turned out to have done. A stored context names the hook it came by and not its plugin, so what tells
         the sheet's from another's is that the text opens as the sheet's do, as its own search takes it. The owner's
         text is the envelope's as its block states it, and what the session wrote (the question, the labels) is
         quoted, so none of that reads as theirs."""
-        mine = [t for t in texts if t.startswith("[sheet v1] ")]
-        for text in mine:
+        for text in texts:
+            if not text.startswith(S.SHEET_ITEM):
+                continue
             for line in text.split("\n\n"):       # the notices stand above the rest, a line each
                 notice = SHEET_NOTICE_RE.fullmatch(line.strip())
                 if notice is None and not line.startswith("[sheet v1] The subagent "):
                     break
-                if notice and notice.group(1) in self.sheet_calls:
-                    self._sheet_result(notice.group(1), notice.group(2) or "Nothing done.")
+                if notice is None:
+                    continue
+                cid = notice.group(1)
+                if cid not in self.calls:       # called before the window: its words are not at hand
+                    self.calls.add(cid)
+                    self.sheet_calls[cid] = [{}, None, None]
+                if cid in self.sheet_calls:
+                    self._sheet_result(cid, notice.group(2) or "Nothing done.", ts)
             got = Q.read_envelope(text)
             if got is None or self.sheet_keys.issuperset(got["keys"]):
                 continue
@@ -445,15 +459,19 @@ class Classifier:
                 lines.append("%s → %s" % (self._named(a["id"], a["question"]), "; ".join(said) or "answered with nothing"))
             lines += ["%s → dismissed, no answer will come" % self._named(i) for i in got["dismissed"]]
             self._add(0, ts, "answered", "\n".join(lines), source="async")
-        return bool(mine)
 
     def _settle(self, block, ts, row):
         cid = str(block.get("tool_use_id") or "")
+        if cid not in self.calls and Q.read_result(S._result_text(block.get("content"))) is not None:
+            call = next((b for b in self._source_calls(row) or [] if b.get("id") == cid and _sheet_call(b)), None)
+            if call is not None:
+                self.calls.add(cid)
+                self.sheet_calls[cid] = [call["input"], None, None]
         if cid in self.sheet_calls:
             if block.get("is_error") is True:      # refused whole: the sheet is as it was
                 del self.sheet_calls[cid]
             else:
-                self._sheet_result(cid, S._result_text(block.get("content")))
+                self._sheet_result(cid, S._result_text(block.get("content")), ts)
             return
         held = self.pending.pop(cid, None)
         if held is None:
@@ -496,8 +514,7 @@ class Classifier:
                 break
         for b in results:
             self._settle(b, ts, row)
-        if self._sheet(ts, _sheet_prompts(row)):
-            return
+        self._sheet(ts, _sheet_prompts(row))
         if any(S.DELIVERY_RE.search(t) for t in S._delivery_texts(row)):
             self._ask_row(row)    # an async ask's answer
             return
@@ -524,8 +541,9 @@ class Classifier:
         att = row.get("attachment") if isinstance(row.get("attachment"), dict) else {}
         ts = row.get("timestamp")
         if att.get("type") == "hook_additional_context":
-            if att.get("hookName") in SHEET_HOOKS and self._sheet(ts, S._delivery_texts(row)):
-                return
+            content = att.get("content")
+            if att.get("hookName") in SHEET_HOOKS:
+                self._sheet(ts, [t for t in (content if isinstance(content, list) else [content]) if isinstance(t, str)])
             if any(S.DELIVERY_RE.search(t) for t in S._delivery_texts(row)):
                 self._ask_row(row)
             return

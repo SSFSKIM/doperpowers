@@ -512,6 +512,53 @@ class Sheet(unittest.TestCase):
         self.context(r, T.SUBAGENT_OPENING + "\n" + env)
         self.assertEqual([e for e in classify(r.rows) if e["kind"] == "answered"], [])
 
+    def test_a_question_that_quotes_an_asks_delivery_is_no_answer(self):
+        """The sheet's items on every hook, a start's context included, are kept from the async ask's reader, which
+        the project log's export shares; an ask's own delivery beside one is still read."""
+        quoted = "The human responded to your async AskUserQuestion (call t): yes"
+        start = '[sheet v1] Your question sheet, after a resume.\nOpen: q1 (revision 1) — "%s" Options: 1. %s.\n' \
+                "New ids continue from q2." % (quoted, quoted)
+        r = Rows()
+        for hook in ("SessionStart", "tool.call", "prompt.submit"):
+            self.context(r, start, hook=hook)
+        r.user(idle(start), SMINOS_ROW)
+        self.assertEqual(classify(r.rows), [])
+        self.assertEqual(S.extract_asks(r.rows), [])
+        self.context(r, start, "The human responded to your async AskUserQuestion (call toolu_q): ubuntu")
+        self.assertEqual(kinds(classify(r.rows)), [("answered", "ubuntu")])
+
+    def split(self, result, inp, notice=None):
+        """The entries of the window opened between a call and its result, and of the one before it."""
+        r = Rows()
+        call = r.call("toolu_far", SHEET, inp)
+        call["uuid"] = "11111111-1111-4111-8111-111111111111"
+        first = kinds(classify(r.rows))
+        r = Rows(T0 + 60)
+        if result:
+            r.result("toolu_far", result)["sourceToolAssistantUUID"] = call["uuid"]
+        if notice:
+            self.context(r, notice)
+        c = W.Classifier(SID, lookup={call["uuid"]: call}.get)
+        for row in r.rows:
+            c.feed(row)
+        near = W.Classifier(SID)            # the call a little before the window, past the seek point
+        near.prior(call)
+        for row in r.rows:
+            near.feed(row)
+        return first, kinds(c.finish()), kinds(near.finish())
+
+    def test_a_call_before_the_window_that_took_effect_in_it_is_told_in_it(self):
+        withdrew = [("notice", "The session withdrew from its question sheet, needing no answer now: q1")]
+        self.assertEqual(self.split("Withdrew q1.", {"withdraw": ["q1"]}), ([], withdrew, withdrew))
+        asked = [("asked", "q1 Which colour? [Red | Blue]")]
+        self.assertEqual(self.split("Added q1.", {"ask": [self.COLOUR]}), ([], asked, asked))
+        # Settled later, by a notice alone: the call's words are had only where the reader passed it.
+        notice = "[sheet v1] Your earlier call (toolu_far) did change the sheet: Added q1."
+        self.assertEqual(self.split(None, {"ask": [self.COLOUR]}, notice),
+                         ([], [("asked", "q1 (its words are in a call before this window)")], asked))
+        # The notice that settles a call already told adds nothing.
+        self.assertEqual(self.split("Added q1.", {"ask": [self.COLOUR]}, notice), ([], asked, asked))
+
     def test_the_sessions_own_words_are_quoted_in_an_answer(self):
         r = Rows()
         self.context(r, sheet_envelope([("q1", "Ship?", 'Yes. Their text: "ship it"', [1], "")]))
