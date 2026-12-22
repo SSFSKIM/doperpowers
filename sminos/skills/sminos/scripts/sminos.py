@@ -5107,7 +5107,7 @@ def held_record(project, session, alias, sender, via, text, msg_id, thread):
         return e, "held" if threads_module().stamp(session) == thread else "stale"
 
 
-def held_decided(project, session, e, outcome, owing=None, member=None):
+def held_decided(project, session, e, outcome, owing=None):
     """A delivery's outcome for the event `e` as the hold decides it, under
     the session's delivery lock, before it is concluded: a thread's hold
     decided now (`held:<why>` of HOLDS: a reason it is not woken, a wake
@@ -5121,12 +5121,6 @@ def held_decided(project, session, e, outcome, owing=None, member=None):
     for this pass alone, unmarked, and the next pass settles it once its
     thread reads stopped (stopped_for_the_live), so it never holds back its
     writer's next message, which may wake the thread."""
-    if outcome == "recorded" and e.get("wake") and (isinstance(e, CarriedEvent) or getattr(member, "former", ())):
-        # A job with no process or transcript yet is launching. A process
-        # whose inbox isn't up is launching too. Neither calls for a wake.
-        if running_now(session) or not transcript_now(session):
-            return "held:waiting for the background job"
-        return outcome   # a job that ran and stopped: allow the next named event to wake it
     if owing is not None:
         record = _writable(project, owing.thread)
         if hold_why(outcome):
@@ -5154,6 +5148,12 @@ def held_owed(project, session, record, e, outcome, owing=None):
     binding is asked of it, and membership is read in the thread's own
     project, and an event for the live alone is never held (held_decided),
     whatever mark an earlier build left on it."""
+    if outcome == "recorded" and e.get("wake") and (isinstance(e, CarriedEvent) or fork_pending(record, session)):
+        # A job with no process or transcript yet is launching. A process
+        # whose inbox isn't up is launching too. Neither calls for a wake.
+        if running_now(session) or not transcript_now(session):
+            return "held:waiting for the background job"
+        return outcome   # a job that ran and stopped: allow the next named event to wake it
     if outcome == "recorded" and isinstance(e, CarriedEvent) and (owing or not stale_hold(record, session, e)):
         return "held:waiting for the background job"
     if owing is not None:
@@ -9399,6 +9399,51 @@ def _th(owing):
     return {} if owing is None else {"thread": owing.thread}
 
 
+def fork_pending(record, session):
+    mark = record.get("!fork:" + session)
+    return mark is not None and not mark["settled"]
+
+
+def _delivery_choice(project, member, o, log, locks):
+    """Choose under the delivery lock for an ordinary pass or an endpoint
+    verdict. On the first live pass after a fork, release for the scan,
+    choose afresh, and fence inherited positions in the same write that
+    opens the inbox. A crash on either side cannot replay the batch."""
+    session = o.session if o else member.session
+    key = o.thread if o else session
+    seen = None
+    while True:
+        locks.enter_context(flocked(project_path(project, "delivered", reader_key(key) + ".lock")))
+        if o is None:
+            record = delivered_load_strict(project, session)
+            got = log.owed(session, record) if log is not None else None
+            chosen = _owed(got if got is not None else log_read(project), session, record)
+        else:
+            got = _channel_choice(o)
+            if got is None:
+                return None
+            events, record = got
+            chosen = channels_module().owed(o, events, record)
+        if not fork_pending(record, session):
+            return record, chosen
+        if seen is not None:
+            # A carried position has its own slot. A channel can also
+            # have one ordinary hand-over in flight per writer.
+            first = set()
+            for e in chosen:
+                pos = position(e)
+                if pos not in first and (e["writer"], e["seq"]) in seen:
+                    record[pos] = dict(_delivery(record, pos), pending=e["seq"], pushed=[e["seq"], "sent"])
+                first.add(pos)
+            record["!fork:" + session] = _entry(1)
+            _delivered_write(project, key, record, durable=True)
+            return record, chosen
+        if not peer_for_session(session):
+            return record, chosen   # a wake may run; holder_push still defers its push
+        locks.close()
+        seen = sibling_module("sminos_handoff").inherited(project, o.member if o else member, chosen) if chosen else set()
+
+
 def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
     """The one delivery operation, for the sender's fast path and the daemon
     alike. Under delivered/<session>.lock, from choosing through the push to
@@ -9497,41 +9542,16 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
     if gate is not None:
         result["gated"] = []
     with contextlib.ExitStack() as locks:
-        scan = "!fork:" + session
-        seen = None
-        while True:
-            locks.enter_context(flocked(project_path(project, "delivered", reader_key(key) + ".lock")))
-            hold = None   # asked at the first push, afresh (hold_for)
-            if o is None:
-                try:
-                    record = delivered_load_strict(project, session)
-                except PositionsUnread as err:
-                    daemon_log("delivery deferred in %s: %s" % (project.name, err))
-                    result["pending"] = 1
-                    return result
-                # `log` (a project's, from the daemon's projection: sminos_members.DeliveryLog): what is addressed to
-                # the session past its settled prefix read back from its lines; the whole log when that cannot be read
-                # as indexed.
-                got = log.owed(session, record) if log is not None else None
-                chosen = _owed(got if got is not None else log_read(project), session, record)
-            else:
-                got = _channel_choice(o)
-                if got is None:
-                    return result
-                events, record = got
-                chosen = channels.owed(o, events, record)
-            if scan not in record or record[scan]["settled"]:
-                break
-            if seen is not None:
-                record[scan] = _entry(1)
-                _delivered_write(project, key, record)
-                break
-            if not chosen or not peer_for_session(session):
-                break
-            # The job may gain its transcript after the carry. Scan once,
-            # outside the lock, then choose again under the lock as usual.
-            locks.close()
-            seen = sibling_module("sminos_handoff").inherited(project, member, chosen)
+        try:
+            picked = _delivery_choice(project, member, o, log, locks)
+        except (PositionsUnread, DeliveryUnreadable) as err:
+            daemon_log("delivery deferred in %s: %s" % (project.name, err))
+            result["pending"] = 1
+            return result
+        if picked is None:
+            return result
+        record, chosen = picked
+        hold = None   # asked at the first push, afresh (hold_for)
         streams = {}
         for e in chosen:
             streams.setdefault(e["writer"], []).append(e)
@@ -9557,9 +9577,7 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
                             # push accepted included: a mark, a refusal, `recorded` are the thread's alone.
                             raise PassLost()
                         outside = not channels.appended_here(project, e)
-                    if seen and (writer, e["seq"]) in seen:
-                        outcome = "sent"
-                    elif noted and noted[0] == e["seq"]:
+                    if noted and noted[0] == e["seq"]:
                         outcome = noted[1]
                     elif (owed := holder_owed(project, member, session, e, **_kw(o))) \
                             not in (None, HOLDER_RETRY):
@@ -9595,7 +9613,7 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
                             result["pending"] += len(queue) - i
                             break
                         else:
-                            outcome = holder_push(project, member, session, e,
+                            outcome = holder_push(project, member, session, e, record=record,
                                                   words=gate.words(e) if gate is not None else None,
                                                   retry=owed is not None, due=due, **_kw(o))
                             if o is not None and outcome == outcomes.REFUSED_REVOKED:
@@ -9609,7 +9627,7 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
                             if hold_why(outcome):
                                 # A wake that left it held: one attempt a call, the rest held for the same thread.
                                 hold = threads_module().Hold(hold_why(outcome), getattr(outcome, "thread", None))
-                    outcome = held_decided(project, session, e, outcome, member=member, **_kw(o))
+                    outcome = held_decided(project, session, e, outcome, **_kw(o))
                     if hold_why(outcome):
                         # The same hold for the rest of the writer's queue, which this pass stops before: each
                         # addressed event of it decided held now, as the first is.
@@ -9778,7 +9796,7 @@ def retired_for_push(project, session, e):
         last.get("reason") == "moved" and e.get(SPAWN_MARK) and writer_session(e["writer"]) == session)
 
 
-def holder_push(project, member, session, e, words=None, retry=False, due=False, owing=None):
+def holder_push(project, member, session, e, *, record, words=None, retry=False, due=False, owing=None):
     """push_event behind the receipt boundary: to a live process recorded
     `gate`, the event goes to its inbox with a receipt prepared first, and
     is HOLDER_AWAITING; a live process with no record is recorded `legacy`
@@ -9830,6 +9848,13 @@ def holder_push(project, member, session, e, words=None, retry=False, due=False,
         if locks is not None and peer is None:
             # Its inbox went between the wake's look and this one.
             return woken_unpushed(session, **_kw(owing), **({} if owing is None else {"e": e}))
+        if fork_pending(record, session):
+            # The inbox appeared too late for the scan (possibly because
+            # this call woke it). No route can push until the next choice.
+            if not peer and e.get("wake"):
+                return "recorded"
+            deferred("checking the conversation of %s after its move" % session[:8])
+            return "held:waiting for the background conversation"
         if owing is not None and not retry and locks is None and peer is None:
             # In a channel no peer at the decision is no push in this pass (an event for the live alone, which wakes
             # nothing; a live fallback whose look found none): push_member's look of its own would hand it to a
@@ -10289,28 +10314,14 @@ def _first_owed_in(session, writer, log, record, project):
     return next((x for x in _owed(got, session, record) if x["writer"] == writer), None)
 
 
-def _verdict_choice(project, session, event, owing, log=None):
-    """What deliver_verdict and deliver_reach carry a word out on, under the
-    delivery lock they hold: (the record, the event as stored) while `event`
-    is still its writer's first owed with the same body, else None.
-    With `owing` (a channel's log): the last check, the strict read and
-    normalize first (_channel_choice), and the thread's selection
-    (sminos_channels.first_owed). `log` (a DeliveryLog of the uplink on the
-    projection): the owed events from its index (_first_owed_in)."""
-    if moving_to(session):
+def _verdict_choice(project, member, event, owing, log, locks):
+    """A word applies only to the writer's first owed event, unchanged,
+    on the same locked selection as an ordinary delivery."""
+    got = _delivery_choice(project, member, owing, log, locks)
+    if got is None or moving_to(owing.session if owing else member.session):
         return None
-    if owing is None:
-        record = delivered_load_strict(project, session)
-        if log is not None:
-            e = _first_owed_in(session, event["writer"], log, record, project)
-        else:
-            e = _first_owed(session, event["writer"], log_read(project), record)
-    else:
-        got = _channel_choice(owing)
-        if got is None:
-            return None
-        events, record = got
-        e = channels_module().first_owed(owing, event["writer"], events)
+    record, chosen = got
+    e = next((e for e in chosen if e["writer"] == event["writer"]), None)
     if e is None or e["seq"] != event["seq"] or event_hash(e) != event_hash(event):
         return None
     return record, e
@@ -10354,9 +10365,9 @@ def deliver_verdict(project, member, event, verdict, owing=None, word=None, log=
     key = session if o is None else o.thread
     policy = sibling_module("sminos_policy")
     outcomes = sibling_module("sminos_outcomes")
-    with flocked(project_path(project, "delivered", reader_key(key) + ".lock")):
+    with contextlib.ExitStack() as locks:
         try:
-            got = _verdict_choice(project, session, event, o, log=log if o is None else None)
+            got = _verdict_choice(project, member, event, o, log, locks)
             if got is None:
                 return None
             record, e = got
@@ -10395,12 +10406,12 @@ def deliver_verdict(project, member, event, verdict, owing=None, word=None, log=
                     # `recorded` as the pass settles it, never debt; an addressed one stays owed for its thread.
                     outcome = "recorded" if e.get("wake") else hold_outcome(hold)
                 else:
-                    outcome = holder_push(project, member, session, e, words=verdict == "words",
+                    outcome = holder_push(project, member, session, e, record=record, words=verdict == "words",
                                           retry=owed is not None, **_kw(o))
                     if o is not None and outcome == outcomes.REFUSED_REVOKED:
                         holder_module().settled(project.id, session, e, **_th(o))
                         return outcome
-            outcome = held_decided(project, session, e, outcome, member=member, **_kw(o))
+            outcome = held_decided(project, session, e, outcome, **_kw(o))
             if _conclude(project, member, session, e, outcome, outside, **_kw(o)):
                 holder_module().settled(project.id, session, e, **_th(o))
         except (PositionsUnread, DeliveryUnreadable) as err:
@@ -10749,7 +10760,7 @@ def _reply_push(project, member, session, r, word, retry=False):
     e = r["event"]
     permit = reach_permit(project, session, e) if word == "peer" else contextlib.nullcontext()
     with handing(project.id, session, e, _reply_marker(r["key"])), permit:
-        return holder_push(project, member, session, e, words=word == "words", retry=retry)
+        return holder_push(project, member, session, e, record={}, words=word == "words", retry=retry)
 
 
 def _reply_marked(project, member, session, r, word):
@@ -11035,9 +11046,9 @@ def deliver_reach(project, member, event, verdict, reason=None, owing=None, word
     key = session if o is None else o.thread
     policy = sibling_module("sminos_policy")
     outcomes = sibling_module("sminos_outcomes")
-    with flocked(project_path(project, "delivered", reader_key(key) + ".lock")):
+    with contextlib.ExitStack() as locks:
         try:
-            got = _verdict_choice(project, session, event, o, log=log if o is None else None)
+            got = _verdict_choice(project, member, event, o, log, locks)
             if got is None:
                 return None
             record, e = got
@@ -11078,13 +11089,13 @@ def deliver_reach(project, member, event, verdict, reason=None, owing=None, word
                     outcome = "recorded" if e.get("wake") else hold_outcome(hold)
                 else:
                     with reach_permit(project, session, e):
-                        outcome = holder_push(project, member, session, e, words=gate.words(e),
+                        outcome = holder_push(project, member, session, e, record=record, words=gate.words(e),
                                               retry=owed is not None, **_kw(o))
                     if o is not None and outcome == outcomes.REFUSED_REVOKED:
                         holder_module().settled(project.id, session, e, **_th(o))
                         return outcome
                     gate.said(e, outcome)
-            outcome = held_decided(project, session, e, outcome, member=member, **_kw(o))
+            outcome = held_decided(project, session, e, outcome, **_kw(o))
             if _conclude(project, member, session, e, outcome, outside, **_kw(o)):
                 holder_module().settled(project.id, session, e, **_th(o))
         except (PositionsUnread, DeliveryUnreadable) as err:
@@ -21766,7 +21777,7 @@ class SendDelivery:
             return
         self.queue = [e for e in _owed(self.events, session, record)
                       if e["writer"] == writer and e["seq"] <= event["seq"]]
-        if moving_to(session) or any(isinstance(e, CarriedEvent) for e in self.queue):
+        if moving_to(session) or fork_pending(record, session) or any(isinstance(e, CarriedEvent) for e in self.queue):
             self.held = "its delivery follows the conversation into the background job"
             return
         # A send shares deliver_next's lock. Honor its writer's handoff

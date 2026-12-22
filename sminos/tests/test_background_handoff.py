@@ -131,6 +131,90 @@ class Background(DaemonRun, Rig):
         self.tick()
         self.assertEqual([len(self.inbox(sid)) for sid in (self.old, middle, last)], [0, 0, 1])
 
+    def test_a_prejoined_job_can_be_named_without_having_taken_the_broadcast(self):
+        _, proc = self.live(sid=self.job, kind="bg")
+        self.reconcile()
+        to = [{"session": m.session, "alias": m.alias} for m in S.members(self.p) if m.state in S.FILLED]
+        self.assertEqual(len(to), 2)
+        e = self.event("both", wake=True, to=to)
+        S.deliver_say(self.p, e, self.writer, to)
+        self.assertEqual(len(self.inbox(self.old)), 1)
+        self.move()
+        self.end(self.proc)
+        self.reconcile()
+        self.end(proc)
+        self.live(sid=self.job, kind="bg", inbox=True)
+        self.tick()
+        self.assertEqual(len(self.inbox(self.job)), 1)
+
+    def inherited(self):
+        events = [self.event("received-%d" % i) for i in range(20)]
+        S.deliver_next(self.p, self.member(self.old))
+        for e in events:
+            self.frame_row(self.old, S.frame_of(self.p, e))
+        self.move()
+        self.start()
+        return self.member(self.job)
+
+    def test_an_inbox_appearing_after_the_first_look_cannot_skip_the_scan(self):
+        job = self.inherited()
+        peer = S.peer_for_session
+        first = [None]
+
+        def late(sid):
+            return first.pop() if first else peer(sid)
+        with mock.patch.object(S, "peer_for_session", side_effect=late):
+            S.deliver_next(self.p, job)
+        self.tick()
+        self.assertEqual(self.inbox(self.job), [])
+        self.assertEqual(S.owed(self.p, self.member(self.job)), [])
+
+    def test_a_crash_after_each_delivery_write_cannot_replay_inherited_frames(self):
+        job = self.inherited()
+        write = S._delivered_write
+
+        def interrupt(project, key, *a, **kw):
+            write(project, key, *a, **kw)
+            if key == self.job:
+                raise Killed()
+        for _ in range(24):   # kill after the scan and every successive settlement
+            try:
+                with mock.patch.object(S, "_delivered_write", side_effect=interrupt):
+                    S.deliver_next(self.p, job)
+                break
+            except Killed:
+                S.forget_caches()
+        self.tick()
+        self.assertEqual(self.inbox(self.job), [])
+        self.assertEqual(S.owed(self.p, self.member(self.job)), [])
+
+    def test_a_past_move_does_not_change_how_a_later_held_broadcast_reopens(self):
+        self.move()
+        self.transcript(self.job)
+        _, proc = self.live(sid=self.job, kind="bg", inbox=True)
+        self.end(self.proc)
+        self.reconcile()
+        self.tick()
+        self.event("after-move", wake=True, to=[{"session": self.job}])
+        with mock.patch.object(S, "push_member", return_value=S.hold_outcome("mode")):
+            S.deliver_next(self.p, self.member(self.job))
+        self.end(proc)
+        self.reconcile()
+        S.deliver_next(self.p, self.member(self.job))
+        self.live(sid=self.job, inbox=True)
+        self.tick()
+        self.assertEqual(len(self.inbox(self.job)), 1)
+
+    def test_a_torn_push_note_does_not_swallow_the_next_one(self):
+        self.event("after-cut")
+        with open(S.sibling_module("sminos_handoff")._path(self.p, self.old), "ab") as f:
+            f.write(b'[["partial')
+        S.deliver_next(self.p, self.member(self.old))
+        self.move()
+        self.start()
+        self.tick()
+        self.assertEqual(len(self.inbox(self.job)), 1)
+
     def test_a_broadcast_addressed_to_the_job_waits_for_its_inbox(self):
         self.move()
         self.end(self.proc)

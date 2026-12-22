@@ -15,7 +15,7 @@ TAIL = 128   # whole socket pushes, not events
 
 
 def _path(project, session):
-    return S.project_path(project, "delivered", S.reader_key(session) + ".pushes")
+    return S.project_path(project, "pushes", S.reader_key(session) + ".jsonl")
 
 
 def note(project, session, events):
@@ -24,7 +24,9 @@ def note(project, session, events):
     path = _path(project, session)
     batch = [[e["writer"], e["seq"], S.recipient(e, session)] for e in events]
     with open(path, "ab") as f:
-        f.write(json.dumps(batch).encode() + b"\n")
+        # Start, don't end, with the separator: a torn previous append
+        # cannot swallow the next good batch.
+        f.write(b"\n" + json.dumps(batch).encode())
         if f.tell() < 65536:
             return
     with open(path, "rb") as f, open(path + ".tmp", "wb") as out:
@@ -135,12 +137,17 @@ def _move(project, old, new, thread, deadline, end):
                 notes[e["writer"], e["seq"]] = S.recipient(e, old)
         for e in events:
             source = notes.get((e["writer"], e["seq"]))
-            if source and S.addressed_to(e, source) and not S.addressed_to(e, new):
-                dst.setdefault(S.carry_slot(source, e), S._entry(0, e["seq"], held={e["seq"]: thread} if thread else {}))
+            if not source or not S.addressed_to(e, source):
+                continue
+            # A prejoined job can be named too. Only its still-open
+            # position suffices: a closed one may only mean “no inbox”.
+            if S.addressed_to(e, new) and e["seq"] > S._delivery(dst, e["writer"])["settled"]:
+                continue
+            dst.setdefault(S.carry_slot(source, e), S._entry(0, e["seq"], held={e["seq"]: thread} if thread else {}))
         # Destination first. Even a settled slot fences a journal replay.
+        if end is None and (notes or not S.peer_for_session(new)):
+            dst.setdefault("!fork:" + new, S._entry(0))
         if len(dst) != before:
-            if end is None:
-                dst.setdefault("!fork:" + new, S._entry(0))
             S._delivered_write(project, new, dst, durable=True)
         if owed:
             for e in owed:
