@@ -2,10 +2,13 @@ import { describe, expect, test, tier } from 'claude-code/testing'
 
 import { ASYNC_RESULT, asyncAsks, rebuildAsks } from '../../hooks/mods/ask'
 import { SHEET_TOOL, fromSheet, fromToday, onSheetResult, validateCall } from '../../hooks/mods/sheet-model'
-import { ALIVE, SHEET_OFF, defaultStep, harness, linesOf, ok } from './sheet-harness'
+import { ALIVE, SHEET_OFF, SHEET_ON, defaultStep, harness as bare, linesOf, ok } from './sheet-harness'
 import type { StepEvent, StepScript } from './sheet-harness'
 
 tier('user')
+
+/** A session that opted in to the sheet, whose default is off. */
+const harness = (over: Parameters<typeof bare>[0] = {}) => bare({ ...over, env: { ...SHEET_ON, ...over.env } })
 
 /**
  * The tool answers a call in either of its two forms: a resumed conversation is offered the schema it recorded, so

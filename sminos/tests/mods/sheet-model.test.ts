@@ -68,12 +68,12 @@ const HEADS = 'InputValidationError: AskUserQuestion failed due to the following
 const Q = (question: string, rest: Record<string, unknown> = {}) => ({ question, ...rest })
 
 describe('the setting', () => {
-  test('on for 1, true, on, yes and off for 0, false, off, no, in any case; unset or another word is the default, on since C7', async () => {
+  test('on for 1, true, on, yes and off for 0, false, off, no, in any case; unset or another word is the default, off', async () => {
     for (const word of ['1', 'true', 'ON', 'Yes', ' on ']) expect(settingOf(word)).toEqual({ isOn: true })
     for (const word of ['0', 'False', 'off', 'NO']) expect(settingOf(word)).toEqual({ isOn: false })
-    expect(settingOf(undefined)).toEqual({ isOn: true })
-    expect(settingOf('')).toEqual({ isOn: true })
-    expect(settingOf('maybe')).toEqual({ isOn: true, isUnknown: true })
+    expect(settingOf(undefined)).toEqual({ isOn: false })
+    expect(settingOf('')).toEqual({ isOn: false })
+    expect(settingOf('maybe')).toEqual({ isOn: false, isUnknown: true })
   })
 })
 
@@ -479,7 +479,7 @@ function reads(
 const ALIVE: Probe = { record: false, open: 0, pending: 0, queued: 0, surface: { name: 'standin', url: 'http://sheet.localhost:47590', reach: 'local' }, surfaces: 1, remotes: 0 }
 const NONE: Probe = { ...ALIVE, surface: null, surfaces: 0 }
 const SSH = { SMINOS_QUESTION_SHEET: '1', SSH_CONNECTION: '10.0.0.1 1 10.0.0.2 22' }
-/** The setting off, which since C7 a session has only where it is given. */
+/** The setting off, given: what holds whatever the default is. */
 const OFF = { SMINOS_QUESTION_SHEET: '0' }
 /** A worker of the engine's background host, as a move's successor is started (C7). */
 const BG = { CLAUDE_CODE_SESSION_KIND: 'bg' }
@@ -551,25 +551,14 @@ describe("the start choice: I8's table, row by row", () => {
     expect(asked).toContain('record')
   })
 
-  test("C7: the setting unset, or a word that is neither on nor off, is on: a surface alive that suits is the sheet; no surface, or only a local one under SSH, is today; a cards registration that reaches the session is the sheet", async () => {
+  test("the setting unset, or a word that is neither on nor off, is off: today's tool with a surface alive that suits, and no process started", async () => {
     const unset = reads({ probed: ALIVE })
-    expect(await chooseStart(unset.r)).toEqual({ choice: 'sheet', runner: 'terminal', why: 'the surface standin is alive and suits' })
-    expect(unset.asked.filter((a) => a.startsWith('probe'))).toEqual(['probe'])
+    expect(await chooseStart(unset.r)).toEqual({ choice: 'today', why: 'the setting is off' })
+    expect(unset.asked.filter((a) => a.startsWith('probe'))).toEqual([])
     expect(await chooseStart(reads({ env: { SMINOS_QUESTION_SHEET: 'maybe' }, probed: ALIVE }).r)).toEqual({
-      choice: 'sheet',
-      runner: 'terminal',
-      why: 'the surface standin is alive and suits',
+      choice: 'today',
+      why: 'the setting is off',
       log: ['sheet: SMINOS_QUESTION_SHEET is neither on nor off; its default holds'],
-    })
-    expect(await chooseStart(reads({ probed: NONE }).r)).toEqual({ choice: 'today', why: 'no surface is alive' })
-    const ssh = { SSH_CONNECTION: '10.0.0.1 1 10.0.0.2 22' }
-    const local = reads({ env: ssh, probed: { ...NONE, surfaces: 1 } })
-    expect(await chooseStart(local.r)).toEqual({ choice: 'today', why: 'no remote surface is alive' })
-    expect(local.asked).toContain('probe --remote')
-    expect(await chooseStart(reads({ env: ssh, probed: { ...NONE, surface: CARDS, surfaces: 2, remotes: 1, facts: { project: 'p1', private: false } } }).r)).toEqual({
-      choice: 'sheet',
-      runner: 'terminal',
-      why: 'the surface mawsd-cards is alive and suits',
     })
   })
 

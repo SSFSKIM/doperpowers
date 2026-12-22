@@ -299,7 +299,7 @@ line is the sheet (by whichever probe answered, the one after the setting
 too); under MAWS's proof a resume beside another record's keeper's looks for a move too, once,
 and adopts as a terminal's does (a fork MAWS starts is a copy and looks for none); then
 `SMINOS_QUESTION_SHEET` (on for `1`, `true`, `on`, `yes`, off for `0`,
-`false`, `off`, `no`, in any case; unset, or any other word, is on,
+`false`, `off`, `no`, in any case; unset, or any other word, is off,
 `SHEET_DEFAULT`) with a
 surface alive that suits is the sheet, but for a background worker that
 starts as a fork with no move found and whose conversation holds an open ask of today's tool
@@ -335,7 +335,7 @@ sheet's hooks pass everything on and the ask is as above.
 **A call in the other form.** The engine offers a resumed conversation the
 tool as it recorded it, its schema included, not as it stands registered
 (measured on 2.1.355), and it does not check a call against the registered
-schema. So a session that asked through today's tool and is resumed under
+schema. So a session begun on today's tool, whether it had asked or not, and resumed under
 the sheet may go on calling with `questions`, and one that goes the other
 way with `ask`. Whichever tool serves answers a whole call of the other's
 form as the same questions in its own (`fromToday` and `fromSheet` in
