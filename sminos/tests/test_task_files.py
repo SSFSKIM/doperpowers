@@ -654,7 +654,7 @@ class HumanFiles(Files):
 
 class Readers(Files):
     def test_every_reader_says_its_set_and_files_everywhere(self):
-        self.assertEqual(json.loads(self.ok("list", "--json"))["set"], 11, "an empty board too")
+        self.assertEqual(json.loads(self.ok("list", "--json"))["set"], 12, "an empty board too")
         sid = sid_()
         self.assign(sid)
         self.ok("comment", "t1", "an agent's", session=sid)
