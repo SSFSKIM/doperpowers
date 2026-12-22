@@ -568,29 +568,6 @@ class ReviewedTest(unittest.TestCase):
         b = members.bindings(sid, all_seats=[])
         self.assertEqual([x["project"] for x in b["current"]], ["p-1"])
 
-    def test_the_shadow_passes_by_a_view_whose_log_moved_since(self):
-        """A write between the tick's read and the comparison is no difference: the next view is compared."""
-        st = self.store()
-        sid = SIDS[0]
-        w = "testhost/" + sid
-        path = st.write(w, [st.event(w, "joined", sid, alias="ann", machine="other")])
-        sminos.forget_caches()
-        view = sminos.view_of(st.project, titles=False)
-        sig = sminos._store_whole(st.project, "log")[0]
-        st.write(w, [st.event(w, "renamed", sid, alias="bob")])
-        st.logs.note(path)
-        shadow = M.Shadow(members=M.Members(st.logs))
-        try:
-            shadow.tap(st.project, view, sig, [], False)
-            self.assertEqual(shadow.compare(), {})
-            self.assertEqual((shadow.figures["skipped"], shadow.figures["mismatches"]), (1, 0))
-            sminos.forget_caches()
-            sminos.view_of(st.project, titles=False)   # the tap takes the next view
-            self.assertEqual(shadow.compare(), {})
-            self.assertEqual((shadow.figures["compared"], shadow.figures["mismatches"]), (1, 0))
-        finally:
-            shadow.close()
-
 
 def tearDownModule():
     shutil.rmtree(BASE, ignore_errors=True)

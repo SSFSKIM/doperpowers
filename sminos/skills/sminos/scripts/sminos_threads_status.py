@@ -57,8 +57,7 @@ the next batch's, behind whatever facts came meanwhile, and the owed spawners ar
 so one whose rows keep moving holds no other back. Nothing here blocks. A spawner is a file name here: only a whole
 session id is one.
 
-`daemon run` on the tick's loop (SMINOS_DAEMON_LOOP=tick) keeps no threads status: its mark withdrawn (withdraw),
-so every mod falls back at once. Its files are no input of the projection's: the directory is not watched.
+Its files are no input of the projection's: the directory is not watched.
 """
 
 import json
@@ -102,14 +101,6 @@ def mark_path(root=None):
 
 def spawner_path(sid, root=None):
     return os.path.join(status_dir(root), "%s.json" % sid)
-
-
-def withdraw(root=None):
-    """No producer here (the tick's loop): the mark removed, so every mod falls back at once."""
-    try:
-        os.unlink(mark_path(root))
-    except OSError:
-        pass
 
 
 def _write(path, body):

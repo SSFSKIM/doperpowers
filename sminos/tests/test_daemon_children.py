@@ -8,8 +8,8 @@ while the ticket board's settle child had ended unreaped left one zombie
 for the life of the pid (30 on one machine in 13 days).
 
 - The children a `daemon run` image finds at its start, exited ones
-  reaped at once and running ones once they end, in the loop on the
-  projection and in the tick's (SMINOS_DAEMON_LOOP=tick).
+  reaped at once and running ones once they end (the loop on the
+  projection reaps between batches).
 - A child this image started is never waited on but by its own handle,
   and one found is waited on by one waiter (wait_unheld), whoever asks:
   the readers of a recorded census or derivation, or the loop.
@@ -75,11 +75,9 @@ class Inherited(Machine):
         self.gate = os.path.join(self.home, "gate")
         self.addCleanup(lambda: open(self.gate, "a").close())   # the running child ends with the test
 
-    def run_restarted(self, **env):
+    def run_restarted(self):
         out = os.path.join(self.home, "children.json")
-        e = {**os.environ, "SMINOS_DERIVE_EVERY": "0", **env}
-        if "SMINOS_DAEMON_LOOP" not in env:
-            e.pop("SMINOS_DAEMON_LOOP", None)
+        e = {**os.environ, "SMINOS_DERIVE_EVERY": "0"}
         with open(os.path.join(self.home, "daemon.out"), "a") as log:
             proc = subprocess.Popen([sys.executable, "-B", "-c", LAUNCH, CLI, out, "0.5", self.gate], env=e,
                                     stdout=log, stderr=subprocess.STDOUT)
@@ -107,11 +105,10 @@ class Inherited(Machine):
         except OSError:
             return ""
 
-    def check_reaped(self, looping, **env):
-        proc, kids = self.run_restarted(**env)
-        if looping:   # not the tick's loop it falls back to: the projection's, which reaps between batches
-            self.assertTrue(wait_for(lambda: "daemon run on the projection: started" in self.daemon_log(), 30),
-                            self.daemon_log())
+    def test_the_loop_on_the_projection_reaps_what_it_inherited(self):
+        proc, kids = self.run_restarted()
+        self.assertTrue(wait_for(lambda: "daemon run on the projection: started" in self.daemon_log(), 30),
+                        self.daemon_log())
         said = "daemon run (pid %d): 3 children left by an image before a restart in place, 2 reaped now, the rest " \
                "once they end" % proc.pid
         self.assertTrue(wait_for(lambda: said in self.daemon_log(), 30), self.daemon_log())
@@ -121,12 +118,6 @@ class Inherited(Machine):
         self.assertTrue(wait_for(lambda: gone(kids["running"]), 30),
                         "the running one is reaped once it ends: %s" % self.daemon_log())
         self.assertIsNone(proc.poll(), "daemon run goes on: %s" % self.daemon_log())
-
-    def test_the_loop_on_the_projection_reaps_what_it_inherited(self):
-        self.check_reaped(True)
-
-    def test_the_ticks_loop_reaps_what_it_inherited(self):
-        self.check_reaped(False, SMINOS_DAEMON_LOOP="tick")
 
 
 class OneWaiter(unittest.TestCase):

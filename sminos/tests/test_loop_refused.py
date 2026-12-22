@@ -43,7 +43,6 @@ class RefusalOnTheLoop(unittest.TestCase):
         sminos.reconcile(self.project)
         self.alias = member_of(self.project, self.sid).alias
         env = dict(os.environ, SMINOS_SWEEP_EVERY="30", SMINOS_DERIVE_EVERY="0")
-        env.pop("SMINOS_DAEMON_LOOP", None)
         self.out = open(os.path.join(tpr.T, "loopref-daemon.out"), "a")
         self.addCleanup(self.out.close)
         self.daemon = subprocess.Popen([sys.executable, "-B", DAEMON, "daemon", "run", "--interval", "5"], env=env,
