@@ -47,7 +47,7 @@ os.environ.update(HOME=os.path.join(BASE, "h"), SMINOS_HOME=os.path.join(BASE, "
                   MAWS_USER_DATA=os.path.join(BASE, "m"), DAEMON_HOST="testhost", SMINOS_DERIVE_EVERY="0",
                   CLAUDE_CODE_TMPDIR=os.path.join(BASE, "tmp"))
 for k in ("CLAUDE_CODE_SESSION_ID", "SMNS_INTERNAL", "DAEMON_HOME", "AGORA_HOME", "CLAUDE_CONFIG_DIR", "MAWS_LANE",
-          "SMINOS_RL10", "SMINOS_DAEMON_LOOP", "SMNS_MEMBER", "XDG_CONFIG_HOME"):
+          "SMINOS_RL10", "SMNS_MEMBER", "XDG_CONFIG_HOME"):
     os.environ.pop(k, None)
 os.makedirs(os.path.join(os.environ["HOME"], ".claude", "sessions"))
 os.makedirs(os.path.join(os.environ["SMINOS_HOME"], "daemon"), mode=0o700)
