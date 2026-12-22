@@ -243,6 +243,7 @@ class Classifier:
         self.ask_calls = set()
         self.calls = set()       # every tool call id seen, before the window or in it
         self.sheet_calls = {}    # the question sheet's calls with no known outcome: id -> [input, (seq, sub, ts), entry]
+        self.today_calls = {}    # the ask's calls of today's form, which the sheet may answer: the same, as the sheet's
         self.sheet_asked = {}    # the sheet's question ids seen asked -> the question
         self.sheet_keys = set()  # the answers' keys read: an envelope delivered again tells nothing new
         self.seq = 0
@@ -311,16 +312,21 @@ class Classifier:
                         self.pending[cid] = ("message", self.seq, n, self._add(n, ts, "→you", text), ts)
                 elif _sheet_call(b):
                     self.sheet_calls[cid] = [inp, (self.seq, n, ts), None]
+                    self.ask_calls.add(cid)    # today's tool may have answered it: _ask_events reads that from its result
+                    asks = True
                 elif name in S.ASK_TOOLS or name == S.MAWS_ASK_TOOL or name == NATIVE_ASK:
+                    asked = None
                     if not _blocking_ask(b):
                         self.ask_calls.add(cid)    # an async ask: _ask_events reads it
                         asks = True
                     else:
                         qs = [q for q in inp.get("questions") or [] if isinstance(q, dict)]
-                        self._add(n, ts, "asked", _question([str(q.get("question") or "") for q in qs],
+                        asked = self._add(n, ts, "asked", _question([str(q.get("question") or "") for q in qs],
                                                             [str(o.get("label") or "") for q in qs
                                                              for o in q.get("options") or [] if isinstance(o, dict)]))
                         self.pending[cid] = ("ask", self.seq, n, None, ts)
+                    if name in S.ASK_TOOLS:
+                        self.today_calls[cid] = [_as_sheet(b), (self.seq, n, ts), asked]
                 elif name in AGENT_TOOLS:
                     what = inp.get("description") or inp.get("name") or inp.get("scriptPath") or ""
                     kind_of = inp.get("subagent_type") or name
@@ -342,7 +348,10 @@ class Classifier:
             self.calls.add(cid)
             if _sheet_call(b):
                 self.sheet_calls[cid] = [b["input"], None, None]
-            elif _blocking_ask(b):
+                continue
+            if _as_sheet(b) is not None:
+                self.today_calls[cid] = [_as_sheet(b), None, None]
+            if _blocking_ask(b):
                 self.pending[cid] = ("ask", 0, n, None, row.get("timestamp"))
 
     def _source_calls(self, row):
@@ -462,11 +471,16 @@ class Classifier:
 
     def _settle(self, block, ts, row):
         cid = str(block.get("tool_use_id") or "")
-        if cid not in self.calls and Q.read_result(S._result_text(block.get("content"))) is not None:
-            call = next((b for b in self._source_calls(row) or [] if b.get("id") == cid and _sheet_call(b)), None)
-            if call is not None:
-                self.calls.add(cid)
-                self.sheet_calls[cid] = [call["input"], None, None]
+        today = self.today_calls.pop(cid, None)
+        if block.get("is_error") is not True and Q.read_result(S._result_text(block.get("content"))) is not None:
+            if today is not None:      # today's form, answered by the sheet: no question the session waits on
+                self.pending.pop(cid, None)
+                self.sheet_calls[cid] = today
+            elif cid not in self.calls:
+                call = next((b for b in self._source_calls(row) or [] if b.get("id") == cid and _as_sheet(b) is not None), None)
+                if call is not None:
+                    self.calls.add(cid)
+                    self.sheet_calls[cid] = [_as_sheet(call), None, None]
         if cid in self.sheet_calls:
             if block.get("is_error") is True:      # refused whole: the sheet is as it was
                 del self.sheet_calls[cid]
@@ -665,6 +679,17 @@ def _sheet_call(block):
     inp = block.get("input")
     return block.get("name") in S.ASK_TOOLS and isinstance(inp, dict) and "questions" not in inp \
         and ("ask" in inp or "withdraw" in inp)
+
+
+def _as_sheet(block):
+    """An ask tool's call as the sheet's: its input, or today's form's questions as entries (sheet-model.tsx,
+    fromToday), since the sheet answers either; None for any other call."""
+    if _sheet_call(block):
+        return block["input"]
+    inp = block.get("input")
+    if block.get("name") not in S.ASK_TOOLS or not isinstance(inp, dict) or "questions" not in inp:
+        return None
+    return {"ask": inp["questions"]}
 
 
 def _sheet_prompts(row):

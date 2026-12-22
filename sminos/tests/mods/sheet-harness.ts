@@ -113,7 +113,7 @@ export function harness(
     version?: string | null | ((n: number) => Promise<string>)
     agents?: { id: string; description: string; type: string; status: string }[]
     /** The conversation the engine holds; rejects when absent (C0's P5). */
-    messages?: { rows: { role: string; text: string; toolUses: { tool: string; text?: string }[] }[]; api: { role: string; content: unknown }[] }
+    messages?: { rows: { role: string; text: string; toolUses: { tool: string; text?: string; tool_use_id?: string; input?: unknown }[] }[]; api: { role: string; content: unknown }[] }
     /** Awaited before the conversation's api form is answered: a read the test holds. */
     apiRead?: () => Promise<void>
     files?: Record<string, string>

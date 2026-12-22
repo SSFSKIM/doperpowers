@@ -482,6 +482,48 @@ class Sheet(unittest.TestCase):
         r.result("toolu_s2", "<tool_use_error>refused</tool_use_error>", is_error=True)
         self.assertEqual(classify(r.rows), [])
 
+    def test_a_call_of_todays_form_the_sheet_answered(self):
+        """A resumed conversation may still be offered today's schema: what tells is the result, and the session waits
+        on nothing, though the call asked to."""
+        for extra in ({}, {"async": False}):
+            for before in (False, True):
+                with self.subTest(extra=extra, before=before):
+                    r = Rows()
+                    self.asked(r, result="Added q1.\nThis session's questions now go on the question sheet: \u2026",
+                               questions=[dict(self.COLOUR, header="Colour")], **extra)
+                    self.context(r, sheet_envelope([("q1", "Which colour?", "Blue", [2], "")]))
+                    if before:
+                        c = W.Classifier(SID)
+                        c.prior(r.rows[0])
+                        for row in r.rows[1:]:
+                            c.feed(row)
+                        got = c.finish()
+                    else:
+                        got = classify(r.rows)
+                    self.assertEqual(kinds(got), [("asked", "q1 Which colour? [Red | Blue]"),
+                                                  ("answered", 'q1 "Which colour?" \u2192 picked "Blue"')])
+                    self.assertEqual(got[1]["source"], "async")
+
+    def test_a_call_of_the_sheets_form_todays_tool_answered(self):
+        r = Rows()
+        self.asked(r, result=S.ASYNC_RESULT + "\nThis session has no question sheet now.\nNot asked: entry 2, it has no options, and a "
+                   "question takes 2 to 4 here; ask it so, or in your own text.\nNot done: q4 stands as it was.",
+                   ask=[self.COLOUR, {"question": "What name?"}, dict(self.COLOUR, id="q4")])
+        self.context(r, "The human responded to your async AskUserQuestion (call toolu_s1): blue")
+        want = [("asked", "Which colour? [Red | Blue]"), ("answered", "blue")]
+        self.assertEqual(kinds(classify(r.rows)), want)
+        self.assertEqual([e["kind"] for e in S.extract_asks(r.rows)], ["question", "answered"])
+        # What it did not ask is the result's to say, whatever the reason.
+        r = Rows()
+        self.asked(r, result=S.ASYNC_RESULT + "\nThis session has no question sheet now.\nNot asked: entry 1, an option's "
+                   "preview needs a single-select question. entry 3, it is asked twice.",
+                   ask=[dict(self.COLOUR, question="Bad?"), dict(self.COLOUR, question="1?"),
+                        dict(self.COLOUR, question="1?", header="x"), dict(self.COLOUR, question="2?")])
+        self.assertEqual(kinds(classify(r.rows)), [("asked", "1?\n2? [Red | Blue | Red | Blue]")])
+        r = Rows()
+        self.asked(r, result="Nothing asked.\nThis session has no question sheet now.", withdraw=["q4"])
+        self.assertEqual(classify(r.rows), [])
+
     def test_a_call_whose_outcome_came_later(self):
         for outcome, want in (("did change the sheet: Added q1.", [("asked", "q1 Which colour? [Red | Blue]")]),
                               ("changed nothing; call again if you still need it.", [])):

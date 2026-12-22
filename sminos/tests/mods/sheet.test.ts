@@ -356,7 +356,10 @@ describe('a spare the background host starts ahead of use (doperpowers#710)', ()
   test("a move's worker (its source `slash`) and a session the person opens start their sheet at once, as before", async () => {
     for (const env of [{ CLAUDE_CODE_SESSION_KIND: 'bg', CLAUDE_BG_SOURCE: 'slash' }, {}] as Record<string, string>[]) {
       const h = sheetOn({ env })
-      await h.ready()
+      // The source known first: a background worker's choice waits for it (what a fork's conversation holds is read).
+      await h.classicStart('startup')
+      await h.start()
+      await h.settle()
       expect(h.steps).toHaveLength(1)
       expect(h.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup', floor: 0 } })
       expect(h.kept.get('sminos.sheet')).not.toHaveProperty('spare')

@@ -274,7 +274,11 @@ is a ruling of the composite's writer and a new manifest `version`.
 **The setting and the start choice.** At its first `session.start` a
 process chooses how the session asks, and keeps the choice in `$.state`
 (`{plugin: 'sminos', key: 'sheet'}`, `SheetKept` in `types/sminos.d.ts`), so
-a reload and a `/clear` keep it: the choice is the process's, made once. In order: a kept choice; a kept `ask`
+a reload, a `/clear` and a `/branch` keep it. A `/resume` typed in a running terminal
+brings another session, whose questions may be in the other tool: the engine
+raises no `session.start` for it, so the choice is made again at its
+SessionStart, by the same order below the kept choice, and the process switches in place (`chooseAgain`: the tool registered
+again under the other schema, the ask yielding or serving again). In order: a kept choice; a kept `ask`
 snapshot and no kept choice (a module before this one served the ask) is
 today's tool; `SMNS_INTERNAL` is none; `MAWS_QUESTION_SHEET` of `2:` and this
 session's id is the sheet with MAWS as runner (the launch contract MAWS's
@@ -292,11 +296,17 @@ probe for a move (`--move`, a fork waiting up to 3 s for the row) and is the
 sheet where adoption is due; a record that holds an
 open question, a pending outcome (an answer or a dismissal) or a queued
 line is the sheet (by whichever probe answered, the one after the setting
-too); then
+too); under MAWS's proof a resume beside another record's keeper's looks for a move too, once,
+and adopts as a terminal's does (a fork MAWS starts is a copy and looks for none); then
 `SMINOS_QUESTION_SHEET` (on for `1`, `true`, `on`, `yes`, off for `0`,
 `false`, `off`, `no`, in any case; unset, or any other word, is on,
 `SHEET_DEFAULT`) with a
-surface alive that suits is the sheet; anything else is today's
+surface alive that suits is the sheet, but for a background worker that
+starts as a fork with no move found and whose conversation holds an open ask of today's tool
+(or could not be read for one): it may be a move's successor whose
+predecessor asked there, and since a fork's record never imports, today's tool keeps
+the question, which a later start under the sheet moves onto it
+(`heldByToday`; a terminal's `--fork-session` takes the sheet); anything else is today's
 tool. A surface is a registration under `$SMINOS_HOME/sheet/surfaces/`
 (MAWS's daemon writes `mawsd.json`, version 1 and `local`; its endpoint
 writes `mawsd-cards.json`, version 2: the machine's cards address in the
@@ -321,6 +331,30 @@ word for word, `DESCRIPTION`) and the published input schema with C1's
 field descriptions, and the built-in is withdrawn (`Withdrawn in this
 session: ask through mcp__sminos__AskUserQuestion, …`). Otherwise the
 sheet's hooks pass everything on and the ask is as above.
+
+**A call in the other form.** The engine offers a resumed conversation the
+tool as it recorded it, its schema included, not as it stands registered
+(measured on 2.1.355), and it does not check a call against the registered
+schema. So a session that asked through today's tool and is resumed under
+the sheet may go on calling with `questions`, and one that goes the other
+way with `ask`. Whichever tool serves answers a whole call of the other's
+form as the same questions in its own (`fromToday` and `fromSheet` in
+`sheet-model.tsx`), told apart by the call's fields alone; a call with
+fields of both (an `id` on a question of today's form too), or whole in neither form, is refused in the words of the
+one that serves. On the sheet, each question is an entry; a text past its
+field's bound, and a preview of a multi-select question, go into the
+entry's `context`; the result is the sheet's own and then a line saying
+where the questions went, that the call returned at once (one with `async`
+false reads that it did not wait) and what had no place. Under today's
+tool, the new questions are one async ask: `context` and the references'
+paths stand above the question in its text, the recommended option's label
+ends in ` (Recommended)`; the result is an async ask's and then lines
+naming what it could not do: a question without two to four options, one
+past four in a call, an HTML preview, a revise and a withdrawal (a call
+with nothing to ask reads `Nothing asked.`). The conversation keeps the
+call as the model made it, so a reader takes who answered from the result,
+not from the input's form: the rows, the ask's rebuild from a transcript
+(`asksIn`), the project log and the manager's window do.
 
 **A call.** The input is `{ask, withdraw}`, at least one of them
 non-empty and an id at most once across both: `ask` takes 1 to 20 entries (a
@@ -530,7 +564,8 @@ move is the seam (`effects.seam`): the landing search, stopped at the row that
 moved the conversation (`--end`), lands the keys delivered before it and
 clears the rest to be owed here, once retried after 30 s when it could not
 run. A fork whose row was not yet written keeps probing (3 s, then 5, 15
-and 60 s, and after each call that settles) and, once the move is due, adopts
+and 60 s, and after each call that settles; so does a resume MAWS runs whose
+one look found a move it could not settle) and, once the move is due, adopts
 by a start ordered again or falls back (`sminos sheet fallback`: the
 predecessor's questions withdrawn, its owed outcomes marked not delivered),
 a choice of today's tool writing `sheet/.today/<session>` first. The
@@ -546,7 +581,7 @@ open questions · <surface url>/s/<session> · 2 answers go with your next
 message`, or `the page is unreachable: sminos sheet show <first 8>` when
 no surface suits. Between steps it refreshes the link from the
 registrations' heartbeats alone (every third tick); a step's view is the
-full rule. A call of the sheet's form draws, in every session, the
+full rule. A call the sheet answered draws, in every session, the
 engine's head and one line a question it added or revised (`q7 Auth method
 — <the question's first sentence ending in "?", else its first sentence>`)
 and one a withdrawal; each line becomes its receipt once the question left
@@ -638,12 +673,14 @@ the start choice, the result texts and their parser, the floor, the block's
 parser and the rows that land one, the notices, the band's and the row's
 lines, the snapshot, a video's evidence, builds and places); `sheet.tsx`
 the hooks. Tests `tests/mods/sheet-model.test.ts`, `tests/mods/sheet.test.ts`,
+`tests/mods/sheet-start.test.ts` (the starts and the in-process `/resume` above),
+`tests/mods/sheet-forms.test.ts` (a call in the other form),
 `tests/mods/sheet-delivery.test.ts`, `tests/mods/sheet-drawing.test.ts`,
 `tests/mods/sheet-video.test.ts` (on `tests/mods/sheet-harness.ts`, whose
 recorded Reads are M0's, `tests/mods/sheet-video-reads.ts`, written by
 `sheet-video-reads.gen.py` from MAWS's fixtures) and
 `tests/mods/test-sheet-step.sh` against the real step; live check `tests/mods/live-sheet-check.py` (it spends model
-calls; `--guard-plugin <dir>` loads the owner's secrets guard for its
+calls but in its no-model cases, `today-move` and `resume-inside` among them; `--guard-plugin <dir>` loads the owner's secrets guard for its
 `secret` case).
 
 ## bridge (`bridge.tsx`)

@@ -153,7 +153,7 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
     expect(h.submits.join('\n').split(CONTEXT)).toHaveLength(2)
   })
 
-  test("a start asks the step for a move only where the choice found one could be (N10): not with no record near, nor under MAWS's proof", async () => {
+  test("a start asks the step for a move only where the choice found one could be (N10): not with no record near, nor for a fork under MAWS's proof", async () => {
     const far = harness({ env: SHEET_ON, probe: ALIVE })
     await far.start()
     await far.classicStart('fork')
@@ -161,8 +161,8 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
     expect(steps(far, 'start')).toHaveLength(1)
     expect(steps(far, 'start')[0]!.start).not.toHaveProperty('move')
     const maws = harness({ env: { MAWS_QUESTION_SHEET: `2:${S1}` }, files: NEAR, probe: ALIVE })
-    await maws.start(false)
     await maws.classicStart('fork')
+    await maws.start(false)
     await maws.settle()
     expect((maws.kept.get('sminos.sheet') as { runner: string }).runner).toBe('maws')
     expect(steps(maws, 'start')).toHaveLength(1)
