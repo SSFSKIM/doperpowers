@@ -24,7 +24,7 @@ while peers own their areas.
   MAWS-launched) cannot create one — reuse an existing channel, or have the
   first spawned peer create it, and coordinate from outside.
 - **Shared memory lives in the repo:** messages reach only their recipients
-  and there is no chat-log reader (`@log` is gone), so contracts, results, and
+  and sessions do not reread channel logs later, so contracts, results, and
   findings other peers will need go in the spec or a linked ledger.
 - **Waking:** a thread whose turn ended does not self-wake, and channel
   broadcasts reach live peers only — address a wakeable stopped thread
