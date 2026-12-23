@@ -1,6 +1,6 @@
-The human's task board (this machine's, kept by sminos; these work in any directory). Anything you want the human to
-do, of any kind, is a task here, even when no work waits on it: what is not on the board is not guaranteed to be done
-soon, since a message scrolls past. A message to the human names the task in a line, not its steps.
+The human's task board (this machine's, kept by sminos; these work in any directory). A task is an act only the human
+can do: their body, hardware, identity, money, eyes or taste. What you can do by shell, browser or GUI you do yourself;
+a yes you need first is a question, not a task. A message to the human names the task in a line, not its steps.
 
   task assign-human --class blocking|needed|optional --title "..." [--body-file F|-] [--due YYYY-MM-DD] [--tag x]...
                     [--attach F]...
