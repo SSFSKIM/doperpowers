@@ -88,15 +88,22 @@ a state machine, a schema or prose. A small spec may answer several in one short
    a test that fails before and passes after, a scenario that uses the new behavior. Quote the
    commands so the executor needs nothing else.
 
-   Where the purpose covers more than a check can exercise, write the claim and the evidence
-   apart: "agents can author narrated lessons across these subjects, shown by three made from
-   briefs the implementers had not seen". The claim is what the work is built for; the
-   evidence is a sample of it. Pick samples that would fail for different reasons, and leave
-   some to be drawn once the work is built (a fresh input, a change nobody planned for): the
-   spec says how they are chosen, not what they are, because work converges on the cases it
-   can see and does better there than elsewhere. A sample used to find a fix is a regression
-   test from then on, and a new one of the same difficulty takes its place. An exact contract
-   or invariant is its own claim and needs none of this.
+   The purpose is what the work is built for; acceptance is evidence that it was reached. For
+   most features the checks show the behavior outright and nothing more is needed. A claim of
+   quality or generality over an open-ended range (what agents can author with it, how a model
+   behaves, how fast real work runs) is different: the named cases can pass without it being
+   true, because work converges on the cases it can see and does better there than elsewhere.
+   For such a claim, write the claim and its evidence apart ("agents can author narrated
+   lessons across these subjects, shown by three made from briefs the implementers had not
+   seen"), pick samples that would fail for different reasons, and leave some to be drawn once
+   the work is built. For those the spec says:
+   - how they are chosen, not what they are;
+   - who draws and judges them before merge: by default the session that dispatched the
+     build, or, when it was built in session, a fresh subagent given only the claim and the
+     rule for choosing;
+   - what result settles the claim. A late sample that led to a fix becomes a regression test
+     and a new one of the same difficulty replaces it, until that result is met; what still
+     misses within it goes in `Outcomes`.
 
    The section also names the verification call: architectural spec review and the `doperpowers:review-code`
    rung the finished branch gets at PR time. The finishing executor runs build-verifiable
@@ -113,8 +120,8 @@ a state machine, a schema or prose. A small spec may answer several in one short
 Some work has a clear end state and no known route to it: raising a performance or quality
 ceiling, reworking an architecture, any effort whose next step depends on what the last one
 found. Its spec is this same document. `Purpose` states the goal and the end state, and
-`Acceptance` how reaching it is observed on the real system; both hold still, though a used
-sample is replaced by a fresh one. `## Roadmap` stands where a settled spec has its design,
+`Acceptance` how reaching it is observed on the real system; both hold still, though a late
+sample used for a fix is replaced. `## Roadmap` stands where a settled spec has its design,
 and is rewritten as the work teaches. Plan it from the end state rather than from the
 acceptance samples: a route planned to the samples arrives at the samples.
 
@@ -181,7 +188,9 @@ validated and how the old one retires.
 
 The executor builds continuously without pausing to ask your human partner for next steps.
 It builds for the purpose: a failing acceptance check points to a class of cases to fix, not
-one input to satisfy, and `Outcomes` says what the evidence did not reach.
+one input to satisfy. A part of the purpose known to be missing, and not scoped out, is
+unfinished work even when every check passes; a part the evidence did not reach is a limit to
+state in `Outcomes`, not a reason to go on.
 Gaps and local mechanics are resolved against the live codebase in the spirit of the spec's
 purpose and binding reasons; advisory notes may be revised or dropped when the code shows a
 cleaner approach. Before review, the finishing executor runs build-verifiable acceptance checks as written (in

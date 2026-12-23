@@ -15,10 +15,10 @@ document of its own, and Recomposition later checks the whole against it. So,
 in whatever form:
 
 - **The whole:** the purpose, and an observable acceptance for the unit
-  itself rather than the sum of its children's. Where the purpose is broader
-  than any demonstration, the acceptance is a sample of it (living-spec,
-  "What every spec answers") and includes something no child was built
-  against. If it is part of a larger tree, its parent's path and child id.
+  itself rather than the sum of its children's. Where it claims quality or
+  generality over an open-ended range, the evidence is a sample (living-spec,
+  "What every spec answers"), part of it drawn at Recomposition so that no
+  child was built against it. If it is part of a larger tree, its parent's path and child id.
 - **Each child, under a stable id** (`C1`, `C2`) that PRs and other documents
   cite: what decomposing's Child Routes section fixes for it (purpose,
   acceptance, edges, contracts, inherited design, grain), and whether the
