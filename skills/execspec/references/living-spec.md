@@ -214,7 +214,7 @@ or withdrawal narratives ("proposed X, second run showed Y, withdrew X, ruled Z"
 and its reason in a line or two (including any rejected alternative and its measured cause as
 one clause so later sessions do not retry dead ends); put detailed benchmark tables and
 measurement protocols in a ledger under `docs/doperpowers/ledgers/`, and leave the sequence of attempts and rulings to commit messages
-and the PR.
+and the PR (open-route work records its attempts in ledgers, [roadmap.md](roadmap.md)).
 An update also takes out what it leaves with nothing to govern: a landed phase's detail, a
 resolved unknown, a status that describes finished work. A spec that only gains text ends up
 too long for the readers it is for.

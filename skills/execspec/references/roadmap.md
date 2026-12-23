@@ -12,14 +12,16 @@ teaches. Plan it from the root objective, not from the acceptance samples.
 ## Starting
 
 Write it early, before the objective and the reasons behind the plan live only
-in a conversation, and on a branch every participant reads: left on an
-experiment's branch, it is lost when the work moves on.
+in a conversation. Keep it and its ledgers on a branch every participant reads:
+a record left on an experiment's branch is lost when the work moves on, and a
+failed attempt's branch never merges.
 doperpowers:brainstorming comes first only when the objective itself is unclear
 or a product, taste or substantive design decision needs your human partner's
 approval.
 
-Tell your human partner the root objective as you understand it; it is theirs
-to correct, and the roadmap is yours to revise. When the work is already
+Tell your human partner the root objective as you understand it and what will
+show it was reached; those are theirs to correct, and the roadmap is yours to
+revise. When the work is already
 authorized, start without waiting. The architectural review applies once the
 spec binds architecture; a roadmap alone does not need it. Architecture that is
 already binding keeps a `## Design` section, or a link to the spec that holds
@@ -30,8 +32,8 @@ it.
 The roadmap holds what choosing the next work needs and nothing else, so that
 it can be read whole every time. Everything it rests on goes in ledgers it
 links (`docs/doperpowers/ledgers/`): attempts and their results, what was ruled
-out, why a decision went the way it did, measurements, ideas not yet worth a
-place. Split them however a later agent would look something up, by kind or by
+out, the longer account behind a decision (a binding decision keeps its short
+reason beside it), measurements, ideas not yet worth a place. Split them however a later agent would look something up, by kind or by
 subject. A row that says what was asked, what came out, how strong the evidence
 is and where the result went saves the next agent from trying it again. When an
 attempt closes, its line leaves the roadmap for a ledger. A ledger nothing
@@ -65,8 +67,10 @@ turns the work:
 
 ## Working from it
 
-Reread it before choosing or assigning work and after a compaction (the summary
-names its path). Rewrite it when an attempt closes, a hold or limit changes, or
+Reread it before choosing or assigning work, after a compaction (the summary
+names its path), and before telling your human partner where the work stands or
+what is next. Before opening a new direction, look it up in the ledgers: a
+rejected one looks untried from the roadmap. Rewrite it when an attempt closes, a hold or limit changes, or
 the direction does.
 
 Build a well-scoped item directly, with the isolated workspace and branch review
