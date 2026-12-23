@@ -848,7 +848,7 @@ class Served:
         self.rows = {}           # (project id, session) → the Member the daemon resolved
         self.n = 0
         self.late = False        # an ask went unanswered past its wait
-        self.look = {}           # what this call's own resolutions read, for its every tag (here)
+        self.look = {}           # what this call's own resolutions read, kept across its tags (here, resolve)
         self.stats = collections.Counter()
 
     def _ask(self, msg, wait):
@@ -906,7 +906,15 @@ class Served:
         return False
 
     def resolve(self, sminos, project, t, sid):
-        """(Project, Member) one tag reaches, or None for today's code."""
+        """(Project, Member) one tag reaches, or None for today's code,
+        which reconciles: what it appends moves what this call's look read,
+        so a later tag looks again."""
+        found = self._resolve(sminos, project, t, sid)
+        if found is None:
+            self.look.clear()
+        return found
+
+    def _resolve(self, sminos, project, t, sid):
         if not t.get("name"):
             return None
         if not t.get("project") and project is None and not t.get("short"):
@@ -951,7 +959,8 @@ class Served:
         comes behind its barrier, under full coverage, so its
         reconciliation is at work, which is what a resolution with none of
         its own rests on (E7). None, today's code: any refusal, and a member
-        by_former reaches. One look for the call's every tag."""
+        by_former reaches. One look for the call's tags, until one of them
+        is today's code (resolve)."""
         if not sminos.VIEW_SERVED:
             return None
         with sminos.no_reconcile(self.look), sminos.unworded():

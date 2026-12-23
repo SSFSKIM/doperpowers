@@ -580,6 +580,37 @@ class FreshnessTest(Thin):
                     mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": a}):
                 self.assertEqual(served.resolve(sminos, self.p, tag, a) is not None, resolved, answer)
 
+    def test_a_tag_after_one_today_s_code_took_sees_what_that_wrote(self):
+        """A say's tags share one look, and a tag left to today's code ends it: that code reconciles, so the name of
+        the next tag may have moved."""
+        a, _ = self.opened("alpha")
+        members = {}
+        for name in ("beta", "gamma"):
+            members[name], proc = self.live(name=name)
+            self.peer_set(proc, nameSource="derived")   # a name its human never gave: a rename in the log holds
+            self.transcript(members[name])
+        self.reconcile()
+        self.write_own(members["gamma"], [{"kind": "renamed", "alias": "old", "name_source": "user"}])
+        self.write_own(members["gamma"], [{"kind": "renamed", "alias": "gamma", "name_source": "user"}])
+        self.in_channel(a)
+        layer = X.Layer(sminos)
+        self.addCleanup(sminos.VIEW_SERVED.clear)
+        served = X.Served(os.environ["SMINOS_HOME"])
+        sminos.forget_caches()
+        sminos.VIEW_SERVED[:] = [layer.served]
+
+        def reached(name):
+            found = served.resolve(sminos, self.p, {"raw": "@" + name, "name": name, "short": "", "project": ""}, a)
+            return found and found[1].session
+        with mock.patch.object(served, "_ask", lambda *_: {"t": "today", "why": X.IN_CHANNELS}), \
+                mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": a}):
+            self.assertEqual(reached("beta"), members["beta"])
+            self.assertTrue(served.look, "kept for the next tag")
+            self.assertIsNone(reached("old"), "a former name is today's code")
+            self.write_own(members["beta"], [{"kind": "renamed", "alias": "delta", "name_source": "user"}])
+            self.write_own(members["gamma"], [{"kind": "renamed", "alias": "beta", "name_source": "user"}])
+            self.assertEqual(reached("beta"), members["gamma"])
+
     def age_writers(self, seconds):
         d = os.path.dirname(sminos.writer_path(self.p, sminos.writer_id("x")))
         t = time.time() - seconds
