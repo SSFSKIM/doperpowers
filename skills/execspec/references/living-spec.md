@@ -86,7 +86,19 @@ a state machine, a schema or prose. A small spec may answer several in one short
    server, `GET /health` returns HTTP 200 with body `OK`"), not as an internal attribute
    ("added a HealthCheck struct"). For an internal change, say how its effect is demonstrated:
    a test that fails before and passes after, a scenario that uses the new behavior. Quote the
-   commands so the executor needs nothing else. The section also names the verification call: architectural spec review and the `doperpowers:review-code`
+   commands so the executor needs nothing else.
+
+   Where the purpose covers more than a check can exercise, write the claim and the evidence
+   apart: "agents can author narrated lessons across these subjects, shown by three made from
+   briefs the implementers had not seen". The claim is what the work is built for; the
+   evidence is a sample of it. Pick samples that would fail for different reasons, and leave
+   some to be drawn once the work is built (a fresh input, a change nobody planned for): the
+   spec says how they are chosen, not what they are, because work converges on the cases it
+   can see and does better there than elsewhere. A sample used to find a fix is a regression
+   test from then on, and a new one of the same difficulty takes its place. An exact contract
+   or invariant is its own claim and needs none of this.
+
+   The section also names the verification call: architectural spec review and the `doperpowers:review-code`
    rung the finished branch gets at PR time. The finishing executor runs build-verifiable
    acceptance checks as written before review, verifies review-, CI-, or deployment-dependent
    items at their stated stage before closing, and states explicitly any check the
@@ -101,8 +113,10 @@ a state machine, a schema or prose. A small spec may answer several in one short
 Some work has a clear end state and no known route to it: raising a performance or quality
 ceiling, reworking an architecture, any effort whose next step depends on what the last one
 found. Its spec is this same document. `Purpose` states the goal and the end state, and
-`Acceptance` how reaching it is observed on the real system; both hold still. `## Roadmap`
-stands where a settled spec has its design, and is rewritten as the work teaches.
+`Acceptance` how reaching it is observed on the real system; both hold still, though a used
+sample is replaced by a fresh one. `## Roadmap` stands where a settled spec has its design,
+and is rewritten as the work teaches. Plan it from the end state rather than from the
+acceptance samples: a route planned to the samples arrives at the samples.
 
 Its form follows the work. Whatever the form, someone choosing the next piece of work should
 be able to see from it what stands between here and the end state, what is being tried and
@@ -166,6 +180,8 @@ validated and how the old one retires.
 ## Executing against a spec
 
 The executor builds continuously without pausing to ask your human partner for next steps.
+It builds for the purpose: a failing acceptance check points to a class of cases to fix, not
+one input to satisfy, and `Outcomes` says what the evidence did not reach.
 Gaps and local mechanics are resolved against the live codebase in the spirit of the spec's
 purpose and binding reasons; advisory notes may be revised or dropped when the code shows a
 cleaner approach. Before review, the finishing executor runs build-verifiable acceptance checks as written (in
