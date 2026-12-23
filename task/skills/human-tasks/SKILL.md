@@ -1,18 +1,25 @@
 ---
 name: human-tasks
-description: The human's task board — where any act needed from your human partner goes (logins, permissions, purchases, reviews, checks). Task classes, task verbs for assigning/revising/closing tasks, attachments, and handling their responses.
+description: The human's task board — where an act only your human partner can do goes (a password or two-factor push, a purchase, a hand on hardware, a check by their own eyes); what you can do by shell, browser or GUI is yours to do. Task classes, task verbs for assigning/revising/closing tasks, attachments, and handling their responses.
 ---
 
 # The human's task board
 
-A task is one thing a session asks its human partner to do: log in, grant
-a permission, rotate a key, buy, review and merge a pull request, try
-something on their phone, or any other act. It is their to-do, listed on
-this machine's board with every other session's until they close it; the
-session that assigned it is where the outcome is sent. A decision or an
-answer you need from them is a question, not a task; a judgment is a task
-only when giving it is itself an act in another system (approving a pull
-request).
+A task is one act that only your human partner can do: type a password or
+approve a two-factor push, pay, plug something in, try something on their
+phone, judge how something looks. It is their to-do, listed on this
+machine's board with every other session's until they close it; the session
+that assigned it is where the outcome is sent.
+
+Before assigning one, try the act: the shell, the browser with their
+sign-ins, a machine's GUI and ssh to their other machines reach most of what
+looks like theirs, and each task handed over for convenience costs them the
+attention the board exists to protect. Merging a pull request, installing,
+deleting what you made and reading a console are acts of yours. Where one
+needs their yes first (a production release, say), the yes is a question, and the act stays
+yours once they give it; a call the permission check denied is appealed or
+asked about in the same way. Where part of a job is theirs, do the rest and
+assign that part.
 
 `task assign-human --class <class> --title "..." --body-file -` adds one
 and returns at once: nothing waits on it. `task list --human` shows the

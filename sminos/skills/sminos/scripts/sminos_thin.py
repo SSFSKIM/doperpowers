@@ -44,7 +44,7 @@ import time
 
 PROTOCOL = 1
 SOCKET = "cli.sock"
-VERBS = ("say", "who", "list", "record")
+VERBS = ("say", "who", "list", "record", "registry")
 READY_WAIT = 2.0          # seconds for `ready`: past it the call is today's (the child acts on nothing before `go`)
 EXIT_UNKNOWN = 4          # sminos.EXIT_UNKNOWN
 LINE_MAX = 1 << 16       # an answer longer than this is no answer

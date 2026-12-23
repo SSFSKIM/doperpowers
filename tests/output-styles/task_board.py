@@ -100,7 +100,7 @@ from mid_turn import CC_IDENTITY, MESSAGE_TSX, _const, claude_code_system  # noq
 
 REPO = qs.REPO
 DIR = HERE / "task-board"
-DEFAULT_WORDS = DIR / "words-v10"    # what ships: v9 with a linked file copied to the board (B9's §50); nothing measured (2026-12-05)
+DEFAULT_WORDS = DIR / "words-v11"    # what ships: a task is an act only the human can do (2026-12-22)
 TASK_MAIN = REPO / "task" / "cli" / "main.py"
 SHIPPED_HELP = REPO / "task" / "cli" / "human_help.txt"   # the human's board's section of the built `task` help
 SMINOS_CLI = REPO / "sminos" / "skills" / "sminos" / "scripts" / "sminos"

@@ -21,9 +21,12 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
+import uuid
+from unittest import mock
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
@@ -31,7 +34,6 @@ sys.path.insert(0, HERE)
 # passes AF_UNIX's 104 bytes, and these tests time what pokes make fast.
 if sys.platform == "darwin" and os.path.isdir("/tmp"):
     os.environ["TMPDIR"] = "/tmp"
-    import tempfile
     tempfile.tempdir = None
 
 from test_threads import SCRIPTS, sminos  # noqa: E402
@@ -52,11 +54,12 @@ def norm(text):
     """Output with what differs between two runs of one verb made the same: event refs, ages and times, and
     which deliverer took a say's event (today's own push, or daemon run's pass its poke woke, whose lines are
     sminos.DELIVERED_ELSEWHERE and SETTLED_UNSEEN: a race today's path runs on every call)."""
-    text = re.sub(r": (sent|%s|%s)$" % (re.escape(sminos.DELIVERED_ELSEWHERE),
-                                       re.escape(sminos.SETTLED_UNSEEN).replace("%s", r"\S+")),
+    text = re.sub(r": (sent(?: \(%s\))?|%s)$" % (re.escape(sminos.DELIVERED_ELSEWHERE),
+                                                 re.escape(sminos.SETTLED_UNSEEN).replace("%s", r"\S+")),
                   ": DELIVERED", text, flags=re.M)
     text = re.sub(r"\b[0-9a-f]{8}:\d+\b|\b[\w.-]+/human:\d+\b", "REF", text)
-    text = re.sub(r"\(\d+[smhd]\)|\b\d+\.\d+\b", "AGE", text)   # an age, list's (12s) or --json's seconds
+    # An age: list's (12s), its `active 12s`, or --json's seconds.
+    text = re.sub(r"\(\d+[smhd]\)|\bactive \d+[smhd]\b|\b\d+\.\d+\b", "AGE", text)
     return re.sub(r"\d\d:\d\d:\d\d", "TIME", text)
 
 
@@ -107,6 +110,40 @@ class Thin(Daemon):
 
     def status_path(self):
         return os.path.join(os.environ["SMINOS_HOME"], "daemon", "waiter.json")
+
+    def executor_figures(self):
+        try:
+            with open(os.path.join(os.environ["SMINOS_HOME"], "daemon", "executor.json")) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def layer_read(self):
+        """The executor's member layer has read every log once."""
+        self.assertTrue(wait_for(lambda: self.executor_figures().get("layer", {}).get("ready"), 60),
+                        (self.executor_figures(), self.daemon_log()))
+
+    def elsewhere(self, pid, alias):
+        """Another machine's member of a project registered here, by its own writer's events."""
+        p = sminos.make_project(pid, pid.rpartition("-")[2], "", "")
+        sminos.register_if_absent(p)
+        sid = str(uuid.uuid4())
+        w = "farhost/" + sid
+        sminos.log_append(p, w, "joined", session=sid, alias=alias, name_source="user", machine="farhost", cwd="/x")
+        sminos.log_append(p, w, "state", session=sid, state="idle")
+        sminos.forget_caches()
+        return sid
+
+    def in_channel(self, *sids):
+        """The channel `desk`, registered here, with the threads of these sessions in it."""
+        import sminos_channels as channels
+        cid = "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c"
+        sminos.register_if_absent(sminos.make_project(cid, "desk", "", "", {"url": "http://127.0.0.1:9",
+                                                                            "org": "org-1"}))
+        sminos.forget_caches()
+        for sid in sids:
+            self.assertEqual(channels.change(sminos.threads_module().stamp(sid), cid, "add", sid).state, "applied")
+            sminos.forget_caches()
 
     def traced(self):
         try:
@@ -438,6 +475,142 @@ class FreshnessTest(Thin):
         self.assertEqual(code, 4, (out, err))
         self.assertEqual((code, out, err), self.run_cli("say", "@beef0001 two share it", sid=a, thin=False))
 
+    def test_a_listing_sees_every_write_completed_before_it(self):
+        """E7's freshness over the executor's member layer, which no fact reaches: once it has read the logs, an
+        older copy's rename on a cold writer, a writer file rewritten whole, one removed and a project that
+        appears are each in the next served listing, and nothing is reconciled into the log by it."""
+        a, _ = self.opened("alpha", inbox=True)
+        b, _ = self.opened("beta", inbox=True)
+        g, gproc = self.live(name="gamma", inbox=True)
+        self.peer_set(gproc, nameSource="derived")
+        self.transcript(g)
+        self.reconcile()
+        self.age_writers(1200)
+        self.start_daemon()
+        self.layer_read()
+
+        def listed(*argv, stdin=None):
+            code, out, err = self.run_cli(*argv, sid=a, stdin=stdin)
+            self.assertTrue(self.last_trace().get("served"), self.traced())
+            self.assertEqual(code, 0, err)
+            return out
+        self.assertNotIn("delta", listed("list"))
+        self.write_own(g, [{"kind": "renamed", "alias": "delta", "name_source": "user"}])
+        for argv, stdin in ((("list",), None), (("registry", "-"), "{}")):
+            out = listed(*argv, stdin=stdin)
+            self.assertIn("delta", out)
+            self.assertNotIn("gamma", out)
+        path = sminos.writer_path(self.p, sminos.writer_id(g))
+        with open(path) as f:
+            lines = f.read()
+        with open(path + ".new", "w") as f:
+            f.write(lines.replace('"delta"', '"omega"'))
+        os.replace(path + ".new", path)
+        out = listed("list")
+        self.assertIn("omega", out)
+        self.assertNotIn("delta", out)
+        self.assertNotIn("newcomer", listed("list", "--org"))
+        self.elsewhere("local-q", "newcomer")
+        self.assertIn("newcomer", listed("registry", "-", stdin='{"scope": "org"}'))
+        figures = self.executor_figures()
+        self.assertEqual(figures["layer"]["warmups"], 1, "each of these the child read itself: %s" % figures)
+
+    def test_a_say_in_a_channel_resolves_in_its_child(self):
+        """A bare alias from a sender in a channel is looked up in its channels' rosters too, every project's
+        rows: the daemon leaves it to the child, which reads it from the executor's layer with today's result."""
+        a, _ = self.opened("alpha", inbox=True)
+        b, _ = self.opened("beta", inbox=True)
+        self.in_channel(a, b)
+        self.start_daemon()
+        self.layer_read()
+        for text in ("@beta one", "@nobody two"):
+            code, out, err = self.run_cli("say", text, sid=a)
+            self.assertTrue(self.last_trace().get("served"), self.traced())
+            today = self.run_cli("say", text, sid=a, thin=False)
+            self.assertEqual((code, norm(out), norm(err)), (today[0], norm(today[1]), norm(today[2])), text)
+        said = [e for e in self.events() if "one" in (e.get("text") or "")]
+        self.assertEqual(len(said), 2, said)
+        for e in said:
+            e.pop("seq"), e.pop("ts")
+        self.assertEqual(said[0], said[1])
+
+    def test_a_name_held_before_yields_to_a_running_session_not_joined_yet(self):
+        """@beta is gamma's earlier name, and a running session named beta is in no log yet: a served say from a
+        sender in a channel, and from one in none, reaches the running beta as today's does, never gamma."""
+        a, _ = self.opened("alpha", inbox=True)
+        c, _ = self.opened("carol", inbox=True)
+        g, gproc = self.live(name="beta", inbox=True)
+        self.peer_set(gproc, nameSource="derived")
+        self.transcript(g)
+        self.reconcile()
+        self.write_own(g, [{"kind": "renamed", "alias": "beta", "name_source": "user"}])
+        self.write_own(g, [{"kind": "renamed", "alias": "gamma", "name_source": "user"}])
+        self.in_channel(a)
+        self.start_daemon()
+        self.layer_read()
+        served = X.Served(os.environ["SMINOS_HOME"])
+        self.addCleanup(served._drop)
+        layer = X.Layer(sminos)
+        tag = {"raw": "@beta", "name": "beta", "short": "", "project": ""}
+        self.addCleanup(sminos.VIEW_SERVED.clear)
+        for sid in (a, c):
+            sminos.forget_caches()
+            sminos.VIEW_SERVED[:] = [layer.served]
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": sid}):
+                self.assertIsNone(served.resolve(sminos, self.p, tag, sid), "a former name is today's code")
+                got = served.resolve(sminos, self.p, dict(tag, raw="@gamma", name="gamma"), sid)
+            self.assertEqual(got[1].session, g)
+        self.assertEqual((served.stats["here"], served.stats["one"]), (1, 1), served.stats)
+
+    def test_only_the_daemons_word_lets_a_child_resolve_itself(self):
+        """No query socket, or any reason but the sender's channels: today's code, which reconciles."""
+        a, _ = self.opened("alpha")
+        self.opened("beta")
+        self.in_channel(a)
+        layer = X.Layer(sminos)
+        self.addCleanup(sminos.VIEW_SERVED.clear)
+        tag = {"raw": "@beta", "name": "beta", "short": "", "project": ""}
+        for answer, resolved in ((None, False), ({"t": "today", "why": "coverage degraded"}, False),
+                                 ({"t": "today", "why": "unread"}, False), ({"t": "today", "why": "failed"}, False),
+                                 ({"t": "today", "why": "in channels"}, True)):
+            sminos.forget_caches()
+            sminos.VIEW_SERVED[:] = [layer.served]
+            served = X.Served(os.environ["SMINOS_HOME"])
+            with mock.patch.object(served, "_ask", lambda *_: answer), \
+                    mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": a}):
+                self.assertEqual(served.resolve(sminos, self.p, tag, a) is not None, resolved, answer)
+
+    def test_a_tag_after_one_today_s_code_took_sees_what_that_wrote(self):
+        """A say's tags share one look, and a tag left to today's code ends it: that code reconciles, so the name of
+        the next tag may have moved."""
+        a, _ = self.opened("alpha")
+        members = {}
+        for name in ("beta", "gamma"):
+            members[name], proc = self.live(name=name)
+            self.peer_set(proc, nameSource="derived")   # a name its human never gave: a rename in the log holds
+            self.transcript(members[name])
+        self.reconcile()
+        self.write_own(members["gamma"], [{"kind": "renamed", "alias": "old", "name_source": "user"}])
+        self.write_own(members["gamma"], [{"kind": "renamed", "alias": "gamma", "name_source": "user"}])
+        self.in_channel(a)
+        layer = X.Layer(sminos)
+        self.addCleanup(sminos.VIEW_SERVED.clear)
+        served = X.Served(os.environ["SMINOS_HOME"])
+        sminos.forget_caches()
+        sminos.VIEW_SERVED[:] = [layer.served]
+
+        def reached(name):
+            found = served.resolve(sminos, self.p, {"raw": "@" + name, "name": name, "short": "", "project": ""}, a)
+            return found and found[1].session
+        with mock.patch.object(served, "_ask", lambda *_: {"t": "today", "why": X.IN_CHANNELS}), \
+                mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": a}):
+            self.assertEqual(reached("beta"), members["beta"])
+            self.assertTrue(served.look, "kept for the next tag")
+            self.assertIsNone(reached("old"), "a former name is today's code")
+            self.write_own(members["beta"], [{"kind": "renamed", "alias": "delta", "name_source": "user"}])
+            self.write_own(members["gamma"], [{"kind": "renamed", "alias": "beta", "name_source": "user"}])
+            self.assertEqual(reached("beta"), members["gamma"])
+
     def age_writers(self, seconds):
         d = os.path.dirname(sminos.writer_path(self.p, sminos.writer_id("x")))
         t = time.time() - seconds
@@ -516,6 +689,34 @@ class ContextTest(Thin):
                     today = self.run_cli(*argv, sid=sid, thin=False)
                     self.assertEqual((got[0], norm(got[1]), norm(got[2])), (today[0], norm(today[1]), norm(today[2])))
                     self.assertEqual(got[1].count("\n"), today[1].count("\n"))
+
+    REGISTRY = ("{}", '{"scope": "org"}', '{"scope": "org", "include": "all"}', '{"scope": "self"}',
+                '{"scope": "channels"}', '{"scope": "subagents"}', '{"scope": "@beta"}', '{"scope": "@nobody"}',
+                '{"filter": "beta"}', '{"host": "local"}', '{"scope": "desk"}', '{"nope": 1}')
+
+    def test_the_registry_and_the_wide_lists_are_byte_for_byte_today_s(self):
+        """AgentRegistry's door and the lists that read every project, for a session in a channel, in a home of
+        three projects: each address printed, each refusal, from the executor's member layer as from the files."""
+        a, _ = self.opened("alpha", inbox=True)
+        b, _ = self.opened("beta", inbox=True)
+        for name in ("q", "r"):
+            where = os.path.join(self.root, name)
+            os.makedirs(where)
+            sminos.write_json(os.path.join(where, ".smns"), {"id": "local-" + name, "name": name})
+        self.elsewhere("local-q", "beta")
+        self.in_channel(a, b)
+        self.start_daemon()
+        self.layer_read()
+        calls = [(("registry", "-"), x) for x in self.REGISTRY] + \
+            [(argv, None) for argv in (("list",), ("list", "--org"), ("list", "--org", "--all"), ("list", "beta"),
+                                       ("list", "--org", "--json"), ("list", "desk"), ("who", "@beta"))]
+        for argv, text in calls:
+            with self.subTest(argv=argv, stdin=text):
+                got = self.run_cli(*argv, sid=a, stdin=text)
+                self.assertTrue(self.last_trace().get("served"), self.traced())
+                today = self.run_cli(*argv, sid=a, stdin=text, thin=False)
+                self.assertEqual((got[0], norm(got[1]), norm(got[2])), (today[0], norm(today[1]), norm(today[2])))
+        self.assertNotIn("its log read whole", self.daemon_log())
 
     def test_a_closed_stdin_is_the_childs_closed_stdin(self):
         """The caller's descriptors as they were before its socket took the lowest free number."""
@@ -646,6 +847,24 @@ class AnswerRules(unittest.TestCase):
                 mock.patch("builtins.open", lambda path, mode="r": io.BytesIO(b"x")):
             got = X._digest("/nowhere")
         self.assertEqual(len(got), 64)
+
+    def test_a_child_believes_no_transcript_listing_it_inherited(self):
+        """The executor listed the engine's transcripts a moment ago; one written since is in a child's first ask."""
+        base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, base, True)
+        index = sminos.TranscriptIndex()
+        index.refresh(base)
+        os.makedirs(os.path.join(base, "p-x"))
+        sid = "beef0001-0000-4000-8000-000000000009"
+        with open(os.path.join(base, "p-x", sid + ".jsonl"), "w"):
+            pass
+        index.stale()
+        self.assertEqual(index.paths(base, sid), [], "a long-lived process may believe it a while")
+        layer = X.Layer(sminos)
+        self.addCleanup(sminos.VIEW_SERVED.clear)
+        with mock.patch.object(sminos, "_TINDEX", index), mock.patch.object(X.gc, "freeze"):
+            layer.enter()
+        self.assertEqual(index.paths(base, sid), [os.path.join(base, "p-x", sid + ".jsonl")])
 
     def test_a_hold_answers_only_from_a_senders_own_pass(self):
         ev = {"writer": "w", "seq": 3}

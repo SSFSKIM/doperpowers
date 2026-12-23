@@ -1216,6 +1216,22 @@ class SettledRelook(Verbs):
         self.addCleanup(timer.cancel)
         self.assertEqual(sminos.settled_words(self.p, sid, later, "x"), (True, sminos.DELIVERED_ELSEWHERE))
 
+    def test_a_noted_push_is_delivered_at_once_and_none_once_the_session_went_on_elsewhere(self):
+        """The deliverer notes its push before it settles (#940), so the note answers before the engine writes the
+        frame's row; a session that went on in a background job may never have read it, and only its frame says."""
+        tid, sid = self.human_thread()
+        e = self.chat("testhost/%s" % uuidlib.uuid4(), 6, "noted")
+        other = self.chat("testhost/%s" % uuidlib.uuid4(), 6, "not noted")
+        self.noted(sid, [e, other])
+        sminos.sibling_module("sminos_handoff").note(self.p, sid, [e])
+        with mock.patch.object(sminos, "_transcript_holds", side_effect=AssertionError("no transcript read")):
+            self.assertEqual(sminos.settled_words(self.p, sid, e, "x"), (True, sminos.DELIVERED_ELSEWHERE))
+        self.assertEqual(sminos.settled_words(self.p, sid, other, "x"), (False, sminos.SETTLED_UNSEEN % "x"),
+                         "another writer's event with the same number is not it")
+        with open(sminos.transcript_now(sid), "a") as f:
+            f.write(json.dumps({"type": "continued-in", "continuedInSessionId": str(uuidlib.uuid4())}) + "\n")
+        self.assertEqual(sminos.settled_words(self.p, sid, e, "x"), (False, sminos.SETTLED_UNSEEN % "x"))
+
     def test_every_recipient_of_a_call_shares_one_window(self):
         sids = [self.human_thread()[1] for _ in range(3)]
         e = self.chat("testhost/%s" % uuidlib.uuid4(), 5, "never pushed")

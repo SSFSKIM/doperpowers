@@ -265,7 +265,7 @@ def push_live(peer, session, text, event=None, project=None, words=None, marker=
     # a whole batch, leave one note before any position can be settled.
     if event is not None and not S.reply_event(event) and not S.agent_of(event, session):
         if marker is None and isinstance(project, S.Project):
-            S.sibling_module("sminos_handoff").note(project, session, carried or [event])
+            S.sibling_module("sminos_handoff").note(project, session, carried or [event], uncertain is not None)
         if S.moving_to(session):
             raise S.PushHeld("session %s went on in a background job during delivery" % session[:8])
     if uncertain is not None:

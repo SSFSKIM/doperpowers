@@ -113,17 +113,18 @@ def reach_refusal(session):
         return UNREAD % "its record cannot be read"
     rec = records.read(session)
     if rec is None:
-        return UNREAD % "it has no record yet: its own hook writes one when a turn ends, and sminos list does"
+        return UNREAD % ("it has no record yet: its own hook writes one when a turn ends, and this machine's daemon "
+                         "once the session has joined")
     peer = sminos.running_now(session)
     if peer is None:
         return UNREAD % GONE
     if not sminos.provenance_settled(rec, peer):
         if records.basis(rec) == "hook" and records.is_final(rec):
             return UNREAD % ("its record is not settled: it is a background job's, which may still take the reach "
-                             "of a session it continues; sminos list records a hand-off, and a job that continues "
+                             "of a session it continues; this machine's daemon records a hand-off, and a job that continues "
                              "none spawns from another session")
         return UNREAD % ("its record is not settled: it rests on this machine's defaults alone until its own hook, "
-                         "at the end of a turn, or sminos list gives it more")
+                         "at the end of a turn, or this machine's daemon gives it more")
     audience = sminos.audience_module()
     access, shares, _ = audience.policy_of(rec)
     if access != audience.DEFAULT_ACCESS:

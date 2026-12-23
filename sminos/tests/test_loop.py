@@ -478,6 +478,27 @@ class Flips(Mirrored):
         self.assertGreaterEqual(after.get("scoped", 0) - before.get("scoped", 0), 4, "each flip's turn its own")
 
 
+class ReturnedWithinTheGrace(Daemon):
+    """A thread retired as its process ended and reopened before the daemon's grace for that process was over."""
+
+    extra = {"SMINOS_ABSENT_GRACE": "60"}
+
+    def test_a_reopened_thread_rejoins_by_the_daemon_alone(self):
+        a, proc = self.opened(name="alpha")
+        self.start_daemon()
+        rec = json.load(open(self.peer_path(proc.pid)))
+        self.end(proc)
+        code, out = self.cli("retire", "alpha#" + a[:8])
+        self.assertEqual(code, 0, out)
+        self.assertEqual([e["kind"] for e in self.own(a) if e["kind"] in ("joined", "retired")], ["joined", "retired"])
+        new = subprocess.Popen(["sleep", "600"])
+        self.procs.append(new)
+        with open(self.peer_path(new.pid), "w") as f:
+            json.dump(dict(rec, pid=new.pid), f)
+        self.assertTrue(wait_for(lambda: [e["kind"] for e in self.own(a) if e["kind"] in ("joined", "retired")][-1]
+                                 == "joined", 20), self.daemon_log())
+
+
 class NoDurableEffect(Daemon):
     """None of these produces a stop mark, an end or a retirement (item 9, E2): checked on the thread records and
     the log, not on member rows."""

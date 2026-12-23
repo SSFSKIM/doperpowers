@@ -156,10 +156,11 @@ class Cursor:
     session's lifecycle events of the file as (rank, event); `rmax`, each
     writer's highest ts so far in the file, over every event of it (`say`s
     too): an event's rank (merge_rank)."""
-    __slots__ = ("key", "born", "offset", "head", "guard", "tail", "by_sid", "rmax", "smax", "to")
+    __slots__ = ("key", "born", "changed", "offset", "head", "guard", "tail", "by_sid", "rmax", "smax", "to")
 
     def __init__(self):
         self.key, self.born, self.offset, self.head, self.guard, self.tail = None, None, 0, b"", b"", b""
+        self.changed = None   # its st_ctime_ns when last opened under `key` (_advance's look without an open)
         self.by_sid, self.rmax, self.smax = {}, {}, {}
         # The delivery index (M3): {session: {writer: Refs}} of the events addressed to each session
         # (sminos.addressees' rule). Seqs, ranks and byte offsets only: an event is read back from its line when owed.
@@ -516,6 +517,15 @@ class Logs:
         return any(x == home or x.startswith(prefix) or x == self.projects_root for x in self.unread)
 
     def sync_home(self, home):
+        for _ in self.sync_steps(home, None):
+            pass
+
+    def sync_steps(self, home, every):
+        """sync_home as a generator that yields after `every` files looked at
+        (None: never), the rows of what it read finished before each yield:
+        between two steps the project is what the files read so far say, as
+        after a drain that read those alone, so a sync begun there (a forked
+        child's: sminos_executor) reads the rest."""
         log_dir = os.path.join(home, "log")
         try:
             listed = {os.path.join(log_dir, n) for n in os.listdir(log_dir)
@@ -531,8 +541,12 @@ class Logs:
             return
         p = p or self._project(home)
         changed = set()
-        for path in sorted(listed | set(p.cursors)):
+        for n, path in enumerate(sorted(listed | set(p.cursors)), 1):
             changed |= self._advance(p, path)
+            if every is not None and n % every == 0:
+                self._apply(p, changed)
+                changed = set()
+                yield
         self._apply(p, changed)
 
     def _project(self, home):
@@ -546,6 +560,16 @@ class Logs:
     def _advance(self, p, path):
         """The file read from its cursor; the sessions whose rows it moved."""
         c = p.cursors.get(path)
+        if c is not None and c.key is not None and c.changed is not None and path not in self.unread:
+            # Nothing of its inode moved since it was opened under this key (a mode's change moves the ctime, so a
+            # file made unreadable is opened, and fails, below): a stat, where most files of most reads end.
+            try:
+                st = os.stat(path)
+            except OSError:
+                st = None
+            if st is not None and (st.st_ino, st.st_size, st.st_mtime_ns) == c.key and st.st_ctime_ns == c.changed \
+                    and getattr(st, "st_birthtime", None) == c.born:
+                return set()
         try:
             f = open(path, "rb")
         except FileNotFoundError:
@@ -559,6 +583,7 @@ class Logs:
                 st = os.fstat(f.fileno())
                 key = (st.st_ino, st.st_size, st.st_mtime_ns)
                 if c is not None and c.key == key and getattr(st, "st_birthtime", None) == c.born:
+                    c.changed = st.st_ctime_ns
                     self.unread.discard(path)
                     return set()
                 if c is None or c.key is None or not self._extends(f, c, st):
@@ -591,7 +616,7 @@ class Logs:
         if not c.in_order(new + tail_events):
             c.key = None   # a seq below its writer's last: what follows it ranks again, so the file is read whole
             return self._advance(p, path)
-        c.key = key
+        c.key, c.changed = key, st.st_ctime_ns
         c.guard = (c.guard + data[:skip + len(complete)])[-GUARD:]
         if len(c.head) < HEAD:
             c.head = (c.head + data[:skip + len(complete)])[:HEAD]
@@ -634,6 +659,7 @@ class Logs:
         c = Cursor()
         c.key, c.offset = key, len(whole) + 1 if ended else 0
         c.born = getattr(st, "st_birthtime", None) if st is not None else None
+        c.changed = st.st_ctime_ns if st is not None else None
         c.head = data[:min(HEAD, c.offset)]
         c.guard = data[max(0, c.offset - GUARD):c.offset]
         c.tail = rest if tail_events else b""
