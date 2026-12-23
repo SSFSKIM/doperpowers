@@ -1670,11 +1670,13 @@ class Sheet(LB.Live):
             pass
         keys = self.put_answers(sid, [(q["id"], 1, "sub-only-a", "Mars"), ("q15", 1, "main-only-b", "Red")]) if q else []
         # The main turn ends while the sleep still runs, and what the module takes for undelivered it gives the main
-        # conversation only once the agent has ended: both conversations are read after that end and its grace.
-        if keys:
+        # conversation only once the agent has ended: both conversations are read after that end and its grace, and an
+        # end that was not seen fails the checks, whose reading would then have come too early.
+        ended = False
+        if keys and agent:
             self.landed(sid, [keys[0]], 120)
             try:
-                wait_for("the agent's end told to the main conversation", 120, lambda: any(
+                ended = wait_for("the agent's end told to the main conversation", 120, lambda: any(
                     "<task-notification>" in json.dumps(r) and agent in json.dumps(r) for r in self.rows(sid)))
             except TimeoutError:
                 pass
@@ -1690,13 +1692,14 @@ class Sheet(LB.Live):
         if self.wants("subagent"):
             self.check("subagent: answered inside its tool call, its own transcript holds the envelope once under its opening line, and "
                        "after it ended the main conversation has not been given it too",
-                       took and len(entered) == 1 and SUBAGENT_OPENING in sub_text and keys[0] not in main_keys,
-                       "question %s; keys %s; the subagent's rows with it %s, opening %s; main has it %s" % (
-                           q and q["id"], keys, entered, SUBAGENT_OPENING in sub_text, took and keys[0] in main_keys))
+                       took and ended and entered == [("attachment", "queued_command")] and SUBAGENT_OPENING in sub_text
+                       and keys[0] not in main_keys,
+                       "question %s; keys %s; its end seen %s; the subagent's rows with it %s, opening %s; main has it %s" % (
+                           q and q["id"], keys, ended, entered, SUBAGENT_OPENING in sub_text, took and keys[0] in main_keys))
         if self.wants("both"):
             self.check("both: one put answers the main agent's question and a running subagent's; each conversation holds its own key only",
-                       took and keys[0] in sub_text and keys[1] not in sub_text and keys[1] in main_keys and keys[0] not in main_keys,
-                       "question %s; keys %s; sub %s; main %s" % (q and q["id"], keys, [k in sub_text for k in keys], [k in main_keys for k in keys]))
+                       took and ended and keys[0] in sub_text and keys[1] not in sub_text and keys[1] in main_keys and keys[0] not in main_keys,
+                       "question %s; keys %s; the agent's end seen %s; sub %s; main %s" % (q and q["id"], keys, ended, [k in sub_text for k in keys], [k in main_keys for k in keys]))
         # A subagent asks and ends: the main conversation's next route names its open question; the answer given after
         # it ended goes to the main conversation, naming it, and does not resume it.
         inner = call_prompt({"ask": [{"question": "Sub-B: which metal?", "options": [{"label": "Gold"}, {"label": "Iron"}]}]})
@@ -3252,10 +3255,11 @@ class Sheet(LB.Live):
                        and times.group(2) == minute(pressed) != minute(appended) and "Pear" in said,
                        "pressed %s, appended %s; the envelope's line %r; rows %d" % (minute(pressed), minute(appended), said, len(rows)))
             st = self.read_state(sid) or {}
+            verdict = (st.get("laterVerdicts") or {}).get(key) or (st.get("verdicts") or {}).get(key)      # as the step looks one up
             self.check("pressed: applied once, its verdict and outcome recorded, nothing left pending or open",
-                       not st.get("questions") and not st.get("pending") and "deliveredAt" in (st.get("closed") or {}).get("q1", {})
+                       (verdict or {}).get("verdict") == "applied" and not st.get("questions") and not st.get("pending") and "deliveredAt" in (st.get("closed") or {}).get("q1", {})
                        and st.get("press", {}).get("skipped") == 0,
-                       "closed %s; pending %s; press %s" % (st.get("closed"), st.get("pending"), st.get("press")))
+                       "verdict %s; closed %s; pending %s; press %s" % (verdict, st.get("closed"), st.get("pending"), st.get("press")))
             self.close("pressed-again")
         finally:
             model.close()
