@@ -96,14 +96,10 @@ a state machine, a schema or prose. A small spec may answer several in one short
    For such a claim, write the claim and its evidence apart ("agents can author narrated
    lessons across these subjects, shown by three made from briefs the implementers had not
    seen"), pick samples that would fail for different reasons, and leave some to be drawn once
-   the work is built. For those the spec says:
-   - how they are chosen, not what they are;
-   - who draws and judges them before merge: by default the session that dispatched the
-     build, or, when it was built in session, a fresh subagent given only the claim and the
-     rule for choosing;
-   - what result settles the claim. A late sample that led to a fix becomes a regression test
-     and a new one of the same difficulty replaces it, until that result is met; what still
-     misses within it goes in `Outcomes`.
+   the work is built: the spec says how those are chosen, not what they are, and what result
+   settles the claim. A late sample that led to a fix becomes a regression test and a new one
+   of the same difficulty replaces it, until that result is met; what still misses within it
+   goes in `Outcomes`.
 
    The section also names the verification call: architectural spec review and the `doperpowers:review-code`
    rung the finished branch gets at PR time. The finishing executor runs build-verifiable
