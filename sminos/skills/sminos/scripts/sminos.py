@@ -818,13 +818,15 @@ def forget_view(pid):
 
 
 @contextlib.contextmanager
-def no_reconcile():
+def no_reconcile(kept=None):
     """Discovery sees the recorded roster. Do not share its views with reconciling commands: the block's views
     are its own (_view_cache), on its own thread. It is one look, which writes no record: the seats and the
     registrations are read once in it, as each project's view is, so a listing that asks after every row's address
-    does not read them again for each (_look)."""
+    does not read them again for each (_look). `kept`, an empty dict its caller holds: one look across every block
+    given it."""
+    kept = {} if kept is None else kept
     prev = getattr(_RECONCILE, "off", False), getattr(_RECONCILE, "views", None), getattr(_RECONCILE, "look", None)
-    _RECONCILE.off, _RECONCILE.views, _RECONCILE.look = True, {}, {}
+    _RECONCILE.off, _RECONCILE.views, _RECONCILE.look = True, kept.setdefault("views", {}), kept.setdefault("look", {})
     try:
         yield
     finally:
@@ -18446,6 +18448,11 @@ class TranscriptIndex:
 
     def stale(self):
         self.forgot = True
+
+    def expire(self):
+        """The next ask lists the directories, however lately they were."""
+        if self.at is not None:
+            self.at, self.forgot = float("-inf"), True
 
     def refresh(self, base):
         began = self.clock()

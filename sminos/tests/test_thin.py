@@ -21,10 +21,12 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
 import uuid
+from unittest import mock
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
@@ -32,7 +34,6 @@ sys.path.insert(0, HERE)
 # passes AF_UNIX's 104 bytes, and these tests time what pokes make fast.
 if sys.platform == "darwin" and os.path.isdir("/tmp"):
     os.environ["TMPDIR"] = "/tmp"
-    import tempfile
     tempfile.tempdir = None
 
 from test_threads import SCRIPTS, sminos  # noqa: E402
@@ -533,6 +534,52 @@ class FreshnessTest(Thin):
             e.pop("seq"), e.pop("ts")
         self.assertEqual(said[0], said[1])
 
+    def test_a_name_held_before_yields_to_a_running_session_not_joined_yet(self):
+        """@beta is gamma's earlier name, and a running session named beta is in no log yet: a served say from a
+        sender in a channel, and from one in none, reaches the running beta as today's does, never gamma."""
+        a, _ = self.opened("alpha", inbox=True)
+        c, _ = self.opened("carol", inbox=True)
+        g, gproc = self.live(name="beta", inbox=True)
+        self.peer_set(gproc, nameSource="derived")
+        self.transcript(g)
+        self.reconcile()
+        self.write_own(g, [{"kind": "renamed", "alias": "beta", "name_source": "user"}])
+        self.write_own(g, [{"kind": "renamed", "alias": "gamma", "name_source": "user"}])
+        self.in_channel(a)
+        self.start_daemon()
+        self.layer_read()
+        served = X.Served(os.environ["SMINOS_HOME"])
+        self.addCleanup(served._drop)
+        layer = X.Layer(sminos)
+        tag = {"raw": "@beta", "name": "beta", "short": "", "project": ""}
+        self.addCleanup(sminos.VIEW_SERVED.clear)
+        for sid in (a, c):
+            sminos.forget_caches()
+            sminos.VIEW_SERVED[:] = [layer.served]
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": sid}):
+                self.assertIsNone(served.resolve(sminos, self.p, tag, sid), "a former name is today's code")
+                got = served.resolve(sminos, self.p, dict(tag, raw="@gamma", name="gamma"), sid)
+            self.assertEqual(got[1].session, g)
+        self.assertEqual((served.stats["here"], served.stats["one"]), (1, 1), served.stats)
+
+    def test_only_the_daemons_word_lets_a_child_resolve_itself(self):
+        """No query socket, or any reason but the sender's channels: today's code, which reconciles."""
+        a, _ = self.opened("alpha")
+        self.opened("beta")
+        self.in_channel(a)
+        layer = X.Layer(sminos)
+        self.addCleanup(sminos.VIEW_SERVED.clear)
+        tag = {"raw": "@beta", "name": "beta", "short": "", "project": ""}
+        for answer, resolved in ((None, False), ({"t": "today", "why": "coverage degraded"}, False),
+                                 ({"t": "today", "why": "unread"}, False), ({"t": "today", "why": "failed"}, False),
+                                 ({"t": "today", "why": "in channels"}, True)):
+            sminos.forget_caches()
+            sminos.VIEW_SERVED[:] = [layer.served]
+            served = X.Served(os.environ["SMINOS_HOME"])
+            with mock.patch.object(served, "_ask", lambda *_: answer), \
+                    mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": a}):
+                self.assertEqual(served.resolve(sminos, self.p, tag, a) is not None, resolved, answer)
+
     def age_writers(self, seconds):
         d = os.path.dirname(sminos.writer_path(self.p, sminos.writer_id("x")))
         t = time.time() - seconds
@@ -769,6 +816,24 @@ class AnswerRules(unittest.TestCase):
                 mock.patch("builtins.open", lambda path, mode="r": io.BytesIO(b"x")):
             got = X._digest("/nowhere")
         self.assertEqual(len(got), 64)
+
+    def test_a_child_believes_no_transcript_listing_it_inherited(self):
+        """The executor listed the engine's transcripts a moment ago; one written since is in a child's first ask."""
+        base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, base, True)
+        index = sminos.TranscriptIndex()
+        index.refresh(base)
+        os.makedirs(os.path.join(base, "p-x"))
+        sid = "beef0001-0000-4000-8000-000000000009"
+        with open(os.path.join(base, "p-x", sid + ".jsonl"), "w"):
+            pass
+        index.stale()
+        self.assertEqual(index.paths(base, sid), [], "a long-lived process may believe it a while")
+        layer = X.Layer(sminos)
+        self.addCleanup(sminos.VIEW_SERVED.clear)
+        with mock.patch.object(sminos, "_TINDEX", index), mock.patch.object(X.gc, "freeze"):
+            layer.enter()
+        self.assertEqual(index.paths(base, sid), [os.path.join(base, "p-x", sid + ".jsonl")])
 
     def test_a_hold_answers_only_from_a_senders_own_pass(self):
         ev = {"writer": "w", "seq": 3}

@@ -61,8 +61,8 @@ loop) for what today's say reads from the whole fleet or the whole log:
   another tier, an org-wide name — is "today": the child runs today's
   resolution itself, so a refusal is worded and coded as today's, and a
   name the projection has not seen can only send the call down today's
-  path. Before that the child looks by today's tiers over its own layer
-  (`Served.here`), which answers a sender in channels;
+  path. A bare alias from a sender in channels is resolved by its child
+  over its own layer, on the daemon's word (`Served.here`);
 - `deliver(dest, member, event)`: the recipient's delivery pass, run by
   the daemon's workers (sminos_loop.Deliveries) as the sender's own call
   runs it (`due`, no pacing) from the member layer's index, the child
@@ -454,8 +454,12 @@ class Layer:
 
     def enter(self):
         """In a forked child, before its verb: its collector passes over what it inherited, whose pages stay
-        shared, and its views come from here."""
+        shared, its views come from here, and the transcripts' indexes, which a long-lived process may believe
+        for TRANSCRIPT_FRESH, are listed again at its first ask (a stat a directory), as a process that just
+        started lists them."""
         gc.freeze()
+        for index in [self.sminos._TINDEX, *self.sminos._TINDEXES.values()]:
+            index.expire()
         if self.logs is not None:
             self.sminos.VIEW_SERVED[:] = [self.served]
 
@@ -844,6 +848,7 @@ class Served:
         self.rows = {}           # (project id, session) → the Member the daemon resolved
         self.n = 0
         self.late = False        # an ask went unanswered past its wait
+        self.look = {}           # what this call's own resolutions read, for its every tag (here)
         self.stats = collections.Counter()
 
     def _ask(self, msg, wait):
@@ -901,45 +906,64 @@ class Served:
         return False
 
     def resolve(self, sminos, project, t, sid):
-        """(Project, Member) one tag reaches, or None for today's code: the
-        daemon's answer, else this child's own look (here)."""
+        """(Project, Member) one tag reaches, or None for today's code."""
         if not t.get("name"):
             return None
         if not t.get("project") and project is None and not t.get("short"):
-            return self.here(sminos, project, t)   # a bare name from no project: every project's aliases
+            return None   # a bare name from no project: every project's aliases (today's code)
         msg = {"t": "resolve", "sid": sid, "name": t["name"], "q": t.get("project") or "",
                "short": t.get("short") or "", "home": pack(project) if project is not None else None}
         got = self._ask(msg, RESOLVE_WAIT)
+        if got is not None and got.get("t") == "today" and got.get("why") == IN_CHANNELS:
+            found = self.here(sminos, project, t)
+            if found is not None:
+                return found
         if got is None or got.get("t") != "one":
-            return self.here(sminos, project, t)
+            self.stats["today"] += 1
+            return None
         try:
             p = unpack(sminos.Project, got["project"])
             m = unpack(sminos.Member, got["member"])
         except (KeyError, TypeError, ValueError, EOFError):
             return None
+        if self.by_former(sminos, m, t):
+            self.stats["today"] += 1
+            return None
         self.rows[(p.id, m.session)] = m
         self.stats["one"] += 1
         return p, m
 
+    @staticmethod
+    def by_former(sminos, m, t):
+        """Whether the tag reaches `m` by a name it held before or an id it
+        continues, not by its alias now or its own session's id: right only
+        when nothing holds the name now, and a session that has not joined
+        yet, which may, is in no log. Today's code reconciles first."""
+        name, short = t["name"], t.get("short") or ""
+        return sminos.alias_reach(m, name, short) != "alias" and (bool(short) or sminos.id_reach(m, name) != "id")
+
     def here(self, sminos, project, t):
-        """What the daemon does not answer (a sender in channels, whose
-        channels' rosters are looked up too; a name only an earlier alias
-        answers to), by today's tiers over the views this child draws from
-        the executor's layer (Layer.served: fresh, the log as it stands).
-        One member, or None: any refusal, and a session no log holds yet,
-        is today's code, which reconciles, then words it."""
-        if sminos.VIEW_SERVED:
-            with sminos.no_reconcile(), sminos.unworded():
-                try:
-                    p, m = sminos._resolve_tag(project, t)
-                except SystemExit:
-                    pass
-                else:
-                    self.rows[(p.id, m.session)] = m
-                    self.stats["here"] += 1
-                    return p, m
-        self.stats["today"] += 1
-        return None
+        """A bare alias of a sender in channels, whose rosters are looked up
+        too (every project's rows: too much for the daemon's loop), by
+        today's tiers over the views this child draws from the executor's
+        layer (Layer.served: fresh, the log as it stands). Only on the
+        daemon's own word that this is why it does not answer: that word
+        comes behind its barrier, under full coverage, so its
+        reconciliation is at work, which is what a resolution with none of
+        its own rests on (E7). None, today's code: any refusal, and a member
+        by_former reaches. One look for the call's every tag."""
+        if not sminos.VIEW_SERVED:
+            return None
+        with sminos.no_reconcile(self.look), sminos.unworded():
+            try:
+                p, m = sminos._resolve_tag(project, t)
+            except SystemExit:
+                return None
+        if self.by_former(sminos, m, t):
+            return None
+        self.rows[(p.id, m.session)] = m
+        self.stats["here"] += 1
+        return p, m
 
     def row(self, project, session):
         return self.rows.get((project.id, session))
@@ -1078,6 +1102,7 @@ def answer(link, ask, msg):
     link.put(dict(msg, id=ask.get("id")))
 
 
+IN_CHANNELS = "in channels"   # why a bare alias's resolution is its child's (Served.here)
 CALL_KEEP = 10.0     # seconds a call's seat check serves its later asks (Queries.checked): past RESOLVE_WAIT's reach
 
 
@@ -1286,7 +1311,7 @@ class Queries:
         if sid and any(sminos.is_channel_id(c) for c in sminos.channels_module().channels_of(sid)):
             # Its channels' rosters are looked up too (shared_rows): today's code in the child, never a sweep of
             # every roster on this thread.
-            return {"t": "today", "why": "in channels"}
+            return {"t": "today", "why": IN_CHANNELS}
         v = self._view(home)
         if v is None:
             return {"t": "today", "why": "unread"}
