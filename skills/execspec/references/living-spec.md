@@ -88,18 +88,22 @@ a state machine, a schema or prose. A small spec may answer several in one short
    a test that fails before and passes after, a scenario that uses the new behavior. Quote the
    commands so the executor needs nothing else.
 
-   The purpose is what the work is built for; acceptance is evidence that it was reached. For
-   most features the checks show the behavior outright and nothing more is needed. A claim of
-   quality or generality over an open-ended range (what agents can author with it, how a model
-   behaves, how fast real work runs) is different: the named cases can pass without it being
-   true, because work converges on the cases it can see and does better there than elsewhere.
-   For such a claim, write the claim and its evidence apart ("agents can author narrated
-   lessons across these subjects, shown by three made from briefs the implementers had not
-   seen"), pick samples that would fail for different reasons, and leave some to be drawn once
-   the work is built: the spec says how those are chosen, not what they are, and what result
-   settles the claim. A late sample that led to a fix becomes a regression test and a new one
-   of the same difficulty replaces it, until that result is met; what still misses within it
-   goes in `Outcomes`.
+   Everything else in the spec aims at the purpose and the root goal it serves; an acceptance
+   instance (a scene, a workload, a brief) is representative evidence that the purpose was
+   reached. When you set one, watch that the plan does not bend toward it: with another equally
+   good instance in its place, the design and what the phases and children together build should
+   come out the same, though which slice comes first may differ.
+
+   For most features the checks show the behavior outright and nothing more is needed. A claim
+   of quality or generality over an open-ended range (what agents can author with it, how a
+   model behaves, how fast real work runs) needs more, because work converges on the cases it
+   can see and does better there than elsewhere. Write the claim and its evidence apart
+   ("agents can author narrated lessons across these subjects, shown by three made from briefs
+   the implementers had not seen"). Pick samples that together represent the real range and
+   would fail for different reasons, and leave some to be drawn once the work is built: the spec says how
+   those are chosen, not what they are, and what result settles the claim. A late sample that
+   led to a fix becomes a regression test and a new one of the same difficulty replaces it,
+   until that result is met; what still misses within it goes in `Outcomes`.
 
    The section also names the verification call: architectural spec review and the `doperpowers:review-code`
    rung the finished branch gets at PR time. The finishing executor runs build-verifiable
