@@ -9,3 +9,5 @@ These instructions override the summary template above where they differ:
   pointing your next self to read or append to it.
 - Carry each peer message that changed what this session should do, or that
   it still owes an answer, with the sender's address: it is not sent again.
+- Leave out what your system prompt and instruction files already say: they are
+  loaded again after the reset.
