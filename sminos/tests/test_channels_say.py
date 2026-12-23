@@ -235,7 +235,9 @@ class Member(Say):
                 raced.append(None)
                 raced[0] = channels.deliver(project)   # the daemon's pass took the lock first
             return real(project, member, due=due, owing=owing, **kw)
-        with mock.patch.object(sminos, "deliver_next", deliver_next):
+        with mock.patch.object(sminos, "deliver_next", deliver_next), \
+                mock.patch.object(sminos, "_transcript_holds",
+                                  side_effect=AssertionError("the push was noted: no transcript is read")):
             code, out = self.as_session(ssid, "say", "--in", "desk", "@%s raced" % alias)
         self.assertEqual(code, 0, out)
         self.assertEqual(raced[0][0], 1, "the daemon's pass pushed it")

@@ -20,7 +20,8 @@ def _path(project, session):
 
 def note(project, session, events):
     """Under the delivery lock, before settlement. One append for the
-    entire batch. Outside moves only occasional compaction reads this file."""
+    entire batch. Outside moves only occasional compaction and a sender
+    whose event another deliverer settled (pushed) read this file."""
     path = _path(project, session)
     batch = [[e["writer"], e["seq"], S.recipient(e, session)] for e in events]
     with open(path, "ab") as f:
@@ -47,6 +48,20 @@ def _recent(project, session):
             return out
     except FileNotFoundError:
         return {}
+
+
+def pushed(project, session, e):
+    """Whether a deliverer noted handing the event to the session's process
+    (#940). The note precedes the settlement, so a sender that finds its
+    event settled needs no look at the transcript. False claims nothing: a
+    receipt, a reply, a subagent's event and a push by a copy older than the
+    notes leave none. Nor is a note evidence once the session went on in a
+    background job, whose fork drops what was queued behind a turn: the move
+    owes that to the job (transfer)."""
+    try:
+        return (e["writer"], e["seq"]) in _recent(project, session) and not S.continued_in(session)
+    except OSError:
+        return False
 
 
 def _frames(session, successor=None):

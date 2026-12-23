@@ -4680,16 +4680,16 @@ def settled_already(project, session, writer, seq):
     """Whether the event `writer`:`seq` is in its writer's settled prefix of
     the session's delivery record: another deliverer took it (the daemon,
     between a sender's release of the lock and the sender's own pass),
-    which that pass then has no outcome for. Nothing keeps what that
-    deliverer made of it: a settled entry keeps no outcome, and the uplink's
-    outcomes are of events written outside this machine alone, never a
-    sender's own (sminos_outcomes). What it was is said by settled_words."""
+    which that pass then has no outcome for. A settled entry keeps no
+    outcome, and the uplink's outcomes are of events written outside this
+    machine alone, never a sender's own (sminos_outcomes): what that
+    deliverer made of it is said by settled_words."""
     return seq <= _delivery(delivered_load(project, session), writer)["settled"]
 
 
-# What a sender is told of its event another deliverer settled first: delivered only on evidence of a push, its
-# frame in the conversation; a settlement alone proves none, since a stale hold, an @all whose recipient stopped and
-# a refusal settle too.
+# What a sender is told of its event another deliverer settled first: delivered only on evidence of a push, that
+# deliverer's note of it (sminos_handoff.pushed) or its frame in the conversation; a settlement alone proves none,
+# since a stale hold, an @all whose recipient stopped and a refusal settle too.
 DELIVERED_ELSEWHERE = "delivered by a concurrent delivery"
 # Said as what is known, not as "could not be confirmed", which senders read as "may not have arrived" and sent their
 # message again: a frame landing late is the common case, and a resend then arrives as a second copy.
@@ -4846,7 +4846,8 @@ def _transcript_holds(session, needle, holds):
 
 def settled_words(project, session, e, alias):
     """(pushed, what is said) of an event another deliverer settled first
-    (settled_already): DELIVERED_ELSEWHERE when its frame is in the
+    (settled_already): DELIVERED_ELSEWHERE when that deliverer noted its push
+    (sminos_handoff.pushed; no transcript read) or its frame is in the
     conversation (frame_landed), else SETTLED_UNSEEN, which claims no push
     and no absence of one. The settlement can come before the engine writes
     the frame's row, so a miss looks again until the call's one window
@@ -4855,6 +4856,8 @@ def settled_words(project, session, e, alias):
     late hit is judged again with the log as it is then (frame_landed): an
     event appended meanwhile can make the frame one that cannot be told
     from another's."""
+    if sibling_module("sminos_handoff").pushed(project, session, e):
+        return True, DELIVERED_ELSEWHERE
     probe = frame_probe(project, e)
     if probe is None:
         return False, SETTLED_UNSEEN % alias
