@@ -399,7 +399,7 @@ Appeal is deferred too. Its answer is a line.
 Known limits: an outrun compaction runs at the end of the turn that came
 first, whoever began it and whatever it did, unless it is interrupted; a model
 that calls the tool beside another and keeps working is compacted at whatever
-answered turn end comes; the `resume` prompt enters
+turn end comes, unless it is interrupted; the `resume` prompt enters
 under the plugin's name, as any plugin-submitted prompt does; a line rides
 a prompt typed over a running turn with the figure read at Enter; the line
 after a tool step reads the response that called the tools, so it trails
