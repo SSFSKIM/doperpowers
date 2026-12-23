@@ -296,6 +296,8 @@ class Reader(Fixture):
         self.message("rows", subs[1])
         self.assertEqual(self.finish()["result"], "observed")
 
+    streams = {}
+
     def local_events(self, key=None):
         sock = socket.socket(socket.AF_UNIX)
         self.addCleanup(sock.close)
@@ -308,6 +310,7 @@ class Reader(Fixture):
         while (line := f.readline()) != b"\r\n":
             self.assertTrue(line)
         self.assertEqual(json.loads(f.readline())["type"], "snapshot")
+        self.streams[key] = sock
         return f
 
     def test_state_is_not_the_page(self):
@@ -329,6 +332,19 @@ class Reader(Fixture):
         result = self.ask("finish", barrier=self.barrier)
         self.assertEqual(result["reader"], key)
         self.assertEqual(result["executor"]["result"], "observed")
+
+    def test_local_switch_sees_an_idle_page_close(self):
+        self.terminal(remote=False)
+        old, new = str(uuid.uuid4()), str(uuid.uuid4())
+        page = self.local_events(old)
+        page.close()
+        self.streams[old].shutdown(socket.SHUT_RDWR)
+        self.assertEqual(self.arm("switch", path="local"), {"reader": "detached"})
+        self.local_events(new)
+        self.ask("update", engine=self.engine)
+        self.assertEqual(self.wait(lambda s: s["snapshots"])["snapshots"], 1)
+        result = self.ask("finish", barrier=self.barrier)
+        self.assertEqual((result["reader"], result["executor"]["result"]), (new, "observed"))
 
     def test_two_pages_cannot_certify_cold(self):
         self.terminal(remote=False)

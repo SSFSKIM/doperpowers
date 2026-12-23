@@ -108,6 +108,8 @@ class Producer:
         self.env.update(PATH=str(bindir) + os.pathsep + self.env["PATH"], WAKE_ENGINE_STATE=str(state),
                         WAKE_ENGINE_MAX_LIFE="600", SMINOS_CHECKOUTS_DIR=str(self.root))
         self.run(["git", "init", "-q"])
+        if not self.remote:  # an idle page's close shows in time for a switch's arm, not a minute later
+            self.env["SMINOS_BRIDGE_SUBSCRIBER_LEASE"] = "0.5"
         if self.remote:
             self.env.update(RW2_SOCKET=str(sock))
             self.daemon = subprocess.Popen([*CLI, "daemon", "run"], start_new_session=True,
