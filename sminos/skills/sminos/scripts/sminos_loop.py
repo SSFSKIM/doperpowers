@@ -374,7 +374,7 @@ class Inputs:
     def session(self, sid, live):
         """The session's evidence as the session layer says now (`live`, its
         record while it runs); the projects whose evidence moved (the session
-        came, went or moved), and in `self.restated` those where only its
+        came, went, moved or changed process), and in `self.restated` those where only its
         record did (a status flip: that session's word, no reconciliation)."""
         rec = live.get(sid)
         now = time.time()
@@ -423,7 +423,9 @@ class Inputs:
                 held = part.get(sid)
                 if held is not value[1]:
                     part[sid] = value[1]
-                    if held is None:
+                    if held is None or held.get("pid") != value[1].get("pid"):
+                        # Another process holds the session, whether or not the last one's grace had ended: a
+                        # retirement holds for the process it saw (sminos.retirement_holds), so this may be a return.
                         moved.add(value[0])
                     else:
                         self.restated.setdefault(value[0], set()).add(sid)

@@ -347,6 +347,49 @@ class RowsFromCursors(unittest.TestCase):
         self.check(store, (line,))
         self.assertEqual(store.logs.stats["refolds"] - before, 2)
 
+    def test_a_sync_in_steps_is_whole_between_any_two(self):
+        """sync_steps, stopped after any step (a child of sminos_executor forked there): the rows are those of the
+        files read so far, and a sync begun then reads the rest, equal to the whole log."""
+        for stop in range(1, 7):
+            store = Store(self, random.Random(stop))
+            for round_ in range(2):   # the baseline, then what was appended to files read before
+                for sid in SIDS:
+                    w = "testhost/" + sid
+                    store.write(w, [random_event(store, store.rng, w, sid) for _ in range(4)])
+                steps = store.logs.sync_steps(store.project.home, 1)
+                for _ in range(stop):
+                    if next(steps, self) is self:
+                        break
+                self.check(store)
+
+    def test_a_file_nothing_moved_in_is_not_opened(self):
+        """A sync stats a file it read before; a mode's change alone, which leaves the size and the mtime, opens it."""
+        store = Store(self, random.Random(11))
+        w = "testhost/" + SIDS[0]
+        path = store.write(w, [store.event(w, "joined", SIDS[0], alias="ann", machine="testhost")])
+        self.check(store)
+        opened, real = [], open
+
+        def spy(p, *a, **k):
+            opened.append(p)
+            return real(p, *a, **k)
+        with mock.patch.object(M, "open", spy, create=True):
+            self.assertTrue(store.logs.sync(store.project))
+            self.assertEqual(opened, [])
+            os.chmod(path, 0o640)
+            self.assertTrue(store.logs.sync(store.project))
+            self.assertEqual(opened, [path])
+            self.assertTrue(store.logs.sync(store.project))
+            self.assertEqual(opened, [path])
+            if os.geteuid() != 0:
+                os.chmod(path, 0)
+                try:
+                    self.assertFalse(store.logs.sync(store.project), "there and unreadable: no whole read")
+                finally:
+                    os.chmod(path, 0o600)
+                self.assertTrue(store.logs.sync(store.project))
+        self.check(store)
+
     def test_unreadable_file_keeps_what_it_held(self):
         """A writer file that cannot be read is no evidence its events are gone (E2)."""
         if os.geteuid() == 0:

@@ -582,10 +582,16 @@ _SEAT_FILES = {}  # record file → ((st_ino, st_size, st_mtime_ns), the seat lo
 
 
 def seats(group=None):
+    if group is None:
+        return _look("seats", _seats_read)
+    return [s for s in seats() if s["group"] == group]
+
+
+def _seats_read():
     out = []
     for p in record_files():
         s = _seat_at(p)
-        if s is not None and (group is None or s["group"] == group):
+        if s is not None:
             out.append(s)
     return out
 
@@ -783,7 +789,9 @@ _DERIVED = {}        # remote-derived project id → its remote key, as derived 
 _HOMES = set()
 _VIEWS = {}  # project id → View, per invocation; a lifecycle append drops it
 NO_RECONCILE = False
-_RECONCILE = threading.local()   # .off: this thread is inside no_reconcile; .views: that block's own View cache
+# .off: this thread is inside no_reconcile; .views: that block's own View cache; .look: what that block read of the
+# seats and the registrations, once (seats, _known)
+_RECONCILE = threading.local()
 
 
 def reconciling():
@@ -810,15 +818,30 @@ def forget_view(pid):
 
 
 @contextlib.contextmanager
-def no_reconcile():
+def no_reconcile(kept=None):
     """Discovery sees the recorded roster. Do not share its views with reconciling commands: the block's views
-    are its own (_view_cache), on its own thread."""
-    prev = getattr(_RECONCILE, "off", False), getattr(_RECONCILE, "views", None)
-    _RECONCILE.off, _RECONCILE.views = True, {}
+    are its own (_view_cache), on its own thread. It is one look, which writes no record: the seats and the
+    registrations are read once in it, as each project's view is, so a listing that asks after every row's address
+    does not read them again for each (_look). `kept`, an empty dict its caller holds: one look across every block
+    given it."""
+    kept = {} if kept is None else kept
+    prev = getattr(_RECONCILE, "off", False), getattr(_RECONCILE, "views", None), getattr(_RECONCILE, "look", None)
+    _RECONCILE.off, _RECONCILE.views, _RECONCILE.look = True, kept.setdefault("views", {}), kept.setdefault("look", {})
     try:
         yield
     finally:
-        _RECONCILE.off, _RECONCILE.views = prev
+        _RECONCILE.off, _RECONCILE.views, _RECONCILE.look = prev
+
+
+def _look(what, read):
+    """read(), kept for the no_reconcile block this thread is in (shared: read it, never change it); outside one,
+    read each time."""
+    held = getattr(_RECONCILE, "look", None)
+    if held is None:
+        return read()
+    if what not in held:
+        held[what] = read()
+    return held[what]
 
 
 def projects_root():
@@ -2919,7 +2942,9 @@ def _registered_project(path, d):
 def _known(all_seats):
     """({id: project}, {id: channel}) of every log registered here, and the
     seats' projects: known_logs' two halves, a registration's kind kept with
-    it, so telling them apart costs no call per log."""
+    it, so telling them apart costs no call per log. Read, never changed (_look)."""
+    if all_seats is None:
+        return _look("known", lambda: _known(seats()))
     projects, channels = {}, {}
     home = projects_root()
     for path in registration_paths():
@@ -2930,7 +2955,7 @@ def _known(all_seats):
             held = _REGISTERED[path] = (d, home, p, p is not None and is_channel_id(p.id))
         if held[2] is not None:
             (channels if held[3] else projects)[held[2].id] = held[2]
-    for s in seats() if all_seats is None else all_seats:
+    for s in all_seats:
         p = seat_project(s)
         if p:
             projects.setdefault(p.id, p)
@@ -3064,7 +3089,7 @@ def names_channel(q):
     channels (the verb's own lookup refuses that clash where it did)."""
     if is_channel_id(q):
         return known_project(q) or make_project(q, q, "", "")
-    if SERVED and SERVED[0].names_channel(q) is False:
+    if SERVED and reconciling() and SERVED[0].names_channel(q) is False:
         return None   # daemon run's index of the registrations: no channel, and no clash one is in
     out, clash = _name_tiers(q)
     if clash:
@@ -8709,11 +8734,12 @@ def project_view(project):
     return view_of(project)[:2]
 
 
-# [fn(project, titles) → a View or None]: `daemon run`'s threads status (sminos_threads_status), around its own
-# rows() alone, under no_reconcile on the loop's thread: the View view_of would draw from the log as it stands,
-# drawn from the member layer's rows after a read of the project's files by stat key (view_parts' rule over
+# [fn(project, titles) → a View or None], asked under no_reconcile alone: the View view_of would draw from the log as
+# it stands, drawn from a member layer's rows after a read of the project's files by stat key (view_parts' rule over
 # `_projection`'s rows, E1 of the events spec), so a display's read costs what moved and not the whole log. None:
-# view_of reads the files itself. Empty everywhere else.
+# view_of reads the files itself. Two processes set it: `daemon run`, around its threads status's own rows() on the
+# loop's thread (sminos_threads_status), and a served CLI call, for its whole run (sminos_executor's Layer). Empty
+# everywhere else.
 VIEW_SERVED = []
 
 
@@ -11252,6 +11278,7 @@ AGENT_LABEL = ('[sminos: this message is for your subagent %s. If it reached you
 AGENT_PATHS = {}
 LISTING = False
 _ADDRESS_HOME = []
+_UNWORDED = []       # not empty: inside unworded
 
 
 def alias_refused(alias):
@@ -11627,6 +11654,8 @@ def no_member(raw, name, short, scope, elsewhere=(), at="@", ids=(), shared=Fals
     (`elsewhere`), each as the name that reaches it, and what a bare name
     reaches (`shared`: a sender in channels, whose bare name reads them
     too); else plainly none."""
+    if _UNWORDED:
+        sys.exit(EXIT_UNKNOWN)
     hint = unreachable_hint(raw, name, short, scope, at) or unreachable_hint(raw, name, short, ids, at, ids_only=True)
     if hint:
         die(hint, EXIT_UNKNOWN)
@@ -11646,6 +11675,8 @@ def no_member(raw, name, short, scope, elsewhere=(), at="@", ids=(), shared=Fals
 
 def one_member(raw, found, qualify):
     """The one (project, member) of `found`; exit 4 naming each when several."""
+    if len(found) > 1 and _UNWORDED:
+        sys.exit(EXIT_UNKNOWN)
     if len(found) > 1:
         die("ambiguous %s matches: %s" % (raw, candidate_labels(found, qualify, "@")), EXIT_UNKNOWN)
     return found[0]
@@ -11682,9 +11713,10 @@ def _resolve_tag(project, t):
     A qualifier that names a channel is sminos_channels.speak's, which
     cmd_say enters before any tag reaches here; project_tiers refuses one."""
     raw, name, short = t["raw"], t["name"], t["short"]
-    if SERVED:
+    if SERVED and reconciling():
         # A child of daemon run's executor: the one member the projection's fresh rows give for these tiers, else
-        # (none, several, another form) the tiers below, today's code here (sminos_executor's Served.resolve).
+        # (none, several, another form) the tiers below, today's code here (sminos_executor's Served.resolve). A
+        # display (no_reconcile) has the views it draws its rows from, and asks nobody.
         got = SERVED[0].resolve(sys.modules[__name__], project, t, os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
         if got is not None:
             return got
@@ -18417,6 +18449,11 @@ class TranscriptIndex:
     def stale(self):
         self.forgot = True
 
+    def expire(self):
+        """The next ask lists the directories, however lately they were."""
+        if self.at is not None:
+            self.at, self.forgot = float("-inf"), True
+
     def refresh(self, base):
         began = self.clock()
         held = self.dirs if base == self.base else {}
@@ -23633,11 +23670,23 @@ def other_live_sessions(shown):
     return out
 
 
+@contextlib.contextmanager
+def unworded():
+    """A refusal in here is read by nobody: nothing is printed, and no_member and one_member exit without composing
+    it (what every project knows of the name, each candidate's label)."""
+    _UNWORDED.append(True)
+    try:
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            yield
+    finally:
+        _UNWORDED.pop()
+
+
 def addresses_session(tag, session):
     """Whether `@tag`, given to `MessageAgent` / `say --to` from the caller, uniquely reaches `session`."""
     if not _ADDRESS_HOME:
         _ADDRESS_HOME.append(caller_project(caller_seat()))
-    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+    with unworded():
         try:
             toks = parse_to_tags([tag])
             if len(toks) != 1 or toks[0].get("agent"):
@@ -26804,8 +26853,12 @@ def main(argv=None):
     stdin_body(a)
     migrate()
     HINTS["on"] = a.cmd in READING_VERBS
+    # Served by daemon run's executor, a listing draws the log as it stands (E7 of the events spec: `daemon run`
+    # reconciles), from the views the executor keeps read.
+    look = no_reconcile() if VIEW_SERVED and a.cmd in ("list", "who") else contextlib.nullcontext()
     try:
-        a.fn(a)
+        with look:
+            a.fn(a)
     except LogWriteFailed as e:
         die("%s completed, but %s" % (a.cmd, e), 1)
     except WakeBusy as e:
