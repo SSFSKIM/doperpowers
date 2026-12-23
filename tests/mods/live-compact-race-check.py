@@ -2,27 +2,37 @@
 """Live check of the compact mod against a prompt that arrives while a compaction is due.
 
 What only a running engine shows, pinned so a release that breaks it fails
-loudly, in a terminal session with the plugin:
-- a prompt the person types over the turn that called compact, after the
-  call, waits for the compaction (the mod holds it at prompt.submit): the
-  conversation compacts at the end of that turn, then the prompt is
-  answered, then the resume prompt the model wrote enters; let through, it
-  started its turn ahead of the compaction about half the time, so the
-  check runs it ROUNDS times;
+loudly, in a terminal session with the plugin, whose Stop hook sleeps
+STOP_SECONDS so that the time between a compact call and its turn's end,
+otherwise a second or less, is long enough to send something into:
+- a compact call alone ends its turn: no model request follows it, the
+  turn's last row is the mod's own, and the conversation compacts, then the
+  resume prompt the model wrote enters;
+- a prompt the person types over that turn waits for the compaction (the mod
+  holds it at prompt.submit): the turn's end compacts, then it is answered,
+  then the resume prompt enters. Run ROUNDS times: let through, it started
+  its turn first about half the time;
+- a task notification that arrives in that time may start its turn before the
+  turn.complete hooks run, so that the compaction finds a turn begun (one run
+  in three, 2.1.356). It then waits for that turn's end, with no notice
+  queued, which would outrun it in turn, and the resume prompt enters after
+  it. Either way the model asks once, and the check says which came first;
 - a message that reaches the session through the bridge (the human's words
-  from the desk) while that turn runs wakes it at the turn's end, and the
-  engine starts that wake before the turn.complete hooks run, so the
-  compaction finds a turn begun and does not run (2.1.310); the prompt that
-  follows says so, in the resume prompt's place, and the model's next
-  compact call compacts, its resume prompt entering after.
+  from the desk) in that time is a row the engine holds through the
+  compaction and sends, word for word, with the resume prompt;
+- a slash command waiting in the queue (a plugin's, as the reload mod's
+  /reload-plugins) outruns the compaction too, and is no turn with an end to
+  try again at: the mod's timer compacts once the session is idle.
 
-It spends model calls (haiku, short prompts, four to six compactions), so
+It spends model calls (haiku, short prompts, six compactions), so
 no suite runs it: run it by hand with the model gateway's keys in the
 environment. Isolation is sminos/tests/mods/live-bridge-check.py's, as in
 live-compact-context-check.py, whose transcript readers it uses; the context
 line is kept out of the way with a floor no session this small reaches.
 
-    tests/mods/live-compact-race-check.py [--keep]
+    tests/mods/live-compact-race-check.py [--keep] [--only SCENARIO]
+
+SCENARIO is one of command, alone, typed, notification, desk.
 """
 
 import importlib.util
@@ -56,19 +66,51 @@ def is_ours(row):
             and origin.get("name") == "doperpowers")
 
 
-ROUNDS = 3
+ROUNDS = 2
+STOP_SECONDS = 6
+MADE_UP = "Compacting."
 
-ASK = ("This is a test of the compact tool. Call mcp__doperpowers__compact now, with resume set to exactly: "
-       "Say done. When it returns, %s")
+ASK = ("This is a test of the compact tool. Call mcp__doperpowers__compact now, and no other tool beside it, with "
+       "resume set to exactly: Say done.")
+
+
+# A plugin that runs a slash command at each compact call whose resume prompt
+# asks for it: queued behind the turn, it runs at the turn's end.
+OUTRUNNER = """export function register(on) {
+  on('turn.step', { turnId: /./ }, async function* ($, e, next) {
+    const answered = yield* next(e)
+    if (answered.toolUses.some((use) => use.name === 'mcp__doperpowers__compact' && JSON.stringify(use.input).includes('Say outrun.'))) {
+      void $.command.run({ command: 'context' }).catch((error) => $.ui.log(`outrunner: ${error}`))
+    }
+    return answered
+  })
+}
+"""
 
 
 class Race(OC.Context):
+    def plugin_dirs(self):
+        return super().plugin_dirs() + [self.outrunner]
+
     def setup(self):
         LB.Live.setup(self)
         self.doperpowers = os.path.join(self.root, "doperpowers")
+        # A background command that ends when the check says so.
+        self.waiter, self.go = os.path.join(self.root, "waiter.sh"), os.path.join(self.root, "go")
+        with open(self.waiter, "w") as f:
+            f.write("#!/bin/bash\nfor i in $(seq 600); do [ -e %s ] && exit 0; sleep 0.2; done\n" % self.go)
+        os.chmod(self.waiter, 0o755)
         LB.stage(REPO, self.doperpowers, OC.DOPERPOWERS_PARTS)
         with open(os.path.join(self.cfg, "settings.json"), "w") as f:
-            json.dump({"permissions": {"allow": [COMPACT]}}, f)
+            json.dump({"permissions": {"allow": [COMPACT, "Bash(%s)" % self.waiter]},
+                       "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "sleep %d" % STOP_SECONDS}]}]}}, f)
+        self.outrunner = os.path.join(self.root, "outrunner")
+        for path, body in ((".claude-plugin/plugin.json", json.dumps({"name": "outrunner", "version": "0.0.1"})),
+                           ("hooks/hooks.json", json.dumps({"modules": ["./outrun.ts"]})),
+                           ("hooks/outrun.ts", OUTRUNNER)):
+            os.makedirs(os.path.dirname(os.path.join(self.outrunner, path)), exist_ok=True)
+            with open(os.path.join(self.outrunner, path), "w") as f:
+                f.write(body)
         with open(self.envfile, "a") as f:
             f.write("export DOPERPOWERS_COMPACT_CONTEXT_FLOOR=100000000\n")
 
@@ -94,71 +136,109 @@ class Race(OC.Context):
         self.prompt("Reply with the single word ready and nothing else.")
         wait_for("the first turn's end", 120, lambda: self.main_turn_ends(0))
 
-        # Typed over the turn, after the compact call: it waits for the compaction.
+        only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
+        for scenario in (self.command, self.alone, self.typed, self.notification, self.desk):
+            if only in (None, scenario.__name__):
+                scenario()
+
+    def command(self):
+        """A slash command waiting at the turn's end."""
+        start = len(self.rows())
+        self.prompt(ASK.replace("Say done.", "Say outrun."))
+        rows = wait_for("the resume prompt's answer", 240, lambda: self.resumed_after(start, "Say outrun."))
+        ran = [i for i, r in enumerate(rows) if r.get("subtype") == "local_command" or "/context" in text_of(r)]
+        found = self.places(rows)
+        self.check("a slash command that outran the compaction leaves it to run once the session is idle",
+                   ran and ran[0] < found["compacted"][0] and not found["told"] and len(found["called"]) == 1,
+                   "the command's rows at %s, %s" % (ran, found))
+
+    def alone(self):
+        """The call ends the turn, with no request after it."""
+        start = len(self.rows())
+        self.prompt(ASK)
+        rows = wait_for("the resume prompt's answer", 240, lambda: self.resumed_after(start))
+        found = self.places(rows)
+        said = [text_of(rows[i]).strip() for i in answers(rows) if found["called"][-1] < i < found["compacted"][0]]
+        self.check("a compact call alone ends its turn with no model request after it, and the conversation compacts",
+                   said == [MADE_UP] and len(found["called"]) == 1 and not found["told"], "after the call: %r, %s" % (said, found))
+
+    def typed(self):
+        """A prompt typed over the turn, after the compact call, waits for the compaction."""
         for n in range(1, ROUNDS + 1):
             start = len(self.rows())
             t1 = time.time()
-            self.prompt(ASK % "write a paragraph of about 150 words on how ocean tides work as your final reply, "
-                               "and call no other tool.")
+            self.prompt(ASK)
             wait_for("the compact call's result", 120, lambda: self.compact_result(t1))
             self.prompt("Reply with the single word queued and nothing else.")
-            wait_for("the turn's end, the queued prompt's and the resume prompt's", 300,
-                     lambda: len(self.main_turn_ends(t1)) >= 3)
-            time.sleep(3)
-            rows = self.after(start)
-            boundary = [i for i, r in enumerate(rows) if is_compaction(r)]
+            rows = wait_for("the turns through the resume prompt's answer", 300, lambda: self.resumed_after(start))
+            found = self.places(rows)
             queued = [i for i, r in enumerate(rows) if r.get("type") == "user" and "single word queued" in text_of(r)]
-            queued_said = [i for i in answers(rows) if text_of(rows[i]).strip().lower().rstrip(".") == "queued"]
-            resumed = [i for i, r in enumerate(rows) if is_ours(r) and "Say done." in text_of(r)]
-            told = [i for i, r in enumerate(rows) if is_ours(r) and "did not run" in text_of(r)]
+            queued_said = self.said(rows, "queued")
             self.check("round %d: a prompt typed over the turn that asked waits: the turn's end compacts, then it is "
                        "answered, then the resume prompt enters and is answered" % n,
-                       boundary and queued and queued_said and resumed and not told
-                       and boundary[0] < queued[-1] < queued_said[0] < resumed[0] and answers(rows)[-1] > resumed[0],
-                       "compaction rows at %s, queued prompt at %s, answered at %s, resume at %s, told %s" % (
-                           boundary, queued, queued_said[:1], resumed[:1], told))
+                       queued and queued_said and not found["told"]
+                       and found["compacted"][0] < queued[-1] < queued_said[0] < found["resumed"][0],
+                       "queued prompt at %s, answered at %s, %s" % (queued, queued_said[:1], found))
 
-        # The human's words through the bridge while the turn runs: the wake
-        # at the turn's end starts before the compaction can.
+    def notification(self):
+        """The engine starts a task notification's turn before the compaction can run."""
         start = len(self.rows())
         t2 = time.time()
-        self.prompt(ASK % "write a paragraph of about 150 words on how rainbows form as your final reply, and "
-                           "call no other tool. If you are later told the compaction did not run, call "
-                           "mcp__doperpowers__compact again the same way.")
+        self.prompt("Run this command with the Bash tool, with run_in_background set to true: %s . Then, in your next "
+                    "step, call mcp__doperpowers__compact, and no other tool beside it, with resume set to exactly: Say "
+                    "done. When you are later told that the command completed, reply with the single word noted and "
+                    "nothing else." % self.waiter)
+        wait_for("the compact call's result", 120, lambda: self.compact_result(t2))
+        time.sleep(1)
+        open(self.go, "w").close()
+        rows = wait_for("the turns through the resume prompt's answer", 300, lambda: self.resumed_after(start))
+        found = self.places(rows)
+        noted = [i for i, r in enumerate(rows) if r.get("type") == "user" and "<task-notification>" in text_of(r)]
+        outrun = noted and found["compacted"] and noted[0] < found["compacted"][0]
+        print("    (the notification %s the compaction)" % ("outran" if outrun else "waited for"), flush=True)
+        self.check("with a task notification waiting, the conversation compacts once, asked for once, and both the "
+                   "notification and the resume prompt enter",
+                   noted and len(found["called"]) == 1 and len(found["ours"]) == 1 and not found["told"]
+                   and len([i for i in found["compacted"] if rows[i].get("subtype") == "compact_boundary"]) == 1
+                   and found["compacted"][0] < found["resumed"][0], "notification at %s, %s" % (noted, found))
+
+    def desk(self):
+        """The human's words through the bridge while the turn ends: the compaction does not swallow them."""
+        start = len(self.rows())
+        t2 = time.time()
+        words = "The project's code name is Heron."
+        self.prompt(ASK)
         wait_for("the compact call's result", 120, lambda: self.compact_result(t2))
         status, body = LB.request(self.endpoint(), "POST", "/command?wait=8000",
-                              {"op": "deliver", "key": {"writer": "live/human", "seq": 1},
-                               "text": "Reply with the single word delivered and nothing else."}, timeout=15)
+                                  {"op": "deliver", "key": {"writer": "live/human", "seq": 1}, "text": words}, timeout=15)
         print("    (deliver: %s %s)" % (status, (body or {}).get("result")), flush=True)
-        wait_for("the turns through the resume prompt's answer", 400, lambda: self.resumed_after(start))
-        time.sleep(3)
-        rows = self.after(start)
-        boundary = [i for i, r in enumerate(rows) if is_compaction(r)]
-        ours = [i for i, r in enumerate(rows) if is_ours(r)]
-        told = [i for i in ours if "did not run" in text_of(rows[i])]
-        calls = [i for i, r in enumerate(rows) if COMPACT in OC.tool_uses(r)]
-        raced = bool(told) or not boundary or (ours and boundary[0] > ours[0])
-        print("    (the wake %s the compaction)" % ("raced ahead of" if raced else "waited for"), flush=True)
-        if raced:
-            self.check("a compaction a waiting prompt's turn kept from running is told: the first prompt of the "
-                       "plugin's after it says it did not run, and hands the resume prompt back",
-                       told and ours[0] == told[0] and "Your resume prompt was: Say done." in text_of(rows[told[0]]),
-                       "plugin prompts %r" % [text_of(rows[i])[:120] for i in ours])
-            self.check("told, the model compacts again, and its resume prompt enters after the compaction",
-                       told and len(calls) >= 2 and boundary and calls[-1] > told[0] and boundary[-1] > calls[-1]
-                       and [i for i in ours if i > boundary[-1] and "Say done." in text_of(rows[i])],
-                       "told at %s, compact calls at %s, compaction rows at %s" % (told[:1], calls, boundary))
-        else:
-            self.check("the wake waited: the compaction ran and the resume prompt followed it",
-                       boundary and [i for i in ours if i > boundary[0] and "Say done." in text_of(rows[i])],
-                       "compaction rows at %s, plugin prompts at %s" % (boundary, ours))
+        rows = wait_for("the turns through the resume prompt's answer", 400, lambda: self.resumed_after(start))
+        found = self.places(rows)
+        sent = [i for i, r in enumerate(rows) if words in json.dumps((r.get("attachment") or {}).get("content") or "")]
+        self.check("a message from the desk is sent to the model word for word, before the compaction or beside the resume prompt",
+                   sent and len(found["called"]) == 1 and len(found["ours"]) == 1 and not found["told"],
+                   "sent at %s, %s" % (sent, found))
 
-    def resumed_after(self, start):
+    def places(self, rows):
+        """Where in `rows` the check's rows stand: compact calls, compactions, this plugin's prompts, notices and resume prompts."""
+        ours = [i for i, r in enumerate(rows) if is_ours(r)]
+        return {"called": [i for i, r in enumerate(rows) if COMPACT in OC.tool_uses(r)],
+                "compacted": [i for i, r in enumerate(rows) if is_compaction(r)],
+                "ours": ours,
+                "told": [i for i in ours if "did not run" in text_of(rows[i])],
+                "resumed": [i for i in ours if "Say done." in text_of(rows[i])]}
+
+    def said(self, rows, word):
+        """The indexes of the model's answers that are `word` alone."""
+        return [i for i in answers(rows) if text_of(rows[i]).strip().lower().rstrip(".") == word]
+
+    def resumed_after(self, start, resume="Say done."):
         """The rows from `start`, once a resume prompt of the plugin's after a compaction has been answered."""
         rows = self.after(start)
         boundary = [i for i, r in enumerate(rows) if is_compaction(r)]
-        resumed = [i for i, r in enumerate(rows) if boundary and i > boundary[-1] and is_ours(r) and "Say done." in text_of(r)]
+        resumed = [i for i, r in enumerate(rows) if boundary and i > boundary[-1] and is_ours(r) and resume in text_of(r)]
         return rows if resumed and any(i > resumed[0] for i in answers(rows)) else None
+
 
 def main():
     live = Race("--keep" in sys.argv[1:])
