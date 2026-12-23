@@ -52,8 +52,8 @@ def norm(text):
     """Output with what differs between two runs of one verb made the same: event refs, ages and times, and
     which deliverer took a say's event (today's own push, or daemon run's pass its poke woke, whose lines are
     sminos.DELIVERED_ELSEWHERE and SETTLED_UNSEEN: a race today's path runs on every call)."""
-    text = re.sub(r": (sent|%s|%s)$" % (re.escape(sminos.DELIVERED_ELSEWHERE),
-                                       re.escape(sminos.SETTLED_UNSEEN).replace("%s", r"\S+")),
+    text = re.sub(r": (sent(?: \(%s\))?|%s)$" % (re.escape(sminos.DELIVERED_ELSEWHERE),
+                                                 re.escape(sminos.SETTLED_UNSEEN).replace("%s", r"\S+")),
                   ": DELIVERED", text, flags=re.M)
     text = re.sub(r"\b[0-9a-f]{8}:\d+\b|\b[\w.-]+/human:\d+\b", "REF", text)
     text = re.sub(r"\(\d+[smhd]\)|\b\d+\.\d+\b", "AGE", text)   # an age, list's (12s) or --json's seconds
