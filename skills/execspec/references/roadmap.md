@@ -11,8 +11,7 @@ results, rejections, measurements, reasoning, engineering opportunities for the
 root goal) in linked ledgers under
 `docs/doperpowers/ledgers/`, split however fits the work. Binding architecture
 keeps a `## Design` section (or links to its spec); items whose design settles
-can graduate into their own spec or `doperpowers:decomposing`. When parallel
-work outgrows one agent, see [orchestrating-teams.md](orchestrating-teams.md).
+can graduate into their own spec or `doperpowers:decomposing`.
 
 ## Patterns
 

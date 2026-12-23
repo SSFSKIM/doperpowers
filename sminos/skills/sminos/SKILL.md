@@ -48,7 +48,7 @@ than working around it.
 
 | Verb | For |
 |---|---|
-| `channel create\|add\|remove\|show` | a cross-project channel: its roster, pending adds on other machines, machine pool; adding wakes no one, and a channel is never `join`ed |
+| `channel create\|add\|remove\|show` | a cross-project channel: its roster, pending adds on other machines, machine pool; adding wakes no one, a channel is never `join`ed, and `create` requires a thread (a non-thread session reuses one or has a spawned peer create it) |
 | `join <project>` / `join --cwd` | once, when your launch directory files you in the wrong project; visiting another repository is not a reason |
 | `watch`, `steer`, `interrupt`, `stop`, `model`, `compact` | another session on this machine: its live stream, redirecting a busy turn (`MessageAgent` waits for its next tool round), stopping a turn or one background task, its next model, compacting it |
 | `decide`, `answer` | settle a permission prompt or question a waiting session raised (`watch` shows the request id) |

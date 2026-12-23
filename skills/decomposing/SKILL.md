@@ -243,10 +243,10 @@ here with thin or absent Design sections.
 6. **Board (optional)** — register tickets (`task:tickets`) pointing at this
    composite path + child id for work that outlives sessions (especially
    deferred items).
-7. **Dispatch and tend** — dispatch children by grain (run
-   substantial multi-track children, such as `decomposing` subsystems, as
-   persistent peer threads:
-   [../execspec/references/orchestrating-teams.md](../execspec/references/orchestrating-teams.md));
+7. **Dispatch and tend** — dispatch children by grain (give
+   substantial multi-track children, such as `decomposing` subsystems, a
+   persistent peer thread via `SpawnThread` against their contracts and
+   acceptance, and retire finished tracks with `StopThread` `mode: "retire"`);
    update the Tracking Map as children land, cutting a landed child's section
    to its heading, its PR and whatever still binds later work (git keeps the
    rest, and every later child reads this document); and rewrite Design or Cross-Child Contracts only when a
