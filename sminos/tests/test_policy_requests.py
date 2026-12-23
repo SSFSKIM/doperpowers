@@ -1508,8 +1508,9 @@ class RelayedOnRl10(unittest.TestCase):
                 wire.lost += data
                 raise BrokenPipeError("the endpoint's socket is gone")
             near.write(data)
-        link = self.uplink.Link(self.cred, {self.pid: self.hublog.HubLog(self.project, self.cred)},
-                                reqs=reqs, rpcs=rpcs, transport=mock.Mock(number=generation))
+        import fed_link
+        link = fed_link.link(self.cred, {self.pid: self.hublog.HubLog(self.project, self.cred)},
+                             reqs=reqs, rpcs=rpcs, transport=mock.Mock(number=generation))
         link.bridged = lambda pids: {self.sid: self.pid} if self.pid in pids else {}
         items = queue.Queue()
         link.generation = generation

@@ -97,7 +97,7 @@ export function describeCompact(): string {
     'no state restated in the arguments.',
     '',
     'How: the last tool call of the turn, alone, after pending results have',
-    'arrived; then end your turn.',
+    'arrived. It ends the turn, so anything the person should read comes before it.',
   ].join('\n')
 }
 
@@ -116,7 +116,7 @@ export function compactGuidance(threshold: number | undefined, gate: ContextGate
   return [
     'mcp__doperpowers__compact compacts your own context (main conversation only; subagents and forks cannot).',
     '',
-    `The harness compacts on its own ${own}, a backstop rather than the plan. When you face a moment you think is the right time to compact, compact with mcp__doperpowers__compact (alone, then end your turn), unasked and mid-turn included.`,
+    `The harness compacts on its own ${own}, a backstop rather than the plan. When you face a moment you think is the right time to compact, compact with mcp__doperpowers__compact (alone; the call ends your turn), unasked and mid-turn included.`,
     `From ${n(gate.floor)} tokens on you see your context's size ${cadence}, as a line like ${example}: a reading, not a request; it needs no reply.`,
     '',
     'A right time is a clean checkpoint your summary can carry the work across. Under ~300k, compact once the work at hand is done or little of substance remains; from 300k on, at any reasonable checkpoint.',
@@ -153,7 +153,8 @@ export function withGuidance(text: string, guidance: string): string {
 }
 
 /**
- * The compact tool's result: what happens next, so the model ends its turn
+ * The compact tool's result, which the model reads only where the turn goes
+ * on after the call (`endsOnCompact`): what happens next, so it ends its turn
  * instead of waiting.
  */
 export function scheduledText(request: CompactRequest): string {
@@ -164,28 +165,34 @@ export function scheduledText(request: CompactRequest): string {
 }
 
 /**
- * Why a compaction did not run, as the model reads it. The engine starts
+ * Whether a refused compaction only lost its place: the engine starts
  * whatever waits in its queue (a message, a notification, a command) the
- * moment a turn ends, before the turn's turn.complete hooks run, and a
- * compaction called from one then finds that turn begun (2.1.310); the
- * engine's own words for it are advice to the hook's author.
+ * moment a turn ends, before that turn's turn.complete hooks run, and a
+ * compaction called from one then finds that turn begun (2.1.356: "a turn is
+ * in flight", "an external turn is driving the conversation", "a newer turn
+ * began before the compaction could be applied"). The request then stands.
  */
+export function isOutrun(why: string): boolean {
+  return /\bturn is (running|in flight|driving)\b|\bnewer turn began\b/.test(why)
+}
+
+/** Why a compaction did not run, as the model reads it: the engine's words without the call they answered. */
 export function notRunReason(why: string): string {
-  if (/a turn is (running|in flight)/.test(why)) {
-    return 'a prompt that was waiting (a message, a notification or a command) started its turn first'
-  }
   return why.replace(/^[^:]+: \$\.session\.compact: /, '')
 }
 
 /**
- * What enters in the resume prompt's place when the compaction did not run:
- * the model ended its turn to be compacted, so it is told the conversation
- * is whole and handed its request back, to compact again or go on.
+ * What enters in the resume prompt's place when the compaction was skipped or
+ * failed: the model ended its turn to be compacted, so it is told the
+ * conversation is whole and handed its request back, to compact again or go
+ * on. Never for one that was outrun: the notice would itself wait in the
+ * queue, and outrun the next compaction the model asked for (31 of the 94
+ * outrun on the MacBook, 2026-11-09 → 12-23, up to seven in a row).
  */
 export function notRunText(request: CompactRequest, why: string): string {
   return [
     `The compaction you asked for did not run: ${notRunReason(why)}. Nothing was summarized; the conversation is whole.`,
-    'If this is still a checkpoint, compact again (mcp__doperpowers__compact, alone, then end your turn); otherwise go on from where you were.',
+    'If this is still a checkpoint, compact again (mcp__doperpowers__compact, alone); otherwise go on from where you were.',
     ...(request.instructions === undefined ? [] : [`Your instructions were: ${request.instructions}`]),
     ...(request.resume === RESUME_DEFAULT ? [] : [`Your resume prompt was: ${request.resume}`]),
   ].join('\n')
@@ -193,21 +200,72 @@ export function notRunText(request: CompactRequest, why: string): string {
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+/** The response made up in place of the model's after a compact call: the turn's last row. */
+export const COMPACTING = 'Compacting.'
+
+/** How often a request still owed is tried while no main turn runs. */
+export const RETRY_MS = 5_000
+
+/** What the main loop kept since its last step began, for whether its next request is worth making. */
+type Since = { isAsked: boolean; isOther: boolean }
+
+const fresh = (): Since => ({ isAsked: false, isOther: false })
+
+type Row = { role?: string; name?: string; content: readonly { type: string; name?: unknown; is_error?: unknown }[] }
+
 /**
- * The request the compact tool took this turn, spent at the turn's end; the
- * context line's gate, read once from the environment; the mark the last
- * line stood for; and the hold on prompts the person types over a turn that
+ * One kept main-loop row taken into `since`. Other than the compact call and
+ * its answer, what counts is what the model has yet to answer: another
+ * tool's call, a refused compact, a prompt delivered into the turn, a hook's
+ * or a plugin's words. The engine's own attachments (a style reminder, a
+ * date, a task reminder) do not: the summary is written with them in view.
+ * `queue` is a record of what waits outside the conversation.
+ */
+export function note(since: Since, door: string, row: Row): Since {
+  if (row.role === undefined || row.content.length === 0 || door === 'queue') {
+    return since
+  }
+  if (door === 'response') {
+    const calls = row.content.filter((block) => block.type === 'tool_use')
+    return { isAsked: since.isAsked || calls.some((call) => call.name === COMPACT), isOther: since.isOther || calls.some((call) => call.name !== COMPACT) }
+  }
+  if (door === 'tool-result') {
+    return { ...since, isOther: since.isOther || row.content.some((block) => block.is_error === true) }
+  }
+  return door === 'attachment' && row.name !== 'queued_command' ? since : { ...since, isOther: true }
+}
+
+/** Whether the main loop's step after `since`, its rows since the last one began, would carry the model nothing but its compact call's answer. */
+export const endsOnCompact = (since: Since) => since.isAsked && !since.isOther
+
+/**
+ * The request the compact tool took, owed from the call until its resume
+ * prompt or what tells it failed is submitted, or it is dropped (`isMet`:
+ * another compaction stood, the person's or the harness's own, and the resume
+ * prompt is what is left), and whether one is being made; the main turn
+ * that runs; the main loop's rows since its last step began; the context
+ * line's gate, read once from the environment, and the mark the last line
+ * stood for; and the hold on prompts the person types over a turn that
  * called compact, from the call until the compaction's outcome or the
  * request's drop.
  */
-let pending: CompactRequest | undefined
+let owed: (CompactRequest & { isMet?: true }) | undefined
+let isCompacting = false
+let mainTurn: string | undefined
+let since = fresh()
 let gate: ContextGate | undefined
 let lastMark = 0
 let held: { released: Promise<void>; release: () => void } | undefined
 
+/** Whether a compaction the model asked for is still to come: a plugin reload in between would forget it. */
+export const isCompactOwed = () => owed !== undefined
+
 /** Forgets all of it; for tests, which share this module. */
 export function resetCompact() {
-  pending = undefined
+  owed = undefined
+  isCompacting = false
+  mainTurn = undefined
+  since = fresh()
   gate = undefined
   lastMark = 0
   held = undefined
@@ -307,53 +365,41 @@ export async function compactStart($: EngineInterface, _: SessionStartInput) {
 }
 
 /**
- * Turn start: a request still pending is stale (its turn ended by an
- * interruption or an error, not by the model's answer) and is dropped, so a
- * turn the person starts is not compacted behind them, and the person's
- * prompts it held go. A subagent's turn start (it carries the agentId) is
- * not the main conversation's and passes.
+ * Turn start: the main turn that runs, and the person's prompts held over the
+ * one before it go. A request still owed stands: this turn started ahead of
+ * its compaction, which runs at this one's end. A subagent's turn start (it
+ * carries the agentId) is not the main conversation's and passes.
  */
-export function compactTurnStart(e: { agentId?: string }) {
+export function compactTurnStart(e: { turnId: string; agentId?: string }) {
   if (e.agentId !== undefined) {
     return
   }
-  pending = undefined
+  mainTurn = e.turnId
   release()
 }
 
 /**
- * The end of a turn the model answered: the compaction it asked for, the
- * first moment after the turn is released (the engine compacts only between
- * turns), then the `resume` prompt, or where the compaction did not run (a
- * waiting prompt's turn began first, a hook skipped it, it failed) what
- * tells the model so; one or the other is submitted, so a session nobody
- * watches never stalls on a turn the model ended to be compacted. The
- * person's prompts held over the turn go once
- * the compaction's outcome is in. A main turn that ended otherwise
- * (interrupted, refused, an error) drops its request and lets them go. A
- * subagent's turn ends are not the main conversation's and pass.
+ * The compaction owed, if any, then the `resume` prompt, or where it was
+ * skipped or failed what tells the model so; one or the other is submitted,
+ * so a session nobody watches never stalls on a turn the model ended to be
+ * compacted. Outrun by a waiting prompt's turn, the request stays owed, for
+ * that turn's end. The person's prompts held over the turn go once the
+ * outcome is in.
  */
-export async function compactTurnComplete($: EngineInterface, e: TurnCompleteInput) {
-  if (e.agentId !== undefined) {
+export async function compactOwed($: EngineInterface) {
+  const request = owed
+  if (request === undefined || isCompacting) {
     return
   }
-  if (e.reason !== 'answer') {
-    pending = undefined
-    release()
-    return
-  }
-  if (pending === undefined) {
-    return
-  }
-  const request = pending
-  pending = undefined
+  isCompacting = true
   let notRun: string | undefined
   try {
-    const outcome = await $.session.compact(request.instructions === undefined ? {} : { instructions: request.instructions })
-    if (outcome.skip !== undefined) {
-      notRun = outcome.skip
-      $.ui.toast(`compact: not compacted · ${outcome.skip}`)
-    } else {
+    if (request.isMet !== true) {
+      notRun = (await $.session.compact(request.instructions === undefined ? {} : { instructions: request.instructions })).skip
+    }
+    if (notRun !== undefined) {
+      $.ui.toast(`compact: not compacted · ${notRun}`)
+    } else if (request.isMet !== true) {
       // Its rows reach the bridge (the sminos plugin's) through its own
       // session.compact hook, as the person's /compact does: the re-entry
       // rule skips only this plugin's hooks.
@@ -361,11 +407,21 @@ export async function compactTurnComplete($: EngineInterface, e: TurnCompleteInp
     }
   } catch (error) {
     notRun = message(error)
-    $.ui.toast(`compact: ${message(error)}`)
-    $.ui.log(`compact: the compaction failed: ${message(error)}`)
+    if (isOutrun(notRun)) {
+      $.ui.log(`compact: another turn started first; the compaction waits for its end · ${notRun}`, { to: 'debug' })
+      return
+    }
+    $.ui.toast(`compact: ${notRun}`)
+    $.ui.log(`compact: the compaction failed: ${notRun}`)
   } finally {
+    isCompacting = false
     release()
   }
+  // Dropped meanwhile: the conversation it was asked in is gone.
+  if (owed === undefined) {
+    return
+  }
+  owed = undefined
   void $.prompt
     .submit({ text: notRun === undefined ? request.resume : notRunText(request, notRun) })
     .then((entered) => {
@@ -377,15 +433,55 @@ export async function compactTurnComplete($: EngineInterface, e: TurnCompleteInp
 }
 
 /**
- * Registers the tool and serves it. `compact` takes the request and answers
- * at once that the compaction runs when the turn ends, so the model ends its
- * turn. The session, turn and prompt events are taken with a matcher, since
+ * The end of a main turn: the compaction owed, the first moment after the
+ * turn is released (the engine compacts only between turns). An error or a
+ * refusal is an end like any other: it may be that of a turn that came first,
+ * and the request lost with it would leave the work the model ended its turn
+ * to go on with waiting for nobody. An interruption drops the request, so a
+ * turn the person starts next is not compacted behind them, and lets the
+ * prompts it held go. A subagent's turn ends are not the main
+ * conversation's and pass.
+ */
+export async function compactTurnComplete($: EngineInterface, e: TurnCompleteInput) {
+  if (e.agentId !== undefined) {
+    return
+  }
+  // The next turn may have started before this one's hooks ran.
+  if (mainTurn === e.turnId) {
+    mainTurn = undefined
+  }
+  if (e.reason === 'aborted') {
+    owed = undefined
+    release()
+    return
+  }
+  await compactOwed($)
+}
+
+/**
+ * Registers the tool and serves it. `compact` takes the request, answers at
+ * once that the compaction runs when the turn ends, and the turn ends there:
+ * the main loop's next step is answered here with a made-up response
+ * (`COMPACTING`), without `next` and so without a request (the message tool's
+ * way for a final message, to-human's `message.tsx`). Asked, the model wrote
+ * a closing line over the whole context, 8 s at the median, and what arrived
+ * meanwhile outran the compaction. Where that step carries anything else for
+ * the model (`note`), the request goes. The session, turn and prompt events are taken with a matcher, since
  * the other mods register them too and an event is registered without one
  * once per module.
  */
 export function registerCompact(on: On) {
   on('session.start', { isInteractive: true }, async ($, e, next) => {
+    owed = undefined
     await compactStart($, e)
+    // What outran a compaction may be no turn, with no end to try again at (a
+    // slash command run from the queue), so a request still owed is also tried
+    // while none runs.
+    $.clock.every(RETRY_MS, () => {
+      if (mainTurn === undefined) {
+        void compactOwed($)
+      }
+    })
     return next(e)
   })
 
@@ -394,9 +490,26 @@ export function registerCompact(on: On) {
     const result = await next(e)
     if (e.agentId === undefined && e.trigger !== 'precompute' && result.skip === undefined) {
       compacted()
+      // The person's /compact or the harness's own: the resume prompt is still to come.
+      if (owed !== undefined) {
+        owed = { ...owed, isMet: true }
+      }
     }
     return result
   })
+
+  // Another conversation in this one's place (/clear, /resume, a rewind): the
+  // request was the old one's.
+  on('session.load', async (_, e, next) => {
+    const result = await next(e)
+    if (result.skip === undefined) {
+      owed = undefined
+      mainTurn = undefined
+      since = fresh()
+      release()
+    }
+    return result
+  }).catch((_, e, next) => next(e))
 
   on('turn.start', (_, e, next) => {
     compactTurnStart(e)
@@ -411,8 +524,19 @@ export function registerCompact(on: On) {
   // then would wait for a request after that prompt's first, or land after a
   // compaction made in between.
   on('turn.step', { turnId: /./ }, async function* ($, e, next) {
+    if (e.agentId === undefined) {
+      const before = since
+      since = fresh()
+      // Never a turn's first step, which answers the prompt that began it.
+      if (e.index > 0 && owed !== undefined && endsOnCompact(before)) {
+        yield { kind: 'text', index: 0, text: COMPACTING }
+        yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+        return { turnId: e.turnId, index: e.index, answer: COMPACTING, toolUses: [], stopReason: 'end_turn', usage: null }
+      }
+    }
     const answered = yield* next(e)
-    if (e.agentId === undefined && answered.toolUses.length > 0 && answered.usage !== null) {
+    // Nor beside a compact call, whose turn makes no further request.
+    if (e.agentId === undefined && answered.toolUses.length > 0 && answered.usage !== null && !answered.toolUses.some((use) => use.name === COMPACT)) {
       try {
         const line = await dueLine($, inputOf(answered.usage))
         if (line !== undefined) {
@@ -426,6 +550,14 @@ export function registerCompact(on: On) {
       }
     }
     return answered
+  })
+
+  on('session.append', { door: /./ }, async (_, e, next) => {
+    const result = await next(e)
+    if (e.agentId === undefined && result.deny === undefined) {
+      since = note(since, e.door, result.message)
+    }
+    return result
   })
 
   // After core closed the turn, whatever it ended in (a turn's reason is
@@ -445,7 +577,7 @@ export function registerCompact(on: On) {
   // The wait is the hook's own time, so it lasts no longer than the hook's
   // budget allows (HookBudget.ms) and then passes the prompt on itself: one
   // sent that long before the turn's end may begin its turn first, and the
-  // model is then told the compaction did not run. One sent while no turn
+  // compaction then waits for that turn's end. One sent while no turn
   // runs (no turnId) has already taken the session for its turn when it
   // reaches this hook (the engine reserves it first), so holding it would
   // only stall it.
@@ -499,8 +631,8 @@ export function registerCompact(on: On) {
     if (e.agentId !== undefined) {
       return { deny: 'compact is for the main conversation; a subagent cannot compact its own context.' }
     }
-    pending = readRequest(e)
+    owed = readRequest(e)
     hold()
-    return { result: scheduledText(pending) }
+    return { result: scheduledText(owed) }
   })
 }

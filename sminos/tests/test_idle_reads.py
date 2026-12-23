@@ -50,6 +50,7 @@ import sminos  # noqa: E402
 import sminos_hublog as hublog  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 from rl10_identity import write_identity  # noqa: E402
 
 S1 = "6f000001-0000-4000-8000-0000000000f1"
@@ -143,7 +144,7 @@ class Machine(unittest.TestCase):
 
     def link(self):
         cred = {"org": "org-1", "hub": "http://127.0.0.1:9", "machine": "testhost", "key": None}
-        link = uplink.Link(cred, {}, transport=mock.Mock(number=1))
+        link = fed_link.link(cred, {})
         self.addCleanup(link.close)
         link.generation = 1
         link.log_lane = link.session_lane = Lane()
@@ -189,7 +190,9 @@ class UplinkState(Machine):
     def test_one_pass_reads_it_once(self):
         """The draw's dead and voided, and the host pass's cursor: one read.
         A write's continuation, which reads it to change it, runs between
-        ticks (the lane's ("sent", thens)), not in the pass."""
+        reacts (the lane's ("sent", thens)), not in the pass; the window's
+        look after the draw (owes_upload) asks it again, a stat while it
+        holds still."""
         link = self.link()
         link.log_lane = link.session_lane = Lane(run_thens=False)
         sminos.log_append(self.p, self.w, "say", to=[], text="one")
@@ -197,12 +200,13 @@ class UplinkState(Machine):
                        store=sminos.HOST_STORE)   # the cursor is at 1
         self.hl.on_have({"have": {}})
         self.hl.notices_owed = False
-        with mock.patch.object(self.hl, "state", wraps=self.hl.state) as state:
-            link.upload_pass(self.hl, None)
+        calls = Calls()
+        with calls.counting():
+            link.upload_pass(self.hl)
         kinds = [f.get("t") for f in link.log_lane.sent]
         self.assertIn("events", kinds, "a fresh draw uploaded")
         self.assertIn("session", kinds, "and the host pass sent")
-        self.assertEqual(state.call_count, 1)
+        self.assertLessEqual(len(calls.of("open", self.path)), 1, "read once in the pass")
 
     def test_a_save_and_an_outside_rename_are_seen_at_the_next_read(self):
         self.assertEqual(self.hl.host_sent(), {self.w: 1})
@@ -305,6 +309,37 @@ def old_last_project(session):
         dest = str(best[1].get("project") or "")
         return sminos.known_project(dest) if dest and sminos.valid_name(dest) else None
     return best[0] if best is not None else None
+
+
+def old_registered_roots():
+    """_registered_at's roots as the read before M7 made them: every registration globbed and parsed."""
+    import glob
+    roots = {}
+    for path in sorted(glob.glob(os.path.join(glob.escape(sminos.projects_root()), "*", "project.json"))):
+        pid = os.path.basename(os.path.dirname(path))
+        roots.setdefault(str(sminos.registration(pid).get("root") or ""), []).append(pid)
+    return roots
+
+
+def old_org_directory():
+    """sminos.org_directory as the read before M7 made it: daemon/org.json parsed and walked at every call."""
+    try:
+        d = sminos.json_at(sminos.org_path())
+    except (OSError, ValueError):
+        return None
+    if not (isinstance(d, dict) and isinstance(d.get("projects"), list) and isinstance(d.get("machines"), list)):
+        return None
+    projects = [p for p in d["projects"] if isinstance(p, dict) and isinstance(p.get("id"), str)]
+    machines = [m for m in d["machines"] if isinstance(m, dict) and isinstance(m.get("name"), str)]
+    retired = {m["name"] for m in machines if m.get("retired") is True}
+    retired |= {str(p.get("machine") or p.get("name") or "") for p in projects
+                if p.get("kind") == "machine" and p.get("retired") is True and not sminos.is_channel_id(p["id"])}
+    by_id = {}
+    for p in projects:
+        by_id.setdefault(p["id"], p)
+    return {"projects": projects, "machines": machines, "at": str(d.get("at") or ""),
+            "retired": frozenset(n.lower() for n in retired if n), "locations": sminos._stated(d.get("locations")),
+            "declared": sminos._declared(d.get("locations")), "by_id": by_id}
 
 
 class Recorded(Machine):
@@ -439,17 +474,13 @@ class Holders(Machine):
 
     def answers(self, sessions):
         """(the answers, the log directories this generation listed), each checked against the read before M7
-        (SMINOS_GUESS_SCAN=1) and the 1.46.0 reference."""
+        (old_recorded_project: every registration globbed, every own file read whole)."""
         sminos.forget_caches()
         calls = Calls()
         with calls.counting():
             got = {s: sminos.recorded_project(s) for s in sessions}
-        with mock.patch.dict(os.environ, SMINOS_GUESS_SCAN="1"):
-            sminos.forget_caches()
-            scanned = {s: sminos.recorded_project(s) for s in sessions}
         sminos.forget_caches()
         reference = {s: old_recorded_project(s) for s in sessions}
-        self.assertEqual(got, scanned)
         self.assertEqual(got, reference)
         return got, self.log_listings(calls)
 
@@ -575,9 +606,9 @@ class Holders(Machine):
         def answers():
             sminos.forget_caches()
             got = ([sminos.registered_guess(d) for d in asked], [sminos._registered_at(r) for r in roots + [""]])
-            with mock.patch.dict(os.environ, SMINOS_GUESS_SCAN="1"):
-                sminos.forget_caches()
-                old = ([sminos.registered_guess(d) for d in asked], [sminos._registered_at(r) for r in roots + [""]])
+            sminos.forget_caches()
+            sminos._ROOTS.append(old_registered_roots())   # the generation's roots as the read before M7 made them
+            old = ([sminos.registered_guess(d) for d in asked], [sminos._registered_at(r) for r in roots + [""]])
             self.assertEqual(got, old)
         for pid in pids:
             register(pid)
@@ -603,7 +634,7 @@ class Holders(Machine):
     def test_what_a_failed_or_raced_read_found_is_kept_for_no_later_generation(self):
         """The branch review's cases: a log directory moved aside while it was listed, or another standing at
         its path then, is listed again at the next generation; a registration whose read failed after its stat is
-        read again; the lever's read lists by the path alone, as before (a stat that fails is no unlisted log)."""
+        read again; a log whose stat fails is listed by its descriptor, never taken for one that cannot be listed."""
         import errno
         p0, other = self.project("r0"), self.project("r1")
         joined = {"ts": "2026-11-01T00:00:01.000Z", "seq": 1, "kind": "joined", "session": S1}
@@ -648,9 +679,8 @@ class Holders(Machine):
         sminos.forget_caches()
         self.assertEqual(sminos._registered_at("/somewhere"), [p0.id], "and read again at the next generation")
         real_stat = os.stat
-        with mock.patch.dict(os.environ, SMINOS_GUESS_SCAN="1"), \
-                mock.patch("os.stat", lambda path, *a, **kw: (_ for _ in ()).throw(OSError(errno.EIO, "x"))
-                           if path == d else real_stat(path, *a, **kw)):
+        with mock.patch("os.stat", lambda path, *a, **kw: (_ for _ in ()).throw(OSError(errno.EIO, "x"))
+                        if path == d else real_stat(path, *a, **kw)):
             sminos.forget_caches()
             self.assertEqual(sminos._log_listed(os.path.basename(home)), (frozenset(["testhost.%s.jsonl" % S1]),
                                                                           frozenset()))
@@ -721,10 +751,9 @@ class OrgKept(Machine):
     def answers(self, ids):
         sminos.forget_caches()
         got = (sminos.org_directory(), [sminos.org_entry(pid) for pid in ids])
-        with mock.patch.dict(os.environ, SMINOS_ORG_REREAD="1"):
-            sminos.forget_caches()
-            d = sminos.org_directory()
-            old = (d, [next((p for p in d["projects"] if p["id"] == pid), None) if d else None for pid in ids])
+        sminos.forget_caches()
+        d = old_org_directory()
+        old = (d, [next((p for p in d["projects"] if p["id"] == pid), None) if d else None for pid in ids])
         self.assertEqual(got, old)
         return got
 
@@ -1192,7 +1221,7 @@ class WriterNames(Machine):
             self.assertLessEqual(len(sminos._WRITER_SESSION), 3)
         self.assertEqual(sminos.stream_of(None), (None, None))
 
-    def test_a_hot_look_reads_no_name_again(self):
+    def test_a_look_again_reads_no_name_again(self):
         p = self.project("work")
         for sid in (S1, S2, S3, S4):
             self.write_lines(p, "testhost/" + sid, [{"seq": 1, "kind": "say", "ts": "2026-11-12T00:00:00.000Z"}])
@@ -1201,13 +1230,10 @@ class WriterNames(Machine):
         hl = hublog.HubLog(p, {"key": None, "machine": "testhost"})
         whole = hl.writers(own=True)
         self.assertEqual(len(whole), 4)
-        with mock.patch.object(hl, "hot", wraps=hl.hot) as hot:
-            hl.writers(own=True, live=set())
-        self.assertEqual(hot.call_count, 4, "a hot look, its listing kept")
         stream_re = mock.Mock(wraps=sminos.STREAM_RE)
         uuid_re = mock.Mock(wraps=sminos.UUID_RE)
         with mock.patch.object(sminos, "STREAM_RE", stream_re), mock.patch.object(sminos, "UUID_RE", uuid_re):
-            got = [hl.writers(own=True, live=set()) for _ in range(3)]
+            got = [hl.writers(own=True) for _ in range(3)]
         self.assertEqual(got, [whole] * 3)
         self.assertEqual((stream_re.fullmatch.call_count, uuid_re.fullmatch.call_count), (0, 0))
 
@@ -1247,12 +1273,14 @@ class BridgeAnswers(Machine):
         self.assertEqual(got, [False, False])
         self.assertEqual(calls.of("stat"), [], "the listing stands for the stats")
         self.settled(bridges, S1)
-        begun = bridges.probes
+        begun, subs = bridges.probes, bridges.figures["subscriptions"]
         bridges.answers(S1, 1.0, plane.bridge_socks())
         self.assertEqual(bridges.probes, begun, "the same socket, probed within BRIDGE_RECHECK: not again")
         self.socket_file(S1)
         bridges.answers(S1, 1.0, plane.bridge_socks())
-        self.assertEqual(bridges.probes, begun + 1, "a replaced socket: probed at the next listing")
+        # Its status line asked for too (a subscription is numbered among the probes, Bridges).
+        self.assertEqual(bridges.figures["subscriptions"], subs + 1, "a replaced socket: followed again")
+        self.assertEqual(bridges.probes, begun + 2, "and probed at the next listing")
         self.settled(bridges, S1)
         os.unlink(path)
         self.assertFalse(bridges.answers(S1, 2.0, plane.bridge_socks()))

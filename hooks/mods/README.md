@@ -212,25 +212,56 @@ The engine compacts only between turns (`$.session.compact` is refused while
 a turn runs), so the tool defers: its handler keeps the request
 (`instructions`, what this checkpoint's summary should keep or drop beyond
 the standard summary; `resume`, the prompt to receive after the reset) and
-answers at once that the compaction runs when the turn ends, so the model
-ends its turn. At the `turn.complete` of a main-conversation turn the model
-answered (`reason: "answer"`) the module calls `$.session.compact` (the
+answers at once that the compaction runs when the turn ends. The call ends
+the turn itself: the main loop's next `turn.step` is answered by a made-up
+response (`Compacting.`) with no model request, as to-human's final message
+is, unless that step carries the model something it has yet to answer
+(another tool's call beside it, a refused call, a prompt or a hook's words
+delivered meanwhile: `note`), in which case the request goes and the model
+ends the turn. At the `turn.complete` of a main-conversation turn
+that was not interrupted the module calls `$.session.compact` (the
 `/compact` path, trigger `plugin`: one model call over the live conversation
 with the summary request appended, so the model that chose to compact
 writes the summary; the `PreCompact` shell hook's `compact-instructions.md`
 merges in) and then submits `resume` through `$.prompt.submit`. Where the
-compaction did not run (a `{ skip }`, a failure; each is toasted) it submits
-instead what says so, naming why and handing back the `instructions` and
-`resume` the model wrote, so the model compacts again or goes on rather than
-resuming from a summary that does not exist. Either way a session nobody
-watches never stalls on a turn the model ended to be compacted. The common
-reason is a race the module cannot win: the engine starts whatever waits in
-its queue (a peer's message, the human's words through the bridge, a task
-notification, the reload's `/reload-plugins`) the moment a turn ends, before
-that turn's `turn.complete` hooks run, so `$.session.compact` finds that
-turn begun ("a turn is in flight", 2.1.310). A prompt the person types over
-the turn after the call is the one the module holds back: its
-`prompt.submit` hook (origin `composer`, carrying the running turn's
+compaction was skipped or failed (each is toasted) it submits instead what
+says so, naming why and handing back the `instructions` and `resume` the
+model wrote, so the model compacts again or goes on rather than resuming
+from a summary that does not exist. Either way a session nobody watches
+never stalls on a turn the model ended to be compacted.
+
+A compaction can also be outrun, a race the module cannot rule out: the engine
+starts whatever waits in its queue (a peer's message, a task notification, a
+slash command) as a turn ends, often before that turn's `turn.complete`
+hooks run, and `$.session.compact` then finds the next turn begun ("a turn is in flight", 2.1.356). The request then
+stays owed and is tried at that turn's end, and so on until none waits;
+while no main turn runs it is also tried every 5 s, since what outran it may
+have no end to try at (a slash command). Nothing is queued or shown for it. A
+row a plugin appends after the turn's last request (the human's words from
+the desk, through the bridge) outruns nothing: the engine holds it through
+the compaction and sends it beside the resume prompt (2.1.356).
+
+An interruption drops the request, as does another conversation in this one's
+place (`session.load`: `/clear`, `/resume`, a rewind); a turn that ends in an
+API error does not. A compact call in the turn that came first replaces it,
+and another compaction of the conversation (the person's `/compact`, the
+harness's own) leaves only its `resume` to submit. The reload mod holds a
+reload while a request is owed, which the reloaded module would not know of.
+
+Through 7.268.1 the model answered once more after the call (8 s at the
+median, 22 s at p90, over the whole context), and an outrun compaction was
+told to it in a prompt of the plugin's. On the MacBook, 2026-11-09 → 12-23,
+94 of some 1,100 compactions asked for were outrun, 36 on 12-22 alone: 48 by
+a peer's message and 9 by a task notification, nearly all of which arrived
+in that closing request; 31 by the notice of the one before, itself waiting in the
+queue when the model compacted again (up to seven in a row); 4 by the reload
+mod's `/reload-plugins`, whose record of a running turn an outrun turn's end
+had cleared. Told, the model asked again within a minute in 93 of 111 cases
+and later in all but two of the rest, so the request standing is what it
+wants. The scripts are in `~/.local/share/compact-notrun/` there.
+
+A prompt the person types over the turn after the call is held back: the
+module's `prompt.submit` hook (origin `composer`, carrying the running turn's
 `turnId`) waits for the compaction's outcome before passing it on, and a
 prompt still being screened at the head of the queue keeps the engine from
 draining it, so the compaction runs first and the prompt is answered on the
@@ -239,17 +270,15 @@ turn's start, lets it go. The wait is the hook's own time, which the engine
 bounds (`HookBudget.ms`, 10 s; past it the hook is gone and its prompt
 passed on anyway), so the hook passes the prompt on itself just short of
 that (`HOLD_SPARE_MS`): a prompt sent longer than that before the turn ends
-can still begin its turn first, and the model is then told (live check
-`tests/mods/live-compact-race-check.py`; the budget under the engine's own
-dispatcher, `tests/mods/compact-hold.test.ts`). A
-request left by a turn that ended otherwise (an interruption, an API error)
-is dropped at the next `turn.start`, so a turn the person starts is not
-compacted behind them. Nothing is aborted: background shells, monitors, MCP
-servers and subagents run on through a compaction, and their notifications
-arrive in the turn after (a `$.turn.abort` variant was rejected: it
-kills Monitors, whose shell runner gets no `caller` and so does not spare
-`turn-abort`). The tool's description says what a call does
-and how to make one (last and alone, then end the turn); the guidance on
+can still begin its turn first, and the compaction waits for its end (live
+check `tests/mods/live-compact-race-check.py`; the budget under the engine's
+own dispatcher, `tests/mods/compact-hold.test.ts`). The other senders cannot
+be held so: their `prompt.submit` runs as their turn begins. Nothing is
+aborted: background shells, monitors, MCP servers and subagents run on
+through a compaction, and their notifications arrive in the turn after (a
+`$.turn.abort` variant was rejected: it kills Monitors, whose shell runner
+gets no `caller` and so does not spare `turn-abort`). The tool's description
+says what a call does and how to make one (last and alone); the guidance on
 when rides the plugin's MCP server instructions (below).
 
 The context line comes two ways, both of them rows the model reads with
@@ -367,8 +396,10 @@ and both tests' outputs are in `~/.local/share/compact-audit/` on the
 MacBook; rerun them after about 50 compactions on the new text.
 Appeal is deferred too. Its answer is a line.
 
-Known limits: a model that keeps working after the tool answered is
-compacted at whatever answered turn end comes; the `resume` prompt enters
+Known limits: an outrun compaction runs at the end of the turn that came
+first, whoever began it and whatever it did, unless it is interrupted; a model
+that calls the tool beside another and keeps working is compacted at whatever
+turn end comes, unless it is interrupted; the `resume` prompt enters
 under the plugin's name, as any plugin-submitted prompt does; a line rides
 a prompt typed over a running turn with the figure read at Enter; the line
 after a tool step reads the response that called the tools, so it trails

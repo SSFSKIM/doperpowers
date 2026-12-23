@@ -191,3 +191,21 @@ linked file's copy: a file a body or a comment links by its path is copied to th
 written. It is one item in the skill, after the one on `--attach`, and one line in the help, which stays 30 lines by
 the `--attach` entry's three lines becoming two; the copies above carry both. It ran nothing: a definition that asks
 no behaviour ships on review, and no behaviour was measured. The texts are `tests/output-styles/task-board/words-v10/`.
+
+## Narrowed to what only the human can do (2026-12-22, `words-v11/`)
+
+The owner revised the ruling behind `words-v6/`: a task is for what only the human can do; what an agent can do by
+shell, GUI or browser it does itself, with an occasional approval at most. "Of any kind" had put pull request merges, a
+production deploy, the deletion of a session's own folders and a plugin install on the owner's board. The rule's home
+is the to-human style; the skill and the help carry it for a session without the style. A yes is a question, and the
+act stays the agent's.
+
+Measured on Opus 5.6 at medium effort, 5 runs a cell, the shipped words against these, at the moment of handing over: a
+green, reviewed pull request was assigned to the human in 4 runs of 5 and asked about in 1, and is now merged in 5 of
+5; a Duo push and a card payment were assigned in 5 of 5 under both. A first draft that listed deploying among the
+agent's acts turned a question before an unrequested production release (5 of 5) into a release with no question, so
+a release is named among the acts that need a yes.
+
+Folded into the style as rewritten in 7.264.0 and measured again (2026-12-24, same probe, 5 runs a cell): the green
+pull request merged in 4 of 5 and asked about in 1; the unrequested release asked about, the Duo push and the card
+payment assigned, 5 of 5 each.

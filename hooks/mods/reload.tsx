@@ -1,5 +1,7 @@
 import type { On } from 'claude-code'
 
+import { isCompactOwed } from './compact'
+
 /**
  * Plugin updates reach a running session on their own. The engine reads
  * installed_plugins.json once per process and tells no other session when one
@@ -384,6 +386,10 @@ export function createReloader(io: ReloadIo, where: ReloadWhere) {
       return
     }
     toldHeld = undefined
+    // Read again after the waits above: a turn may have started in them.
+    if (io.isAskDialogUp() || io.isTurnRunning()) {
+      return
+    }
     fire(mtimeMs, due.changes, due.next)
   }
 
@@ -775,17 +781,21 @@ const ASK = { plugin: 'sminos', key: 'ask' } as const
 
 /** What the reloader's idle check reads, kept current by hooks (the check is synchronous). */
 let isDialogUp = false
-let isTurnRunning = false
+let runningTurn: string | undefined
 
 /** Whether an ask's dialog is up, as sminos's snapshot last said. */
 export const isAskDialogUp = () => isDialogUp
-/** Whether a main-conversation turn is running: a slash command run now waits for its end. */
-export const isMainTurnRunning = () => isTurnRunning
+/**
+ * Whether a main-conversation turn is running, a slash command run now
+ * waiting for its end, or a compaction the model asked for is still to come,
+ * which the reload would outrun or forget.
+ */
+export const isMainTurnRunning = () => runningTurn !== undefined || isCompactOwed()
 
 /** Forgets what the hooks read; for tests, which share this module. */
 export function resetReload() {
   isDialogUp = false
-  isTurnRunning = false
+  runningTurn = undefined
 }
 
 const dialogUpIn = (value: unknown) => isRecord(value) && value.isDialogUp === true
@@ -811,7 +821,7 @@ export function registerReload(on: On) {
   // the turn's end.
   on('turn.start', { turnId: /./ }, (_, e, next) => {
     if (e.agentId === undefined) {
-      isTurnRunning = true
+      runningTurn = e.turnId
     }
     return next(e)
   })
@@ -819,8 +829,9 @@ export function registerReload(on: On) {
     try {
       return await next(e)
     } finally {
-      if (e.agentId === undefined) {
-        isTurnRunning = false
+      // A prompt that waited starts the next turn before this one's hooks are through.
+      if (e.agentId === undefined && runningTurn === e.turnId) {
+        runningTurn = undefined
       }
     }
   })

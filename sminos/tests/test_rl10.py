@@ -52,6 +52,7 @@ import sminos_requests as requests  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_rpc as rpc  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 
 KEY = base64.urlsafe_b64encode(bytes(range(32))).rstrip(b"=").decode()
 S1 = "6c000001-0000-4000-8000-0000000000c1"
@@ -1156,7 +1157,7 @@ class Rpcs(Machine):
         `plan`, before its claim: the RPCs keep one owner of the ledger, so
         a reseal under the new name joins the op in flight, which runs once
         and is answered under the latest nonce."""
-        kept = uplink.Kept(rl10.credential({"hub": "h", "org": "org-1", "name": "oldname"}))
+        kept = uplink.Kept(rl10.credential({"hub": "h", "org": "org-1", "name": "oldname"}), fed_link.feed())
         rpcs = kept.rpcs
         self.addCleanup(kept.close)
         project = sminos.machine_project("org-1", "oldname")

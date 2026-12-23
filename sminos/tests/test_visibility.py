@@ -49,6 +49,7 @@ import sminos_records as records  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_rpc as rpcmod  # noqa: E402
 import sminos_visibility as vis  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 
 SCRIPTS = tw.SCRIPTS
 A, B, C = "a" * 32, "b" * 32, "c" * 32          # member ids; A owns this machine's sessions
@@ -391,14 +392,14 @@ class Transitions(Base):
         sminos.view_of(self.p)
         link = self.link()
         link.welcomed_rl10({"t": "welcome", "capabilities": ["access", "reach"], "policy": None})
-        link.members(0.0)
+        fed_link.members(link)
         link.log_lane.take()
         return link, rec
 
     def published(self, link, rev):
         """The member frame of S at `rev` published (what the endpoint answers
         with its audience frame)."""
-        link.members(0.0)
+        fed_link.members(link)
         frames = [f for f in link.log_lane.take() if f.get("t") == "member" and f.get("session") == S]
         self.assertEqual([f.get("policyRev") for f in frames], [rev])
 
@@ -513,7 +514,7 @@ class Transitions(Base):
         link, rec = self.start(shares=(B,))
         vis.set_visibility(S, share=(B, None), operator=False)
         self.audience(S, [A], [A], rec["policyRev"] + 1)   # kept, and the uplink stopped before it wrote anything
-        link.members(0.0)
+        fed_link.members(link)
         link.complete_transitions()
         self.assertEqual(self.kinds(stream(S, [B])), ["unlisted"])
         self.assertEqual(self.kinds(stream(S, [A])), ["joined", "state"])
@@ -758,10 +759,10 @@ class UnlistingOnRl10(Base):
 
         link = self.link()
         link.welcomed_rl10({"t": "welcome", "capabilities": ["access", "reach"], "policy": None})
-        link.members(0.0)
+        fed_link.members(link)
         vis.set_visibility(self.sid, share=(B, None), operator=False)
         rev = rec["policyRev"] + 1
-        link.members(0.0)
+        fed_link.members(link)
         link.dispatch({"t": "audience", **endpoint_standin.audience_frame(self.sid, [A], [A, C], rev)}, None)
         self.upload(rev)
 
@@ -788,15 +789,15 @@ class UnlistingOnRl10(Base):
         self.upload(rec["policyRev"])
         link = self.link()
         link.welcomed_rl10({"t": "welcome", "capabilities": ["access", "reach"], "policy": None})
-        link.members(0.0)
+        fed_link.members(link)
         vis.set_visibility(self.sid, share=(B, None), operator=False)
-        link.members(0.0)
+        fed_link.members(link)
         link.dispatch({"t": "audience", **endpoint_standin.audience_frame(self.sid, [A], [A], rec["policyRev"] + 1)}, None)
         self.upload(rec["policyRev"] + 1)
         env, _ = self.reader("other")
         self.assertNotIn(self.sid, self.listed(env))
         vis.set_visibility(self.sid, share=(B, "list"), operator=True)
-        link.members(0.0)
+        fed_link.members(link)
         link.dispatch({"t": "audience", **endpoint_standin.audience_frame(self.sid, [A], [A, B], rec["policyRev"] + 2)},
                       None)
         self.upload(rec["policyRev"] + 2)
@@ -945,7 +946,7 @@ class RecordRpcs(Base):
         sminos.view_of(self.p)
         link = self.link()
         link.welcomed_rl10({"t": "welcome", "capabilities": ["access", "reach"], "policy": None})
-        link.members(0.0)
+        fed_link.members(link)
         link.log_lane.take()
         rpc = self.send(link, self.act("record.owners", {"add": True, "member": B}, member=C))
         self.assertEqual(self.outcome(link, rpc), {"state": "done", "result": {"changed": True, "policyRev": 1}})
@@ -1178,7 +1179,7 @@ class RecordRpcs(Base):
                           "launch-independent, as a spawn is")
 
     def take_members(self, link):
-        link.members(0.0)
+        fed_link.members(link)
         return [f for f in link.log_lane.take() if f.get("t") == "member"]
 
 

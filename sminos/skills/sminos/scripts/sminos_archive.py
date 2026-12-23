@@ -8,7 +8,7 @@ for the project (DX7), which the hub tells that machine in `have.archive`, its
 answer to every `hello`. The uplink records each answer in the project's
 `uplink.json` (`archive`, and `archive_at`, when the hub said it), and says
 `hello` again every ARCHIVE_EVERY seconds, so the record is a confirmation at
-most one period old. The tick loop, which owns the bounded git phases — git
+most one period old. `daemon run` (sminos_loop), which owns the bounded git phases — git
 never runs in the uplink, so a slow push never holds the stream — runs the
 archive once for each confirmation naming this machine that no run has used
 yet, at most every half period. A machine whose designation moved learns it

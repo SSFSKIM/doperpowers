@@ -18,15 +18,20 @@ def _path(project, session):
     return S.project_path(project, "pushes", S.reader_key(session) + ".jsonl")
 
 
-def note(project, session, events):
+def note(project, session, events, uncertain=False):
     """Under the delivery lock, before settlement. One append for the
-    entire batch. Outside moves only occasional compaction reads this file."""
+    entire batch. Outside moves only occasional compaction and a sender
+    whose event another deliverer settled (pushed) read this file.
+    `uncertain`: the hand-over may not have reached the process, said in a
+    line of its own, which a copy older than it skips; it follows the batch,
+    so no cut of the tail keeps the batch without it."""
     path = _path(project, session)
     batch = [[e["writer"], e["seq"], S.recipient(e, session)] for e in events]
     with open(path, "ab") as f:
         # Start, don't end, with the separator: a torn previous append
         # cannot swallow the next good batch.
-        f.write(b"\n" + json.dumps(batch).encode())
+        f.write(b"\n" + json.dumps(batch).encode() + (
+            b"\n" + json.dumps({"uncertain": [[w, n] for w, n, _ in batch]}).encode() if uncertain else b""))
         if f.tell() < 65536:
             return
     with open(path, "rb") as f, open(path + ".tmp", "wb") as out:
@@ -34,19 +39,43 @@ def note(project, session, events):
     os.replace(path + ".tmp", path)
 
 
-def _recent(project, session):
-    """The position and original addressee of each recent hand-over."""
+def _notes(project, session):
+    """The recent notes as written: (the batches, the uncertain marks)."""
+    batches, marks = [], []
     try:
         with open(_path(project, session), "rb") as f:
-            out = {}
             for line in collections.deque(f, TAIL):
                 # A cut in an append precedes settlement, so its event
                 # is still owed. Keep reading the other complete notes.
                 with contextlib.suppress(ValueError):
-                    out.update({(w, n): source for w, n, source in json.loads(line)})
-            return out
+                    row = json.loads(line)
+                    (batches if isinstance(row, list) else marks).append(row)
     except FileNotFoundError:
-        return {}
+        pass
+    return batches, marks
+
+
+def _recent(project, session):
+    """The position and original addressee of each recent hand-over, an uncertain one's too."""
+    return {(w, n): source for batch in _notes(project, session)[0] for w, n, source in batch}
+
+
+def pushed(project, session, e):
+    """Whether a deliverer noted handing the event to the session's process
+    (#940). The note precedes the settlement, so a sender that finds its
+    event settled needs no look at the transcript. False claims nothing: a
+    receipt, a reply, a subagent's event and a push by a copy older than the
+    notes leave none, and one marked uncertain may not have arrived. Nor is a
+    note evidence once the session went on in a background job, whose fork
+    drops what was queued behind a turn: the move owes that to the job
+    (transfer)."""
+    try:
+        batches, marks = _notes(project, session)
+    except OSError:
+        return False
+    at = [e["writer"], e["seq"]]
+    return any(at == row[:2] for batch in batches for row in batch) \
+        and not any(at in mark["uncertain"] for mark in marks) and not S.continued_in(session)
 
 
 def _frames(session, successor=None):

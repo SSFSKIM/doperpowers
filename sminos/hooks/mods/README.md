@@ -1067,9 +1067,8 @@ All three take `sminos task status --session <id> --json`'s answer. Where
 `mark.json`: sminos_task_status.py, the events spec's M5), each look stats
 the two in-process and reads a file only when its stat moved, trusting it
 while the mark names a protocol the mod reads, its epoch is the file's and its
-last pass is at most 60 s old; no process starts. Otherwise, and with
-`SMINOS_TASKS_FILES=0`, it runs the command (a reader: no lock,
-no write, no migration), forced once as the files stop being trusted: at the start, then at each tool call, prompt and
+last pass is at most 60 s old; no process starts. Otherwise it runs the
+command (a reader: no lock, no write, no migration), forced once as the files stop being trusted: at the start, then at each tool call, prompt and
 turn's end and on a 5 s timer when one `$.fs.stat` of `tasks/state.json` (or
 the session id, after a `/clear`) differs from the last read that answered,
 and every twelfth tick regardless, since a registration changes without the

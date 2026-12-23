@@ -129,6 +129,8 @@ function harness(
     answer: (): Promise<{ text?: string }> => Promise.resolve({ text: 'Reloaded: 4 plugins · 30 skills' }),
     /** When the machine's fetch last marked that it applies a batch; undefined while it applies none. */
     applyingAt: undefined as number | undefined,
+    /** Runs as the tick reads that mark, after it looked for a running turn. */
+    onApplyingRead: undefined as (() => void) | undefined,
   }
   const MANIFEST = '/.claude-plugin/plugin.json'
   const reloader = createReloader(
@@ -137,6 +139,7 @@ function harness(
         if (path !== APPLYING) {
           return { mtimeMs: mtime }
         }
+        state.onApplyingRead?.()
         if (state.applyingAt === undefined) {
           throw new Error(`ENOENT: ${path}`)
         }
@@ -245,6 +248,19 @@ describe('createReloader', () => {
     h.install('doperpowers@dp', '7.2.0')
     await h.ticks(4)
     expect(h.reloads()).toBe(0)
+    h.state.isTurnRunning = false
+    await h.ticks(1)
+    expect(h.reloads()).toBe(1)
+  })
+
+  test('a turn that starts while the tick reads the disk holds the reload too', async () => {
+    const h = harness()
+    await h.reloader.start()
+    h.install('doperpowers@dp', '7.2.0')
+    h.state.onApplyingRead = () => (h.state.isTurnRunning = true)
+    await h.ticks(4)
+    expect(h.reloads()).toBe(0)
+    h.state.onApplyingRead = undefined
     h.state.isTurnRunning = false
     await h.ticks(1)
     expect(h.reloads()).toBe(1)
@@ -901,8 +917,8 @@ describe("what the reload waits for, read without the ask's module: sminos's ask
     const start = (ask?: unknown) => hook('session.start', { isInteractive: true })(engine(ask), { cwd: '/w', isInteractive: true }, async () => ({}))
     const write = (value: unknown) =>
       hook('state.set', { plugin: 'sminos', key: 'ask' })(engine(value), { plugin: 'sminos', key: 'ask', value }, async () => ({ isSet: true, version: 4 }))
-    const turn = (event: 'turn.start' | 'turn.complete', agentId?: string) =>
-      hook(event, { turnId: 't1' })(engine(undefined), { turnId: 't1', ...(agentId !== undefined && { agentId }) }, async () => ({}))
+    const turn = (event: 'turn.start' | 'turn.complete', agentId?: string, turnId = 't1', beneath: () => Promise<unknown> = async () => ({})) =>
+      hook(event, { turnId })(engine(undefined), { turnId, ...(agentId !== undefined && { agentId }) }, beneath)
     return { start, write, turn }
   }
   const SNAPSHOT = { shape: 2, asks: [], undelivered: [], isTurnRunning: false, answered: 0 }
@@ -943,6 +959,16 @@ describe("what the reload waits for, read without the ask's module: sminos's ask
     await h.turn('turn.complete')
     expect(isMainTurnRunning()).toBe(false)
   })
+
+  test("a waiting prompt's turn, begun before the last one's hooks are through, is still running after them", async () => {
+    const h = startHarness()
+    await h.start()
+    await h.turn('turn.start')
+    await h.turn('turn.complete', undefined, 't1', async () => (await h.turn('turn.start', undefined, 't2'), {}))
+    expect(isMainTurnRunning()).toBe(true)
+    await h.turn('turn.complete', undefined, 't2')
+    expect(isMainTurnRunning()).toBe(false)
+  })
 })
 
 describe("the main turn the reload waits on, through the plugin's hooks in their registered order", () => {
@@ -955,9 +981,14 @@ describe("the main turn the reload waits on, through the plugin's hooks in their
       return { catch: () => undefined }
     }) as unknown as On)
     let isRunningWhileCompacting: boolean | undefined
+    let isOutrunOnce = false
     const $ = {
       session: {
         compact: async () => {
+          if (!isOutrunOnce) {
+            isOutrunOnce = true
+            throw new Error('doperpowers: $.session.compact: a turn is in flight; the conversation compacts between turns')
+          }
           isRunningWhileCompacting = isMainTurnRunning()
           return { messages: [] }
         },
@@ -975,7 +1006,12 @@ describe("the main turn the reload waits on, through the plugin's hooks in their
     await dispatch('turn.start', { turnId: 't1', text: '' })
     const tool = hooks.find((h) => h.event === 'tool.call' && h.matcher?.tool === 'mcp__doperpowers__compact')!
     await tool.handler($, { tool: 'mcp__doperpowers__compact', resume: 'go on' }, async () => ({}))
+    // Outrun, the compaction is still to come: a reload now would forget it.
     await dispatch('turn.complete', { turnId: 't1', reason: 'answer' })
+    expect(isRunningWhileCompacting).toBeUndefined()
+    expect(isMainTurnRunning()).toBe(true)
+    await dispatch('turn.start', { turnId: 't2', text: '' })
+    await dispatch('turn.complete', { turnId: 't2', reason: 'answer' })
     expect(isRunningWhileCompacting).toBe(true)
     expect(isMainTurnRunning()).toBe(false)
   })

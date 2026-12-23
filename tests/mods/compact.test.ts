@@ -3,8 +3,10 @@ import type { EngineInterface, On, RenderSurface, SessionCompactTrigger } from '
 
 import {
   COMPACT,
+  COMPACTING,
   CONTEXT_GATE,
   HOLD_SPARE_MS,
+  RETRY_MS,
   RESUME_DEFAULT,
   compactStart,
   compactTurnComplete,
@@ -13,7 +15,10 @@ import {
   contextLine,
   describeCompact,
   inputOf,
+  isCompactOwed,
+  isOutrun,
   markDue,
+  note,
   notRunReason,
   notRunText,
   readRequest,
@@ -91,7 +96,7 @@ describe('texts', () => {
     expect(description).toContain('Runs when\nthis turn ends')
     expect(description).toContain('subagents keep running')
     expect(description).toContain('nothing needs saving beforehand')
-    expect(description.endsWith('How: the last tool call of the turn, alone, after pending results have\narrived; then end your turn.')).toBe(true)
+    expect(description.endsWith('How: the last tool call of the turn, alone, after pending results have\narrived. It ends the turn, so anything the person should read comes before it.')).toBe(true)
     expect(description).not.toContain('When.')
   })
 
@@ -100,7 +105,7 @@ describe('texts', () => {
     const guidance = flat(compactGuidance(967_000))
     expect(guidance.startsWith('mcp__doperpowers__compact compacts your own context (main conversation only; subagents and forks cannot).')).toBe(true)
     expect(guidance).toContain(
-      'The harness compacts on its own at about 967,000 tokens, a backstop rather than the plan. When you face a moment you think is the right time to compact, compact with mcp__doperpowers__compact (alone, then end your turn)',
+      'The harness compacts on its own at about 967,000 tokens, a backstop rather than the plan. When you face a moment you think is the right time to compact, compact with mcp__doperpowers__compact (alone; the call ends your turn)',
     )
     expect(compactGuidance(undefined)).toContain("compacts on its own near the window's end")
     expect(guidance).toContain('Under ~300k, compact once the work at hand is done or little of substance remains; from 300k on, at any reasonable checkpoint.')
@@ -171,20 +176,26 @@ describe('texts', () => {
   })
 
   test('the not-run text names why, hands the request back, and leaves out the default resume line', async () => {
-    expect(notRunReason('doperpowers: $.session.compact: a turn is running (t1); the conversation compacts between turns, so call it from turn.complete or later')).toBe(
-      'a prompt that was waiting (a message, a notification or a command) started its turn first',
-    )
     expect(notRunReason('doperpowers: $.session.compact: Error during compaction: overloaded')).toBe('Error during compaction: overloaded')
     expect(notRunReason('blocked by a hook')).toBe('blocked by a hook')
     const bare = notRunText({ resume: RESUME_DEFAULT }, 'blocked by a hook')
     expect(bare).toBe(
       'The compaction you asked for did not run: blocked by a hook. Nothing was summarized; the conversation is whole.\n' +
-        'If this is still a checkpoint, compact again (mcp__doperpowers__compact, alone, then end your turn); otherwise go on from where you were.',
+        'If this is still a checkpoint, compact again (mcp__doperpowers__compact, alone); otherwise go on from where you were.',
     )
     expect(notRunText({ instructions: 'keep the ids', resume: 'Pick up M3.' }, 'x').split('\n').slice(2)).toEqual([
       'Your instructions were: keep the ids',
       'Your resume prompt was: Pick up M3.',
     ])
+  })
+
+  test('a compaction outrun by another turn is told from one that failed', async () => {
+    expect(isOutrun('doperpowers: $.session.compact: a turn is running (t1); the conversation compacts between turns, so call it from turn.complete or later')).toBe(true)
+    expect(isOutrun('doperpowers: $.session.compact: a turn is in flight; the conversation compacts between turns')).toBe(true)
+    expect(isOutrun('an external turn is driving the conversation; it compacts between turns')).toBe(true)
+    expect(isOutrun('a newer turn began before the compaction could be applied')).toBe(true)
+    expect(isOutrun('Error during compaction: Request timed out.')).toBe(false)
+    expect(isOutrun('Compaction canceled.')).toBe(false)
   })
 
   test('the scheduled text tells the model to end its turn and what comes next', async () => {
@@ -200,7 +211,7 @@ type Matcher = Record<string, unknown> | undefined
 type Entered = { text: string } | { drop: string }
 
 const start = (isInteractive: boolean) => ({ cwd: '/', surface: isInteractive ? ('terminal' as const) : null, isInteractive })
-const turnEnd = (agentId?: string) => ({ ...(agentId !== undefined && { agentId }), turnId: 't', answer: '', durationMs: 1, isAborted: false, reason: 'answer' as const })
+const turnEnd = (agentId?: string, turnId = 't') => ({ ...(agentId !== undefined && { agentId }), turnId, answer: '', durationMs: 1, isAborted: false, reason: 'answer' as const })
 const compactAt = (trigger: SessionCompactTrigger = 'manual', agentId?: string) => ({ trigger, ...(agentId !== undefined && { agentId }), messages: [] })
 /** An MCP instructions delta as the engine renders it (2.1.310), the plugin's block among others. */
 const SERVER_DELTA = [
@@ -262,6 +273,8 @@ function harness(
   // The figure the next usage read answers; a test moves it between turns.
   // Undefined is the engine's answer until a response follows a compaction.
   const state: { tokens: number | undefined } = { tokens: options.tokens ?? 12_000 }
+  // The timers the hooks started, run when a test says so.
+  const timers: { ms: number; fn: () => void }[] = []
   // Prompts submitted and not yet settled, in the order they were queued.
   const queue: { text: string; settle: (entered: Entered) => void }[] = []
   const $ = {
@@ -305,6 +318,10 @@ function harness(
         const timer = setTimeout(fn, ms)
         return { cancel: () => clearTimeout(timer) }
       },
+      every: (ms: number, fn: () => void) => {
+        timers.push({ ms, fn })
+        return { cancel: () => {} }
+      },
     },
   }
   resetCompact()
@@ -326,9 +343,46 @@ function harness(
   }
   const call = (e: Record<string, unknown>) => find('tool.call', e).handler($, e, async () => ({}))
   /** A turn's start, of main or of the subagent `agentId`. */
-  const begin = async (agentId?: string) => {
-    const e = { text: '', turnId: 't', ...(agentId !== undefined && { agentId }) }
-    await find('turn.start', e).handler($, e, async () => ({ turnId: 't' }))
+  const begin = async (agentId?: string, turnId = 't') => {
+    const e = { text: '', turnId, ...(agentId !== undefined && { agentId }) }
+    await find('turn.start', e).handler($, e, async () => ({ turnId }))
+  }
+  /** A row main's conversation (or `agentId`'s) keeps. */
+  const keep = async (door: string, message: Record<string, unknown>, agentId?: string) => {
+    const e = { door, message, uuid: 'u', origin: { kind: 'engine' }, ...(agentId !== undefined && { agentId }) }
+    await find('session.append', e).handler($, e, async () => ({ uuid: 'u', message }))
+  }
+  /** The rows of a response calling compact, and the call's own answer; `beside` are its other tool calls. */
+  const askCompact = async (beside: string[] = []) => {
+    const names = [COMPACT, ...beside]
+    await keep('response', { type: 'assistant', role: 'assistant', content: names.map((name, i) => ({ type: 'tool_use', id: `c${i}`, name, input: {} })) })
+    await call({ tool: COMPACT, tool_use_id: 'c0', resume: 'Resume M3.' })
+    for (const [i] of names.entries()) {
+      await keep('tool-result', { type: 'user', role: 'user', content: [{ type: 'tool_result', tool_use_id: `c${i}`, content: 'ok' }] })
+    }
+  }
+  /** Main's step `index`, through the mod's turn.step hook: whether it asked the model, and what it streamed. */
+  const request = async (index = 1, agentId?: string) => {
+    let isAsked = false
+    const e = { turnId: 't', index, model: 'm', messageCount: 3, ...(agentId !== undefined && { agentId }) }
+    const next = (async function* () {
+      isAsked = true
+      return { turnId: 't', index, answer: 'A closing line.', toolUses: [], stopReason: 'end_turn', usage: null }
+    }) as unknown as () => AsyncGenerator<unknown, unknown>
+    const generator = find('turn.step', e).handler($, e, next) as AsyncGenerator<unknown, { answer: string; stopReason: string }>
+    const chunks: unknown[] = []
+    for (;;) {
+      const item = await generator.next()
+      if (item.done === true) return { isAsked, chunks, answered: item.value }
+      chunks.push(item.value)
+    }
+  }
+  /** An interactive session's start, through the mod's hook. */
+  const open = () => find('session.start', start(true)).handler($, start(true), async () => ({}))
+  /** The mod's own timers, once each. */
+  const tick = async () => {
+    for (const timer of timers) timer.fn()
+    await settle()
   }
   /**
    * A model request of main (or of `agentId`), through the mod's turn.step
@@ -421,7 +475,7 @@ function harness(
   }
   const sessionCompact = (e: Record<string, unknown>, beneath: Record<string, unknown> = { messages: [], tokensBefore: 362_400, tokensAfter: 20_000 }) =>
     find('session.compact', e).handler($, e, async () => beneath) as Promise<Record<string, unknown>>
-  return { calls, call, begin, step, end, turn, enter, submitted, lines, typed, passed, prompt, attach, sessionCompact, mod, engine, settle, registered, state, queue, hooks }
+  return { calls, call, open, keep, askCompact, request, tick, timers, begin, step, end, turn, enter, submitted, lines, typed, passed, prompt, attach, sessionCompact, mod, engine, settle, registered, state, queue, hooks }
 }
 
 describe('registerCompact', () => {
@@ -685,11 +739,13 @@ describe('registerCompact', () => {
     expect(h.calls.filter((c) => c.op === 'session.compact').length).toBe(1)
   })
 
-  test('a request left by a turn that did not end in an answer is dropped when the next turn starts', async () => {
+  test('a request of a turn that did not end in an answer is dropped at its end', async () => {
     const h = harness()
     await h.call({ tool: COMPACT, tool_use_id: 't1' })
-    h.mod.turnStart({})
-    await h.mod.turnComplete(h.engine, turnEnd())
+    await h.end({ ...turnEnd(), isAborted: true, reason: 'aborted' })
+    expect(isCompactOwed()).toBe(false)
+    await h.begin(undefined, 't2')
+    await h.mod.turnComplete(h.engine, turnEnd(undefined, 't2'))
     await h.settle()
     expect(h.calls.some((c) => c.op === 'session.compact' || c.op === 'prompt.submit')).toBe(false)
   })
@@ -697,7 +753,7 @@ describe('registerCompact', () => {
   test("a subagent's turn starting before the main turn ends keeps the request", async () => {
     const h = harness()
     await h.call({ tool: COMPACT, tool_use_id: 't1' })
-    h.mod.turnStart({ agentId: 'a1' })
+    h.mod.turnStart({ turnId: 'x', agentId: 'a1' })
     await h.mod.turnComplete(h.engine, turnEnd())
     await h.settle()
     expect(h.calls.filter((c) => c.op === 'session.compact').length).toBe(1)
@@ -792,20 +848,191 @@ describe('registerCompact', () => {
     expect(skipped.calls.some((c) => c.op === 'ui.toast' && String(c.args).includes('blocked by a hook'))).toBe(true)
     expect(skipped.submitted()).toEqual([notRunText({ resume: RESUME_DEFAULT }, 'blocked by a hook')])
 
-    // A waiting prompt's turn began first: the engine's words, read for the model.
-    const raced = harness({
+    // A real failure is told the same way.
+    const failed = harness({
       compact: async () => {
-        throw new Error('doperpowers: $.session.compact: a turn is in flight; the conversation compacts between turns')
+        throw new Error('doperpowers: $.session.compact: Error during compaction: overloaded')
       },
     })
-    await raced.call({ tool: COMPACT, tool_use_id: 't1', instructions: 'keep the plan', resume: 'Resume M3.' })
-    await raced.mod.turnComplete(raced.engine, turnEnd())
-    await raced.settle()
-    expect(raced.calls.some((c) => c.op === 'ui.log' && String(c.args).includes('a turn is in flight'))).toBe(true)
-    const [told] = raced.submitted()
-    expect(told).toContain('The compaction you asked for did not run: a prompt that was waiting')
+    await failed.call({ tool: COMPACT, tool_use_id: 't1', instructions: 'keep the plan', resume: 'Resume M3.' })
+    await failed.mod.turnComplete(failed.engine, turnEnd())
+    await failed.settle()
+    const [told] = failed.submitted()
+    expect(told).toContain('The compaction you asked for did not run: Error during compaction: overloaded.')
     expect(told).toContain('Your instructions were: keep the plan')
     expect(told).toContain('Your resume prompt was: Resume M3.')
-    expect(await raced.enter()).toBe(told)
+    expect(isCompactOwed()).toBe(false)
+  })
+
+  /** A harness whose first `losses` compactions find another turn begun. */
+  const outrun = (losses: number) => {
+    let left = losses
+    return harness({
+      compact: async () => {
+        if (left-- > 0) throw new Error('doperpowers: $.session.compact: a turn is in flight; the conversation compacts between turns')
+        return { messages: [], tokensBefore: 400_000, tokensAfter: 20_000 }
+      },
+    })
+  }
+  const compactions = (h: ReturnType<typeof harness>) => h.calls.filter((c) => c.op === 'session.compact').map((c) => c.args)
+
+  test('a compaction outrun by a waiting prompt runs at the end of that turn, with nothing queued or shown in between', async () => {
+    const h = outrun(2)
+    await h.mod.start(h.engine, start(true))
+    await h.begin(undefined, 't1')
+    await h.call({ tool: COMPACT, tool_use_id: 'c', instructions: 'keep the plan', resume: 'Resume M3.' })
+    for (const turnId of ['t1', 't2']) {
+      await h.end(turnEnd(undefined, turnId))
+      // A prompt of the plugin's waiting here would outrun the next try itself.
+      expect(h.submitted()).toEqual([])
+      expect(isCompactOwed()).toBe(true)
+      await h.begin(undefined, `t${Number(turnId.slice(1)) + 1}`)
+    }
+    expect(h.calls.filter((c) => c.op === 'ui.toast')).toEqual([])
+    expect(h.calls.filter((c) => c.op === 'ui.log').every((c) => (c.args as [string, { to: string }])[1].to === 'debug')).toBe(true)
+    await h.end(turnEnd(undefined, 't3'))
+    expect(compactions(h)).toEqual(Array.from({ length: 3 }, () => ({ instructions: 'keep the plan' })))
+    expect(h.submitted()).toEqual(['Resume M3.'])
+    expect(isCompactOwed()).toBe(false)
+  })
+
+  test("an outrun request is dropped when the turn that came first is interrupted, and replaced by that turn's own call", async () => {
+    const dropped = outrun(1)
+    await dropped.call({ tool: COMPACT, tool_use_id: 'c' })
+    await dropped.end(turnEnd(undefined, 't1'))
+    await dropped.end({ ...turnEnd(undefined, 't2'), isAborted: true, reason: 'aborted' })
+    await dropped.end(turnEnd(undefined, 't3'))
+    expect(compactions(dropped)).toHaveLength(1)
+    expect(dropped.submitted()).toEqual([])
+
+    const replaced = outrun(1)
+    await replaced.call({ tool: COMPACT, tool_use_id: 'c', resume: 'Resume M3.' })
+    await replaced.end(turnEnd(undefined, 't1'))
+    await replaced.call({ tool: COMPACT, tool_use_id: 'c', resume: 'Resume M4.' })
+    await replaced.end(turnEnd(undefined, 't2'))
+    expect(replaced.submitted()).toEqual(['Resume M4.'])
+  })
+
+  test('outrun by what is no turn (a slash command), the request is tried again while none runs, and never during one', async () => {
+    const h = outrun(1)
+    await h.open()
+    expect(h.timers.map((t) => t.ms)).toEqual([RETRY_MS])
+    await h.begin(undefined, 't1')
+    await h.call({ tool: COMPACT, tool_use_id: 'c', resume: 'Resume M3.' })
+    await h.tick()
+    expect(compactions(h)).toHaveLength(0)
+    await h.end(turnEnd(undefined, 't1'))
+    expect(h.submitted()).toEqual([])
+    await h.tick()
+    expect(compactions(h)).toHaveLength(2)
+    expect(h.submitted()).toEqual(['Resume M3.'])
+    await h.tick()
+    expect(compactions(h)).toHaveLength(2)
+  })
+
+  test("the next turn's start before the last one's end is through leaves that turn running, so no timer compacts under it", async () => {
+    const h = outrun(1)
+    await h.open()
+    await h.begin(undefined, 't1')
+    await h.call({ tool: COMPACT, tool_use_id: 'c' })
+    await h.begin(undefined, 't2')
+    await h.end(turnEnd(undefined, 't1'))
+    await h.tick()
+    expect(compactions(h)).toHaveLength(1)
+    await h.end(turnEnd(undefined, 't2'))
+    expect(compactions(h)).toHaveLength(2)
+  })
+
+  test("another compaction of the conversation, the person's or the harness's, leaves an outrun request its resume prompt alone", async () => {
+    for (const trigger of ['manual', 'auto'] as const) {
+      const h = outrun(1)
+      await h.call({ tool: COMPACT, tool_use_id: 'c', resume: 'Resume M3.' })
+      await h.end(turnEnd(undefined, 't1'))
+      await h.sessionCompact(compactAt(trigger, 'a1'))
+      await h.sessionCompact(compactAt(trigger))
+      expect(h.submitted()).toEqual([])
+      await h.end(turnEnd(undefined, 't2'))
+      expect(compactions(h)).toHaveLength(1)
+      expect(h.submitted()).toEqual(['Resume M3.'])
+      expect(isCompactOwed()).toBe(false)
+    }
+    // A summary kept for later replaces nothing.
+    const kept = outrun(1)
+    await kept.call({ tool: COMPACT, tool_use_id: 'c' })
+    await kept.end(turnEnd(undefined, 't1'))
+    await kept.sessionCompact(compactAt('precompute'))
+    await kept.end(turnEnd(undefined, 't2'))
+    expect(compactions(kept)).toHaveLength(2)
+  })
+
+  test('an API error or a refusal in the turn that came first does not lose the request', async () => {
+    for (const reason of ['error', 'refusal']) {
+      const h = outrun(1)
+      await h.call({ tool: COMPACT, tool_use_id: 'c', resume: 'Resume M3.' })
+      await h.end(turnEnd(undefined, 't1'))
+      await h.end({ ...turnEnd(undefined, 't2'), reason })
+      expect(compactions(h)).toHaveLength(2)
+      expect(h.submitted()).toEqual(['Resume M3.'])
+    }
+  })
+
+  test("another conversation in this one's place drops the request; a swap that did not go through keeps it", async () => {
+    const h = outrun(1)
+    await h.open()
+    await h.call({ tool: COMPACT, tool_use_id: 'c' })
+    await h.end(turnEnd(undefined, 't1'))
+    const load = (beneath: object) => h.hooks.find((x) => x.event === 'session.load')!.handler(h.engine, { messages: [] }, async () => beneath)
+    await load({ skip: 'on hold' })
+    expect(isCompactOwed()).toBe(true)
+    await load({ id: 's2' })
+    expect(isCompactOwed()).toBe(false)
+    await h.tick()
+    expect(compactions(h)).toHaveLength(1)
+  })
+
+  test('a compact call alone ends the turn: the next step makes no request', async () => {
+    const h = harness()
+    await h.askCompact()
+    // The engine's own reminders ride every request and wait on nothing.
+    await h.keep('attachment', { type: 'attachment', name: 'output_style', role: 'user', isMeta: true, content: [{ type: 'text', text: 'style' }] })
+    await h.keep('queue', { type: 'user', role: 'user', content: [{ type: 'text', text: 'a message that waits' }] })
+    const { isAsked, chunks, answered } = await h.request()
+    expect(isAsked).toBe(false)
+    expect(chunks).toEqual([{ kind: 'text', index: 0, text: COMPACTING }, { kind: 'stop', stopReason: 'end_turn', usage: null }])
+    expect(answered).toMatchObject({ answer: COMPACTING, toolUses: [], stopReason: 'end_turn' })
+    await h.keep('response', { type: 'assistant', role: 'assistant', content: [{ type: 'text', text: COMPACTING }] })
+    await h.end()
+    expect(h.submitted()).toEqual(['Resume M3.'])
+  })
+
+  test('the model is asked where the step carries it more: another call, a refused compact, a prompt or a hook\'s words delivered meanwhile', async () => {
+    const beside = harness()
+    await beside.askCompact(['Bash'])
+    expect((await beside.request()).isAsked).toBe(true)
+
+    for (const [door, message] of [
+      ['attachment', { type: 'attachment', name: 'queued_command', role: 'user', content: [{ type: 'text', text: 'a peer writes' }] }],
+      ['delivery', { type: 'user', role: 'user', content: [{ type: 'text', text: 'a delivery' }] }],
+      ['hook-context', { type: 'attachment', name: 'hook_additional_context', role: 'user', content: [{ type: 'text', text: 'a hook says' }] }],
+    ] as const) {
+      const h = harness()
+      await h.askCompact()
+      await h.keep(door, message)
+      expect((await h.request()).isAsked).toBe(true)
+    }
+
+    const refused = note(note({ isAsked: false, isOther: false }, 'response', { role: 'assistant', content: [{ type: 'tool_use', name: COMPACT }] }), 'tool-result', { role: 'user', content: [{ type: 'tool_result', is_error: true }] })
+    expect(refused).toEqual({ isAsked: true, isOther: true })
+  })
+
+  test("a turn's first step, a subagent's, and a step after the request was dropped ask the model", async () => {
+    const h = harness()
+    await h.askCompact()
+    expect((await h.request(1, 'a1')).isAsked).toBe(true)
+    expect((await h.request(0)).isAsked).toBe(true)
+    const dropped = harness()
+    await dropped.askCompact()
+    await dropped.end({ ...turnEnd(), isAborted: true, reason: 'aborted' })
+    expect((await dropped.request()).isAsked).toBe(true)
   })
 })

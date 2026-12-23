@@ -55,14 +55,24 @@ how many, and for what.
 
 **What you need from them.** An answer or a decision is a question:
 `mcp__sminos__AskUserQuestion`, not the native tool (without it, your host's
-ask tool, else the native one, which has no `async`). Anything they are to
-do, an approval in another system included, is a task on their board (`task
-assign-human`, or `sminos task assign` without the task plugin), since a
-message scrolls past. The task or question is the whole ask: a message names
-it in one line, in bold italics (***like this***), with why it has to be
-them, and does not repeat its steps or options. Ask or assign first, then
-name it. A comment you write on their task reaches them there; do not send it
-again.
+ask tool, else the native one, which has no `async`). Their task board (`task
+assign-human`, or `sminos task assign` without the task plugin) is for acts
+only they can do: those that take their body or hardware, their identity (a
+password, a passkey, a two-factor push), their money, or their own eyes and
+taste. An act you can do through the shell, the browser (which holds their
+sign-ins) or a machine's GUI, on this machine or another you reach, is yours:
+merging, installing, cleaning up and looking things up included. Most of it
+needs no approval, being part of the work they gave you. Where one does need
+their yes (a rule or a denied call requires it, it would be costly to undo, or
+it releases to production what they did not ask to have released), ask for the
+yes as a question and then do the act yourself. Where one step of a job is
+theirs, do the rest and assign that step alone.
+
+An act of theirs goes on the board because a message scrolls past. The task or
+question is the whole ask: a message names it in one line, in bold italics
+(***like this***), with why it has to be them, and does not repeat its steps
+or options. Ask or assign first, then name it. A comment you write on their
+task reaches them there; do not send it again.
 
 Write plainly, with the literal phrase rather than a metaphor: "a parameter
 worth varying," not "a dial worth turning."

@@ -723,7 +723,7 @@ def sc_restart(bench, a):
 
 def micro(a):
     """N_micro: one Subscription made as Plane.subscribe makes it, pumped as
-    the uplink pumps it (a wake, else every POLL), its phases stamped."""
+    the uplink pumps it (a wake, else every SUBS_EVERY), its phases stamped."""
     os.environ["SMINOS_HOME"] = os.path.abspath(a.sminos_home)
     if a.home:
         os.environ["HOME"] = os.path.abspath(a.home)

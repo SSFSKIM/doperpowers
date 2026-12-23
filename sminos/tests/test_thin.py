@@ -2,7 +2,9 @@
 """The thin CLI (M6 of docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md:
 E7, acceptance item 7 and item 4's `say` leg): the common verbs served by
 `daemon run`'s executor (sminos_executor) through sminos_thin, compared with
-today's path (SMINOS_THIN=0) in the same home, on a real `daemon run`.
+today's path (TODAY: sminos imported and run as sminos_cli.py runs it once
+the executor declines, with no thin call) in the same home, on a real
+`daemon run`.
 
 Hermetic: HOME and SMINOS_HOME are temporary, fresh for each test
 (test_threads.Machine); sessions are `sleep` processes with engine records
@@ -40,6 +42,9 @@ import test_tasks  # noqa: E402
 import test_threads  # noqa: E402
 
 CLI_MAIN = os.path.join(SCRIPTS, "sminos_cli.py")
+# Today's path whole: what sminos_cli.py runs past the thin client (sminos imported from the scripts directory
+# given first, then its main), never asking the executor. Only sminos_cli.py dispatches to sminos_thin.
+TODAY = "import sys; sys.path[0] = sys.argv.pop(1); sys.argv[0] = 'sminos'; import sminos; sminos.main()"
 IS_MAC = sys.platform == "darwin"
 
 
@@ -47,8 +52,8 @@ def norm(text):
     """Output with what differs between two runs of one verb made the same: event refs, ages and times, and
     which deliverer took a say's event (today's own push, or daemon run's pass its poke woke, whose lines are
     sminos.DELIVERED_ELSEWHERE and SETTLED_UNSEEN: a race today's path runs on every call)."""
-    text = re.sub(r": (sent|%s|%s)$" % (re.escape(sminos.DELIVERED_ELSEWHERE),
-                                       re.escape(sminos.SETTLED_UNSEEN).replace("%s", r"\S+")),
+    text = re.sub(r": (sent(?: \(%s\))?|%s)$" % (re.escape(sminos.DELIVERED_ELSEWHERE),
+                                                 re.escape(sminos.SETTLED_UNSEEN).replace("%s", r"\S+")),
                   ": DELIVERED", text, flags=re.M)
     text = re.sub(r"\b[0-9a-f]{8}:\d+\b|\b[\w.-]+/human:\d+\b", "REF", text)
     text = re.sub(r"\(\d+[smhd]\)|\b\d+\.\d+\b", "AGE", text)   # an age, list's (12s) or --json's seconds
@@ -73,23 +78,23 @@ class Thin(Daemon):
     def start_daemon(self, **env):
         env.setdefault("SMINOS_WAITER_INJECT", "1")   # thin_figures forces a status write (a pass)
         proc = super().start_daemon(**env)
-        if env.get("SMINOS_THIN") != "0":
-            sock = os.path.join(os.environ["SMINOS_HOME"], "daemon", "cli.sock")
-            self.assertTrue(wait_for(lambda: _connectable(sock), 30), "the executor serves: %s" % self.daemon_log())
-            qsock = os.path.join(os.environ["SMINOS_HOME"], "daemon", "query.sock")
-            self.assertTrue(wait_for(lambda: _connectable(qsock), 30), "the queries are served")
+        sock = os.path.join(os.environ["SMINOS_HOME"], "daemon", "cli.sock")
+        self.assertTrue(wait_for(lambda: _connectable(sock), 30), "the executor serves: %s" % self.daemon_log())
+        qsock = os.path.join(os.environ["SMINOS_HOME"], "daemon", "query.sock")
+        self.assertTrue(wait_for(lambda: _connectable(qsock), 30), "the queries are served")
         return proc
 
     def run_cli(self, *argv, sid=None, thin=True, cwd=None, env=None, stdin=None, timeout=60, argv0=CLI_MAIN):
+        """The CLI at `argv0` (a sminos_cli.py) as a process; `thin=False`: today's path of the same scripts
+        (TODAY)."""
         e = dict(os.environ)
         e.pop("CLAUDE_CODE_SESSION_ID", None)
         if sid:
             e["CLAUDE_CODE_SESSION_ID"] = sid
         e["SMINOS_THIN_TRACE"] = self.trace
-        if not thin:
-            e["SMINOS_THIN"] = "0"
         e.update(env or {})
-        r = subprocess.run([sys.executable, "-B", argv0] + list(argv), cwd=cwd or self.root, env=e,
+        cmd = [sys.executable, "-B", argv0] if thin else [sys.executable, "-B", "-c", TODAY, os.path.dirname(argv0)]
+        r = subprocess.run(cmd + list(argv), cwd=cwd or self.root, env=e,
                            capture_output=True, text=True, input=stdin, timeout=timeout)
         return r.returncode, r.stdout, r.stderr
 
@@ -156,13 +161,13 @@ class SayTest(Thin):
         a, _ = self.opened("alpha", inbox=True)
         b, _ = self.opened("beta", inbox=True)
         c, _ = self.opened("gamma", inbox=True)
-        self.start_daemon(SMINOS_THIN="1")
+        self.start_daemon()
         for args, body, targets in ((("--to", "@beta"), "@all literal target", {b}),
                                     (("--broadcast",), "@beta literal broadcast", {b, c}),
                                     (("--log",), "@all literal note", set())):
             with self.subTest(mode=args[0]):
                 before = len(self.traced())
-                code, out, err = self.run_cli("say", *args, body, sid=a, env={"SMINOS_THIN": "1"})
+                code, out, err = self.run_cli("say", *args, body, sid=a)
                 rows = self.traced()[before:]
                 self.assertEqual([(r["verb"], r["served"]) for r in rows], [("say", True)], rows)
                 self.assertEqual(code, 0, out + err)
@@ -185,8 +190,7 @@ class SayTest(Thin):
                         self.assertFalse(any(body in f for f in self.inbox(sid)))
         # --json is served too: its one object, the session its tag reached (MessageAgent's read).
         before = len(self.traced())
-        code, out, err = self.run_cli("say", "--json", "--to", "@beta", "@all literal json", sid=a,
-                                      env={"SMINOS_THIN": "1"})
+        code, out, err = self.run_cli("say", "--json", "--to", "@beta", "@all literal json", sid=a)
         rows = self.traced()[before:]
         self.assertEqual([(r["verb"], r["served"]) for r in rows], [("say", True)], rows)
         self.assertEqual(code, 0, out + err)
@@ -301,15 +305,6 @@ class FallbackTest(Thin):
         code0, out0, err0 = self.run_cli("say", "@beta no daemon", sid=a, thin=False)
         self.assertEqual((code, norm(out), norm(err)), (code0, norm(out0), norm(err0)))
         self.assertTrue(wait_for(lambda: len([c for c in self.inbox(b) if "no daemon" in c]) == 2, 10))
-
-    def test_the_lever_in_the_daemons_environment_serves_none(self):
-        a, _ = self.opened("alpha", inbox=True)
-        self.opened("beta", inbox=True)
-        self.start_daemon(SMINOS_THIN="0")
-        time.sleep(1)
-        self.assertFalse(os.path.exists(os.path.join(os.environ["SMINOS_HOME"], "daemon", "cli.sock")))
-        code, out, err = self.run_cli("say", "@beta lever", sid=a)
-        self.assertEqual((code, self.last_trace().get("served")), (0, False), (out, err))
 
     def test_an_interpreter_setting_the_executor_lacks_is_refused(self):
         a, _ = self.opened("alpha", inbox=True)
@@ -530,9 +525,8 @@ class ContextTest(Thin):
         got = []
         for thin in (True, False):
             e = dict(os.environ, CLAUDE_CODE_SESSION_ID=a, SMINOS_THIN_TRACE=self.trace)
-            if not thin:
-                e["SMINOS_THIN"] = "0"
-            done = subprocess.run([sys.executable, "-B", CLI_MAIN, "say", "-"], cwd=self.root, env=e, timeout=30,
+            cmd = [sys.executable, "-B", CLI_MAIN] if thin else [sys.executable, "-B", "-c", TODAY, SCRIPTS]
+            done = subprocess.run(cmd + ["say", "-"], cwd=self.root, env=e, timeout=30,
                                   capture_output=True, text=True, stdin=None, preexec_fn=lambda: os.close(0))
             got.append((done.returncode, done.stdout, done.stderr))
             if thin:
@@ -1074,10 +1068,9 @@ class LatencyTest(Thin):
             for i in range(20 if thin else 5):
                 text = "probe %s %d" % (thin, i)
                 e = dict(os.environ, CLAUDE_CODE_SESSION_ID=a, SMINOS_THIN_TRACE=self.trace)
-                if not thin:
-                    e["SMINOS_THIN"] = "0"
+                cmd = [launcher] if thin else [sys.executable, "-c", TODAY, SCRIPTS]
                 began = time.monotonic()
-                p = subprocess.Popen([launcher, "say", "@beta " + text], cwd=self.root, env=e,
+                p = subprocess.Popen(cmd + ["say", "@beta " + text], cwd=self.root, env=e,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 ok = wait_for(lambda: any(text in c for c in self.inbox(b)), 20, step=0.002)
                 times.append((time.monotonic() - began) * 1000)

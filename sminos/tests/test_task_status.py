@@ -18,7 +18,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from unittest import mock
@@ -301,16 +300,6 @@ class Units(unittest.TestCase):
         self.assertEqual(before["open"]["count"], 0, "deferred on the 14th")
         self.assertEqual(after["open"]["count"], 1, "waiting on the human from the 15th")
 
-    def test_the_tick_and_a_producer_turned_off_withdraw_the_mark(self):
-        d = tempfile.mkdtemp(dir="/tmp")
-        try:
-            os.makedirs(os.path.join(d, "daemon", "tasks-status"))
-            with open(TS.mark_path(d), "w") as f:
-                f.write("{}")
-            TS.withdraw(d)
-            self.assertFalse(os.path.exists(TS.mark_path(d)))
-        finally:
-            shutil.rmtree(d, ignore_errors=True)
 
 
 if __name__ == "__main__":

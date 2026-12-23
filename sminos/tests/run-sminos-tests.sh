@@ -753,8 +753,8 @@ run_suites_d() {
     pass "the member layer's rows from per-writer cursors equal today's projection after every kind of change, reading only what moved (test_members.py)"
   else fail "the member layer's rows from per-writer cursors equal today's projection after every kind of change, reading only what moved (test_members.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_members_golden.py"; then
-    pass "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; daemon run's member shadow agrees (test_members_golden.py)"
-  else fail "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; daemon run's member shadow agrees (test_members_golden.py)"; fi
+    pass "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; and the member layer a real waiter feeds agrees (test_members_golden.py)"
+  else fail "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; and the member layer a real waiter feeds agrees (test_members_golden.py)"; fi
   # M7: the delivery path's read of a recipient's own membership, keyed by offset.
   if python3 -B "$SCRIPT_DIR/test_own_membership.py"; then
     pass "a seat-less recipient's membership read on the delivery path equals today's whole read after every kind of change, reading only what was appended (test_own_membership.py)"
