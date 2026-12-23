@@ -37,7 +37,7 @@ Terms:
 - [x] (2026-12-15) M6 — the thin CLI (served by `daemon run`'s executor; item 7 proved; item 4's `say` leg measured only in the test home, sequential, on macOS: its active-scenario proof on both platforms moved to M7 by the MacBook's load, as the design session ruled; Outcomes, M6).
 - [x] (2026-12-16) M7 — the residue: reads that grow with history or fleet (component proofs; each fix flat, or its remaining scaling stated as inherent — a registration's and a known file's stat — or taken by M8 — a qualified say's per-seat-directory check, the start's joins before the baseline, the executor's RSS — as the design session ruled; Outcomes, M7).
 - [x] (2026-12-17) M8 — scale acceptance: Linux at full scale on GitHub-hosted runners (items 1, 3, 5, 6, 9–11 proved; item 2 met on Linux under the bar as the owner restated it on 2026-12-17, with the fixed part's mean at 1.35% against 1.5%; item 4's local, inbound and say bars not met, and kept as goals by the owner's ruling, with the redesigns as tickets); macOS measured up to 30 sessions, with no 300-session run by the owner's ruling (2026-12-19) and item 3's hot log at the bar there (#916), and the remote trace not proved (its plan and prerequisites recorded); levers tuned by measurement, each with its rollback (Outcomes, M8).
-- [x] (2026-12-22) M9 — retire the old paths: every rollback lever and the path only it kept are gone, each bound check replaced by one of the same guarantee; the waiter's failure degrades instead of falling to the tick (the design session's rulings of 2026-12-22); merged once the week of soak from 2026-12-16T20:07Z closes with no lever used (Outcomes, M9).
+- [x] (2026-12-22) M9 — retire the old paths: every rollback lever and the path only it kept are gone, each bound check replaced by one of the same guarantee; the waiter's failure degrades instead of falling to the tick (the design session's rulings of 2026-12-22); merged after 6.2 days of soak from 2026-12-16T20:07Z with no lever used, the week cut short by the owner on 2026-12-23 (Outcomes, M9).
 - [x] (2026-12-20) M10 — the threads status file: `daemon run` keeps each spawner's `list --spawned --json` answer for the threads mod, from facts, with a beat narrowed to the rows no local fact covers and a rolling pass bounding every other input to 300 s (the design session's rulings of 2026-12-20). The quiet cost at 10×10 is 0.045–0.058% of a core local, and 0.23% all-remote, recorded as ruled; the restructure is #926 (Outcomes, M10).
 
 ## Architecture & Binding Commitments
@@ -384,7 +384,7 @@ Each milestone lands on `main` as its own PR. New paths sit behind today's behav
 
 ### M9 — retire the old paths
 **Goal:** the polling paths and their rollback levers go, once each replacement has proven itself at scale (M8) and through a soak of at least one week on the owner's Mac in which no rollback lever was used.
-**Starts when:** M8 has landed and the soak has run. The design session (or the owner) confirms that no lever was used, from the levers set in the service's environment (`service_env`) and in sessions' environments over that week.
+**Starts when:** M8 has landed and the soak has run. The design session (or the owner) confirms that no lever was used, from the levers set in the service's environment (`service_env`) and in sessions' environments over that week. The owner cut the week to 6.2 days on 2026-12-23. *Why:* the soak tests the event paths, which had run clean throughout; its last 18 hours would not have tested the removal itself.
 **Inherits:**
 - the rollback levers to remove, with the paths they keep: `SMINOS_DAEMON_LOOP=tick` (the tick's loop; also the bench's A/B), `SMINOS_UPLINK_LOOP=poll` (the polling uplink), `SMINOS_BRIDGE_PUSH=0` (the bridge probes as the only status source), `SMINOS_TASKS_STATUS=0` and `SMINOS_TASKS_FILES=0` (the mod's `task status` as the only source), `SMINOS_BRIDGE_WATCH=0`, `SMINOS_THIN=0`, M7's read levers (`SMINOS_OWN_READ`, `SMINOS_UPLOAD_READ`, `SMINOS_SWEEP_RELIST`, `SMINOS_START_AHEAD`, `SMINOS_GUESS_SCAN`, `SMINOS_ORG_REREAD`, `SMINOS_MIGRATE_REREAD`), and whatever levers M8 added (its Outcomes name them);
 - the checks bound to those paths, each replaced by a check of the same guarantee, never dropped (item 5): the rollback-path runs of the uplink suites (`SMINOS_UPLINK_LOOP=poll`), the bench's `--daemon-loop tick`, and the fixtures that set a lever;
@@ -1007,7 +1007,7 @@ Today's code launched 15 processes a second at 300 live. M8 launches none while 
 
 ### M9 — the old paths retired
 
-What landed (sminos 1.131.0). Every rollback lever is gone, with the path only it kept. `git grep` reads none of them anywhere; the only mention left is `sminos_daemon.RETIRED_LEVERS`, the tuple behind the log line below, and its test. The soak ran from 2026-12-16T20:07Z with no lever set in the service's environment or any session's, no traceback in `daemon.log`, every delivery pass succeeding, and the daemon restarting in place onto each merge (the design session's check). Its live figures on the owner's MacBook, CPU time from `ps` over 300 s windows for `daemon run` and the uplink, are the macOS item 2 figures the Acceptance preamble points to:
+What landed (sminos 1.131.0). Every rollback lever is gone, with the path only it kept. `git grep` reads none of them anywhere; the only mention left is `sminos_daemon.RETIRED_LEVERS`, the tuple behind the log line below, and its test. The soak ran from 2026-12-16T20:07Z to 2026-12-23T01:55Z with no lever set in the service's environment or any session's, no traceback in `daemon.log`, every delivery pass succeeding, and the daemon restarting in place onto each merge (the design session's check). Its live figures on the owner's MacBook, CPU time from `ps` over 300 s windows for `daemon run` and the uplink, are the macOS item 2 figures the Acceptance preamble points to:
 
 | when (Z) | `daemon run` | uplink | context |
 |---|---|---|---|
@@ -1016,6 +1016,8 @@ What landed (sminos 1.131.0). Every rollback lever is gone, with the path only i
 | 12-20 20:26 | 6.53% | 3.98% | load 34, about 3× the usual activity; the uplink rose in step |
 | 12-21 18:47 | 1.10% | 0.93% | load 5–9 |
 | 12-22 06:00 | 3.70% | 3.36% | load 280–315, 28 sessions open; sminos was not what loaded the machine |
+| 12-22 18:47 | 4.33% | 2.63% | load 31–42 |
+| 12-23 01:50 | 5.67% | 3.45% | load 316–436 |
 
 **The levers, each with what replaced the checks bound to its path:**
 - **`SMINOS_DAEMON_LOOP=tick`**: `daemon run`'s tick loop, the M1/M2 live shadows that ran only beside it (`sminos_projection.Shadow`, `sminos_members.Shadow`, `sminos.VIEW_TAP`), and the M5/M10 producers' withdrawals under it.
