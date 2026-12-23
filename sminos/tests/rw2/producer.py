@@ -320,9 +320,22 @@ class Producer:
 
     def arm(self, barrier, engine, hold, opId=None, sub=None):
         require(engine not in self.attempts and engine not in self.trains and barrier not in self.used, "already-armed")
+        state = {}
+        if contract.trial(barrier)[0]["scene"]["id"] == "A/switch":
+            state["reader"] = self.held(engine, sub)
         self.attempts[engine] = Attempt(self, self.terminals[engine], barrier, hold, opId, sub)
         self.used.add(barrier)
-        return {}
+        return state
+
+    def held(self, engine, sub):
+        """Whether the page switched away from still has its reader here. The page's word is `sub`, the reader it kept,
+        or none; its close can still be on the way. Agree with it or refuse, never guess from the scene."""
+        until = time.monotonic() + 3
+        while sub is None and self.reader(engine) and time.monotonic() < until:
+            time.sleep(.01)
+        current = self.reader(engine, sub)
+        require("reader" in current if sub else not current, "reader-disagrees")
+        return "attached" if sub else "detached"
 
     def observe(self, op, barrier):
         attempt = next((a for a in self.attempts.values() if a.barrier == barrier), None)

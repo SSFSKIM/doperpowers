@@ -44,13 +44,15 @@ class Attempt:
         self.offset = terminal.path.stat().st_size
         # A retained upstream may still see the update after the page went
         # away. Only these scenes can legitimately use an existing page.
-        reuse = (self.disk or action == "rows" or scene in ("switch", "upgrade", "rollback")
+        # A switch does only while its reader stayed open (Producer.held): `sub` names it.
+        self.attached = scene == "switch" and sub is not None
+        reuse = (self.disk or action == "rows" or scene in ("upgrade", "rollback") or self.attached
                  or scene == "short-drop" and self.remote)
         self.selection = dict(engine=terminal.engine, action=action, trace=self.path.name, hold=hold,
                               op=op_id, sub=sub, marker=terminal.marker, launch=terminal.launch,
                               request=terminal.request_id, disk=self.disk, continuity=self.continuity,
                               next=contract.record(ordinal, terminal.count), delay=machine.delays.pop(terminal.engine, {}),
-                              attached=scene == "switch",
+                              attached=self.attached,
                               **(machine.reader(terminal.engine, sub) if reuse else {}))
         if self.remote and scene in ("older", "long-drop"):
             self.selection["older"] = terminal.older
@@ -152,6 +154,9 @@ class Attempt:
             return "ambiguous"
         if self.remote and proof.connection(self.machine.root) != self.machine.connection:
             return "generation"
+        if self.attached and "reader" not in proof.reader(self.machine.root, self.terminal.engine,
+                                                          self.machine.connection, self.selection["sub"]):
+            return "ambiguous"  # closed since: what followed belongs to no one reader
         return None
 
     def status(self):

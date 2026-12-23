@@ -2,6 +2,7 @@
 import json
 import os
 import socket
+import threading
 import time
 import uuid
 import unittest
@@ -319,7 +320,7 @@ class Reader(Fixture):
         result = self.ask("finish", barrier=self.barrier)
         self.assertEqual(result["reader"], key)
         self.assertEqual(result["executor"]["result"], "observed")
-        self.arm("switch", path="local")
+        self.assertEqual(self.arm("switch", path="local", sub=key), {"reader": "attached"})
         self.ask("update", engine=self.engine)
         for f in (state, page):
             while json.loads(f.readline())["type"] != "row-seen":
@@ -355,6 +356,59 @@ class Reader(Fixture):
         result = self.ask("finish", barrier=self.barrier)
         self.assertEqual(result["reader"], new)
         self.assertEqual(result["executor"]["result"], "observed")
+
+    def test_switch_back_to_a_closed_page_needs_its_new_reader(self):
+        self.terminal()
+        old = self.subscribe()
+        self.message("snapshot", old)
+        self.unsubscribe(old)
+        self.assertEqual(self.arm("switch"), {"reader": "detached"})
+        new = self.subscribe()
+        self.message("snapshot", new)
+        # A new page alone is not the post-trigger row.
+        self.assertEqual(self.ask("status", barrier=self.barrier)["snapshots"], 0)
+        self.ask("update", engine=self.engine)
+        self.message("row", new)
+        result = self.ask("finish", barrier=self.barrier)
+        self.assertEqual((result["reader"], result["executor"]["result"]), (new, "observed"))
+
+    def test_switch_waits_out_a_close_in_flight_and_refuses_a_page_that_disagrees(self):
+        self.terminal()
+        old = self.subscribe()
+        self.message("snapshot", old)
+        # The page says closed, the host still holds the reader: never attached, and the attempt is not used up.
+        self.assertEqual(self.arm("switch", fails=True)["error"], "reader-disagrees")
+        close = threading.Timer(.5, self.unsubscribe, [old])
+        close.start()
+        self.addCleanup(close.join)
+        self.assertEqual(self.ask("arm", barrier=self.barrier, engine=self.engine, hold=None), {"reader": "detached"})
+        self.finish()
+        # The page says attached, the host has no such reader.
+        self.assertEqual(self.arm("switch", sub=old, fails=True)["error"], "reader-disagrees")
+
+    def test_attached_switch_refuses_a_new_subscription(self):
+        self.terminal()
+        old = self.subscribe()
+        self.message("snapshot", old)
+        self.arm("switch", sub=old)
+        new = self.subscribe()
+        self.message("snapshot", new)
+        self.ask("update", engine=self.engine)
+        for sub in (old, new):
+            self.message("row", sub)
+        result = self.ask("finish", barrier=self.barrier)
+        self.assertEqual((result["reader"], result["executor"]["result"]), (old, "observed"))
+        # Its reader closed after the arm, a late close included, and another took over: neither can supply the attempt.
+        self.arm("switch", sub=old)
+        self.unsubscribe(old)
+        late = self.subscribe()
+        self.message("snapshot", late)
+        self.ask("update", engine=self.engine)
+        self.ep.wait_until(lambda: len([f for f in self.ep.frames("session") if f["message"]["kind"] == "row"
+                                        and f["message"].get("sub") == late]) >= 1, timeout=20)
+        result = self.ask("finish", barrier=self.barrier)
+        self.assertEqual((result["reader"], result["final"]["fault"]), (None, "ambiguous"))
+        self.assertNotEqual(result["executor"]["result"], "observed")
 
     def test_row_follows_held_snapshot_in_writer_order(self):
         self.terminal()
