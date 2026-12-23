@@ -11,7 +11,7 @@
 
 ## Parent-Level Acceptance
 
-[Observable end-to-end state that closes this unit AS A WHOLE — not the sum of child acceptances. May include disjunctions over child gates ("gate G2 passes OR the conditional spike's findings are recorded"); children's Required fields carry each side.]
+[Observable end-to-end state that closes this unit AS A WHOLE — not the sum of child acceptances. Where it claims quality or generality over an open-ended range, the evidence is a sample (living-spec.md, "Acceptance & Verification"), part of it drawn at Recomposition so that no child was built against it. May include disjunctions over child gates ("gate G2 passes OR the conditional spike's findings are recorded"); children's Required fields carry each side.]
 
 ## Grounding Baseline *(optional — delete if not measured)*
 
