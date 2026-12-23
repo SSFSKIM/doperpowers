@@ -108,3 +108,10 @@ Phase 1 only: the parts that change no default. Phase 2 (`SHEET_DEFAULT`, retiri
 
 - The owner: "Don't do it yet. Don't swap the default question tool yet." `SHEET_DEFAULT` is off from sminos 1.132.3; the flip was live from 1.131.0 (2026-12-22). It goes on again at the owner's word alone, by that constant, the documents' sentences beside it and the tests that pin it.
 - Kept: `SMINOS_QUESTION_SHEET=1` opts a session in, a session whose record holds a question or an answer still takes the sheet at its next start, and #967's fixes stand. A session begun on the sheet and resumed on today's tool may still be offered the sheet's form, which today's tool answers.
+
+### On again (2026-12-24)
+
+- The owner: "I think we can flip default question tool to new one -- but be careful of current running session's cache breaking due to tool change though". `SHEET_DEFAULT` is on from sminos 1.135.0.
+- A running session keeps the tool it chose at its start, a reload of the plugin included, and its description is unchanged, so nothing before its next message moves. A resumed one takes the sheet and is still offered the tools it recorded. Four of the owner's own sessions, resumed within the hour while the default was on (2026-12-22), took the sheet and read from the cache all that their last request had held (285,000 to 468,000 tokens each).
+- Nine of the owner's sessions that were running when the default went on, when that release was updated, and when it went off again (2026-12-22): the first request after each change read back all of the one before, and every later drop in the fifty minutes after was a compaction.
+- The live check's new case `cache` holds it with no model call: a request made after a reload, a resume and a fork under the new default repeats the one before it whole, with the engine's tool search on and off.

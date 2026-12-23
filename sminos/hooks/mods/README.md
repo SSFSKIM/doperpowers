@@ -299,7 +299,7 @@ line is the sheet (by whichever probe answered, the one after the setting
 too); under MAWS's proof a resume beside another record's keeper's looks for a move too, once,
 and adopts as a terminal's does (a fork MAWS starts is a copy and looks for none); then
 `SMINOS_QUESTION_SHEET` (on for `1`, `true`, `on`, `yes`, off for `0`,
-`false`, `off`, `no`, in any case; unset, or any other word, is off,
+`false`, `off`, `no`, in any case; unset, or any other word, is on,
 `SHEET_DEFAULT`) with a
 surface alive that suits is the sheet, but for a background worker that
 starts as a fork with no move found and whose conversation holds an open ask of today's tool
