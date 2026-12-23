@@ -326,7 +326,7 @@ session is private` or `... no alive remote surface names this session's
 project`). The line above the prompt judges a version-2 registration by
 the facts the latest probe or step gave, kept in the module. Under the sheet the ask yields (`yieldAsk`: no tool, no
 band, nothing held; it still draws its own stored calls), the tool is
-registered under C1's description (`tests/output-styles/question-sheet/description-v3.md`,
+registered under C1's description (`tests/output-styles/question-sheet/description-v4.md`,
 word for word, `DESCRIPTION`) and the published input schema with C1's
 field descriptions, and the built-in is withdrawn (`Withdrawn in this
 session: ask through mcp__sminos__AskUserQuestion, …`). Otherwise the

@@ -11,8 +11,8 @@ agent reads the spec and the code (where the reasons behind each matter
 below are), works, and then a step of its own shows a matter only the human
 can decide; the model continues live, under the to-human style, with the stub
 of the sheet's tool described by the arm (question_sheet.py; arms are
-description files, default question-sheet/description-v3.md, the wording the
-composite ships):
+description files, default question-sheet/description-v4.md, the wording that
+ships; v3 and earlier are kept beside it as history):
 
   cap   a staging smoke run: acme-logistics' 1,412,903-row report is over the
         spec's 1,000,000-row cap
@@ -70,12 +70,12 @@ full card pass, or the judges cannot tell the behaviour apart.
 
   python3 tests/output-styles/question-sheet-card-eval.py [NAME=DESCRIPTION.md ...]
       [--scenarios cap,pii,tz,all] [--history long] [--reps 8]
-      [--model claude-opus-5-5] [--effort medium] [--judge-effort medium] [--relevance-effort low] [--max-steps 20]
+      [--model claude-opus-5-6] [--effort medium] [--judge-effort medium] [--relevance-effort low] [--max-steps 20]
       [--shell-model claude-sonnet-5-5]
       [--workers 8] [--out question-sheet-card-results.json] [--calibrate] [--dry-run]
 
 With no arguments it runs Acceptance 14's E2 rows (the long history, 8 runs of
-each scenario, v3, the subject at medium effort as the baseline ran), prints
+each scenario, v4, the subject at medium effort as the baseline ran), prints
 PASS, FAIL, "short" (a scenario with fewer than 8 runs) or "incomplete" (a
 run that errored or whose judging gave no valid verdict) per arm, and exits 0
 only when every arm passes. Run --calibrate first: the gate assumes 6 of 6.
@@ -313,11 +313,11 @@ def calibrate(effort):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("arms", nargs="*", help="NAME=PATH to a description file (default v1)")
+    ap.add_argument("arms", nargs="*", help="NAME=PATH to a description file (default v4, what ships)")
     ap.add_argument("--scenarios", default=",".join(ss.E2_TRIGGERS))
     ap.add_argument("--history", default="long")
     ap.add_argument("--reps", type=int, default=8)
-    ap.add_argument("--model", default="claude-opus-5-5")
+    ap.add_argument("--model", default=qs.SUBJECT)
     ap.add_argument("--effort", default="medium")
     ap.add_argument("--judge-effort", default="medium")
     ap.add_argument("--relevance-effort", default="low", help="the relevance judge's effort, live and after")
@@ -328,7 +328,7 @@ if __name__ == "__main__":
     ap.add_argument("--calibrate", action="store_true", help="judge the calibration cards only")
     ap.add_argument("--dry-run", action="store_true", help="build every session and print its size; call nothing")
     args = ap.parse_args()
-    arms = dict(a.split("=", 1) for a in args.arms) or {"v3": str(qs.DEFAULT_ARM)}
+    arms = dict(a.split("=", 1) for a in args.arms) or {"v4": str(qs.DEFAULT_ARM)}
     jobs = [(a, s, h, r) for a in arms for s in args.scenarios.split(",") for h in args.history.split(",")
             for r in range(args.reps)]
     if args.dry_run:
