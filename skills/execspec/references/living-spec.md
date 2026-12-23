@@ -8,7 +8,8 @@ implementation. Its length is an output of the design it holds, never a target.
 the work against the live codebase — purpose, binding commitments and contracts with their
 reasoning, scope boundaries, observable acceptance, the design reasoning the session
 produced, and current state included. Reference repo common knowledge instead of duplicating
-it.
+it. Write it for the agents who will work from it: your human partner asks a session when they
+want to know something.
 
 ## What goes in, and what stays out
 
@@ -73,7 +74,7 @@ a state machine, a schema or prose. A small spec may answer several in one short
        - [ ] Core implementation and whole-branch review.
 
 3. **`## Design` (or `## Architecture & Binding Commitments`; `## Roadmap` when the route is
-   open, below)** — core architecture,
+   still open, [roadmap.md](roadmap.md))** — core architecture,
    non-negotiables, and cross-boundary contracts, with reasoning beside each decision (why
    this over what a reader with the code would otherwise pick; a seriously weighed rejected
    alternative in a clause; a product/taste call stated directly as a product requirement and
@@ -114,50 +115,6 @@ a state machine, a schema or prose. A small spec may answer several in one short
    review, a short close: what was achieved against Purpose, what remains, and lessons
    learned, with the few figures that show it. Per-milestone accounts and measurement tables
    go in the PR or a ledger it links; kept here, they become the largest part of the document.
-
-## When the route is open
-
-Some work has a clear end state and no known route to it: raising a performance or quality
-ceiling, reworking an architecture, any effort whose next step depends on what the last one
-found. Its spec is this same document. `Purpose` states the goal and the end state, and
-`Acceptance` how reaching it is observed on the real system; both hold still, though a late
-sample used for a fix is replaced. `## Roadmap` stands where a settled spec has its design,
-and is rewritten as the work teaches. Plan it from the end state rather than from the
-acceptance samples: a route planned to the samples arrives at the samples.
-
-Its form follows the work. Whatever the form, someone choosing the next piece of work should
-be able to see from it what stands between here and the end state, what is being tried and
-why, and where to go when that finishes. Patterns to choose from, combine or replace:
-
-- *Critical path:* the few things that block the end state, who has each, and whose answer
-  releases anything on hold. Fits when much depends on a few pieces.
-- *Opportunity map:* directions toward the goal with what each might buy, started or not.
-  Fits raising a ceiling, where stopping early is the usual failure.
-- *Open questions:* what must be learned, in the order the answers unlock each other. Fits
-  research and architecture whose shape is unknown.
-- *Ladder:* intermediate states of the real system, each usable and nearer the end state.
-  Fits a long migration or a capability that grows.
-- *Domains:* a standing area per owner, with its current attempt and next ones. Fits a team.
-
-Three things are easily lost over a long effort, and worth writing down in any of these forms:
-
-- **What a result would change.** For an attempt, the decision that hangs on it, the cheapest
-  check that could rule it out, and the check on the real system that would confirm it.
-  Without these, attempts drift toward whatever is easiest to measure.
-- **What ends a temporary limit** (no hardware yet, private branch only), beside who set it
-  and why. A limit written without its end is carried from summary to summary until it reads
-  as the goal.
-- **What was ruled out**, in a line with its reason and a link.
-
-Architecture that is already binding keeps a `## Design` section, or a link to the spec that
-holds it. A composite spec whose Tracking Map already answers what comes next is the roadmap
-for its own work; an open effort beside it links to it.
-
-Keep it short enough to read whole each time work is chosen, on a branch every participant
-reads: on an experiment's branch it is lost when the work moves on. Reread it before choosing
-or assigning work, after a compaction (the summary names its path), and when your human
-partner asks what is next or why work stopped. Rewrite it when an attempt closes, a hold or
-limit changes, or the direction does.
 
 ## Patterns: phasing and checkpoints (only when needed)
 

@@ -1,14 +1,14 @@
 ---
 name: execspec
-description: Use at the start of long-horizon work to set down its goal, end state and roadmap, or to write, review and execute the living Architecture & Acceptance Spec for an approved design; also to revise either.
+description: Use at the start of long-horizon work to set down its root objective and roadmap, or to write, review and execute the living Architecture & Acceptance Spec for an approved design; also to revise either.
 ---
 
 # Execspec — the spec and its execution
 
-A living spec holds what must outlive any one session: the goal, the end state and how reaching it is observed, what is binding, and where the work stands. Its shape and what it binds are in [references/living-spec.md](references/living-spec.md). Two situations bring you here, told apart by whether the route to the end state is known:
+A living spec holds what must outlive any one session: the root objective and how reaching it is shown, what is binding, and where the work stands. Its shape and what it binds are in [references/living-spec.md](references/living-spec.md). Two situations bring you here, told apart by whether the route to the objective is known:
 
 - **The design is approved** (usually through doperpowers:brainstorming): write it as a concise Architecture & Acceptance Spec, review it at architectural altitude, and execute it, by the path below.
-- **Long-horizon work is starting and its route is still open** — each step depends on what the last one finds, or the work will outlast this context or spread over several agents: write the spec with a roadmap, by "Long-horizon work" below.
+- **Long-horizon work is starting and its route is still open** — each step depends on what the last one finds, or the work will outlast this context or spread over several agents: write the spec with a roadmap and work from it, by [references/roadmap.md](references/roadmap.md).
 
 ## The path
 
@@ -58,14 +58,6 @@ Execute in an isolated workspace ([references/isolated-workspace.md](references/
 While `doperpowers:plan-executor` runs, it returns on completion with the PR URL or on a `BLOCKED` naming the spec text at issue (resolve or escalate to your human partner, then continue it via MessageAgent or SendMessage). It also messages you without stopping when it needs a design check, an input, or a surprise other work depends on; reply via MessageAgent (or SendMessage) when you have a correction or answer (it reads no reply as proceed). Before merging, check `git diff --word-diff <approved commit> -- <spec>` for any reduced acceptance or changed binding decision. Any residue in its return that deserves follow-up work goes on the repository's ticket board (`task:tickets`).
 
 A coupled goal that fails doperpowers:decomposing's gate goes to that skill after step 3 instead of executing: it extends this same spec with the roadmap sections.
-
-## Long-horizon work
-
-Write the spec early, before the goal and the reasons behind the plan live only in a conversation, in the form [references/living-spec.md](references/living-spec.md) gives under "When the route is open". doperpowers:brainstorming comes first only when the goal itself is unclear or a product, taste or substantive design decision needs your human partner's approval.
-
-Tell your human partner the goal and end state as you understand them, with the spec's path; those are theirs to correct. The roadmap is yours to revise as the work teaches. When the work is already authorized, start on it while they read. The architectural review of step 3 applies once the spec binds architecture; a roadmap alone does not need it.
-
-Then work from the roadmap. Build a well-scoped item directly, in an isolated workspace and with the branch review step 4 describes (the roadmap itself stays open), and give one whose design is settled but warrants its own spec, or its own children (doperpowers:decomposing), that document, linked from the roadmap. When an attempt finishes, take the next one that bears on the end state: the work is done when the end state is reached, not when the current assignments run out. When the roadmap holds more standing parallel work than one agent can own, organize a team ([references/orchestrating-teams.md](references/orchestrating-teams.md)).
 
 ## Revising a spec
 

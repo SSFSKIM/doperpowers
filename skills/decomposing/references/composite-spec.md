@@ -2,8 +2,8 @@
 
 A composite spec is a living spec
 ([../../execspec/references/living-spec.md](../../execspec/references/living-spec.md))
-whose work is divided into children. This file says what the people and agents
-who use one must be able to find in it, then offers patterns for laying it
+whose work is divided into children. This file says what the agents who use one
+must be able to find in it, then offers patterns for laying it
 out. Sections, order and headings follow the goal: use a pattern where it
 helps, combine or invent others, and leave out what this goal has no need of.
 An empty or dutiful section costs every child that reads the document.
