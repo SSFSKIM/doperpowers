@@ -3120,7 +3120,6 @@ class Sheet(LB.Live):
         for search in ("true", "false"):
             model, env = self.scripted()
             env = dict(env, ENABLE_TOOL_SEARCH=search)
-            env.pop("SMINOS_QUESTION_SHEET")
             own, copy = self.plugin, os.path.join(self.root, "plugin-cache-" + search)
             shutil.copytree(own, copy, symlinks=True)
             source = os.path.join(copy, "hooks", "mods", "sheet-model.tsx")
