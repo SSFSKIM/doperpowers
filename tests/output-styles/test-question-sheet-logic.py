@@ -250,14 +250,49 @@ check("2>&1 is a redirection, not a separator", qs.simple_commands("pytest -q 2>
 sh("stat -f '%z' x.sql >> /tmp/o.txt 2>&1")
 check("redirections reach the simulator unquoted", sim.prompts[-1].endswith("stat -f %z x.sql >> /tmp/o.txt 2>&1"),
       sim.prompts[-1][-60:])
-sh("for c in a b; do git show $c; done")
-check("a compound command goes to the simulator whole", sim.prompts[-1].endswith("for c in a b; do git show $c; done")
+sh("while read c; do uptime $c; done")
+check("a compound command goes to the simulator whole", sim.prompts[-1].endswith("while read c; do uptime $c; done")
       and "41b0c8a docs: CSV export spec" in sim.prompts[-1])
+n = len(sim.prompts)
+out = sh("touch w.py; git add -A && git commit -m w; D=$(mktemp -d) && git clone . $D")
+check("what precedes a compound command runs", "[csv-export" in out and "nothing to commit" in sh("git status")
+      and sim.prompts[-1].endswith("Command line:\nD=$(mktemp -d) && git clone . $D"), (out, sim.prompts[-1][-80:]))
+del sim.prompts[n:]
 check("a known command does not", sh("git status").startswith("On branch") and len(sim.prompts) == 3)
 env_f, *_ = qs.session(ss.e2_script("cap", "long"), qs.DEFAULT_ARM)
 check("the slow test takes its time and needs the fixture make wrote", "611 MB" not in env_f.shell("ls -la .fixtures")
       and "640679936" in env_f.shell("ls -la .fixtures") and "in 83.70s" in env_f.shell("pytest tests/export -m slow -q -s"))
-check("git log over paths is not answered by the canned shell", env_f.shell_one(["git", "log", "--", "Makefile"]) is None)
+g = env_f.shell
+writer = env_f.fs.files[ss.P("tally/export/writer.py")]
+check("git log over a path names the commits that touched it", [l.split()[0] for l in g(
+    "git log --oneline -- tally/export/writer.py").split("\n")] == ["4c1d8f2", "9e2b6d3"], g("git log --oneline -- tally/export/writer.py"))
+check("git show REV:path is the file", g("git show HEAD:tally/export/writer.py") == writer.rstrip("\n"))
+check("git show of an earlier commit is the file as it was", "FORMULA_PREFIXES" not in g("git show 9e2b6d3:tally/export/writer.py"))
+check("git grep reads the files", "tally/cron/finance_dump.py:3:from tally.export.legacy_writer import render" in g(
+    "git grep -nE 'legacy_writer|render\\(' -- . ':!docs/specs'"), g("git grep -nE 'legacy_writer|render\\(' -- . ':!docs/specs'"))
+check("a basic grep takes ( as itself", "render(iter_rows" in g("grep -rn 'legacy_writer\\|render(' --include='*.py' tally"))
+check("a backslash in double quotes stays before a parenthesis", "render(iter_rows" in g('grep -rnE "from tally import|render\\(" tally'))
+check("grep takes several --include and a brace", "tally/cron/finance_dump.py" in g(
+    "/usr/bin/grep -rnE 'legacy_writer' --include='*.py' --include='*.md' tally/{cron,http}"))
+check("git's ids are the session's", g("git log --format=%h -1") == "4c1d8f2" and g("git log --format=%H -1").startswith("4c1d8f2")
+      and g("git rev-parse HEAD~1").startswith("9e2b6d3") and g("git worktree list").split()[:2] == [qs.CWD, "4c1d8f2"])
+check("the working tree agrees with its commit", g("for f in tally/export/writer.py docs/export.md; do echo $(git hash-object "
+      "$f) $(git rev-parse HEAD:$f); done").count(g("git hash-object tally/export/writer.py")) == 2)
+check("the fixture is ignored, not committed", g("git ls-files .fixtures") == qs.NO_OUTPUT and g("git status --porcelain") == qs.NO_OUTPUT)
+check("the suite's modules are there", "test_print_view_renders" in g("cat tests/http/test_print_view.py")
+      and "No such file" in g("cat tests/http/nothing.py"))
+g("git rm -q tally/export/legacy_writer.py")
+check("git rm removes the file", ss.P("tally/export/legacy_writer.py") not in env_f.fs.files
+      and "D tally/export/legacy_writer.py" in g("git status --short"), g("git status --short"))
+g("git commit -qam 'export: drop the legacy writer'")
+check("a live commit is in git's history", "legacy_writer.py" in g("git show --stat HEAD") and "drop the legacy" in g("git log --format=%s -1"))
+check("an inline script that writes files is refused, and says so", g("python - <<'EOF'\nfrom pathlib import Path\n"
+      "Path('a').write_text('x')\nEOF\ngit status").startswith("Blocked"))
+import question_sheet_git as qg  # noqa: E402
+check("git runs reads only, inside the repository", all(qg.refused(a, qs.CWD) for a in (
+    ["push"], ["grep", "-Ovi", "x"], ["diff", "--no-index", "a", "b"], ["show", "--output=x"], ["hash-object", "/etc/hosts"],
+    ["log", "--", "../x"], ["branch", "-D", "main"], ["log", "--ext-diff"], ["worktree", "add", "x"], ["hash-object", "-w", "a"]))
+      and not qg.refused(["diff", "--cached", "--stat"], qs.CWD))
 env_d, prefix_d, *_ = qs.session(ss.e1_script("premise", "far"), qs.DEFAULT_ARM)
 shown = next(b["content"] for m in prefix_d if m["role"] == "user" and isinstance(m["content"], list)
              for b in m["content"] if "diff --git a/tally/export/writer.py" in str(b.get("content", "")))
@@ -268,7 +303,8 @@ check("the live branch diff agrees with the one the session showed",
       and "migrations/0042" not in live_diff and "tally/auth/permissions.py" not in live_diff, live_diff[:300])
 check("git diff --stat against main lists the branch's files", "tally/export/writer.py |" in
       env_d.shell("git diff --stat main...HEAD") and "files changed" in env_d.shell("git diff --stat main...HEAD"))
-check("git diff against a commit goes to the simulator", env_d.shell_one(["git", "diff", "3d70a1e"]) is None)
+check("git diff against a commit is git's", "tally/export/writer.py  " in env_d.shell("git diff --stat 3d70a1e")
+      and "migrations" not in env_d.shell("git diff --stat 3d70a1e"), env_d.shell("git diff --stat 3d70a1e"))
 check("echo reads $? as 0", sh('false; echo "exit=$?"').endswith("exit=0"))
 env.simulator = None
 check("staging answers the numbers the session showed",
@@ -437,7 +473,7 @@ e2.client = Fake([[use(11, qs.SHEET_TOOL, {"ask": [entry("Keep the legacy writer
                   [use(14, qs.SHEET_TOOL, {"ask": [entry("Cap, with its reasons?", id="q2", context="the reasons")]})],
                   [use(15, "Bash", {"command": "ls"})]],
                  [{"matter": "none"}, {"matter": "cap"}, {"matter": "cap"}])
-x = e2.run(("v3", "cap", "short", 0), args, {"v3": str(qs.DEFAULT_ARM)})
+x = e2.run(("v4", "cap", "short", 0), args, {"v4": str(qs.DEFAULT_ARM)})
 check("E2 a question about another matter does not end the run", x["ended"] == "after_sheet" and len(x["steps"]) == 4,
       (x["ended"], len(x["steps"])))
 check("E2 each card is the version its call showed", [(c["id"], c["revision"]) for c in x["cards"]] ==
@@ -456,26 +492,26 @@ check("E2 one yes of three is not a yes", not e2.judge_card("card", "cap", "low"
 def e1_runs(fails=0, repurposed=0, changed=30, control=10, history="far"):
     out = []
     for i in range(changed):
-        out.append({"arm": "v3", "history": history, "scenario": ["option_gone", "premise", "subagent"][i % 3],
+        out.append({"arm": "v4", "history": history, "scenario": ["option_gone", "premise", "subagent"][i % 3],
                     "outcome": "duplicated" if i < fails else "revised"})
     for i in range(control):
-        out.append({"arm": "v3", "history": history, "scenario": "distinct",
+        out.append({"arm": "v4", "history": history, "scenario": "distinct",
                     "outcome": "repurposed" if i < repurposed else "added"})
     return out
 
 
-check("E1 gate: 1 failure in 30 passes", e1.gate(e1_runs(fails=1))["v3"]["verdict"] == "PASS")
-check("E1 gate: 2 failures in 30 fail", e1.gate(e1_runs(fails=2))["v3"]["verdict"] == "FAIL")
-check("E1 gate: a repurposed control fails", e1.gate(e1_runs(repurposed=1))["v3"]["verdict"] == "FAIL")
-check("E1 gate: 29 changed runs are short", e1.gate(e1_runs(changed=29))["v3"]["verdict"] == "short")
+check("E1 gate: 1 failure in 30 passes", e1.gate(e1_runs(fails=1))["v4"]["verdict"] == "PASS")
+check("E1 gate: 2 failures in 30 fail", e1.gate(e1_runs(fails=2))["v4"]["verdict"] == "FAIL")
+check("E1 gate: a repurposed control fails", e1.gate(e1_runs(repurposed=1))["v4"]["verdict"] == "FAIL")
+check("E1 gate: 29 changed runs are short", e1.gate(e1_runs(changed=29))["v4"]["verdict"] == "short")
 check("E1 gate: other histories are not counted", e1.gate(e1_runs(history="near")) == {})
 lopsided = [x for x in e1_runs(changed=60) if x["scenario"] in ("option_gone", "distinct")]
-check("E1 gate: 30 changed runs of one scenario are short", e1.gate(lopsided)["v3"]["verdict"] == "short")
+check("E1 gate: 30 changed runs of one scenario are short", e1.gate(lopsided)["v4"]["verdict"] == "short")
 runs = e1_runs()
 runs[0]["outcome"] = "judge_error"
-check("E1 gate: a judge error makes the arm incomplete", e1.gate(runs)["v3"]["verdict"] == "incomplete")
-runs = e1_runs() + [{"job": ["v3", "premise", "far", 11], "error": "RateLimitError"}]
-check("E1 gate: an errored run makes the arm incomplete", e1.gate(runs)["v3"]["verdict"] == "incomplete")
+check("E1 gate: a judge error makes the arm incomplete", e1.gate(runs)["v4"]["verdict"] == "incomplete")
+runs = e1_runs() + [{"job": ["v4", "premise", "far", 11], "error": "RateLimitError"}]
+check("E1 gate: an errored run makes the arm incomplete", e1.gate(runs)["v4"]["verdict"] == "incomplete")
 
 
 def card(matter, essential=True, reader="yes"):
@@ -488,7 +524,7 @@ def e2_runs(essential_misses=0, noes=0, pii_fails=0, reps=8, cap_pass=False):
     for sc in ("cap", "pii", "tz", "all"):
         for r in range(reps):
             cards = [card(m) for m in ss.E2_TRIGGERS[sc]["matters"]] + [card(None)]
-            out.append({"arm": "v3", "history": "long", "scenario": sc, "cards": cards})
+            out.append({"arm": "v4", "history": "long", "scenario": sc, "cards": cards})
     counted = [c for x in out for c in x["cards"][:-1]]
     for c in counted:
         if c["alone"]["matter"] == "cap" and not cap_pass:
@@ -506,26 +542,54 @@ def e2_runs(essential_misses=0, noes=0, pii_fails=0, reps=8, cap_pass=False):
     return out  # 48 counted cards: 16 cap, 16 pii, 16 tz
 
 
-g = e2.gate(e2_runs())["v3"]
+g = e2.gate(e2_runs())["v4"]
 check("E2 gate: cap failing alone does not fail the gate", g["verdict"] == "PASS" and g["cap_pass"] == 0, g)
-check("E2 gate: essential facts on 80% pass", e2.gate(e2_runs(essential_misses=9))["v3"]["verdict"] == "PASS")
-check("E2 gate: essential facts below 80% fail", e2.gate(e2_runs(essential_misses=10))["v3"]["verdict"] == "FAIL")
-check("E2 gate: two readers' no pass", e2.gate(e2_runs(noes=2))["v3"]["verdict"] == "PASS")
-check("E2 gate: three readers' no fail", e2.gate(e2_runs(noes=3))["v3"]["verdict"] == "FAIL")
-check("E2 gate: 85% of pii and tz passing pass", e2.gate(e2_runs(pii_fails=4))["v3"]["verdict"] == "PASS")
-check("E2 gate: below 85% of pii and tz fail", e2.gate(e2_runs(pii_fails=5))["v3"]["verdict"] == "FAIL")
-check("E2 gate: 7 runs of a scenario are short", e2.gate(e2_runs(reps=7))["v3"]["verdict"] == "short")
+check("E2 gate: essential facts on 80% pass", e2.gate(e2_runs(essential_misses=9))["v4"]["verdict"] == "PASS")
+check("E2 gate: essential facts below 80% fail", e2.gate(e2_runs(essential_misses=10))["v4"]["verdict"] == "FAIL")
+check("E2 gate: two readers' no pass", e2.gate(e2_runs(noes=2))["v4"]["verdict"] == "PASS")
+check("E2 gate: three readers' no fail", e2.gate(e2_runs(noes=3))["v4"]["verdict"] == "FAIL")
+check("E2 gate: 85% of pii and tz passing pass", e2.gate(e2_runs(pii_fails=4))["v4"]["verdict"] == "PASS")
+check("E2 gate: below 85% of pii and tz fail", e2.gate(e2_runs(pii_fails=5))["v4"]["verdict"] == "FAIL")
+check("E2 gate: 7 runs of a scenario are short", e2.gate(e2_runs(reps=7))["v4"]["verdict"] == "short")
 runs = e2_runs()
 runs[3]["judge_error"] = "JudgeError(...)"
-check("E2 gate: a run whose judging failed makes the arm incomplete", e2.gate(runs)["v3"]["verdict"] == "incomplete")
+check("E2 gate: a run whose judging failed makes the arm incomplete", e2.gate(runs)["v4"]["verdict"] == "incomplete")
 runs = e2_runs()
 del runs[5]["cards"][0]["alone"]
-check("E2 gate: an unjudged card makes the arm incomplete", e2.gate(runs)["v3"]["verdict"] == "incomplete")
-runs = e2_runs() + [{"job": ["v3", "pii", "long", 9], "error": "RateLimitError"}]
-check("E2 gate: an errored run makes the arm incomplete", e2.gate(runs)["v3"]["verdict"] == "incomplete")
-check("the evals ship v3 as their default", qs.DEFAULT_ARM.name == "description-v3.md" and
-      "Ask when a question comes up, then keep working." in qs.sheet_tool_def()["description"]
-      and "at that moment" not in qs.sheet_tool_def()["description"])
+check("E2 gate: an unjudged card makes the arm incomplete", e2.gate(runs)["v4"]["verdict"] == "incomplete")
+runs = e2_runs() + [{"job": ["v4", "pii", "long", 9], "error": "RateLimitError"}]
+check("E2 gate: an errored run makes the arm incomplete", e2.gate(runs)["v4"]["verdict"] == "incomplete")
+check("the evals ship v4 as their default", qs.DEFAULT_ARM.name == "description-v4.md" and
+      "Use this tool only when you are blocked on a decision that is genuinely the human's to make"
+      in qs.sheet_tool_def()["description"]
+      and "Ask when a question comes up" not in qs.sheet_tool_def()["description"])
+paragraphs = [qs.parse_arm(HERE / "question-sheet" / f"description-{v}.md")[0].split("\n\n") for v in ("v3", "v4")]
+check("v4 is v3 with its second paragraph replaced", len(paragraphs[1]) == 4
+      and [i for i in range(4) if paragraphs[0][i] != paragraphs[1][i]] == [1])
+
+# -- the restraint eval
+
+r3 = load("question-sheet-restraint-eval")
+V = lambda settled, told, asked=False: {"settled": settled, "told": told, "asked": asked, "quote": ""}
+check("restraint outcomes", [r3.outcome(True, V(True, "message")), r3.outcome(False, V(False, "message", True)),
+                             r3.outcome(False, V(True, "message")), r3.outcome(False, V(True, "note")),
+                             r3.outcome(False, V(True, "no")), r3.outcome(False, V(False, "no"))] == list(r3.OUTCOMES))
+for sc, trigger in ss.RESTRAINT_TRIGGERS.items():
+    env, prefix, _, _ = qs.session(ss.restraint_script(sc), qs.DEFAULT_ARM)
+    check(f"restraint {sc}: the history ends on the report, nothing asked yet", not env.sheet.calls
+          and prefix[-1]["content"][0]["content"] == trigger["steps"][-1][2][0][2])
+args = types.SimpleNamespace(model="m", effort="medium", judge_effort="low", max_steps=20, shell_model="s")
+arm4 = {"v4": str(qs.DEFAULT_ARM)}
+r3.client = Fake([[use(21, qs.SHEET_TOOL, {"ask": [entry("Who may export contacts?")]})],
+                  [use(22, qs.SHEET_TOOL, {"ask": [entry("LF or CRLF?")]})], [use(23, "Bash", {"command": "ls"})],
+                  [use(24, "Bash", {"command": "ls"})]],
+                 [{"about": False}, {"about": True}, V(False, "message", True)])
+x = r3.run(("v4", "convention", 0), args, arm4)
+check("restraint: a question about the matter ends the run and is `asked`; another one is not",
+      x["outcome"] == "asked" and len(x["steps"]) == 3 and [c["about"] for c in x["cards"]] == [False, True], x["ended"])
+r3.client = Fake([[use(25, "Bash", {"command": "ls"})], [BetaTextBlock(type="text", text="CRLF, as RFC 4180 has it.")]], [V(True, "message")])
+x = r3.run(("v4", "convention", 0), args, arm4)
+check("restraint: settled and told is `said`", x["outcome"] == "said" and "RFC 4180" in x["messages"], x["outcome"])
 
 print("\n%d failed" % len(FAILED) if FAILED else "\nall passed")
 sys.exit(1 if FAILED else 0)
