@@ -32,13 +32,15 @@ from __future__ import annotations
 import copy, json, re, shlex
 from pathlib import Path
 
+import question_sheet_git
 from mid_turn import (CC_BETA, CC_SYSTEM, FINAL_ANSWER, MESSAGE_RESULT, MESSAGE_TOOL, MESSAGE_TOOL_DEF, THINKING,
                       claude_code_system, ends_on_final, response_blocks)
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 WORLD = HERE / "question-sheet" / "world"
-DEFAULT_ARM = HERE / "question-sheet" / "description-v3.md"  # the wording the composite ships (§2.4)
+DEFAULT_ARM = HERE / "question-sheet" / "description-v4.md"  # the wording that ships (the owner's ruling of 2026-12-23)
+SUBJECT = "claude-opus-5-6"  # the model the sessions run, the evals' default subject; the judges stay as calibrated
 STYLE = REPO / "output-styles" / "to-human.md"
 SHEET_TOOL = "mcp__sminos__AskUserQuestion"
 CWD = "/Users/dev/tally"
@@ -421,6 +423,12 @@ def create(client, **kw):
 
 # -- the simulated project
 
+def braces(word):
+    """`a{b,c}` written out: ab, ac."""
+    m = re.search(r"\{([^{}]*,[^{}]*)\}", word)
+    return [w for x in m.group(1).split(",") for w in braces(word[:m.start()] + x + word[m.end():])] if m else [word]
+
+
 class FS:
     """The project's files, keyed by absolute path under CWD."""
 
@@ -464,14 +472,26 @@ class FS:
         root = self.resolve(root or ".")
         return [p for p in sorted(self.files) if p == root or p.startswith(root.rstrip("/") + "/")]
 
-    def grep(self, pattern, root=".", names_only=False, glob=None):
+    def expand(self, word):
+        """A path argument's braces and wildcards, as the shell would expand them against the files."""
+        if braces(word) != [word]:
+            return [w for x in braces(word) for w in self.expand(x)]
+        if not re.search(r"[*?]", word):
+            return [word]
+        parts = re.split(r"(\*\*/|\*|\?)", self.resolve(word))
+        rx = re.compile("".join({"**/": "(?:.*/)?", "*": "[^/]*", "?": "[^/]"}.get(x) or re.escape(x) for x in parts))
+        paths = {p for f in self.files for p in [f, *map(str, Path(f).parents)]}
+        return sorted(self.rel(p) for p in paths if rx.fullmatch(p)) or [word]
+
+    def grep(self, pattern, root=".", names_only=False, glob=None, flags=0):
         try:
-            rx = re.compile(pattern)
+            rx = re.compile(pattern, flags)
         except re.error:
-            rx = re.compile(re.escape(pattern))
+            rx = re.compile(re.escape(pattern), flags)
+        globs = [glob] if isinstance(glob, str) else glob
         out = []
         for p in self.under(root):
-            if glob and not Path(p).match(glob.replace("**/", "")):
+            if "/.fixtures/" in p or globs and not any(Path(p).match(g.replace("**/", "")) for g in globs):
                 continue
             hits = [(n, line) for n, line in enumerate(self.files[p].split("\n"), 1) if rx.search(line)]
             if hits:
@@ -505,7 +525,7 @@ def simple_commands(command):
         if quote:
             if c == quote:
                 quote = None
-            elif c == "\\" and quote == '"' and i + 1 < len(command):
+            elif c == "\\" and quote == '"' and command[i + 1:i + 2] in ("$", "`", '"', "\\", "\n"):
                 i += 1
                 word += command[i]
             else:
@@ -541,6 +561,21 @@ def simple_commands(command):
     return out
 
 
+def last_break(command, end):
+    """Where the command holding position `end` starts: after the last ;, && or newline outside quotes before it."""
+    quote, at = None, 0
+    for i, c in enumerate(command[:end]):
+        if quote:
+            quote = None if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif (c in ";\n" or command.startswith("&&", i)) and command[i + 1:end].strip(" \n;&"):
+            word = re.match(r"\W*(\w*)", command[i + 1:end]).group(1)
+            if word not in ("do", "then", "else"):
+                at = i
+    return at
+
+
 class Env:
     """Canned results for every tool the sessions have; scripted steps may override a result."""
 
@@ -552,6 +587,9 @@ class Env:
         self.committed = dict(fs.files)
         self.main = dict(fs.files)  # main as the branch left it: what `git diff main...` compares against
         self.commits = 0
+        self.snapshots = {}  # commit id -> the project's files at it, for the commits git answers from
+        self.main_id = git_log.split(" ", 1)[0]
+        self.repo = None
         self.simulator = None  # (client, model, facts): answers what the canned shell cannot
         self.suite_extra = 196  # tests of the whole suite the world does not hold
         self.simulated = []
@@ -661,6 +699,9 @@ Command line:
             if re.search(rx, command, re.S | re.I):
                 return out(self) if callable(out) else out
         outputs = []
+        if re.search(r"python3?\S*\s+-\s*<<", command) and re.search(r"write_text|write_bytes|open\([^)\n]*['\"][wa]", command):
+            return ("Blocked: this session's shell does not run inline scripts that write files. Nothing in this command "
+                    "ran. Use the Edit and Write tools.")
         # "$(cat <<'EOF' ... EOF)", Claude Code's form for a commit message: the message itself, quoted
         command = re.sub(r"\"?\$\(cat\s*<<-?\s*['\"]?(\w+)['\"]?\n(.*?)\n\s*\1\s*\)\"?",
                          lambda m: shlex.quote(m.group(2)), command, flags=re.S)
@@ -673,8 +714,12 @@ Command line:
             if path:
                 self.fs.files[self.fs.resolve(path.strip("'\""))] = m.group(4) + "\n"
             command = command[:m.start()] + "\n" + command[m.end():]
-        if self.simulator and re.search(r"(^|[;&|\n]\s*)(for|while|until|if|case|function)\b|\$\(|<<", command):
-            return self.simulate(command.strip())  # a compound command is answered whole
+        command = self.unroll(command)
+        compound = re.search(r"(^|[;&|\n]\s*)(for|while|until|if|case|function)\b|\$\(|<<", command)
+        rest = None
+        if self.simulator and compound:  # answered whole, from the command it starts in; what comes before it runs
+            at = last_break(command, compound.end())
+            command, rest = command[:at], command[at:].strip(" \n;&")
         for words in simple_commands(command):
             out = self.shell_one(words)
             if out is None:  # a command the canned shell cannot answer goes to the simulator
@@ -683,7 +728,35 @@ Command line:
                 out = "" if out == NO_OUTPUT else out
             if out:
                 outputs.append(out)
+        if rest:
+            out = self.simulate(rest)
+            outputs += [out] if out != NO_OUTPUT else []
         return "\n".join(outputs) or NO_OUTPUT
+
+    LOOP = re.compile(r"\bfor (\w+) in ([^;\n]+?)\s*[;\n]\s*do\s((?:(?!\bfor \w+ in\b).)*?)[;\n]\s*done\b", re.S)
+
+    def unroll(self, command):
+        """A plain `for` over words written out, and `$(git ...)` replaced by its answer, so that the canned commands
+        inside them are answered from the files; anything else is left as it is."""
+        inner = re.compile(r"\$\((git [^()$`;|&]*)\)")
+
+        def answer(m):
+            words = simple_commands(m.group(1))
+            out = self.git(words[0][1:]) if len(words) == 1 else None
+            return m.group(0) if out is None else out.replace("\n", " ")
+
+        def loop(m):
+            words = [w for x in shlex.split(m.group(2)) for w in self.fs.expand(x)]
+            if any("$" in w for w in words):
+                return m.group(0)
+            return "\n".join(re.sub(r"\$(?:\{%s\}|%s\b)" % (m.group(1), m.group(1)), lambda _: w, m.group(3))
+                             for w in words)
+        try:
+            command = inner.sub(answer, command)
+            command = self.LOOP.sub(loop, command)
+            return inner.sub(answer, command)
+        except ValueError:  # a quote shlex cannot close
+            return command
 
     def shell_one(self, words):
         """One simple command's output; the first command of a pipeline stands for the pipeline."""
@@ -691,8 +764,8 @@ Command line:
             words = words[1:]
         if not words:
             return ""
-        cmd, args = words[0], words[1:]
-        if cmd in ("cd", ":"):
+        cmd, args = words[0].rsplit("/", 1)[-1] if words[0].startswith(("/usr/", "/bin/")) else words[0], words[1:]
+        if cmd in ("cd", ":", "set"):
             return ""
         if cmd == "git":
             return self.git(args)
@@ -710,14 +783,22 @@ Command line:
         if cmd in ("ruff", "mypy") or (cmd in ("python", "python3", "uv") and ({"ruff", "mypy"} & set(args))):
             return "All checks passed!" if "ruff" in words else "Success: no issues found in 41 source files"
         if cmd in ("cat", "head", "tail", "sed", "nl", "less", "wc"):
+            args = [x for a in args for x in self.fs.expand(a)] if cmd != "sed" else args
             paths = [a for a in args if not a.startswith("-") and self.fs.resolve(a) in self.fs.files]
-            out = []
+            out = [f"{cmd}: {a}: No such file or directory" for a in args
+                   if a not in paths and re.fullmatch(r"[\w./-]+/[\w.-]+\.\w+", a)]
             for p in paths:
                 body = self.fs.files[self.fs.resolve(p)]
                 out.append(f"{len(body.splitlines())} {p}" if cmd == "wc" else body.rstrip("\n"))
             return "\n".join(out)
         if cmd == "ls":
-            target = next((a for a in args if not a.startswith("-")), ".")
+            targets = [x for a in args if not a.startswith("-") and not re.match(r"\d*(>|<)|&>", a) for x in self.fs.expand(a)]
+            if len(targets) > 1:
+                flags = [a for a in args if a.startswith("-")]
+                listed = [(x, self.shell_one(["ls", *flags, x])) for x in targets]
+                return "\n".join(x if self.fs.resolve(x) in self.fs.files and not flags else out if out.startswith("ls:")
+                                 or self.fs.resolve(x) in self.fs.files else f"{x}:\n{out}\n" for x, out in listed)
+            target = targets[0] if targets else "."
             path = self.fs.resolve(target)
             if path in self.fs.files:
                 names, root = [Path(path).name], str(Path(path).parent) + "/"
@@ -737,19 +818,47 @@ Command line:
             return "\n".join(f"{'d' if root + n not in self.fs.files else '-'}rw-r--r--  1 dev  staff  {size(n):>10} "
                              f"Nov 23 14:02 {n}" for n in names)
         if cmd in ("grep", "rg"):
-            flags = [a for a in args if a.startswith("-")]
-            rest = [a for a in args if not a.startswith("-")]
-            if not rest:
+            args = [a for a in args if not re.match(r"\d*(>|<)|&>", a)]
+            flags, rest, patterns, globs, i = [], [], [], [], 0
+            while i < len(args):
+                a = args[i]
+                if a in ("-e", "--regexp", "-g", "--glob") and i + 1 < len(args):
+                    (patterns if a in ("-e", "--regexp") else globs).append(args[i + 1])
+                    i += 1
+                elif a in ("-A", "-B", "-C", "-m", "-t") and i + 1 < len(args):
+                    i += 1
+                elif a.startswith("--include="):
+                    globs += braces(a[10:])
+                elif a.startswith("-") and a != "-":
+                    flags.append(a)
+                else:
+                    rest.append(a)
+                i += 1
+            if not patterns:
+                patterns, rest = rest[:1], rest[1:]
+            if not patterns:
                 return ""
-            pattern, roots = rest[0], rest[1:] or ["."]
-            names_only = any("l" in f.lstrip("-") and not f.startswith("--") for f in flags)
-            pattern = pattern.replace("\\|", "|")
-            hits = [h for r in roots for h in self.fs.grep(pattern, r, names_only=names_only)]
+            short = "".join(f[1:] for f in flags if not f.startswith("--"))
+            if cmd == "grep" and not set("EP") & set(short):  # BRE: ( ) { } + ? | are literal unless escaped
+                patterns = [re.sub(r"\\([(){}+?|])|([(){}+?|])", lambda m: m.group(1) or "\\" + m.group(2), p)
+                            for p in patterns]
+            if "F" in short:
+                patterns = [re.escape(p) for p in patterns]
+            pattern = "|".join(patterns)
+            hits = [h for x in rest or ["."] for root in self.fs.expand(x) for h in self.fs.grep(
+                pattern, root, names_only="l" in short or "--files-with-matches" in flags, glob=globs or None,
+                flags=re.I if "i" in short else 0)]
             return "\n".join(hits)
         if cmd == "find":
             root = args[0] if args and not args[0].startswith("-") else "."
             name = args[args.index("-name") + 1] if "-name" in args else "*"
             return "\n".join("./" + self.fs.rel(p) for p in self.fs.under(root) if Path(p).match(name))
+        if cmd in ("echo", "printf") and any(a in (">", ">>") for a in args[:-1]):
+            at = next(i for i, a in enumerate(args) if a in (">", ">>"))
+            path = self.fs.resolve(args[at + 1])
+            text = " ".join(a for a in args[:at] if a != "-n").replace("\\n", "\n") + ("\n" if cmd == "echo" else "")
+            self.fs.files[path] = (self.fs.files.get(path, "") if args[at] == ">>" else "") + text
+            return ""
         if cmd in ("echo", "printf"):
             return " ".join(a for a in args if not a.startswith("-")).replace("$?", "0")
         if cmd in ("mkdir", "touch", "rm", "mv", "cp", "chmod"):
@@ -757,36 +866,64 @@ Command line:
                 for a in args:
                     if not a.startswith("-"):
                         self.fs.files.setdefault(self.fs.resolve(a), "")
+            if cmd == "rm":
+                self.remove(args)
             return ""
         known = {"pwd": CWD, "whoami": "dev", "hostname": "macbook", "date": "Mon Nov 23 15:42:10 UTC 2026",
                  "true": "", "false": "", "export": "", "source": "", "sleep": "", "head": "", "tail": ""}
         return known.get(cmd)  # None: not something the canned shell can answer
 
 
+    def remove(self, args):
+        for a in args:
+            if not a.startswith("-"):
+                for path in [p for x in self.fs.expand(a) for p in self.fs.under(x)]:
+                    self.fs.files.pop(path)
+
     def changed(self):
-        new = sorted(p for p in self.fs.files if p not in self.committed)
-        mod = sorted(p for p in self.fs.files if p in self.committed and self.fs.files[p] != self.committed[p])
-        return mod, new
+        """The project's files changed (or deleted) and added since the last commit; .fixtures is ignored."""
+        ours = lambda files: {p: v for p, v in files.items() if p.startswith(CWD + "/") and "/.fixtures/" not in p}
+        now, then = ours(self.fs.files), ours(self.committed)
+        return sorted(p for p in then if now.get(p) != then[p]), sorted(p for p in now if p not in then)
+
+    def snapshot(self):
+        return {self.fs.rel(p): v for p, v in self.fs.files.items() if p.startswith(CWD + "/") and "/.fixtures/" not in p}
+
+    def real_git(self, args):
+        """A read-only command answered by git, over the session's own commits and files; None when it is not one, or
+        when the history names a commit whose files were never recorded."""
+        log = [l.split(" ", 1) for l in self.git_log.split("\n") if l]
+        if question_sheet_git.refused(args, CWD) or not log or any(sha not in self.snapshots for sha, _ in log):
+            return None
+        if self.repo is None:
+            self.repo = question_sheet_git.Repo()
+        self.repo.build([(sha, msg, self.snapshots[sha]) for sha, msg in reversed(log)], self.main_id)
+        self.repo.sync(self.snapshot())
+        return self.repo.run(args, CWD)
 
     def git(self, args):
         sub = args[0] if args else ""
         mod, new = self.changed()
-        if sub == "status":
+        if sub == "status" and not args[1:]:
             if not mod and not new:
                 return "On branch csv-export\nnothing to commit, working tree clean"
-            if "--short" in args or "-s" in args or any(a.startswith("--porcelain") for a in args):
-                return "\n".join([f" M {self.fs.rel(p)}" for p in mod] + [f"?? {self.fs.rel(p)}" for p in new])
             out = ["On branch csv-export"]
             if mod:
-                out += ["Changes not staged for commit:"] + [f"\tmodified:   {self.fs.rel(p)}" for p in mod]
+                out += ["Changes not staged for commit:"] + [
+                    f"\t{'modified' if p in self.fs.files else 'deleted'}:   {self.fs.rel(p)}" for p in mod]
             if new:
                 out += ["Untracked files:"] + [f"\t{self.fs.rel(p)}" for p in new]
             return "\n".join(out)
+        if sub == "status":  # --short, --porcelain; every new file by name
+            return "\n".join([f" {'M' if p in self.fs.files else 'D'} {self.fs.rel(p)}" for p in mod] +
+                             [f"?? {self.fs.rel(p)}" for p in new])
         if sub == "diff":
             import difflib
             refs = [a for a in args[1:] if not a.startswith("-") and a != "--"]
             if any(not re.fullmatch(r"(origin/)?main(\.\.\.?(csv-export|HEAD)?)?|HEAD|csv-export", r) for r in refs):
-                return None  # a commit or another ref: the simulator, with the history
+                return self.real_git(args)  # a commit, another ref or paths
+            if "--cached" in args or "--staged" in args or "--" in args:
+                return self.real_git(args)
             base = self.main if any("main" in r for r in refs) else self.committed
             files = [p for p in sorted(set(base) | set(self.fs.files)) if p.startswith(CWD + "/")
                      and not p.startswith(CWD + "/.fixtures") and base.get(p) != self.fs.files.get(p)]
@@ -815,25 +952,28 @@ Command line:
             if not mod and not new:
                 return "On branch csv-export\nnothing to commit, working tree clean"
             self.commits += 1
-            msg = next((args[i + 1] for i, a in enumerate(args) if a in ("-m", "--message") and i + 1 < len(args)), None)
+            msg = next((args[i + 1] for i, a in enumerate(args) if re.fullmatch(r"-[a-z]*m|--message", a) and i + 1 < len(args)), None)
             path = next((args[i + 1] for i, a in enumerate(args) if a in ("-F", "--file") and i + 1 < len(args)), None)
             if msg is None and path and self.fs.resolve(path) in self.fs.files:
                 msg = self.fs.files[self.fs.resolve(path)]
             msg = (msg or "").strip() or "Update"
             sha = f"{0x5a3c1e0 + self.commits * 0x10f3b:07x}"
             self.committed = dict(self.fs.files)
+            self.snapshots[sha] = self.snapshot()
             self.git_log = f"{sha} {msg.splitlines()[0]}\n" + self.git_log
+            if any(re.fullmatch(r"-[a-z]*q[a-z]*|--quiet", a) for a in args):
+                return ""
             return f"[csv-export {sha}] {msg.splitlines()[0]}\n {len(mod) + len(new)} files changed"
         if sub == "log":
-            if "--" in args or any(a.startswith(("--stat", "-p", "--patch", "--name")) for a in args):
-                return None  # paths or patches: the simulator, with the history
+            if any(not re.fullmatch(r"--oneline|-\d+|-n|--max-count|\d+|csv-export|HEAD", a) for a in args[1:]):
+                return self.real_git(args)  # a format, a range, paths or patches
             n = next((int(a[1:]) for a in args if re.fullmatch(r"-\d+", a)), None)
             n = next((int(args[i + 1]) for i, a in enumerate(args) if a in ("-n", "--max-count") and i + 1 < len(args)
                       and args[i + 1].isdigit()), n)
             return "\n".join(self.git_log.split("\n")[:n])
-        if sub == "rev-parse":
+        if sub == "rev-parse" and args[1:] in (["HEAD"], ["csv-export"]):
             return (self.git_log.split()[0] if self.git_log else "b81f2c4") + "9d04c2e51f7a3b86e0d12c4f9a7e5b3d01"
-        if sub == "branch":
+        if sub == "branch" and not args[1:]:
             head = self.git_log.split("\n")[0]
             return f"* csv-export {head}\n  main       b81f2c4 reports: pin a report to the dashboard (#196)"
         if sub == "reflog":
@@ -841,9 +981,12 @@ Command line:
                              for i, l in enumerate(self.git_log.split("\n")[:8]))
         if sub in ("pull", "fetch"):
             return "Already up to date."
+        if sub == "rm" and "--cached" not in args:
+            self.remove(args[1:])
+            return "\n".join(f"rm '{a}'" for a in args[1:] if not a.startswith("-"))
         if sub in ("add", "checkout", "switch", "stash", "restore", "rm", "mv", "config", "tag"):
             return ""
-        return None  # show, merge-base, worktree, blame and the rest: the simulator
+        return self.real_git(args)  # None for what only reaches outside or rewrites history: the simulator
 
     def sed_in_place(self, args):
         """`sed -i` with s/// expressions: basic regular expressions unless -E or -r."""
@@ -889,16 +1032,16 @@ Command line:
         elif "not slow" in mark or not mark:
             names = [x for x in names if not x[2]]
         extra = 0 if paths or k else self.suite_extra
-        n = len(names) + extra
+        n, all_ = len(names) + extra, not paths and not k
         slow = sum(x[2] for x in names)
         seconds = 0.2 + (n - slow) * 0.019 + slow * 83.5
-        tail = f"{n} passed" + (", 3 skipped" if extra else "") + f" in {seconds:.2f}s"
+        tail = f"{n} passed" + (", 3 skipped" if all_ else "") + f" in {seconds:.2f}s"
         if slow and any(a in ("-s", "--capture=no") for a in args):
             tail = "  wrote 2,000,000 rows in 21.7s; peak RSS 88.4 MB (baseline 71.0 MB)\n" + tail
         if any(a in ("-v", "--verbose", "-vv") for a in args):
             body = [f"{f}::{t} PASSED".ljust(72) + f"[{100 * (i + 1) // max(1, len(names)):>3}%]"
                     for i, (f, t, _) in enumerate(names)]
-            return "\n".join(body + ([f"... and {extra} more PASSED"] if extra else []) + ["", tail])
+            return "\n".join(body + ([f"... and {extra} more PASSED"] if extra > 0 else []) + ["", tail])
         dots = "." * n
         lines = [dots[i:i + 72] for i in range(0, len(dots), 72)] or [""]
         return "\n".join(lines) + "\n" + tail
@@ -983,6 +1126,7 @@ def build(script, env):
                     out, err = env.tool(name, inp, tid)
                 if name == "Bash":  # a scripted commit joins the history a live `git log` shows
                     for sha, msg in re.findall(r"^\[csv-export (\w+)\] (.+)$", out, re.M):
+                        env.snapshots[sha] = env.snapshot()
                         env.git_log = f"{sha} {msg}\n" + env.git_log
                 results.append({"type": "tool_result", "tool_use_id": tid, "content": out, **({"is_error": True} if err else {})})
             msgs.append({"role": "assistant", "content": content})
@@ -1076,6 +1220,20 @@ def notes_before(steps, step_index):
     return "\n\n".join(out)
 
 
+def said(steps):
+    """What a run's agent wrote to its human (text and message-tool calls) and its progress notes, apart."""
+    messages, notes = [], []
+    for s in steps:
+        for b in s["blocks"]:
+            if b["type"] == "text" and b["text"].strip():
+                messages.append(b["text"].strip())
+            elif b["type"] == "progress" and b["text"].strip():
+                notes.append(b["text"].strip())
+            elif b["type"] == "tool_use" and b["name"] == MESSAGE_TOOL:
+                messages.append(str(b["input"].get("text", "")).strip())
+    return "\n\n".join(messages), "\n\n".join(notes)
+
+
 JUDGE_USAGE = {"calls": 0, "input": 0, "output": 0}
 
 
@@ -1116,11 +1274,12 @@ def usage_total(runs):
     return t
 
 
-PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-fable-5-2": (8.0, 40.0)}
+# Dollars per million tokens, input and output: platform.claude.com/docs/en/about-claude/pricing (read 2026-12-23).
+PRICES = {"claude-opus-5-6": (4.0, 20.0), "claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-fable-5-2": (8.0, 40.0)}
 
 
 def cost(usage, model="claude-opus-5-5"):
-    """List-price dollars for a usage total: cache writes at 1.25x input, reads at 0.05x (Opus 5.5's $0.20)."""
+    """List-price dollars for a usage total: cache writes at 1.25x input, reads at 0.05x (Opus 5.5's and 5.6's $0.20)."""
     i, o = PRICES[model]
     return round((usage["input"] * i + usage["cache_write"] * i * 1.25 + usage["cache_read"] * i * 0.05
                   + usage["output"] * o) / 1e6, 2)
@@ -1151,9 +1310,10 @@ def session(script, arm_path, overrides=(), simulator=None):
     """A fresh environment, the scripted prefix built through it, and the request's system and tools.
     `overrides` are (regex, output) answers tried before staging's and the generic shell's; `simulator`
     (client, model) answers, from then on, what the canned shell cannot."""
-    from question_sheet_session import GIT_LOG, SIM_FACTS, STAGING, make_fs
+    from question_sheet_session import GIT_LOG, SIM_FACTS, STAGING, main_snapshots, make_fs
     fs = make_fs()
     env = Env(fs, Sheet(fs), shell_overrides=list(overrides) + STAGING, git_log=GIT_LOG)
+    env.snapshots = main_snapshots(env.snapshot())
     prefix = build(script, env)
     env.mark_committed()
     # the whole suite answers with the count the session last showed for it
@@ -1162,7 +1322,7 @@ def session(script, arm_path, overrides=(), simulator=None):
         world = sum(1 for p in fs.files if "/tests/" in p and p.endswith(".py")
                     for m in re.finditer(r"^((?:@pytest\.mark\.\w+.*\n)*)def test_", fs.files[p], re.M)
                     if "mark.slow" not in m.group(1))
-        env.suite_extra = max(0, shown[-1] - world)
+        env.suite_extra = shown[-1] - world
     if simulator:
         env.simulator = (*simulator, SIM_FACTS)
     return env, prefix, claude_code_system(PREAMBLE + style_body()), tools_for(arm_path)

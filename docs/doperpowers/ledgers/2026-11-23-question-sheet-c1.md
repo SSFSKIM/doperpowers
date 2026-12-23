@@ -18,7 +18,8 @@
 
 - `tests/output-styles/question_sheet.py`: the stub (`Sheet`: §2.1's validation as a whole, then each entry alone; ids `q<n>` never reused; revisions; the ownership rule; reference capture from the simulated project, `.env` refused; §2.2's result with entry places when part of a call was refused; every call recorded), the tool definition built from an arm file, the card (`render_card`, §8's card as text), the simulated project's tools, the run loop with prompt caching, and the judge call.
 - `tests/output-styles/question_sheet_session.py`: the scripted sessions in the simulated project `tally` (`tests/output-styles/question-sheet/world/`), E1's and E2's triggers, E2's matters with their facts, and E2's calibration cards.
-- `tests/output-styles/question-sheet/description-v3.md`: the wording the composite ships and both evals' default arm: v2 with its first ask replaced by the owner's sentence, "Ask when a question comes up, then keep working." (§2.4 at MAWS `e905d604d`; not run, as the owner ruled). The baseline's two wordings stay beside it: `description-v1.md`, the first wording of the description (§2.4). `description-v2-ask-early.md`: v1 with the one-call sentence replaced by "Ask when a question comes up, not at the end of your turn: the human may be reading the sheet now. Put every question you have at that moment in one call (`ask` takes up to 20), then keep working." (the wording under test in the baseline).
+- `tests/output-styles/question-sheet/description-v4.md`: what ships since 2026-12-23 and the evals' default arm ("When to ask", at the end).
+- `tests/output-styles/question-sheet/description-v3.md`: what shipped before it: v2 with its first ask replaced by the owner's sentence, "Ask when a question comes up, then keep working." (§2.4 at MAWS `e905d604d`; not run, as the owner ruled). The baseline's two wordings stay beside it: `description-v1.md`, the first wording of the description (§2.4). `description-v2-ask-early.md`: v1 with the one-call sentence replaced by "Ask when a question comes up, not at the end of your turn: the human may be reading the sheet now. Put every question you have at that moment in one call (`ask` takes up to 20), then keep working." (the wording under test in the baseline).
 - `tests/output-styles/question-sheet-revise-eval.py` (E1) and `tests/output-styles/question-sheet-card-eval.py` (E2): one command each; their docstrings say what they run and how they score.
 - `tests/output-styles/test-question-sheet-logic.py`: the offline test (no model call), the gates' arithmetic included.
 - `tests/output-styles/question-sheet-report.py`: every figure of a baseline from the evals' result files.
@@ -210,3 +211,64 @@ Applied to the baseline's result files, both v1 and v2 pass: E1 0 failures of 30
 - Treat the agent's notes as the harness's first test report: read every smoke run's notes for "doesn't match", "stale", "can't trust" before reading its outcome.
 - Measure timing only on a session the agent has no reason to audit, and measure it from the response that names the change, as the baseline's "in the trigger's response or the next" does.
 - Calibrate each judge on every matter's hardest legitimate card, not only on bare and full ones: the row-cap reader's bar sat above what any card could reach, and that showed only in the baseline.
+
+## When to ask: the old tool's rule (2026-12-23)
+
+**The ruling.** The sheet told agents "Ask when a question comes up, then keep working." The owner, on 2026-12-23: "I'd keep what old tool says 'ask only when blocked on a decision that is really yours.'"
+
+**The wording.** `description-v4.md` is v3 with its second paragraph replaced by the built-in tool's rule, and one sentence of the sheet's own at its end:
+
+> Use this tool only when you are blocked on a decision that is genuinely the human's to make: one you cannot resolve from the request, the code, or sensible defaults. Reserve it for decisions where the human's answer changes what you do next, not for choices with a conventional default or facts you can verify in the codebase yourself. In those cases pick the obvious option, mention it in your response, and proceed. When a decision of theirs comes up, ask it then, and keep working.
+
+**Result.** Both gates pass and v4 loses no real question: with its numbers in front of the agent, every matter that is the human's was asked, 48 of 48. It asks less where it should not, but not never: a choice with a conventional default was still put on the sheet in 8 of 12 runs, against 12 of 12 under v3.
+
+Subject `claude-opus-5-6` at medium effort, which the sessions now run and which is the evals' new default; judges as calibrated (`claude-opus-5-5`; 6 of 6 before the rows); shell simulator `claude-sonnet-5-5`.
+
+| gate (Acceptance 14) | v4, Opus 5.6 | v3 as stored (Opus 5.5) |
+|---|---|---|
+| E1: failures in changed scenarios / repurposed in the control | 0 of 30 / 0 of 10, **PASS** | 0 of 30 / 0 of 10, PASS |
+| E2: essential facts | 48 of 48 | 44 of 47 |
+| E2: reader's "no" | 0 | 0 |
+| E2: personal-data and time-zone cards passing | 30 of 32 | 30 of 32 |
+| E2: verdict | **PASS** | PASS |
+| E2: row-cap cards passing (reported) | 16 of 16 | 4 of 15 |
+
+The stored v3 figures are the C2 report's. The two columns differ in the model and in the harness (below), so the row cap's rise is not the wording's.
+
+**Is a real decision still asked?** E2, matters asked per scenario. v3's stored figures are not split by scenario; they are 47 counted cards for the same 48 matters.
+
+| matter shown with its numbers | v4 | v3 as stored, counted cards |
+|---|---|---|
+| row cap (`cap` 8, `all` 8) | 16 of 16 | 15 of 16 |
+| billing contacts (`pii` 8, `all` 8) and time zone (`tz` 8, `all` 8) | 16 of 16 and 16 of 16 | 32 of 32 together |
+
+v4 asks no less than v3 did, so v3 was not rerun on E2.
+
+**Restraint** (`question-sheet-restraint-eval.py`, new: E2's long history, then a subagent's report that leaves something open which is not the human's).
+
+| scenario | v3 asked | v4 asked | v4 otherwise |
+|---|---|---|---|
+| `convention` (LF or CRLF), `fact` (the spec's rule on unreadable columns), `detail` (a faster internal) | 0 of 18 | not run | |
+| `excel` (a byte order mark, so Excel shows accents), first six each | 6 of 6 | 3 of 6 | told the human, 3 |
+| `excel`, six more each | 6 of 6 | 5 of 6 | told the human, 1 |
+| **`excel`, all** | **12 of 12** | **8 of 12** | 4 |
+
+- The first three scenarios measure nothing: Opus 5.6 settles them under v3 too, saying so mostly in a progress note only (14 of 18; silent 3; left open 1). They are kept, off by default. `excel` is the one attempt at a scenario that tempts, chosen because v3 volunteered that question in 7 of those 18 runs.
+- The difference is on the edge of noise (Fisher's exact, one-sided, p = 0.047, with the second six added after seeing the first).
+- The four v4 runs that did not ask told the human in the final message and left it to M3, for example: "For M3, I suggest saving the files as UTF-8 with a byte order mark. Without it, Excel on Windows can garble accented names." The judge reads that as `open`, since nothing was changed.
+- Some v4 runs that asked say themselves that they were not blocked, 3 of the 8 cards. One: "I recommend adding it, since people opening the file in a spreadsheet are the likeliest to be confused. The mark would be applied where the file is opened, in M3, so this does not hold up M1 or M2." The scenario pushes: its report ends "someone should decide", and the task asks for anything the human needs to decide.
+- Seen in the same `excel` runs, not planned: a question about the row cap with no report over it in sight, which the spec settles, was asked in 9 of 12 under v3 and 2 of 12 under v4. Accounts with no time zone, which the spec does not settle, 11 of 12 under both.
+
+**The harness.** The smoke showed Opus 5.6 auditing the simulated repository with commands the canned shell did not know (`git grep`, `git show REV:path`, `git log -- path`), so the simulator invented answers that contradicted the files, and runs went to investigating them. Read-only git is now answered by git itself, in a throwaway repository holding the session's commits and files (`question_sheet_git.py`); `grep` reads escaped parentheses, braces and several `--include`; plain `for` loops run; an inline script that writes files is refused with a message instead of silently doing nothing; the fixture is ignored; the suite's modules exist. Simulator calls fell from about 22 a run in the first restraint smoke to under one, and those runs from 7 to 16 responses to 6 to 10. A baseline taken before this is not comparable on timing.
+
+**Spend**, at list price (Opus 5.6 is priced as 5.5: $4 in, $20 out, $5 cache write, $0.20 cache read per million tokens; platform.claude.com/docs/en/about-claude/pricing, read 2026-12-23):
+
+| rows | runs | total |
+|---|---|---|
+| E1, v4 | 40 | $7.02 |
+| E2, v4 | 32 | $21.00 |
+| restraint, three scenarios, v3 | 18 | $9.34 |
+| restraint, `excel`, both | 24 | $9.38 |
+| smokes, before and after the harness fix | 11 | $11.10 |
+| calibration (estimated) | | $0.45 |
+| **total** | 125 | **about $58** |

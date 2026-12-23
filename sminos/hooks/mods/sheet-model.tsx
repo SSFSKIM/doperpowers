@@ -37,14 +37,15 @@ export function settingOf(value: string | undefined): { isOn: boolean; isUnknown
 // ------------------------------------------------------------------ the tool as the model reads it
 
 /**
- * The description the tool is registered under: C1's `description-v3.md`
- * (tests/output-styles/question-sheet/), word for word, the owner's ruling on
- * the baseline (composite §2.4). A mod loads no file, so it is held here;
- * `tests/mods/test-sheet-step.sh` holds it equal to the file.
+ * The description the tool is registered under: C1's `description-v4.md`
+ * (tests/output-styles/question-sheet/), word for word: the owner's ruling of
+ * 2026-12-23, that the sheet keep the built-in tool's rule on when to ask. A
+ * mod loads no file, so it is held here; `tests/mods/test-sheet-step.sh` holds
+ * it equal to the file.
  */
 export const DESCRIPTION = [
   "Put questions for the human on this session's question sheet. The human reads the sheet apart from this conversation and answers any question, in any order, when they choose; the answers reach you later as a message. The call returns at once and nothing waits on it: keep working on whatever does not depend on the answers.",
-  'Ask when a question comes up, then keep working.',
+  "Use this tool only when you are blocked on a decision that is genuinely the human's to make: one you cannot resolve from the request, the code, or sensible defaults. Reserve it for decisions where the human's answer changes what you do next, not for choices with a conventional default or facts you can verify in the codebase yourself. In those cases pick the obvious option, mention it in your response, and proceed. When a decision of theirs comes up, ask it then, and keep working.",
   'A question stays open until the human answers or dismisses it. When something changes an open question you asked (a fact it rests on, an option that no longer holds, what you would recommend), revise that question: an `ask` entry with its `id` replaces it in place, and the human sees it marked as updated. Do not ask a second question in its stead, since the human would have to work out which of the two stands. Put in `withdraw` a question that no longer needs an answer.',
   'The human sees each question as a card on its own: its header, question, options, `context` and `references`, and nothing of this conversation, your notes or your earlier messages. Write the card so that someone who has only the card can decide: in `context`, what the question turns on (what you found, with the facts and numbers and where they come from) and what each option would lead to; in `references`, the files it concerns. Mark the option you recommend `recommended`, and say why in `context`.',
 ].join('\n\n')
@@ -52,7 +53,7 @@ export const DESCRIPTION = [
 /**
  * Each property's description: the one C1's stub registers for that field
  * (`FIELD_DESCRIPTIONS` in tests/output-styles/question_sheet.py;
- * `description-v3.md` sets none of its own), so C1's evals measure the tool as
+ * `description-v4.md` sets none of its own), so C1's evals measure the tool as
  * it ships. A reference's `path` and `lines` have none there, and none here.
  */
 export const FIELD_DESCRIPTIONS = {
