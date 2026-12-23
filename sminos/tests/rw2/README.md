@@ -115,10 +115,16 @@ pipe, never in X1. Match the actual remote `sub` or local page watch ID to
 the requesting page and its received data. Null does not attest a reader.
 Only the Mac test fixture marks its local page `GET /events` with
 `X-MAWS-RW-Watch: <watch UUID>`; an unmarked state stream can establish
-attention, not page delivery. A new view needs a fresh reader. For switch,
+attention, not page delivery. A new view needs a fresh reader. For
 short-gap replay or a build transition, the same reader can supply an update
 if RW1 verifies the intended page (and a replacement vs the pre-transition
 reader). When a reader is known at arm time, `arm` accepts its ID as `sub`.
+
+A switch is either: the page kept its reader, and `sub` names it, or it closed
+it, and there is no `sub`. `arm` waits up to 3 s for a close still on its way,
+refuses with `reader-disagrees` when the host does not hold what the page says,
+and answers `reader: "attached"|"detached"`. Attached, only that reader counts,
+open to the end; detached, only one subscribed after the arm.
 
 Every `finish` also returns `olderComplete`. True requires all 32 intended
 records (24544–24575), by ID and content, written in one or more page

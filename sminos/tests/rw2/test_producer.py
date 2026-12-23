@@ -95,9 +95,9 @@ class Fixture(unittest.TestCase):
         listing = self.ep.members[self.engine]
         self.assertEqual((listing["lane"], listing["project"]), ("A", self.project))
 
-    def arm(self, name, hold=None, path="macos/relay/quick"):
+    def arm(self, name, hold=None, path="macos/relay/quick", fails=False, **sub):
         self.barrier = uuid.uuid4().hex + ":A/" + name + ":" + path + "#2"
-        self.ask("arm", barrier=self.barrier, engine=self.engine, hold=hold)
+        return self.ask("arm", barrier=self.barrier, engine=self.engine, hold=hold, fails=fails, **sub)
 
     def wait(self, condition):
         until = time.monotonic() + 12
@@ -113,6 +113,9 @@ class Fixture(unittest.TestCase):
         self.ep.send({"t": "subscribe", "session": self.engine, "project": self.project,
                       "sub": sub, "agentId": None})
         return sub
+
+    def unsubscribe(self, sub):
+        self.ep.send({"t": "unsubscribe", "project": self.project, "sub": sub})
 
     def message(self, kind, sub=None):
         return self.ep.wait(lambda f: f["t"] == "session" and f["message"]["kind"] == kind
@@ -261,7 +264,7 @@ class Machine(Fixture):
         self.terminal()
         sub = self.subscribe()
         self.message("snapshot", sub)
-        self.arm("switch")
+        self.assertEqual(self.arm("switch", sub=sub), {"reader": "attached"})
         self.ask("update", engine=self.engine)
         self.assertIn(contract.record(2, 32)[:-1], json.dumps(self.message("row", sub)))
         evidence = self.finish()
