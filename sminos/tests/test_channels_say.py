@@ -1151,7 +1151,7 @@ class HostWords(Say):
 
 
 class Read(Say):
-    def test_chat_reads_the_conversation_with_an_outsiders_clause_and_the_threads_cursor(self):
+    def test_chat_reads_the_conversation_with_an_outsiders_clause_and_keeps_nothing_of_who_read_it(self):
         rtid, rsid, _ = self.live("reader")
         stid, ssid, _ = self.live("writer")
         otid, osid, _ = self.outsider()
@@ -1159,84 +1159,13 @@ class Read(Say):
         self.as_session(osid, "say", "--in", "desk", "@reader two", cwd=self.app_root)
         code, out = self.as_session(rsid, "chat", "desk")
         self.assertEqual(code, 0, out)
-        self.assertIn("chat desk · 2 new", out)
+        self.assertIn("chat desk · last 2 of 2", out)
         self.assertIn("writer → @reader  @reader one", out)
         self.assertIn("outside (not in desk) → @reader  @reader two", out)
-        code, out = self.as_session(rsid, "chat", "desk")
-        self.assertIn("(no new messages)", out, "its cursor moved")
-        self.assertTrue(os.path.exists(os.path.join(self.chan(DESK).home, "cursors", "thread-%s.json" % rtid)),
-                        "kept under its thread")
+        self.assertEqual(self.as_session(rsid, "chat", "desk")[1], out, "a second read shows the same")
+        self.assertFalse(os.path.exists(os.path.join(self.chan(DESK).home, "cursors")), "no reader's place is kept")
         code, out = self.at_terminal("chat", DESK, "-n", "1", "--json")
         self.assertEqual(json.loads(out.strip())["text"], "@reader two")
-
-    def test_chat_after_a_hand_off_prints_only_what_is_new_to_the_thread(self):
-        stid, ssid, _ = self.live("writer")
-        rtid, old, oproc, _ = self.live_member("reader")
-        self.as_session(ssid, "say", "--in", "desk", "@reader before")
-        self.as_session(old, "chat", "desk")
-        job, jproc = T1.Sessions.job(self, old)
-        self.inbox(job, jproc, "j")
-        self.reconcile()
-        self.end(oproc)
-        self.reconcile()
-        self.as_session(ssid, "say", "--in", "desk", "@reader after")
-        code, out = self.as_session(job, "chat", "desk")
-        self.assertIn("chat desk · 1 new", out)
-        self.assertIn("after", out)
-        self.assertNotIn("  before", out)
-
-    def test_chat_of_a_seat_in_its_first_session_leaves_out_what_its_thread_said_in_another(self):
-        """A seat's thread id is its first session's, so a reader whose key is its own session can still be a
-        thread: its own messages are its thread's, whichever session wrote them (a refill's, then the first
-        session restored), as a frame counts them."""
-        sid, proc = self.session()
-        seed_seat("g", "w", session=sid, cwd=self.root, status="idle")
-        self.reconcile()
-        tid = threads.stamp(sid)
-        self.assertEqual(tid, sid, "the seat's thread is its first session's id")
-        self.add(tid, sid, DESK)
-        other = str(uuidlib.uuid4())   # its second occupant's, between a refill and the first's restoring
-        sminos.log_append(self.chan(DESK), sminos.writer_id(other), "say", **{
-            "from": "w", "to": "*", "text": "said in its second session", "thread": tid})
-        wtid, wsid, _ = self.live("writer")
-        self.as_session(wsid, "say", "--in", "desk", "from another thread")
-        code, out = self.as_session(sid, "chat", "desk")
-        self.assertEqual(code, 0, out)
-        self.assertIn("chat desk · 1 new", out)
-        self.assertIn("from another thread", out)
-        self.assertNotIn("said in its second session", out)
-        self.assertTrue(os.path.exists(os.path.join(self.chan(DESK).home, "cursors", "thread-%s.json" % tid)))
-
-    def test_chat_of_a_session_that_is_no_thread_keeps_its_cursor_apart_from_a_thread_of_its_id(self):
-        """A seat's thread id is its first session's: that session, run again before it is any thread's, reads
-        the channel under a cursor of its own, never the seat's thread's."""
-        rtid, rsid, _ = self.live("reader")
-        wtid, wsid, _ = self.live("writer")
-        self.as_session(wsid, "say", "--in", "desk", "@reader unread")
-        self.assertEqual(threads.stamp(rtid), "", "a session of the thread's id that is no thread")
-        code, out = self.as_session(rtid, "chat", "desk")
-        self.assertEqual(code, 0, out)
-        self.assertIn("unread", out)
-        self.assertFalse(os.path.exists(os.path.join(self.chan(DESK).home, "cursors", "thread-%s.json" % rtid)),
-                         "the thread's cursor untouched")
-        code, out = self.as_session(rsid, "chat", "desk")
-        self.assertIn("chat desk · 1 new", out, "the thread's message still unread to it")
-        code, out = self.as_session(rtid, "chat", "desk")
-        self.assertIn("(no new messages)", out, "the session's own cursor moved")
-
-    def test_an_older_copys_read_under_the_bare_id_moves_neither_the_threads_chat_nor_its_frames_count(self):
-        """An older copy keeps a reader's cursor under its bare session id, which a seat's thread id equals: what
-        it reads under that key leaves the thread's own cursor, its chat's and its frames' unread count, as was."""
-        rtid, rsid, received = self.live("reader")
-        wtid, wsid, _ = self.live("writer")
-        self.as_session(wsid, "say", "--in", "desk", "@reader one")
-        [e] = self.says()
-        sminos.cursor_save(self.chan(DESK), rtid, {e["writer"]: e["seq"]})   # an older copy's `chat`, by the bare id
-        self.as_session(wsid, "say", "--in", "desk", "@reader two")
-        [frame] = self.got(received, "two")
-        self.assertIn("| unread 1]", frame, "the frame counts the first as unread")
-        code, out = self.as_session(rsid, "chat", "desk")
-        self.assertIn("chat desk · 2 new", out, "both unread to the thread")
 
     def test_chat_over_an_older_copys_closed_join_changes_no_record_and_no_log_file(self):
         sid, proc, tid = self.member(name="olden")
@@ -1334,9 +1263,9 @@ class SameAsBase(unittest.TestCase):
                      ("", "work", ("say", "--in", "other", "@cat from the person")),
                      ("", "work", ("say", "a person's note")),
                      (ANN, "work", ("say", "@nobody x")), (ANN, "work", ("say", "@other/nobody x")),
-                     (BEE, "work", ("chat",)), (BEE, "work", ("chat",)), (BEE, "work", ("chat", "-n", "3")),
-                     (ANN, "work", ("chat", "--json", "-n", "2")), ("", "work", ("chat",)),
-                     ("", "work", ("chat", "other")), (CAT, "other", ("chat", "--kind", "say"))]
+                     (BEE, "work", ("chat", "-n", "30")), (BEE, "work", ("chat", "-n", "3")),
+                     (ANN, "work", ("chat", "--json", "-n", "2")), ("", "work", ("chat", "-n", "30")),
+                     ("", "work", ("chat", "other", "-n", "30")), (CAT, "other", ("chat", "--kind", "say", "-n", "30"))]
             for sid, root, argv in steps:
                 run_env = dict(env, CLAUDE_CODE_SESSION_ID=sid) if sid else env
                 got = subprocess.run([launcher] + list(argv), cwd=roots[root], env=run_env, capture_output=True,
@@ -1367,6 +1296,7 @@ class SameAsBase(unittest.TestCase):
         text = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
                       lambda m: m.group(0) if m.group(0) in keep else "<id>", text)
         text = re.sub(r"\b[0-9a-f]{16,32}\b", "<hex>", text)
+        text = re.sub(r" \| unread \d+\]", "]", text)   # a count the base's frames ended with, gone since
         # Phase 3 updated reply_line() from legacy Bash to MessageAgent; normalize base to compare everything else.
         text = re.sub(r'\[To reply, run in Bash: <sminos> say \\"(@[^ \\"]+) <your reply>\\"\]',
                       r'[To reply, use MessageAgent with to: \\"\1\\"]', text)

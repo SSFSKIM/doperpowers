@@ -127,10 +127,10 @@ it is present only once cloned into `evals/` (setup in its README), and
   `adversarial-reviewer` block `Agent`, `Skill` and `mcp__doperpowers__workflow`
   too, so a review cannot start one inside itself. `autoCompactWindow` compacts 33k below its value.
 - **Fable's routes are on Opus for now.** Opus 5.6 overtook Fable 5.2, so
-  `advisor`'s taste-heavy override and execspec's design-heavy spec review
-  moved to `opus` (PR #945). When a Fable newer than 5.2 is out, tell your
-  human partner and propose moving them back; `adversarial-reviewer` stays on
-  `astra` either way.
+  execspec's design-heavy spec review and `advisor`'s override for
+  taste-heavy work moved to `opus` (PR #945). When a Fable newer than 5.2 is
+  out, tell your human partner and propose moving them back;
+  `adversarial-reviewer` stays on `astra` either way.
 - **The public face follows the tree.** `README.md` and `docs/whats-inside.md`
   are what a visitor reads; a skill, agent or hook added, retired or made
   manual changes its row in `whats-inside.md` in the same change.

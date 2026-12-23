@@ -425,6 +425,8 @@ run_suites_a() {
     fail "list --spawned: the threads a session spawned, and its last exchange with each (test_list_spawned.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_view_race.py"; then pass "a view holds what another process joined during its reconciliation (test_view_race.py)"; else
     fail "a view holds what another process joined during its reconciliation (test_view_race.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_background_handoff.py"; then pass "message delivery through a background hand-off"; else
+    fail "message delivery through a background hand-off"; fi
   if python3 -B "$SCRIPT_DIR/test_threads.py"; then pass "every member a thread: its record, the stamp, the reader rule, the journal (test_threads.py)"; else
     fail "every member a thread: its record, the stamp, the reader rule, the journal (test_threads.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_threads_stopped.py"; then pass "a closed session stays: stopped, held, its sender told, a /clear (test_threads_stopped.py)"; else
@@ -690,6 +692,10 @@ run_suites_d() {
   if python3 -B "$SCRIPT_DIR/test_task_defer.py"; then
     pass "the Task Board's deferral: defer and undefer at the door, what ends one, the day, the readers, the command line, an older sminos (test_task_defer.py)"
   else fail "the Task Board's deferral: defer and undefer at the door, what ends one, the day, the readers, the command line, an older sminos (test_task_defer.py)"; fi
+  # The hosted store's H6 (#723): an act pressed while its machine could not be reached.
+  if python3 -B "$SCRIPT_DIR/test_task_press.py"; then
+    pass "the Task Board's presses: the pressed time and what it leaves alone, the deferral a line was drawn over, kept, an older sminos (test_task_press.py)"
+  else fail "the Task Board's presses: the pressed time and what it leaves alone, the deferral a line was drawn over, kept, an older sminos (test_task_press.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_task_closers.py"; then
     pass "how a Task Board task closes: a session's done, any session's reopen, the dismissal, the readers, the fifth and sixth forms, an older sminos (test_task_closers.py)"
   else fail "how a Task Board task closes: a session's done, any session's reopen, the dismissal, the readers, the fifth and sixth forms, an older sminos (test_task_closers.py)"; fi
@@ -747,8 +753,8 @@ run_suites_d() {
     pass "the member layer's rows from per-writer cursors equal today's projection after every kind of change, reading only what moved (test_members.py)"
   else fail "the member layer's rows from per-writer cursors equal today's projection after every kind of change, reading only what moved (test_members.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_members_golden.py"; then
-    pass "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; daemon run's member shadow agrees (test_members_golden.py)"
-  else fail "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; daemon run's member shadow agrees (test_members_golden.py)"; fi
+    pass "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; and the member layer a real waiter feeds agrees (test_members_golden.py)"
+  else fail "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; and the member layer a real waiter feeds agrees (test_members_golden.py)"; fi
   # M7: the delivery path's read of a recipient's own membership, keyed by offset.
   if python3 -B "$SCRIPT_DIR/test_own_membership.py"; then
     pass "a seat-less recipient's membership read on the delivery path equals today's whole read after every kind of change, reading only what was appended (test_own_membership.py)"
@@ -902,7 +908,7 @@ for verb in post board topology view groups mark leave listen log; do
 done
 run "$SMINOS" bogus; assert_rc 2 "$RC" "unknown command is a usage error"
 assert_contains "$OUT" "\`sminos help\` lists every verb." "an unknown verb points at help"
-run "$SMINOS" log; assert_contains "$OUT" "is read with \`sminos chat" "the removed log verb points at chat"
+run "$SMINOS" log; assert_contains "$OUT" "SearchThreads" "the removed log verb points at no log to read"
 run "$SMINOS" whoami; assert_contains "$OUT" 'scope "self"' "whoami points at AgentRegistry self"
 run "$SMINOS" chta; assert_contains "$OUT" "Did you mean chat, chart or charge?" "a mistyped verb is given the nearest"
 run "$SMINOS" chta --help; assert_rc 2 "$RC" "an unknown verb's --help is a usage error"
@@ -2395,7 +2401,7 @@ run "$SMINOS" chat -n 30
 assert_rc 0 "$RC" "a seat alone in its project reads the chat"
 assert_contains "$OUT" 'chat fam-work' "the chat is the project's"
 run "$SMINOS" chat
-assert_contains "$OUT" '(no new messages)' "with nothing unread"
+assert_contains "$OUT" '(no messages)' "with nothing said yet"
 run "$SMINOS" chat --team
 assert_rc 2 "$RC" "chat --team is gone with the per-host chats"
 run "$SMINOS" say 'not yet'
@@ -2482,15 +2488,14 @@ assert_contains "$OUT" 'b: sent' "a tag reaches a live member"
 export CLAUDE_CODE_SESSION_ID="$A"
 run "$SMINOS" say '@b check again'
 assert_rc 0 "$RC" "a tagged message delivers"
-assert_contains "$(cat "$RECEIVED")" "[sminos chat fam-work ${A:0:8}:$(last_seq "$A_LOG") from a \u2192 @you | unread 5]" "unread counts what the reader has not read, the pushed message aside"
+assert_contains "$(cat "$RECEIVED")" "[sminos chat fam-work ${A:0:8}:$(last_seq "$A_LOG") from a \u2192 @you]" "its frame names the message, and counts nothing of the log"
 export CLAUDE_CODE_SESSION_ID="$B"
 run "$SMINOS" chat
-assert_contains "$OUT" 'chat fam-work · 6 new' "chat reads what is above the cursor"
+assert_contains "$OUT" 'chat fam-work · last ' "chat reads the log's newest messages"
 assert_contains "$OUT" '→ @b' "tagged chat entry marks its recipient"
-assert_contains "$(cat "$SMINOS_HOME/projects/$FAMP/cursors/$B.json")" "\"testhost/$A\": $(last_seq "$A_LOG")" "chat read advances the cursor"
 export CLAUDE_CODE_SESSION_ID="$A"
 run "$SMINOS" say '@b final'
-assert_contains "$(cat "$RECEIVED")" "[sminos chat fam-work ${A:0:8}:$(last_seq "$A_LOG") from a \u2192 @you]" "the message after a read is pushed with no unread count"
+assert_contains "$(cat "$RECEIVED")" "[sminos chat fam-work ${A:0:8}:$(last_seq "$A_LOG") from a \u2192 @you]" "and so is the message after a read"
 # Tags address only at the start of a message; an @ later in the text is text.
 run "$SMINOS" say 'report: the @x attempt failed'
 assert_rc 0 "$RC" "an @ inside the text is not refused"
@@ -2534,10 +2539,8 @@ C="$(seat_id_of c)"
 assert_equals "$(field "$C" parent)" "" "a sibling records no parent"
 assert_equals "$(field "$C" group)" work "its group derives from its cwd, not from its spawner"
 assert_contains "$(field "$C" task)" 'spawned by a.' "its preamble names the member that spawned it"
-# A member's own messages are never its unread: a's note is not counted in the
-# frame a receives for the report of the seat it spawned.
+# The spawner receives the report of the seat it spawned.
 printf '{"pid":%s,"sessionId":"%s","name":"a","status":"idle","messagingSocketPath":"%s"}\n' "$SOCK_PID" "$A" "$SOCK" > "$HOME/.claude/sessions/a.json"
-"$SMINOS" chat >/dev/null
 run "$SMINOS" say 'a note of my own'
 assert_rc 0 "$RC" "the spawner speaks in the project"
 CHILD_SESSION="$(field "$C" current)"
@@ -2545,7 +2548,7 @@ export CLAUDE_CODE_SESSION_ID="$CHILD_SESSION"
 run "$SMINOS" say '@a c reporting'
 assert_rc 0 "$RC" "the spawned seat reports to its spawner by tag"
 assert_contains "$OUT" 'a: sent' "the report reaches the live spawner"
-assert_contains "$(cat "$RECEIVED")" "[sminos chat fam-work ${CHILD_SESSION:0:8}:$(last_seq "$FAMLOG/testhost.$CHILD_SESSION.jsonl") from c \u2192 @you]" "the spawner receives it, its own note not counted unread"
+assert_contains "$(cat "$RECEIVED")" "[sminos chat fam-work ${CHILD_SESSION:0:8}:$(last_seq "$FAMLOG/testhost.$CHILD_SESSION.jsonl") from c \u2192 @you]" "the spawner receives it"
 rm -f "$HOME/.claude/sessions/a.json"
 export CLAUDE_CODE_SESSION_ID="$A"
 run "$SMINOS" say '@c @lead cross'
@@ -2556,7 +2559,6 @@ run "$SMINOS" chat
 assert_rc 0 "$RC" "a member reads the project chat"
 run "$SMINOS" chat --team
 assert_rc 2 "$RC" "chat --team is gone"
-assert_file_exists "$SMINOS_HOME/projects/$FAMP/cursors/$A.json" "a member's cursor is its own file"
 unset CLAUDE_CODE_SESSION_ID
 run "$SMINOS" say hi
 assert_rc 0 "$RC" "the operator says in the working directory's project"
@@ -2757,7 +2759,6 @@ PY_PROMOTE
 BEFORE_GEN="$(field "$START" gen)"
 run "$SMINOS" chat
 assert_equals "$(field "$START" gen)" "$BEFORE_GEN" "chat read does not invalidate lifecycle watcher"
-assert_file_exists "$SMINOS_HOME/projects/$FAMP/cursors/$START.json" "a cursor is keyed by session, so a promotion cannot strand it"
 unset CLAUDE_CODE_SESSION_ID
 
 # A delivery record is replaced atomically: a kill just before replace leaves all old bytes.
@@ -2831,11 +2832,10 @@ with open(sys.argv[1], 'w') as f:
                             'from': 'human', 'to': '*', 'text': 'entry %d' % n}) + '\n')
 PY_HISTORY
 run "$SMINOS" chat
-assert_equals "$(printf '%s\n' "$OUT" | grep -c 'entry ')" 30 "an unread chat prints at most thirty messages"
+assert_equals "$(printf '%s\n' "$OUT" | grep -c 'entry ')" 30 "a chat with no window prints the last thirty messages"
 assert_contains "$OUT" "entry 35" "the newest of them"
-assert_contains "$OUT" "earlier — sminos chat fam-work -n" "and says how to read the earlier ones"
 run "$SMINOS" chat -n 35 --json
-assert_equals "$(printf '%s\n' "$OUT" | grep -c '"text": "entry ')" 35 "chat -n reaches back past the unread window"
+assert_equals "$(printf '%s\n' "$OUT" | grep -c '"text": "entry ')" 35 "chat -n reaches further back"
 assert_contains "$OUT" '"text": "entry 1"' "to the earliest message"
 
 # ---- projects and the log -----------------------------------------------------
@@ -2964,13 +2964,10 @@ CLAUDE_CODE_SESSION_ID="$SB" run "$SMINOS" chat
 assert_rc 0 "$RC" "a member reads the project chat"
 assert_contains "$OUT" "a → *" "the chat attributes the line to its sender"
 assert_contains "$OUT" "merged #12" "and carries the text"
-assert_file_exists "$SMINOS_HOME/projects/$DEMO/cursors/$SB.json" "chat saves the reader's cursor"
-CURSOR_BEFORE="$(cat "$SMINOS_HOME/projects/$DEMO/cursors/$SB.json")"
 CLAUDE_CODE_SESSION_ID="$SB" run "$SMINOS" chat
-assert_contains "$OUT" "no new messages" "a second chat has nothing above the cursor"
+assert_contains "$OUT" "merged #12" "a second chat shows the same: nothing is kept of who read what"
 CLAUDE_CODE_SESSION_ID="$SB" run "$SMINOS" chat -n 5
 assert_contains "$OUT" "merged #12" "chat -n tails the log"
-assert_equals "$(cat "$SMINOS_HOME/projects/$DEMO/cursors/$SB.json")" "$CURSOR_BEFORE" "chat -n does not move the cursor"
 run "$SMINOS" say "@b look at X"
 assert_rc 0 "$RC" "a tagged say records"
 assert_contains "$OUT" "b: sent" "and delivers to the live member"
@@ -3075,14 +3072,11 @@ assert_contains "$(tail -1 "$SMINOS_HOME/projects/$DEMO/log/testhost.$SA.jsonl")
   "and is copied into the sender's own project's log, naming the event that delivers it"
 assert_contains "$(inbox x)" "[sminos chat other " "the recipient's frame names its project"
 assert_equals "$(grep -c "the shared plugin changed" "$TEST_ROOT/in-x.received")" 1 "the recipient receives it once"
-# A copy is no message spoken in its project: b, having read the chat, is
-# told of nothing unread when a tag reaches it after one.
-CLAUDE_CODE_SESSION_ID="$SB" run "$SMINOS" chat
+# A copy is a record beside its project's own messages, and holds up none of them.
 CLAUDE_CODE_SESSION_ID="$SA" run "$SMINOS" say "@other/x a second change"
 : > "$TEST_ROOT/in-b.received"
 CLAUDE_CODE_SESSION_ID="$SA" run "$SMINOS" say "@b after the copy"
 assert_contains "$(inbox b)" "@b after the copy" "the next tag reaches b"
-assert_not_contains "$(inbox b)" "| unread" "a copy is not counted unread in its frame"
 assert_contains "$(log_of "$DEMO")" "\"text\": \"@other/x a second change\"" "though the log holds it"
 CLAUDE_CODE_SESSION_ID="$SA" run "$SMINOS" say "@other/x @b both"
 assert_rc 2 "$RC" "tags naming two projects are refused"
@@ -3108,7 +3102,6 @@ run "$SMINOS" say "@b from the operator"
 assert_contains "$(inbox b)" "from human \u2192 @you" "an operator's tag delivers as human"
 run "$SMINOS" chat
 assert_rc 0 "$RC" "the operator reads the chat"
-assert_file_exists "$SMINOS_HOME/projects/$DEMO/cursors/human.json" "with a cursor of its own"
 
 # send is recorded to the one session it reaches, and never owed again.
 : > "$TEST_ROOT/in-b.received"
@@ -3181,17 +3174,6 @@ chmod 600 "$DEMO_HUMAN"
 assert_rc 1 "$RC" "a send that cannot be recorded fails"
 assert_contains "$OUT" "could not be recorded" "and says why"
 assert_equals "$(inbox b)" "" "and delivers nothing"
-# Overlapping chat reads: an older snapshot saved last never moves a cursor back.
-CURSOR_RACE="$(python3 - "$SMINOS_PY" "$DEMO" <<'PY_RACE'
-import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("sminos", sys.argv[1]); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-p, reader = mod.find_project(sys.argv[2]), "0e00000e-0000-4000-8000-00000000000e"
-mod.cursor_save(p, reader, {"w/one": 5, "w/two": 2})   # the newer read saves first
-mod.cursor_save(p, reader, {"w/one": 3, "w/two": 4})   # the older snapshot saves last
-print(json.dumps(mod.cursor_load(p, reader), sort_keys=True))
-PY_RACE
-)"
-assert_equals "$CURSOR_RACE" '{"w/one": 5, "w/two": 4}' "overlapping reads merge per writer, never moving a cursor back"
 # A session cannot send to its own seat.
 CLAUDE_CODE_SESSION_ID="$SB" run "$SMINOS" send --session "$SB" demo/b "to myself"
 assert_rc 2 "$RC" "a send to your own seat is refused"
@@ -3959,8 +3941,6 @@ assert_equals "$(json_row handy session)" "$HN" "the member is the job now"
 assert_equals "$(json_row handy former)" "[\"$HO\"]" "continuing the session it was forked from"
 assert_equals "$(json_row handy charge)" "owns the hand-off" "with its in-charge line"
 assert_equals "$(json_row handy status)" "mid-flight" "and its status"
-CLAUDE_CODE_SESSION_ID="$HN" run "$SMINOS" chat
-assert_contains "$OUT" "(no new messages)" "and its place in the chat"
 run "$SMINOS" say "@handy over to you"
 assert_rc 0 "$RC" "a tag of the alias is accepted"
 assert_contains "$(inbox handyjob)" "over to you" "and reaches the job"

@@ -4,7 +4,7 @@ import { ASYNC_RESULT, asyncAsks, observeAsks } from '../../hooks/mods/ask'
 import type { AskNote } from '../../hooks/mods/ask'
 import { DESCRIPTION, INPUT_SCHEMA, NOT_KNOWN, SHEET_TOOL, WITHDRAWN } from '../../hooks/mods/sheet-model'
 import { TICK_MS, sheetNotices, sheetNudge, sheetView } from '../../hooks/mods/sheet'
-import { ALIVE, ENGINE_PID, HOME, MODEL, S1, S2, SHEET_ON, W1, W2, defaultStep, gated, harness, linesOf, ok, sheetOn, view } from './sheet-harness'
+import { ALIVE, ENGINE_PID, HOME, MODEL, S1, S2, SHEET_OFF, SHEET_ON, W1, W2, defaultStep, gated, harness, linesOf, ok, sheetOn, view } from './sheet-harness'
 import type { StepEvent, StepScript } from './sheet-harness'
 
 tier('user')
@@ -20,7 +20,7 @@ describe('the start choice, at session.start (I8)', () => {
   })
 
   test("the setting off, no surface, or SSH with a local one only: today's tool, as the ask registers it", async () => {
-    for (const h of [harness({ probe: ALIVE }), sheetOn({ probe: { ...ALIVE, surface: null, surfaces: 0 } }), sheetOn({ env: { SSH_CONNECTION: '1 2 3 4' }, probe: { ...ALIVE, surface: null } })]) {
+    for (const h of [harness({ env: SHEET_OFF, probe: ALIVE }), sheetOn({ probe: { ...ALIVE, surface: null, surfaces: 0 } }), sheetOn({ env: { SSH_CONNECTION: '1 2 3 4' }, probe: { ...ALIVE, surface: null } })]) {
       await h.start()
       expect(h.registered().map((r) => (r.inputSchema as { required: string[] }).required)).toEqual([['questions']])
       expect((h.kept.get('sminos.sheet') as { choice: string }).choice).toBe('today')
@@ -46,13 +46,25 @@ describe('the start choice, at session.start (I8)', () => {
   })
 
   test('with the setting off and no record, the choice runs no process', async () => {
-    const h = harness({ probe: ALIVE })
+    const h = harness({ env: SHEET_OFF, probe: ALIVE })
     await h.start()
     expect(h.runs()).toEqual([])
   })
 
+  test("with no setting given, today's tool though a surface is alive, and no process; opted in with none alive, today's tool after the one probe", async () => {
+    const h = harness({ probe: ALIVE })
+    await h.start()
+    expect((h.kept.get('sminos.sheet') as { choice: string }).choice).toBe('today')
+    expect(h.runs()).toEqual([])
+    const none = harness({ env: SHEET_ON })
+    await none.start()
+    expect((none.kept.get('sminos.sheet') as { choice: string }).choice).toBe('today')
+    expect(none.runs()).toEqual([`sheet probe --session ${S1} --cwd /work`])
+    expect(none.logs()).toContain('sheet: today: no surface is alive')
+  })
+
   test('a sheet with a question open: the sheet, the setting off', async () => {
-    const h = harness({ record: true, probe: { ...ALIVE, surface: null, surfaces: 0, record: true, open: 2 } })
+    const h = harness({ env: SHEET_OFF, record: true, probe: { ...ALIVE, surface: null, surfaces: 0, record: true, open: 2 } })
     await h.start()
     expect(h.registered().map((r) => r.inputSchema)).toEqual([INPUT_SCHEMA])
   })
@@ -83,7 +95,7 @@ describe('the start choice, at session.start (I8)', () => {
   test('the choice is kept across a reload, whatever the setting says then; a kept ask snapshot with no choice kept is today', async () => {
     const first = sheetOn()
     await first.ready()
-    const reloaded = harness({ kept: first.kept, probe: { ...ALIVE, surface: null } })
+    const reloaded = harness({ env: SHEET_OFF, kept: first.kept, probe: { ...ALIVE, surface: null } })
     await reloaded.start()
     expect(reloaded.registered().map((r) => r.inputSchema)).toEqual([INPUT_SCHEMA])
     // The reload drains for a view (E13), its start having answered before.
@@ -118,7 +130,7 @@ describe('the start choice, at session.start (I8)', () => {
   })
 
   test("a SessionStart that came early is dropped when the choice is not the sheet", async () => {
-    const h = harness({ probe: ALIVE })
+    const h = harness({ env: SHEET_OFF, probe: ALIVE })
     await h.classicStart('startup')
     await h.start()
     await h.settle()
@@ -344,7 +356,10 @@ describe('a spare the background host starts ahead of use (doperpowers#710)', ()
   test("a move's worker (its source `slash`) and a session the person opens start their sheet at once, as before", async () => {
     for (const env of [{ CLAUDE_CODE_SESSION_KIND: 'bg', CLAUDE_BG_SOURCE: 'slash' }, {}] as Record<string, string>[]) {
       const h = sheetOn({ env })
-      await h.ready()
+      // The source known first: a background worker's choice waits for it (what a fork's conversation holds is read).
+      await h.classicStart('startup')
+      await h.start()
+      await h.settle()
       expect(h.steps).toHaveLength(1)
       expect(h.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup', floor: 0 } })
       expect(h.kept.get('sminos.sheet')).not.toHaveProperty('spare')
@@ -873,7 +888,7 @@ describe("a resume's legacy asks wait for the choice (I11)", () => {
   }
 
   test('once the choice is made, a later SessionStart takes the asks up at once (today)', async () => {
-    const h = harness({ probe: ALIVE, files: { [`/t/${S1}.jsonl`]: legacy() } })
+    const h = harness({ env: SHEET_OFF, probe: ALIVE, files: { [`/t/${S1}.jsonl`]: legacy() } })
     const notes: AskNote[] = []
     observeAsks((note) => notes.push(note))
     await h.start()
@@ -1227,7 +1242,7 @@ describe('the other readers (M6): the ask snapshot (I13), the project log (I12)'
     expect((h.kept.get('sminos.ask') as { isTurnRunning: boolean }).isTurnRunning).toBe(true)
     await h.turnComplete('t1')
     expect((h.kept.get('sminos.ask') as { isTurnRunning: boolean }).isTurnRunning).toBe(false)
-    const today = harness({ probe: ALIVE })
+    const today = harness({ env: SHEET_OFF, probe: ALIVE })
     await today.start()
     await today.turnStart('t1')
     expect((today.kept.get('sminos.ask') as { sheet?: unknown } | undefined)?.sheet).toBeUndefined()

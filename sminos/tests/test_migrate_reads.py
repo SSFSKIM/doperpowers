@@ -8,7 +8,7 @@ untouched.
 - Equivalence: over a root of seat records (stamped and unstamped groups,
   duplicate aliases, a legacy codex record working under a dead pid, one that
   is no JSON), migrate leaves the same files whether its reads are kept or
-  every record is parsed (SMINOS_MIGRATE_REREAD=1), on a first call, a second,
+  every record is parsed (old_record_json), on a first call, a second,
   and after records are rewritten, replaced and removed between calls.
 - Cost: a second call over records that held still parses none of them; a
   record rewritten since is parsed again.
@@ -32,8 +32,7 @@ HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent / "skills" / "sminos" / "scripts"
 BASE = os.path.realpath(tempfile.mkdtemp(prefix="smm.", dir="/tmp"))
 for var in ("SMINOS_RL10", "MAWS_USER_DATA", "CLAUDE_CODE_SESSION_ID", "DAEMON_HOME", "AGORA_HOME",
-            "MAWS_LANE", "SMNS_MEMBER", "SMNS_INTERNAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR",
-            "SMINOS_MIGRATE_REREAD"):
+            "MAWS_LANE", "SMNS_MEMBER", "SMNS_INTERNAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR"):
     os.environ.pop(var, None)
 os.environ.update(HOME=os.path.join(BASE, "home"), SMINOS_HOME=os.path.join(BASE, "s"), SMINOS_DERIVE_EVERY="0",
                   DAEMON_HOST="testhost")
@@ -42,6 +41,12 @@ sys.path.insert(0, str(SCRIPTS))
 import sminos  # noqa: E402
 
 DEAD = 999999   # a pid nothing holds
+
+
+def old_record_json(path):
+    """migrate's read of a seat record before M7, every call: the reference migrate_record_json is held to."""
+    with open(path) as f:
+        return json.load(f)
 
 
 def sid(i):
@@ -88,11 +93,8 @@ class MigrateReads(unittest.TestCase):
 
     def run_migrate(self, home, reread):
         env = {"HOME": os.path.join(home, "home"), "SMINOS_HOME": os.path.join(home, "s")}
-        if reread:
-            env["SMINOS_MIGRATE_REREAD"] = "1"
-        with mock.patch.dict(os.environ, env):
-            if not reread:
-                os.environ.pop("SMINOS_MIGRATE_REREAD", None)
+        read = old_record_json if reread else sminos.migrate_record_json
+        with mock.patch.dict(os.environ, env), mock.patch.object(sminos, "migrate_record_json", read):
             sminos.forget_caches()
             sminos.migrate(quiet=True)
 

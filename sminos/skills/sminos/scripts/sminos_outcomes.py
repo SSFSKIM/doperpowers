@@ -92,8 +92,8 @@ def of_push(push, member):
     if push.startswith("failed"):
         return "failed", "given up after %d attempts: %s" % (sminos.DELIVERY_ATTEMPTS, push[len("failed:"):])
     if member.seat is None:
-        return "recorded", ("the session is not running here (closed, or its membership ended): it is pushed "
-                            "nothing, and reads the log when it is back")
+        return "recorded", ("the session is not running here (closed, or its membership ended): the message is "
+                            "recorded, and was not pushed to it")
     return "recorded", "the seat is not live and was not resumed for it (retired, holding another session, or an @all)"
 
 
@@ -230,9 +230,9 @@ def report_one(project, box, sid, events, refuse=True, reason=CLOSED):
     reported = recorded_load(path)
     before = dict(reported)
     for e in unreported(events, reported, settled):
-        w = e["writer"]
+        w = sminos.position(e)
         try:
-            box.record(e, sid, "recorded", reason)
+            box.record(e, sminos.recipient(e, sid), "recorded", reason)
         except OSError as err:
             sminos.daemon_log("delivery: the outcome of %s for %s could not be recorded (%s): reported later"
                               % (sminos.event_ref(e), sid, err))
@@ -261,8 +261,8 @@ def unreported(events, reported, settled):
     writer's in seq order."""
     out = []
     for e in sorted(events, key=lambda e: (e["writer"], e["seq"])):
-        w = sminos._delivery(settled, e["writer"])
-        if e["seq"] <= max(int(reported.get(e["writer"]) or 0), w["settled"]) or e["seq"] in w.get("revoked", ()):
+        w = sminos._delivery(settled, sminos.position(e))
+        if e["seq"] <= max(int(reported.get(sminos.position(e)) or 0), w["settled"]) or e["seq"] in w.get("revoked", ()):
             continue
         out.append(e)
     return out
@@ -294,11 +294,11 @@ def refuse_owed(project, sid, events, settled):
     for e in sminos._owed(sorted(events, key=lambda e: (e["writer"], e["seq"])), sid, settled):
         if e["writer"] in stopped:
             continue
-        if not record(project, e, sid, READ_ONLY, None):
+        if not record(project, e, sminos.recipient(e, sid), READ_ONLY, None):
             stopped.add(e["writer"])
             sminos.deferred("the read-only refusal of %s for %s" % (sminos.event_ref(e), sid[:8]))
             continue
-        sminos.delivered_settle(project, sid, e["writer"], e["seq"])
+        sminos.delivered_settle(project, sid, sminos.position(e), e["seq"])
         sminos.notice_receipt(project, sid, e, READ_ONLY)
         n += 1
     return n
@@ -320,7 +320,7 @@ def report_closed(project, view, skip=None):
     if not closed:
         return 0
     # A copy is owed to no one (sminos.addressed_to), and addressees leaves it out.
-    to = sminos.addressees(view.events)
+    to = sminos.delivery_addressees(project, view.events)
     n = 0
     box = Outbox(project)
     for sid in [s for s in to if s in closed]:
@@ -368,8 +368,8 @@ def report_held(project, sid, events):
         return report_one(project, Outbox(project), sid, events, refuse=False, reason=held_reason(sid))
 
 
-ENDED = ("the session's thread has ended (retired, or stopped past the period): it is pushed nothing, and reads "
-         "the log if it returns")
+ENDED = ("the session's thread has ended (retired, or stopped past the period): the message is "
+         "recorded, and is not pushed to it if it returns")
 
 
 def settle_ended(project, sid, lock_until=None, until=None, end=None, absent=False, release=None):
@@ -379,9 +379,8 @@ def settle_ended(project, sid, lock_until=None, until=None, end=None, absent=Fal
     project with its outcome kept first — `recorded` (ENDED), a push the
     record noted as made its own outcome, `refused-read-only` on a
     read-only machine, as deliver_next would settle it — and one whose
-    outcome cannot be kept stops its writer. The events stay in the log,
-    which a returned thread reads at its next `chat`; nothing is delivered
-    again when it returns. Under the session's delivery lock, waited for
+    outcome cannot be kept stops its writer. The events stay in the log;
+    nothing is delivered again when it returns. Under the session's delivery lock, waited for
     until `lock_until` (by default a few seconds: a verb may hold it while
     it ends the thread it delivers to). Whether nothing is owed to it any
     more: the journal's settlement (sminos_threads.finish) is done only
@@ -406,7 +405,7 @@ def settle_ended(project, sid, lock_until=None, until=None, end=None, absent=Fal
         with sminos.flocked(sminos.project_path(project, "delivered", sminos.reader_key(sid) + ".lock"),
                             lock_until=wait):
             record = sminos.delivered_load(project, sid)
-            owed = sminos._owed(sorted(sminos.log_read(project, to_session=sid),
+            owed = sminos._owed(sorted(sminos.log_read(project),
                                        key=lambda e: (e["writer"], e["seq"])), sid, record)
             if release is not None and (sminos.records_module().read(sid) or {}).get("released") != release:
                 return "superseded"
@@ -421,7 +420,7 @@ def settle_ended(project, sid, lock_until=None, until=None, end=None, absent=Fal
             for e in owed:
                 if e["writer"] in stopped or e["writer"] in past:
                     continue
-                if until is not None and e["seq"] > int(until.get(e["writer"]) or 0):
+                if until is not None and e["seq"] > int(until.get(sminos.position(e)) or 0):
                     past.add(e["writer"])   # after the return began: the returned session's own, and not a failure
                     continue
                 outside = policy.outside_origin(e)
@@ -433,13 +432,13 @@ def settle_ended(project, sid, lock_until=None, until=None, end=None, absent=Fal
                     word = evidence[0] if evidence is not None else ended_word(project, sid, record, e, True, policy)
                     outcome, reason = ("recorded", ENDED) if word == "recorded" else of_push(word, None)
                     try:
-                        Outbox(project).record(e, sid, outcome, reason)
+                        Outbox(project).record(e, sminos.recipient(e, sid), outcome, reason)
                     except OSError as err:
                         sminos.daemon_log("delivery: the outcome of %s for %s could not be recorded (%s): it stays "
                                           "owed" % (sminos.event_ref(e), sid, err))
                         stopped.add(e["writer"])
                         continue
-                sminos.delivered_settle(project, sid, e["writer"], e["seq"])
+                sminos.delivered_settle(project, sid, sminos.position(e), e["seq"])
                 if evidence is not None:
                     sminos.notice_receipt(project, sid, e, evidence[0], at=evidence[1])
                 sminos.holder_module().settled(project.id, sid, e)
@@ -455,7 +454,7 @@ def ended_word(project, sid, record, e, outside, policy):
     `refused-read-only` for an `outside`-origin event on a read-only
     machine, else `recorded`. Reads the holder's receipt, and the policy
     only once both push checks missed."""
-    noted = sminos._delivery(record, e["writer"]).get("pushed")
+    noted = sminos._delivery(record, sminos.position(e)).get("pushed")
     if noted and noted[0] == e["seq"]:
         return noted[1]
     if sminos.holder_module().admitted(project.id, sid, e):
@@ -499,7 +498,7 @@ def settle_ended_owed(project, view, skip=None):
     ended = sminos.log_memo(view.events, "ended-threads", lambda _events: _ended_threads(view.info))
     if not ended:
         return 0
-    to = sminos.addressees(view.events)
+    to = sminos.delivery_addressees(project, view.events)
     n = 0
     for sid, end in ended.items():
         mine = to.get(sid)
@@ -637,12 +636,13 @@ def report_refusals(project, box, sid, refused, events):
     n = 0
     for r in refused:
         k = (r["key"]["writer"], r["key"]["seq"])
-        e = events.get(k)
-        if k in reported or e is None or not sminos.addressed_to(e, sid) or not policy.outside_origin(e) \
+        dest, writer = sminos.carried_address(*k) or (sid, k[0])
+        e = events.get((writer, k[1]))
+        if k in reported or e is None or not sminos.addressed_to(e, dest) or not policy.outside_origin(e) \
                 or k[1] > sminos._delivery(settled, k[0])["settled"]:
             continue
         try:
-            box.record(e, sid, "failed", REFUSED % r["reason"])
+            box.record(e, dest, "failed", REFUSED % r["reason"])
         except OSError as err:
             sminos.daemon_log("delivery: the refusal of %s by %s could not be recorded (%s): reported later" % (
                 sminos.event_ref(e), sid, err))

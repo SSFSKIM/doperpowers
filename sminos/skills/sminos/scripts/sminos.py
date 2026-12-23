@@ -73,11 +73,10 @@ shared log, optional lead, and machine pool.
                    channel whose pool holds this machine
     sminos say      --exit-held …                         # exit 3 when a tagged recipient is
                    held and not woken
-    sminos chat     [<project>|<channel>] [-n N] [--since TS] [--kind K] [--json]   # no flags: unread, advancing
-                   the cursor (in a channel, the thread's)
-    sminos chat     [<project>|<channel>] <ref> [--json]  # one message again, by the ref its frame's head
-                   names (`[sminos chat MAWS b93055dd:1253 from …]`) or its `<writer>:<seq>`: a message to you
-                   reaches you by itself, so this is for one a compaction left out of your context
+    sminos chat     [<project>|<channel>] [-n N] [--since TS] [--kind K] [--json]   # a log's newest messages, for a
+                   person or a maintainer: a message to a session reaches it by itself
+    sminos chat     [<project>|<channel>] <ref> [--json]  # one message, by the ref its frame's head
+                   names (`[sminos chat MAWS b93055dd:1253 from …]`) or its `<writer>:<seq>`
     sminos chat     [<project>] --host [-n N] [--since TS] [--json]       # what the members sent their human
     sminos charge   [<member>] "<one line>"               # what the member works on, until its next
                    derived line: the line is derived in the background (derive), so sessions are not taught this
@@ -204,9 +203,8 @@ State lives under $SMINOS_HOME (default ~/.claude/sminos; $DAEMON_HOME is the
 older name of the same root and is honored). Spawned thread records live at
 <seat-id>.json at the root — id = the thread's session uuid — under the shared
 flock file .metalock. A project keeps its append-only event log, one file per
-writer, at projects/<id>/log/, with each reader's cursor and each recipient's
-delivery record beside it. Names are [A-Za-z0-9._-]{1,64}; `human` and `all`
-are reserved.
+writer, at projects/<id>/log/, with each recipient's delivery record beside
+it. Names are [A-Za-z0-9._-]{1,64}; `human` and `all` are reserved.
 
 Exit codes: 0 ok, 1 harness/runtime failure, 2 usage error, 3 held recipient
 (`say --exit-held`), 4 unknown/refused/colliding target or no match (`find`),
@@ -215,6 +213,7 @@ Exit codes: 0 ok, 1 harness/runtime failure, 2 usage error, 3 held recipient
 
 import argparse
 import calendar
+import collections
 import datetime
 import contextlib
 import fcntl
@@ -732,7 +731,7 @@ class Project(NamedTuple):
 
 
 SMNS = ".smns"
-# The conversation `chat` shows and a frame's `unread` counts.
+# The conversation `chat` shows.
 CHAT_KINDS = ("say", "human")
 # A push that failed before anything was written is retried this many times,
 # then settled with a line in $SMINOS_HOME/daemon.log.
@@ -1300,33 +1299,25 @@ def org_directory():
     again only once the file's stat key (file_bytes') moved: at 1,000
     projects a parse and walk of every entry each generation was most of
     what a qualified say's resolution grew by with the projects (M7 of the
-    events spec). Shared: read it, never change it. SMINOS_ORG_REREAD=1
-    makes it again every generation, as before (a rollout lever until M8's
-    soak)."""
+    events spec). Shared: read it, never change it."""
     if not _ORG_DIR:
         path = org_path()
         key = None
-        if os.environ.get("SMINOS_ORG_REREAD") != "1":
-            kept = _ORG_KEPT[0]
+        kept = _ORG_KEPT[0]
+        try:
+            there = (path,) + _file_key(os.stat(path))
+        except OSError:
+            there = None   # not there (or not to be looked at): nothing opened, as file_bytes opens nothing
+        if there is not None and kept is not None and kept[0] == there:
+            _ORG_DIR.append(kept[1])
+            return _ORG_DIR[0]
+        _ORG_KEPT[0] = None
+        d = None
+        if there is not None:
             try:
-                there = (path,) + _file_key(os.stat(path))
+                key, d = _json_keyed(path)   # the uplink writes it whole, by rename
+                key = (path,) + key
             except OSError:
-                there = None   # not there (or not to be looked at): nothing opened, as file_bytes opens nothing
-            if there is not None and kept is not None and kept[0] == there:
-                _ORG_DIR.append(kept[1])
-                return _ORG_DIR[0]
-            _ORG_KEPT[0] = None
-            d = None
-            if there is not None:
-                try:
-                    key, d = _json_keyed(path)   # the uplink writes it whole, by rename
-                    key = (path,) + key
-                except OSError:
-                    d = None
-        else:
-            try:
-                d = json_at(path)
-            except (OSError, ValueError):
                 d = None
         ok = isinstance(d, dict) and isinstance(d.get("projects"), list) and isinstance(d.get("machines"), list)
         if ok:
@@ -2276,36 +2267,31 @@ def _registered_at(root):
     the listing alone (M7 of the events spec: a parse of every registration
     each generation at 1,000 projects); one that is there and cannot be
     read is at "", as registration() reads it, and read again at the next
-    generation. (_guess_scan: each globbed and parsed, as before.)"""
+    generation."""
     if not _ROOTS:
         roots = {}
-        if _guess_scan():
-            for path in sorted(glob.glob(os.path.join(glob.escape(projects_root()), "*", "project.json"))):
-                pid = os.path.basename(os.path.dirname(path))
-                roots.setdefault(str(registration(pid).get("root") or ""), []).append(pid)
-        else:
-            for path in registration_paths():
-                pid = os.path.basename(os.path.dirname(path))
-                held = _ROOT_OF.get(path)
+        for path in registration_paths():
+            pid = os.path.basename(os.path.dirname(path))
+            held = _ROOT_OF.get(path)
+            try:
+                key = _file_key(os.stat(path))
+            except OSError:
+                if not os.path.lexists(path):
+                    continue   # a directory with no registration, which the glob passed by
+                key = None
+            if key is None:
+                held = (None, "")   # there and not to be stat'd: registration()'s {}, nothing opened
+            elif held is None or held[0] != key:
                 try:
-                    key = _file_key(os.stat(path))
+                    key, d = _json_keyed(path)
                 except OSError:
-                    if not os.path.lexists(path):
-                        continue   # a directory with no registration, which the glob passed by
-                    key = None
-                if key is None:
-                    held = (None, "")   # there and not to be stat'd: registration()'s {}, nothing opened
-                elif held is None or held[0] != key:
-                    try:
-                        key, d = _json_keyed(path)
-                    except OSError:
-                        # registration()'s {} for this generation, kept for none: a failure (EMFILE, a write
-                        # under way) is read again at the next.
-                        _ROOT_OF.pop(path, None)
-                        held = (None, "")
-                    else:
-                        held = _ROOT_OF[path] = (key, str((d if isinstance(d, dict) else {}).get("root") or ""))
-                roots.setdefault(held[1], []).append(pid)
+                    # registration()'s {} for this generation, kept for none: a failure (EMFILE, a write
+                    # under way) is read again at the next.
+                    _ROOT_OF.pop(path, None)
+                    held = (None, "")
+                else:
+                    held = _ROOT_OF[path] = (key, str((d if isinstance(d, dict) else {}).get("root") or ""))
+            roots.setdefault(held[1], []).append(pid)
         _ROOTS.append(roots)
     return _ROOTS[0].get(root, [])
 
@@ -2378,17 +2364,6 @@ _PROJECT_DIRS = []
 _HOLDERS = {"key": None, "of": {}, "stems": {}}
 
 
-def _guess_scan():
-    """SMINOS_GUESS_SCAN=1: where a session or a directory this process may
-    not read is told to be (recorded_project, registered_guess) read as
-    before M7 of the events spec (docs/doperpowers/specs/2026-12-13-sminos-
-    on-events-design.md): every log directory listed again each cache
-    generation and every project's listing looked through for each session
-    asked about (_holding_projects), every registration globbed and parsed
-    again (_registered_at). A rollout lever until M8's soak."""
-    return os.environ.get("SMINOS_GUESS_SCAN") == "1"
-
-
 def _log_listed(name, top=None):
     """(the names in projects/<name>/log, the plain writer file names its
     audience stream files are of: `<host>.<session>` for each
@@ -2402,19 +2377,9 @@ def _log_listed(name, top=None):
     a later generation stats the path and lists it again only once an entry
     was made, removed or renamed there (each moves its mtime), or another
     directory stands there: a coarse clock cannot hide a change made just
-    after the listing. (_guess_scan: listed by its path every generation,
-    as before.) `top`: projects_root(), as the caller read it."""
+    after the listing. `top`: projects_root(), as the caller read it."""
     if name not in _LOG_LISTED:
         d = os.path.join(top or projects_root(), name, "log")
-        if _guess_scan():
-            try:
-                names = frozenset(os.listdir(d))
-            except (FileNotFoundError, NotADirectoryError):
-                names = frozenset()
-            except OSError:
-                return None
-            _LOG_LISTED[name] = (names, _stream_bases(names))
-            return _LOG_LISTED[name]
         kept = _LOG_KEPT.get(d)
         if kept is not None:
             try:
@@ -2462,18 +2427,14 @@ STREAM_FILE_RE = re.compile(r"(.+)~[0-9a-f]{16}\.jsonl")
 def _log_dirs():
     """This generation's (names under projects/ as listed, {name: its place
     there}, [names whose log cannot be listed]), every log's listing taken
-    (_log_listed) and the holders' index (_HOLDERS) brought to them; with
-    _guess_scan, the names alone, each log listed where it is looked
-    through. None when projects/ cannot be listed."""
+    (_log_listed) and the holders' index (_HOLDERS) brought to them. None
+    when projects/ cannot be listed."""
     if not _PROJECT_DIRS:
         top = projects_root()
         try:
             names = [n for n in os.listdir(top) if not n.startswith(".")]   # what glob's `*` passes by
         except OSError:
             return None
-        if _guess_scan():
-            _PROJECT_DIRS.append((names, None, None))
-            return _PROJECT_DIRS[0]
         key = (top, tuple(sorted(set(machine_identity()[1]) | {host_name()})))
         if _HOLDERS["key"] != key:
             _HOLDERS.update(key=key, of={}, stems={})
@@ -2535,19 +2496,16 @@ def _holding_projects(session):
     since the listing is seen in the next generation, which is only as
     stale as a Guessed may be: nothing joins, moves or retires a session on
     one. last_project, whose answer a reconciliation acts on, never reads
-    through here. (_guess_scan: each listing looked through, as before.)"""
+    through here."""
     dirs = _log_dirs()
     if dirs is None:
         return
-    names, place, unlisted = dirs
+    _, place, unlisted = dirs
     hosts = [host for host, held in machine_identity()[1].items() if session in held] + [host_name()]
-    if place is None:
-        candidates = names
-    else:
-        found = set(unlisted)
-        for host in hosts:
-            found.update(_HOLDERS["stems"].get("%s.%s" % (host, session), ()))
-        candidates = sorted((n for n in found if n in place), key=place.get)
+    found = set(unlisted)
+    for host in hosts:
+        found.update(_HOLDERS["stems"].get("%s.%s" % (host, session), ()))
+    candidates = sorted((n for n in found if n in place), key=place.get)
     for name in candidates:
         listed = _log_listed(name)
         if listed is not None:
@@ -4578,35 +4536,6 @@ def reader_key(session_uuid):
     return key
 
 
-def cursor_load(project, session_uuid):
-    """What a reader has read: {writer: seq}."""
-    try:
-        with open(os.path.join(project.home, "cursors", reader_key(session_uuid) + ".json")) as f:
-            d = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    return {str(w): int(s) for w, s in d.items() if type(s) is int} if isinstance(d, dict) else {}
-
-
-def delivery_cursor(project, key, owing=None):
-    """The cursor a delivery's frames count unread by: a project's
-    reader's, under its session `key`, as before; a channel's thread's
-    under the key its chat keeps it by (sminos_channels.THREAD_CURSOR),
-    which no older copy writes."""
-    return cursor_load(project, key if owing is None else channels_module().THREAD_CURSOR % owing.thread)
-
-
-def cursor_save(project, session_uuid, cursor):
-    """Advance a reader's cursor to `cursor`, merged per writer with what is
-    persisted under the cursor's lock: overlapping reads never move it back."""
-    path = project_path(project, "cursors", reader_key(session_uuid) + ".json")
-    with flocked(path[:-len(".json")] + ".lock"):
-        merged = cursor_load(project, session_uuid)
-        for writer, seq in cursor.items():
-            merged[writer] = max(merged.get(writer, 0), int(seq))
-        write_json(path, merged)
-
-
 # Delivery records: per recipient session, per writer, the seq up to which
 # every event owed to it is settled, and the one pending event that failed
 # with its attempt count — or that was pushed and could not be settled yet
@@ -4696,6 +4625,50 @@ def delivered_entries(d):
                     held[x[0]] = x[1]
             if held:
                 out[str(w)]["held"] = held   # {seq: the thread the hold was decided for}
+    return out
+
+
+# A moved obligation has its own local delivery position. A signed event (including
+# its writer and recipients) is never rewritten. Only this process's selection can
+# attach the local slot: no field a sender writes is trusted to redirect a message.
+class CarriedEvent(dict):
+    def __init__(self, event, source):
+        super().__init__(event)
+        self.source = source
+        self.slot = carry_slot(source, event)
+
+
+def carry_slot(source, e):
+    return "!carry:%s:%s:%s" % (source, e["seq"], e["writer"])
+
+
+def carried_address(key, seq):
+    """(addressed session, writer) for one local slot, else None."""
+    if key.startswith("!carry:"):
+        parts = key.split(":", 3)
+        if len(parts) == 4 and UUID_RE.fullmatch(parts[1]) and parts[2] == str(seq):
+            return parts[1], parts[3]
+    return None
+
+
+def position(e):
+    """The writer key for local delivery state only, never a log or wire identity."""
+    return getattr(e, "slot", e["writer"])
+
+
+def recipient(e, session):
+    """The address the sender knows, which outcomes and notice receipts must name."""
+    return getattr(e, "source", session)
+
+
+def carried_entries(record):
+    """{(writer, seq): original session} still owed here. A slot has the
+    ordinary shape, pending until settled; an old reader round-trips it."""
+    out = {}
+    for k, entry in record.items():
+        seq = entry.get("pending")
+        if seq is not None and (addr := carried_address(k, seq)):
+            out[addr[1], seq] = addr[0]
     return out
 
 
@@ -4801,7 +4774,7 @@ def frame_probe(project, e):
 DELIVERED_MARKER_RE = re.compile(r"\[sminos receipt [0-9a-f]{24}\.[0-9a-f]{16} attempt [1-9][0-9]{0,8}(?: wake)?\]\n")
 
 
-def _delivered_text(row):
+def _delivered_text(row, include_receipts=True):
     """The text a prompt row delivers, from its start, when a push of
     sminos's can have made the row, else "": an inbox frame's body (the
     engine's `origin.body`, else unwrapped from its envelope); the bridge's
@@ -4831,6 +4804,8 @@ def _delivered_text(row):
     elif not (kind == "human" and row.get("promptSource") == "queued" and row.get("queueSkipSlashCommands") is True):
         return ""
     marked = DELIVERED_MARKER_RE.match(text)
+    if marked and not include_receipts:
+        return ""   # a gated row without an admission is not evidence of arrival
     return text[marked.end():] if marked else text
 
 
@@ -5042,9 +5017,8 @@ def stale_hold(record, session, e):
     """Whether `e` was decided held for a thread the session no longer fills
     (it went on in a job, or the thread ended and the id is another
     thread's now): that obligation is not this thread's, and its text is
-    pushed to no process of another thread (settled `recorded`, as the
-    continuation rule settles what a session handed off was owed)."""
-    thread = _delivery(record, e["writer"]).get("held", {}).get(e["seq"])
+    pushed to no process of another thread (settled `recorded`)."""
+    thread = _delivery(record, position(e)).get("held", {}).get(e["seq"])
     if thread is None:
         return False
     now = threads_module().stamp(session)
@@ -5060,7 +5034,7 @@ def held_unreadable(record, e):
     session), so it stays owed, held `unknown` for that thread, and is
     pushed nothing, asked about nothing and counted nothing until the
     record reads again."""
-    thread = _delivery(record, e["writer"]).get("held", {}).get(e["seq"])
+    thread = _delivery(record, position(e)).get("held", {}).get(e["seq"])
     return thread if thread and threads_module().unreadable(thread) else ""
 
 
@@ -5088,7 +5062,7 @@ def held_record(project, session, alias, sender, via, text, msg_id, thread):
         e = record_message(project, session, alias, sender, via, text, msg_id, deliver=False)
         if isinstance(e, WaitingSend):
             return e, "queued"
-        delivered_held(project, session, e["writer"], e["seq"], thread)
+        delivered_held(project, session, position(e), e["seq"], thread)
         return e, "held" if threads_module().stamp(session) == thread else "stale"
 
 
@@ -5110,12 +5084,12 @@ def held_decided(project, session, e, outcome, owing=None):
         record = _writable(project, owing.thread)
         if hold_why(outcome):
             if not e.get("wake"):
-                delivered_held(project, owing.thread, e["writer"], e["seq"], owing.thread)
+                delivered_held(project, owing.thread, position(e), e["seq"], owing.thread)
             return outcome
         return held_owed(project, session, record, e, outcome, owing)
     record = delivered_load(project, session)
     if hold_why(outcome):
-        delivered_held(project, session, e["writer"], e["seq"], getattr(outcome, "thread", None))
+        delivered_held(project, session, position(e), e["seq"], getattr(outcome, "thread", None))
         return outcome
     return held_owed(project, session, record, e, outcome)
 
@@ -5133,15 +5107,23 @@ def held_owed(project, session, record, e, outcome, owing=None):
     binding is asked of it, and membership is read in the thread's own
     project, and an event for the live alone is never held (held_decided),
     whatever mark an earlier build left on it."""
+    if outcome == "recorded" and e.get("wake") and (isinstance(e, CarriedEvent) or fork_pending(record, session)):
+        # A job with no process or transcript yet is launching. A process
+        # whose inbox isn't up is launching too. Neither calls for a wake.
+        if running_now(session) or not transcript_now(session):
+            return "held:waiting for the background job"
+        return outcome   # a job that ran and stopped: allow the next named event to wake it
+    if outcome == "recorded" and isinstance(e, CarriedEvent) and (owing or not stale_hold(record, session, e)):
+        return "held:waiting for the background job"
     if owing is not None:
-        if e.get("wake") or e["seq"] not in _delivery(record, e["writer"]).get("held", {}):
+        if e.get("wake") or e["seq"] not in _delivery(record, position(e)).get("held", {}):
             return outcome
         if outcome != "recorded" and not outcome.startswith("failed"):
             return outcome
         if not thread_owed(session) or latest_membership(own_membership(owing.project, session)) != "joined":
             return outcome
         return "held:not pushed to its process yet (%s)" % outcome
-    if e["seq"] not in _delivery(record, e["writer"]).get("held", {}) or stale_hold(record, session, e):
+    if e["seq"] not in _delivery(record, position(e)).get("held", {}) or stale_hold(record, session, e):
         return outcome
     if outcome != "recorded" and not outcome.startswith("failed"):
         return outcome
@@ -5171,9 +5153,12 @@ def delivered_revoke(project, session_uuid, writer, seq):
     if seq in w.get("revoked", ()):
         return True
     e = {"writer": writer, "seq": seq}
+    addressed = session_uuid
+    if (addr := carried_address(writer, seq)):
+        addressed, e["writer"] = addr
     outcomes = sibling_module("sminos_outcomes")
     if sibling_module("sminos_policy").outside_origin(e) \
-            and not outcomes.record(project, e, session_uuid, outcomes.REFUSED_REVOKED, None):
+            and not outcomes.record(project, e, addressed, outcomes.REFUSED_REVOKED, None):
         return False
     revoked = list(w.get("revoked", ())) + [seq]
     if w["pending"] == seq:
@@ -5201,12 +5186,12 @@ def revoke_owed(project, member, revoked):
     marked = []
     with flocked(project_path(project, "delivered", reader_key(session) + ".lock")):
         record = delivered_load(project, session)
-        for e in _owed(log_read(project, to_session=session), session, record):
-            noted = _delivery(record, e["writer"]).get("pushed")
+        for e in _owed(log_read(project), session, record):
+            noted = _delivery(record, position(e)).get("pushed")
             if not rl10.event_revoked(e, revoked) or (noted and noted[0] == e["seq"]) \
                     or holder_module().handed(project.id, session, e) is not False:
                 continue
-            if delivered_revoke(project, session, e["writer"], e["seq"]):
+            if delivered_revoke(project, session, position(e), e["seq"]):
                 notice_receipt(project, session, e, sibling_module("sminos_outcomes").REFUSED_REVOKED)
                 holder_module().settled(project.id, session, e)
                 marked.append(e)
@@ -5311,6 +5296,7 @@ def notice_receipt(project, session, e, outcome, at=None, owing=None):
         return
     try:
         word = outcome() if callable(outcome) else outcome
+        session = recipient(e, session)
         path = project_path(project, "delivered", reader_key(session) + ".notices.json")
         try:
             notices = _receipts_of(json_at(path))
@@ -5390,7 +5376,11 @@ def notice_debt(project_id, session, writer, seq, memo=None):
             return None
         w = view["record"].get(writer) if view["record"] is not _NO_RECORD else None
         if w and (seq <= w["settled"] or seq in w.get("revoked", ())):
-            return "settled"
+            if "moved" not in view:
+                t = threads_module().thread_of(session)
+                view["moved"] = carried_entries(delivered_load_strict(view["project"], t["current"])) \
+                    if t and t["current"] and t["current"] != session else {}
+            return "owed" if view["moved"].get((writer, seq)) == session else "settled"
         if "local" not in view:
             m = member_row(view["project"], view["session"])
             view["local"] = m is not None and m.local
@@ -6394,6 +6384,9 @@ def positions_to(project, session):
     out = {}
     for e in log_read(project, to_session=session):
         out[e["writer"]] = max(out.get(e["writer"], 0), int(e["seq"]))
+    for key, entry in delivered_load_strict(project, session).items():
+        if entry.get("pending") and carried_address(key, entry["pending"]):
+            out[key] = entry["pending"]
     return out
 
 
@@ -6621,6 +6614,8 @@ def _reconcile(project, events, local, by_session, all_seats=None, memberships=N
     # stopped thread, which no reconciliation retires (M3); the lane is asked of no other.
     stopped = {t["current"] for t in human if t["current"] and not threads.record_ended(t) and not t.get("pending")}
     for sid, e in joined.items():
+        if latest[sid] == "retired" and sid not in busy:
+            forward_late(project, events, sid, e, effect[sid])
         if latest[sid] != "joined" or sid in local or sid in busy or not is_self(str(e.get("machine") or ""), sid):
             continue
         seat = by_session.get(sid)
@@ -6647,6 +6642,16 @@ def _reconcile(project, events, local, by_session, all_seats=None, memberships=N
     # internal fork's, for none.
     own = (os.environ.get("CLAUDE_CODE_SESSION_ID")
            if os.environ.get(MEMBER_MARK) and not os.environ.get("SMNS_INTERNAL") else None)
+    # A job can join before the engine writes its predecessor's marker.
+    # Its first join already tried predecessor(); don't wait for the old
+    # process to exit to notice the other order.
+    for sid, ev in local.items():
+        peer = ev.get("peer") or {}
+        if sid not in busy and latest.get(sid) == "joined" and peer.get("kind") == "interactive" \
+                and (job := continued_in(sid)) and latest.get(job) == "joined" and job not in busy \
+                and not any(x.get("reason") == "continued" and x.get("to") == job for x in _own_events(project, sid)):
+            out += hand_off(project, sid, job, peer)
+            busy.update((sid, job))
     for sid, ev in local.items():
         seat, peer = by_session.get(sid), ev.get("peer")
         if sid in busy:
@@ -7751,6 +7756,52 @@ def predecessor(project, session):
 _HANDOFF_REFUSED = set()   # (old, new) whose absorption this process refused (hand_off): said once, never retried
 
 
+def moving_to(session):
+    """The fork the current process is leaving for. A later independent
+    reopen can still have the same transcript tail until its first prompt:
+    once that fork belongs to another thread it no longer fences this one."""
+    job = continued_in(session)
+    if job:
+        threads = threads_module()
+        now = threads.current_record(session, fresh=True)
+        if now:
+            other = threads.thread_of(job, fresh=True)
+            if other and other["thread"] != now["thread"] and session in other["sessions"]:
+                return ""
+    return job
+
+
+def forward_late(project, events, sid, joined, last):
+    """What arrived addressed to a former id after the carry. Look only
+    while the local retirement stands; transfer rechecks it under lock."""
+    if last.get("reason") != "continued" or not UUID_RE.fullmatch(str(last.get("to") or "")) \
+            or not is_self(str((joined or {}).get("machine") or ""), sid):
+        return
+    mine = addressees(events).get(sid, ())
+    record = delivered_load(project, sid)
+    if not carried_entries(record) and not _owed(mine, sid, record):
+        return
+    thread, job = last.get("thread"), last["to"]
+    if thread:
+        # A log retirement is not a grant to another thread. The job
+        # must actually have taken this one, not just joined on its own.
+        t = threads_module().get(thread)
+        if not t or sid not in t["sessions"] or job not in t["sessions"]:
+            return
+        seen = {sid}
+        while job != t["current"]:
+            if job in seen:
+                return
+            seen.add(job)
+            after = threads_module().in_effect(_own_events(project, job)) or {}
+            if after.get("reason") != "continued" or after.get("thread") != thread or after.get("to") not in t["sessions"]:
+                return
+            job = after["to"]
+    elif continued_in(sid) != job:
+        return
+    sibling_module("sminos_handoff").transfer(project, sid, job, thread, end=last)
+
+
 def hand_off(project, old, new, old_peer=None):
     """Record that the member `old` stood for continues in session `new`
     (continued_in), and return the events appended. The continuation is
@@ -7764,11 +7815,12 @@ def hand_off(project, old, new, old_peer=None):
     the pair it carries (`carry`), whatever it owes: before the events
     (sminos_threads.finish's `before`, so a replay does it too) the steps
     each safe to repeat: `new`'s record takes `old`'s provenance by
-    ensure_record(…, former=[old]), the one call that carries reach, and
-    the chat cursor and the join override are carried (carry_hand_off);
-    until that provenance is `new`'s record (carried) nothing is appended,
-    and the entry stays open. A retirement already in the log (an older
-    copy wrote it) is not owed again; the carry and the `joined` still are.
+    ensure_record(…, former=[old]), the one call that carries reach,
+    the join override is carried (carry_hand_off), and the job takes the
+    outstanding deliveries (sminos_handoff.transfer). Until all three
+    succeed nothing is appended, and the entry stays open. A retirement
+    already in the log (an older copy wrote it) is not owed again; the
+    carry and the `joined` still are.
     The membership read before the lock (`old`'s event in effect, and the
     project it is in) is read again in the guard, under the record's lock.
 
@@ -7857,11 +7909,7 @@ def hand_off(project, old, new, old_peer=None):
     try:
         out = thread_transition(project, thread["thread"], "absorb" if other_id else "advance",
                                 owed + [{"kind": "joined", "session": new, **joined}], fields=fields, guard=guard,
-                                other=other_id, carry=[old, new], absorbs=True, lock_until=_RECORD_DEADLINE,
-                                # What is owed to the session left (held for it included) is settled as it goes
-                                # on in the job, which reads it through the carried cursor: a later reuse of the
-                                # id, as a thread of its own, is pushed none of it.
-                                settle=old)
+                                other=other_id, carry=[old, new], absorbs=True, lock_until=_RECORD_DEADLINE)
     except LockBusy:
         deferred("the hand-off of %s to %s: a lock" % (old[:8], new[:8]))
         return []
@@ -7902,23 +7950,12 @@ def carry_hand_off(project, old, new):
     """The steps of a hand-off that come before its events (Interfaces §6,
     step 2), each safe to repeat: `new`'s record takes `old`'s provenance
     (ensure_record(…, former=[old]): the one call that carries reach; a
-    record already final stays), its chat cursor merged into `new`'s, and
-    `old`'s join override carried where `new` has none. Whether the cursor
-    and the override were carried (a failed write is a warning, and False:
-    a journaled hand-off then stays open, carry_hand_offs)."""
+    record already final stays), and `old`'s join override is carried where
+    `new` has none. Whether the override was carried (a failed write is a
+    warning, and False: a journaled hand-off then stays open,
+    carry_hand_offs)."""
     ensure_record(project, new, former=[old])
     ok = True
-    try:
-        carried = cursor_load(project, old)
-        mine = writer_id(old)
-        for e in _own_events(project, old):
-            if writer_base(e["writer"]) == mine:   # its plain writer and its streams (P5 O18 D6)
-                carried[e["writer"]] = max(carried.get(e["writer"], 0), e["seq"])
-        if carried:
-            cursor_save(project, new, carried)
-    except OSError as e:
-        warn("carrying %s's chat cursor to %s failed: %s" % (old[:8], new[:8], e))
-        ok = False
     try:
         if override_of(old) and not override_of(new):
             write_override(new, override_of(old))
@@ -7932,8 +7969,7 @@ def carry_hand_offs(project, entry):
     """sminos_threads.finish's step for an entry that carries a hand-off's
     reach (`carry`): the hand-off's steps, so a replay carries what a
     process that died after its record's write did not; whether all of it
-    is durable (the cursor and the override written, and the provenance
-    carried), without which nothing of the entry is appended. An entry whose
+    is durable (the override written, and the provenance carried), without which nothing of the entry is appended. An entry whose
     `carry` does not read carries nothing durable: it stays open. `project`
     a channel (None for one not registered here): an entry an older copy
     owed it, whose provenance alone is carried."""
@@ -7943,12 +7979,14 @@ def carry_hand_offs(project, entry):
     old, new = pair
     if project is None or is_channel_id(project.id):
         # An entry an older copy owed a channel (sminos_threads._finish): the reach and provenance alone, from the
-        # pair; the cursor and the override are the channel's, and stay behind. What concerns the channel alone is
+        # pair; the override is the channel's, and stays behind. What concerns the channel alone is
         # withheld: the predecessor's publication there is still read, read-only, wherever its record is lost (the
         # frontier's second review, C2), and nothing is published there (ensure_record).
         ensure_record(project, new, former=[old])
         return carried(project, old, new)
-    return carry_hand_off(project, old, new) and carried(project, old, new)
+    thread = next((e.get("thread") for e in entry["events"] if e["kind"] == "joined"), None)
+    return (carry_hand_off(project, old, new) and carried(project, old, new)
+            and sibling_module("sminos_handoff").transfer(project, old, new, thread))
 
 
 def carried(project, old, new):
@@ -7966,7 +8004,7 @@ def carried(project, old, new):
 
 def hand_off_untracked(project, old, new, old_peer=None):
     """A hand-off of a session that is no thread (lane B), as before threads:
-    its reach, cursor and override carried (carry_hand_off), a seat that
+    its reach and override carried (carry_hand_off), a seat that
     held `old` moved to `new`, `old` retired, reason `continued`, naming
     `new` (and the process it saw), and `new`, if it already joined under a
     name the harness made up, renamed to the alias `old` held. Ordered so
@@ -7977,6 +8015,8 @@ def hand_off_untracked(project, old, new, old_peer=None):
         return latest_membership(evs) == "joined"
 
     carry_hand_off(project, old, new)
+    if not sibling_module("sminos_handoff").transfer(project, old, new):
+        return []
     out = []
     seat = next((s for s in seats() if s["current"] == old and (p := seat_project(s)) and p.id == project.id), None)
     if seat:
@@ -8666,11 +8706,6 @@ def project_view(project):
     return view_of(project)[:2]
 
 
-# [fn(project, view, sig, all_seats, titles)]: told of every View view_of draws, with the signature of the log
-# files it read and the seat read and title mode it drew with (sminos_members.Shadow, which compares the
-# projection's member rows with the tick's own views); empty, nothing.
-VIEW_TAP = []
-
 # [fn(project, titles) → a View or None]: `daemon run`'s threads status (sminos_threads_status), around its own
 # rows() alone, under no_reconcile on the loop's thread: the View view_of would draw from the log as it stands,
 # drawn from the member layer's rows after a read of the project's files by stat key (view_parts' rule over
@@ -8770,8 +8805,6 @@ def view_of(project, all_seats=None, titles=True):
         view = View([], [], [], events, {}, len(appended))
         if titles:
             views[project.id] = view
-        if VIEW_TAP:
-            VIEW_TAP[0](project, view, sig, all_seats, titles)
         return view
     # The projection of a log no file of which moved is the one made last:
     # a read-only View, as the generation's cache (_VIEWS) shares it too.
@@ -8786,8 +8819,6 @@ def view_of(project, all_seats=None, titles=True):
     view = View(out, rows, retired, events, info, len(appended), ended)
     if titles:
         views[project.id] = view
-    if VIEW_TAP:
-        VIEW_TAP[0](project, view, sig, all_seats, titles)
     return view
 
 
@@ -8859,12 +8890,17 @@ def _owed(events, session, record):
     # its own (agent_of) or is the outcome of a SpawnThread request (SPAWN_MARK).
     # An event marked revoked (delivered_revoke) is owed no more.
     out = []
+    moved = carried_entries(record)
     for e in events:
+        source = moved.get((e["writer"], e["seq"]))
+        if source and addressed_to(e, source):
+            out.append(CarriedEvent(e, source))
+            continue
         if e["writer"].startswith("legacy/") or (writer_session(e["writer"]) == session
                                                  and not agent_of(e, session) and not e.get(SPAWN_MARK)) \
                 or not addressed_to(e, session):
             continue
-        w = _delivery(record, e["writer"])
+        w = _delivery(record, position(e))
         if e["seq"] > w["settled"] and e["seq"] not in w.get("revoked", ()):
             out.append(e)
     return out
@@ -8881,6 +8917,31 @@ def _owed_kept(events, to, session, record):
     if held is None or held[0] != record:
         held = kept[session] = (record, _owed(to.get(session, ()), session, record))
     return held[1]
+
+
+def delivery_addressees(project, events):
+    """addressees with the local obligations transferred to jobs. The
+    projection selects these by their original offsets (Delivery.owed);
+    the CLI uses the original addressee's share of the same merged log."""
+    to = addressees(events)
+    extra = {}
+    for sid in _lineage_index(events)[0]:
+        record = delivered_load(project, sid)
+        moved = carried_entries(record)
+        if not moved:
+            continue
+        if hasattr(events, "for_delivery"):
+            found = events.for_delivery(sid).owed(sid, record)
+            if found is not None:
+                extra[sid] = _owed(found, sid, record)
+            else:
+                extra[sid] = _owed(log_read(project), sid, record)
+            continue
+        mine = list(to.get(sid, ()))
+        for source in set(moved.values()):
+            mine.extend(e for e in to.get(source, ()) if moved.get((e["writer"], e["seq"])) == source)
+        extra[sid] = _owed(sorted(mine, key=lambda e: (e["writer"], e["seq"])), sid, record)
+    return collections.ChainMap(extra, to) if extra else to
 
 
 def addressees(events):
@@ -8915,7 +8976,7 @@ def owed(project, member):
     session = member.session
     if not session:
         return []
-    return _owed(log_read(project, to_session=session), session, delivered_load(project, session))
+    return _owed(log_read(project), session, delivered_load(project, session))
 
 
 def nudge_daemon(project=None):
@@ -9269,7 +9330,10 @@ def _channel_choice(owing):
     record = channels.delivered(owing.channel, owing.thread)
     if record is None:
         return None
-    return _store_whole(owing.channel, "log", shared=True)[1], record
+    events = _store_whole(owing.channel, "log", shared=True)[1]
+    if "!fork:" + owing.session not in record:
+        sibling_module("sminos_handoff").channel(owing, events, record)
+    return events, record
 
 
 def _kw(owing):
@@ -9283,6 +9347,51 @@ def _th(owing):
     """A receipt lookup's `thread`, beside its session: a channel's alone
     (_kw's rule); without it a receipt's key is as it always was."""
     return {} if owing is None else {"thread": owing.thread}
+
+
+def fork_pending(record, session):
+    mark = record.get("!fork:" + session)
+    return mark is not None and not mark["settled"]
+
+
+def _delivery_choice(project, member, o, log, locks):
+    """Choose under the delivery lock for an ordinary pass or an endpoint
+    verdict. On the first live pass after a fork, release for the scan,
+    choose afresh, and fence inherited positions in the same write that
+    opens the inbox. A crash on either side cannot replay the batch."""
+    session = o.session if o else member.session
+    key = o.thread if o else session
+    seen = None
+    while True:
+        locks.enter_context(flocked(project_path(project, "delivered", reader_key(key) + ".lock")))
+        if o is None:
+            record = delivered_load_strict(project, session)
+            got = log.owed(session, record) if log is not None else None
+            chosen = _owed(got if got is not None else log_read(project), session, record)
+        else:
+            got = _channel_choice(o)
+            if got is None:
+                return None
+            events, record = got
+            chosen = channels_module().owed(o, events, record)
+        if not fork_pending(record, session):
+            return record, chosen
+        if seen is not None:
+            # A carried position has its own slot. A channel can also
+            # have one ordinary hand-over in flight per writer.
+            first = set()
+            for e in chosen:
+                pos = position(e)
+                if pos not in first and (e["writer"], e["seq"]) in seen:
+                    record[pos] = dict(_delivery(record, pos), pending=e["seq"], pushed=[e["seq"], "sent"])
+                first.add(pos)
+            record["!fork:" + session] = _entry(1)
+            _delivered_write(project, key, record, durable=True)
+            return record, chosen
+        if not peer_for_session(session):
+            return record, chosen   # a wake may run; holder_push still defers its push
+        locks.close()
+        seen = sibling_module("sminos_handoff").inherited(project, o.member if o else member, chosen) if chosen else set()
 
 
 def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
@@ -9382,37 +9491,31 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
     reach = ReachGate(project) if gate is not None else None
     if gate is not None:
         result["gated"] = []
-    with flocked(project_path(project, "delivered", reader_key(key) + ".lock")):
+    with contextlib.ExitStack() as locks:
+        try:
+            picked = _delivery_choice(project, member, o, log, locks)
+        except (PositionsUnread, DeliveryUnreadable) as err:
+            daemon_log("delivery deferred in %s: %s" % (project.name, err))
+            result["pending"] = 1
+            return result
+        if picked is None:
+            return result
+        record, chosen = picked
         hold = None   # asked at the first push, afresh (hold_for)
-        if o is None:
-            try:
-                record = delivered_load_strict(project, session)
-            except PositionsUnread as err:
-                daemon_log("delivery deferred in %s: %s" % (project.name, err))
-                result["pending"] = 1
-                return result
-            # `log` (a project's, from the daemon's projection: sminos_members.DeliveryLog): what is addressed to
-            # the session past its settled prefix read back from its lines, and frames counted from its index;
-            # the whole log when that cannot be read as indexed.
-            got = log.owed(session, record) if log is not None else None
-            events = log if got is not None else log_read(project)
-            chosen = _owed(got if got is not None else events, session, record)
-        else:
-            got = _channel_choice(o)
-            if got is None:
-                return result
-            events, record = got
-            chosen = channels.owed(o, events, record)
         streams = {}
         for e in chosen:
             streams.setdefault(e["writer"], []).append(e)
-        cursor = delivery_cursor(project, key, o)
         try:
             for writer, queue in streams.items():
                 outside = policy.outside_origin({"writer": writer}) if o is None else False
-                noted = _delivery(record, writer).get("pushed")
                 for i, e in enumerate(queue):
-                    if i == 0 and paced is not None and paced(writer, _delivery(record, writer), e):
+                    entry = _delivery(record, position(e))
+                    noted = entry.get("pushed")
+                    if moving_to(session):
+                        result["handoff"] = True
+                        result["pending"] += len(queue) - i
+                        break
+                    if i == 0 and paced is not None and paced(position(e), entry, e):
                         # A failed push not due again (`paced`: the daemon's retry deadline, E5 of the events
                         # spec): left as it is, no attempt counted.
                         result["pending"] += len(queue)
@@ -9426,7 +9529,7 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
                         outside = not channels.appended_here(project, e)
                     if noted and noted[0] == e["seq"]:
                         outcome = noted[1]
-                    elif (owed := holder_owed(project, member, session, e, events, cursor, **_kw(o))) \
+                    elif (owed := holder_owed(project, member, session, e, **_kw(o))) \
                             not in (None, HOLDER_RETRY):
                         outcome = owed
                     else:
@@ -9460,7 +9563,7 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
                             result["pending"] += len(queue) - i
                             break
                         else:
-                            outcome = holder_push(project, member, session, e, events, cursor,
+                            outcome = holder_push(project, member, session, e, record=record,
                                                   words=gate.words(e) if gate is not None else None,
                                                   retry=owed is not None, due=due, **_kw(o))
                             if o is not None and outcome == outcomes.REFUSED_REVOKED:
@@ -9480,7 +9583,7 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
                         # addressed event of it decided held now, as the first is.
                         for later in queue[i + 1:]:
                             if not later.get("wake"):
-                                delivered_held(project, key, writer, later["seq"],
+                                delivered_held(project, key, position(later), later["seq"],
                                                getattr(outcome, "thread", None) if o is None else o.thread)
                     concluded = _conclude(project, member, session, e, outcome, outside, **_kw(o))
                     result["outcomes"].append((e, outcome))   # once concluded: a stopped pass (PassLost) reports none
@@ -9527,17 +9630,17 @@ def _conclude(project, member, session, e, outcome, outside, owing=None):
             # A push that failed before its text reached a session (an inbox write, a receipt's push) across a
             # hand-off, a removal or an end: the thread's no more, so no attempt of its is counted.
             raise PassLost()
-        if delivered_fail(project, key, e["writer"], e["seq"]) < DELIVERY_ATTEMPTS:
+        if delivered_fail(project, key, position(e), e["seq"]) < DELIVERY_ATTEMPTS:
             return False
         daemon_log("gave up delivering %s (%s) to %s after %d attempts: %s" % (
             event_ref(e), project.name, session, DELIVERY_ATTEMPTS, outcome))
     if owing is None and outside and outcome != outcomes.REFUSED_REACH \
-            and not outcomes.record(project, e, session, outcome, member):
+            and not outcomes.record(project, e, recipient(e, session), outcome, member):
         if outcome in PUSHED:
-            delivered_pushed(project, session, e["writer"], e["seq"], outcome)
+            delivered_pushed(project, session, position(e), e["seq"], outcome)
         return False
     evidence = notice_evidence(project, key, e, outcome, owing)   # before the settlement removes what it reads (T12)
-    delivered_settle(project, key, e["writer"], e["seq"])
+    delivered_settle(project, key, position(e), e["seq"])
     if evidence is not None:
         notice_receipt(project, key, e, evidence[0], at=evidence[1])
     return True
@@ -9570,7 +9673,7 @@ def holder_waiting(outcome):
 HOLDER_RETRY = "holder-retry"
 
 
-def holder_owed(project, member, session, e, events, cursor, owing=None):
+def holder_owed(project, member, session, e, owing=None):
     """An event a receipt is held for, as far as it goes without a push:
     `sent` once admitted (admission alone settles it, whatever the policy
     says since: it reached the model); HOLDER_AWAITING while it waits (a
@@ -9582,6 +9685,12 @@ def holder_owed(project, member, session, e, events, cursor, owing=None):
     the session's delivery lock (with `owing`, a channel's, the thread's: its
     receipt found by the thread beside the session)."""
     hd = holder_module()
+    if owing is not None:
+        source = next((x.get("session") for x in e.get("to", ()) if isinstance(x, dict)
+                       and x.get("thread") == owing.thread), None)
+        if isinstance(source, str) and source and source != session and hd.admitted(project.id, source, e, owing.thread) \
+                and not threads_module().current_record(source, fresh=True):
+            return "sent"
     if not hd.exists(project.id, session, e, **_th(owing)):
         return None
     peer = peer_for_session(session)
@@ -9598,7 +9707,7 @@ def holder_owed(project, member, session, e, events, cursor, owing=None):
         if not stopped_for_the_live(owing, e, session):
             raise PassLost()
         return "recorded"
-    return holder_carry(plan, project, member, session, e, events, cursor, peer, **_kw(owing))
+    return holder_carry(plan, project, member, session, e, peer, **_kw(owing))
 
 
 def _receipt_orphaned(session, plan, peer):
@@ -9637,7 +9746,7 @@ def retired_for_push(project, session, e):
         last.get("reason") == "moved" and e.get(SPAWN_MARK) and writer_session(e["writer"]) == session)
 
 
-def holder_push(project, member, session, e, events, cursor, words=None, retry=False, due=False, owing=None):
+def holder_push(project, member, session, e, *, record, words=None, retry=False, due=False, owing=None):
     """push_event behind the receipt boundary: to a live process recorded
     `gate`, the event goes to its inbox with a receipt prepared first, and
     is HOLDER_AWAITING; a live process with no record is recorded `legacy`
@@ -9667,6 +9776,8 @@ def holder_push(project, member, session, e, events, cursor, words=None, retry=F
     a wake (woken_unpushed: `held:starting` while the thread is still owed
     it). A wake that took no hold (a busy lock, the session live) is
     followed by a live push to the peer read afresh."""
+    if moving_to(session):
+        return "held:background hand-off"
     if owing is not None and not channels_module().still_owed(owing, e):
         raise PassLost()
     home = project if owing is None else owing.project
@@ -9687,6 +9798,13 @@ def holder_push(project, member, session, e, events, cursor, words=None, retry=F
         if locks is not None and peer is None:
             # Its inbox went between the wake's look and this one.
             return woken_unpushed(session, **_kw(owing), **({} if owing is None else {"e": e}))
+        if fork_pending(record, session):
+            # The inbox appeared too late for the scan (possibly because
+            # this call woke it). No route can push until the next choice.
+            if not peer and e.get("wake"):
+                return "recorded"
+            deferred("checking the conversation of %s after its move" % session[:8])
+            return "held:waiting for the background conversation"
         if owing is not None and not retry and locks is None and peer is None:
             # In a channel no peer at the decision is no push in this pass (an event for the live alone, which wakes
             # nothing; a live fallback whose look found none): push_member's look of its own would hand it to a
@@ -9695,7 +9813,7 @@ def holder_push(project, member, session, e, events, cursor, words=None, retry=F
             outcome = "recorded"
         elif not retry and (peer is None or peer.get("pid") is None
                             or (member.seat is None and retired_for_push(home, session, e))):
-            outcome = push_event(project, member, session, e, events, cursor, words=words, **_kw(owing))
+            outcome = push_event(project, member, session, e, words=words, **_kw(owing))
         else:
             # A retry's process may have ended since holder_owed saw it: no pid,
             # and plan() leaves the receipt owed for a later launch.
@@ -9710,7 +9828,7 @@ def holder_push(project, member, session, e, events, cursor, words=None, retry=F
                 if refused is None:
                     raise PassLost()
                 return refused
-            outcome = holder_carry(plan, project, member, session, e, events, cursor, peer, **_kw(owing))
+            outcome = holder_carry(plan, project, member, session, e, peer, **_kw(owing))
         if locks is None and owing is not None and outcome == "recorded" \
                 and not stopped_for_the_live(owing, e, session):
             raise PassLost()   # a push that reached no one the thread is (stopped_for_the_live)
@@ -9788,7 +9906,7 @@ class HandedOff(str):
         return super().__new__(cls, HOLDER_AWAITING)
 
 
-def holder_carry(plan, project, member, session, e, events, cursor, peer, owing=None):
+def holder_carry(plan, project, member, session, e, peer, owing=None):
     """A receipt plan (sminos_holder_deliveries.plan) carried out; the
     delivery's outcome. `owing` as holder_push's."""
     if plan.kind != "held":
@@ -9805,9 +9923,9 @@ def holder_carry(plan, project, member, session, e, events, cursor, peer, owing=
     if plan.kind == "legacy":
         # In a channel, to the process the plan chose its mode for (and the last check was made for), never one
         # found afresh; a project's push is as it was.
-        return push_event(project, member, session, e, events, cursor, words=plan.words,
+        return push_event(project, member, session, e, words=plan.words,
                           **({} if owing is None else {"looked": peer}), **_kw(owing))
-    text = frame_of(project, e, events, session, cursor, **_th(owing), words=plan.words) if plan.body == "full" \
+    text = frame_of(project, e, words=plan.words) if plan.body == "full" \
         else holder_wake(project, e, plan.words)
     try:
         # The receipt's verdict rides along: the reach gate tells a peer's push from a person's words by it.
@@ -9921,7 +10039,7 @@ class WordsGate:
             return "unchecked"
         if not self.rl10.event_revoked(e, revoked):
             return None
-        if not delivered_revoke(self.project, key or session, e["writer"], e["seq"]):
+        if not delivered_revoke(self.project, key or session, position(e), e["seq"]):
             return "unmarked"
         # B10's receipt, written here, where the whole event is: delivered_revoke is handed a writer and a seq alone.
         # The mark is a new one: the event was chosen as owed, so it was not marked.
@@ -10138,39 +10256,25 @@ def _first_owed(session, writer, events, record):
 def _first_owed_in(session, writer, log, record, project):
     """_first_owed over a delivery's log (sminos_members.DeliveryLog): its
     addressed index read past the settled prefix, never the whole log; the
-    whole log when a line read back is not the indexed event. (the events
-    the caller hands on, the first owed of `writer` or None)."""
+    whole log when a line read back is not the indexed event. The first owed
+    of `writer`, or None."""
     got = log.owed(session, record)
     if got is None:
-        events = log_read(project)
-        return events, _first_owed(session, writer, events, record)
-    return log, next((x for x in _owed(got, session, record) if x["writer"] == writer), None)
+        return _first_owed(session, writer, log_read(project), record)
+    return next((x for x in _owed(got, session, record) if x["writer"] == writer), None)
 
 
-def _verdict_choice(project, session, event, owing, log=None):
-    """What deliver_verdict and deliver_reach carry a word out on, under the
-    delivery lock they hold: (the log, the record, the event as stored) while
-    `event` is still its writer's first owed with the same body, else None.
-    With `owing` (a channel's log): the last check, the strict read and
-    normalize first (_channel_choice), and the thread's selection
-    (sminos_channels.first_owed). `log` (a DeliveryLog of the uplink on the
-    projection): the owed events from its index (_first_owed_in)."""
-    if owing is None:
-        record = delivered_load_strict(project, session)
-        if log is not None:
-            events, e = _first_owed_in(session, event["writer"], log, record, project)
-        else:
-            events = log_read(project)
-            e = _first_owed(session, event["writer"], events, record)
-    else:
-        got = _channel_choice(owing)
-        if got is None:
-            return None
-        events, record = got
-        e = channels_module().first_owed(owing, event["writer"], events)
+def _verdict_choice(project, member, event, owing, log, locks):
+    """A word applies only to the writer's first owed event, unchanged,
+    on the same locked selection as an ordinary delivery."""
+    got = _delivery_choice(project, member, owing, log, locks)
+    if got is None or moving_to(owing.session if owing else member.session):
+        return None
+    record, chosen = got
+    e = next((e for e in chosen if e["writer"] == event["writer"]), None)
     if e is None or e["seq"] != event["seq"] or event_hash(e) != event_hash(event):
         return None
-    return events, record, e
+    return record, e
 
 
 def deliver_verdict(project, member, event, verdict, owing=None, word=None, log=None):
@@ -10211,22 +10315,21 @@ def deliver_verdict(project, member, event, verdict, owing=None, word=None, log=
     key = session if o is None else o.thread
     policy = sibling_module("sminos_policy")
     outcomes = sibling_module("sminos_outcomes")
-    with flocked(project_path(project, "delivered", reader_key(key) + ".lock")):
+    with contextlib.ExitStack() as locks:
         try:
-            got = _verdict_choice(project, session, event, o, log=log if o is None else None)
+            got = _verdict_choice(project, member, event, o, log, locks)
             if got is None:
                 return None
-            events, record, e = got
+            record, e = got
             outside = policy.outside_origin(e) if o is None else not channels_module().appended_here(project, e)
-            noted = _delivery(record, e["writer"]).get("pushed")
-            cursor = delivery_cursor(project, key, o)
+            noted = _delivery(record, position(e)).get("pushed")
             if o is not None and not channels_module().still_owed(o, e, reach=word is not None):
                 raise PassLost()   # before anything is decided of it, an earlier pass's receipt accepted included
             if word is not None and channels_module().take_word(o, e, word, verdict) is None:
                 return None   # the kept word gone (another carrier took it), stale or not this event's: nothing
             if noted and noted[0] == e["seq"]:
                 outcome = noted[1]
-            elif (owed := holder_owed(project, member, session, e, events, cursor, **_kw(o))) \
+            elif (owed := holder_owed(project, member, session, e, **_kw(o))) \
                     not in (None, HOLDER_RETRY):
                 outcome = owed
             else:
@@ -10253,7 +10356,7 @@ def deliver_verdict(project, member, event, verdict, owing=None, word=None, log=
                     # `recorded` as the pass settles it, never debt; an addressed one stays owed for its thread.
                     outcome = "recorded" if e.get("wake") else hold_outcome(hold)
                 else:
-                    outcome = holder_push(project, member, session, e, events, cursor, words=verdict == "words",
+                    outcome = holder_push(project, member, session, e, record=record, words=verdict == "words",
                                           retry=owed is not None, **_kw(o))
                     if o is not None and outcome == outcomes.REFUSED_REVOKED:
                         holder_module().settled(project.id, session, e, **_th(o))
@@ -10322,19 +10425,19 @@ def words_unanswered(project, member, event, why, log=None):
         try:
             record = delivered_load_strict(project, session)
             if log is not None:
-                e = _first_owed_in(session, event["writer"], log, record, project)[1]
+                e = _first_owed_in(session, event["writer"], log, record, project)
             else:
                 e = _first_owed(session, event["writer"], log_read(project), record)
             if e is None or e["seq"] != event["seq"]:
                 return None
-            _check_unfenced(_delivery(record, e["writer"]), e["writer"], e["seq"])
-            if hold_now(session):   # under the delivery lock, afresh: a held session counts no attempt
+            _check_unfenced(_delivery(record, position(e)), e["writer"], e["seq"])
+            if moving_to(session) or hold_now(session):   # under the delivery lock, afresh: a held session counts no attempt
                 return 0
             if held_owed(project, session, record, e, "failed:unanswered") != "failed:unanswered":
                 return 0   # decided held, its thread live: a missing verdict is no refusal, and settles nothing
             _conclude(project, member, session, e, "failed:%s" % why,
                       sibling_module("sminos_policy").outside_origin(e))
-            return _delivery(delivered_load_strict(project, session), e["writer"]).get("attempts")
+            return _delivery(delivered_load_strict(project, session), position(e)).get("attempts")
         except (PositionsUnread, DeliveryUnreadable) as err:
             daemon_log("delivery deferred in %s: %s" % (project.name, err))
             return None
@@ -10434,6 +10537,8 @@ def reply_end(r):
     if at is None or doors.clock() - at > doors.KEPT:
         return "expired"
     session = r["session"]
+    if moving_to(session):
+        return "ended"   # the press proof binds this session alone, not its successor (H6 G7)
     try:
         project = member_project_strictly(session)
         if project is None or project.id != r["project"]:
@@ -10496,14 +10601,14 @@ def deliver_reply(key, word=None, asked=None):
         if end is None:
             return None
         if end:
-            daemon_log("reply %s (%s) to %s settled %s: nothing delivered" % (key, project.name, session, end))
+            reason = " (the session continued in a background job)" if end == "ended" and moving_to(session) else ""
+            daemon_log("reply %s (%s) to %s settled %s%s: nothing delivered" % (key, project.name, session, end, reason))
             return _reply_settle(project, session, r, end)
         member = _reply_member(project, session, r)
         e = r["event"]
-        events, cursor = log_read(project), delivery_cursor(project, session)
         if r.get("handing"):
-            outcome = _reply_marked(project, member, session, r, word, events, cursor)
-        elif (owed := holder_owed(project, member, session, e, events, cursor)) not in (None, HOLDER_RETRY):
+            outcome = _reply_marked(project, member, session, r, word)
+        elif (owed := holder_owed(project, member, session, e)) not in (None, HOLDER_RETRY):
             outcome = owed
         elif word is None:
             return None   # the rest is the endpoint's word's
@@ -10513,7 +10618,7 @@ def deliver_reply(key, word=None, asked=None):
         elif (hold := hold_now(session)):
             outcome = hold_outcome(hold)
         else:
-            outcome = _reply_push(project, member, session, r, word, events, cursor, retry=owed is not None)
+            outcome = _reply_push(project, member, session, r, word, retry=owed is not None)
         return _reply_concluded(project, session, r, outcome)
 
 
@@ -10599,16 +10704,16 @@ def _reply_marker(key, again=False):
     return mark
 
 
-def _reply_push(project, member, session, r, word, events, cursor, retry=False):
+def _reply_push(project, member, session, r, word, retry=False):
     """holder_push of the reply's event under `word`, each hand-over of its text marked first (_reply_marker), and
     for `peer` the reach permit for this one push (the endpoint's `peer` is its admission, §4)."""
     e = r["event"]
     permit = reach_permit(project, session, e) if word == "peer" else contextlib.nullcontext()
     with handing(project.id, session, e, _reply_marker(r["key"])), permit:
-        return holder_push(project, member, session, e, events, cursor, words=word == "words", retry=retry)
+        return holder_push(project, member, session, e, record={}, words=word == "words", retry=retry)
 
 
-def _reply_marked(project, member, session, r, word, events, cursor):
+def _reply_marked(project, member, session, r, word):
     """G13: a reply whose hand-over was marked and never settled, which is not handed over again. With no receipt,
     `sent?`: it may have arrived. Under a receipt, the receipt reconciled and nothing else: admitted, `sent`; not
     admitted while the process it was handed to holds the session, owed (HOLDER_AWAITING), its pointer pushed
@@ -10653,13 +10758,13 @@ def _reply_marked(project, member, session, r, word, events, cursor):
                 return "sent"
             daemon_log(REPLY_REFUSED_SAID % (r["key"], project.name, session))
             return sibling_module("sminos_outcomes").REFUSED_WORDS
-        got = _reply_pointer(project, member, session, r, word, events, cursor, holder)
+        got = _reply_pointer(project, member, session, r, word, holder)
         if got is not None:
             return "sent" if got == "sent" else HOLDER_AWAITING
     return "sent?" if hd.handed_to(project.id, session, e, pid) is False else HOLDER_AWAITING
 
 
-def _reply_pointer(project, member, session, r, word, events, cursor, holder):
+def _reply_pointer(project, member, session, r, word, holder):
     """The pointer to a reply the conversation of `holder` (the process that holds the session) already holds,
     pushed as its receipt's retry (holder_carry): HOLDER_AWAITING while its inbox does not answer; `sent` where the
     receipt was admitted since the first look; None where the
@@ -10678,7 +10783,7 @@ def _reply_pointer(project, member, session, r, word, events, cursor, holder):
         return None
     permit = reach_permit(project, session, e) if word == "peer" else contextlib.nullcontext()
     with handing(project.id, session, e, _reply_marker(r["key"], again=True)), permit:
-        return holder_carry(plan, project, member, session, e, events, cursor, peer)
+        return holder_carry(plan, project, member, session, e, peer)
 
 
 def _reply_concluded(project, session, r, outcome):
@@ -10766,10 +10871,10 @@ def words_due(project, members, owing=None, log=None):
     if owing is not None:
         channels = channels_module()
         return _owed_by_thread(owing, events, lambda o, record, w, e: (
-            words_route(project, e) == "ask" and (_delivery(record, w).get("pushed") or [None])[0] != e["seq"]
+            words_route(project, e) == "ask" and (_delivery(record, position(e)).get("pushed") or [None])[0] != e["seq"]
             and not (read_only and not channels.appended_here(project, e))
             and not holder.exists(project.id, o.session, e, o.thread)))
-    to = addressees(events)
+    to = delivery_addressees(project, events)
     out = {}
     for m in members:
         if not m.session or m.session not in to:
@@ -10779,7 +10884,7 @@ def words_due(project, members, owing=None, log=None):
         for e in _owed_kept(events, to, m.session, record):
             firsts.setdefault(e["writer"], e)
         due = [e for w, e in sorted(firsts.items())
-               if words_route(project, e) == "ask" and (_delivery(record, w).get("pushed") or [None])[0] != e["seq"]
+               if words_route(project, e) == "ask" and (_delivery(record, position(e)).get("pushed") or [None])[0] != e["seq"]
                and not (read_only and policy.outside_origin(e)) and not holder.exists(project.id, m.session, e)
                and not held_unreadable(record, e)]
         if due and not hold_for(m.session):   # a held session is asked about nothing (M3)
@@ -10814,7 +10919,7 @@ def reach_due(project, members, owing=None, log=None):
         channels = channels_module()
 
         def due(o, record, w, e):
-            if (_delivery(record, w).get("pushed") or [None])[0] == e["seq"] \
+            if (_delivery(record, position(e)).get("pushed") or [None])[0] == e["seq"] \
                     or (read_only and not channels.appended_here(project, e)) or records.unreadable(o.session):
                 return False
             if holder.exists(project.id, o.session, e, o.thread):
@@ -10835,7 +10940,7 @@ def reach_due(project, members, owing=None, log=None):
                 verdict = words.words(e)
             return gate.needs(e, o.session, verdict)
         return _owed_by_thread(owing, events, due)
-    to = addressees(events)
+    to = delivery_addressees(project, events)
     out = {}
     for m in members:
         if not m.session or m.session not in to or records.unreadable(m.session):
@@ -10846,7 +10951,7 @@ def reach_due(project, members, owing=None, log=None):
             firsts.setdefault(e["writer"], e)
         due = []
         for w, e in sorted(firsts.items()):
-            if (_delivery(record, w).get("pushed") or [None])[0] == e["seq"] \
+            if (_delivery(record, position(e)).get("pushed") or [None])[0] == e["seq"] \
                     or (read_only and policy.outside_origin(e)) or held_unreadable(record, e):
                 continue
             if holder.exists(project.id, m.session, e):
@@ -10891,22 +10996,21 @@ def deliver_reach(project, member, event, verdict, reason=None, owing=None, word
     key = session if o is None else o.thread
     policy = sibling_module("sminos_policy")
     outcomes = sibling_module("sminos_outcomes")
-    with flocked(project_path(project, "delivered", reader_key(key) + ".lock")):
+    with contextlib.ExitStack() as locks:
         try:
-            got = _verdict_choice(project, session, event, o, log=log if o is None else None)
+            got = _verdict_choice(project, member, event, o, log, locks)
             if got is None:
                 return None
-            events, record, e = got
+            record, e = got
             outside = policy.outside_origin(e) if o is None else not channels_module().appended_here(project, e)
-            noted = _delivery(record, e["writer"]).get("pushed")
-            cursor = delivery_cursor(project, key, o)
+            noted = _delivery(record, position(e)).get("pushed")
             if o is not None and not channels_module().still_owed(o, e, reach=word is not None):
                 raise PassLost()   # before anything is decided of it, an earlier pass's receipt accepted included
             if word is not None and channels_module().take_word(o, e, word, verdict) is None:
                 return None   # the kept word gone (another carrier took it), stale or not this event's: nothing
             if noted and noted[0] == e["seq"]:
                 outcome = noted[1]
-            elif (owed := holder_owed(project, member, session, e, events, cursor, **_kw(o))) \
+            elif (owed := holder_owed(project, member, session, e, **_kw(o))) \
                     not in (None, HOLDER_RETRY):
                 outcome = owed
             else:
@@ -10935,7 +11039,7 @@ def deliver_reach(project, member, event, verdict, reason=None, owing=None, word
                     outcome = "recorded" if e.get("wake") else hold_outcome(hold)
                 else:
                     with reach_permit(project, session, e):
-                        outcome = holder_push(project, member, session, e, events, cursor, words=gate.words(e),
+                        outcome = holder_push(project, member, session, e, record=record, words=gate.words(e),
                                               retry=owed is not None, **_kw(o))
                     if o is not None and outcome == outcomes.REFUSED_REVOKED:
                         holder_module().settled(project.id, session, e, **_th(o))
@@ -10952,41 +11056,33 @@ def deliver_reach(project, member, event, verdict, reason=None, owing=None, word
         return outcome
 
 
-def frame_of(project, e, events, session, cursor, thread=None, words=None):
+def frame_of(project, e, words=None):
     """The frame an event is pushed as. A `send` keeps its own frame (its id
     is what `send --wait` looks for), its sender shown as the `--from`
     override when it had one, then the label; anything else is a chat frame,
     whose target is `@you`, or a broadcast's scope (target_label: `@all`,
     `@all on mini`).
-    Its unread count leaves out copies: each is a record of a message
-    another log carries, not one spoken here. A machine's notice is always
-    a chat frame, from its notice_sender, `<program>@<machine>`, whatever
-    else it carries (X8; a `msg_id` too).
-    In a channel's log (CH2's M3) the reader is the thread (`thread`): its
-    own messages (its `thread`) are not unread, whatever session wrote
-    them, and what its session wrote as another thread is; `cursor` is the
-    thread's; an event that carries `from_project` (its sender is no
-    member) says so first after the sender's alias, ` (not in <the
-    channel's name>)`, before the label. A reply's event (reply_event) names
-    the sender its word gives it (reply_sender, `words` the push's)."""
+    A machine's notice is always a chat frame, from its notice_sender,
+    `<program>@<machine>`, whatever else it carries (X8; a `msg_id` too).
+    In a channel's log (CH2's M3) an event that carries `from_project` (its
+    sender is no member) says so first after the sender's alias, ` (not in
+    <the channel's name>)`, before the label. A reply's event (reply_event)
+    names the sender its word gives it (reply_sender, `words` the push's).
+    No count of other messages: what is for the reader reaches it by
+    itself, and an `unread N` here had sessions reading the log for it."""
     if e.get("msg_id") and not notice_of(e):
         return compose_frame(str(e.get("via") or e.get("from") or ""), e["msg_id"], str(e.get("text") or ""),
                              sender_labels(project)(e))
-    counted = getattr(events, "unread", None) if thread is None else None
-    unread = counted(e, session, cursor) if counted is not None else \
-        sum(1 for x in events if x is not e and x["kind"] in CHAT_KINDS and "copy" not in x and
-            (writer_session(x["writer"]) != session if thread is None else x.get("thread") != thread)
-            and x["seq"] > cursor.get(x["writer"], 0))
     sender = notice_sender(e) if notice_of(e) else reply_sender(e, words) if reply_event(e) else \
         str(e.get("from") or "")
     label = sender_labels(project)(e)
     if e.get("from_project") and is_channel_id(project.id):
         label = " (not in %s)%s" % (project.name, label)
     return compose_chat_frame(project.name, event_ref(e), sender,
-                              target_label(e) if broadcast(e) else "@you", unread, str(e.get("text") or ""), label)
+                              target_label(e) if broadcast(e) else "@you", str(e.get("text") or ""), label)
 
 
-def push_event(project, member, session, e, events, cursor, words=None, owing=None, looked=None):
+def push_event(project, member, session, e, words=None, owing=None, looked=None):
     """Push one event to one member. An addressed event resumes a stopped
     member; an @all (`wake`) reaches only the live. A seat-less member's
     membership is read again from its own file first: `member` may be a
@@ -11006,8 +11102,10 @@ def push_event(project, member, session, e, events, cursor, words=None, owing=No
     elif member.seat is None and retired_for_push(project, session, e):
         return "recorded"
     verdict = {} if words is None else {"words": words}   # a machine not cut over calls as it always has
-    outcome = push_member(member, frame_of(project, e, events, session, cursor, **_th(owing), words=words),
-                          not e.get("wake"),
+    frame = frame_of(project, e, words=words)
+    if isinstance(e, CarriedEvent):
+        frame += "\n\n[sminos] Forwarded after a background move; possibly repeated."
+    outcome = push_member(member, frame, not e.get("wake"),
                           session=session, event=e, project=project, **verdict, **_th(owing),
                           **({} if looked is None else {"looked": looked}))
     if outcome == "recorded" and e.get(SPAWN_MARK) and writer_session(e["writer"]) == session and owing is None:
@@ -11040,12 +11138,11 @@ def sender_text(text):
     return LINE_START_RE.sub("\\1 ", text)
 
 
-def compose_chat_frame(project_name, ref, sender, target, unread, text, label=""):
+def compose_chat_frame(project_name, ref, sender, target, text, label=""):
     """A chat event's frame; `label` is what follows the sender's alias
     (sender_labels, frame_alias); the text as sender_text gives it."""
-    return "[sminos chat %s %s from %s%s → %s%s]\n%s" % (
-        project_name, ref, frame_alias(sender), label, target, (" | unread %d" % unread) if unread else "",
-        sender_text(text))
+    return "[sminos chat %s %s from %s%s → %s]\n%s" % (
+        project_name, ref, frame_alias(sender), label, target, sender_text(text))
 
 
 # What would let an alias pass for a frame's own syntax: the label's `,` and
@@ -11479,8 +11576,7 @@ def unreachable_hint(raw, name, short, projects, at="@", ids_only=False):
         for alias, sh, reason, moved_to in retired_sessions(p):
             if alias == name and sh.startswith(short):
                 if reason == "ended":
-                    return ("%s: %s's session ended; say it untagged to leave a note — it reads the chat when "
-                            "it is resumed" % (raw, alias))
+                    return ("%s: %s's session ended; nothing reaches it until it is resumed" % (raw, alias))
                 if reason == "moved" and moved_to:
                     return "%s moved to %s; %s%s reaches it" % (raw, project_label(moved_to), at, sh)
                 return "%s is retired; it re-joins when its session runs again" % raw
@@ -13674,9 +13770,9 @@ def normalize_ts(ts):
 
 
 def cmd_chat(a):
-    """Read a project's chat. With no flags: what is above the reader's
-    cursor (at most 30, then +N earlier), advancing it; -n tails and --since
-    reads from a time, neither moving it. --host reads what the members sent
+    """Read a project's chat, for a person or whoever maintains sminos: its
+    newest messages (CHAT_TAIL, or -n), or those from a time (--since). It
+    keeps nothing of who read what. --host reads what the members sent
     their human instead (chat_host). A channel registered here is read by a
     read of its own (sminos_channels.chat, CH2's M4), before any project is
     asked for."""
@@ -13693,7 +13789,7 @@ def cmd_chat(a):
         die("chat --host reads the host kinds (%s); it takes no --kind" % ", ".join(HOST_KINDS))
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     if a.project and (channel := registered_channel(a.project)) is not None:
-        channels_module().chat(channel, a, sid)
+        channels_module().chat(channel, a)
         return
     project = find_project(a.project) if a.project else caller_project(caller_seat() if sid else None)
     if project is None:
@@ -13706,8 +13802,7 @@ def cmd_chat(a):
     events = log_read(project)
     # A member that moved to another project is part of the conversation it left.
     pool = [e for e in events if e["kind"] in kinds or (not a.kind and is_moved(e))]
-    mine = writer_id(sid or None)
-    chat_read(project, a, events, pool, sid, lambda e: writer_base(e["writer"]) != mine,
+    chat_read(project, a, events, pool,
               lambda e, label: moved_line(e, events) if is_moved(e) else chat_line(e, label(e)))
 
 
@@ -13715,17 +13810,16 @@ def cmd_chat(a):
 CHAT_REF_RE = re.compile(r"\S+:[1-9][0-9]*")
 
 
-def chat_read(log, a, events, pool, key, unread, line):
-    """A chat read's window, its cursor's advance and what it prints, over
-    a project's log (cmd_chat) and a channel's (sminos_channels.chat) alike:
-    -n tails `pool` and --since reads it from a time, neither moving the
-    cursor; else what is above the cursor kept under `key` and not the
-    reader's own (`unread`), at most 30, then +N earlier, the cursor moved
-    past every event of `events`. `line(e, label)` is an event's line,
-    `label` sender_labels(log). A ref (`chat <log> <ref>`, as a frame's head
-    names it) reads that one message of `events`, whatever its kind, and
-    moves no cursor."""
-    earlier = 0
+CHAT_TAIL = 30   # the messages `chat` shows with no window named
+
+
+def chat_read(log, a, events, pool, line):
+    """A chat read's window and what it prints, over a project's log
+    (cmd_chat) and a channel's (sminos_channels.chat) alike: the last of
+    `pool` (CHAT_TAIL, or -n), or --since's from a time. `line(e, label)`
+    is an event's line, `label` sender_labels(log). A ref (`chat <log>
+    <ref>`, as a frame's head names it) reads that one message of `events`,
+    whatever its kind."""
     if getattr(a, "ref", ""):
         # A frame's ref drops a stream's suffix (event_ref), and each stream numbers its own events: the writer
         # whole (`<writer>:<seq>`) names one where the short names several.
@@ -13741,33 +13835,19 @@ def chat_read(log, a, events, pool, key, unread, line):
     elif a.since is not None:
         since = normalize_ts(a.since)
         window, head = [e for e in pool if e["ts"] >= since], "since %s" % a.since
-    elif a.n is not None:
-        window, head = pool[-a.n:], "last %d of %d" % (min(a.n, len(pool)), len(pool))
     else:
-        cursor = cursor_load(log, key)
-        above = [e for e in pool if unread(e) and e["seq"] > cursor.get(e["writer"], 0)]
-        window = above[-30:]
-        earlier = len(above) - len(window)
-        head = "%d new" % len(above)
-        advanced = dict(cursor)
-        for e in events:
-            advanced[e["writer"]] = max(advanced.get(e["writer"], 0), e["seq"])
-        if advanced != cursor:
-            cursor_save(log, key, advanced)
+        n = a.n if a.n is not None else CHAT_TAIL
+        window, head = pool[-n:], "last %d of %d" % (min(n, len(pool)), len(pool))
     if a.json:
         for e in window:
             print(json.dumps(e, ensure_ascii=False))
-        if earlier:
-            sys.stderr.write("+%d earlier — sminos chat %s -n %d\n" % (earlier, log.name, len(window) + earlier))
         return
     print("chat %s · %s" % (log.name, head))
-    if earlier:
-        print("+%d earlier — sminos chat %s -n %d" % (earlier, log.name, len(window) + earlier))
     label = sender_labels(log)
     for e in window:
         print(line(e, label))
     if not window:
-        print("(no new messages)" if a.since is None and a.n is None else "(no messages)")
+        print("(no messages)")
 
 
 # ------------------------------------------------------------ messages to the host
@@ -13811,6 +13891,8 @@ DELIVERY_RE = re.compile(r"The human responded to your async AskUserQuestion \(c
 # The engine's framing before a prompt the ask's plugin submitted, under
 # either plugin's name (ask.tsx PLUGIN_PROMPTS).
 PLUGIN_PROMPTS = ("The sminos plugin sent a message:\n", "The doperpowers plugin sent a message:\n")
+# How every item the question sheet puts in the main conversation opens (sminos_sheet_step, hooks/mods/sheet-model.tsx).
+SHEET_ITEM = "[sheet v1] "
 # The engine's framing after the text of a prompt a plugin submitted.
 PLUGIN_FRAMING = "\n\nThis is how Claude Code surfaces a prompt a plugin submits"
 # MAWS's ask tool, which a session under MAWS asks through instead (MAWS owns
@@ -13855,17 +13937,21 @@ def _result_text(content):
 def _delivery_texts(record):
     """The texts of a record that can deliver an answer, as ask.tsx reads
     them: a context attachment's entries, and a prompt the plugin submitted.
-    Never the model's own rows, a tool's output, or the human quoting one."""
+    Never the model's own rows, a tool's output, or the human quoting one; nor
+    an item of the question sheet's, whose questions and labels the session
+    wrote and which could quote a delivery (its answers are the record's)."""
     if record.get("type") == "attachment":
         att = record.get("attachment")
         if isinstance(att, dict) and att.get("type") == "hook_additional_context":
             content = att.get("content")
-            return [t for t in (content if isinstance(content, list) else [content]) if isinstance(t, str)]
+            return [t for t in (content if isinstance(content, list) else [content])
+                    if isinstance(t, str) and not t.startswith(SHEET_ITEM)]
         return []
     if record.get("type") != "user":
         return []
     return [t for t in (b.get("text") for b in _blocks(record, "text"))
-            if isinstance(t, str) and t.startswith(PLUGIN_PROMPTS)]
+            if isinstance(t, str) and t.startswith(PLUGIN_PROMPTS)
+            and not t.startswith(tuple(p + SHEET_ITEM for p in PLUGIN_PROMPTS))]
 
 
 def _deliveries(text):
@@ -13934,13 +14020,29 @@ def _maws_asked(text):
     return ask if isinstance(ask, str) and ask else None
 
 
+def sheet_form(inp):
+    """Whether an ask tool's input is of the question sheet's form (hooks/mods/sheet-model.tsx, isSheetCall). The
+    form does not say which tool answered: either answers a call of the other's (the result does)."""
+    return isinstance(inp, dict) and "questions" not in inp and ("ask" in inp or "withdraw" in inp)
+
+
+def _asked_of_sheet_form(inp, text):
+    """The questions the async ask took of a call of the sheet's form: the new entries, less those its result names
+    as not asked (sheet-model.tsx, fromSheet)."""
+    line = next((x for x in text.split("\n") if x.startswith("Not asked: ")), "")
+    refused = {int(n) for n in re.findall(r"(?:^Not asked: |\. )entry ([0-9]+), ", line)}
+    entries = inp.get("ask") if isinstance(inp.get("ask"), list) else []
+    return [q for i, q in enumerate(entries, 1) if isinstance(q, dict) and "id" not in q and i not in refused]
+
+
 def _ask_events(records):
     """(record index, event) for the async asks the records hold, in record
     order: a `question` for each tool_use of an ask tool called async (the
     plugin's with `async` not false, MAWS's with `blocking` false) whose paired
     tool_result is that tool's acceptance (for the plugin's, the result is
     what says: a call written before `async` defaulted to true has no key
-    whether it blocked or not), and an `answered` for each delivery
+    whether it blocked or not; a call of the sheet's form has the acceptance
+    with notes after it), and an `answered` for each delivery
     (the plugin's) or steer (MAWS's) of an answer. Each src is the call id;
     for MAWS's, the askId its acceptance and steer name, which is the call id
     unless the engine named no call to MAWS (then MAWS's request id). A
@@ -13965,10 +14067,12 @@ def _ask_events(records):
         text = _result_text(res.get("content")) if res is not None and res.get("is_error") is not True else None
         if text is None:
             continue
-        src = _maws_asked(text) if name == MAWS_ASK_TOOL else (call if text == ASYNC_RESULT else None)
+        converted = name in ASK_TOOLS and sheet_form(inp)
+        taken = text.startswith(ASYNC_RESULT + "\n") if converted else text == ASYNC_RESULT
+        src = _maws_asked(text) if name == MAWS_ASK_TOOL else (call if taken else None)
         if src is None:
             continue
-        questions = [q for q in inp.get("questions") or [] if isinstance(q, dict)]
+        questions = _asked_of_sheet_form(inp, text) if converted else [q for q in inp.get("questions") or [] if isinstance(q, dict)]
         out.append((i, {"kind": "question", "text": [str(q.get("question") or "") for q in questions],
                         "choices": [str(o.get("label") or "") for q in questions
                                     for o in q.get("options") or [] if isinstance(o, dict)], "src": src}))
@@ -14614,10 +14718,7 @@ def own_membership(project, session):
     no longer grows with its recipient's history. Each host's files
     (former names first, as _own_events) are merged by rank (_own_ranked).
     A file that cannot be read is left out, as _own_events leaves it with
-    no `unread`. SMINOS_OWN_READ=whole reads _own_events whole, as before
-    (the rollback, until M8's soak)."""
-    if os.environ.get("SMINOS_OWN_READ") == "whole":
-        return _own_events(project, session)
+    no `unread`."""
     identity = machine_identity()
     hosts = [host for host, held in identity[1].items() if session in held] + [identity[0]]
     out = []
@@ -15352,9 +15453,8 @@ def host_line(e, related=None):
 def chat_host(project, a):
     """What the members sent their human: messages, questions, and answers,
     from the log and, on a cut-over machine, the host store, merged by time.
-    A view, not a cursor read: the last 30 host events (-n N), or those since
-    a time (--since TS), chosen before anything is grouped; the reader's chat
-    cursor never moves. A question shows its answer under it, or is marked
+    The last 30 host events (-n N), or those since a time (--since TS),
+    chosen before anything is grouped. A question shows its answer under it, or is marked
     open; an answer whose question falls outside the window is shown where it
     falls, its question beneath it as context (with --json, the question
     first)."""
@@ -17272,12 +17372,11 @@ def _peer_file(p):
     is within REGISTRY_RACY_NS of the read's start (timed before any stat),
     so a rewrite that kept every field of the key (within one clock tick of
     an earlier write, its mtime put back or not) is never taken for the
-    kept parse. SMINOS_PEER_REREAD=1 parses every file each time (the
-    rollback). Raises as open and json.load do."""
+    kept parse. Raises as open and json.load do."""
     before = time.time_ns()
     st = os.stat(p)
     held = _PEER_KEPT.get(p)
-    if held is not None and held[0] == _peer_key(st) and os.environ.get("SMINOS_PEER_REREAD") != "1":
+    if held is not None and held[0] == _peer_key(st):
         return dict(held[1]) if isinstance(held[1], dict) else held[1]
     with open(p) as f:
         st = os.fstat(f.fileno())   # what is parsed is this descriptor's file, whatever the path names meanwhile
@@ -17684,6 +17783,8 @@ def bound_peer(peer, session):
         if hold:
             raise PushHeld("session %s is held: %s" % (session[:8], hold), hold=hold)
         raise SendFailed("before", "session %s runs in no process that answers now" % session[:8])
+    if moving_to(session):
+        raise PushHeld("session %s is going on in a background job" % session[:8])
     if peer is not None and not one_peer(now, peer):
         raise PushHeld("session %s runs in another process than the one looked at: pushed at its next pass"
                        % session[:8])
@@ -19042,11 +19143,7 @@ def migrate_record_json(path):
     (M7 of the events spec: every CLI call, a served one too, parsed every
     seat record; the executor warms this, and its forked children stat).
     Each caller gets a copy of the record's top level; migrate changes
-    nothing in what it holds. SMINOS_MIGRATE_REREAD=1 parses every record
-    each call, as before."""
-    if os.environ.get("SMINOS_MIGRATE_REREAD") == "1":
-        with open(path) as f:
-            return json.load(f)
+    nothing in what it holds."""
     try:
         key = _file_key(os.stat(path))
     except OSError:
@@ -19149,7 +19246,7 @@ def _import_chat(path, host_id, host, project, by_id, lock_until):
 # The preamble's sentence for each channel a spawn asked for (EN.G2's plan, §1): the name is prose, the commands
 # name the channel by its id.
 PLACED_SENTENCE = ('You are being placed in the channel "%(name)s", as your spawner asked: once that is recorded on '
-                   'your machine, `sminos list %(id)s` shows you there, `sminos chat %(id)s` reads it, and `sminos say '
+                   'your machine, `sminos list %(id)s` shows you there, and `sminos say '
                    '--in %(id)s "…"` speaks in it.')
 
 
@@ -21230,7 +21327,7 @@ def send_to_seat(s0, text, msg_id, wait, record=None, session="", sender="", ver
             if ahead:
                 die(uncertain_ahead(ref, ahead, e, msg_id), 1)
             die("delivery to %s is UNCERTAIN — the frame was written but the close-out failed (%s). Not "
-                "waking it and not re-sending id=%s; check the thread with sminos attach/chat before retrying." % (
+                "waking it and not re-sending id=%s; check the thread with sminos attach before retrying." % (
                     ref, e, msg_id), 1)
     if delivery:
         delivery.settle()
@@ -21646,6 +21743,9 @@ class SendDelivery:
             return
         self.queue = [e for e in _owed(self.events, session, record)
                       if e["writer"] == writer and e["seq"] <= event["seq"]]
+        if moving_to(session) or fork_pending(record, session) or any(isinstance(e, CarriedEvent) for e in self.queue):
+            self.held = "its delivery follows the conversation into the background job"
+            return
         # A send shares deliver_next's lock. Honor its writer's handoff
         # before routing anything, even if the agent's bridge has since gone.
         noted = _delivery(record, writer).get("pushed")
@@ -21664,7 +21764,6 @@ class SendDelivery:
                 break
         self.stale = [e for e in self.queue if stale_hold(record, session, e)]
         unknown = next((e for e in self.queue if e not in self.stale and held_unreadable(record, e)), None)
-        self.cursor = cursor_load(project, session)
         self.skipped = []
         self.pushing, self.run = None, []
         self.word = "sent"   # what its runs were pushed as (push): `woken` where this send woke the session
@@ -21728,7 +21827,7 @@ class SendDelivery:
                 out[-1].append(e)
             else:
                 out.append([e])
-        return [("\n\n".join(frame_of(self.project, e, self.events, self.session, self.cursor) for e in run),
+        return [("\n\n".join(frame_of(self.project, e) for e in run),
                  run[-1], run) for run in out]
 
     def push(self, peer, session, live):
@@ -24805,17 +24904,20 @@ def guide_text(session, launch, source="", title="", tools=False):
         "Use your sminos tools to coordinate (no Bash quoting needed):",
         '  MessageAgent    replaces SendMessage ({ to, message }): local ("parent", "main", subagent id/name),'
         ' cross-session ("@alias", "@project/short", "@channel/alias", "@project/<uuid>.<agent>", or array),'
-        ' broadcast ("@all", "@<channel-or-project>/all", "@here", "@org"), or passive log ("@log", "@<channel>/log").'
+        ' or broadcast ("@all", "@<channel-or-project>/all", "@here", "@org").'
         ' Reply to incoming peer frames with MessageAgent({ to: "<@tag>", message: "..." }).',
+        # When it fits is SPAWN_THREAD_USE too (hooks/mods/tools-schema.tsx), which most sessions are not shown.
         "  SpawnThread     (deferred) spawns a persistent agent thread on the machine of your choice (optional name,"
-        " host, cwd, channel, model, effort).",
+        " host, cwd, channel, model, effort). For an independent task that needs no report back to you, only"
+        " occasional coordination; or work that should go on after your task ends, run on another enrolled machine,"
+        " or carry on directly with your human partner.",
         "  AgentRegistry   (replaces ListAgents) lists threads, subagents, channels, or inspects"
         " `@<tag>`/`self` with copyable @ addresses.",
         "  ListEnv         (deferred) lists spawnable machines and environments.",
         "  SearchThreads   (deferred) semantic search across threads with scope/host filters.",
         "  StopThread      (deferred) wake-safe `halt` or permanent `retire` of a persistent thread (TaskStop stays for subagents/shells).",
-        "  CLI-only in Bash: `%s chat` (read log history), `%s who <commit|PR>`, `%s watch`, `%s channel create|add|...`%s."
-        % (cli, cli, cli, cli, ("; " + make.strip()) if make else ""),
+        "  CLI-only in Bash: `%s who <commit|PR>`, `%s watch`, `%s channel create|add|...`%s."
+        % (cli, cli, cli, ("; " + make.strip()) if make else ""),
     ]
     cli_lines = [
         "Other Claude sessions work in this org, on every enrolled machine and in every repository. "
@@ -24825,12 +24927,10 @@ def guide_text(session, launch, source="", title="", tools=False):
         "  %s list --subagents   your subagents (--done N: finished ones, resumed by SendMessage to the agentId);"
         " these two replace ListAgents: use them instead" % cli,
         "  %s who <commit|PR> the session a commit or PR names in its Sminos-Session line, and how to reach it" % cli,
-        '  %s say --log "..."   recorded in your project\'s log, read at its sessions\' next chat; wakes no one:'
-        " status nobody must act on goes here" % cli,
         '  %s say --to @<short> "..."   reaches that session wherever it runs, as does @<project>/<alias>;'
         " a bare @alias reaches your project and the channels you are in (inline @tags work too)" % cli,
-        '  %s say --in <channel> --broadcast|--log "..."   said in a channel (or --to @<channel>/<alias>);'
-        " --broadcast reaches its live members, --log prompts no one.%s" % (cli, make),
+        '  %s say --in <channel> --broadcast "..."   said in a channel, to its live members'
+        " (or --to @<channel>/<alias>).%s" % (cli, make),
         '  %s say --broadcast --org|--project P|--machine M|--here "..."   wakes every live session list shows'
         " with the same flags (they combine) but you" % cli,
         "  %s say --to @<short> - <<'EOF'   the text on stdin, as written: for text with backticks, quotes, $ or"
@@ -24866,13 +24966,9 @@ def _roster_past(until):
     return until is not None and roster_clock() > until
 
 
-def _roster_note(out, key, way, ts, alias, sid="", heard=None):
-    """One exchange counted in a roster's rows: its time for its way, the latest's alias and session kept, and
-    for the latest message in, where it is (`heard`: its project log, writer, seq and the recipient session of
-    the reader's lineage it named), when it is in a project's log."""
+def _roster_note(out, key, way, ts, alias, sid=""):
+    """One exchange counted in a roster's rows: its time for its way, the latest's alias and session kept."""
     row = out.setdefault(key, {"in": "", "out": "", "at": "", "alias": "", "session": ""})
-    if way == "in" and ts >= row["in"]:
-        row["heard"] = heard
     row[way] = max(row[way], ts)
     if ts >= row["at"]:
         row["at"], row["alias"], row["session"] = ts, alias, sid or row["session"]
@@ -24925,9 +25021,7 @@ def _roster_exchanges(session, projects):
                         _roster_note(out, key, "out", e["ts"], str(r.get("alias") or ""), r["session"])
             elif sender and any(r["session"] in mine for r in to):
                 seen.add(ref)
-                reader = next(r["session"] for r in to if r["session"] in mine)
-                _roster_note(out, (str(e.get("from_project") or p.id), sender), "in", e["ts"], str(e.get("from") or ""),
-                             heard=(p, e["writer"], e["seq"], reader))
+                _roster_note(out, (str(e.get("from_project") or p.id), sender), "in", e["ts"], str(e.get("from") or ""))
     return out, {"thread": thread, "stated": stated, "seen": seen}
 
 
@@ -25194,18 +25288,6 @@ def _roster_when(ts):
     return "%s%sZ, %s ago" % (day, ts[11:16], ago)
 
 
-def _roster_unanswered(heard):
-    """What a roster says of a peer's last message the reader has not answered, for a reader whose compaction
-    may have dropped it: the read that shows it again, by its log's id (a name may be shared or need quoting)
-    and its writer whole. Whether it reached the reader is not said: the delivery record's prefix moves past a
-    refusal or a hold too, a revoked event is owed to no one, and a predecessor's debt is not carried. Just
-    "unanswered" where the message is a channel's."""
-    if heard is None:
-        return ", unanswered"
-    log, writer, seq, _reader = heard
-    return ", unanswered (`sminos chat %s %s:%d` shows it again)" % (log.id, writer, seq)
-
-
 def roster_text(session, launch):
     """The roster a session reads after a compaction or a resume, below its
     guidance: the members it exchanged sminos messages with, newest exchange
@@ -25297,8 +25379,7 @@ def roster_text(session, launch):
         row["in"], row["out"] = max(rows[k]["in"] for k in peer["keys"]), max(rows[k]["out"] for k in peer["keys"])
         when = last(row)
         way = "it wrote you" if row["in"] == when else "you wrote it"
-        heard = max((rows[k] for k in peer["keys"]), key=lambda r: r["in"]).get("heard")
-        tail = "last: %s %s%s" % (way, _roster_when(when), _roster_unanswered(heard) if row["in"] > row["out"] else "")
+        tail = "last: %s %s%s" % (way, _roster_when(when), ", unanswered" if row["in"] > row["out"] else "")
         if now is None and thread:
             where = "no project known here holds its thread now, no tag reaches it" if peer["complete"] \
                 else "where its thread is now was not read in time, no tag given"
@@ -26024,12 +26105,13 @@ def verb_usage(verb):
 
 
 # Words sessions type for a verb sminos names otherwise, and where each goes.
-_GUESS_LOG = "A log is read with `sminos chat [<project>|<channel>]` (-n N tails it)."
+_GUESS_LOG = ("A message to you reaches you by itself, so there is no inbox or log to read; the SearchThreads tool finds "
+              "what another thread worked on.")
 _GUESS_SELF = "The AgentRegistry tool with scope \"self\" shows your alias, id and address."
 _GUESS_SAY = "A message is sent with the MessageAgent tool, or `sminos say`."
 GUESSED_VERBS = {
     "log": _GUESS_LOG, "logs": _GUESS_LOG, "history": _GUESS_LOG, "messages": _GUESS_LOG,
-    "inbox": "A message to you reaches you by itself; `sminos chat [<project>|<channel>]` reads a log again.",
+    "inbox": _GUESS_LOG,
     "whoami": _GUESS_SELF, "me": _GUESS_SELF, "self": _GUESS_SELF,
     "message": _GUESS_SAY, "msg": _GUESS_SAY, "tell": _GUESS_SAY,
     "hosts": "`sminos machines` lists the org's machines; the ListEnv tool, the ones a thread can be spawned on.",

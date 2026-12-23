@@ -157,8 +157,8 @@ STATE = "state"         # a turn for a local session's record or a held word: pu
 RANK = {LOG: 0, STATE: 1, FULL: 2}
 
 
-READY_WAIT = 30.0       # s the loop waits for the waiter's setup and baseline before it falls back to the tick
-FALLBACK = "fallback"   # Loop.run's answer when it never started: daemon run runs the tick's loop
+READY_WAIT = 30.0       # s of the waiter's setup and baseline after which the loop says it still waits
+FAILED = "failed"       # Loop.run's answer when the projection never set up: daemon run exits for its service manager
 LOCK_WAIT = 0.05        # s the loop's thread waits for a lock another process holds before it leaves that work owed
 QUIESCE_WAIT = 15.0     # s the loop's end waits for running delivery passes and the side thread
 START_SLICE = 0.2       # s of the start's backlog a batch takes before it lets facts and delivery in
@@ -323,13 +323,6 @@ def resolution_sig(cwd, memo=None):
     for top in dict.fromkeys(x for x in (cwd, real) if x is not None):
         out.append(tuple(_folder_key(d, memo) for d in sminos._ancestors(top)))
     return tuple(out)
-
-
-def loop_wanted():
-    """Whether `daemon run` runs on the projection (this module), or today's
-    tick (SMINOS_DAEMON_LOOP=tick: the rollback, and the bench's A/B, until
-    M7 of the events spec retires it)."""
-    return os.environ.get("SMINOS_DAEMON_LOOP", "") != "tick"
 
 
 class Inputs:
@@ -592,7 +585,7 @@ class Deliveries:
             for e, outcome in result.get("outcomes", ()):
                 if isinstance(outcome, str) and outcome.startswith("failed"):
                     self.stats["failed"] += 1
-                    self.fail_at[(job.key, e["writer"], e["seq"])] = now
+                    self.fail_at[(job.key, sminos.position(e), e["seq"])] = now
                     retry = now + loop.interval
             self.prune(job)
             if result.get("paced"):
@@ -617,6 +610,8 @@ class Deliveries:
                     loop.at(due, ("turn", project.id, LOG))
             # Clean only when nothing is left owed: a failed push keeps its own paced retry (above), and what
             # waits on a dependency is asked again at the scope's pace, at a nudge, and by every pass.
+            if result.get("handoff"):
+                loop.unclean(("project", project.id), FULL)   # the job may have joined before continued-in
             if result.get("pending") or retry is not None:
                 loop.unclean(scope)
             else:
@@ -822,11 +817,7 @@ class Loop:
         self.p.sessions.record_listeners.append(lambda sids: self.post(("records", tuple(sids))))
         self.logs.subscribe(self.rows_moved)
         self.logs.subscribe_log(self.log_moved)
-        status = sminos.sibling_module("sminos_task_status")
-        if status.enabled():
-            self.tasks = status.Producer(self)
-        else:
-            status.withdraw()
+        self.tasks = sminos.sibling_module("sminos_task_status").Producer(self)
         self.spawned = sminos.sibling_module("sminos_threads_status").Producer(self)
         self.logs.subscribe(self.spawned.rows_moved)
         if self.server is not None:
@@ -879,13 +870,28 @@ class Loop:
         """Until `stop` (a list, SIGTERM's) holds anything or `between()`
         (after each batch) says to restart: True for a restart in place,
         which a waiter thread that died also asks for (the loop would run
-        on facts that no longer come); FALLBACK, before anything is
-        installed, when the waiter failed or did not become ready within
-        READY_WAIT (daemon run then runs the tick's loop)."""
-        if not self.p.ready.wait(READY_WAIT) or self.p.failed:
-            self.log("daemon run: the waiter %s; running the tick's loop instead" % (
-                "failed (%s)" % self.p.failed if self.p.failed else "was not ready in %gs" % READY_WAIT))
-            return FALLBACK
+        on facts that no longer come), and one that started without its
+        kernel interface once it can have one (Projection.recovered);
+        FAILED, before anything is installed, when the waiter's setup failed
+        (daemon run exits, for its service manager to start it again). A
+        setup not done within READY_WAIT is said once and waited for: no
+        other path delivers."""
+        began, said = time.monotonic(), False
+        while not self.p.ready.wait(min(0.5, READY_WAIT)):
+            if stop:
+                return False
+            if not getattr(self.p, "is_alive", lambda: True)() and not self.p.ready.is_set():
+                self.p.failed = self.p.failed or "the waiter thread ended before its setup was done"
+                break
+            if not said and time.monotonic() - began >= READY_WAIT:
+                said = True
+                self.log("daemon run: the waiter was not ready in %gs; still waiting for it" % READY_WAIT)
+                if hasattr(self.p, "not_ready"):
+                    self.p.not_ready()   # daemon status says so: coverage degraded
+        if self.p.failed:
+            self.log("daemon run: the waiter failed at its start (%s); exiting for the service manager to start it "
+                     "again" % self.p.failed)
+            return FAILED
         self.stats["readyMs"] = round((time.monotonic() - self.created) * 1000, 1)   # the projection's baseline
         sminos.bound_locks(LOCK_WAIT)   # this thread waits on no one's lock past it: what it would wait for is owed
         self.install()
@@ -913,6 +919,9 @@ class Loop:
                     return True
                 if self.p.failed or not self.p.is_alive():
                     self.log("daemon run: the waiter stopped (%s); restarting in place" % (self.p.failed or "gone"))
+                    return True
+                if getattr(self.p, "recovered", False):
+                    self.log("daemon run: the waiter's kernel interface can be had again; restarting in place onto it")
                     return True
             return False
         finally:
@@ -949,9 +958,7 @@ class Loop:
         live = self.p.sessions.live()
         self.inputs.all_sessions(live)
         self.relocated(live)   # seeds what each live session was launched in
-        done = set()
-        if os.environ.get("SMINOS_START_AHEAD") != "0":
-            done = self.start_ahead()
+        done = self.start_ahead()
         self.stats["aheadMs"] = round((time.monotonic() - began) * 1000, 1)
         drained = time.monotonic()
         self.logs.drain()
@@ -999,9 +1006,8 @@ class Loop:
         for a local session that this slice could have delivered. Nothing in
         it asks the member layer of another project: a turn reads its own
         project's rows, and facts, the feed and the thin CLI's queries wait
-        in the inbox for the batches after the baseline.
-        SMINOS_START_AHEAD=0 reads every log first, the start before M7 (a
-        rollout lever until M8). The projects whose full turn ran clean."""
+        in the inbox for the batches after the baseline. The projects whose
+        full turn ran clean."""
         with self.inputs.lock:
             here = set(self.inputs.peer_part) | set(self.inputs.seat_part)
         projects = []
@@ -1573,6 +1579,13 @@ class Loop:
             if p.hub is not None and self.restate_owed(p):
                 self.dirty(pid, FULL)   # an owed restatement: its poke is lossy, the file it left is not
             lgen = self.logs.log_generation(p.home)
+            # A retired source can acquire debt from a late import. The
+            # active session's own offsets don't include that source yet.
+            previous = self.logs.lineage(p.home)[0]
+            for current in list(sids):
+                while current in previous and previous[current] not in sids:
+                    current = previous[current]
+                    sids.add(current)
             for sid in sids:
                 path = os.path.join(p.home, "delivered", sminos.reader_key(sid) + ".json")
                 look = (lgen, _key(path))
@@ -1871,6 +1884,12 @@ class Loop:
                         self.logs.sync(p)
                         view = self.members.drawn(p, self.inputs.seats)
                     D.notice_former_writers(p, view, record)
+            else:
+                # LOG can be coalesced into STATE. A late import or stale sender moves no membership row, so
+                # no full reconciliation is otherwise due for this write.
+                for sid in set(view.events.lineage()[0].values()):
+                    row = view.info.get(sid) or {}
+                    sminos.forward_late(p, view.events, sid, row.get("joined"), row.get("latest") or {})
             if kind in (FULL, STATE) and D.shared(p):
                 out["published"] += D.publish_state(p, view, record, hold=self.state_hold)
                 if kind == FULL:
@@ -2044,7 +2063,7 @@ class Loop:
         whole backlog was held and whose reads stand is passed by). `present`
         gets each recipient key looked at. Whether all were handed over."""
         D = self.D
-        to = sminos.addressees(view.events)
+        to = sminos.delivery_addressees(p, view.events)
         present = set() if present is None else present
         for m in members:
             if not (m.local and m.session) or m.session not in to:

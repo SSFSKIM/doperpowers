@@ -17,7 +17,7 @@ import {
   parseSubagentAddress,
   withSminosTools,
 } from '../../hooks/mods/tools-schema'
-import { registerTools, runAgentRegistry, runListEnv, runMessageAgent, runSearchThreads, runSpawnThread, runStopThread } from '../../hooks/mods/tools'
+import { registerTools, runAgentRegistry, runListEnv, runMessageAgent, runSearchThreads, runSpawnThread, runStopThread, sendMessageRefusal } from '../../hooks/mods/tools'
 import { messageView } from '../../hooks/mods/message-row'
 
 tier('user')
@@ -540,7 +540,7 @@ describe('MessageAgent', () => {
       agentCall: [{ deny: "No agent named 'all' is reachable" }, { deny: "No agent named 'log' is reachable" }],
     })
     expect(denyOf(await runMessageAgent(engScope.$, { to: 'all', message: 'hi' }))).toContain('to: "@all"')
-    expect(denyOf(await runMessageAgent(engScope.$, { to: 'log', message: 'hi' }))).toContain('to: "@log"')
+    expect(denyOf(await runMessageAgent(engScope.$, { to: 'log', message: 'hi' }))).not.toContain('@log')
     expect(engScope.runs.length).toBe(0)
   })
 
@@ -614,19 +614,32 @@ describe('MessageAgent', () => {
     expect(okOf(await runMessageAgent($, { to: '@peer', message: 'hi' }))).toContain('sminos: timed out')
   })
 
-  for (const dest of ['@all', '@log']) {
-    test(`a thrown ${dest} warns of possible writes before retrying instead of denying`, async () => {
-      const { $, runs } = mockEngine({ proc: [new Error('timed out')] })
-      const response = await runMessageAgent($, { to: dest, message: 'heads up' })
-      expect(runs.length).toBe(1)
-      expect('deny' in response).toBe(false)
-      const result = okOf(response)
-      expect(result).toMatch(/may .*?(recorded|delivered)/i)
-      expect(result).toMatch(/log before retry/i)
-    })
-  }
+  test('a thrown @all warns of possible delivery before retrying instead of denying', async () => {
+    const { $, runs } = mockEngine({ proc: [new Error('timed out')] })
+    const response = await runMessageAgent($, { to: '@all', message: 'heads up' })
+    expect(runs.length).toBe(1)
+    expect('deny' in response).toBe(false)
+    const result = okOf(response)
+    expect(result).toMatch(/may already have been delivered/)
+    expect(result).toMatch(/may arrive twice/)
+  })
 
-  test('routes @all, @<channel-or-project>/all, @here, @org, @log, and @<channel>/log through `to` and handles partial vs zero-write exits', async () => {
+  test('refuses @log and @<channel>/log, alone or among recipients: no session reads a log', async () => {
+    const { $, runs, calls } = mockEngine()
+    for (const to of ['@log', '@LOG', '@ops/log', '@.release/log', ['@log'], ['lead', '@ops/log']]) {
+      expect(denyOf(await runMessageAgent($, { to, message: 'note' }))).toContain('reaches no one')
+    }
+    expect(runs.length).toBe(0)
+    expect(calls.length).toBe(0)
+    // Nor is a call sent from one refusal to the other.
+    expect(denyOf(await runMessageAgent($, { to: 'ops/log', message: 'note' }))).toContain('reaches no one')
+    for (const to of ['@log', '@ops/log', ['@log'], '["@lead", "@ops/log"]']) {
+      expect(sendMessageRefusal(to)).toContain('reaches no one')
+    }
+    expect(sendMessageRefusal('@ops/all')).toContain('Call MessageAgent')
+  })
+
+  test('routes @all, @<channel-or-project>/all, @here and @org through `to` and handles partial vs zero-write exits', async () => {
     const cases: Array<[string, string[]]> = [
       ['@all', ['say', '--require-session', '--broadcast', '--', '-']],
       ['@here', ['say', '--require-session', '--broadcast', '--here', '--', '-']],
@@ -635,10 +648,6 @@ describe('MessageAgent', () => {
       ['@_ops/all', ['say', '--require-session', '--broadcast', '--broadcast-in=_ops', '--', '-']],
       ['@.release/all', ['say', '--require-session', '--broadcast', '--broadcast-in=.release', '--', '-']],
       ['@-ops/all', ['say', '--require-session', '--broadcast', '--broadcast-in=-ops', '--', '-']],
-      ['@log', ['say', '--require-session', '--log', '--', '-']],
-      ['@ops/log', ['say', '--require-session', '--log', '--in=ops', '--', '-']],
-      ['@_ops/log', ['say', '--require-session', '--log', '--in=_ops', '--', '-']],
-      ['@.release/log', ['say', '--require-session', '--log', '--in=.release', '--', '-']],
     ]
     for (const [to, expectedArgs] of cases) {
       const eng = mockEngine({ proc: [{ exitCode: 0, stdout: 'ok\n' }] })
@@ -647,14 +656,14 @@ describe('MessageAgent', () => {
       expect(eng.runs[0]!.stdin).toBe('@literal body')
     }
 
-    // Subagent caller forwards --from-agent on broadcasts and logs
+    // Subagent caller forwards --from-agent on broadcasts
     const engSub = mockEngine({ proc: [{ exitCode: 0, stdout: 'ok\n' }] })
-    okOf(await runMessageAgent(engSub.$, { to: '@ops/log', message: 'note', agentId: 'sub1' }))
-    expect(engSub.runs[0]!.argv.slice(1)).toEqual(['say', '--require-session', '--log', '--from-agent', 'sub1', '--in=ops', '--', '-'])
+    okOf(await runMessageAgent(engSub.$, { to: '@ops/all', message: 'note', agentId: 'sub1' }))
+    expect(engSub.runs[0]!.argv.slice(1)).toEqual(['say', '--require-session', '--broadcast', '--from-agent', 'sub1', '--broadcast-in=ops', '--', '-'])
 
-    // Singleton arrays with special destinations are refused (never silently broadcast/log)
+    // Singleton arrays with special destinations are refused (never silently broadcast)
     const engArr = mockEngine()
-    for (const special of ['@all', '@here', '@org', '@log', '@ops/all', '@ops/log', '@_ops/log', '@.release/all']) {
+    for (const special of ['@all', '@here', '@org', '@ops/all', '@.release/all']) {
       expect(denyOf(await runMessageAgent(engArr.$, { to: [special], message: 'x' }))).toContain('single')
     }
     expect(engArr.runs.length).toBe(0)

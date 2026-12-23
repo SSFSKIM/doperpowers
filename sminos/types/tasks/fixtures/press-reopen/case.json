@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "the same of a reopen: on the reopen's record, the closing it undid as it was",
+ "exit": 0,
+ "name": "press-reopen",
+ "now": "2026-11-27T16:45:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c303\",\"act\":\"reopen\",\"task\":\"t1\",\"revision\":2,\"text\":\"the console still asks for a login\",\"press\":{\"at\":\"2026-11-27T16:20:00.000Z\"}}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c303\",\"act\":\"reopen\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":3,\"state\":\"open\"}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [],
+  "running": []
+ }
+}

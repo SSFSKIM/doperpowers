@@ -1487,8 +1487,8 @@ class Rpcs:
 
     def evidence(self):
         """The sessions with a `/reload-plugins` op this daemon finishes by its effect (effects): their bridges
-        are probed on the old cadence, the pushed status line notwithstanding, so a probe begun after the op
-        was first looked at comes."""
+        are probed every BRIDGE_RECHECK (Bridges.due), the pushed status line notwithstanding, so a probe begun
+        after the op was first looked at comes."""
         return {op["session"] for op in list(self.op_ids.values()) if op.get("name") == RELOAD}
 
     def effects(self, answering):

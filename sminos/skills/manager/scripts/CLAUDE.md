@@ -13,7 +13,7 @@
 ## Where to stop and read first
 
 - **The read-only contract**: `manager.py`'s module docstring says what the command writes and what resolving a member may cause. A change that calls the functions behind `say`, `send`, `steer`, `interrupt`, `answer`, `decide`, `compact`, `model`, `charge`, `status` or a cursor-advancing `chat` breaks it.
-- **Reliance on sminos's internals**: `manager.py` imports sminos's modules from `../../sminos/scripts` and calls private helpers (`S._own_events`, `S._ask_events`, `B._tool_summary`, …); `manager_window.py` copies constants the bridge writes (`hooks/mods/bridge.tsx`). Run the manager's tests after a change on either side.
+- **Reliance on sminos's internals**: `manager.py` imports sminos's modules from `../../sminos/scripts` and calls private helpers (`S._own_events`, `S._ask_events`, `B._tool_summary`, the question sheet's `read_result` and `read_envelope`, …); `manager_window.py` copies constants the bridge and the sheet's module write (`hooks/mods/bridge.tsx`, `hooks/mods/sheet-model.tsx`). Run the manager's tests after a change on either side.
 - **Owner provenance**: `manager_window`'s module docstring and `OwnerWords.corroborates`. A row wrongly shown as the owner's words is the costliest mistake this reader can make; read both before changing how a row is labelled.
 - **Transcript reads**: `manager_window.window` seeks and scans with bounded memory, because transcripts run to hundreds of MB and `pending` reads each subscription's window at each update. Read its docstring before adding a read.
 - **Subscriptions**: keyed by the stored session id, since aliases recur and change; a lineage session with no transcript here makes the read an error (the comment before `raise NoWindow` in `manager.py`).

@@ -153,9 +153,9 @@ Python 3.11 or newer (Popen's process_group), no root:
 
 Item 3's grid (fleet size and hot-log length each grown 10×): `--projects`
 builds a machine of N projects, FLEET's project counts scaled (100 or
-1,000; the sessions, seats and engine history as they are), and
-`--daemon-loop tick` runs today's tick loop in `daemon run`
-(SMINOS_DAEMON_LOOP; the bench passes none of the caller's SMINOS_*):
+1,000; the sessions, seats and engine history as they are); the bench
+passes none of the caller's SMINOS_* (`--daemon-env` sets one for `daemon
+run`):
 
     python3 -B sminos/tests/bench_fleet.py sminos/skills/sminos/scripts --live N --projects P \
         --scenarios deliver --window 30 --measures-out deliver-N-P.json
@@ -197,7 +197,7 @@ FLEET = dict(dirs=1650, per_dir=4, seats=150, live=300, gone=27, local=298, root
              remote=4, says=20, mini=40, own=20, refused=26, seat_members=42, records=600, bridges=0, answering=0,
              host_projects=8, host_files=78, host_events=3900, former="oldbook", former_sessions=17,
              big_log=100000, seat_brief=3000, age=3.0, working=30.0, tcc=True, subs=0, human_threads=166,
-             missing=6, channels=None, held=None, mode="fleet", poll=0, presence_every=0, pycalls=0)
+             missing=6, channels=None, held=None, mode="fleet", pycalls=0)
 CHANNEL_MEMBERS = 10   # --channel-legs: the channel's members (live senders in hub checkouts, one a project)
 LONG_EVERY, LONG_SAYS = 10, 2000    # every tenth followed project's history long, LONG_SAYS says of its members
 HOT_WRITER = str(uuid.uuid5(uuid.NAMESPACE_URL, "fleet-hot-log"))   # deliver's long log: its writer's session
@@ -845,13 +845,11 @@ class Run:
         return p.returncode, out.decode(errors="replace"), t0, time.time() - t0, ru.ru_utime + ru.ru_stime
 
     def start_daemon(self):
-        """`daemon run` as its service runs it, with the waiter's hook and trace (M1) and --daemon-loop's
-        SMINOS_DAEMON_LOOP."""
+        """`daemon run` as its service runs it, with the waiter's hook and trace (M1) and --daemon-env."""
         a = self.a
         self.daemon = B.spawn(self.cli + ["daemon", "run", "--interval", "5"],
                               env=dict(self.env.env, FLEET_ROLE="daemon", SMINOS_WAITER_INJECT="1",
                                        SMINOS_WAITER_TRACE=self.trace,
-                                       **({"SMINOS_DAEMON_LOOP": a.daemon_loop} if a.daemon_loop else {}),
                                        **dict(x.split("=", 1) for x in a.daemon_env)),
                               stdout=self.log, stderr=subprocess.STDOUT)
         self.roles[self.daemon.pid] = "daemon run"
@@ -1837,7 +1835,7 @@ def first_delivery(run, start, sender, recipient, every=0.2, most=300.0, before=
     (`spawn_to_first_s`), that probe's own write to it, and where the
     loop's start (M3) says it ended: waiter.json's firstMs (its first slice)
     and startMs (the whole backlog), and the wall from the spawn until the
-    file said startMs (at most `most` s; none for the tick loop). A writer
+    file said startMs (at most `most` s; none from scripts before M3). A writer
     that has written no probe `before` s after it began fails the sample
     with its last error (`error`); `daemon run` is started all the same, for
     the run that goes on after it."""
@@ -1895,7 +1893,7 @@ def first_delivery(run, start, sender, recipient, every=0.2, most=300.0, before=
     def said():
         f = run.loop_figures()
         return f if f and f["pid"] == run.daemon.pid and f.get("startMs") is not None else None
-    loop = run.wait(said, t_spawn + most, 0.5) if run.a.daemon_loop != "tick" else None
+    loop = run.wait(said, t_spawn + most, 0.5)
     out.update({k: (loop or {}).get(k) for k in ("readyMs", "aheadMs", "ahead", "drainMs", "inputsMs", "firstMs",
                                                  "firstDeliveryMs", "startMs")},
                start_said_s=(time.time() - t_spawn) if loop else None)
@@ -2095,8 +2093,6 @@ def main():
     p.add_argument("--own-log", type=int, metavar="N",
                    help="deliver's long placement: each of its live sessions' own writer N events long before the "
                         "run (default: the hot log's)")
-    p.add_argument("--daemon-loop", choices=("tick", "projection"),
-                   help="SMINOS_DAEMON_LOOP for `daemon run` (default: none set, the scripts' own default)")
     p.add_argument("--daemon-env", action="append", default=[], metavar="NAME=VALUE",
                    help="set in `daemon run`'s environment (repeatable; e.g. SMINOS_SWEEP_EVERY=20)")
     first, _ = p.parse_known_args()
@@ -2129,7 +2125,7 @@ def main():
     env = run = None
     measures = {"scripts": os.path.abspath(a.scripts), "platform": sys.platform, "live": a.live,
                 "projects": {"rooted": a.rooted, "followed": a.followed, "machine": 2, "retired": a.retired,
-                             "local": a.local}, "daemon_loop": a.daemon_loop,
+                             "local": a.local},
                 "daemon_env": a.daemon_env, "scenarios": {}}
     status = 0
     watch = Watch(a.max_load, a.min_swap_free)

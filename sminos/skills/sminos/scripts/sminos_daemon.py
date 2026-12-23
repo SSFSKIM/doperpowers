@@ -46,11 +46,13 @@ project (sminos.record_project), which registers a project not known here
 yet — a .smns committed under a live session — so it is ticked this tick and
 the session moves within one interval (§1a of the org directory's design).
 
-`daemon run` loops the tick, and beside it supervises the uplink to the
-machine's endpoint (`daemon uplink`, sminos_uplink.py, over RL10) as a child
-process it restarts with backoff — a process, not a thread, because sminos's
-caches are module globals the tick clears, and so a hang or a crash of either
-side never stops the other. Before the cutover it only probes the endpoint
+`daemon run` runs the same duties on the projection (sminos_loop: facts,
+obligations and deadlines instead of a tick of every project), and beside it
+supervises the uplink to the machine's endpoint (`daemon uplink`,
+sminos_uplink.py, over RL10) as a child process it restarts with backoff — a
+process, not a thread, because sminos's caches are module globals the loop
+clears, and so a hang or a crash of either side never stops the other.
+Before the cutover it only probes the endpoint
 (`daemon probe`). When its scripts change (a plugin update), it stops the
 uplink and executes itself again in the same process, so the service manager
 sees no exit and its restart throttle never holds the machine off its
@@ -1052,7 +1054,7 @@ def deliver_owed(project, view):
         sminos.daemon_log("delivery: what is owed to closed sessions of %s could not be reported: %s" % (
             project.name, e))
     total, reached = 0, []
-    to = sminos.addressees(view.events)
+    to = sminos.delivery_addressees(project, view.events)
     present = set()
     for m in view.members:
         if not (m.local and m.session) or m.session not in to:
@@ -1397,10 +1399,9 @@ def worth_saying(out, before):
             or (out["error"] and out["error"] != before))
 
 
-def tick_all(quiet=False, nudge=None):
+def tick_all(quiet=False):
     """One tick over every project known here (the words door's replies
-    first, reply_pass, given `nudge`: daemon/nudge as the loop observed it
-    for this tick), then the channel pass over
+    first, reply_pass), then the channel pass over
     every channel (channel_pass): the caches forgotten first, one
     seat read and one harness-session read shared across the projects, then
     the derivation duty, daemon.log rotated when it grew past its bound
@@ -1416,7 +1417,7 @@ def tick_all(quiet=False, nudge=None):
     try:
         # Before the projects' turns, so the release's listing goes by the replies as settled now; a failure of the
         # reply store's is never the projects' deliveries'.
-        reply_pass(nudge)
+        reply_pass()
         _REPLY_FAILED[0] = ""
     except Exception as e:  # noqa: BLE001
         if _REPLY_FAILED[0] != repr(e):
@@ -3181,8 +3182,7 @@ def raise_nofile(want=NOFILE_WANT):
 
 def start_projection():
     """The waiter thread (sminos_projection, M1 of the events spec), started;
-    None when it could not start. It drives nothing yet: today's tick does
-    every duty, so its failure is logged and changes no behavior."""
+    None when it could not start (logged: `daemon run` then exits)."""
     try:
         projection = sminos.sibling_module("sminos_projection")
         import resource
@@ -3197,8 +3197,8 @@ def start_projection():
 
 
 def nudged_at():
-    """When a sender last asked for a tick now (sminos.nudge_daemon); 0 if
-    never. Polled every 50 ms between ticks: one stat, nothing made."""
+    """When a sender last touched daemon/nudge (sminos.nudge_daemon); 0 if
+    never. One stat, nothing made."""
     try:
         return os.stat(os.path.join(sminos.root(), "daemon", "nudge")).st_mtime_ns
     except OSError:
@@ -3396,13 +3396,22 @@ class UplinkSupervisor(threading.Thread):
         return not self.is_alive() and (self.proc is None or self.proc.poll() is not None)
 
 
+# The rollback levers the events spec's M9 retired: read by nothing now. A service installed before then can still
+# carry one in its environment (service_env passed them through); `daemon run` says so once and runs as ever.
+RETIRED_LEVERS = ("SMINOS_DAEMON_LOOP", "SMINOS_UPLINK_LOOP", "SMINOS_TASKS_STATUS", "SMINOS_TASKS_FILES",
+                  "SMINOS_BRIDGE_PUSH", "SMINOS_BRIDGE_WATCH", "SMINOS_THIN", "SMINOS_OWN_READ", "SMINOS_UPLOAD_READ",
+                  "SMINOS_SWEEP_RELIST", "SMINOS_START_AHEAD", "SMINOS_GUESS_SCAN", "SMINOS_ORG_REREAD",
+                  "SMINOS_MIGRATE_REREAD", "SMINOS_REQUESTS_ONLY", "SMINOS_BRIDGE_BEAT", "SMINOS_PEER_REREAD")
+
+
 def cmd_run(a):
-    """The loop: a tick every `--interval` seconds (from one tick's start to
-    the next), or at once when a sender touched daemon/nudge since the last
-    one began; the uplink beside it (UplinkSupervisor). SIGTERM ends it after
-    the tick in hand, the uplink stopped with it. A change to its scripts,
-    once they hold still, stops the uplink and restarts the loop in place on
-    the new code (restart_in_place)."""
+    """The loop on the projection (run_loop: sminos_loop), the uplink beside
+    it (UplinkSupervisor), the uplink's feed and the thin CLI's executor.
+    SIGTERM ends it after the batch in hand, the uplink stopped with it. A
+    change to its scripts, once they hold still, stops the uplink and
+    restarts the loop in place on the new code (restart_in_place). Exits
+    nonzero when the projection cannot start, for the service manager to
+    start it again."""
     interval = a.interval
     if interval <= 0:
         sminos.die("--interval is a number of seconds above 0")
@@ -3419,9 +3428,13 @@ def cmd_run(a):
     sheet_file(True)
     stop = []
     # launchd's bootout, systemctl's stop and a plain kill send SIGTERM: the
-    # tick in hand ends, then the loop.
+    # batch in hand ends, then the loop.
     signal.signal(signal.SIGTERM, lambda *_: stop.append(True))
     sminos.daemon_log("daemon run started (pid %d, every %gs)" % (os.getpid(), interval))
+    retired = [k for k in RETIRED_LEVERS if k in os.environ]
+    if retired:
+        sminos.daemon_log("daemon run (pid %d): %s in its environment, no longer read (retired levers): it runs as "
+                          "it would without" % (os.getpid(), ", ".join(retired)))
     # Before this image starts a child: each child now is an earlier image's, ended ones reaped at once.
     kept = inherit_children()
     if kept:
@@ -3434,99 +3447,34 @@ def cmd_run(a):
         sminos.daemon_log("daemon run (pid %d): descriptor limit raised from %s to %s" % (os.getpid(), before, now))
     code = own_code()
     waiter = start_projection()
-    looping = waiter is not None and sminos.sibling_module("sminos_loop").loop_wanted()
-    shadow = sminos.sibling_module("sminos_projection").Shadow(waiter, log=sminos.daemon_log) \
-        if waiter and not looping else None
-    members = sminos.sibling_module("sminos_members").Shadow(waiter, log=sminos.daemon_log) \
-        if waiter and not looping else None
+    if waiter is None:
+        sheet_file(False)
+        sminos.daemon_log("daemon run stopped (pid %d): its projection could not start; exiting for the service "
+                          "manager to start it again" % os.getpid())
+        sminos.die("daemon run: its projection could not start (daemon.log says why)", 1)
     feed = None
-    if looping:
-        # The uplink's baseline and deltas (sminos_feed, M4 of the events spec): bound before the uplink starts,
-        # so it finds the provider it will be served by; served once the loop's first flush is made.
-        try:
-            feed = sminos.sibling_module("sminos_feed").Server().bind()
-        except OSError as e:
-            sminos.daemon_log("daemon run (pid %d): the uplink's feed could not be bound (%s): the uplink runs on a "
-                              "projection of its own" % (os.getpid(), e))
+    # The uplink's baseline and deltas (sminos_feed, M4 of the events spec): bound before the uplink starts, so it
+    # finds the provider it will be served by; served once the loop's first flush is made.
+    try:
+        feed = sminos.sibling_module("sminos_feed").Server().bind()
+    except OSError as e:
+        sminos.daemon_log("daemon run (pid %d): the uplink's feed could not be bound (%s): the uplink runs on a "
+                          "projection of its own" % (os.getpid(), e))
     uplink = UplinkSupervisor()
     uplink.start()
-    executor = None
-    if looping and sminos.sibling_module("sminos_executor").enabled():
-        # The thin CLI's executor (sminos_executor, M6 of the events spec): today's verbs, warm, in each caller's
-        # context; SMINOS_THIN=0 in this environment starts none, and every CLI takes today's path.
-        executor = sminos.sibling_module("sminos_executor").Supervisor(sminos.daemon_log)
-        executor.start()
+    # The thin CLI's executor (sminos_executor, M6 of the events spec): today's verbs, warm, in each caller's context.
+    executor = sminos.sibling_module("sminos_executor").Supervisor(sminos.daemon_log)
+    executor.start()
     watch = profile.Watch("run")   # `daemon profile --of run`: looked for at a new nudge only
     try:
-        if looping:
-            # The tick replaced by facts, obligations and deadlines (sminos_loop, M3 of the events spec);
-            # SMINOS_DAEMON_LOOP=tick keeps today's loop below.
-            got = run_loop(waiter, interval, stop, watch, code, uplink, feed, executor)
-            if got is True:
-                return
-            if executor is not None:
-                executor.stop()   # the tick serves no thin call: no queries, so none is taken
-                executor = None
-            if got != "tick":
-                stop.append(True)
-            elif feed is not None:
-                feed.refuse("daemon run's loop runs the tick: no projection serves the feed")
-        if not stop:
-            # The tick keeps no Task Board status (M5): its mark withdrawn, so every mod runs `task status`.
-            sminos.sibling_module("sminos_task_status").withdraw()
-            sminos.sibling_module("sminos_threads_status").withdraw()   # and no threads status (M10)
-        while not stop:
-            started, nudge = time.time(), nudged_at()
-            watch.look(nudge)
-            try:
-                tick_all(quiet=True, nudge=nudge)
-            except MachineClaimed as e:
-                sminos.daemon_log("refused: %s" % e)
-                sminos.die(str(e), 1)
-            except Exception as e:  # noqa: BLE001 — the loop outlives one bad tick
-                sminos.daemon_log("tick failed: %r" % e)
-            reap_inherited()
-            watch.after_pass()
-            if shadow is not None:
-                shadow.maybe_compare()   # on this thread: today's reader uses the caches the tick owns
-            if members is not None:
-                members.maybe_compare()   # the member rows' owner thread: the tick's (sminos_members)
-            sys.stdout.flush()
-            changed = own_code()
-            if changed != code:
-                settle_code(changed, stop)
-                if stop:
-                    break
-                me = os.getpid()
-                sminos.daemon_log("daemon run (pid %d): its code changed; restarting in place on the new code" % me)
-                print("%s its code changed: restarting in place on the new code" % sminos.now())
-                # An uplink left running would outlive the exec unnoticed: it
-                # ends when its parent's pid changes, and the pid stays.
-                if not uplink.stop():
-                    sminos.daemon_log("daemon run (pid %d): its uplink did not stop; exiting instead, for the "
-                                      "service manager to restart it" % me)
-                elif not stop:  # a SIGTERM while the uplink stopped ends the loop instead
-                    # Gone before the exec: a daemon that restarts into earlier scripts keeps its pid and writes no
-                    # file of its own, and a moved sheet's transition must see it as the earlier daemon it is (N9).
-                    sheet_file(False)
-                    if waiter is not None:
-                        waiter.stop()
-                    try:
-                        restart_in_place()
-                    except OSError as e:
-                        sminos.daemon_log("daemon run (pid %d): could not restart in place (%s); exiting for the "
-                                          "service manager to restart it" % (me, e))
-                break
-            while not stop and time.time() - started < interval and nudged_at() == nudge:
-                time.sleep(0.05)
+        if run_loop(waiter, interval, stop, watch, code, uplink, feed, executor) == "failed":
+            sminos.die("daemon run: its waiter failed at its start (daemon.log says why)", 1)
     finally:
         uplink.stop()
-        if executor is not None:
-            executor.stop()
+        executor.stop()
         if feed is not None:
             feed.close()
-        if waiter is not None:
-            waiter.stop()
+        waiter.stop()
         sheet_file(False)
     sminos.daemon_log("daemon run stopped (pid %d)" % os.getpid())
 
@@ -3534,12 +3482,14 @@ def cmd_run(a):
 def run_loop(waiter, interval, stop, watch, code, uplink, feed=None, executor=None):
     """`daemon run` on the projection (sminos_loop.Loop) until SIGTERM or a
     change of its code, which, once its scripts hold still, stops the
-    uplink and restarts in place as the tick's loop does. Its code is
-    looked at every `interval` (T7: a slow timer, not after every pass).
-    True when it returned because the restart in place failed or was
-    refused (the caller exits); "tick" when the loop never started (its
-    waiter failed or was not ready: the caller runs the tick's loop)."""
-    loop = sminos.sibling_module("sminos_loop").Loop(waiter, interval=interval, feed=feed, queries=executor is not None)
+    uplink and restarts in place; the loop's own ask for a restart (its
+    waiter stopped, or recovered its kernel interface) restarts in place
+    too. Its code is looked at every `interval` (T7: a slow timer, not
+    after every pass). True when the restart in place failed or was
+    refused (the caller exits); "failed" when the loop never started (its
+    waiter's setup failed: the caller exits nonzero)."""
+    loop_mod = sminos.sibling_module("sminos_loop")
+    loop = loop_mod.Loop(waiter, interval=interval, feed=feed, queries=executor is not None)
     loop.watch = watch
     looked = [time.time()]
 
@@ -3557,16 +3507,19 @@ def run_loop(waiter, interval, stop, watch, code, uplink, feed=None, executor=No
     except MachineClaimed as e:
         sminos.daemon_log("refused: %s" % e)
         sminos.die(str(e), 1)
-    if changed == sminos.sibling_module("sminos_loop").FALLBACK:
-        return "tick"
+    if changed == loop_mod.FAILED:
+        return "failed"
     if not changed or stop:
         return False
-    settle_code(own_code(), stop)
-    if stop:
-        return False
     me = os.getpid()
-    sminos.daemon_log("daemon run (pid %d): its code changed; restarting in place on the new code" % me)
-    print("%s its code changed: restarting in place on the new code" % sminos.now())
+    if own_code() != code:
+        settle_code(own_code(), stop)
+        if stop:
+            return False
+        sminos.daemon_log("daemon run (pid %d): its code changed; restarting in place on the new code" % me)
+        print("%s its code changed: restarting in place on the new code" % sminos.now())
+    else:
+        sminos.daemon_log("daemon run (pid %d): restarting in place, as its loop asked" % me)
     if not uplink.stop():
         sminos.daemon_log("daemon run (pid %d): its uplink did not stop; exiting instead, for the service manager to "
                           "restart it" % me)
@@ -3648,31 +3601,9 @@ def service_env():
     where devcloud finds its seed key and profile (DEVCLOUD_SEED_FILE,
     DEVCLOUD_PROFILE) when this environment sets them, since the census
     asks devcloud, whose exit 6 is only as good as the environment it was
-    asked in (T1's M5). SMINOS_DAEMON_LOOP, SMINOS_UPLINK_LOOP,
-    SMINOS_TASKS_STATUS, SMINOS_BRIDGE_PUSH, SMINOS_THIN, SMINOS_OWN_READ,
-    SMINOS_UPLOAD_READ and M7's other read levers (SMINOS_SWEEP_RELIST,
-    SMINOS_START_AHEAD, SMINOS_GUESS_SCAN, SMINOS_ORG_REREAD,
-    SMINOS_MIGRATE_REREAD) when set: the rollbacks to the tick's loop, the
-    polling uplink, the mods' own `task status`, the bridges' probes,
-    today's CLI path (no executor), the delivery path's whole read of a
-    recipient's own files (sminos.own_membership), the upload pass's
-    whole read of a writer (sminos_hublog.HubLog.events_past), and each
-    read M7 keyed by stat or cursor read as before (each named in its
-    function's docstring), and M8's levers (SMINOS_REQUESTS_ONLY: the
-    requests readers' whole bridge streams; SMINOS_BRIDGE_BEAT=every: the
-    bridge mod's heartbeat posted every beat, which reaches the sessions
-    the service launches, launch_env carrying its environment, and a
-    session started elsewhere only from its own environment;
-    SMINOS_PEER_REREAD=1: every engine record parsed at each fresh read,
-    sminos._peer_file)
-    (`SMINOS_DAEMON_LOOP=tick sminos daemon install`, then the service
-    reloaded) hold for the service it installs."""
+    asked in (T1's M5)."""
     env = {"SMINOS_HOME": sminos.root(), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-    for k in ("DAEMON_HOST", "DEVCLOUD_SEED_FILE", "DEVCLOUD_PROFILE", "SMINOS_DAEMON_LOOP", "SMINOS_UPLINK_LOOP",
-              "SMINOS_TASKS_STATUS", "SMINOS_BRIDGE_PUSH", "SMINOS_THIN", "SMINOS_OWN_READ",
-              "SMINOS_UPLOAD_READ", "SMINOS_SWEEP_RELIST", "SMINOS_START_AHEAD", "SMINOS_GUESS_SCAN",
-              "SMINOS_ORG_REREAD", "SMINOS_MIGRATE_REREAD", "SMINOS_REQUESTS_ONLY", "SMINOS_BRIDGE_BEAT",
-              "SMINOS_PEER_REREAD"):
+    for k in ("DAEMON_HOST", "DEVCLOUD_SEED_FILE", "DEVCLOUD_PROFILE"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     for k in sminos.gateway_env_keys():
@@ -3850,8 +3781,8 @@ def spent_positions(project):
 def waiter_status(run):
     """`daemon status`'s lines on the running loop's waiter (M1 of the events
     spec), from its daemon/waiter.json: coverage (full or degraded, and why),
-    the oldest fact not yet processed, a repair in progress, and the presence
-    shadow. Nothing when no loop runs; a loop of older code writes no file."""
+    the oldest fact not yet processed, a repair in progress, and the loop's
+    figures. Nothing when no loop runs; a loop of older code writes no file."""
     if not run:
         return []
     m = re.match(r"pid (\d+)", run)
@@ -3890,22 +3821,6 @@ def waiter_status(run):
         out.append("  oldest unprocessed fact: %s old" % age(s["oldestPending"]))
     else:
         out.append("  no fact waiting")
-    sh = s.get("shadow") or {}
-    if sh.get("compared"):
-        line = "  presence shadow: %d comparisons with today's reader, %d mismatch%s" % (
-            sh["compared"], sh.get("mismatches", 0), "" if sh.get("mismatches") == 1 else "es")
-        last = sh.get("last")
-        if last:
-            line += " (last %s ago: %s)" % (age(last["at"]), last.get("session"))
-        out.append(line)
-    ms = s.get("members") or {}
-    if ms.get("compared"):
-        line = "  member shadow: %d project views compared with view_of, %d mismatch%s" % (
-            ms["compared"], ms.get("mismatches", 0), "" if ms.get("mismatches") == 1 else "es")
-        last = ms.get("last")
-        if last:
-            line += " (last %s ago: %s)" % (age(last["at"]), last.get("project"))
-        out.append(line)
     lp = s.get("loop") or {}
     if lp:
         d = lp.get("deliveries") or {}
@@ -4101,7 +4016,7 @@ def member_owed(project, out, failed):
     outcomes = sminos.sibling_module("sminos_outcomes")
     events = sminos.log_read(project)
     info = sminos._projection(events)
-    to = sminos.addressees(events)
+    to = sminos.delivery_addressees(project, events)
     closed = outcomes.closed_sessions(types.SimpleNamespace(info=info))
     cut, gone = rl10.cut_over(), []
     for sid, r in sorted(info.items()):

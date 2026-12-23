@@ -1,0 +1,79 @@
+{
+ "applied": {
+  "5eed0000-0000-4000-8000-00000000c092": {
+   "at": "2026-11-10T09:00:00.000Z",
+   "digest": "c7e00b601b56bf160f5d21caeb8b8b182057de2c6e840f58f3d058ec2e11ed64",
+   "task": "t1",
+   "verdict": {
+    "act": "defer",
+    "key": "5eed0000-0000-4000-8000-00000000c092",
+    "outcome": "t1.1",
+    "revision": 1,
+    "state": "open",
+    "task": "t1",
+    "told": "next-start",
+    "v": 1,
+    "verdict": "applied"
+   }
+  }
+ },
+ "nextId": 2,
+ "seq": 2,
+ "successors": {},
+ "tasks": {
+  "t1": {
+   "acts": 1,
+   "agentSeq": 1,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": null
+    }
+   ],
+   "body": "",
+   "born": 1,
+   "class": "needed",
+   "closed": null,
+   "comments": [],
+   "createdAt": "2026-11-01T09:00:00.000Z",
+   "deferred": {
+    "at": "2026-11-10T09:00:00.000Z",
+    "outcome": "t1.1",
+    "seq": 2,
+    "text": "",
+    "until": "2026-11-20"
+   },
+   "due": null,
+   "id": "t1",
+   "outcomes": [
+    {
+     "at": "2026-11-10T09:00:00.000Z",
+     "deferred": {
+      "until": "2026-11-20"
+     },
+     "endedLine": null,
+     "form": 4,
+     "key": "t1.1",
+     "kind": "comment",
+     "revision": 1,
+     "send": null,
+     "seq": 2,
+     "shown": null,
+     "text": "",
+     "wake": false
+    }
+   ],
+   "project": null,
+   "revision": 1,
+   "seenSeq": 1,
+   "state": "open",
+   "tags": [],
+   "title": "Log in to the console",
+   "updatedAt": "2026-11-10T09:00:00.000Z"
+  }
+ },
+ "v": 1,
+ "version": 1
+}

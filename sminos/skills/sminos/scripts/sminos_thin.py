@@ -30,9 +30,7 @@ EXIT_UNKNOWN, as today's CLI says an unknown outcome, never resubmitted;
 `record`, a hook's, stays quiet (a hook prints nothing and never fails a
 turn) and says it in daemon.log.
 
-`SMINOS_THIN=0` in the caller's environment takes today's path whole (the
-rollback lever; `daemon run` started with it serves none). `SMINOS_THIN_TRACE`
-names a file this appends one line to for each call: whether the executor
+`SMINOS_THIN_TRACE` names a file this appends one line to for each call: whether the executor
 took it, else why not (the tests' and the bench's).
 """
 
@@ -62,11 +60,10 @@ def home(env):
                                                                                "sminos")
 
 
-def wanted(argv, env=None):
-    """Whether `argv` goes to the executor first: a served verb, the lever
-    not pulled, an interpreter sminos runs on."""
-    env = os.environ if env is None else env
-    return bool(argv) and argv[0] in VERBS and env.get("SMINOS_THIN") != "0" and sys.version_info >= (3, 10)
+def wanted(argv):
+    """Whether `argv` goes to the executor first: a served verb, on an
+    interpreter sminos runs on."""
+    return bool(argv) and argv[0] in VERBS and sys.version_info >= (3, 10)
 
 
 def _stdio():
@@ -223,7 +220,7 @@ def _unknown(root, argv):
                    "known (the next Stop or SessionStart records again)")
         sys.exit(0)
     _say("%s: daemon run's executor ended before the call finished, so whether it took effect is not known: check "
-         "before you run it again (sminos chat shows what was recorded)" % what)
+         "before you run it again" % what)
     sys.exit(EXIT_UNKNOWN)
 
 

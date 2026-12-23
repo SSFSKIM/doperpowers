@@ -2,8 +2,8 @@
 every project's log, each session's row folded from them, and the member
 rows, addresses, bindings and departures read from those rows (E1, E3 and
 E4 of docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md, its
-M2). Nothing reads it for an effect yet: `daemon run`'s tick still draws
-every member from `sminos.view_of`, and `Shadow` compares the two.
+M2). `daemon run`'s loop draws every member from it; `differences` is its
+equivalence with `sminos.view_of`, which the golden tests and the fuzz hold.
 
 **Cursors (E3).** Each writer file of a project's `log/` has a cursor: its
 stat key, the bytes folded (through the last newline), a guard (the bytes
@@ -44,7 +44,7 @@ order could differ.
 
 **Threads.** `note(path, kind)` is the waiter thread's (any thread's): it
 only records a path to read. Everything else runs on one owner thread,
-the one that owns sminos's caches (the tick's in `daemon run`): `drain`
+the one that owns sminos's caches (the loop's in `daemon run`): `drain`
 folds what was noted, `sync(project)` re-reads a project's files by stat
 key (fresh against writes nobody announced), and the queries assemble
 member rows with today's rule (`sminos.view_parts`) from these rows and
@@ -67,14 +67,11 @@ import os
 import re
 from array import array
 import threading
-import time
 
 import sminos
 
 GUARD = 32               # the bytes before a cursor checked at each append: a rewrite in place is a reset
 HEAD = 512               # and the file's first bytes (its first event, most often whole)
-SHADOW_EVERY = 10.0      # the member shadow's comparison, at most this often
-SHADOW_FULL = 300.0      # and every project's, info included, this often
 WORDS = ("state", "titled")   # a session's own word: its row moves, nothing a reconciliation reads does
 AGE_FIELDS = ("state_age", "active_age", "charge_age", "summary_age")
 
@@ -159,15 +156,14 @@ class Cursor:
     session's lifecycle events of the file as (rank, event); `rmax`, each
     writer's highest ts so far in the file, over every event of it (`say`s
     too): an event's rank (merge_rank)."""
-    __slots__ = ("key", "born", "offset", "head", "guard", "tail", "by_sid", "rmax", "smax", "to", "chat")
+    __slots__ = ("key", "born", "offset", "head", "guard", "tail", "by_sid", "rmax", "smax", "to")
 
     def __init__(self):
         self.key, self.born, self.offset, self.head, self.guard, self.tail = None, None, 0, b"", b"", b""
         self.by_sid, self.rmax, self.smax = {}, {}, {}
-        # The delivery indexes (M3): {session: {writer: Refs}} of the events addressed to each session
-        # (sminos.addressees' rule), and {writer: array of seqs} of its chat events that are no copy (frame_of's
-        # unread count). Seqs, ranks and byte offsets only: an event is read back from its line when owed.
-        self.to, self.chat = {}, {}
+        # The delivery index (M3): {session: {writer: Refs}} of the events addressed to each session
+        # (sminos.addressees' rule). Seqs, ranks and byte offsets only: an event is read back from its line when owed.
+        self.to = {}
 
     def in_order(self, events):
         """Whether `events` ((offset, event)), appended, each come after their
@@ -195,7 +191,7 @@ class Cursor:
         return out
 
     def index(self, r, e, off):
-        """The event in the delivery indexes; the sessions it is addressed to.
+        """The event in the delivery index; the sessions it is addressed to.
         Every session an entry names is indexed, whatever installation it is
         bound to: bound_here is asked when what is owed is drawn
         (Delivery.owed), so an installation id that cannot be read now
@@ -205,11 +201,6 @@ class Cursor:
         w = e["writer"]
         if not (SEQ_MIN <= e["seq"] <= SEQ_MAX):
             return ()
-        if e["kind"] in sminos.CHAT_KINDS and "copy" not in e:
-            held = self.chat.get(w)
-            if held is None:
-                held = self.chat[w] = array("q")
-            held.append(e["seq"])
         to = e.get("to")
         if not isinstance(to, list) or not to or "copy" in e:
             return ()
@@ -980,6 +971,8 @@ class Logs:
         if p is None:
             return False
         here = installation()
+        if sminos.carried_entries(record):
+            return True
         for path in p.to_files.get(sid) or ():
             c = p.cursors.get(path)
             for w, refs in ((c.to.get(sid) or {}).items() if c is not None else ()):
@@ -1054,30 +1047,28 @@ class Logs:
         p.lineage = (p.gen, out)
         return out
 
-    def delivery(self, home, sid=None):
+    def delivery(self, home, sid=None, sources=()):
         """A Delivery: what a delivery to `sid` in the project reads of its
         log (Delivery's docstring), taken on the owner thread; with no
         `sid`, every recipient's (addressees)."""
         p = self.projects.get(os.path.abspath(home))
-        return Delivery(p, sid)
+        return Delivery(p, sid, sources)
 
 
 class Delivery:
     """What a delivery reads of one project's log, from the member layer's
     indexes rather than the whole log (E3: active cost does not grow with
     history): the events addressed to a session past its settled prefix,
-    read back from their lines, and the unread count of a frame. Taken on
-    the owner thread (it holds a snapshot of the cursors and their index
+    read back from their lines. Taken on the owner thread (it holds a snapshot of the cursors and their index
     objects, which the owner only appends to or replaces), and read on
     any: a delivery worker's. `owed(sid, record)` is None when a line read
     back is not the event indexed (the file moved since): the caller reads
     the whole log instead."""
 
-    def __init__(self, p, sid=None):
+    def __init__(self, p, sid=None, sources=()):
         self.home = p.home if p is not None else None
         cursors = dict(p.cursors) if p is not None else {}
-        self.chat = [(w, arr) for c in cursors.values() for w, arr in list(c.chat.items())]
-        sids = [sid] if sid is not None else (list(p.to_files) if p is not None else [])
+        sids = [sid, *sources] if sid is not None else (list(p.to_files) if p is not None else [])
         self.to = {}
         for s in sids:
             refs = []
@@ -1114,6 +1105,17 @@ class Delivery:
                 (rank, w, seq, path, off)
                 for rank, seq, off in r.above(settled, here)
                 if not own or seq in r.self_owed)
+        # A transferred position still lives at the original recipient's
+        # offset. Never replay that recipient's history or manufacture an event.
+        for (w, seq), source in sminos.carried_entries(record).items():
+            for path, named, r in self.to.get(source, ()):
+                if named == w:
+                    j = bisect.bisect_left(r.seqs, seq)
+                    if j < len(r.seqs) and r.seqs[j] == seq and r.bound(j, here):
+                        by_writer.setdefault(w, []).append((r.ranks[j], w, seq, path, r.offs[j]))
+                        break
+            else:
+                return None   # the delivery snapshot predates this carry
         # Each writer's in its seq order (a writer split over two files, its clock gone back, ranks them apart),
         # the writers merged by their heads' ranks, as the log's merge takes them.
         streams = [sorted(xs, key=lambda x: x[2]) for xs in by_writer.values()]
@@ -1139,20 +1141,6 @@ class Delivery:
             for f in files.values():
                 f.close()
         return out
-
-    def unread(self, e, session, cursor):
-        """frame_of's unread count of a project's frame, from the chat index:
-        the chat events that are no copy, of other writers than the
-        session's, past its cursor, but `e`."""
-        n = 0
-        for w, arr in self.chat:
-            if sminos.writer_session(w) == session:
-                continue
-            n += len(arr) - bisect.bisect_right(arr, cursor.get(w, 0))
-        if e["kind"] in sminos.CHAT_KINDS and "copy" not in e and sminos.writer_session(e["writer"]) != session \
-                and e["seq"] > cursor.get(e["writer"], 0):
-            n -= 1
-        return n
 
 
 class ProjectedLog:
@@ -1209,7 +1197,12 @@ class ProjectedLog:
     def for_delivery(self, sid):
         """What deliver_next reads of this log for `sid` (DeliveryLog),
         taken here, on the owner thread, for any thread to read."""
-        return DeliveryLog(self.project, self.logs.delivery(self.home, sid))
+        previous, sources = self.logs.lineage(self.home)[0], set()
+        cur = sid
+        while cur in previous and previous[cur] not in sources:
+            cur = previous[cur]
+            sources.add(cur)
+        return DeliveryLog(self.project, self.logs.delivery(self.home, sid, sources))
 
 
 class AddressedMap:
@@ -1252,9 +1245,8 @@ class AddressedMap:
 
 class DeliveryLog:
     """What one delivery reads of a projected log (deliver_next's `log`): the
-    events addressed to its session past the settled prefix (`owed`) and a
-    frame's unread count (`unread`), from a Delivery taken on the owner
-    thread; anything else (an iteration) the log read whole, as
+    events addressed to its session past the settled prefix (`owed`), from a
+    Delivery taken on the owner thread; anything else (an iteration) the log read whole, as
     deliver_next reads it with no `log`."""
 
     def __init__(self, project, delivery):
@@ -1263,9 +1255,6 @@ class DeliveryLog:
 
     def owed(self, session, record):
         return self.d.owed(session, record)
-
-    def unread(self, e, session, cursor):
-        return self.d.unread(e, session, cursor)
 
     def _events(self):
         if self._whole is None:
@@ -1519,88 +1508,3 @@ def differences(theirs, mine, info=False):
         sids = sorted(s for s in set(theirs.info) | set(mine.info) if theirs.info.get(s) != mine.info.get(s))
         out.append(("info", sids[:5], len(sids)))
     return out
-
-
-class Shadow:
-    """The projection's member rows against the tick's own view of each
-    project (sminos.view_of, through its tap), on the tick's thread. A view
-    is compared only when the projection's files are those the view read
-    (its signature): the same bytes on both sides, so any difference is
-    one. A view holding an append that waits for its writer's head (no
-    file has it yet) is not compared: the projection holds what the files
-    hold. Compared at most every SHADOW_EVERY for the projects whose log
-    moved since their last comparison, and every SHADOW_FULL for all of
-    them, their rows (info) included."""
-
-    def __init__(self, projection=None, members=None, every=None, log=None):
-        self.p = projection
-        self.m = members or Members(projection.logs if projection is not None else None)
-        try:
-            self.every = every or float(os.environ.get("SMINOS_MEMBER_SHADOW_EVERY") or SHADOW_EVERY)
-        except ValueError:
-            self.every = SHADOW_EVERY
-        self.log = log or (lambda line: None)
-        self.taken = {}           # project id → (project, view, sig) the tick drew last
-        self.compared = {}        # project id → the sig last compared
-        self.next = 0.0
-        self.next_full = 0.0
-        self.figures = {"compared": 0, "agreed": 0, "mismatches": 0, "skipped": 0, "last": None, "at": None, "ms": 0}
-        sminos.VIEW_TAP[:] = [self.tap]
-
-    def close(self):
-        if sminos.VIEW_TAP and sminos.VIEW_TAP[0] == self.tap:
-            sminos.VIEW_TAP[:] = []
-
-    def tap(self, project, view, sig, all_seats=None, titles=False):
-        self.taken[project.id] = (project, view, sig, all_seats, titles)
-
-    def maybe_compare(self):
-        if self.p is not None and (not self.p.ready.is_set() or self.p.failed):
-            return None
-        if time.monotonic() < self.next:
-            return None
-        self.next = time.monotonic() + self.every
-        try:
-            return self.compare(full=time.monotonic() >= self.next_full)
-        except Exception as e:  # noqa: BLE001 — the shadow never fails a tick
-            self.log("member shadow failed: %r" % e)
-            return None
-
-    def compare(self, full=False):
-        began = time.monotonic()
-        if full:
-            self.next_full = time.monotonic() + SHADOW_FULL
-        found = {}
-        f = self.figures
-        self.m.logs.drain()
-        for pid, (project, view, sig, all_seats, titles) in sorted(self.taken.items(), key=lambda x: x[0]):
-            if not full and self.compared.get(pid) == sig:
-                continue
-            if any(e.get("seq") is None for e in view.events[-8:]):
-                f["skipped"] += 1
-                continue
-            # The projection's view drawn first, with the tick's own seat read and title mode, then its files
-            # checked against the ones the tick's view read: a write since makes it a later comparison's.
-            mine = self.m.view(project, all_seats=all_seats, titles=titles, fresh=True)
-            if self.m.logs.keys(project.home) != {path: key for path, key in sig if key is not None}:
-                f["skipped"] += 1
-                continue
-            self.compared[pid] = sig
-            diff = differences(view, mine, info=full)
-            f["compared"] += 1
-            if diff:
-                found[pid] = diff
-            else:
-                f["agreed"] += 1
-        self.taken.clear()
-        f["at"] = time.time()
-        f["ms"] = round((time.monotonic() - began) * 1000, 1)
-        if found:
-            f["mismatches"] += len(found)
-            pid, diff = sorted(found.items())[0]
-            f["last"] = {"project": pid, "diff": repr(diff)[:600], "at": time.time()}
-            self.log("member shadow: the projection and view_of differ in %d project(s), first %s: %r"
-                     % (len(found), pid, diff[:2]))
-        if self.p is not None:
-            self.p.note_members(dict(f))
-        return found

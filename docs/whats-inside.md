@@ -67,6 +67,7 @@ Shell hooks run everywhere. The function hooks (mods) load only under `CLAUDE_CO
 | workflow relay | `mcp__doperpowers__workflow`: a background subagent's Workflow call, which the main session runs for it, with the run's result returned to the subagent |
 | resume-agent | `/resume-agent`: lists and resumes user-stopped subagents from their intact transcripts, keeping `SendMessage` and child-agent report routing working |
 | reload | Applies a plugin update another process installed to the running session once it is idle |
+| restored-skills | After a compaction, the doperpowers skills invoked earlier come back with the installed version's text, not the version first invoked |
 | fork guard | Keeps the read-only question forks the session manager asks through read-only |
 
 ## doperpowers: output style
@@ -83,7 +84,7 @@ The project family, standalone: nothing of doperpowers' is needed for it to run.
 | [`manager` skill](../sminos/skills/manager/SKILL.md) | *Manual* (`/sminos:manager`). A read-only manager session: follows the sessions you name and tells you what they need from you and what you missed, in a ledger |
 | bridge | Makes a session watchable and steerable from outside it: its live stream for a reader, its control for a client |
 | mod tools | Top-level `SpawnThread`, `MessageAgent` (replacing native `SendMessage` across local subagents and sminos peers/channels), `AgentRegistry` (replacing `ListAgents`), `ListEnv`, `SearchThreads`, and `StopThread` tools when function hooks are enabled |
-| ask tool | `mcp__sminos__AskUserQuestion`: the built-in question tool plus `async`, so a session asks and keeps working |
+| ask tool | `mcp__sminos__AskUserQuestion`: with `SMINOS_QUESTION_SHEET` on and a page or app to answer on running (a registered surface), the session's question sheet, up to twenty questions a call that the human answers apart from the conversation, in any order, and the agent revises or withdraws; otherwise the built-in question tool plus `async`. Either way a session asks and keeps working |
 | address | Ends every commit and PR a session writes with its `Sminos-Session:` line, which `sminos who` reads back |
 | backtick guard | Refuses a Bash call that would hand `sminos` a backtick the shell runs (a code span in a double-quoted message), and says how to send the text verbatim on stdin |
 | task board | `sminos task`: a session assigns the human a task (blocking, needed, optional) and goes on; the human lists, reads, comments, completes, declines or defers it from a terminal, and any session that has done a task's act marks it done or reopens it; of each such act the asker is told at once by a notice (a stopped thread woken as the human chose), and its next start names it again, a `/clear`'s successor included; the human's reopen and dismissal (a task closed as done already), and a session's done or reopen of its own task, tell nobody; a subagent's task names the subagent, and a session's terminal counts its open tasks above the prompt and raises a notification for a new blocking one |

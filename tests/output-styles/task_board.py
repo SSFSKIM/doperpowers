@@ -361,7 +361,7 @@ def notice(kind, task_id, clause="asker", agent=None, seq=3, words=""):
     outcome a door of the set's version 6 made (`form` 2), carrying the human's `words`."""
     sminos, tasks = sminos_modules()
     text = tasks.notice_text(clause, task_id, {"kind": kind, "text": words, "form": tasks.FORM}, agent)
-    frame = sminos.compose_chat_frame(PROJECT, f"{MACHINE}/human:{seq}", f"tasks@{MACHINE}", "@you", 0, text)
+    frame = sminos.compose_chat_frame(PROJECT, f"{MACHINE}/human:{seq}", f"tasks@{MACHINE}", "@you", text)
     return sminos.peer_envelope(frame, sender=f"tasks@{MACHINE}")
 
 

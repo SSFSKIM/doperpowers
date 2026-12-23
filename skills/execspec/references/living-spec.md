@@ -83,7 +83,22 @@ with five parts every spec carries because downstream readers look for them:
    server, `GET /health` returns HTTP 200 with body `OK`"), not as an internal attribute
    ("added a HealthCheck struct"). For an internal change, say how its effect is demonstrated:
    a test that fails before and passes after, a scenario that uses the new behavior. Quote the
-   commands so the executor needs nothing else. The section also names the verification call: architectural spec review and the `doperpowers:review-code`
+   commands so the executor needs nothing else.
+
+   The purpose is what the work is built for; acceptance is evidence that it was reached. For
+   most features the checks show the behavior outright and nothing more is needed. A claim of
+   quality or generality over an open-ended range (what agents can author with it, how a model
+   behaves, how fast real work runs) is different: the named cases can pass without it being
+   true, because work converges on the cases it can see and does better there than elsewhere.
+   For such a claim, write the claim and its evidence apart ("agents can author narrated
+   lessons across these subjects, shown by three made from briefs the implementers had not
+   seen"), pick samples that would fail for different reasons, and leave some to be drawn once
+   the work is built: the spec says how those are chosen, not what they are, and what result
+   settles the claim. A late sample that led to a fix becomes a regression test and a new one
+   of the same difficulty replaces it, until that result is met; what still misses within it
+   goes in `Outcomes`.
+
+   The section also names the verification call: architectural spec review and the `doperpowers:review-code`
    rung the finished branch gets at PR time. The finishing executor runs build-verifiable
    acceptance checks as written before review, verifies review-, CI-, or deployment-dependent
    items at their stated stage before closing, and states explicitly any check the
@@ -119,6 +134,10 @@ validated and how the old one retires.
 ## Executing against a spec
 
 The executor builds continuously without pausing to ask your human partner for next steps.
+It builds for the purpose: a failing acceptance check points to a class of cases to fix, not
+one input to satisfy. A part of the purpose known to be missing, and not scoped out, is
+unfinished work even when every check passes; a part the evidence did not reach is a limit to
+state in `Outcomes`, not a reason to go on.
 Gaps and local mechanics are resolved against the live codebase in the spirit of the spec's
 purpose and binding reasons; advisory notes may be revised or dropped when the code shows a
 cleaner approach. Before review, the finishing executor runs build-verifiable acceptance checks as written (in

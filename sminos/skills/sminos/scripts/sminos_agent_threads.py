@@ -1033,6 +1033,9 @@ def tell(rec):
             # A continuation can settle without pushing; a crash can leave a push
             # unsettled. The transcript, not the old delivery prefix, proves arrival.
             old = sminos.writer_session(event["writer"])
+            record = sminos.delivered_load_strict(project, sid)
+            if sminos.carry_slot(old, event) in record:
+                return deliver_outcome(project, member, event)
             if sminos.frame_landed(project, old, event):
                 with contextlib.suppress(OSError, ValueError, sminos.PositionsUnread):
                     with sminos.flocked(sminos.project_path(project, "delivered", sminos.reader_key(old) + ".lock")):

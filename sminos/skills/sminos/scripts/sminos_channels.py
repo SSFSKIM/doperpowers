@@ -2835,39 +2835,21 @@ def owing_for(channel, thread):
     return owing(channel, record, own_row(record)), ""
 
 
-SESSION_CURSOR = "session-%s"   # a channel's chat cursor of a session that is no thread (chat)
-THREAD_CURSOR = "thread-%s"     # a thread's: its chat's and its frames' (sminos.delivery_cursor)
-
-
-def chat(channel, a, session):
+def chat(channel, a):
     """cmd_chat's read over a channel's log (§6), by sminos.chat_read: the
     channel's own view first (view_of, which reconciles a channel as a
     channel), never sminos.reconcile, which would run a project's
     reconciliation over what an older copy joined into it; a line whose
     event carries `from_project` with the frame's clause after its sender;
     `--host` refused. Any reader that can read the log may: a channel bounds
-    no one's reach. The reader is its thread (stamp): the cursor is kept
-    under it (`thread-<id>`, the key its frames count by too), so a
-    hand-off carries nothing, and the thread's own messages are not
-    unread, whichever of its sessions wrote them (sminos.frame_of's rule).
-    A session that is no thread, and a person at a terminal, read as in a
-    project: the cursor the session's (`session-<id>`) or the terminal's,
-    its own writer's messages not unread. Neither key is one an older copy
-    writes (a bare session id), nor are they each other's: a seat's thread
-    id is its first session's, which may read here, as a session that is
-    no thread or through an older copy."""
+    no one's reach."""
     if a.host:
         sminos.die(HOST_IS_PROJECTS % channel.name, 1)
     sminos.view_of(channel)
     kinds = tuple(a.kind) if a.kind else sminos.CHAT_KINDS
     events = sminos.log_read(channel)
     pool = [e for e in events if e["kind"] in kinds]
-    thread = sminos.threads_module().stamp(session) if session else ""
-    me = sminos.writer_id(session or None)
     sminos.chat_read(channel, a, events, pool,
-                     THREAD_CURSOR % thread if thread else SESSION_CURSOR % session if session else "",
-                     (lambda e: e.get("thread") != thread) if thread else
-                     (lambda e: sminos.writer_base(e["writer"]) != me),
                      lambda e, label: sminos.chat_line(
                          e, (" (not in %s)" % channel.name if e.get("from_project") else "") + label(e)))
 
@@ -4043,11 +4025,15 @@ def owed(d, events, record=None):
         if record is None:
             return None
     out = []
+    recovered = sminos.carried_entries(record)
     for e in addressed_threads(events).get(d.thread, ()):
         if (e.get("thread") == d.thread and not sminos.agent_target(e, d.thread)) or not _past(e, d.boundary):
             continue
         w = sminos._delivery(record, e["writer"])
-        if e["seq"] > w["settled"] and e["seq"] not in w.get("revoked", ()):
+        source = recovered.get((e["writer"], e["seq"]))
+        if source:
+            out.append(sminos.CarriedEvent(e, source))
+        elif e["seq"] > w["settled"] and e["seq"] not in w.get("revoked", ()):
             out.append(e)
     return out
 
@@ -4240,8 +4226,13 @@ def deliver(channel, left=None, paced=None, failed=None):
         d = debt(channel, t)
         if d is None or t.get("pending"):
             continue
-        chosen = owed(d, events)
-        if not chosen:
+        record = delivered(channel, d.thread)
+        if record is None:
+            continue
+        chosen = owed(d, events, record)
+        # A push may already be settled but still queued in a predecessor.
+        # Check under the delivery lock before counting that frontier final.
+        if not chosen and not (record and len(t["sessions"]) > 1 and "!fork:" + session not in record):
             continue
         o = owing(channel, t, own_row(t))
         if o is None:
@@ -4255,7 +4246,7 @@ def deliver(channel, left=None, paced=None, failed=None):
             if left is not None:
                 left.append(t["thread"])
             continue
-        heads = [(t["thread"], e["writer"], e["seq"]) for e, x in result.get("outcomes", ())
+        heads = [(t["thread"], sminos.position(e), e["seq"]) for e, x in result.get("outcomes", ())
                  if isinstance(x, str) and x.startswith("failed")]
         if failed is not None:
             failed.extend(heads)

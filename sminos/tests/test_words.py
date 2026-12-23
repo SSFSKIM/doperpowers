@@ -54,9 +54,9 @@ import sminos_control as control  # noqa: E402
 import sminos_daemon as daemon  # noqa: E402
 import sminos_hublog as hublog  # noqa: E402
 import sminos_outcomes as outcomes  # noqa: E402
-import sminos_plane as plane  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 
 KEY = base64.urlsafe_b64encode(bytes(range(32))).rstrip(b"=").decode()
 S1 = "6d000001-0000-4000-8000-0000000000d1"
@@ -241,7 +241,7 @@ class Machine(unittest.TestCase):
     def link(self):
         """One RL10 Link, its lane keeping what it is sent."""
         cred = {"org": "org-1", "hub": "http://127.0.0.1:9", "machine": "testhost", "key": None}
-        link = uplink.Link(cred, {}, transport=mock.Mock(number=1))
+        link = fed_link.link(cred, {})
         self.addCleanup(link.close)
         link.generation = 1
         link.log_lane = link.session_lane = Lane()
@@ -473,7 +473,7 @@ class Label(Machine):
         self.p = self.project("hp", hub=True)
 
     def frame(self, e):
-        return sminos.frame_of(self.p, e, [e], S1, {}).split("\n")[0]
+        return sminos.frame_of(self.p, e).split("\n")[0]
 
     def say(self, seq, signer=MACHINE_K, owners=None):
         return self.arrive(self.p, OTHER, seq, kind="say", sender="peer", text="hello", signer=signer, owners=owners)
@@ -628,17 +628,16 @@ class Members(Machine):
         self.session(p, S1)
         link = self.link()
         launches = {}
-        now = 1000.0
         with mock.patch.object(link.plane.bridges, "launch", side_effect=launches.get):
-            link.members(now)
+            fed_link.members(link)
             self.assertNotIn("launch", link.session_lane.take()[0], "no bridge yet")
             launches[S1] = "launch-one"
-            link.members(now + 1)
+            fed_link.members(link)
             self.assertEqual([f.get("launch") for f in link.session_lane.take()], ["launch-one"])
             launches[S1] = "launch-two"
-            link.members(now + 2)
+            fed_link.members(link)
             self.assertEqual([f.get("launch") for f in link.session_lane.take()], ["launch-two"], "a relaunch")
-            link.members(now + 3)
+            fed_link.members(link)
             self.assertEqual(link.session_lane.take(), [])
 
     def test_the_set_its_diff_and_gone(self):
@@ -650,7 +649,6 @@ class Members(Machine):
             "session": S3, "alias": "far", "machine": "othermachine", "cwd": "/far"}), "appended")
         sminos.forget_caches()
         link = self.link()
-        now = 1000.0
         # S2 with no record file yet (none established): it restates with the defaults. A member frame is built
         # from the record file as it reads at publication (Link.fresh_frame), so the record is kept from being
         # written, not only from being read.
@@ -659,7 +657,7 @@ class Members(Machine):
                                sminos.records_module().read(sid)), \
                 mock.patch.object(sminos, "ensure_record", side_effect=lambda project, sid, *a, **k:
                                   None if sid == S2 else ensure(project, sid, *a, **k)):
-            link.members(now)
+            fed_link.members(link)
         self.assertFalse(os.path.lexists(sminos.records_module().record_path(S2)))
         first = {f["session"]: f for f in link.session_lane.take()}
         self.assertEqual(set(first), {S1, S2}, "this machine's sessions in both projects, and no remote member")
@@ -667,39 +665,34 @@ class Members(Machine):
         self.assertEqual((first[S2]["owners"], first[S2]["origin"]), (["@machine"], {"kind": "terminal"}))
         self.assertNotIn("principal", first[S2], "no record: the defaults")
         self.assertIn("principal", first[S1])
-        link.members(now + 1)
+        fed_link.members(link, reconcile=False)
         self.assertEqual(link.session_lane.take(), [], "nothing changed, nothing goes")
-        link.members(now + plane.MEMBERS_EVERY + 1)
+        fed_link.members(link)   # daemon run's reconciliation establishes S2's record
         again = link.session_lane.take()
         self.assertEqual([f["session"] for f in again], [S2], "sent again once its record is read")
         self.assertIn("principal", again[0])
         sminos.lifecycle(p, S1, "titled", title="a new title")
-        link.members(now + 2 * plane.MEMBERS_EVERY + 2)
+        fed_link.members(link)
         changed = link.session_lane.take()
         self.assertEqual([(f["session"], f.get("title")) for f in changed], [(S1, "a new title")],
                          "a changed title sent alone")
         # A thread stays a member when its process ends (T1's M3); a lane B session's membership ends with it.
         self.assertTrue(sminos.records_module().set_controller(S2, "B"))
         end2()
-        sminos.forget_caches()
-        link.plane.live = link.plane.records.scan()   # the plane's look at the engine's records (PRESENCE_EVERY)
-        link.members(now + 3 * plane.MEMBERS_EVERY + 3)
+        fed_link.members(link)
         self.assertEqual(link.session_lane.take(), [{"t": "member", "session": S2, "gone": True}])
-        link.members(now + 4 * plane.MEMBERS_EVERY + 4)
+        fed_link.members(link)
         self.assertEqual(link.session_lane.take(), [])
 
-    def test_a_read_draws_on_records_as_new_as_its_inputs(self):
-        """A project not open on the stream is read again once its inputs
-        moved (Plane.stale), among them its members' engine records as the
-        plane last scanned them. The tick reads before the plane renews the
-        cache generation, so the read renews it: the state the plane saw is
-        the state sent, at the first look and not only at MEMBERS_WHOLE."""
+    def test_a_members_state_moves_its_frame(self):
+        """A project not open on the stream: its member's engine record
+        moved (its state) is in the feed's rows at the first incremental
+        look after it (no whole pass forced), and the state in them is the
+        state sent; nothing moved, nothing goes."""
         p = self.project("alpha")
         self.session(p, S1)
         link = self.link()
-        link.plane.live = link.plane.records.scan()
-        now = 1000.0
-        link.members(now)
+        fed_link.members(link)   # the baseline: one whole pass
         self.assertEqual([(f["session"], f["state"]) for f in link.session_lane.take()], [(S1, "idle")])
         sessions = os.path.join(os.environ["HOME"], ".claude", "sessions")
         path = next(os.path.join(sessions, n) for n in os.listdir(sessions)
@@ -707,13 +700,13 @@ class Members(Machine):
         rec = json.loads(Path(path).read_text())
         rec["status"] = "busy"
         Path(path).write_text(json.dumps(rec))
-        link.plane.live = link.plane.records.scan()   # the plane's look at the engine's records (PRESENCE_EVERY)
-        link.members(now + plane.MEMBERS_EVERY + 1)
+        link.next_backstop = time.monotonic() + 3600   # no backstop pass stands in for the incremental one
+        fed_link.caught_up(link)
+        link.react()
         self.assertEqual([(f["session"], f["state"]) for f in link.session_lane.take()], [(S1, "busy")])
-        with mock.patch.object(sminos, "forget_caches", wraps=sminos.forget_caches) as forget:
-            link.members(now + 2 * plane.MEMBERS_EVERY + 2)
+        fed_link.caught_up(link)
+        link.react()
         self.assertEqual(link.session_lane.take(), [])
-        self.assertEqual(forget.call_count, 0, "nothing moved: the generation is kept")
 
     def test_whole_after_each_welcome_in_every_project_known_here(self):
         hp, lp = self.project("hp", hub=True), self.project("lp")
@@ -745,11 +738,10 @@ class MembersFirst(Machine):
     def opened_link(self):
         """A Link with the hub project open and its `have` taken, its lane emptied."""
         link = self.link()
-        link.tick()
+        fed_link.whole_pass(link)
         self.assertIn(self.hp.id, link.opened)
         link.dispatch({"t": "have", "project": self.hp.id, "have": {}}, None)
-        link.next_upload = 0.0
-        link.tick()
+        fed_link.whole_pass(link)
         link.session_lane.take()
         return link
 
@@ -768,8 +760,7 @@ class MembersFirst(Machine):
         sminos.forget_caches()
         sminos.reconcile(self.hp)   # its `joined`, as its hook writes it
         sminos.lifecycle(self.hp, S2, "titled", title="first words")
-        link.next_upload = 0.0
-        link.tick()
+        fed_link.whole_pass(link)
         frames = link.session_lane.take()
         events = self.first(frames, lambda f: self.carries(f, "testhost/" + S2))
         self.assertIsNotNone(events, "its events went up")
@@ -784,8 +775,7 @@ class MembersFirst(Machine):
                 "origin": {"kind": "maws", "requester": "mem-1"}}
         sminos.records_module().establish(S1, prov)
         sminos.lifecycle(self.hp, S1, "titled", title="after the change")
-        link.next_upload = 0.0
-        link.tick()
+        fed_link.whole_pass(link)
         frames = link.session_lane.take()
         events = self.first(frames, lambda f: self.carries(f, "testhost/" + S1))
         self.assertIsNotNone(events, "its event went up")
@@ -794,9 +784,8 @@ class MembersFirst(Machine):
                              and f.get("owners") == ["mem-1"])
         self.assertIsNotNone(changed, "the record as it is now was published")
         self.assertLess(changed, events)
-        link.next_upload = 0.0
-        link.tick()
-        link.members(time.monotonic() + plane.MEMBERS_EVERY + 1)
+        fed_link.whole_pass(link)
+        fed_link.members(link)
         self.assertEqual([f for f in link.session_lane.take() if f["t"] == "member"], [],
                          "published once: no later pass sends an older copy")
 
@@ -954,16 +943,16 @@ class Restated(Machine):
                         None)
         link.log_lane = link.session_lane = Lane()
         with mock.patch.object(Lane, "queued", return_value=uplink.UPLOAD_AHEAD):
-            link.tick()
-            link.tick()
+            fed_link.whole_pass(link)
+            fed_link.whole_pass(link)
         self.assertEqual([f for f in link.session_lane.take() if f["t"] == "restated"], [],
                          "not while the member set waits for room on the lane")
-        link.tick()
+        fed_link.whole_pass(link)
         frames = link.session_lane.take()
         self.assertEqual(frames[-1], {"t": "restated"}, "behind the member set and every project's restatement")
         self.assertTrue(any(f["t"] == "member" and f["session"] == S1 for f in frames))
         self.assertTrue(any(f["t"] == "hello" and f.get("project") == self.hp.id for f in frames))
-        link.tick()
+        fed_link.whole_pass(link)
         self.assertEqual([f for f in link.session_lane.take() if f["t"] == "restated"], [], "once a connection")
 
 

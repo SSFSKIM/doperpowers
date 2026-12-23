@@ -110,6 +110,7 @@ import copy
 import datetime
 import hashlib
 import json
+import re
 
 import sminos_sheet as SH
 
@@ -1104,6 +1105,149 @@ def view(st, runner, where, surface, alive, tz=None, running=(), facts=NOT_READ)
     if times:
         out["mainAcceptedAt"] = max(times)
     return out
+
+
+# ------------------------------------------------------------------ an envelope and a result, read back
+
+
+BLOCK_LINE = re.compile(r"<sheet-delivery>(.*)</sheet-delivery>")
+ID_RE = re.compile(r"q[1-9][0-9]{0,8}")
+# An answer's line up to its body, as answer_line opens it: the id, who asked and the times where they are said, and
+# the question, a JSON string.
+ANSWER_HEAD = re.compile(r'(q[1-9][0-9]{0,8})'
+                         r'(?: \(from the subagent [\s\S]{0,410}?, [^\s,()]+, which (?:has ended|could not be sent it)\))?'
+                         r'(?: \(asked [^()\n]*, answered [^()\n]*, while this session was stopped\))?'
+                         r' ("(?:[^"\\\n]|\\.)*") → ')
+
+
+def _strings(v):
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
+def read_block(line):
+    """The `<sheet-delivery>` block a line is, checked against its published shape (I7), or None."""
+    m = BLOCK_LINE.fullmatch(line)
+    try:
+        b = json.loads(m.group(1)) if m else None
+    except ValueError:
+        return None
+    if not isinstance(b, dict) or type(b.get("v")) is not int or b["v"] != 1 or not _strings(b.get("keys")) \
+            or not _strings(b.get("dismissed")) or not isinstance(b.get("answered"), list):
+        return None
+    for a in b["answered"]:
+        if not (isinstance(a, dict) and isinstance(a.get("id"), str) and ID_RE.fullmatch(a["id"])
+                and isinstance(a.get("picks"), list) and all(type(n) is int for n in a["picks"])
+                and isinstance(a.get("text"), str) and _strings(a.get("images"))
+                and isinstance(a.get("textFile", ""), str)):
+            return None
+    if not all(ID_RE.fullmatch(i) for i in b["dismissed"]) \
+            or not 1 <= len(b["keys"]) <= ENVELOPE_KEYS or len(b["keys"]) != len(b["answered"]) + len(b["dismissed"]):
+        return None
+    return b
+
+
+def _segments(own, at, blk):
+    """Each answer's line of the envelope whose block starts at `at` in `own`, by id; {} where the prose can be read
+    more than one way. A label is written as it was asked, new lines and all, so one can hold what looks like the
+    envelope's head or another answer's line: then nothing of the prose is taken."""
+    head = (HEAD_ANSWERED if blk["answered"] else HEAD_DISMISSED) + (MORE if blk.get("more") is True else "") + "\n"
+    heads = [m.start() for m in re.finditer(re.escape(head), own[:at])
+             if m.start() == 0 or own[:m.start()].endswith("\n\n")]
+    if not heads:
+        return None
+    prose = own[heads[0] + len(head):at]
+    if blk["dismissed"]:
+        tail = "Dismissed: %s.\n" % ", ".join(blk["dismissed"])
+        if not prose.endswith(tail):
+            return {}
+        prose = prose[:-len(tail)]
+    if len(heads) > 1:
+        return {}
+    starts, by_id = {}, {a["id"]: a for a in blk["answered"]}
+    for m in re.finditer(r"(?m)^(?=q[1-9])", prose):
+        got = ANSWER_HEAD.match(prose, m.start())
+        if got and got.group(1) in by_id:
+            if got.group(1) in starts:
+                return {}
+            starts[got.group(1)] = got
+    order = [starts.get(a["id"]) for a in blk["answered"]]
+    if None in order or [m.start() for m in order] != sorted(m.start() for m in order):
+        return {}
+    ends = [m.start() for m in order[1:]] + [len(prose)]
+    return {m.group(1): (json.loads(m.group(2)), prose[m.end():end].removesuffix("\n")) for m, end in zip(order, ends)}
+
+
+def _said(body, a):
+    """(labels, text) of an answer's body in the prose, where it agrees with the block's entry `a`, else None. The
+    labels are one string, joined as the envelope joins them."""
+    for i in reversed(a["images"]):
+        if not body.endswith("\n[Image source: %s]" % i):
+            return None
+        body = body[:-len("\n[Image source: %s]" % i)]
+    if a["picks"] and not a["text"]:
+        return (body[:-1], "") if body.endswith(".") else None
+    lead = ". Their text" if a["picks"] else "their text"
+    if a.get("textFile"):
+        filed = re.search(r"%s, [0-9,]+ characters, is in %s and begins: \"" % (re.escape(lead), re.escape(a["textFile"])), body)
+        if filed and (a["picks"] or filed.start() == 0):
+            return body[:filed.start()], a["text"]
+    i = body.rfind(lead + ': "')      # a note's own quotes are escaped, so none of its text is this
+    try:
+        text = json.loads(body[i + len(lead) + 2:]) if i >= 0 else None
+    except ValueError:
+        return None
+    if not isinstance(text, str) or text[:BLOCK_TEXT] != a["text"] or (i > 0 and not a["picks"]):
+        return None
+    return body[:i], text
+
+
+def read_envelope(text):
+    """{"answered": [{id, question, labels, picks, text, cut, file, images}], "dismissed": [ids], "keys"} of a text one
+    of the sheet's routes carried to the main conversation (the caller knows the row it came in is a route's), or
+    None where it is no envelope: the text opens with an item of the sheet's, and its last line is the block.
+
+    The person's own words come from the block, or from the prose where it holds more of the same text; `cut` says the
+    text is only its beginning, `file` where the whole is. `question` and `labels` stand in the prose alone and are
+    the asker's words; they are None where the prose can be read more than one way."""
+    own = text.rstrip()
+    at = own.rfind("\n") + 1
+    blk = read_block(own[at:]) if own.startswith("[sheet v1] ") else None
+    segments = _segments(own, at, blk) if blk else None
+    if segments is None:
+        return None
+    answered = []
+    for a in blk["answered"]:
+        question, body = segments.get(a["id"], (None, None))
+        labels, whole = (_said(body, a) if body is not None else None) or (None, a["text"])
+        answered.append({"id": a["id"], "question": question, "labels": labels, "picks": a["picks"], "text": whole,
+                         "cut": a.get("textCut") is True and len(whole) <= BLOCK_TEXT, "file": a.get("textFile"),
+                         "images": len(a["images"])})
+    return {"answered": answered, "dismissed": blk["dismissed"], "keys": blk["keys"]}
+
+
+_ADDED = r"q[0-9]+(?: \(entry [0-9]+\))?"
+_REVISED = r"q[0-9]+ \((?:entry [0-9]+, )?revision [0-9]+\)"
+RESULT_LINE = re.compile(r"(?=.)(?:Added (?P<added>{0}(?:, {0})*)\.(?: |\Z))?(?:Revised (?P<revised>{1}(?:, {1})*)\.(?: |\Z))?"
+                         r"(?:Withdrew (?P<withdrew>q[0-9]+(?:, q[0-9]+)*)\.)?".format(_ADDED, _REVISED))
+
+
+def read_result(text):
+    """A call's result by its first line (X7, types/sheet/grammar/result.md), as `result.examples.json` words it
+    parsed: its form, and for sentences what was added, revised and withdrawn. None for any other text."""
+    first = text.split("\n", 1)[0]
+    if first in ("Nothing done.", "Outcome not known yet."):
+        return {"form": "nothing" if first == "Nothing done." else "unknown"}
+    m = RESULT_LINE.fullmatch(first)
+    if not m or first.endswith(" "):
+        return None
+
+    def items(group):
+        out = []
+        for i, entry, revision in re.findall(r"(q[0-9]+)(?: \((?:entry ([0-9]+))?(?:, )?(?:revision ([0-9]+))?\))?", m.group(group) or ""):
+            out.append({"id": i, **({"entry": int(entry)} if entry else {}), **({"revision": int(revision)} if revision else {})})
+        return out
+    return {"form": "sentences", "added": items("added"), "revised": items("revised"),
+            "withdrew": [x["id"] for x in items("withdrew")]}
 
 
 # ------------------------------------------------------------------ the context at a start (I10)

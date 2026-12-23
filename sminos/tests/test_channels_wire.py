@@ -59,6 +59,7 @@ import sminos_records as records  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_threads as threads  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 import sminos_hublog as hublog  # noqa: E402
 import test_threads as T1  # noqa: E402 — its fixtures by module
 from test_channels_requests import OTHER, SAME_ID, SIGNER, Requests  # noqa: E402
@@ -511,7 +512,7 @@ class FrameKey(unittest.TestCase):
         return next(m for m in sminos.view_of(self.app).members if m.session == sid)
 
     def link(self, serves=True):
-        link = uplink.Link(CRED, {}, transport=mock.Mock(number=1))
+        link = fed_link.link(CRED, {})
         self.addCleanup(link.close)
         link.generation = 1
         link.log_lane = link.session_lane = Lane()
@@ -693,7 +694,7 @@ class Asks(Requests, T1.Sessions):
         super().setUp()
 
     def link(self, reach=True, serves=True, open_desk=True):
-        link = uplink.Link(dict(CRED, machine=sminos.host_name()), {}, transport=mock.Mock(number=1))
+        link = fed_link.link(dict(CRED, machine=sminos.host_name()), {})
         self.addCleanup(link.close)
         link.generation = 1
         link.log_lane = link.session_lane = Lane()
@@ -705,11 +706,10 @@ class Asks(Requests, T1.Sessions):
         return link
 
     def ask_pass(self, link):
-        """One tick's ask pass, as Link.tick runs it: the members the plane reads (Link.members, a reconciling read,
-        due now), then the words pass. The ask itself reads frames as they are (C1)."""
+        """One react's ask pass: the members as the feed gives them (what daemon run reconciles, reconciled), then
+        the words pass. The ask itself reads frames as they are (C1)."""
         sminos.forget_caches()
-        link.next_member_read = 0.0
-        link.members(time.monotonic())
+        fed_link.members(link)
         sminos.forget_caches()
         link.ask_words({})
 
@@ -960,12 +960,11 @@ class Asks(Requests, T1.Sessions):
 
     def test_an_import_of_a_channels_log_marks_the_ask_pass_due_and_nudges_the_daemon(self):
         link = self.link()
-        link.words_due = False
         before = daemon.nudged_at()
         time.sleep(0.01)
         link.imported[DESK] = link.logs[DESK]
         link.deliver_imports()
-        self.assertTrue(link.words_due)
+        self.assertIn(DESK, link.want.words, "its words asked at the next react")
         self.assertNotEqual(daemon.nudged_at(), before)
 
     def test_the_hub_withheld_it_is_read_at_the_requester(self):
@@ -1119,7 +1118,7 @@ class Asks(Requests, T1.Sessions):
             fcntl.flock(held, fcntl.LOCK_UN)
         self.assertLess(took, 0.5, "the receive loop waited on the store's lock")
         self.assertEqual(self.held(tid), [], "nothing carried on the receive loop")
-        self.assertTrue(link.words_due, "the next pass is due, to use the word")
+        self.assertIn(DESK, link.want.words, "the next react's words pass is due, to use the word")
         self.ask_pass(link)
         self.assertEqual(self.held(tid), [DESK], "the pass carried it out on the word")
         self.assertEqual(len(self.asks(link)), 1, "not asked again")
@@ -1462,10 +1461,10 @@ class Asks(Requests, T1.Sessions):
                 self.assertIn(other.id, [m["project"] for m in members if m.get("session") == sender],
                               "uploaded only after its frame under the destination")
 
-    def test_a7_the_pass_finishes_no_open_entry_so_a_held_cursor_lock_holds_no_frame(self):
+    def test_a7_the_pass_finishes_no_open_entry_so_a_held_log_lock_holds_no_frame(self):
         """A thread whose record holds an open entry of another operation (a hand-off cut after its record's
-        write) is pending `entry` to the uplink's pass, which finishes nothing of it there: the carry's cursor
-        lock, held by another process, never stops the consumer; the reconciliation off that thread finishes it."""
+        write) is pending `entry` to the uplink's pass, which finishes nothing of it there: the lock of the
+        successor's log file, held by another process, never stops the consumer; the reconciliation off that thread finishes it."""
         tb, sb, _ = self.human()
         link = self.link()
         link.logs[LOBBY] = hublog.HubLog(self.chan(LOBBY), link.cred)
@@ -1482,15 +1481,15 @@ class Asks(Requests, T1.Sessions):
         self.assertEqual(threads.get(tid)["pending"]["op"], "advance")
         a = self.remote(DESK, "add", job, tid)
         self.remote(LOBBY, "add", sb, tb)
-        path = sminos.project_path(self.p, "cursors", sminos.reader_key(job) + ".json")[:-len(".json")] + ".lock"
+        path = sminos.writer_path(self.p, sminos.writer_id(job)) + ".lock"
         with open(path, "a+") as held:
-            fcntl.flock(held, fcntl.LOCK_EX)   # the successor's cursor, written by another process
+            fcntl.flock(held, fcntl.LOCK_EX)   # the successor's log file, being written by another process
             at = time.monotonic()
             sminos.forget_caches()
             link.ask_words({})   # the ask alone: the plane's own read (Link.members) is the older hang's, not this
             took = time.monotonic() - at
             fcntl.flock(held, fcntl.LOCK_UN)
-        self.assertLess(took, 1.0, "the pass waited on the hand-off's cursor lock")
+        self.assertLess(took, 1.0, "the pass waited on the hand-off's log lock")
         self.assertEqual(threads.get(tid)["pending"]["op"], "advance", "left to the reconciliation")
         self.assertEqual([x["session"] for x in self.asks(link)], [sb], "the next request asked about")
         self.assertEqual(self.carry(DESK, wake_until=time.time())[a["id"]].why, "endpoint",
@@ -1518,7 +1517,7 @@ class Asks(Requests, T1.Sessions):
 
     def cut_hand_off(self, old=None, oproc=None, tid=None):
         """A thread whose record holds a hand-off's open entry (an advance cut after its record's write): (its
-        thread id, the path of the cursor lock its carry takes)."""
+        thread id, the path of the lock its finish takes to write the successor's `joined`)."""
         if old is None:
             old, oproc, tid = T1.Sessions.member(self)   # (Store's member() reads a row)
         job, _ = self.job(old)
@@ -1526,12 +1525,12 @@ class Asks(Requests, T1.Sessions):
         with self.kill_after_begin(), self.assertRaises(T1.Killed):
             self.reconcile()
         self.assertEqual(threads.get(tid)["pending"]["op"], "advance")
-        return tid, sminos.project_path(self.p, "cursors", sminos.reader_key(job) + ".json")[:-len(".json")] + ".lock"
+        return tid, sminos.writer_path(self.p, sminos.writer_id(job)) + ".lock"
 
     def test_c1_the_ask_pass_reads_frames_as_they_are_and_reconciles_nothing(self):
         """A target whose member frame is not on the lane is pending until the plane's own read publishes it: the
-        ask pass reads no view, which would reconcile the project and replay its open entries (a hand-off's carry
-        waits on the successor's cursor lock with no deadline), so a lock another process holds stops no frame."""
+        ask pass reads no view, which would reconcile the project and replay its open entries (a hand-off's
+        finish waits on the lock of the successor's log file with no deadline), so a lock another process holds stops no frame."""
         tb, sb, _ = self.human()
         tid, path = self.cut_hand_off()
         self.remote(DESK, "add", sb, tb)
@@ -1541,7 +1540,7 @@ class Asks(Requests, T1.Sessions):
         at = time.monotonic()
         link.ask_words({})
         took = time.monotonic() - at
-        self.assertLess(took, 1.0, "the ask pass waited on the hand-off's cursor lock")
+        self.assertLess(took, 1.0, "the ask pass waited on the hand-off's log lock")
         self.assertEqual(self.asks(link), [], "its frame not on the lane: nothing asked")
         self.assertFalse(link.words_due, "nor asked at every tick: the plane's read publishes the frame")
         self.assertEqual(threads.get(tid)["pending"]["op"], "advance", "nothing of the project replayed")
@@ -1560,7 +1559,7 @@ class Asks(Requests, T1.Sessions):
         tid, sid, _ = self.human()
         self.remote(DESK, "add", sid, tid)
         link = self.link()
-        link.members(time.monotonic())
+        fed_link.members(link)
         sent = dict(link.members_sent[sid])
         self.record(sid, owners=["@machine", "member-9"])   # its owners changed: the frame on the lane is stale
         sminos.forget_caches()
@@ -1573,7 +1572,7 @@ class Asks(Requests, T1.Sessions):
                           and f.get("session") == sid][-1], link.members_sent[sid], "the current frame first")
         tid2, sid2, _ = self.human()
         self.remote(DESK, "add", sid2, tid2)
-        link.members(time.monotonic() + 2 * uplink.plane.MEMBERS_WHOLE)
+        fed_link.members(link)
         link.members_sent[sid2] = {**link.members_sent[sid2], "project": ELSEWHERE}   # read before it moved
         sminos.forget_caches()
         with mock.patch.object(link.plane, "refresh", side_effect=AssertionError("a view was read")), \
@@ -1583,8 +1582,8 @@ class Asks(Requests, T1.Sessions):
 
     def test_c1_the_requests_finish_finishes_only_the_entry_it_committed(self):
         """Between the request's commit and its finish another process finishes the statement and commits a hand-off
-        of the thread: the request's finish call leaves that entry to the reconciliation, and never waits on its
-        carry's cursor lock."""
+        of the thread: the request's finish call leaves that entry to the reconciliation, and never waits on
+        its successor's log lock."""
         old, oproc, tid = T1.Sessions.member(self, owned=False)
         self.assertTrue(channels.machine_owns(old), "the machine's owners: row 10 needs no word")
         e = self.request(DESK, "add", old, tid)   # this machine's own, for a thread of its own
@@ -1604,7 +1603,7 @@ class Asks(Requests, T1.Sessions):
                                                               finishes=False)}
             waited = time.monotonic() - overtaken[0] if overtaken else None
         self.assertEqual(got[e["id"]], channels.Outcome("applied"))
-        self.assertLess(waited, 1.0, "the request's finish waited on the hand-off's cursor lock")
+        self.assertLess(waited, 1.0, "the request's finish waited on the hand-off's log lock")
         self.assertEqual(threads.get(tid)["pending"]["op"], "advance", "the hand-off's left to the reconciliation")
 
     def test_c8_a_malformed_reach_reply_keeps_the_ask_held_until_its_deadline(self):
@@ -1819,7 +1818,7 @@ class Messages(Delivering):
         sminos.forget_caches()
 
     def link(self, serves=True, reach=True):
-        link = uplink.Link(dict(CRED, machine=sminos.host_name()), {}, transport=mock.Mock(number=1))
+        link = fed_link.link(dict(CRED, machine=sminos.host_name()), {})
         self.addCleanup(link.close)
         link.generation = 1
         link.log_lane = link.session_lane = Lane()
@@ -1830,11 +1829,9 @@ class Messages(Delivering):
         return link
 
     def ask_pass(self, link):
-        """One tick's ask pass, as Link.tick runs it: the members the plane reads, then the words pass. The time it
-        took."""
+        """One react's ask pass: the members as the feed gives them, then the words pass. The time it took."""
         sminos.forget_caches()
-        link.next_member_read = 0.0
-        link.members(time.monotonic())
+        fed_link.members(link)
         sminos.forget_caches()
         at = time.monotonic()
         link.ask_words({})
@@ -2245,8 +2242,7 @@ class Messages(Delivering):
             "from": "speaker", "to": [{"session": sid, "alias": "a", "thread": tid}], "text": "said before a move",
             "thread": stid})
         sminos.forget_caches()
-        link.next_member_read = 0.0
-        link.members(time.monotonic())
+        fed_link.members(link)
         link.upload(hl)
         self.assertTrue(any(x["seq"] == e["seq"] for f in link.log_lane.sent if f.get("t") == "events"
                             for x in f["events"] if x["writer"] == e["writer"]), "its upload went")
@@ -2536,8 +2532,7 @@ class Messages(Delivering):
             link.upload(hl)
             self.assertLess(time.monotonic() - at, 1.0)
         self.assertEqual([f for f in link.log_lane.sent if f.get("t") == "events"], [], "the frame waits")
-        link.next_member_read = 0.0
-        link.members(time.monotonic())
+        fed_link.members(link)
         link.upload(hl)
         sent = link.log_lane.sent
         [up] = [n for n, f in enumerate(sent) if f.get("t") == "events"]

@@ -3,7 +3,7 @@ import { describe, expect, test, tier } from 'claude-code/testing'
 import { PROOF_PROBE_MS, PROOF_PROBE_PAUSE_MS, SHEET_TOOL } from '../../hooks/mods/sheet-model'
 import type { Probe } from '../../hooks/mods/sheet-model'
 import { sheetNudge, sheetView } from '../../hooks/mods/sheet'
-import { ALIVE, HOME, S1, S2, SHEET_ON, gated, harness, linesOf, ok } from './sheet-harness'
+import { ALIVE, HOME, S1, S2, SHEET_OFF, SHEET_ON, gated, harness, linesOf, ok } from './sheet-harness'
 import type { StepEvent, StepScript } from './sheet-harness'
 
 tier('user')
@@ -67,7 +67,7 @@ async function forkStarts(h: ReturnType<typeof harness>) {
 
 describe('the choice finds a move (N10, N14; §T6)', () => {
   test('a fork whose probe answers adoption due takes the sheet with the setting off and no surface alive; its start asks for the move and adopts', async () => {
-    const h = harness({ files: NEAR, env: BG, probes: (argv) => (argv.includes('--move') ? adoptable() : NONE), step: adopting })
+    const h = harness({ files: NEAR, env: { ...BG, ...SHEET_OFF }, probes: (argv) => (argv.includes('--move') ? adoptable() : NONE), step: adopting })
     await forkStarts(h)
     expect(probesWithMove(h)).toEqual([`sheet probe --session ${S1} --cwd /work ${moveArgs(3000).join(' ')}`])
     expect(h.logs()).toContain("sheet: sheet (terminal): a moved conversation's sheet is adopted")
@@ -153,7 +153,7 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
     expect(h.submits.join('\n').split(CONTEXT)).toHaveLength(2)
   })
 
-  test("a start asks the step for a move only where the choice found one could be (N10): not with no record near, nor under MAWS's proof", async () => {
+  test("a start asks the step for a move only where the choice found one could be (N10): not with no record near, nor for a fork under MAWS's proof", async () => {
     const far = harness({ env: SHEET_ON, probe: ALIVE })
     await far.start()
     await far.classicStart('fork')
@@ -161,8 +161,8 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
     expect(steps(far, 'start')).toHaveLength(1)
     expect(steps(far, 'start')[0]!.start).not.toHaveProperty('move')
     const maws = harness({ env: { MAWS_QUESTION_SHEET: `2:${S1}` }, files: NEAR, probe: ALIVE })
-    await maws.start(false)
     await maws.classicStart('fork')
+    await maws.start(false)
     await maws.settle()
     expect((maws.kept.get('sminos.sheet') as { runner: string }).runner).toBe('maws')
     expect(steps(maws, 'start')).toHaveLength(1)
@@ -187,7 +187,8 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
 
   test('no probe for a startup or a clear, nor for a fork or a resume with no record near; a pointer\'s session beside counts as near', async () => {
     for (const source of ['startup', 'clear']) {
-      const h = harness({ files: NEAR, probes: () => NONE })
+      // The setting off, so that no probe for the surfaces runs either.
+      const h = harness({ env: SHEET_OFF, files: NEAR, probes: () => NONE })
       await h.classicStart(source)
       await h.start()
       // No sminos process; a resume of today's tool still reads its own asks (ask.tsx's search).
@@ -195,7 +196,7 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
     }
     for (const source of ['fork', 'resume']) {
       // X's record without its transcript beside Y's, and a transcript with no record: nothing near.
-      const h = harness({ files: { [`${HOME}/sheet/${X}/state.json`]: '{}', [`/t/${Z}.jsonl`]: '' }, probes: () => NONE })
+      const h = harness({ env: SHEET_OFF, files: { [`${HOME}/sheet/${X}/state.json`]: '{}', [`/t/${Z}.jsonl`]: '' }, probes: () => NONE })
       await h.classicStart(source)
       await h.start()
       expect(h.runs().filter((r) => r.startsWith('sheet '))).toEqual([])

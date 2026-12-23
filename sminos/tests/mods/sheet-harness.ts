@@ -113,7 +113,7 @@ export function harness(
     version?: string | null | ((n: number) => Promise<string>)
     agents?: { id: string; description: string; type: string; status: string }[]
     /** The conversation the engine holds; rejects when absent (C0's P5). */
-    messages?: { rows: { role: string; text: string; toolUses: { tool: string; text?: string }[] }[]; api: { role: string; content: unknown }[] }
+    messages?: { rows: { role: string; text: string; toolUses: { tool: string; text?: string; tool_use_id?: string; input?: unknown }[] }[]; api: { role: string; content: unknown }[] }
     /** Awaited before the conversation's api form is answered: a read the test holds. */
     apiRead?: () => Promise<void>
     files?: Record<string, string>
@@ -465,6 +465,8 @@ export function harness(
 export const defaultStep: StepScript = (event, n) => (event.event === 'call' ? ok(n, { result: 'Added q1.' }, { nextId: 2 }) : ok(n))
 
 export const SHEET_ON = { SMINOS_QUESTION_SHEET: '1' }
+/** The setting off, given: what holds whatever the default is. */
+export const SHEET_OFF = { SMINOS_QUESTION_SHEET: '0' }
 export const sheetOn = (over: Parameters<typeof harness>[0] = {}) => harness({ env: SHEET_ON, probe: ALIVE, ...over, ...(over.env !== undefined && { env: { ...SHEET_ON, ...over.env } }) })
 
 /** A step script whose events of the kinds named wait until released, each by its own release. */

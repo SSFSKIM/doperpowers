@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "the same of a dismissal: on the closing, and on the same record in closings",
+ "exit": 0,
+ "name": "press-dismiss",
+ "now": "2026-11-27T16:45:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c304\",\"act\":\"dismiss\",\"task\":\"t2\",\"revision\":1,\"text\":\"already merged\",\"press\":{\"at\":\"2026-11-27T16:07:30.250Z\"}}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c304\",\"act\":\"dismiss\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":1,\"state\":\"done\"}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [],
+  "running": []
+ }
+}

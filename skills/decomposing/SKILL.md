@@ -231,8 +231,10 @@ here with thin or absent Design sections.
    extending the approved design spec in place for coupled goals.
 5. **Self-review and human gate** — check for contradictions, missing
    observable acceptance, or missing contract owners, and run the traceability
-   check: every load-bearing statement in the Design is carried by a child's
-   section or a contract a child owns. Each child builds only what its own
+   check: every capability the Purpose needs and every load-bearing statement
+   in the Design is carried by a child's section or a contract a child owns.
+   Cut from those, not from the parent's demonstrations: children that each
+   build toward the same few examples leave the rest of the purpose unbuilt. Each child builds only what its own
    section names, so a statement none carries is never built; Parent-Level
    Acceptance verifies the whole and builds nothing. Commit the spec and get
    your human partner's approval, recording the approved commit SHA in the

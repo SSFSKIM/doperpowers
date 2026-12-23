@@ -66,10 +66,10 @@ describe('sayOutcomes: what sminos said of each @ address', () => {
     expect(sayOutcomes(['@doperpowers/224621e3-c23b-4219-b137-be4f443d9c73.a85f1c37a51205dcd'], 'recorded 2:4 in doperpowers\nagent-thread-spawn.a85f1c37a51205dcd: sent', 'ok'))
       .toEqual([{ name: 'subagent a85f1c37a51205dcd', detail: 'subagent in doperpowers', status: 'sent' }])
     expect(sayOutcomes(['@all'], 'recorded 2:5 in doperpowers\nCI-opt: sent\nux-wave: sent', 'ok')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'sent to 2' }])
-    expect(sayOutcomes(['@all'], 'recorded 2:5 in doperpowers\nCI-opt: sent\nux-wave: delivery uncertain (x)', 'partial')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'partly delivered (sent to 1, 1 not confirmed): check the log', isFailed: true }])
+    expect(sayOutcomes(['@all'], 'recorded 2:5 in doperpowers\nCI-opt: sent\nux-wave: delivery uncertain (x)', 'partial')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'partly delivered (sent to 1, 1 not confirmed)', isFailed: true }])
     // A clean exit beside an unconfirmed delivery says so; a partial run with nothing sent is no partial delivery.
     expect(sayOutcomes(['@all'], 'recorded 2:5 in p\na: sent\nb: sent?', 'ok')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'sent to 1, 1 not confirmed', isFailed: true }])
-    expect(sayOutcomes(['@all'], 'a: not recorded (refused)', 'partial')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'not delivered: check the log', isFailed: true }])
+    expect(sayOutcomes(['@all'], 'a: not recorded (refused)', 'partial')).toEqual([{ name: 'everyone in the project', detail: 'broadcast', status: 'not delivered', isFailed: true }])
     expect(sayOutcomes(['@fleet/log'], 'recorded 2:6 in fleet', 'ok')).toEqual([{ name: "fleet's log", detail: 'note, wakes no one', status: 'noted' }])
     expect(sayOutcomes(['@log'], 'timed out after 120000 ms', 'thrown')).toEqual([{ name: 'the project log', detail: 'note, wakes no one', status: 'outcome uncertain: timed out after 120000 ms', isFailed: true }])
   })

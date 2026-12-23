@@ -58,5 +58,15 @@
   "home": "fixtures/revise/after",
   "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c211\",\"act\":\"dismiss\",\"task\":\"t1\",\"revision\":2.0,\"text\":\"already merged\"}",
   "why": "a dismiss whose revision is written with a fraction (version 9)"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c212\",\"act\":\"done\",\"task\":\"t1\",\"revision\":2,\"text\":\"logged in with account B\",\"wake\":null,\"press\":{\"at\":\"2026-11-27T25:00:00.000Z\"}}",
+  "why": "a done pressed at a time the clock does not have (version 12)"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c213\",\"act\":\"done\",\"task\":\"t1\",\"revision\":2,\"text\":\"logged in with account B\",\"wake\":null,\"press\":{\"at\":\"2026-02-30T09:00:00.000Z\"}}",
+  "why": "a done pressed on a day the calendar does not have (version 12)"
  }
 ]

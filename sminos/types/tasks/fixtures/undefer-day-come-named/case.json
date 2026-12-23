@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "an undefer naming the deferral whose day has come: it is that task's last, so not stale, and no longer stands, so open; nothing changes but the kept verdict",
+ "exit": 0,
+ "name": "undefer-day-come-named",
+ "now": "2026-11-27T16:45:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c313\",\"act\":\"undefer\",\"task\":\"t1\",\"deferral\":\"t1.1\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c313\",\"act\":\"undefer\",\"verdict\":\"open\",\"task\":\"t1\",\"revision\":1,\"state\":\"open\"}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [],
+  "running": []
+ }
+}

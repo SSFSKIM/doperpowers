@@ -198,8 +198,7 @@ class RowsFromCursors(unittest.TestCase):
 
     def check_delivery(self, store):
         """M3: what the duties and a delivery read from the indexes equals what they read of the whole log:
-        _memberships, each session's owed events past a settled prefix (sminos._owed of addressees), and a
-        frame's unread count (frame_of's)."""
+        _memberships, and each session's owed events past a settled prefix (sminos._owed of addressees)."""
         sminos._LOG_FILES.clear()
         sminos._MERGED.clear()
         whole = sminos._store_whole(store.project, "log")[1]
@@ -218,11 +217,6 @@ class RowsFromCursors(unittest.TestCase):
             got = sminos._owed(store.logs.delivery(store.project.home, sid).owed(sid, record) or [], sid, record)
             self.assertEqual([(e["writer"], e["seq"]) for e in got], [(e["writer"], e["seq"]) for e in want], sid)
             self.assertEqual(got, want)
-            cursor = {w: rng.randint(0, 30) for w in {e["writer"] for e in whole}}
-            for e in [x for x in whole if x["kind"] == "say"][-3:]:
-                expect = sum(1 for x in whole if x is not e and x["kind"] in sminos.CHAT_KINDS and "copy" not in x
-                             and sminos.writer_session(x["writer"]) != sid and x["seq"] > cursor.get(x["writer"], 0))
-                self.assertEqual(d.unread(e, sid, cursor), expect)
 
     def test_fuzz(self):
         """Random changes of every kind, each followed by a comparison with today's whole-log projection."""
@@ -573,29 +567,6 @@ class ReviewedTest(unittest.TestCase):
         members = M.Members(st.logs)
         b = members.bindings(sid, all_seats=[])
         self.assertEqual([x["project"] for x in b["current"]], ["p-1"])
-
-    def test_the_shadow_passes_by_a_view_whose_log_moved_since(self):
-        """A write between the tick's read and the comparison is no difference: the next view is compared."""
-        st = self.store()
-        sid = SIDS[0]
-        w = "testhost/" + sid
-        path = st.write(w, [st.event(w, "joined", sid, alias="ann", machine="other")])
-        sminos.forget_caches()
-        view = sminos.view_of(st.project, titles=False)
-        sig = sminos._store_whole(st.project, "log")[0]
-        st.write(w, [st.event(w, "renamed", sid, alias="bob")])
-        st.logs.note(path)
-        shadow = M.Shadow(members=M.Members(st.logs))
-        try:
-            shadow.tap(st.project, view, sig, [], False)
-            self.assertEqual(shadow.compare(), {})
-            self.assertEqual((shadow.figures["skipped"], shadow.figures["mismatches"]), (1, 0))
-            sminos.forget_caches()
-            sminos.view_of(st.project, titles=False)   # the tap takes the next view
-            self.assertEqual(shadow.compare(), {})
-            self.assertEqual((shadow.figures["compared"], shadow.figures["mismatches"]), (1, 0))
-        finally:
-            shadow.close()
 
 
 def tearDownModule():

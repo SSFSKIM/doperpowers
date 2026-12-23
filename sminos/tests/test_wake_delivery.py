@@ -560,7 +560,7 @@ class Place(Deliveries):
                                          at=time.strftime("%Y-%m-%dT%H:%M:%S.000Z",
                                                           time.gmtime(peer["startedAt"] / 1000 - 1))))
         sminos.forget_caches()
-        frame = sminos.compose_chat_frame(self.p.name, sminos.event_ref(e), "sender-a", "@you", 0, "with a receipt")
+        frame = sminos.compose_chat_frame(self.p.name, sminos.event_ref(e), "sender-a", "@you", "with a receipt")
         sminos.control_module().push_live(sminos.peer_for_session(sid), sid, frame, e, self.p.id, marker=marker)
         self.assertNotIn("line", self.waking(tid, sid), "the line went with it")
         pushed, said = line_of(self.frames(sid)[-1])
