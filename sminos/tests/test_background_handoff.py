@@ -384,6 +384,21 @@ class Background(DaemonRun, Rig):
     def test_a_socket_close_error_across_the_fork_also_leaves_the_event_owed(self):
         self.racing_write(self.member(self.old), uncertain=True)
 
+    def test_an_uncertain_push_is_not_told_as_delivered_and_still_moves(self):
+        """#940: the note of a push that may not have arrived is no evidence for its sender, and still carries the
+        event to the job."""
+        e = self.event("maybe-token")
+        with mock.patch.object(S, "send_frame", side_effect=S.SendFailed("after", "socket closed")):
+            S.deliver_next(self.p, self.member(self.old))
+        self.assertTrue(S.settled_already(self.p, self.old, e["writer"], e["seq"]))
+        self.addCleanup(S._SETTLE_BY.__setitem__, 0, None)
+        with mock.patch.object(S, "SETTLE_LOOK_S", 0):
+            self.assertEqual(S.settled_words(self.p, self.old, e, "x"), (False, S.SETTLED_UNSEEN % "x"))
+        self.move()
+        self.start()
+        self.tick()
+        self.assertEqual("".join(self.inbox(self.job)).count(e["text"]), 1)
+
     def racing_write(self, member, uncertain):
         e = self.event("socket-token")
 
