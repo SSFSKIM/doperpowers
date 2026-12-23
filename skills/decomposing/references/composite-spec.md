@@ -2,76 +2,43 @@
 
 A composite spec is a living spec
 ([../../execspec/references/living-spec.md](../../execspec/references/living-spec.md))
-whose work is divided into children. This file says what the agents who use one
-must be able to find in it, then offers patterns for laying it
-out. Sections, order and headings follow the goal: use a pattern where it
-helps, combine or invent others, and leave out what this goal has no need of.
-An empty or dutiful section costs every child that reads the document.
+whose work is divided into children. Sections, order, and headings follow the
+goal: use the patterns below where they help, combine or invent others, and
+leave out what this goal does not need.
 
-## What must be findable
+## What downstream agents expect to find
 
-A child is dispatched with this document's path and its id, usually with no
-document of its own, and Recomposition later checks the whole against it. So,
-in whatever form:
+A child is dispatched with only this file's path and its id, and Recomposition
+checks the whole against it:
 
-- **The whole:** the purpose, and an observable acceptance for the unit
-  itself rather than the sum of its children's. Where it claims quality or
-  generality over an open-ended range, the evidence is a sample (living-spec,
-  "What every spec answers"), part of it drawn at Recomposition so that no
-  child was built against it. If it is part of a larger tree, its parent's path and child id.
-- **Each child, under a stable id** (`C1`, `C2`) that PRs and other documents
-  cite: what decomposing's Child Routes section fixes for it (purpose,
-  acceptance, edges, contracts, inherited design, grain), and whether the
-  unit can close without it.
-- **What binds more than one child:** shared decisions marked
-  `[binding — <joint-view reason>]`, and contracts with an id and an owner.
-  State the exact shape where it is settled; otherwise name the child that
-  will settle it. Unmarked text is advisory.
-- **How children are verified:** the `doperpowers:review-code` rung a child's
-  branch gets, a default with any exceptions. A `direct` child has no other
-  document to name it.
-- **Where each child stands:** not started and what it waits for, in flight,
-  landed, or parked; the composite's commit when it was dispatched
-  (`Base SHA`, or `pre-cut` if it landed before the composite existed), which
-  the lineage check reads; and its PR or findings. The approved baseline
-  commit sits with these. By convention this is the `Tracking Map`.
-- **The close:** `Outcomes & Retrospective`, pending until Recomposition.
+- **The whole:** Purpose, Parent-Level Acceptance (for open-ended quality or
+  generality claims, sampled per living-spec with part drawn at Recomposition),
+  and parent link if part of a larger tree.
+- **Each child, under a stable id** (`C1`, `C2`): what `decomposing`'s Child
+  Routes fixes (purpose, acceptance, edges, contracts, inherited design,
+  grain), plus whether it is required to close the unit.
+- **Cross-child commitments:** shared decisions marked
+  `[binding — <joint-view reason>]` (unmarked text is advisory) and contracts
+  with id and owner.
+- **Verification & tracking:** default `doperpowers:review-code` rung for
+  `direct` children (with exceptions), approved baseline commit, per-child
+  status, artifact/PR, and dispatch `Base SHA` (or `pre-cut`) for
+  Recomposition's lineage check (conventionally `Tracking Map`), plus
+  `Outcomes & Retrospective`.
 
 ## Patterns
 
-**Laying out the children**
-
-- *A section per child:* children that differ in kind or carry real joint
-  reasoning each.
-- *One table:* many small, similar children, a line or two each.
-- *Core first, the rest as intent:* the active phase cut into children, later
-  phases a paragraph each until the core proves out.
-- *Grouped by seam or by owner:* several tracks running in parallel, each
-  group with the contracts it shares.
-
-**Showing order**
-
-- *Edges on each child* are enough when few exist.
-- *A short dependency map* when the critical path or the parallel sets are
-  not obvious from the edges.
-- *Gates inside a child* (`C2.G1`) when a sibling can start on part of its
-  result.
-
-**Holding shared design**
-
-- *Inline*, when the joint design is what the children need to read together.
-- *A linked architecture spec*, when it is long and most children need only
-  part of it: each child names the parts it inherits. Binding decisions stay
-  in the composite, since the lineage check reads only this file's history;
-  the link carries their reasoning and the advisory design.
-- *An interface ledger beside the composite*, when parallel children extend
-  one contract before landing.
-
-**Worth a place when they exist**
-
-- The measured starting state an acceptance is relative to.
-- Conditional children, with the condition and what its failure triggers.
-- Named unknowns, each with the spike or child that resolves it.
-- Hazards and lessons siblings need before the unit closes.
-- What is deferred and may return, and what is out of scope.
-- Contracts meant to outlive the unit, marked to move to the parent at close.
+- **Children layout:** a section per child (distinct/nuanced children); one
+  table (many small similar children); active core cut with later phases as
+  one-paragraph intent; or grouped by seam/owner.
+- **Ordering:** edges on each child alone; a short dependency map when the
+  critical path is non-obvious; or intra-child gates (`C2.G1`) when siblings
+  can overlap.
+- **Shared design:** inline; a linked architecture spec (keep binding decisions
+  in the composite so Recomposition's lineage check over this file's history
+  sees changes); or a companion interface ledger when parallel children extend
+  one contract.
+- **Include when relevant:** grounding baseline, conditional children and
+  triggers, open unknowns with resolving child/spike, sibling hazards/lessons,
+  deferred vs. out-of-scope items, and contracts marked for promotion to the
+  parent at close.

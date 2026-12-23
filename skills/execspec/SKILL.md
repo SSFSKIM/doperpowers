@@ -8,7 +8,7 @@ description: Use at the start of long-horizon work to set down its root objectiv
 A living spec holds what must outlive any one session: the root objective and how reaching it is shown, what is binding, and where the work stands. Its shape and what it binds are in [references/living-spec.md](references/living-spec.md). Two situations bring you here, told apart by whether the route to the objective is known:
 
 - **The design is approved** (usually through doperpowers:brainstorming): write it as a concise Architecture & Acceptance Spec, review it at architectural altitude, and execute it, by the path below.
-- **Long-horizon work is starting and its route is still open** — each step depends on what the last one finds, or the work will outlast this context or spread over several agents: write the spec with a roadmap and work from it, by [references/roadmap.md](references/roadmap.md).
+- **Long-horizon work is starting and its route is still open** — each step depends on what the last one finds, or the work will outlast this context or spread over several agents: start with a root objective and a roadmap ([references/roadmap.md](references/roadmap.md)); `doperpowers:brainstorming` is needed only when the objective is unclear or an unapproved product/design decision is involved.
 
 ## The path
 

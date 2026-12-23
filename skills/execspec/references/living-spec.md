@@ -215,9 +215,7 @@ and its reason in a line or two (including any rejected alternative and its meas
 one clause so later sessions do not retry dead ends); put detailed benchmark tables and
 measurement protocols in a ledger under `docs/doperpowers/ledgers/`, and leave the sequence of attempts and rulings to commit messages
 and the PR (open-route work records its attempts in ledgers, [roadmap.md](roadmap.md)).
-An update also takes out what it leaves with nothing to govern: a landed phase's detail, a
-resolved unknown, a status that describes finished work. A spec that only gains text ends up
-too long for the readers it is for.
+When rewriting, drop what no longer governs remaining work (landed detail, resolved unknowns).
 Keep decision ids (`C5`, `X8`) stable across rewrites when code or other docs cite them; a
 withdrawn id is not reused.
 
