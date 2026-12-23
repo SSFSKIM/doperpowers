@@ -30,9 +30,9 @@ passed.
 Cases (M3's): many, revise, withdraw, two-surfaces, secret, fork (one
 terminal session asks, revises, withdraws; a subagent's acts; the door;
 the refused references; its copies by --fork-session and /branch, and what
-each copy's first context says), then no-surface, default (with no setting
-given a session has today's tool and no record though the stand-in is alive;
-no model call), ssh-reach (C6.4: under SSH a
+each copy's first context says), then no-surface, default (C7's flip: with no
+setting given a session takes the sheet while the stand-in is alive and today's
+tool once it is stopped; no model call), ssh-reach (C6.4: under SSH a
 version-2 stand-in that names the session's project is the sheet, one that
 names another is today's tool, each for its reason; no model call) and nested
 (sessions of their own). `many` comes first whatever is asked: the cases after it act on
@@ -155,7 +155,7 @@ DOOR_S = 1.0          # M3's At its end: a `put` to a live session prints its ve
 DELIVERY = ("rendering", "subset", "note", "dismiss", "compaction", "both", "subagent", "agent-open", "stopped")
 FIRST = ("many", "revise", "withdraw", "two-surfaces", "secret", "fork")      # the cases of the first session
 CASES = FIRST + ("import", "no-surface", "default", "ssh-reach", "nested") + DELIVERY + ("max-send", "move", "spare", "prestart",
-                                                                             "fork-near", "today-move", "resume-inside", "resume-form", "typed-fork", "pressed",
+                                                                             "fork-near", "today-move", "resume-inside", "resume-form", "typed-fork", "pressed", "cache",
                                                                              "html-preview", "video")
 # html-preview's spend guard (C9's V16: Track H's share of the owner's cap). US$ per million tokens, as input, output,
 # cache read and cache write, for each Haiku the gateway may name: list prices for prompts up to 100K tokens, a cache
@@ -237,7 +237,7 @@ if deny:
 # A model endpoint nothing listens on: a case that must spend nothing points its sessions here, so no request is answered.
 NO_MODEL = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_AUTH_TOKEN": "no-model"}
 NO_MODEL_CASES = ("default", "ssh-reach", "spare", "prestart", "fork-near", "today-move", "resume-inside", "resume-form",
-                  "typed-fork", "pressed")
+                  "typed-fork", "pressed", "cache")
 COPY_LINE = "[sheet v1] This conversation is a copy: its question sheet starts empty."     # a copy's first context
 PRESSED_AGO_S = 7 * 60    # pressed: how long before the door's append the press was
 ACROSS_STOP = re.compile(r"\(asked ([-0-9: ]{16}), answered ([-0-9: ]{16}), while this session was stopped\)")
@@ -775,6 +775,45 @@ LAUNCH_WAIT = "the dialog's pointer not drawn yet"
 LAUNCH_POINTER_BOUND = 5.0   # s a launch's trust dialog may show with no pointer before the check fails
 
 
+def unmarked(value):
+    """A request's part without its cache marks, which move to the newest message at every request."""
+    if isinstance(value, dict):
+        return {k: unmarked(v) for k, v in value.items() if k != "cache_control"}
+    return [unmarked(v) for v in value] if isinstance(value, list) else value
+
+
+def as_blocks(messages):
+    """Each message with its content as blocks: a lone text is sent as a string or as a block."""
+    return [dict(m, content=[{"type": "text", "text": m["content"]}] if isinstance(m.get("content"), str) else m.get("content"))
+            for m in messages or []]
+
+
+def changed(before, after):
+    """What of `before` a later request of the same conversation does not repeat, in the order the prompt cache reads a
+    request (tools, system, messages); empty where all of it is there, so the cache written by `before` is read."""
+    out = []
+    a, b = unmarked(before.get("tools") or []), unmarked(after.get("tools") or [])
+    if a != b:
+        names = [[t.get("name") for t in tools] for tools in (a, b)]
+        out.append("tools: gone %s, new %s, other %s%s" % (
+            [n for n in names[0] if n not in names[1]], [n for n in names[1] if n not in names[0]],
+            [x.get("name") for x in a for y in b if x.get("name") == y.get("name") and x != y],
+            "" if sorted(names[0], key=str) != sorted(names[1], key=str) or names[0] == names[1] else ", another order"))
+    a, b = unmarked(before.get("system")), unmarked(after.get("system"))
+    if a != b:
+        x, y = json.dumps(a), json.dumps(b)
+        at = next((i for i, (p, q) in enumerate(zip(x, y)) if p != q), min(len(x), len(y)))
+        out.append("system at %d of %d: %r became %r" % (at, len(x), x[at:at + 120], y[at:at + 120]))
+    a, b = unmarked(as_blocks(before.get("messages"))), unmarked(as_blocks(after.get("messages")))
+    for i, m in enumerate(a):
+        if i >= len(b) or m != b[i]:
+            x, y = json.dumps(m), json.dumps(b[i]) if i < len(b) else ""
+            at = next((k for k, (p, q) in enumerate(zip(x, y)) if p != q), min(len(x), len(y)))
+            out.append("message %d of %d at %d: %r became %r" % (i, len(a), at, x[at:at + 160], y[at:at + 160]))
+            break
+    return out
+
+
 def pane_gist(text):
     """A pane's text lines in one line, its rules (lines of box-drawing alone) left out, at most 1000 characters."""
     return " | ".join(ln.strip() for ln in str(text).split("\n") if ln.strip() and ln.strip().strip("─━")
@@ -1116,6 +1155,8 @@ class Sheet(LB.Live):
             self.case_resume_inside()
         if self.wants("resume-form"):
             self.case_resume_form()
+        if self.wants("cache"):
+            self.case_cache()
         if self.wants("typed-fork"):
             self.case_typed_fork()
         if self.wants("pressed"):
@@ -2364,30 +2405,36 @@ class Sheet(LB.Live):
             self.surface_up()
 
     def case_default(self):
-        """With no model call: a session opened with no setting given (the env file names none) has today's tool and no
-        record, though the stand-in is alive."""
+        """C7's flip, with no model call: a session opened with no setting given (the env file names none) takes the
+        sheet while the stand-in is alive, its record made at its start, and today's tool once the stand-in is stopped,
+        with no record."""
+        for label, up, want in (("the stand-in alive", True, "sheet: sheet (terminal): the surface standin is alive and suits"),
+                                ("the stand-in stopped", False, "sheet: today: no surface is alive")):
+            if up != bool(self.surfaces_alive()):
+                self.surface_up() if up else self.surface_down()
+            name = "default-%d" % len(self.results)
+            sid = self.open(name, env=NO_MODEL)
+            try:
+                line = wait_for("the choice's debug line", 60,
+                                lambda: next((l for l in self.debug(name).splitlines() if CHOICE.search(l)), None))
+                chose = line[CHOICE.search(line).start():]
+            except TimeoutError:
+                chose = None
+            try:
+                wait_for("the record", 30 if up else 3, lambda: self.has_record(sid))
+            except TimeoutError:
+                pass
+            # The choice is logged before the tool is registered, and either handler that fails to register it says so
+            # and goes on (the sheet's handler still starts the record): such a line fails the case. The registered
+            # schema itself is not observed with no model (TECH-DEBT 73); the model cases see the tool in use.
+            unregistered = [l for l in self.debug(name).splitlines() if UNREGISTERED.search(l)]
+            self.check("default (%s): with no setting given, %s, %s, and no handler logged a failed registration" % (
+                           label, "the sheet" if up else "today's tool", "its record made at its start" if up else "no record"),
+                       chose == want and self.has_record(sid) == up and not unregistered,
+                       "choice %r; record %s; %s" % (chose, self.has_record(sid), [l[-160:] for l in unregistered[:2]]))
+            self.close(name)
         if not self.surfaces_alive():
             self.surface_up()
-        name = "default-%d" % len(self.results)
-        sid = self.open(name, env=NO_MODEL)
-        try:
-            line = wait_for("the choice's debug line", 60,
-                            lambda: next((l for l in self.debug(name).splitlines() if CHOICE.search(l)), None))
-            chose = line[CHOICE.search(line).start():]
-        except TimeoutError:
-            chose = None
-        try:
-            wait_for("the record", 3, lambda: self.has_record(sid))
-        except TimeoutError:
-            pass
-        # The choice is logged before the tool is registered, and a handler that fails to register it says so and goes
-        # on: such a line fails the case. The registered schema itself is not observed with no model (TECH-DEBT 73).
-        unregistered = [l for l in self.debug(name).splitlines() if UNREGISTERED.search(l)]
-        self.check("default: with no setting given, today's tool with a surface alive, no record, and no handler logged a "
-                   "failed registration",
-                   chose == "sheet: today: the setting is off" and not self.has_record(sid) and not unregistered,
-                   "choice %r; record %s; %s" % (chose, self.has_record(sid), [l[-160:] for l in unregistered[:2]]))
-        self.close(name)
 
     def cards_up(self, projects):
         """A version-2 stand-in (sheet_surface.py --v 2) naming `projects`, beside the local one."""
@@ -2932,7 +2979,7 @@ class Sheet(LB.Live):
                 {"question": "Which colour?", "header": "Colour", "options": described("Red", "Blue"), "multiSelect": False}]}}],
             "sheet": [{"name": SHEET_TOOL, "input": {"ask": [
                 {"question": "Which fruit?", "header": "Fruit", "options": described("Apple", "Pear")}]}}]})
-        return model, dict(model.env, SMINOS_QUESTION_SHEET="1", CLAUDE_CODE_DEBUG_LOGS_DIR=self.workers, DEBUG_SDK="1")
+        return model, dict(model.env, CLAUDE_CODE_DEBUG_LOGS_DIR=self.workers, DEBUG_SDK="1")
 
     def surface_is(self, up):
         if up != bool(self.surfaces_alive()):
@@ -3064,6 +3111,62 @@ class Sheet(LB.Live):
                 self.close(name + "-again")
         finally:
             model.close()
+
+    def case_cache(self):
+        """What the prompt cache keys on, before and after the sheet becomes the default under a session begun on
+        today's tool: the plugin replaced and reloaded in the running process, then a resume and a fork that take the
+        sheet. Each request must repeat the one before it whole and only add to its end; with the engine's tool search
+        on and off, since it decides which tools a request carries whole."""
+        for search in ("true", "false"):
+            model, env = self.scripted()
+            env = dict(env, ENABLE_TOOL_SEARCH=search)
+            env.pop("SMINOS_QUESTION_SHEET")
+            own, copy = self.plugin, os.path.join(self.root, "plugin-cache-" + search)
+            shutil.copytree(own, copy, symlinks=True)
+            source = os.path.join(copy, "hooks", "mods", "sheet-model.tsx")
+            flag = "export const SHEET_DEFAULT = %s"
+            with open(source) as f:
+                new = f.read()
+            if flag % "true" not in new:
+                raise ValueError("sheet-model.tsx names no default that is on")
+            with open(source, "w") as f:
+                f.write(new.replace(flag % "true", flag % "false"))
+            self.plugin, name = copy, "cache-" + search
+            try:
+                self.surface_is(True)
+                sid = self.open(name, env=env)
+                self.turn(model, name, sid, "RUN-today")
+                before = self.turn(model, name, sid, "One.")
+                with open(source, "w") as f:
+                    f.write(new)
+                seen = len(self.debug(name))
+                self.say(name, "/reload-plugins")
+                wait_for("the reload", 60, lambda: "session.start settled" in self.debug(name)[seen:])
+                after = self.turn(model, name, sid, "Two.")
+                chose = self.choices(name)
+                self.check("cache (%s, tool search %s): the default turned on under a running session keeps its tool, and "
+                           "its next request repeats the last one" % ("reload", search),
+                           chose and all(c.startswith("sheet: today: ") for c in chose) and not changed(before, after),
+                           "choices %s; %s" % (chose, changed(before, after)))
+                self.close(name)
+                for how, args in (("resume", []), ("fork", ["--fork-session"])):
+                    other = "%s-%s" % (name, how)
+                    again = self.open(other, args=["--resume", sid, *args], env=env)
+                    got = self.turn(model, other, again, "Three.")
+                    chose = self.choices(other)
+                    self.check("cache (%s, tool search %s): the session takes the sheet and its first request repeats the "
+                               "last one" % (how, search),
+                               any(c.startswith("sheet: sheet (terminal)") for c in chose) and not changed(after, got),
+                               "choices %s; %s" % (chose, changed(after, got)))
+                    self.close(other)
+                    if how == "resume":
+                        after = got
+            finally:
+                self.plugin = own
+                model.close()
+
+    def choices(self, name):
+        return [l[CHOICE.search(l).start():][:120] for l in self.debug(name).splitlines() if CHOICE.search(l)]
 
     def resume_in(self, name, target):
         """`/resume <id>` typed in a running session: the lines its debug log gained, once the process holds the target."""

@@ -103,8 +103,3 @@ Phase 1 only: the parts that change no default. Phase 2 (`SHEET_DEFAULT`, retiri
 - Review: medium, what the merge changed (`9092d162e..2e1b495b9`): no findings.
 - No live check ran on the refreshed branch; the last is the one at `8430710e5` above.
 - `origin/main` merged again at `6099cce64` (#963, sminos 1.130.6: `manager transcript` reads the sheet's calls and envelopes, so the flip hides no question or answer from it). Three conflicts: both manifests keep 1.131.0, and TECH-DEBT takes main's struck row 71 beside this branch's 72 and 73. The merge brought no change to a file of the flip's own.
-
-### Turned off again (2026-12-23)
-
-- The owner: "Don't do it yet. Don't swap the default question tool yet." `SHEET_DEFAULT` is off from sminos 1.132.3; the flip was live from 1.131.0 (2026-12-22). It goes on again at the owner's word alone, by that constant, the documents' sentences beside it and the tests that pin it.
-- Kept: `SMINOS_QUESTION_SHEET=1` opts a session in, a session whose record holds a question or an answer still takes the sheet at its next start, and #967's fixes stand. A session begun on the sheet and resumed on today's tool may still be offered the sheet's form, which today's tool answers.
