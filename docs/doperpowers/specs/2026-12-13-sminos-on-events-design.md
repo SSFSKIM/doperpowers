@@ -1220,6 +1220,17 @@ Not proved, and limits:
 
 The first column already has the warm interpreter and the one-look seats; the installed 1.133.1 `registry -`, a process of its own, took 1.1 CPU s for the first session and 4.2 for the one in a channel.
 
+**Live** on the same Mac, the command timed whole (seconds of wall time, 2026-12-23, 1-minute load 375–490, minutes apart; one run of 1.133.1, three of 1.134.0):
+
+| call | 1.133.1 | 1.134.0 |
+|---|---|---|
+| `registry -`, a session in no channel | 12.5 | 0.35–1.0 |
+| `list`, the same | 0.84 | 0.27–0.70 |
+| `registry -`, a session in a channel | 32.4 | 0.46–0.89 |
+| `list`, the same | 3.6 | 0.41–0.55 |
+
+A quiet machine was not measured.
+
 **Costs.** The first read is about 2.5 CPU s at each start of `daemon run`, in steps between which the socket is looked at (the longest step 0.3 s: one 5.8 MB file). Later reads are about 0.12–0.15 CPU s, at most one a minute and only after a listing. The layer holds about 100 MB.
 
 Retrospective: pending, at the initiative's end.
