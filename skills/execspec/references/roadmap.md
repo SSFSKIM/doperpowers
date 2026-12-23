@@ -7,7 +7,8 @@ with the root objective in `Purpose`, representative evidence in `Acceptance`,
 and a `## Roadmap` where a settled spec has its design.
 
 Keep the roadmap light enough to read whole; put detailed records (attempts,
-results, rejections, measurements, reasoning) in linked ledgers under
+results, rejections, measurements, reasoning, engineering opportunities for the
+root goal) in linked ledgers under
 `docs/doperpowers/ledgers/`, split however fits the work. Binding architecture
 keeps a `## Design` section (or links to its spec); items whose design settles
 can graduate into their own spec or `doperpowers:decomposing`. When parallel
