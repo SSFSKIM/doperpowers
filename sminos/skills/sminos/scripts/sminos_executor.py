@@ -37,6 +37,14 @@ from a client, so no client can hold it up. It exits when `daemon run` goes
   written. If the caller goes (its connection ends) the child ends at
   once, as today's process ends when its hook's timeout kills it.
 
+**Served listings** (`list`, `who`, `registry -`): the executor keeps the
+member layer (`Layer`: every project's log folded into rows, read on from
+its cursors), which each child inherits with the fork. The child draws every
+project's view from it (sminos.VIEW_SERVED) after a stat of the project's
+files, under no_reconcile: fresh against every write completed before the
+call, at the cost of what was written since and not of the logs whole
+(#934).
+
 **Served say** (the latency path): in a child, sminos.SERVED holds a
 `Served`, which asks `daemon run` (`daemon/query.sock`, `Queries` on its
 loop) for what today's say reads from the whole fleet or the whole log:
@@ -53,7 +61,8 @@ loop) for what today's say reads from the whole fleet or the whole log:
   another tier, an org-wide name — is "today": the child runs today's
   resolution itself, so a refusal is worded and coded as today's, and a
   name the projection has not seen can only send the call down today's
-  path;
+  path. Before that the child looks by today's tiers over its own layer
+  (`Served.here`), which answers a sender in channels;
 - `deliver(dest, member, event)`: the recipient's delivery pass, run by
   the daemon's workers (sminos_loop.Deliveries) as the sender's own call
   runs it (`due`, no pacing) from the member layer's index, the child
@@ -74,6 +83,7 @@ import collections
 import ctypes
 import ctypes.util
 import errno
+import gc
 import hashlib
 import io
 import json
@@ -100,6 +110,9 @@ RESOLVE_WAIT = 2.0       # a resolution's answer: past it, today's resolution in
 RECENT = 10.0            # a pass's result kept this long for the call whose event it decided
 DELIVER_WAIT = 10.0      # a delivery's answer: today's push waits its inbox 5 s, behind a pass that may have too
 REWARM_IDLE = 1.0        # the executor warms its caches again once quiet this long after serving
+LAYER_EVERY = 60.0       # the member layer read on again at most this often, and only after a call drew from it
+LAYER_STEP = 0.005       # CPU seconds of a warm-up of it between two looks at the socket
+LAYER_FILES = 16         # writer files looked at between two looks at that clock
 LINE_MAX = 1 << 20
 SAME_PYTHON = ("PYTHONPATH", "PYTHONHOME", "PYTHONSAFEPATH", "PYTHONSTARTUP", "PYTHONNOUSERSITE",
                "PYTHONUSERBASE", "PYTHONPLATLIBDIR", "PYTHONWARNINGS", "PYTHONDEVMODE", "PYTHONUTF8",
@@ -108,7 +121,7 @@ SIBLINGS = ("sminos_threads", "sminos_records", "sminos_audience", "sminos_chann
             "sminos_holder_deliveries", "sminos_outcomes", "sminos_policy", "sminos_rl10", "sminos_visibility",
             "sminos_wake", "sminos_release", "sminos_subagents", "sminos_jobs", "sminos_control", "sminos_doors",
             "sminos_words", "sminos_marks", "sminos_codes", "sminos_owed", "sminos_task_files", "sminos_task_links",
-            "sminos_fork", "sminos_chart")
+            "sminos_fork", "sminos_chart", "sminos_members", "sminos_registry", "sminos_spawned")
 
 IMPORT_ENV = {}          # each variable sminos read while the executor imported it: its value then (None: unset)
 STATUS = "executor.json"
@@ -329,12 +342,148 @@ def unsafe_loaded():
     return sorted(m for m in FORK_UNSAFE if m in sys.modules)
 
 
+class Layer:
+    """The member layer (sminos_members.Logs) the executor keeps for its
+    children: every project's log folded into rows once, and read on from
+    its cursors since. A fork inherits it, so a child's listing costs what
+    was written since and not the logs whole.
+
+    The executor reads it in steps (`step`): at its start, then again once
+    a child said it drew a view (`told`, a pipe) and LAYER_EVERY has
+    passed; its socket is looked at between two steps, so no call waits for
+    a warm-up. A machine nobody lists on pays the start's read alone.
+    Between two steps the layer is whole for the files it has read
+    (Logs.sync_steps), so a child forked there reads the rest itself.
+
+    A child draws with `served` (sminos.VIEW_SERVED): the project's files
+    read by stat key now — fresh against every write completed before the
+    call (E7), whatever the executor had read — then view_of's own rule
+    (Members.drawn) over this child's own read of the seats, the engine's
+    records and the transcripts. What cannot be read, and any error here,
+    is view_of's own read of the files."""
+
+    def __init__(self, sminos):
+        self.sminos = sminos
+        self.logs = self.members = self.steps = None
+        self.owed, self.at = True, 0.0   # a warm-up owed, not before (monotonic)
+        self.figures = {"ready": False, "warmups": 0, "warmMs": 0.0}
+        self.spent = 0.0
+        self.drew = False                # a child's: it told the executor
+        self.told, self._tell = os.pipe()
+        os.set_blocking(self.told, False)
+        os.set_blocking(self._tell, False)
+        try:
+            M = sminos.sibling_module("sminos_members")
+            self.logs = M.Logs(partial=True)
+            self.members = M.Members(self.logs)
+        except Exception as e:  # noqa: BLE001 — a child reads the files itself
+            self.lost(e)
+
+    # ------------------------------------------------ the executor's
+
+    def lost(self, e):
+        self.sminos.daemon_log("executor: the member layer is dropped (each listing reads the logs itself): %r" % (e,))
+        self.logs = self.members = self.steps = None
+        self.figures["ready"] = False
+
+    def wait(self):
+        """Seconds until there is a step to run (0: now), None while none is owed."""
+        if self.logs is None or not (self.steps or self.owed):
+            return None
+        return 0.0 if self.steps else max(0.0, self.at - time.monotonic())
+
+    def hear(self):
+        """A child drew from it."""
+        try:
+            while os.read(self.told, 4096):
+                self.owed = True
+        except OSError:
+            pass
+
+    def step(self):
+        """LAYER_STEP of the warm-up under way, or of a new one; whether it ended."""
+        if self.steps is None:
+            self.steps, self.owed, self.spent = self._steps(), False, 0.0
+        began = time.process_time()
+        try:
+            while time.process_time() - began < LAYER_STEP:
+                if next(self.steps, self) is self:
+                    self.steps = None
+                    break
+        except Exception as e:  # noqa: BLE001
+            self.lost(e)
+            return True
+        self.spent += time.process_time() - began
+        if self.steps is not None:
+            return False
+        self.at = time.monotonic() + LAYER_EVERY
+        self.figures.update(ready=True, warmups=self.figures["warmups"] + 1, warmMs=round(self.spent * 1000, 1))
+        return True
+
+    def _steps(self):
+        S = self.sminos
+        S.forget_caches()
+        homes = [os.path.abspath(p.home) for p in S.known_logs() if not S.is_channel_id(p.id)]
+        yield
+        for home in dict.fromkeys(homes + sorted(self.logs.projects)):
+            yield from self.logs.sync_steps(home, LAYER_FILES)
+            yield
+        # What a row reads beside the log and keeps by its file's stat key past forget_caches: the transcripts'
+        # index, launch directories, records, titles.
+        S.transcripts_now()
+        yield
+        for s in S.seats():
+            S.seat_cwd(s)
+            yield
+        for rec in S.peer_records():
+            if isinstance(rec.get("sessionId"), str) and S.UUID_RE.fullmatch(rec["sessionId"]):
+                S.launch_cwd(rec["sessionId"], fallback=str(rec.get("cwd") or ""))
+                yield
+        for p in list(self.logs.projects.values()):
+            for sid, r in list(p.info.items()):
+                if not (r["latest"] and r["latest"]["kind"] == "joined" and S.UUID_RE.fullmatch(sid)
+                        and S.is_self(str((r["joined"] or {}).get("machine") or ""), sid)):
+                    continue
+                S.session_record(sid)
+                if not r["in_charge"]:
+                    S.transcript_title(sid)
+                yield
+        S.forget_caches()
+
+    # ------------------------------------------------ a child's
+
+    def enter(self):
+        """In a forked child, before its verb: its collector passes over what it inherited, whose pages stay
+        shared, and its views come from here."""
+        gc.freeze()
+        if self.logs is not None:
+            self.sminos.VIEW_SERVED[:] = [self.served]
+
+    def served(self, project, titles):
+        S = self.sminos
+        if S.is_channel_id(project.id):
+            return None
+        if not self.drew:
+            self.drew = True
+            try:
+                os.write(self._tell, b".")
+            except OSError:
+                pass   # full: it is owed already
+        try:
+            return self.members.drawn(project, S.seats(), titles) if self.logs.sync(project) else None
+        except Exception as e:  # noqa: BLE001 — view_of reads the files itself
+            S.daemon_log("a served view of %s failed, its log read whole: %r" % (project.id, e))
+            return None
+
+
 def serve(pipe_fd):
     sminos = _import_spied()
     sminos._PARSER[:] = [sminos.build_parser()]
     home = os.path.abspath(sminos.root())
     figures = {"started": time.time(), "warmMs": _warm(sminos), "warmups": 1, "accepted": 0}
     own = _digest(os.path.dirname(os.path.realpath(__file__)))
+    layer = Layer(sminos)
+    figures["layer"] = layer.figures
     figures["unsafe"] = unsafe_loaded()
     _status(home, figures)
     if figures["unsafe"]:
@@ -345,21 +494,28 @@ def serve(pipe_fd):
     listener = bind(sock_path(home, thin.SOCKET))
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # children reaped by the kernel; a child sets it back first
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
-    served_since = 0
+    served_since, served_at = 0, 0.0
     try:
         while True:
+            quiet = served_at + REWARM_IDLE - time.monotonic() if served_since else None
+            waits = [max(0.0, x) for x in (quiet, layer.wait()) if x is not None]
             try:
-                ready, _, _ = select.select([listener, pipe_fd], [], [], REWARM_IDLE if served_since else None)
+                ready, _, _ = select.select([listener, pipe_fd, layer.told], [], [], min(waits) if waits else None)
             except InterruptedError:
                 continue
             if pipe_fd in ready:
                 return   # daemon run is gone
-            if not ready:
-                figures["warmMs"] = _warm(sminos)
-                figures["warmups"] += 1
+            if layer.told in ready:
+                layer.hear()
+            if listener not in ready:
+                if served_since and time.monotonic() - served_at >= REWARM_IDLE:
+                    figures["warmMs"] = _warm(sminos)
+                    figures["warmups"] += 1
+                    served_since = 0
+                elif layer.wait() != 0.0 or not layer.step():
+                    continue
                 figures["unsafe"] = unsafe_loaded()
                 _status(home, figures)
-                served_since = 0
                 if figures["unsafe"]:
                     return
                 continue
@@ -379,12 +535,12 @@ def serve(pipe_fd):
                     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
                     signal.signal(signal.SIGTERM, signal.SIG_DFL)
                     signal.signal(signal.SIGINT, signal.default_int_handler)
-                    code = _child(sminos, conn, home, own)
+                    code = _child(sminos, conn, home, own, layer)
                 except BaseException:  # noqa: BLE001
                     code = 70
                 os._exit(code)
             conn.close()
-            served_since += 1
+            served_since, served_at = served_since + 1, time.monotonic()
             figures["accepted"] += 1
     finally:
         try:
@@ -492,7 +648,7 @@ def refusal(req, home, peer_uid, peer_pid, scripts_ok):
     return ""
 
 
-def _child(sminos, conn, home, own):
+def _child(sminos, conn, home, own, layer):
     """One call (the module docstring); the process's exit status."""
     try:
         uid, ppid_ = peer(conn)
@@ -525,6 +681,7 @@ def _child(sminos, conn, home, own):
     conn.settimeout(None)
     threading.Thread(target=_watch, args=(conn, os.getpid()), name="caller", daemon=True).start()
     _context(sminos, req, fds, ppid_)
+    layer.enter()
     code = _run(sminos, req["argv"])
     try:
         _send(conn, {"t": "exit", "code": code})
@@ -744,17 +901,17 @@ class Served:
         return False
 
     def resolve(self, sminos, project, t, sid):
-        """(Project, Member) one tag reaches, or None for today's code."""
+        """(Project, Member) one tag reaches, or None for today's code: the
+        daemon's answer, else this child's own look (here)."""
         if not t.get("name"):
             return None
         if not t.get("project") and project is None and not t.get("short"):
-            return None   # a bare name from no project: every project's aliases (today's code)
+            return self.here(sminos, project, t)   # a bare name from no project: every project's aliases
         msg = {"t": "resolve", "sid": sid, "name": t["name"], "q": t.get("project") or "",
                "short": t.get("short") or "", "home": pack(project) if project is not None else None}
         got = self._ask(msg, RESOLVE_WAIT)
         if got is None or got.get("t") != "one":
-            self.stats["today"] += 1
-            return None
+            return self.here(sminos, project, t)
         try:
             p = unpack(sminos.Project, got["project"])
             m = unpack(sminos.Member, got["member"])
@@ -763,6 +920,26 @@ class Served:
         self.rows[(p.id, m.session)] = m
         self.stats["one"] += 1
         return p, m
+
+    def here(self, sminos, project, t):
+        """What the daemon does not answer (a sender in channels, whose
+        channels' rosters are looked up too; a name only an earlier alias
+        answers to), by today's tiers over the views this child draws from
+        the executor's layer (Layer.served: fresh, the log as it stands).
+        One member, or None: any refusal, and a session no log holds yet,
+        is today's code, which reconciles, then words it."""
+        if sminos.VIEW_SERVED:
+            with sminos.no_reconcile(), sminos.unworded():
+                try:
+                    p, m = sminos._resolve_tag(project, t)
+                except SystemExit:
+                    pass
+                else:
+                    self.rows[(p.id, m.session)] = m
+                    self.stats["here"] += 1
+                    return p, m
+        self.stats["today"] += 1
+        return None
 
     def row(self, project, session):
         return self.rows.get((project.id, session))

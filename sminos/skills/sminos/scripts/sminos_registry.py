@@ -175,7 +175,9 @@ def subagents_argv(include_all=False, member=""):
 
 
 def run(argv, words=(), footer=True):
-    a = sminos.build_parser().parse_args(argv)
+    if not sminos._PARSER:
+        sminos._PARSER.append(sminos.build_parser())
+    a = sminos._PARSER[0].parse_args(argv)
     if words:
         a.words = list(words)
     a.footer = footer   # False: the subagent view follows, opening with the self line list would end with
