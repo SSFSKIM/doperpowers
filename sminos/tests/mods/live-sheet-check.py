@@ -30,7 +30,9 @@ passed.
 Cases (M3's): many, revise, withdraw, two-surfaces, secret, fork (one
 terminal session asks, revises, withdraws; a subagent's acts; the door;
 the refused references; its copies by --fork-session and /branch, and what
-each copy's first context says), then no-surface, ssh-reach (C6.4: under SSH a
+each copy's first context says), then no-surface, default (with no setting
+given a session has today's tool and no record though the stand-in is alive;
+no model call), ssh-reach (C6.4: under SSH a
 version-2 stand-in that names the session's project is the sheet, one that
 names another is today's tool, each for its reason; no model call) and nested
 (sessions of their own). `many` comes first whatever is asked: the cases after it act on
@@ -62,7 +64,17 @@ none: a start the engine did not make a background worker waits for no move's
 row because a record is near, and /fork keeps C8's bounded wait; it prints each
 run's time, the SessionStart's source and the probes seen, then the
 environment each kind of new session starts with (the spare and both moves'
-successors among them). The question sheet's C9 (plan
+successors among them). The starts the flip lost a question at (sminos 1.132.1), with no model call: a scripted model
+(scripted_model.py) answers their sessions, makes the tool calls and keeps what the engine offers a model. today-move: a
+session on today's tool with a question open, moved by ← and by `/background` while a surface is alive: its successor
+keeps today's tool and the question, whose answer from outside reaches its conversation, and a later start of the
+successor under the sheet imports it. resume-inside: a `/resume` typed in a running process, for which the engine raises
+no session.start: a process on today's tool that resumes a session whose sheet holds an answer given meanwhile takes the
+sheet in place and delivers it; one on the sheet that resumes a moved conversation's predecessor takes today's tool in
+place, and back in its own session the sheet again. A resumed conversation is offered the question tool as it recorded
+it, not as it stands registered (measured on 2.1.355), so the tool answers a call in either form: resume-form resumes
+under the sheet a session that asked through today's tool and one that never asked, prints the form each is offered, and
+calls in both forms. The question sheet's C9 (plan
 docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md, M2): html-preview, in a session of its own: the model,
 told what three options' previews are (two small HTML documents, one Markdown) and not how the tool marks them, writes
 `previewFormat: "html"` on the two; the record keeps it there and nowhere else, `show` marks the two `(HTML
@@ -118,6 +130,8 @@ import urllib.request
 import uuid
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import scripted_model as SM  # noqa: E402 — the module beside this file
 _spec = importlib.util.spec_from_file_location("live_bridge_check", os.path.join(HERE, "live-bridge-check.py"))
 LB = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(LB)
@@ -135,8 +149,8 @@ GUARDED = "ghp_" + uuid.uuid4().hex + uuid.uuid4().hex[:4]
 DOOR_S = 1.0          # M3's At its end: a `put` to a live session prints its verdict within a second
 DELIVERY = ("rendering", "subset", "note", "dismiss", "compaction", "both", "subagent", "agent-open", "stopped")
 FIRST = ("many", "revise", "withdraw", "two-surfaces", "secret", "fork")      # the cases of the first session
-CASES = FIRST + ("import", "no-surface", "ssh-reach", "nested") + DELIVERY + ("max-send", "move", "spare", "prestart",
-                                                                             "fork-near", "html-preview", "video")
+CASES = FIRST + ("import", "no-surface", "default", "ssh-reach", "nested") + DELIVERY + ("max-send", "move", "spare", "prestart",
+                                                                             "fork-near", "today-move", "resume-inside", "resume-form", "html-preview", "video")
 # html-preview's spend guard (C9's V16: Track H's share of the owner's cap). US$ per million tokens, as input, output,
 # cache read and cache write, for each Haiku the gateway may name: list prices for prompts up to 100K tokens, a cache
 # write at the hour's rate (twice the input's), so a count errs high. A message whose model is none of these has a
@@ -216,12 +230,13 @@ if deny:
 """ % json.dumps(HOOK_DENIAL)
 # A model endpoint nothing listens on: a case that must spend nothing points its sessions here, so no request is answered.
 NO_MODEL = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_AUTH_TOKEN": "no-model"}
-NO_MODEL_CASES = ("ssh-reach", "spare", "prestart", "fork-near")
+NO_MODEL_CASES = ("default", "ssh-reach", "spare", "prestart", "fork-near", "today-move", "resume-inside", "resume-form")
 FORK_NEAR_RUNS = 3        # each form's runs, with a record near and without
 FORK_NEAR_SLACK_S = 1.0   # C7's bound: a start with a record near takes no longer than the control's median and this
 FORK_NEAR_WAIT_S = 3.0    # /fork's: C8's bounded wait for a move's row (MOVE_WAIT_MS), which it keeps (C7's ruling)
 STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+)Z ")             # a debug log line's time
 CHOICE = re.compile(r"sheet: (?:sheet|today|none)(?: \((?:terminal|maws)\))?: ")   # the start choice's line
+UNREGISTERED = re.compile(r"(?:sheet|ask): the tool is not registered: ")   # sheet.tsx's and ask.tsx's failed registration
 SOURCE_SEEN = re.compile(r"SessionStart:(startup|resume|fork|clear)\b")     # the engine naming a classic SessionStart's source
 SETTLED = re.compile(r"hooks module (.+?) (session\.start|classic\.SessionStart) settled in ([0-9.]+)ms")
 CLAUDE_VAR = re.compile(r"(?:^|\s)(CLAUDE_(?:CODE|BG)_[A-Z0-9_]+)=(\S*)")     # in `ps eww`'s environment
@@ -1071,6 +1086,8 @@ class Sheet(LB.Live):
             self.case_max_send()
         if self.wants("no-surface"):
             self.case_no_surface()
+        if self.wants("default"):
+            self.case_default()
         if self.wants("ssh-reach"):
             self.case_ssh_reach()
         if self.wants("nested"):
@@ -1083,6 +1100,12 @@ class Sheet(LB.Live):
             self.case_prestart()
         if self.wants("fork-near"):
             self.case_fork_near()
+        if self.wants("today-move"):
+            self.case_today_move()
+        if self.wants("resume-inside"):
+            self.case_resume_inside()
+        if self.wants("resume-form"):
+            self.case_resume_form()
         if self.wants("html-preview"):
             self.case_html_preview()
         if self.wants("video"):
@@ -1323,7 +1346,7 @@ class Sheet(LB.Live):
 
     def case_import(self):
         name = "legacy"
-        sid = self.open(name)
+        sid = self.open(name, env={"SMINOS_QUESTION_SHEET": "0"})
         self.say(name, "Use your AskUserQuestion tool twice, one call after the other, each with async true and one "
                        "question: first ask me which colour I prefer, Red or Blue; then ask me which fruit I prefer, "
                        "Apple or Pear. Then reply with only: asked.")
@@ -2273,7 +2296,7 @@ class Sheet(LB.Live):
 
     def case_no_surface(self):
         ssh = {"SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22"}
-        for label, env, up in (("setting off", {}, True), ("no registration", {"SMINOS_QUESTION_SHEET": "1"}, False),
+        for label, env, up in (("setting off", {"SMINOS_QUESTION_SHEET": "0"}, True), ("no registration", {"SMINOS_QUESTION_SHEET": "1"}, False),
                                ("SSH, a local surface only", dict(ssh, SMINOS_QUESTION_SHEET="1"), True)):
             if up != bool(self.surfaces_alive()):
                 self.surface_up() if up else self.surface_down()
@@ -2301,6 +2324,32 @@ class Sheet(LB.Live):
             self.close(name)
         if not self.surfaces_alive():
             self.surface_up()
+
+    def case_default(self):
+        """With no model call: a session opened with no setting given (the env file names none) has today's tool and no
+        record, though the stand-in is alive."""
+        if not self.surfaces_alive():
+            self.surface_up()
+        name = "default-%d" % len(self.results)
+        sid = self.open(name, env=NO_MODEL)
+        try:
+            line = wait_for("the choice's debug line", 60,
+                            lambda: next((l for l in self.debug(name).splitlines() if CHOICE.search(l)), None))
+            chose = line[CHOICE.search(line).start():]
+        except TimeoutError:
+            chose = None
+        try:
+            wait_for("the record", 3, lambda: self.has_record(sid))
+        except TimeoutError:
+            pass
+        # The choice is logged before the tool is registered, and a handler that fails to register it says so and goes
+        # on: such a line fails the case. The registered schema itself is not observed with no model (TECH-DEBT 73).
+        unregistered = [l for l in self.debug(name).splitlines() if UNREGISTERED.search(l)]
+        self.check("default: with no setting given, today's tool with a surface alive, no record, and no handler logged a "
+                   "failed registration",
+                   chose == "sheet: today: the setting is off" and not self.has_record(sid) and not unregistered,
+                   "choice %r; record %s; %s" % (chose, self.has_record(sid), [l[-160:] for l in unregistered[:2]]))
+        self.close(name)
 
     def cards_up(self, projects):
         """A version-2 stand-in (sheet_surface.py --v 2) naming `projects`, beside the local one."""
@@ -2511,8 +2560,8 @@ class Sheet(LB.Live):
 
         def holders(y=None):
             """The rows of X's transcripts (and Y's, once known) that deliver the key: a route's in a main
-            conversation, or the agent's send's row (a user row from this plugin as the coordinator) in that agent's
-            own transcript. Each line is parsed on its own: one being written is skipped, no other."""
+            conversation, or the agent's send's row (a user row, or a queued attachment, from this plugin as the
+            coordinator) in that agent's own transcript. Each line is parsed on its own: one being written is skipped, no other."""
             sids = (x,) if y is None else (x, y)
             out = ["main of %s" % "XY"[sid == y] for sid in sids if self.carrying(sid, key)]
             for sid in sids:
@@ -2527,9 +2576,14 @@ class Sheet(LB.Live):
                             r = json.loads(line)
                         except ValueError:
                             continue
-                        if isinstance(r, dict) and r.get("type") == "user" \
-                                and r.get("origin") == {"kind": "coordinator", "plugin": "sminos"} \
-                                and any(key in b[0] for b in blocks(text_of((r.get("message") or {}).get("content")))):
+                        if not isinstance(r, dict):
+                            continue
+                        a = r.get("attachment") if r.get("type") == "attachment" else None
+                        a = a if isinstance(a, dict) and a.get("type") == "queued_command" else None
+                        origin, said = (a.get("origin"), a.get("prompt")) if a else \
+                            (r.get("origin"), (r.get("message") or {}).get("content")) if r.get("type") == "user" else (None, None)
+                        if origin == {"kind": "coordinator", "plugin": "sminos"} \
+                                and any(key in b[0] for b in blocks(text_of(said))):
                             out.append("agent in %s" % "XY"[sid == y])
                             break
             return sorted(set(out))
@@ -2818,6 +2872,219 @@ class Sheet(LB.Live):
                            ["%.2f" % t if t is not None else "unmeasured" for t in near],
                            ["%.2f" % t if t is not None else "unmeasured" for t in control],
                            "" if measured else "; %s" % [g.get("note") for g in runs[form][True] + runs[form][False] if g.get("note")]))
+
+    # -- the starts the flip lost a question at (sminos 1.132.1)
+
+    def scripted(self):
+        """A scripted model whose prompts `RUN-today`, `RUN-sheet` call the question tool in today's form and in the
+        sheet's, and the environment of a session it answers, whose background workers write their debug logs."""
+        described = lambda *labels: [{"label": l, "description": l} for l in labels]
+        model = SM.ScriptedModel({
+            "today": [{"name": SHEET_TOOL, "input": {"questions": [
+                {"question": "Which colour?", "header": "Colour", "options": described("Red", "Blue"), "multiSelect": False}]}}],
+            "sheet": [{"name": SHEET_TOOL, "input": {"ask": [
+                {"question": "Which fruit?", "header": "Fruit", "options": described("Apple", "Pear")}]}}]})
+        return model, dict(model.env, SMINOS_QUESTION_SHEET="1", CLAUDE_CODE_DEBUG_LOGS_DIR=self.workers, DEBUG_SDK="1")
+
+    def surface_is(self, up):
+        if up != bool(self.surfaces_alive()):
+            self.surface_up() if up else self.surface_down()
+
+    def pending_asks(self, sid):
+        """Today's tool's questions the session's bridge holds open: (request, the first question)."""
+        try:
+            s, body = LB.request(os.path.join(self.smh, "bridge", sid + ".sock"), "GET", "/requests", timeout=5)
+        except OSError:
+            return []
+        return [(p.get("request"), (((p.get("input") or {}).get("questions") or [{}])[0]).get("question"))
+                for p in (body or {}).get("pending") or [] if s == 200 and p.get("tool") == SHEET_TOOL]
+
+    def turn(self, model, name, sid, text):
+        """A prompt typed, and the last request it made of the scripted model once its turn is over."""
+        t0 = time.time()
+        self.say(name, text)
+        wait_for("%s's request for %r" % (name, text), 60, lambda: model.since(t0))
+        self.idle(sid, 60)
+        return model.since(t0)[-1]
+
+    def asks_by(self, body):
+        """The question tool a request offers the model: its input's fields, and whether the built-in is there whole."""
+        tool, own = SM.offered(body, SHEET_TOOL), SM.offered(body, "AskUserQuestion")
+        return (sorted(((tool or {}).get("input_schema") or {}).get("properties") or {}),
+                bool(own) and not own.get("defer_loading") and "Withdrawn in this session" not in own.get("description", ""))
+
+    def successor(self, x):
+        """The session X's transcript says the conversation moved to."""
+        return next((r.get("continuedInSessionId") for r in self.rows(x) if r.get("type") == "continued-in"), None)
+
+    def move_away(self, name, x, typed):
+        if typed:
+            self.keys_to(name, "-l", typed)
+            time.sleep(0.4)
+        self.keys_to(name, "Enter" if typed else "Left")
+        return wait_for("the continued-in row", 30, lambda: self.successor(x))
+
+    def case_today_move(self):
+        model, env = self.scripted()
+        try:
+            for i, (label, typed) in enumerate(MOVES):
+                name = "today-move-%d" % i
+                self.surface_is(False)
+                x = self.open(name, env=env)
+                self.turn(model, name, x, "RUN-today")
+                held = self.pending_asks(x)
+                self.check("today-move (%s): with no surface alive X asks through today's tool, its question open, no record" % label,
+                           [q for _, q in held] == ["Which colour?"] and not self.named(x), "%s; %s" % (held, self.named(x)))
+                self.surface_is(True)
+                t0 = time.time()
+                y = self.move_away(name, x, typed)
+                try:
+                    kept = wait_for("the question on Y's bridge", 30, lambda: self.pending_asks(y))
+                except TimeoutError:
+                    kept = []
+                chose = [l[CHOICE.search(l).start():] for l in self.copy_log(y, t0)[0].splitlines() if CHOICE.search(l)]
+                # What names Y under sheet/ is at most the evidence that its start chose today's tool (N13).
+                self.check("today-move (%s): a surface alive now, its successor keeps today's tool and the question, and has no "
+                           "record" % label,
+                           chose == ["sheet: today: a moved conversation's open questions are in today's tool"]
+                           and kept == held and self.named(y) in ([], [os.path.join(".today", y)]),
+                           "choice %s; open %s (X's %s); %s" % (chose, kept, held, self.named(y)))
+                if i == 0 and kept:
+                    code, out = LB.request(os.path.join(self.smh, "bridge", y + ".sock"), "POST", "/requests/%s/decision" % kept[0][0],
+                                           {"behavior": "allow", "updatedInput": {"answers": {"Which colour?": "Blue"}}, "by": "cli"})
+                    try:
+                        seen = wait_for("the answer in a request", 60, lambda: [
+                            b for b in model.since(t0) if '=\\"Blue\\"' in json.dumps(b["messages"])])
+                    except TimeoutError:
+                        seen = []
+                    self.check("today-move (%s): answered from outside, the answer reaches Y's conversation" % label,
+                               code == 200 and seen, "the bridge %s %s; %d requests since the move" % (code, out, len(model.since(t0))))
+                elif kept:
+                    # Y's transcript is written with the conversation at its first turn; then its worker ends.
+                    self.prompt_to(y, "Go on.")
+                    try:
+                        wait_for("Y's transcript", 60, lambda: self.today_calls(y))
+                        self.idle(y, 60)
+                    except TimeoutError:
+                        pass
+                self.end_move(name, y)
+                if i == 0:
+                    continue
+                wait_for("Y's worker gone", 30, lambda: y not in [s for _, s in self.presences()])
+                again = self.open("today-move-y", args=["--resume", y], env=env)
+                try:
+                    moved = wait_for("the import", 30, lambda: self.imported(again))
+                except TimeoutError:
+                    moved = self.imported(again)
+                self.check("today-move (%s): Y resumed under the sheet has the question on it, once" % label,
+                           again == y and [q for _, q, _, _ in moved or []] == ["Which colour?"]
+                           and [u for _, _, u, _ in moved or []] == [held[0][0]], "resumed %s; imported %s" % (again, moved))
+                self.close("today-move-y")
+        finally:
+            model.close()
+            self.surface_is(True)
+
+    def case_resume_form(self):
+        """A plain `claude --resume`, under the sheet, of a session that ran on today's tool, one that had asked and one
+        that never did: which form of the question tool its requests offer the model, which the check prints and does
+        not judge, and a call in each form put on the sheet."""
+        model, env = self.scripted()
+        try:
+            for label, prompt in (("had asked", "RUN-today"), ("never asked", "One.")):
+                name = "form-" + label.split()[0]
+                self.surface_is(False)
+                sid = self.open(name, env=env)
+                self.turn(model, name, sid, prompt)
+                self.close(name)
+                self.surface_is(True)
+                again = self.open(name + "-again", args=["--resume", sid], env=env)
+                offered = self.asks_by(self.turn(model, name + "-again", again, "Two."))
+                known = {u for u, _, _ in self.calls(sid, ids=True)}
+                for text in ("RUN-today", "RUN-sheet"):
+                    self.turn(model, name + "-again", again, text)
+                got = [(sorted(i), r) for u, i, r in self.calls(sid, ids=True) if u not in known]
+                chose = [l[CHOICE.search(l).start():][:120] for l in self.debug(name + "-again").splitlines() if CHOICE.search(l)]
+                self.note("resume-form (%s)" % label, "choice %s; offered %s, the built-in whole %s" % (chose, offered[0], offered[1]))
+                asked = [q["question"] for q in (self.read_state(sid) or {}).get("questions") or []]
+                first = ["Which colour?"] if label == "had asked" else []       # the one asked before, moved onto the sheet
+                self.check("resume-form (%s): under the sheet a call in today's form and one in the sheet's are both put on "
+                           "it, the first told so" % label,
+                           asked == first + ["Which colour?", "Which fruit?"] and len(got) == 2
+                           and all(re.match(r"Added q\d+\.", r) for _, r in got) and "now go on the question sheet" in got[0][1]
+                           and "now go on the question sheet" not in got[1][1],
+                           "choice %s; on the sheet %s; answered %s" % (chose, asked, got))
+                self.close(name + "-again")
+        finally:
+            model.close()
+
+    def resume_in(self, name, target):
+        """`/resume <id>` typed in a running session: the lines its debug log gained, once the process holds the target."""
+        pid, t0 = self.panes[name][0], time.time()
+        self.say(name, "/resume " + target)
+        wait_for("%s's process to hold %s" % (name, target[:8]), 30, lambda: self.session_of(pid) == target)
+        self.panes[name] = (pid, target)
+        wait_for("%s's bridge" % name, 30, lambda: self.ping(target))
+        return lambda: "\n".join(l for l in self.debug(name).splitlines() if (stamp_of(l) or 0) >= t0)
+
+    def case_resume_inside(self):
+        model, env = self.scripted()
+        try:
+            # A: a question on its sheet, answered while the session is stopped, so the answer is queued.
+            self.surface_is(True)
+            a = self.open("inside-a", env=env)
+            self.turn(model, "inside-a", a, "RUN-sheet")
+            self.close("inside-a")
+            r = self.cli("sheet", "answer", "--session", a, "q1", "--pick", "Pear")
+            self.surface_is(False)
+            p0 = self.open("inside-p", env=env)
+            before = self.asks_by(self.turn(model, "inside-p", p0, "One."))
+            since = self.resume_in("inside-p", a)
+            try:       # an answer owed across a stop leaves with the next message
+                wait_for("the start's drain", 30, lambda: "q1" in ((self.read_state(a) or {}).get("closed") or {}))
+            except TimeoutError:
+                pass
+            self.idle(a, 60)
+            after = self.turn(model, "inside-p", a, "Two.")
+            st = self.read_state(a) or {}
+            self.check("resume-inside: a process on today's tool that resumes a session whose sheet holds a queued answer "
+                       "delivers it, and offers the sheet's tool from then on, the engine raising no session.start",
+                       r.returncode == 0 and before[0] == ["async", "questions"] and self.asks_by(after) == (["ask", "withdraw"], False)
+                       and "q1" in (st.get("closed") or {}) and not st.get("pending")
+                       and json.dumps(after["messages"]).count("[sheet v1] The human answered questions on your sheet.") == 1
+                       and "session.start: raised" not in since(),
+                       "before %s, after %s; closed %s, pending %s; the log's %s" % (
+                           before, self.asks_by(after), st.get("closed"), st.get("pending"),
+                           [l[-200:] for l in since().splitlines() if "sheet: " in l or "session.start: raised" in l][:6]))
+            self.close("inside-p")
+            # X: on the sheet with a question open, moved to Y, which adopts its record; X is then a predecessor.
+            self.surface_is(True)
+            x = self.open("inside-x", env=env)
+            self.turn(model, "inside-x", x, "RUN-sheet")
+            y = self.move_away("inside-x", x, None)
+            wait_for("Y keeping X's record", 30, lambda: self.keeper(x) == y)
+            self.end_move("inside-x", y)
+            q0 = self.open("inside-q", env=env)
+            before = self.asks_by(self.turn(model, "inside-q", q0, "One."))
+            since = self.resume_in("inside-q", x)
+            after = self.asks_by(self.turn(model, "inside-q", x, "RUN-today"))
+            self.turn(model, "inside-q", x, "RUN-sheet")
+            held = self.pending_asks(x)
+            # What the request offers is not the check's: the engine sends the form the conversation recorded.
+            self.check("resume-inside: in a process on the sheet that resumes a moved conversation's predecessor today's "
+                       "tool answers a call in either form and asks; the record stays its successor's, untouched",
+                       before == (["ask", "withdraw"], False) and self.keeper(x) == y
+                       and sorted(q for _, q in held) == ["Which colour?", "Which fruit?"]
+                       and [q["id"] for q in (self.read_state(x) or {}).get("questions") or []] == ["q1"],
+                       "before %s, after %s; open %s; keeper %s; the log's %s" % (
+                           before, after, held, self.keeper(x), [l[-200:] for l in since().splitlines() if "sheet: " in l][:6]))
+            self.resume_in("inside-q", q0)
+            back = self.asks_by(self.turn(model, "inside-q", q0, "RUN-sheet"))
+            self.check("resume-inside: back in its own session the process is on the sheet again, and asks there",
+                       back == (["ask", "withdraw"], False) and [q["question"] for q in (self.read_state(q0) or {}).get("questions") or []] == ["Which fruit?"],
+                       "%s; %s" % (back, (self.read_state(q0) or {}).get("questions")))
+            self.close("inside-q")
+        finally:
+            model.close()
 
     def typed_row(self, name, sid, mark):
         """A prompt typed with no model: whether its user row reached the session's transcript, the turn that fails

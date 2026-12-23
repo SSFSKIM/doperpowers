@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a deferral pressed over a task that showed none (deferral null), which still has none: applied; `press` on the outcome and on the task's deferral",
+ "exit": 0,
+ "name": "press-defer",
+ "now": "2026-11-27T16:45:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c305\",\"act\":\"defer\",\"task\":\"t2\",\"revision\":1,\"text\":\"after the release\",\"until\":\"2099-12-10\",\"wake\":null,\"deferral\":null,\"press\":{\"at\":\"2026-11-27T16:07:30.250Z\"}}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c305\",\"act\":\"defer\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":1,\"state\":\"open\",\"outcome\":\"t2.1\",\"told\":\"next-start\"}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [],
+  "running": []
+ }
+}

@@ -14020,13 +14020,29 @@ def _maws_asked(text):
     return ask if isinstance(ask, str) and ask else None
 
 
+def sheet_form(inp):
+    """Whether an ask tool's input is of the question sheet's form (hooks/mods/sheet-model.tsx, isSheetCall). The
+    form does not say which tool answered: either answers a call of the other's (the result does)."""
+    return isinstance(inp, dict) and "questions" not in inp and ("ask" in inp or "withdraw" in inp)
+
+
+def _asked_of_sheet_form(inp, text):
+    """The questions the async ask took of a call of the sheet's form: the new entries, less those its result names
+    as not asked (sheet-model.tsx, fromSheet)."""
+    line = next((x for x in text.split("\n") if x.startswith("Not asked: ")), "")
+    refused = {int(n) for n in re.findall(r"(?:^Not asked: |\. )entry ([0-9]+), ", line)}
+    entries = inp.get("ask") if isinstance(inp.get("ask"), list) else []
+    return [q for i, q in enumerate(entries, 1) if isinstance(q, dict) and "id" not in q and i not in refused]
+
+
 def _ask_events(records):
     """(record index, event) for the async asks the records hold, in record
     order: a `question` for each tool_use of an ask tool called async (the
     plugin's with `async` not false, MAWS's with `blocking` false) whose paired
     tool_result is that tool's acceptance (for the plugin's, the result is
     what says: a call written before `async` defaulted to true has no key
-    whether it blocked or not), and an `answered` for each delivery
+    whether it blocked or not; a call of the sheet's form has the acceptance
+    with notes after it), and an `answered` for each delivery
     (the plugin's) or steer (MAWS's) of an answer. Each src is the call id;
     for MAWS's, the askId its acceptance and steer name, which is the call id
     unless the engine named no call to MAWS (then MAWS's request id). A
@@ -14051,10 +14067,12 @@ def _ask_events(records):
         text = _result_text(res.get("content")) if res is not None and res.get("is_error") is not True else None
         if text is None:
             continue
-        src = _maws_asked(text) if name == MAWS_ASK_TOOL else (call if text == ASYNC_RESULT else None)
+        converted = name in ASK_TOOLS and sheet_form(inp)
+        taken = text.startswith(ASYNC_RESULT + "\n") if converted else text == ASYNC_RESULT
+        src = _maws_asked(text) if name == MAWS_ASK_TOOL else (call if taken else None)
         if src is None:
             continue
-        questions = [q for q in inp.get("questions") or [] if isinstance(q, dict)]
+        questions = _asked_of_sheet_form(inp, text) if converted else [q for q in inp.get("questions") or [] if isinstance(q, dict)]
         out.append((i, {"kind": "question", "text": [str(q.get("question") or "") for q in questions],
                         "choices": [str(o.get("label") or "") for q in questions
                                     for o in q.get("options") or [] if isinstance(o, dict)], "src": src}))
@@ -24888,8 +24906,11 @@ def guide_text(session, launch, source="", title="", tools=False):
         ' cross-session ("@alias", "@project/short", "@channel/alias", "@project/<uuid>.<agent>", or array),'
         ' or broadcast ("@all", "@<channel-or-project>/all", "@here", "@org").'
         ' Reply to incoming peer frames with MessageAgent({ to: "<@tag>", message: "..." }).',
+        # When it fits is SPAWN_THREAD_USE too (hooks/mods/tools-schema.tsx), which most sessions are not shown.
         "  SpawnThread     (deferred) spawns a persistent agent thread on the machine of your choice (optional name,"
-        " host, cwd, channel, model, effort).",
+        " host, cwd, channel, model, effort). For an independent task that needs no report back to you, only"
+        " occasional coordination; or work that should go on after your task ends, run on another enrolled machine,"
+        " or carry on directly with your human partner.",
         "  AgentRegistry   (replaces ListAgents) lists threads, subagents, channels, or inspects"
         " `@<tag>`/`self` with copyable @ addresses.",
         "  ListEnv         (deferred) lists spawnable machines and environments.",

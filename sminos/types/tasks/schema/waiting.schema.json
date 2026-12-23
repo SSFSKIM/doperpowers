@@ -352,6 +352,25 @@
       ],
       "type": "string"
      },
+     "press": {
+      "oneOf": [
+       {
+        "additionalProperties": false,
+        "properties": {
+         "at": {
+          "$ref": "#/$defs/time"
+         }
+        },
+        "required": [
+         "at"
+        ],
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "retold": {
       "oneOf": [
        {
@@ -424,6 +443,7 @@
      "form",
      "deferred",
      "by",
+     "press",
      "target"
     ],
     "type": "object"

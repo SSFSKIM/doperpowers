@@ -476,6 +476,7 @@
       "act": {
        "enum": [
         "defer",
+        "undefer",
         "dismiss"
        ],
        "type": "string"

@@ -1,0 +1,49 @@
+[
+ {
+  "act": "done",
+  "key": "5eed0000-0000-4000-8000-00000000c300",
+  "outcome": "t2.1",
+  "revision": 1,
+  "state": "done",
+  "task": "t2",
+  "told": "next-start",
+  "v": 1,
+  "verdict": "applied"
+ },
+ {
+  "act": "done",
+  "key": "5eed0000-0000-4000-8000-00000000c300",
+  "reason": "key-reused",
+  "v": 1,
+  "verdict": "refused"
+ },
+ {
+  "act": "comment",
+  "key": "5eed0000-0000-4000-8000-00000000c321",
+  "v": 1,
+  "verdict": "not-kept"
+ },
+ {
+  "act": "dismiss",
+  "key": "5eed0000-0000-4000-8000-00000000c322",
+  "v": 1,
+  "verdict": "not-kept"
+ },
+ {
+  "act": "defer",
+  "key": "5eed0000-0000-4000-8000-00000000c080",
+  "outcome": "t2.1",
+  "revision": 1,
+  "state": "open",
+  "task": "t2",
+  "told": "next-start",
+  "v": 1,
+  "verdict": "applied"
+ },
+ {
+  "act": "tell",
+  "key": "5eed0000-0000-4000-8000-00000000c043",
+  "v": 1,
+  "verdict": "not-kept"
+ }
+]

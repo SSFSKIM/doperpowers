@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "kept"
+ ],
+ "covers": "a kept verdict that applied nothing (stale) is given like any other",
+ "exit": 0,
+ "name": "kept-a-refusal",
+ "now": "2026-11-27T16:50:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c123\",\"act\":\"dismiss\",\"task\":\"t1\",\"revision\":2,\"text\":\"\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c123\",\"act\":\"dismiss\",\"verdict\":\"stale\",\"task\":\"t1\",\"revision\":1,\"state\":\"open\"}\n",
+ "world": null
+}

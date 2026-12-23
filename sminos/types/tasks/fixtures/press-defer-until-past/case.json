@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a deferral to a day that was ahead when it was pressed and has come when it is applied: refused, until-past, the day judged by the step's date",
+ "exit": 0,
+ "name": "press-defer-until-past",
+ "now": "2026-11-27T16:45:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c309\",\"act\":\"defer\",\"task\":\"t2\",\"revision\":1,\"text\":\"\",\"until\":\"2026-11-27\",\"wake\":null,\"press\":{\"at\":\"2026-11-26T09:00:00.000Z\"}}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c309\",\"act\":\"defer\",\"verdict\":\"refused\",\"reason\":\"until-past\"}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [],
+  "running": []
+ }
+}
