@@ -86,17 +86,18 @@ with five parts every spec carries because downstream readers look for them:
    commands so the executor needs nothing else.
 
    Everything else in the spec aims at the purpose and the root goal it serves; an acceptance
-   instance (a scene, a workload, a brief) is representative evidence that they were reached.
-   When you set one, watch that the plan does not bend toward it: with another equally good
-   instance in its place, the design, phases and children should come out the same.
+   instance (a scene, a workload, a brief) is representative evidence that the purpose was
+   reached. When you set one, watch that the plan does not bend toward it: with another equally
+   good instance in its place, the design and what the phases and children together build should
+   come out the same, though which slice comes first may differ.
 
    For most features the checks show the behavior outright and nothing more is needed. A claim
    of quality or generality over an open-ended range (what agents can author with it, how a
    model behaves, how fast real work runs) needs more, because work converges on the cases it
    can see and does better there than elsewhere. Write the claim and its evidence apart
    ("agents can author narrated lessons across these subjects, shown by three made from briefs
-   the implementers had not seen"). Pick samples typical of the real range that would fail for
-   different reasons, and leave some to be drawn once the work is built: the spec says how
+   the implementers had not seen"). Pick samples that together represent the real range and
+   would fail for different reasons, and leave some to be drawn once the work is built: the spec says how
    those are chosen, not what they are, and what result settles the claim. A late sample that
    led to a fix becomes a regression test and a new one of the same difficulty replaces it,
    until that result is met; what still misses within it goes in `Outcomes`.
