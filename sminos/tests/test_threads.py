@@ -934,23 +934,34 @@ def types_link(uplink, sent):
     link.plane.bridges.answers.return_value = None
     link.frames, link.members_sent, link.members_unsent = {}, {}, set()
     link.serves_channels = False   # what a welcome that listed no channels leaves (CH1's M6)
-    link.feed = None               # the polling uplink's: no feed (the events spec's M4)
+    link.socks_held = None         # the bridges' sockets listed at the first ask (Link.socks)
     link.session_lane = LaneStub()
     return link
 
 
 class PlaneRead(Machine):
-    def test_the_planes_idle_read_sees_a_members_row_move_when_only_its_thread_record_changed(self):
-        import sminos_plane as plane
+    def test_the_feeds_rows_move_when_only_a_members_thread_record_changed(self):
+        """The projection (the uplink's own, standalone) computes a project's rows again when only a member's
+        thread record changed, and not while nothing moved."""
+        import fed_link
         sid, _ = self.session()
         self.reconcile()
-        pl = plane.Plane.__new__(plane.Plane)
-        pl.members, pl.live, pl.inputs_read = {self.p.id: {sid}}, {}, {}
-        [(_, inputs)] = pl.stale({self.p.id: self.p}, False)
-        pl.inputs_read[self.p.id] = inputs
-        self.assertEqual(pl.stale({self.p.id: self.p}, False), [], "nothing moved")
+        feed = fed_link.feed()
+        self.addCleanup(feed.close)
+        local = feed.source
+
+        def computed():
+            fed_link.caught_up(feed)
+            got = []
+            real = local.producer._project
+            with mock.patch.object(local.producer, "_project", side_effect=lambda pid: got.append(pid) or real(pid)):
+                local.step()
+            feed.take()
+            return self.p.id in got
+        computed()
+        self.assertFalse(computed(), "nothing moved")
         threads.update(threads.stamp(sid), {"stopped": sminos.now()})
-        self.assertEqual([p.id for p, _ in pl.stale({self.p.id: self.p}, False)], [self.p.id])
+        self.assertTrue(computed())
 
 
 # ------------------------------------------------------------ M1's review: the journal's edges

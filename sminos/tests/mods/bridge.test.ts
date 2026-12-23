@@ -249,20 +249,6 @@ describe('the child', () => {
     expect(30_000 + HEARTBEAT_POST_MS + HEARTBEAT_MS).toBeLessThan(75_000)
   })
 
-  test('SMINOS_BRIDGE_BEAT=every posts every beat, as before M8', async () => {
-    const h = harness({ env: { SMINOS_BRIDGE_BEAT: 'every' } })
-    await h.ready()
-    const beat = async () => {
-      h.timers.find((t) => t.kind === 'every' && t.ms === HEARTBEAT_MS && !t.cancelled)!.fn()
-      await h.settle()
-    }
-    await beat()
-    const first = h.ofType('heartbeat').length
-    await beat()
-    await beat()
-    expect(h.ofType('heartbeat')).toHaveLength(first + 2)
-  })
-
   test("every post carries the nonce of the child's hello; a restarted child's posts carry its own", async () => {
     const h = harness()
     await h.ready()

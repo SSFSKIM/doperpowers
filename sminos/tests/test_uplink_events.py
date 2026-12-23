@@ -47,7 +47,7 @@ os.environ.update(HOME=os.path.join(BASE, "h"), SMINOS_HOME=os.path.join(BASE, "
                   MAWS_USER_DATA=os.path.join(BASE, "m"), DAEMON_HOST="testhost", SMINOS_DERIVE_EVERY="0",
                   CLAUDE_CODE_TMPDIR=os.path.join(BASE, "tmp"))
 for k in ("CLAUDE_CODE_SESSION_ID", "SMNS_INTERNAL", "DAEMON_HOME", "AGORA_HOME", "CLAUDE_CONFIG_DIR", "MAWS_LANE",
-          "SMINOS_RL10", "SMINOS_UPLINK_LOOP", "SMINOS_DAEMON_LOOP", "SMNS_MEMBER", "XDG_CONFIG_HOME"):
+          "SMINOS_RL10", "SMNS_MEMBER", "XDG_CONFIG_HOME"):
     os.environ.pop(k, None)
 os.makedirs(os.path.join(os.environ["HOME"], ".claude", "sessions"))
 os.makedirs(os.path.join(os.environ["SMINOS_HOME"], "daemon"), mode=0o700)
@@ -874,6 +874,44 @@ class Units(unittest.TestCase):
         with mock.patch.object(uplink.sminos, "write_json") as wrote:
             link.write_status()
         self.assertEqual(len(wrote.call_args_list), 1, "not one more wake 4 ms later for it")
+
+
+class BlindStandalone(unittest.TestCase):
+    """The review of M9: an uplink on a projection of its own (no provider at its start) whose kernel waiter was
+    refused runs on its pass alone; once one can be had, its feed ends (FeedLost), so its supervisor's restart
+    puts it on a real waiter. No `daemon run` is in this case's home."""
+
+    def test_a_standalone_feed_blind_at_its_start_ends_once_a_kernel_waiter_can_be_had(self):
+        import collections
+        import sminos_feed as feed_mod
+        import sminos_uplink as uplink
+        P = sminos_projection
+        hook = os.path.join(os.environ["SMINOS_HOME"], "daemon", P.INJECT_NO_WAITER)
+        open(hook, "a").close()
+        self.addCleanup(lambda: os.path.exists(hook) and os.unlink(hook))
+        with mock.patch.dict(os.environ, SMINOS_WAITER_INJECT="1"), mock.patch.object(P, "BLIND_EVERY", 0.3):
+            feed = feed_mod.Feed()
+            feed_mod.connect(feed, wait=0)
+        self.addCleanup(feed.close)
+        p = feed.source.p
+        self.assertEqual(feed.mode, "standalone")
+        self.assertTrue(p.blind, "its kernel waiter refused at its start")
+        link = uplink.Link.__new__(uplink.Link)
+        link.generation, link.figures, link.feed = 1, collections.Counter(), feed
+        link.take_feed = lambda: None
+        time.sleep(1.0)   # passes ran, still refused
+        self.assertFalse(p.recovered)
+        os.unlink(hook)
+        self.assertTrue(wait_for(lambda: p.recovered, 10, 0.05), "a pass found a kernel waiter can be had")
+        with self.assertRaises(uplink.FeedLost):
+            link.react()
+        feed.close()
+        again = feed_mod.Feed()   # the supervisor's restart: its feed chosen again
+        feed_mod.connect(again, wait=0)
+        self.addCleanup(again.close)
+        self.assertEqual(again.mode, "standalone")
+        self.assertIsNone(again.source.p.blind, "on a real waiter")
+        self.assertIsInstance(again.source.p.w, sminos_projection.waiter_mod.Waiter)
 
 
 class Window(Machine):

@@ -52,6 +52,7 @@ write_identity(SH, MACHINE, org=ORG)   # cut over: enrolled in ORG, its own proj
 
 daemon = sminos.daemon_module()
 uplink = sminos.sibling_module("sminos_uplink")
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 SLEEPERS = []
 PROCS = {}
 
@@ -299,13 +300,11 @@ class SharedRefresh(unittest.TestCase):
             sminos.transcripts_now()
 
 
-class HotLooksOnRl10(unittest.TestCase):
-    """The upload pass between scans (HubLog.writers with `live`): a machine's
-    history is hundreds of own writers of sessions long ended, and the pass
-    runs every UPLOAD_EVERY. It looks again only at the hot ones — a running
-    session's, the operator's, one that changed lately, one it holds nothing
-    of — and lists the log directory again only once it changed; the scan's
-    whole look sees the rest (2026-10-28: an idle uplink at 5–16 % of a core)."""
+class OwnWriterLooksOnRl10(unittest.TestCase):
+    """The upload's look at this machine's own writers (HubLog.writers with
+    `own`): every own writer file is looked at, read again only once it
+    changed, and the log directory listed again only once it changed
+    (own_paths)."""
 
     HOUR_AGO = time.time() - 3600
 
@@ -338,8 +337,8 @@ class HotLooksOnRl10(unittest.TestCase):
         """The log directory as it is after an hour of no file made or removed."""
         os.utime(self.log_dir, (self.HOUR_AGO, self.HOUR_AGO))
 
-    def looked(self, live):
-        """(what a hot look returns, the own writer files it looked at, whether it listed the directory)."""
+    def looked(self):
+        """(what a look returns, the own writer files it looked at, whether it listed the directory)."""
         real_stat, real_glob, real_listdir = os.stat, glob.glob, os.listdir
         stats, lists = [], []
 
@@ -358,7 +357,7 @@ class HotLooksOnRl10(unittest.TestCase):
             return real_listdir(path, *a, **k)
         with mock.patch.object(os, "stat", stat), mock.patch.object(glob, "glob", counted), \
                 mock.patch.object(os, "listdir", listdir):
-            got = self.hl.writers(own=True, live=live)
+            got = self.hl.writers(own=True)
         return got, sorted(stats), bool(lists)
 
     def unlistable(self):
@@ -375,38 +374,20 @@ class HotLooksOnRl10(unittest.TestCase):
     def name(self, sid):
         return "%s.%s.jsonl" % (MACHINE, sid)
 
-    def test_a_hot_look_passes_the_quiet_history_by(self):
-        running = self.sids[0]
-        recent = self.write("%s/%s" % (MACHINE, self.sids[1]), self.sids[1], 2)   # changed a moment ago
-        self.hl.writers(own=True)
-        got, stats, listed = self.looked({running})
-        self.assertEqual(stats, sorted([self.name(running), os.path.basename(recent), MACHINE + ".human.jsonl"]))
+    def test_a_look_sees_every_own_writers_append_without_listing_again(self):
+        quiet = self.sids[2]
+        self.write("%s/%s" % (MACHINE, quiet), quiet, 2)   # a writer quiet for an hour, appended to
+        self.still()
+        got, stats, listed = self.looked()
         self.assertFalse(listed, "an unchanged directory is not listed again")
-        self.assertEqual(len(got), len(self.sids) + 1, "every own writer is still in what it returns")
-        self.assertEqual(got["%s/%s" % (MACHINE, self.sids[1])][0], 2)
-
-    def test_what_a_hot_look_passes_by_the_whole_look_sees(self):
-        quiet, running = self.sids[2], self.sids[3]
-        self.write("%s/%s" % (MACHINE, quiet), quiet, 2)
-        self.write("%s/%s" % (MACHINE, running), running, 2)
-        self.still()
-        got, _, _ = self.looked({running})
-        self.assertEqual(got["%s/%s" % (MACHINE, running)][0], 2, "a running session's append: the next pass")
-        self.assertEqual(got["%s/%s" % (MACHINE, quiet)][0], 1, "a writer quiet for an hour waits for the scan")
-        self.assertEqual(self.hl.writers(own=True)["%s/%s" % (MACHINE, quiet)][0], 2, "the scan's whole look")
-
-    def test_a_session_that_stopped_stays_hot_for_its_last_events(self):
-        sid = self.sids[4]
-        self.looked({sid})
-        self.write("%s/%s" % (MACHINE, sid), sid, 2)   # the daemon's `retired`, after the process ended
-        self.still()
-        got, _, _ = self.looked(set())
-        self.assertEqual(got["%s/%s" % (MACHINE, sid)][0], 2)
+        self.assertEqual(len(got), len(self.sids) + 1, "every own writer is in what it returns")
+        self.assertIn(self.name(quiet), stats)
+        self.assertEqual(got["%s/%s" % (MACHINE, quiet)][0], 2, "its append is seen by the next look")
 
     def test_a_new_writer_is_listed_and_read(self):
         sid = str(uuid.uuid4())
         self.write("%s/%s" % (MACHINE, sid), sid, 1)
-        got, stats, listed = self.looked(set())
+        got, stats, listed = self.looked()
         self.assertTrue(listed, "a file made there moves the directory's mtime")
         self.assertIn(self.name(sid), stats)
         self.assertEqual(got["%s/%s" % (MACHINE, sid)][0], 1)
@@ -423,7 +404,7 @@ class HotLooksOnRl10(unittest.TestCase):
                                         "seq": 2, "kind": "say", "session": quiet, "to": [], "text": "x"}) + "\n")
         os.utime(path + ".tmp", (self.HOUR_AGO, self.HOUR_AGO))
         os.replace(path + ".tmp", path)
-        got, _, listed = self.looked(set())
+        got, _, listed = self.looked()
         self.assertTrue(listed)
         self.assertEqual(got["%s/%s" % (MACHINE, quiet)][0], 2)
 
@@ -433,11 +414,11 @@ class HotLooksOnRl10(unittest.TestCase):
         once the directory held still RACY before it."""
         now = time.time()
         os.utime(self.log_dir, (now, now))
-        self.looked(set())
+        self.looked()
         sid = str(uuid.uuid4())
         self.write("%s/%s" % (MACHINE, sid), sid, 1)
         os.utime(self.log_dir, (now, now))   # the same mtime: made within the same tick
-        got, _, listed = self.looked(set())
+        got, _, listed = self.looked()
         self.assertTrue(listed)
         self.assertIn("%s/%s" % (MACHINE, sid), got)
 
@@ -449,8 +430,8 @@ class HotLooksOnRl10(unittest.TestCase):
         self.write("%s/%s" % (MACHINE, sid), sid, 1)
         os.utime(self.log_dir, (self.HOUR_AGO - 60, self.HOUR_AGO - 60))   # moved since setUp's listing, and still
         with self.unlistable():
-            self.hl.writers(own=True, live=set())
-        got, _, listed = self.looked(set())
+            self.hl.writers(own=True)
+        got, _, listed = self.looked()
         self.assertTrue(listed, "listed again")
         self.assertEqual(len(got), len(self.sids) + 2, "every own writer, the new one too")
         self.assertIn("%s/%s" % (MACHINE, sid), got)
@@ -473,14 +454,15 @@ class HotLooksOnRl10(unittest.TestCase):
                 hl.archive, hl.listing = archive, None
                 want = [p for prefix_ in [prefix] + (["legacy."] if archive else [])
                         for p in glob.glob(os.path.join(glob.escape(d), glob.escape(prefix_) + "*.jsonl"))]
-                self.assertEqual(sorted(hl.own_paths()[0]), sorted(want), (machine, archive))
+                self.assertEqual(sorted(hl.own_paths()), sorted(want), (machine, archive))
 
 
 class QuietReads(unittest.TestCase):
-    """The session plane reads a project's members again at MEMBERS_EVERY
-    only once what that read draws on moved (Plane.stale): its log, the
-    seats, its members' engine and session records; every project when a
-    session came or went, and at MEMBERS_WHOLE."""
+    """The projection computes a project's rows (its members, as the uplink
+    publishes them) again only once what they draw on moved: its log, its
+    members' engine records; every project at a whole pass (the backstop).
+    The rows of a standalone feed, as the uplink's own projection keeps them
+    (sminos_feed.Local, Producer._project)."""
 
     def setUp(self):
         pid = str(uuid.uuid4())
@@ -488,20 +470,26 @@ class QuietReads(unittest.TestCase):
         self.project = sminos.known_project(pid)
         self.sid = live_session(self.root)
         quietly(daemon.tick_all)   # joins it
-        self.plane = sminos.sibling_module("sminos_plane").Plane(MACHINE, lambda: None)
-        self.addCleanup(self.plane.close)
-        self.projects = {pid: self.project}
-        self.plane.tick(self.projects)
-        self.assertIn(self.sid, self.plane.members[pid], "the first read: its live member")
+        self.feed = fed_link.feed()
+        self.addCleanup(self.feed.close)
+        self.local = self.feed.source
+        self.reads()
+        self.assertIn(self.sid, (self.feed.rows.get(pid) or {}).get("members", {}), "the first read: its live member")
 
     def reads(self, whole=False):
-        """How many projects the plane reads at its next look (MEMBERS_EVERY gone by; `whole`, MEMBERS_WHOLE too)."""
-        self.plane.next_scan = self.plane.next_members = 0.0
-        if whole:
-            self.plane.next_whole = 0.0
-        with mock.patch.object(self.plane, "refresh", wraps=self.plane.refresh) as refresh:
-            self.plane.tick(self.projects)
-        return refresh.call_count
+        """The projects whose rows the feed's next step computes, once what was written is noted (`whole`: the
+        backstop's pass)."""
+        fed_link.caught_up(self.feed)
+        computed = []
+        real = self.local.producer._project
+        with mock.patch.object(self.local.producer, "_project",
+                               side_effect=lambda pid: computed.append(pid) or real(pid)):
+            if whole:
+                self.local.backstop()
+            else:
+                self.local.step()
+        self.feed.take()
+        return computed.count(self.project.id)
 
     def test_an_unmoved_project_is_not_read_again(self):
         self.assertEqual(self.reads(), 0)
@@ -523,7 +511,7 @@ class QuietReads(unittest.TestCase):
         write(path, rec)
         self.assertEqual(self.reads(), 1)
 
-    def test_every_project_is_read_at_members_whole(self):
+    def test_every_project_is_read_at_the_backstop(self):
         self.assertEqual(self.reads(), 0)
         self.assertEqual(self.reads(whole=True), 1)
 
@@ -893,12 +881,13 @@ class QuietMirror(unittest.TestCase):
 
 
 class CheckoutsFromTheReadOnRl10(unittest.TestCase):
-    """Machine presence takes a project's checkouts from the plane's last
-    read of who joined it from here (Plane.here). The scan that draws them
-    comes before the plane's tick, so a draw at CHECKOUTS_EVERY can precede
-    the read that finds a session's new directory: they are drawn again once
-    the plane's read moved them, at the next scan — the checkouts posted, and
-    whether the project is held or followed."""
+    """Machine presence takes a project's checkouts from the feed's rows of
+    who joined it from here (Plane.here). A draw at CHECKOUTS_EVERY can
+    precede the rows that find a session's new directory: they are drawn
+    again once the rows moved them, at the next look — the checkouts posted,
+    and whether the project is held or followed."""
+
+    LOOK = 2.0   # s between two of the uplink's looks at the machine's presence (a react's)
 
     class Lane:
         def __init__(self):
@@ -919,7 +908,7 @@ class CheckoutsFromTheReadOnRl10(unittest.TestCase):
 
     def setUp(self):
         self.cred = {"machine": MACHINE, "org": ORG, "hub": "http://127.0.0.1:9"}
-        self.link = uplink.Link(self.cred, {}, transport=mock.Mock(number=1))
+        self.link = fed_link.link(self.cred, {})
         self.addCleanup(self.link.close)
         self.link.log_lane = self.Lane()
         self.sid = str(uuid.uuid4())
@@ -943,7 +932,7 @@ class CheckoutsFromTheReadOnRl10(unittest.TestCase):
         return pid, root, dirs
 
     def scan(self, pid, now, here):
-        """What the scan at `now` posts, the plane's last read having found `here` ({session: cwd})."""
+        """What the look at `now` posts, the feed's rows having found `here` ({session: cwd})."""
         self.link.plane.here[pid] = here
         self.link.machine_presence(now)
         return self.link.log_lane.take()
@@ -961,21 +950,21 @@ class CheckoutsFromTheReadOnRl10(unittest.TestCase):
         self.assertEqual(self.posted(self.scan(pid, now, {self.sid: w1})),
                          [("hello", False, None), ("session", False, [root, w1])])
         # The session moved to w2 and the daemon appended its `joined`; the
-        # deadline's scan comes before the plane read it.
+        # deadline's look comes before the feed's rows have it.
         self.assertEqual(self.scan(pid, now + uplink.CHECKOUTS_EVERY, {self.sid: w1}), [])
-        self.assertEqual(self.posted(self.scan(pid, now + uplink.CHECKOUTS_EVERY + uplink.SCAN_EVERY,
+        self.assertEqual(self.posted(self.scan(pid, now + uplink.CHECKOUTS_EVERY + self.LOOK,
                                                {self.sid: w2})),
-                         [("session", False, [root, w2])], "at the next scan, not at the next deadline")
-        self.assertEqual(self.scan(pid, now + uplink.CHECKOUTS_EVERY + 2 * uplink.SCAN_EVERY, {self.sid: w2}), [])
+                         [("session", False, [root, w2])], "at the next look, not at the next deadline")
+        self.assertEqual(self.scan(pid, now + uplink.CHECKOUTS_EVERY + 2 * self.LOOK, {self.sid: w2}), [])
 
     def test_a_followed_project_is_held_at_the_scan_after_the_read(self):
         """A session that joined from a directory of the project and ended
-        between two of the plane's reads leaves no member, only its
+        between two of the feed's rows leaves no member, only its
         directory: a checkout, so the project is held."""
         pid, _, (w1, _) = self.opened(root_here=False)
         now = 1000.0
         self.assertEqual(self.posted(self.scan(pid, now, {})), [("hello", True, None)])
-        self.assertEqual(self.posted(self.scan(pid, now + uplink.SCAN_EVERY, {self.sid: w1})),
+        self.assertEqual(self.posted(self.scan(pid, now + self.LOOK, {self.sid: w1})),
                          [("hello", False, None), ("session", False, [w1])])
         self.assertTrue(self.link.holds(pid))
 

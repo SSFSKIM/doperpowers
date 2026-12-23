@@ -41,6 +41,7 @@ import sminos_audience as audience  # noqa: E402
 import sminos_records as records  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 
 release = sminos.release_module()
 daemon = sminos.daemon_module()
@@ -94,7 +95,7 @@ class Asks(Rig):
 
     def link(self, caps=("access", "reach", "press")):
         cred = {"org": "org-1", "hub": "http://127.0.0.1:9", "machine": sminos.host_name(), "key": None}
-        link = uplink.Link(cred, {}, transport=mock.Mock(number=1))
+        link = fed_link.link(cred, {})
         self.addCleanup(link.close)
         link.generation = 1
         link.log_lane = link.session_lane = Lane()
@@ -102,11 +103,11 @@ class Asks(Rig):
         return link
 
     def ask(self, link):
-        """One words pass's press pass, as Link.tick runs it: the members the plane reads, the asks' expiry, then
-        the presses. The `press?` frames it sent."""
+        """One words pass's press pass, as a react runs it: the members as the feed gives them (what the test
+        reconciled, as daemon run does: the uplink reconciles nothing), the asks' expiry, then the presses. The
+        `press?` frames it sent."""
         sminos.forget_caches()
-        link.next_member_read = 0.0
-        known = link.members(time.monotonic())
+        known = fed_link.members(link, reconcile=False)
         link.expire_asks(time.monotonic())
         link.ask_presses(known)
         return [f for f in link.session_lane.take() if f.get("t") == "press?"]
@@ -131,8 +132,7 @@ class Pass(Asks):
         r = self.reply(sid, "go on", proof="Zm9vYmFy-_.+/=")
         link = self.link()
         sminos.forget_caches()
-        link.next_member_read = 0.0
-        known = link.members(time.monotonic())
+        known = fed_link.members(link, reconcile=False)
         link.ask_presses(known)
         sent = link.session_lane.take()
         [ask] = [f for f in sent if f.get("t") == "press?"]

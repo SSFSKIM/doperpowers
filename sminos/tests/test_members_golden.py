@@ -230,18 +230,30 @@ class Golden(unittest.TestCase):
                 self.assertIn((m.session, "alias"), idx.get(m.alias, []))
                 self.assertIn((m.session, "id"), idx.get(m.short, []))
 
+    @staticmethod
+    def plane_read(p):
+        """The session plane's own read of a project before the uplink ran on the feed (sminos_plane.Plane.refresh,
+        as it read a reconciling view; kept here as the oracle): ({session: cwd} joined from here, {session: when it
+        left} of those no member now)."""
+        view = sminos.view_of(p, titles=False)
+        here = {}
+        for sid, r in view.info.items():
+            j = (r or {}).get("joined") or {}
+            machine = str(j.get("machine") or "")
+            if j and (not machine or sminos.is_self(machine, sid)):
+                here[sid] = str(j.get("cwd") or "")
+        members_ = {m.session for m in view.members if m.local and m.session}
+        left = {sid: sminos._ts_epoch((view.info[sid].get("latest") or {}).get("ts"))
+                for sid in here if sid not in members_}
+        return here, left
+
     def compare_plane(self, p, members):
-        import sminos_plane as plane
         sminos.forget_caches()
-        pl = plane.Plane("testhost", lambda: None)
-        try:
-            pl.refresh(p)
-            sminos.forget_caches()
-            view = members.view(p, fresh=True)
-            self.assertEqual(members.here(p, view), pl.here.get(p.id, {}))
-            self.assertEqual(members.departures(p, view), pl.left.get(p.id, {}))
-        finally:
-            pl.close()
+        here, left = self.plane_read(p)
+        sminos.forget_caches()
+        view = members.view(p, fresh=True)
+        self.assertEqual(members.here(p, view), here)
+        self.assertEqual(members.departures(p, view), left)
 
     # ------------------------------------------------ the E1 cases
 
@@ -436,68 +448,53 @@ class GoldenQueuedAndLate(Golden):
         COUNT["cases"].append("current a sender's write never announced, found by the pass")
 
 
-class DaemonShadow(Golden):
-    """A real `daemon run` (no endpoint, so no uplink): its member shadow compares the tick's views with the
-    projection kept from the waiter's facts, through a join, a status, a move and a charge."""
+class WaiterFed(Golden):
+    """The member layer kept from a real waiter's facts alone (sminos_projection.Projection over this home, as
+    `daemon run` keeps it: no fresh read), against view_of, through a join, a status, a move and a charge."""
 
     test_a_session_moves_between_projects = test_a_hand_off = test_a_restart_over_the_store = None
     test_a_seat_a_fork_and_a_thread = test_a_seat_handed_off = None
 
-    def report(self):
-        try:
-            with open(os.path.join(os.environ["SMINOS_HOME"], "daemon", "waiter.json")) as f:
-                return json.load(f).get("members") or {}
-        except (OSError, ValueError):
-            return {}
-
-    def wait_more(self, n, timeout=60):
-        end = time.time() + timeout
+    def agree(self, *names, step=""):
+        """Each project's view from the waiter-fed layer equals view_of's, within a while (facts are told, never
+        read here)."""
+        last = {}
+        end = time.time() + 30
         while time.time() < end:
-            if self.report().get("compared", 0) >= n:
-                return self.report()
+            for name in names:
+                p = self.project(name)
+                sminos.forget_caches()
+                theirs = sminos.view_of(p, titles=False)   # reconciles, as the loop's full turn does
+                last[name] = M.differences(theirs, self.fed.view(p), info=True)
+            if not any(last.values()):
+                COUNT["comparisons"] += len(names)
+                return
             time.sleep(0.1)
-        try:
-            with open(os.path.join(os.environ["SMINOS_HOME"], "daemon.log")) as f:
-                tail = f.read()[-3000:]
-        except OSError:
-            tail = ""
-        self.fail("the member shadow compared %s, not %d; daemon.log ends:\n%s" % (self.report(), n, tail))
+        self.fail("%s: the waiter-fed rows differ from view_of: %r" % (step, last))
 
-    def test_the_shadow_agrees(self):
+    def test_the_waiter_fed_rows_agree(self):
+        import sminos_projection as P
         a = self.session("ann")
         mover = self.session("mover")
         self.cli("list")
         self.cli("list", repo="beta")
-        # The shadow runs beside today's tick, which M3 keeps selectable (SMINOS_DAEMON_LOOP=tick) until M7: on
-        # the projection's loop there is no view_of to compare with.
-        env = dict(os.environ, SMINOS_MEMBER_SHADOW_EVERY="0.3", SMINOS_SHADOW_EVERY="0.3", SMINOS_SWEEP_EVERY="2",
-                   SMINOS_DAEMON_LOOP="tick")
-        daemon = subprocess.Popen([sys.executable, "-B", os.path.join(SCRIPTS, "sminos.py"), "daemon", "run",
-                                   "--interval", "1"], env=env, cwd=self.home,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
-            seen = self.wait_more(1)["compared"]
-            self.session("bob")
-            seen = self.wait_more(seen + 1)["compared"]
-            self.assertEqual(self.cli("status", "ann", "on it", session=a)[0], 0)
-            seen = self.wait_more(seen + 1)["compared"]
-            self.record(mover, "mover", "beta")
-            seen = self.wait_more(seen + 2)["compared"]
-            self.assertEqual(self.cli("charge", "ann", "the plan", session=a)[0], 0)
-            got = self.wait_more(seen + 1)
-            self.assertEqual(got.get("mismatches"), 0, got)
-            out = subprocess.run([sys.executable, "-B", os.path.join(SCRIPTS, "sminos.py"), "daemon", "status"],
-                                 env=env, capture_output=True, text=True, timeout=60).stdout
-            self.assertIn("member shadow:", out)
-            self.assertIn("0 mismatches", out.split("member shadow:")[1].split("\n")[0])
-            COUNT["cases"].append("daemon run's shadow: %d views compared, 0 mismatches" % got["compared"])
-        finally:
-            daemon.terminate()
-            try:
-                daemon.wait(20)
-            except subprocess.TimeoutExpired:
-                daemon.kill()
-                daemon.wait()
+        proj = P.Projection(home=os.environ["SMINOS_HOME"], sweep_every=30.0, status=False, listener="golden")
+        proj.start()
+        self.addCleanup(proj.stop)
+        self.assertTrue(proj.ready.wait(10) and not proj.failed, proj.failed)
+        self.fed = M.Members(proj.logs)
+        self.agree("alpha", "beta", step="the baseline")
+        self.session("bob")
+        self.agree("alpha", step="a join")
+        self.assertEqual(self.cli("status", "ann", "on it", session=a)[0], 0)
+        self.agree("alpha", step="a status")
+        self.record(mover, "mover", "beta")
+        self.agree("alpha", "beta", step="a move")
+        self.assertEqual(self.cli("charge", "ann", "the plan", session=a)[0], 0)
+        self.agree("alpha", "beta", step="a charge")
+        self.assertIsNone(proj.failed)
+        COUNT["cases"].append("current the waiter-fed member layer agrees through a join, a status, a move and a "
+                              "charge")
 
 
 class Golden_1_27(Golden):

@@ -1514,34 +1514,51 @@ class AChain(Moved):
 
 class TheDaemonsFile(Moved):
     def run_loop(self, restart):
-        """cmd_run with its tick, its uplink and its profile stood in: it stops at its second tick (SIGTERM), or its
-        code changes there and it restarts in place."""
+        """cmd_run with its projection, loop, uplink, feed and executor stood in: the loop stops at its second
+        batch (SIGTERM), or its code changes there and it restarts in place."""
         d = self.daemon
-        seen, ticks = {}, []
+        seen, batches = {}, []
         path = os.path.join(os.environ["SMINOS_HOME"], "daemon", "sheet.json")
 
-        def tick(**_):
-            ticks.append(1)
-            if "during" not in seen:
-                seen["during"] = None
-                if os.path.exists(path):
-                    with open(path) as f:
-                        seen["during"] = json.load(f)
-            if len(ticks) == 2 and not restart:
-                os.kill(os.getpid(), signal.SIGTERM)
+        class Loop:
+            def __init__(self, *a, **k):
+                pass
 
-        codes = iter([{"a": "1"}, {"a": "1"}, {"a": "2"}, {"a": "2"}])
+            def run(self, stop, between):
+                while not stop:
+                    batches.append(1)
+                    if "during" not in seen:
+                        seen["during"] = None
+                        if os.path.exists(path):
+                            with open(path) as f:
+                                seen["during"] = json.load(f)
+                    if len(batches) == 2 and not restart:
+                        os.kill(os.getpid(), signal.SIGTERM)
+                    if len(batches) == 2 and restart:
+                        return True
+                return False
+
+        codes = iter([{"a": "1"}, {"a": "2"}, {"a": "2"}])
 
         def restarted():
             seen["at restart"] = os.path.exists(path)
             raise OSError("not here")
 
-        class Uplink:
+        class Stopping:
+            def __init__(self, *a, **k):
+                pass
+
             def start(self):
                 pass
 
             def stop(self):
                 return True
+
+            def bind(self):
+                return self
+
+            def close(self):
+                pass
 
         previous = signal.getsignal(signal.SIGTERM)
         self.addCleanup(signal.signal, signal.SIGTERM, previous)
@@ -1552,10 +1569,12 @@ class TheDaemonsFile(Moved):
             opened.append(open(*a, **k))
             return opened[-1]
         self.addCleanup(lambda: [f.close() for f in opened])
-        # The tick's loop, whose tick this stands in for (SMINOS_DAEMON_LOOP=tick): the file is cmd_run's, written
-        # before either loop and removed after it or before a restart in place (run_loop does the same).
-        with mock.patch.dict(os.environ, {"SMINOS_DAEMON_LOOP": "tick"}), \
-                mock.patch.object(d, "tick_all", side_effect=tick), mock.patch.object(d, "UplinkSupervisor", Uplink), \
+        # The file is cmd_run's, written before the loop and removed after it or before a restart in place.
+        with mock.patch.object(d.sminos.sibling_module("sminos_loop"), "Loop", Loop), \
+                mock.patch.object(d.sminos.sibling_module("sminos_feed"), "Server", Stopping), \
+                mock.patch.object(d.sminos.sibling_module("sminos_executor"), "Supervisor", Stopping), \
+                mock.patch.object(d, "start_projection", return_value=Stopping()), \
+                mock.patch.object(d, "UplinkSupervisor", Stopping), \
                 mock.patch.object(d, "own_code", side_effect=lambda: next(codes, {"a": "2"})), \
                 mock.patch.object(d, "settle_code"), mock.patch.object(d, "restart_in_place", side_effect=restarted), \
                 mock.patch.object(d, "open", side_effect=kept_open, create=True), \

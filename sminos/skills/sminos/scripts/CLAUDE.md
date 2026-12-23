@@ -7,7 +7,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos` — launcher of `sminos.py`, through `sminos_cli.py`, which imports it so its bytecode is cached (its docstring says why; the daemon still runs `sminos.py`).
 - `lib.sh` — sourced shell half: registry root and host/boot identity for the board's dispatchers.
 - `sminos.py` — the CLI and core: projects, members, seats, the log, delivery, derive, find.
-- `sminos_daemon.py` — `daemon` verbs: the tick loop, git mirror, duties, sweeps, the service.
+- `sminos_daemon.py` — `daemon` verbs: `daemon run` (its loop is `sminos_loop`), the one-shot `daemon tick`, git mirror, duties, sweeps, the service.
 - `sminos_doors.py` — a keyed door's ledger under `$SMINOS_HOME/doors/<door>/`: each key applied once, its lock and K2's table (FV3), shared by the channel and words doors.
 - `sminos_agent_threads.py` — detached worker for `SpawnThread` (`spawn --thread`, `thread-worker`, two-phase `thread-ack`, `duty()` sweep) and `sminos env` (`ListEnv`).
 - `sminos_registry.py` — read-only `sminos registry -` CLI door (`all`, `threads`, `subagents`, `channels`, `who`) under `sminos.LISTING`.
@@ -32,11 +32,11 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_outcomes.py` — outcomes of delivering events written outside this machine, recorded for the hub.
 - `sminos_owed.py` — versioned files of what the uplink still owes the hub across restarts.
 - `sminos_plane.py` — the session plane: presence, subscriptions, transcript indexes and their warmer.
-- `sminos_projection.py` — `daemon run`'s projection of the machine kept from facts (the events spec, `docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md`): coverage and recovery, the session layer, the waiter thread, `daemon/waiter.json`, the nudge's writer pass, the presence shadow (on the tick's loop only).
-- `sminos_members.py` — the projection's member layer (the events spec's M2): per-writer cursors over every project's log, each session's `_projection` row kept from them, member rows through `sminos.view_parts` (view_of's own rule), the addressed index delivery reads (`Delivery`, `ProjectedLog`), addresses, bindings and departures; the member shadow against view_of (on the tick's loop only).
-- `sminos_loop.py` — `daemon run`'s loop on the projection (the events spec's M3): facts, obligations and deadlines instead of the tick, delivery on worker threads, git and the slow passes on a side thread. `SMINOS_DAEMON_LOOP=tick` keeps the old loop (and the polling uplink with it); `daemon tick` still runs it.
+- `sminos_projection.py` — `daemon run`'s projection of the machine kept from facts (the events spec, `docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md`): coverage and recovery, the session layer, the waiter thread, `daemon/waiter.json`, the nudge's writer pass.
+- `sminos_members.py` — the projection's member layer (the events spec's M2): per-writer cursors over every project's log, each session's `_projection` row kept from them, member rows through `sminos.view_parts` (view_of's own rule), the addressed index delivery reads (`Delivery`, `ProjectedLog`), addresses, bindings and departures.
+- `sminos_loop.py` — `daemon run`'s loop on the projection (the events spec's M3): facts, obligations and deadlines instead of the tick, delivery on worker threads, git and the slow passes on a side thread. The one-shot `daemon tick` runs the tick.
 - `sminos_feed.py` — the projection's baseline and deltas from `daemon run` to the uplink over `daemon/feed.sock` (the events spec's M4, E8), and the uplink's own read-only projection when no provider answers; its docstring states the contract.
-- `sminos_thin.py` — the CLI's half of the thin path (the events spec's M6, E7): `say`, `who`, `list` and `record` handed to `daemon run`'s executor over `daemon/cli.sock`, today's path when refused; imports nothing of sminos.py. `SMINOS_THIN=0` takes today's path (in the daemon's environment, it starts no executor).
+- `sminos_thin.py` — the CLI's half of the thin path (the events spec's M6, E7): `say`, `who`, `list` and `record` handed to `daemon run`'s executor over `daemon/cli.sock`, today's path when refused; imports nothing of sminos.py.
 - `sminos_executor.py` — the thin path's server: the forkserver `daemon run` keeps (one child per call runs today's `sminos.main` in the caller's context), and `Served` / `Queries`, a served say's resolution and delivery asked of the loop over `daemon/query.sock`. Its docstring states the acceptance boundary (`go`), what a child refuses, and the one intended difference (no reconciliation of its own).
 - `sminos_poke.py` — a writer's hint about its own write (the events spec's poke datagram, E8): its shape, a reader's rules, sending that never blocks.
 - `sminos_policy.py` — the machine's policy (read_only, ceiling) and its known checkouts.
@@ -57,7 +57,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_task_links.py` — the Task Board's writer's reading: the links to files a text holds, held to `types/tasks/examples/links.json`, and the places and names never copied.
 - `sminos_threads.py` — lane A thread records, the lifecycle stamp, the membership reducer and its journal.
 - `sminos_tui.py` — the org chart as a terminal screen.
-- `sminos_uplink.py` — `daemon uplink`: the endpoint connection, its writer lanes, the main-thread pump; on the projection's feed it reacts to facts and owes per scope (its docstring's "On the projection"). `SMINOS_UPLINK_LOOP=poll` keeps the polling uplink.
+- `sminos_uplink.py` — `daemon uplink`: the endpoint connection, its writer lanes, the main-thread pump; on the projection's feed it reacts to facts and owes per scope (its docstring's "On the projection").
 - `sminos_visibility.py` — `access` and `share`: who may reach a session, as its owner sets it.
 - `sminos_waiter.py` — one kernel queue for a process's hints and deadlines: kqueue on macOS, epoll with inotify and pidfds on Linux.
 - `sminos_wake.py` — what waking a stopped thread reads and says, with no effects of its own.

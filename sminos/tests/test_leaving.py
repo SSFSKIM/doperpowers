@@ -45,6 +45,7 @@ import endpoint_standin  # noqa: E402
 import sminos  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 
 ORG, MACHINE, URL = "org-1", "testhost", "http://127.0.0.1:9"
 CRED = {"org": ORG, "hub": URL, "machine": MACHINE, "key": None}
@@ -161,7 +162,7 @@ class Counting(unittest.TestCase):
     def connect(self):
         """A new connection (a new Link, as serve makes one), the last one closed."""
         self.disconnect()
-        self.link = uplink.Link(CRED, {}, transport=mock.Mock(number=1))
+        self.link = fed_link.link(CRED, {})
         self.link.generation = 1
         self.link.log_lane = self.link.session_lane = Lane()
 

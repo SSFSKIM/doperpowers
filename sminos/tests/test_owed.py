@@ -46,6 +46,7 @@ import sminos_hublog as hublog  # noqa: E402
 import sminos_outcomes as outcomes  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 from rl10_identity import write_identity  # noqa: E402
 
 S1 = "6e000001-0000-4000-8000-0000000000e1"
@@ -381,7 +382,7 @@ class Taken:
 
     def link(self):
         cred = {"org": "org-1", "hub": "http://127.0.0.1:9", "machine": "testhost", "key": None}
-        link = uplink.Link(cred, {}, transport=mock.Mock(number=1))
+        link = fed_link.link(cred, {})
         self.addCleanup(link.close)
         link.generation = 1
         link.log_lane = link.session_lane = Lane()

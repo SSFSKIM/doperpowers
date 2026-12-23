@@ -45,6 +45,7 @@ import sminos  # noqa: E402
 import sminos_hublog as hublog  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 
 DIGEST = "0123456789abcdef"
 DEV = {"kind": "device", "member": "mem-1", "device": "dev-a", "keyId": "k-dev-a"}
@@ -135,7 +136,7 @@ class Machine(unittest.TestCase):
 
     def link(self):
         cred = {"org": "org-1", "hub": "http://127.0.0.1:9", "machine": "testhost", "key": None}
-        link = uplink.Link(cred, {}, transport=mock.Mock(number=1))
+        link = fed_link.link(cred, {})
         self.addCleanup(link.close)
         link.generation = 1
         link.log_lane = link.session_lane = Lane()

@@ -16,7 +16,7 @@ by one counter, `gen`):
   (the session layer's `live()`, E2), `rec` null once it does not;
 - `rows {project, rows}`: one project's local members as the uplink
   publishes them, `{members: {sid: row}, here: {sid: cwd}, left: {sid:
-  when}, at}` (sminos_plane.Plane.refresh's maps), or null for none —
+  when}, at}` (sminos_plane.Plane.feed_rows' maps), or null for none —
   always the whole project, so a later one subsumes an earlier one;
   `members` are the member layer's rows (sminos_members.Members.view:
   view_parts' rule, never a reconciliation), local ones only, without
@@ -145,7 +145,7 @@ def member_of(d):
 
 def here_of(info):
     """{session: cwd} of the sessions of a project's rows (`info`) that joined
-    it from this machine (sminos_plane.Plane.refresh's `here`)."""
+    it from this machine (sminos_plane.Plane.feed_rows' `here`)."""
     out = {}
     for sid, r in info.items():
         j = (r or {}).get("joined") or {}
@@ -449,9 +449,8 @@ def peer_uid(conn):
 
 class Server:
     """`daemon/feed.sock`, made by `daemon run` before its uplink starts
-    (bind), served once a producer is attached (attach) and ready, refused
-    when none will be (refuse: the loop fell back to the tick). One thread
-    accepts; each subscriber has one thread that reads its asks and one that
+    (bind), served once a producer is attached (attach) and ready. One
+    thread accepts; each subscriber has one thread that reads its asks and one that
     writes its queue. `on_sync(sub, id, project)` is called on the reading
     thread for each `sync` (the loop takes it on its own thread)."""
 
@@ -460,7 +459,6 @@ class Server:
         self.sock = None
         self.producer = None
         self.on_sync = None
-        self.refused = None
         self.attached = threading.Event()
         self.closing = False
         self.conns = set()
@@ -489,10 +487,6 @@ class Server:
 
     def attach(self, producer, on_sync):
         self.producer, self.on_sync = producer, on_sync
-        self.attached.set()
-
-    def refuse(self, why):
-        self.refused = why
         self.attached.set()
 
     def close(self):
@@ -551,8 +545,8 @@ class Server:
             self.attached.wait()
             if self.closing:
                 return
-            if self.refused is not None or self.producer is None:
-                self._send(conn, {"t": "refused", "why": self.refused or "no projection"})
+            if self.producer is None:
+                self._send(conn, {"t": "refused", "why": "no projection"})
                 return
             while not self.producer.ready.wait(1.0):
                 if self.closing:

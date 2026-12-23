@@ -39,6 +39,7 @@ import sminos_audience as au  # noqa: E402
 import sminos_hublog as hublog  # noqa: E402
 import sminos_records as records  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 
 SCRIPTS = tw.SCRIPTS
 A, B, C = "a" * 32, "b" * 32, "c" * 32          # member ids
@@ -471,14 +472,14 @@ class Streams(tw.Machine):
         sminos.view_of(self.p)
         link = self.link()
         link.welcomed_rl10({"t": "welcome", "capabilities": ["access", "reach"], "policy": None})
-        link.members(0.0)
+        fed_link.members(link)
         self.assertEqual(link.members_sent[S]["access"], "private")
         link.log_lane.take()
         path = records.record_path(S)
         good = Path(path).read_bytes()
         Path(path).write_text("{not json")
         sminos.forget_caches()
-        link.plane.refresh(self.p)
+        fed_link.fed(link, reconcile=False)   # the feed's rows read again
         self.assertIsNone(link.plane.member_rows[self.p.id][S].record, "the plane's row: no record")
         link.publish_members(0.0)
         self.assertIn({"t": "member", "session": S, "gone": True}, link.log_lane.take())
@@ -499,7 +500,7 @@ class Streams(tw.Machine):
         sminos.view_of(self.p)
         link = self.link()
         link.welcomed_rl10({"t": "welcome", "capabilities": ["access", "reach"], "policy": None})
-        link.members(0.0)
+        fed_link.members(link)
         self.assertIn(S, link.members_sent, "listed while its record reads")
         sent_before = len(link.log_lane.take())
         self.assertGreater(sent_before, 0)

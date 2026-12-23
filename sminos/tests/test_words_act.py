@@ -50,6 +50,7 @@ import sminos_records as records  # noqa: E402
 import sminos_words_act as door  # noqa: E402
 import test_words_asks as asks_suite  # noqa: E402 — its classes by attribute, so this module's loader runs them once
 import test_words_reply as reply_suite  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 
 _SCHEMAS = os.path.join(os.path.dirname(HERE), "types", "words", "schema")
 with open(os.path.join(_SCHEMAS, "verdict.schema.json")) as _f:
@@ -447,7 +448,7 @@ class Acceptance(DoorRig, asks_suite.Pass, asks_suite.Once, reply_suite.Note):
                 daemon.tick(self.p)
                 link.expire_asks(time.monotonic())
                 sminos.forget_caches()
-                link.ask_presses(link.members(time.monotonic()))
+                link.ask_presses(fed_link.members(link))
                 self.assertEqual(self.entry(line["key"])["verdict"], kept, "the door's verdict as it was")
                 self.assertEqual(kept, v)
                 self.assertEqual(glob.glob(os.path.join(sminos.root(), "projects", "*", "outcomes.jsonl")), [],
