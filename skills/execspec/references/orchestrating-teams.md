@@ -1,9 +1,8 @@
 # Orchestrating Teams
 
-When long-horizon work outgrows one agent and its subagents, run it with
-persistent peer threads (`SpawnThread`) in a shared channel: the lead holds
-direction, cross-domain coherence, and settled updates to your human partner,
-while peers own their areas.
+When long-horizon work outgrows what one agent and its subagents can manage,
+run it with persistent peer threads (`SpawnThread`) in a shared channel and
+delegate long-term responsibilities on each subsystem.
 
 ## Patterns
 
