@@ -886,11 +886,16 @@ class ChannelReconcile(Machine):
         self.assertIn("@worker#6c000011  worker [6c000011], app on %s" % MACHINE, said, "the sender is a worker too")
 
     def test_an_import_into_a_channel_delivers_nothing(self):
+        """A standalone uplink's delivery of what it imported
+        (Link.deliver_standalone) has no member to reach in a channel (CH1,
+        C1): it reads nothing and delivers nothing; a channel's
+        reconciliation is the daemon's channel pass."""
         calls = []
-        with mock.patch.object(sminos, "view_of", lambda *a, **k: calls.append(a) or None), \
-                mock.patch.object(daemon, "deliver_owed", lambda *a, **k: calls.append(a) or (0, [])):
-            hublog.HubLog(self.c, CRED).deliver()
+        link = mock.Mock(spec=["feed"])
+        with mock.patch.object(daemon, "deliver_owed", lambda *a, **k: calls.append(a) or (0, [])):
+            uplink.Link.deliver_standalone(link, hublog.HubLog(self.c, CRED))
         self.assertEqual(calls, [])
+        self.assertEqual(link.feed.mock_calls, [], "nor is the uplink's projection read")
 
 
 class Roster(Machine):

@@ -1,7 +1,8 @@
 import type { EngineInterface, On, ToolDescribeResult } from 'claude-code'
 
 import type { AskSnapshot, SheetKept } from '../../types/sminos'
-import { askChoiceMade, deferAskToChoice, readTodayAsks, yieldAsk } from './ask'
+import { askChoiceMade, conversationAsks, deferAskToChoice, readTodayAsks, serveAsk, validateQuestions, yieldAsk } from './ask'
+import type { AskInput, HeldMessage } from './ask'
 import { isUnbound } from './bridge-state'
 import { runCli } from './run'
 import {
@@ -42,6 +43,7 @@ import {
   floorSearchArgs,
   hasVideoName,
   foreclosedResult,
+  fromToday,
   hasSubagent,
   heldKeys,
   isAdoptable,
@@ -49,9 +51,12 @@ import {
   isNewer,
   isRouteRow,
   isSheetCall,
+  isTodayCall,
   isVideoRouteBuild,
   keysIn,
   landedSearchArgs,
+  movedAsks,
+  onSheetResult,
   outcomeNotice,
   parseResult,
   readInput,
@@ -66,7 +71,7 @@ import {
   unreadClause,
   validateCall,
 } from './sheet-model'
-import type { Asker, Delivered, Effects, Facts, Move, Probe, ReadSeen, Recipient, Reference, Refusal, Runner, Seam, SheetInput, StartSource, StepAnswer, Surface, Verdict, View } from './sheet-model'
+import type { Asker, ChoiceReads, Chosen, Delivered, Effects, Facts, Move, Probe, ReadSeen, Recipient, Reference, Refusal, Runner, Seam, SheetInput, StartSource, StepAnswer, Surface, TodayHeld, Verdict, View } from './sheet-model'
 
 /**
  * The question sheet's mod (the plan
@@ -103,8 +108,9 @@ import type { Asker, Delivered, Effects, Facts, Move, Probe, ReadSeen, Recipient
  *   none        —                   —                      —                       —
  *
  * The choice makes `unsettled` (a fork that asked for a move and made no
- * transition), `adopted` (adoption due and nothing waiting: the start adopts)
- * or `none`; a start's `adopted` answer makes `adopted` from any column but
+ * transition; under MAWS's proof, a resume whose one look found a move it
+ * could not settle), `adopted` (adoption due and nothing waiting: the start
+ * adopts) or `none`; a start's `adopted` answer makes `adopted` from any column but
  * `fenced`. `adopted` is kept as `record` and `keeperGen`, the column as
  * `move` (types/sminos.d.ts); a reload resumes an unsettled fork's passes
  * from their start. The fence's read is the agents' list, before every drain
@@ -195,6 +201,8 @@ export type Port = {
   /** The engine's build (`$.session.version()`'s `version`). */
   build: () => Promise<string>
   agents: () => Promise<{ id: string; description: string; type: string; status: string }[]>
+  /** The conversation as today's tool reads a copy's (`conversationAsks`); rejects where it cannot be read yet. */
+  held: () => Promise<{ messages: readonly HeldMessage[]; api: readonly { role: string; content: unknown }[] }>
   /** The conversation the engine holds, in both forms; rejects where it cannot be read yet (C0's P5). */
   messages: () => Promise<{ messages: { role: string; text: string; toolUses: { tool: string; text?: string }[] }[]; api: { role: string; content: unknown }[] }>
   notify: (text: string) => void
@@ -417,6 +425,10 @@ type Sheet = {
   facts?: Facts | null
   /** The built-in is withdrawn: the tool registered under the sheet's schema. */
   isWithdrawing: boolean
+  /** The process is a person's terminal, as its session.start said: what an in-process /resume chooses by. */
+  isInteractive: boolean
+  /** The timer of K4 runs: one for the module's life, whichever session it is in. */
+  isTicking: boolean
   /** The built-in was described already, so a choice made after it describes it again. */
   wasBuiltinDescribed: boolean
   gen?: Gen
@@ -469,7 +481,7 @@ type Sheet = {
   /** The session whose start the choice found could be a move's successor's (N10): its start alone asks for the move. */
   moveAskedFor?: string
   /** The move's pass running (N11), one at a time, and what the last one found. */
-  passing?: Promise<PassOutcome>
+  passing?: { session: string; pass: Promise<PassOutcome> }
   lastPass?: PassOutcome
   /** Calls of the tool in flight: no adopting start is ordered meanwhile (N12). */
   calling: number
@@ -493,6 +505,8 @@ function fresh(): Sheet {
     remote: false,
     cwd: '',
     isWithdrawing: false,
+    isInteractive: false,
+    isTicking: false,
     wasBuiltinDescribed: false,
     dispatching: new Map(),
     removing: new Set(),
@@ -2089,6 +2103,9 @@ async function movePass(port: Port, session: string, given?: Probe): Promise<Pas
   let probe = given
   for (let tries = 0; tries < 3; tries++) {
     probe ??= await probeOf(port, session, sheet.remote, { wait: 0 })
+    // The process went on to another session while it was asked (a /resume, a /clear): the choice standing now is that
+    // one's, and nothing is written or ordered by it for the session left, whose next start looks again.
+    if (sheet.kept?.session !== session) return 'none'
     const outcome = await actOnMove(port, session, probe)
     if (outcome !== 'again') return outcome
     probe = undefined
@@ -2096,20 +2113,19 @@ async function movePass(port: Port, session: string, given?: Probe): Promise<Pas
   return 'failed'
 }
 
-/** One pass at a time; what it found is kept for the call that follows (N13). */
+/** One pass at a time for a session; what it found is kept for the call that follows (N13). */
 function runPass(port: Port, session: string, given?: Probe): Promise<PassOutcome> {
-  if (sheet.passing === undefined) {
-    const passing = movePass(port, session, given).then((outcome) => {
-      if (sheet.kept?.session === session) sheet.lastPass = outcome
-      if (outcome === 'settled') settleMove(session)
-      return outcome
-    })
-    sheet.passing = passing
-    void passing.finally(() => {
-      if (sheet.passing === passing) sheet.passing = undefined
-    })
-  }
-  return sheet.passing
+  if (sheet.passing?.session === session) return sheet.passing.pass
+  const pass = movePass(port, session, given).then((outcome) => {
+    if (sheet.kept?.session === session) sheet.lastPass = outcome
+    if (outcome === 'settled') settleMove(session)
+    return outcome
+  })
+  sheet.passing = { session, pass }
+  void pass.finally(() => {
+    if (sheet.passing?.pass === pass) sheet.passing = undefined
+  })
+  return pass
 }
 
 /** What a probe's move makes due, acted on. A failed read, of the move or of what it makes due, is `failed`: never "no move". */
@@ -2189,6 +2205,7 @@ async function fallBack(port: Port, session: string, move: Move): Promise<PassOu
     return 'settled'
   }
   const found = seam.keys.length === 0 ? [] : await searchHeld(port, seam.transcript, seam.keys, seam.end)
+  if (sheet.kept?.session !== session) return 'none'
   if (found === undefined) {
     return 'failed'
   }
@@ -2272,6 +2289,33 @@ function afterCall(port: Port) {
   }
 }
 
+/**
+ * What a fork's conversation holds of today's tool that is still open and on no sheet: read as the ask itself reads a
+ * copy's asks, from its transcript where that is written already, else from the conversation the engine holds.
+ */
+async function todayHeld(port: Port, transcript: string | undefined): Promise<TodayHeld> {
+  try {
+    let open: readonly string[]
+    let text: string
+    if (transcript !== undefined && (await port.exists(transcript))) {
+      const read = await readTodayAsks(port, transcript)
+      if (!read.isDefinite) return 'unread'
+      open = read.asks.map((ask) => ask.callId)
+      // Past what one read takes, an ask a sheet took since counts as open.
+      text = open.length > 0 && ((await port.size(transcript)) ?? 0) <= READ_LIMIT ? await port.read(transcript) : ''
+    } else {
+      const held = await port.held()
+      open = conversationAsks(held.messages, held.api).filter((ask) => ask.status === 'open').map((ask) => ask.id)
+      text = open.length > 0 ? JSON.stringify(held.api) : ''
+    }
+    const moved = movedAsks(text)
+    return !moved.isAll && open.some((id) => !moved.calls.has(id)) ? 'open' : 'none'
+  } catch (error) {
+    port.log(`sheet: the conversation could not be read for open questions of today's tool (${message(error)})`)
+    return 'unread'
+  }
+}
+
 /** A fork's evidence that its start chose today's tool after it asked for a move (N13, §T1): written before the choice returns. */
 async function writeToday(port: Port, session: string) {
   try {
@@ -2350,13 +2394,24 @@ function sourceOf(port: Port): Promise<StartSource | undefined> {
 }
 
 /**
+ * Whether a start's move is asked for again on N11's schedule (kept as `unsettled`): a fork's that asked for one, as
+ * its row may come late; and under MAWS's proof, a resume's whose one look found a move it could not settle there, or
+ * gave no answer. A resume's row was written long before, so a look that found none is the last.
+ */
+function isPassed(chosen: Chosen): boolean {
+  const move = chosen.move
+  if (move === undefined) return false
+  return move.asked === 'fork' || (chosen.runner === 'maws' && (move.probe === undefined || move.probe.move != null || move.probe.moveUnread !== undefined))
+}
+
+/**
  * The move, once the choice is made (§T6): a fork that asked for one and made
  * no transition is unsettled and asks again on N11's schedule (a reload
  * resumes it from its start); a fallback the choice's probe found due, and
  * nothing waiting, is ordered at once, for a fork or a resume alike. An
  * adoption the choice found due is the start's to make.
  */
-function afterChoice(port: Port, session: string, chosen: { move?: { asked: 'fork' | 'resume'; probe?: Probe } }) {
+function afterChoice(port: Port, session: string, chosen: Pick<Chosen, 'move'>) {
   const move = chosen.move
   if (move !== undefined && !isAdoptable(move.probe)) {
     sheet.lastPass = move.probe?.move?.waits !== undefined ? 'waits' : undefined
@@ -2727,9 +2782,24 @@ function outcomeOf(port: Port, gen: Gen, callId: string, effects: Effects, why: 
  * is settled: its recorded result, a foreclosed call's `Nothing done.`, or,
  * after three settles with none, `Outcome not known yet.`; refused by the
  * fence (C8, N6), it answers FENCED.
+ * A whole call of today's form is answered as the same questions in the
+ * sheet's (`fromToday`), its result saying so after the sheet's own.
  */
 export async function askCall(port: Port, e: Record<string, unknown>): Promise<{ deny: string } | { result: string }> {
   const input = Object.fromEntries(Object.entries(e).filter(([key]) => !RESERVED.has(key)))
+  const today = todayOnSheet(input)
+  if (today === undefined) {
+    return sheetCall(port, e, input)
+  }
+  const answer = await sheetCall(port, e, today.call)
+  return 'deny' in answer ? answer : { result: onSheetResult(answer.result, input.async === false, today.unplaced) }
+}
+
+/** A call of today's form, whole by its own rules, as the sheet's; undefined for any other. */
+const todayOnSheet = (input: unknown) => (isTodayCall(input) && validateQuestions(input) === undefined ? fromToday((input as AskInput).questions) : undefined)
+
+/** The call itself, in the sheet's form: `e` is the call as the engine dispatched it, `input` what it asks. */
+async function sheetCall(port: Port, e: Record<string, unknown>, input: Record<string, unknown>): Promise<{ deny: string } | { result: string }> {
   const denial = validateCall(input)
   if (denial !== undefined) {
     return { deny: denial }
@@ -3126,6 +3196,10 @@ function portOf($: EngineInterface): Port {
     settings: () => $.settings.read(),
     build: async () => (await $.session.version()).version,
     agents: async () => (await $.agent.list()).map((agent) => ({ id: agent.id, description: agent.description, type: agent.type, status: agent.status })),
+    held: async () => {
+      const [messages, api] = await Promise.all([$.session.messages(), $.session.messages({ as: 'api' })])
+      return { messages, api }
+    },
     messages: async () => {
       const [messages, api] = await Promise.all([$.session.messages(), $.session.messages({ as: 'api' })])
       return { messages: messages.map((m) => ({ role: m.role, text: m.text, toolUses: m.toolUses.map((use) => ({ tool: use.tool, ...(use.text !== undefined && { text: use.text }) })) })), api }
@@ -3180,6 +3254,110 @@ async function hasKeptAsk($: EngineInterface): Promise<boolean> {
   return read?.value !== undefined
 }
 
+/** What the choice reads for a session (I8), each read only where the table needs it; `source` and `transcript` are the caller's. */
+function choiceReads($: EngineInterface, port: Port, session: string, source: ChoiceReads['source'], transcript: () => Promise<string | undefined>): Omit<ChoiceReads, 'kept' | 'hasKeptAsk'> {
+  return {
+    session,
+    isInteractive: sheet.isInteractive,
+    env: {
+      SMNS_INTERNAL: () => $.env.get('SMNS_INTERNAL'),
+      MAWS_QUESTION_SHEET: () => $.env.get('MAWS_QUESTION_SHEET'),
+      MAWS_NATIVE_TO_HUMAN: () => $.env.get('MAWS_NATIVE_TO_HUMAN'),
+      SSH_CONNECTION: () => $.env.get('SSH_CONNECTION'),
+      SMINOS_QUESTION_SHEET: () => $.env.get('SMINOS_QUESTION_SHEET'),
+      CLAUDE_CODE_SESSION_KIND: () => $.env.get('CLAUDE_CODE_SESSION_KIND'),
+      CLAUDE_BG_SOURCE: () => $.env.get('CLAUDE_BG_SOURCE'),
+    },
+    // A record, or a pointer to the record the session keeps (C8, N14).
+    hasRecord: async () =>
+      (await $.fs.exists(`${sheet.home}/sheet/${session}/state.json`).catch(() => false)) || (await $.fs.exists(`${sheet.home}/sheet/.keepers/${session}`).catch(() => false)),
+    source,
+    near: () => isNear(port, session, transcript),
+    todayAsks: async () => todayHeld(port, await transcript()),
+    probe: (remote, move, within) => probeOf(port, session, remote, move, within),
+    clock: { now: () => port.now(), sleep: (ms) => new Promise<void>((resolve) => port.later(ms, () => resolve())) },
+  }
+}
+
+/** The tool registered under the sheet's schema, in place of today's where that stood, and the timer of K4 begun once. */
+async function serveSheet($: EngineInterface, port: Port) {
+  try {
+    await $.tool.register({ name: 'AskUserQuestion', description: DESCRIPTION, inputSchema: INPUT_SCHEMA })
+  } catch (error) {
+    // No question tool to ask through: the built-in is put back.
+    sheet.isWithdrawing = false
+    port.log(`sheet: the tool is not registered: ${message(error)}`)
+  }
+  if (sheet.wasBuiltinDescribed) {
+    port.invalidate()
+  }
+  if (!sheet.isTicking) {
+    sheet.isTicking = true
+    $.clock.every(TICK_MS, () => tick(port))
+  }
+}
+
+/**
+ * Whether a resume's SessionStart asks the choice again: another session's than the one the process is in, in a
+ * terminal that asks through the sheet or today's tool. A process MAWS runs has its one session's proof, and one with
+ * no question tool of the plugin's keeps none.
+ */
+const isChosenAgain = (session: string) => sheet.kept !== undefined && sheet.kept.session !== session && sheet.kept.choice !== 'none' && sheet.kept.runner !== 'maws'
+
+/**
+ * The choice for a session a /resume brings into the running process, by the same table as a launch's: the record or
+ * the asks it holds are its own, whatever the session before it took. The engine raises no session.start for it, and a
+ * tool registered again under its name is the new one from the next request on (measured on 2.1.355), so the process
+ * switches in place: to the sheet, the tool registered under its schema and the built-in withdrawn, the start then
+ * ordered as any; to today's tool, the ask serving again, which takes the session's asks up in its own SessionStart
+ * hook, after this one. A /clear and a /branch keep the choice.
+ */
+async function chooseAgain($: EngineInterface, port: Port, session: string, transcript: string): Promise<Chosen> {
+  const was = sheet.kept?.choice
+  // The session before is left at once: nothing of it is drained or handed over while the choice is made, and a record
+  // a /clear left and this /resume comes back to is not removed meanwhile (removeLeftLater).
+  retire()
+  sheet.gen = newGen(session)
+  sheet.fenced = undefined
+  sheet.facts = undefined
+  sheet.lastPass = undefined
+  sheet.transcript = transcript
+  let chosen: Chosen
+  try {
+    chosen = await chooseStart({ kept: undefined, hasKeptAsk: false, ...choiceReads($, port, session, async () => 'resume', async () => transcript) })
+  } catch (error) {
+    // As at a launch: a choice that failed is no sheet.
+    chosen = { choice: 'today', why: `the choice failed (${message(error)})` }
+  }
+  chosen.log?.forEach((line) => port.log(line))
+  port.log(`sheet: ${chosen.choice}${chosen.runner === undefined ? '' : ` (${chosen.runner})`}, for the session resumed in this process (${session.slice(0, 8)}): ${chosen.why}`)
+  sheet.moveAskedFor = chosen.move !== undefined ? session : undefined
+  keep({
+    choice: chosen.choice,
+    runner: chosen.runner,
+    session,
+    ...LEFT_BEHIND,
+  })
+  if (chosen.choice === 'sheet') {
+    sheet.runner = chosen.runner ?? 'terminal'
+    sheet.isWithdrawing = true
+    if (was !== 'sheet') {
+      yieldAsk()
+      await serveSheet($, port)
+    }
+  } else if (was === 'sheet') {
+    sheet.isWithdrawing = false
+    // The ask writes the snapshot from here: one of the sheet's still queued is not written over it.
+    sheet.published = undefined
+    await serveAsk()
+  }
+  port.redraw()
+  return chosen
+}
+
+/** What `$.state` keeps for one session and no other, dropped as the process goes to another. */
+const LEFT_BEHIND = { started: undefined, starting: undefined, preparing: undefined, stoppedAt: undefined, record: undefined, keeperGen: undefined, move: undefined, bound: undefined, spare: undefined }
+
 /**
  * Registers the sheet's hooks, before the ask's of the same events, so they
  * are the outer ones: a hook of the sheet's handles what is the sheet's and
@@ -3210,34 +3388,18 @@ export function registerSheet(on: On) {
     // Only a probe of this start that read them sets the facts (a kept choice probes nothing).
     sheet.facts = undefined
     const port = portOf($)
+    sheet.isInteractive = e.isInteractive
     const chosen = await chooseStart({
       kept,
       hasKeptAsk: kept === undefined && (await hasKeptAsk($)),
-      session,
-      isInteractive: e.isInteractive,
-      env: {
-        SMNS_INTERNAL: () => $.env.get('SMNS_INTERNAL'),
-        MAWS_QUESTION_SHEET: () => $.env.get('MAWS_QUESTION_SHEET'),
-        MAWS_NATIVE_TO_HUMAN: () => $.env.get('MAWS_NATIVE_TO_HUMAN'),
-        SSH_CONNECTION: () => $.env.get('SSH_CONNECTION'),
-        SMINOS_QUESTION_SHEET: () => $.env.get('SMINOS_QUESTION_SHEET'),
-        CLAUDE_CODE_SESSION_KIND: () => $.env.get('CLAUDE_CODE_SESSION_KIND'),
-      },
-      // A record, or a pointer to the record the session keeps (C8, N14).
-      hasRecord: async () =>
-        (await $.fs.exists(`${sheet.home}/sheet/${session}/state.json`).catch(() => false)) || (await $.fs.exists(`${sheet.home}/sheet/.keepers/${session}`).catch(() => false)),
-      source: () => sourceOf(port),
-      near: () =>
-        isNear(port, session, async () => {
-          // Where session.start came first, the engine may not give the path yet: the classic SessionStart names it,
-          // waited for within the source's wait.
-          const info = sheet.early?.transcript ?? (await $.session.info().then((i) => i.transcriptPath, () => undefined))
-          const transcript = info !== undefined && info !== '' ? info : (await sourceOf(port), sheet.early?.transcript)
-          sheet.transcript = transcript !== undefined && transcript !== '' ? transcript : undefined
-          return sheet.transcript
-        }),
-      probe: (remote, move, within) => probeOf(port, session, remote, move, within),
-      clock: { now: () => port.now(), sleep: (ms) => new Promise<void>((resolve) => port.later(ms, () => resolve())) },
+      ...choiceReads($, port, session, () => sourceOf(port), async () => {
+        // Where session.start came first, the engine may not give the path yet: the classic SessionStart names it,
+        // waited for within the source's wait.
+        const info = sheet.early?.transcript ?? (await $.session.info().then((i) => i.transcriptPath, () => undefined))
+        const transcript = info !== undefined && info !== '' ? info : (await sourceOf(port), sheet.early?.transcript)
+        sheet.transcript = transcript !== undefined && transcript !== '' ? transcript : undefined
+        return sheet.transcript
+      }),
     })
     // An engine MAWS started ahead of use and nobody has used yet is held as a spare is (C7): its mark, and no transcript.
     const isPrestart = !isSpare && mayHold && chosen.choice === 'sheet' && chosen.runner === 'maws' && (await $.env.get('MAWS_PRESTART')) === '1' && !(await hasTranscript($))
@@ -3274,7 +3436,7 @@ export function registerSheet(on: On) {
       ...(kept?.session === session && Array.isArray(kept.sent) && kept.sent.length > 0 && { sent: kept.sent }),
       // Agents whose request the engine cut: stopped until a turn of their own starts, a reload included (N29).
       ...(kept?.session === session && Array.isArray(kept.cutAgents) && kept.cutAgents.length > 0 && { cutAgents: kept.cutAgents.filter((id) => typeof id === 'string' && AGENT_ID.test(id)) }),
-      ...(chosen.move?.asked === 'fork' && chosen.why !== 'kept' && { move: 'unsettled' as const }),
+      ...(isPassed(chosen) && { move: 'unsettled' as const }),
       // Read again here, past every wait: a use that came meanwhile holds nothing.
       ...((isSpare || isPrestart) && sheet.isUsedEarly !== true && chosen.choice === 'sheet' && { spare: true as const }),
     }
@@ -3326,17 +3488,7 @@ export function registerSheet(on: On) {
     yieldAsk()
     askChoiceMade()
     const result = await next(e)
-    try {
-      await $.tool.register({ name: 'AskUserQuestion', description: DESCRIPTION, inputSchema: INPUT_SCHEMA })
-    } catch (error) {
-      // No question tool to ask through: the built-in is put back.
-      sheet.isWithdrawing = false
-      port.log(`sheet: the tool is not registered: ${message(error)}`)
-    }
-    if (sheet.wasBuiltinDescribed) {
-      port.invalidate()
-    }
-    $.clock.every(TICK_MS, () => tick(port))
+    await serveSheet($, port)
     if (early !== undefined) {
       // Its SessionStart has returned: the start's context goes by the next result or prompt route. Awaited, as its
       // own calls (a resume's read of its asks included), so no prompt enters before the start has answered.
@@ -3355,7 +3507,7 @@ export function registerSheet(on: On) {
 
   // A process starts a session (E11): its start step; a compaction (E12): a
   // drain that composes the context M4 hands the model.
-  on('classic.SessionStart', { hook_event_name: 'SessionStart' }, async (_, e, next) => {
+  on('classic.SessionStart', { hook_event_name: 'SessionStart' }, async ($, e, next) => {
     const port = sheet.port
     if (sheet.kept === undefined && e.source !== 'compact') {
       // The choice is still being made: its session.start orders this start, and may be waiting for its source.
@@ -3363,7 +3515,12 @@ export function registerSheet(on: On) {
       sheet.onEarly?.()
       return next(e)
     }
+    // An in-process /resume of another session: the engine raises no session.start for it, so the choice is made here.
+    const again = port !== undefined && e.source === 'resume' && isChosenAgain(e.session_id) ? await chooseAgain($, port, e.session_id, e.transcript_path) : undefined
     if (port === undefined || !isSheetChosen()) {
+      if (port !== undefined && again !== undefined) afterChoice(port, e.session_id, again)
+      // A /clear or a /branch under another tool: the choice stands, for the session the process is in now.
+      if (again === undefined && sheet.kept !== undefined && sheet.kept.session !== e.session_id) keep({ session: e.session_id, ...LEFT_BEHIND })
       return next(e)
     }
     let context: string | undefined
@@ -3384,6 +3541,7 @@ export function registerSheet(on: On) {
       }
     } else {
       context = await sessionStarted(port, e.source, e.session_id, e.transcript_path)
+      if (again !== undefined) afterChoice(port, e.session_id, again)
     }
     const result = await next(e)
     return context === undefined || context === '' ? result : { ...result, additionalContext: [...(result.additionalContext ?? []), context] }
@@ -3656,12 +3814,14 @@ export function registerSheet(on: On) {
   // whole row. A call still running, refused whole, or cut is the engine's.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     const { tool, input, output, isRunning, isErrored, isInterrupted, isExpanded } = e.props
-    const parsed = tool === SHEET_TOOL && isSheetCall(input) && !isRunning && !isErrored && !isInterrupted && isExpanded !== true ? parseResult(resultTextOf(output)) : undefined
-    if (parsed === undefined || !isSheetCall(input)) {
+    const parsed = tool === SHEET_TOOL && !isRunning && !isErrored && !isInterrupted && isExpanded !== true ? parseResult(resultTextOf(output)) : undefined
+    // A call the sheet answered may be stored in today's form (`askCall`).
+    const call = parsed === undefined ? undefined : isSheetCall(input) ? input : todayOnSheet(input)?.call
+    if (parsed === undefined || call === undefined) {
       return next(e)
     }
     const ids = parsed.form === 'sentences' ? [...parsed.added, ...parsed.revised].map((item) => item.id) : []
-    const lines = rowLines(input, parsed, rowFacts(ids))
+    const lines = rowLines(call, parsed, rowFacts(ids))
     const head = await next(e)
     const { Box, Text } = $.ui.resolve(e)
     return (

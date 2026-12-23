@@ -73,7 +73,6 @@ class BaseRig(unittest.TestCase):
             "SMINOS_HOME": self.shome,
             "DAEMON_HOST": "testhost",
             "DAEMON_BOOT_ID": "boot-1",
-            "SMINOS_THIN": "0",
             "SMINOS_DERIVE_EVERY": "0",
         })
         self.env_patch.start()

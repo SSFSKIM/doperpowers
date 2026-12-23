@@ -110,7 +110,6 @@ class ModCliDoorsTest(unittest.TestCase):
             "HOME": self.home,
             "SMINOS_HOME": self.sminos_home,
             "SMINOS_HOST": "test-mac",
-            "SMINOS_THIN": "0",
             "SMINOS_TASK": os.path.join(os.path.dirname(__file__), "task_standin.py"),
             "MOCK_CLAUDE_STATE": self.mock_state,
             "PATH": self.bin_dir + os.pathsep + os.environ.get("PATH", ""),

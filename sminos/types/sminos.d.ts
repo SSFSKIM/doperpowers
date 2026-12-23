@@ -58,7 +58,8 @@ export type AskSnapshot = {
  * `sheet`: the question sheet's start choice (hooks/mods/sheet.tsx; the plan
  * docs/doperpowers/plans/2026-11-23-question-sheet-c2-sminos.md, I8), made at
  * the process's first `session.start` and kept, so a reload of the module and
- * a /clear keep the process's choice: `sheet` (the tool under the sheet's
+ * a /clear keep the process's choice, until a /resume in the process brings
+ * another session, which is chosen for again: `sheet` (the tool under the sheet's
  * schema, its `runner` a terminal or MAWS), `today` (today's ask) or `none`.
  * `session` is the session the process is in; `started` the session whose
  * `start` step has answered, before which no other step is ordered for it;
@@ -90,8 +91,8 @@ export type SheetKept = {
   record?: string
   keeperGen?: number
   /**
-   * Where a move stands for `session` (C8, §T6): `unsettled`, a fork that asked for one and made no transition yet,
-   * still asking on its schedule; `none`, settled; `fenced`, the record keeps `session` no more (or no session is
+   * Where a move stands for `session` (C8, §T6): `unsettled`, a fork (or a resume MAWS runs) that asked for one and made no
+   * transition yet, still asking on its schedule; `none`, settled; `fenced`, the record keeps `session` no more (or no session is
    * bound in this process), so nothing is drained or handed over from here for the life of the process.
    */
   move?: 'unsettled' | 'none' | 'fenced'

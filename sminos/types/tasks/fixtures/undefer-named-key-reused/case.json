@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "the same undefer naming no deferral, under the same key: what a line names is part of it, so another line: refused, key-reused",
+ "exit": 0,
+ "name": "undefer-named-key-reused",
+ "now": "2026-11-27T16:45:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c320\",\"act\":\"undefer\",\"task\":\"t2\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c320\",\"act\":\"undefer\",\"verdict\":\"refused\",\"reason\":\"key-reused\"}\n",
+ "world": null
+}

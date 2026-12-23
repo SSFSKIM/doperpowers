@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a pressed line handed again with another time: the first verdict, and nothing changes, the time first given kept",
+ "exit": 0,
+ "name": "press-same-line-another-time",
+ "now": "2026-11-27T16:50:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c300\",\"act\":\"done\",\"task\":\"t2\",\"revision\":1,\"text\":\"rotated\",\"wake\":null,\"press\":{\"at\":\"2026-11-27T16:09:00.000Z\"}}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c300\",\"act\":\"done\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":1,\"state\":\"done\",\"outcome\":\"t2.1\",\"told\":\"next-start\"}\n",
+ "world": null
+}

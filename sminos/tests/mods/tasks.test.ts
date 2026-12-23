@@ -388,14 +388,4 @@ describe("the status daemon run keeps (the events spec's M5)", () => {
     await older.start()
     expect(older.runs.length).toBe(1)   // a file with no address for it: the command, in this environment
   })
-
-  test('SMINOS_TASKS_FILES=0 keeps the command alone', async () => {
-    const h = harness({ env: { SMINOS_TASKS_FILES: '0' } })
-    h.mark()
-    h.file(answer(3, [1, 0]))
-    h.answers.push(answer(3, [2, 0]))
-    await h.start()
-    expect(h.runs.length).toBe(1)
-    expect(h.world.reads).toBe(0)
-  })
 })

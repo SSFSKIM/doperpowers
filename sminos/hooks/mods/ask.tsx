@@ -1,7 +1,7 @@
 import type { EngineInterface, On, ToolDescribeResult } from 'claude-code'
 
 import type { AskSnapshot } from '../../types/sminos'
-import { isSheetCall } from './sheet-model'
+import { fromSheet, isSheetCall, validateCall } from './sheet-model'
 import { runCli } from './run'
 
 // The ask tool, `mcp__sminos__AskUserQuestion` (its manual: README.md, "ask";
@@ -490,9 +490,31 @@ let isServing = false
  */
 let isYielded = false
 
-/** The sheet takes this session's questions: the ask stands aside (I11). */
+/**
+ * The sheet takes this session's questions: the ask stands aside (I11), at the process's start or at an in-process
+ * /resume, where it served the session before: that session's asks are forgotten here, as at any session change.
+ */
 export function yieldAsk() {
   isYielded = true
+  isServing = false
+  isLatched = false
+  external = undefined
+  forgetAsyncAsks()
+  keep = undefined
+}
+
+/**
+ * The sheet gives the questions back (an in-process /resume of a session that takes today's tool): the ask serves
+ * again, its tool registered in place of the sheet's. The session's asks are taken up by this mod's SessionStart hook,
+ * which runs after the sheet's.
+ */
+export async function serveAsk() {
+  if (!isYielded || own === undefined) return
+  isYielded = false
+  isServing = true
+  external = own.out
+  keep = own.keep
+  await own.start()
 }
 
 /** Whether the ask has yielded to the sheet. */
@@ -614,6 +636,7 @@ export function resetAsk() {
   external = undefined
   keep = undefined
   isYielded = false
+  own = undefined
   isChoiceAwaited = false
   adoption = undefined
 }
@@ -816,7 +839,9 @@ function textOf(content: unknown): string {
 
 /**
  * Whether a stored call was accepted as an async ask: its paired tool_result
- * is ASYNC_RESULT and not an error, and its input passes validateQuestions.
+ * is ASYNC_RESULT and not an error, and its input passes validateQuestions;
+ * for a call of the sheet's form, ASYNC_RESULT with its notes after it, and
+ * its input passes validateCall.
  * The result is what tells an async call from a blocking one: a call written
  * before `async` defaulted to true carries no key whether it blocked or not,
  * and a blocking call's result is the engine's answer or refusal. A stored
@@ -824,12 +849,21 @@ function textOf(content: unknown): string {
  * was accepted with.
  */
 export function isAccepted(input: unknown, result: { content: unknown; is_error?: boolean } | undefined): boolean {
-  if (result === undefined || result.is_error === true || textOf(result.content) !== ASYNC_RESULT) {
-    return false
+  return acceptedQuestions(input, result) !== undefined
+}
+
+/** The questions an accepted async ask holds, undefined for a call that was not one: a call of the sheet's form asked what `fromSheet` makes of it. */
+function acceptedQuestions(input: unknown, result: { content: unknown; is_error?: boolean } | undefined): AskQuestion[] | undefined {
+  const text = result === undefined || result.is_error === true ? '' : textOf(result.content)
+  if (isSheetCall(input)) {
+    return isSheetFormResult(text) && validateCall(input) === undefined ? fromSheet(input).questions : undefined
   }
   const { metadata: _, ...asked } = isRecord(input) ? input : {}
-  return validateQuestions(asked) === undefined
+  return text === ASYNC_RESULT && validateQuestions(asked) === undefined ? (asked as AskInput).questions : undefined
 }
+
+/** Whether a stored result is this tool's acceptance of a call of the sheet's form: ASYNC_RESULT, then its notes. */
+const isSheetFormResult = (text: string) => text.startsWith(`${ASYNC_RESULT}\n`)
 
 /** The record's mark for a question answered with notes alone, which the result text reads as no option selected. */
 const NOTES_ONLY = '(notes only)'
@@ -913,7 +947,7 @@ export function askRow(
   if (props.isErrored) {
     return text.includes(REFUSAL) ? { kind: 'declined', questions, isDelivered: true } : { kind: 'engine' }
   }
-  if (text === ASYNC_RESULT) {
+  if (text === ASYNC_RESULT || isSheetFormResult(text)) {
     return { kind: 'engine' }
   }
   const rows = answerRows(questions, text)
@@ -1084,13 +1118,14 @@ function asksIn(rows: readonly Row[], times?: Map<string, string>): OpenAsk[] {
       }
     }
   }
-  return calls
-    .filter((call) => isAccepted(call.input, results.get(call.id)))
-    .map(({ id, input }) => {
-      const questions = input.questions as AskQuestion[]
-      const answer = answers.get(id)
-      return answer === undefined ? { id, questions, status: 'open' } : { id, questions, status: 'answered', answer }
-    })
+  return calls.flatMap(({ id, input }): OpenAsk[] => {
+    const questions = acceptedQuestions(input, results.get(id))
+    if (questions === undefined) {
+      return []
+    }
+    const answer = answers.get(id)
+    return [answer === undefined ? { id, questions, status: 'open' } : { id, questions, status: 'answered', answer }]
+  })
 }
 
 /**
@@ -1204,6 +1239,15 @@ function forgetAsyncAsks() {
   }
 }
 
+/** An async ask opened: it stands in the human's view until it is answered or dismissed. */
+function openAsk($: EngineInterface, toolUseId: string | undefined, questions: AskQuestion[]) {
+  const ask: OpenAsk = { id: toolUseId ?? `ask-${++raised}`, questions, status: 'open' }
+  asks.push(ask)
+  save()
+  $.ui.invalidate('ui.render')
+  note({ kind: 'open', id: ask.id, questions })
+}
+
 /** The session's async asks, open and answered, oldest first. */
 export function asyncAsks(): readonly OpenAsk[] {
   return asks
@@ -1233,6 +1277,8 @@ const outOf = ($: EngineInterface): Out => ({
 
 /** The session's own `Out`, made as it started: undefined where the tool does not serve. */
 let external: Out | undefined
+/** What the process's session.start made for the tool to serve through, kept while the ask is yielded (serveAsk). */
+let own: { out: Out; keep: (snapshot: AskSnapshot) => void; start: () => Promise<void> } | undefined
 
 /** A route delivered `items`: their asks read delivered. */
 function delivered(out: Out, items: readonly Delivery[]) {
@@ -1610,6 +1656,14 @@ const HOOK_CONTEXT = /<system-reminder>\n[^\n]*? hook additional context: ([\s\S
  */
 async function historyAsks($: EngineInterface): Promise<OpenAsk[]> {
   const [messages, api] = await Promise.all([$.session.messages(), $.session.messages({ as: 'api' })])
+  return conversationAsks(messages, api)
+}
+
+/** What `historyAsks` reads of a message the engine holds. */
+export type HeldMessage = { role: string; text: string; toolUses: readonly { tool_use_id: string; tool: string; input?: unknown; text?: string; isError?: boolean }[] }
+
+/** The async asks of a conversation in the engine's two forms: `historyAsks`, for a caller that read them itself (the sheet's start choice). */
+export function conversationAsks(messages: readonly HeldMessage[], api: readonly { role: string; content: unknown }[]): OpenAsk[] {
   const rows: Row[] = []
   const prompt = (text: string) => {
     if (isPluginPrompt(text)) {
@@ -1762,13 +1816,22 @@ export function registerAsk(on: On) {
   // whatever decides when the tool would otherwise register.
   on('session.start', { isInteractive: true }, async ($, e, next) => {
     const maws = await $.env.get('MAWS_NATIVE_TO_HUMAN')
-    if (isYielded || (maws !== undefined && maws !== '')) {
+    if (maws !== undefined && maws !== '') {
+      return next(e)
+    }
+    own = {
+      out: outOf($),
+      keep: (snapshot) => void $.state.set(KEPT, snapshot).catch((error: unknown) => $.ui.log(`ask: the asks are not kept for a reload: ${message(error)}`, { to: 'debug' })),
+      // Both tools were described under the sheet: described afresh.
+      start: () => askStart($).then(() => $.ui.invalidate('tool.describe')),
+    }
+    if (isYielded) {
       return next(e)
     }
     isServing = true
     // An answer from outside the terminal comes in no hook of this mod's: it
     // is delivered through the session's own `$`.
-    external = outOf($)
+    external = own.out
     // A module loaded into a running session (a reload) takes up the asks
     // the one before it kept; one starting with the process finds none.
     try {
@@ -1777,7 +1840,7 @@ export function registerAsk(on: On) {
         restore(before)
         $.ui.invalidate('ui.render')
       }
-      keep = (snapshot) => void $.state.set(KEPT, snapshot).catch((error: unknown) => $.ui.log(`ask: the asks are not kept for a reload: ${message(error)}`, { to: 'debug' }))
+      keep = own.keep
       save()
     } catch (error) {
       $.ui.log(`ask: the asks are not kept for a reload: ${message(error)}`, { to: 'debug' })
@@ -1911,11 +1974,20 @@ export function registerAsk(on: On) {
   // open async ask with its `[ answer ]`; its result row draws nothing beside
   // it. A resumed session's rows may name the tool under either plugin.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
-    // A stored call of the sheet's form is the sheet's row's, in every session (I11): passed on, the engine's head and
-    // its unfolded view beneath it.
-    if (!ASK_TOOLS.includes(e.props.tool) || isSheetCall(e.props.input) || (isYielded && !(isRecord(e.props.input) && 'questions' in e.props.input))) {
+    // A stored call the sheet answered is the sheet's row's, in every session (I11), and so is one of its form that
+    // this tool did not answer: passed on, the engine's head and its unfolded view beneath it. The two forms do not
+    // tell who answered; the result does.
+    const { input, isErrored } = e.props
+    const text = textOf(e.props.output)
+    const converted = isSheetCall(input) && isSheetFormResult(text) ? fromSheet(input) : undefined
+    if (
+      !ASK_TOOLS.includes(e.props.tool) ||
+      (converted === undefined && (isSheetCall(input) || (!isErrored && SHEET_RESULT.test(text)) || (isYielded && !(isRecord(input) && 'questions' in input))))
+    ) {
       return next(e)
     }
+    // A converted question's text opens with its context: the row says its own words.
+    const said = (question: string) => converted?.own[converted.questions.findIndex((q) => q.question === question)] ?? question
     const ask = asks.find((candidate) => candidate.id === e.props.tool_use_id)
     const row = askRow(e.props, ask, !undelivered.has(e.props.tool_use_id))
     if (row.kind === 'engine') {
@@ -1927,10 +1999,10 @@ export function registerAsk(on: On) {
     }
     const lines =
       row.kind === 'open' || row.kind === 'dismissed'
-        ? row.questions.map((q) => `· ${q.header} — ${q.question}`)
+        ? row.questions.map((q) => `· ${q.header} — ${said(q.question)}`)
         : row.kind === 'answered'
-          ? row.rows.map(([question, answer]) => `· ${question} → ${answer}`)
-          : row.questions.map((q) => `· ${q.question} (${q.options.map((o) => o.label).join(' / ')})`)
+          ? row.rows.map(([question, answer]) => `· ${said(question)} → ${answer}`)
+          : row.questions.map((q) => `· ${said(q.question)} (${q.options.map((o) => o.label).join(' / ')})`)
     const title = {
       open: 'Claude asked (answer when ready):',
       answered: "User answered Claude's questions:",
@@ -2003,10 +2075,12 @@ export function registerAsk(on: On) {
     return { ...described, description, isDeferred: false } as ToolDescribeResult
   })
   on('tool.describe', { tool: 'AskUserQuestion' }, async ($, e, next) => {
-    if (isYielded) {
-      return next(e)
-    }
     const described = await next(e)
+    if (isYielded) {
+      // Kept for a session the ask serves again (serveAsk).
+      builtinDescription = described.description
+      return described
+    }
     if (builtinDescription !== described.description) {
       $.ui.log(`ask: the built-in's description read (${described.description.length} characters)`, { to: 'debug' })
     }
@@ -2094,6 +2168,16 @@ export function registerAsk(on: On) {
       return { deny: SUBAGENT_REFUSAL }
     }
     const input = argumentsOf(e)
+    if (isSheetCall(input) && validateCall(input) === undefined) {
+      // A resumed conversation may still be offered the sheet's schema: the same questions, asked as this tool asks.
+      const { questions, own, notes } = fromSheet(input)
+      if (questions.length === 0) {
+        return { result: ['Nothing asked.', ...notes].join('\n') }
+      }
+      announce($, questions.map((q, i) => ({ ...q, question: own[i] ?? q.question })))
+      openAsk($, e.tool_use_id, questions)
+      return { result: [ASYNC_RESULT, ...notes].join('\n') }
+    }
     const invalid = validateQuestions(input)
     if (invalid !== undefined) {
       return { deny: invalid }
@@ -2101,11 +2185,7 @@ export function registerAsk(on: On) {
     const { questions } = input as AskInput
     announce($, questions)
     if ((input as AskInput).async !== false) {
-      const ask: OpenAsk = { id: e.tool_use_id ?? `ask-${++raised}`, questions, status: 'open' }
-      asks.push(ask)
-      save()
-      $.ui.invalidate('ui.render')
-      note({ kind: 'open', id: ask.id, questions })
+      openAsk($, e.tool_use_id, questions)
       return { result: ASYNC_RESULT }
     }
     let outcome: DialogOutcome

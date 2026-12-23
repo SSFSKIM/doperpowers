@@ -190,10 +190,6 @@ def bind(path):
 # ------------------------------------------------------------ daemon run's keeper of the executor
 
 
-def enabled(env=None):
-    return (os.environ if env is None else env).get("SMINOS_THIN") != "0"
-
-
 class Supervisor(threading.Thread):
     """`daemon run`'s keeper of its executor: one child while the loop runs on
     the projection, started again with backoff (1 s, doubling to a minute)

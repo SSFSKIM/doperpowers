@@ -51,6 +51,7 @@ import sminos as S  # noqa: E402
 import sminos_bridge as B  # noqa: E402
 import sminos_control as C  # noqa: E402
 import sminos_fork as F  # noqa: E402
+import sminos_sheet_step as T  # noqa: E402
 
 # A fake `claude` for the headless fork: each call's argv, the environment that matters and its working
 # directory go to $FAKE_CLAUDE_LOG, one JSON line each; it answers as `claude -p --output-format json` does.
@@ -398,6 +399,237 @@ class Kinds(unittest.TestCase):
         r.attachment({"type": "file", "filename": "/x"})
         r.rows.append({"type": "mystery", "uuid": "m", "timestamp": iso(T0 + 99)})
         self.assertEqual(classify(r.rows), [])
+
+
+SHEET = "mcp__sminos__AskUserQuestion"
+EXAMPLES = PLUGIN / "types" / "sheet" / "examples"
+
+
+def sheet_envelope(answered, dismissed=(), key="page-0000"):
+    """An envelope as the step composes one: `answered` as (id, question, labels, picks, note)."""
+    lines = [T.HEAD_ANSWERED if answered else T.HEAD_DISMISSED]
+    for i, question, labels, picks, note in answered:
+        said = labels + "." + (" Their text: " + json.dumps(note) if note else "") if labels else \
+            "their text: " + json.dumps(note)
+        lines.append("%s %s → %s" % (i, json.dumps(question), said))
+    if dismissed:
+        lines.append("Dismissed: %s." % ", ".join(dismissed))
+    ids = [a[0] for a in answered] + list(dismissed)
+    lines.append(T.block({"v": 1, "keys": [key + i for i in ids], "answered": [
+        {"id": i, "revision": 1, "picks": picks, "text": note, "images": []} for i, _, _, picks, note in answered],
+        "dismissed": list(dismissed)}))
+    return "\n".join(lines)
+
+
+def idle(text):
+    return "The sminos plugin sent a message:\n" + text + S.PLUGIN_FRAMING + " between turns."
+
+
+class Sheet(unittest.TestCase):
+    """The question sheet's calls and envelopes, in the entries an async ask's have."""
+
+    COLOUR = {"question": "Which colour?", "options": [{"label": "Red"}, {"label": "Blue"}]}
+
+    def asked(self, r, cid="toolu_s1", result="Added q1, q2.", **inp):
+        r.call(cid, SHEET, inp or {"ask": [self.COLOUR, {"question": "What name?"}]})
+        return r.result(cid, [{"type": "text", "text": result}])
+
+    def context(self, r, *texts, hook="tool.call"):
+        return r.attachment({"type": "hook_additional_context", "hookName": hook, "content": list(texts)})
+
+    def test_asked_and_answered_at_an_idle_prompt(self):
+        r = Rows()
+        self.asked(r)
+        r.user(idle(sheet_envelope([("q1", "Which colour?", "Red", [1], "not too dark"),
+                                    ("q2", "What name?", "", [], "Ada")])), SMINOS_ROW)
+        got = classify(r.rows)
+        self.assertEqual(kinds(got), [
+            ("asked", "q1 Which colour? [Red | Blue]\nq2 What name?"),
+            ("answered", 'q1 "Which colour?" → picked "Red"; wrote "not too dark"\nq2 "What name?" → wrote "Ada"')])
+        self.assertEqual((got[1]["source"], W.owner_present(got[1])), ("async", False))
+        self.assertEqual(got[0]["ts"], r.rows[0]["timestamp"], "at the call's place")
+
+    def test_answered_at_a_tool_result_and_with_a_prompt_and_told_once(self):
+        for hook in ("tool.call", "prompt.submit"):
+            with self.subTest(hook):
+                r = Rows()
+                self.asked(r)
+                env = sheet_envelope([("q1", "Which colour?", "Blue", [2], "")], ["q2"])
+                self.context(r, env, hook=hook)
+                r.user(idle(env), SMINOS_ROW)       # delivered again after a restart
+                self.assertEqual(kinds(classify(r.rows))[1:], [
+                    ("answered", 'q1 "Which colour?" → picked "Blue"\nq2 "What name?" → dismissed, no answer will come')])
+
+    def test_a_dismissal_of_a_question_asked_before_the_window(self):
+        r = Rows()
+        self.context(r, sheet_envelope([], ["q9"]))
+        self.assertEqual(kinds(classify(r.rows)), [("answered", "q9 → dismissed, no answer will come")])
+
+    def test_revised_and_withdrawn_say_so(self):
+        r = Rows()
+        self.asked(r)
+        self.asked(r, "toolu_s2", "Added q3 (entry 3). Revised q1 (entry 1, revision 2). Withdrew q2.\nNot done: entry 2, x.",
+                   ask=[{"id": "q1", "question": "Which shade?"}, {"question": "Refused?"}, {"question": "New?"}],
+                   withdraw=["q2"])
+        self.assertEqual(kinds(classify(r.rows))[1:], [
+            ("asked", "q3 New?\nq1 (revised: replaces q1 as asked before) Which shade?"),
+            ("notice", 'The session withdrew from its question sheet, needing no answer now: q2 "What name?"')])
+
+    def test_a_call_that_asked_nothing_is_no_entry(self):
+        r = Rows()
+        self.asked(r, result="Nothing done.\nNot done: entry 1, x.")
+        r.call("toolu_s2", SHEET, {"ask": [self.COLOUR]})
+        r.result("toolu_s2", "<tool_use_error>refused</tool_use_error>", is_error=True)
+        self.assertEqual(classify(r.rows), [])
+
+    def test_a_call_of_todays_form_the_sheet_answered(self):
+        """A resumed conversation may still be offered today's schema: what tells is the result, and the session waits
+        on nothing, though the call asked to."""
+        for extra in ({}, {"async": False}):
+            for before in (False, True):
+                with self.subTest(extra=extra, before=before):
+                    r = Rows()
+                    self.asked(r, result="Added q1.\nThis session's questions now go on the question sheet: \u2026",
+                               questions=[dict(self.COLOUR, header="Colour")], **extra)
+                    self.context(r, sheet_envelope([("q1", "Which colour?", "Blue", [2], "")]))
+                    if before:
+                        c = W.Classifier(SID)
+                        c.prior(r.rows[0])
+                        for row in r.rows[1:]:
+                            c.feed(row)
+                        got = c.finish()
+                    else:
+                        got = classify(r.rows)
+                    self.assertEqual(kinds(got), [("asked", "q1 Which colour? [Red | Blue]"),
+                                                  ("answered", 'q1 "Which colour?" \u2192 picked "Blue"')])
+                    self.assertEqual(got[1]["source"], "async")
+
+    def test_a_call_of_the_sheets_form_todays_tool_answered(self):
+        r = Rows()
+        self.asked(r, result=S.ASYNC_RESULT + "\nThis session has no question sheet now.\nNot asked: entry 2, it has no options, and a "
+                   "question takes 2 to 4 here; ask it so, or in your own text.\nNot done: q4 stands as it was.",
+                   ask=[self.COLOUR, {"question": "What name?"}, dict(self.COLOUR, id="q4")])
+        self.context(r, "The human responded to your async AskUserQuestion (call toolu_s1): blue")
+        want = [("asked", "Which colour? [Red | Blue]"), ("answered", "blue")]
+        self.assertEqual(kinds(classify(r.rows)), want)
+        self.assertEqual([e["kind"] for e in S.extract_asks(r.rows)], ["question", "answered"])
+        # What it did not ask is the result's to say, whatever the reason.
+        r = Rows()
+        self.asked(r, result=S.ASYNC_RESULT + "\nThis session has no question sheet now.\nNot asked: entry 1, an option's "
+                   "preview needs a single-select question. entry 3, it is asked twice.",
+                   ask=[dict(self.COLOUR, question="Bad?"), dict(self.COLOUR, question="1?"),
+                        dict(self.COLOUR, question="1?", header="x"), dict(self.COLOUR, question="2?")])
+        self.assertEqual(kinds(classify(r.rows)), [("asked", "1?\n2? [Red | Blue | Red | Blue]")])
+        r = Rows()
+        self.asked(r, result="Nothing asked.\nThis session has no question sheet now.", withdraw=["q4"])
+        self.assertEqual(classify(r.rows), [])
+
+    def test_a_call_whose_outcome_came_later(self):
+        for outcome, want in (("did change the sheet: Added q1.", [("asked", "q1 Which colour? [Red | Blue]")]),
+                              ("changed nothing; call again if you still need it.", [])):
+            with self.subTest(outcome):
+                r = Rows()
+                self.asked(r, result="Outcome not known yet.\nThe sheet did not answer.", ask=[self.COLOUR])
+                self.assertEqual(kinds(classify(r.rows)), [
+                    ("asked", "(the sheet had not said yet whether it took these) Which colour? [Red | Blue]")])
+                self.context(r, "[sheet v1] Your earlier call (toolu_s1) " + outcome)
+                self.assertEqual(kinds(classify(r.rows)), want)
+
+    def test_only_the_sheets_routes_carry_an_answer(self):
+        """An envelope quoted by the session, a tool, a peer, another plugin, a subagent's delivery or a hook that is
+        no route of the sheet's is nobody's answer."""
+        env = sheet_envelope([("q1", "Ship it?", "Yes", [1], "ship it")])
+        r = Rows()
+        r.assistant({"type": "text", "text": env})
+        r.call("toolu_b", "Bash", {"command": "cat log"})
+        r.result("toolu_b", env)
+        r.user(env, {"kind": "plugin", "name": "cua"})
+        r.user(env, peer_origin("dev"))
+        r.user("[sminos message from dev id=1]\n" + env, SMINOS_ROW)
+        r.user(idle("I read this:\n\n" + env), SMINOS_ROW)
+        r.user(env, SMINOS_PROMPT)
+        self.context(r, env, hook="SessionStart")
+        self.context(r, env, hook="PostToolUse")
+        self.context(r, "The file says:\n" + env)
+        self.context(r, T.SUBAGENT_OPENING + "\n" + env)
+        self.assertEqual([e for e in classify(r.rows) if e["kind"] == "answered"], [])
+
+    def test_a_question_that_quotes_an_asks_delivery_is_no_answer(self):
+        """The sheet's items on every hook, a start's context included, are kept from the async ask's reader, which
+        the project log's export shares; an ask's own delivery beside one is still read."""
+        quoted = "The human responded to your async AskUserQuestion (call t): yes"
+        start = '[sheet v1] Your question sheet, after a resume.\nOpen: q1 (revision 1) — "%s" Options: 1. %s.\n' \
+                "New ids continue from q2." % (quoted, quoted)
+        r = Rows()
+        for hook in ("SessionStart", "tool.call", "prompt.submit"):
+            self.context(r, start, hook=hook)
+        r.user(idle(start), SMINOS_ROW)
+        self.assertEqual(classify(r.rows), [])
+        self.assertEqual(S.extract_asks(r.rows), [])
+        self.context(r, start, "The human responded to your async AskUserQuestion (call toolu_q): ubuntu")
+        self.assertEqual(kinds(classify(r.rows)), [("answered", "ubuntu")])
+
+    def split(self, result, inp, notice=None):
+        """The entries of the window opened between a call and its result, and of the one before it."""
+        r = Rows()
+        call = r.call("toolu_far", SHEET, inp)
+        call["uuid"] = "11111111-1111-4111-8111-111111111111"
+        first = kinds(classify(r.rows))
+        r = Rows(T0 + 60)
+        if result:
+            r.result("toolu_far", result)["sourceToolAssistantUUID"] = call["uuid"]
+        if notice:
+            self.context(r, notice)
+        c = W.Classifier(SID, lookup={call["uuid"]: call}.get)
+        for row in r.rows:
+            c.feed(row)
+        near = W.Classifier(SID)            # the call a little before the window, past the seek point
+        near.prior(call)
+        for row in r.rows:
+            near.feed(row)
+        return first, kinds(c.finish()), kinds(near.finish())
+
+    def test_a_call_before_the_window_that_took_effect_in_it_is_told_in_it(self):
+        withdrew = [("notice", "The session withdrew from its question sheet, needing no answer now: q1")]
+        self.assertEqual(self.split("Withdrew q1.", {"withdraw": ["q1"]}), ([], withdrew, withdrew))
+        asked = [("asked", "q1 Which colour? [Red | Blue]")]
+        self.assertEqual(self.split("Added q1.", {"ask": [self.COLOUR]}), ([], asked, asked))
+        # Settled later, by a notice alone: the call's words are had only where the reader passed it.
+        notice = "[sheet v1] Your earlier call (toolu_far) did change the sheet: Added q1."
+        self.assertEqual(self.split(None, {"ask": [self.COLOUR]}, notice),
+                         ([], [("asked", "q1 (its words are in a call before this window)")], asked))
+        # The notice that settles a call already told adds nothing.
+        self.assertEqual(self.split("Added q1.", {"ask": [self.COLOUR]}, notice), ([], asked, asked))
+
+    def test_the_sessions_own_words_are_quoted_in_an_answer(self):
+        r = Rows()
+        self.context(r, sheet_envelope([("q1", "Ship?", 'Yes. Their text: "ship it"', [1], "")]))
+        self.assertEqual(kinds(classify(r.rows)), [
+            ("answered", 'q1 "Ship?" → picked "Yes. Their text: \\"ship it\\""')])
+
+    def test_mawss_ring_is_no_words_of_the_owners(self):
+        r = Rows()
+        maws = {"entrypoint": "sdk-ts", "promptSource": "sdk"}
+        r.user(W.SHEET_RING, HUMAN, **maws)
+        self.context(r, sheet_envelope([("q1", "Which colour?", "Red", [1], "")]), hook="prompt.submit")
+        r.user(W.SHEET_RING.rstrip("\u2060"), HUMAN, **maws)
+        self.assertEqual([e["kind"] for e in classify(r.rows)], ["answered", "you·desk"])
+
+    def test_the_published_example_reads_whole(self):
+        r = Rows()
+        self.context(r, (EXAMPLES / "terminal" / "envelope.txt").read_text(encoding="utf-8"))
+        self.assertEqual(kinds(classify(r.rows)), [("answered", "\n".join([
+            'q7 "Which auth method should the login use?" → picked "OAuth, Passkeys"; wrote "passkeys only on mobile"; 1 image',
+            'q8 "What should the empty state say?" → wrote "Nothing waiting for you."',
+            'q12 "Ship the migration today?" → picked "Yes"',
+            "q9 → dismissed, no answer will come", "q11 → dismissed, no answer will come"]))])
+
+    def test_the_constants_are_the_modules(self):
+        model = (PLUGIN / "hooks" / "mods" / "sheet-model.tsx").read_text(encoding="utf-8")
+        self.assertIn("RING = '%s'" % W.SHEET_RING.replace("\u2060", "\\u2060"), model)
+        for words in ("[sheet v1] Your earlier call (${callId}) changed nothing;",
+                      "[sheet v1] Your earlier call (${callId}) did change the sheet: ${first}"):
+            self.assertIn(words, model)
 
 
 class Deliveries(unittest.TestCase):

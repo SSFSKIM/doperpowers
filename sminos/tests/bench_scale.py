@@ -151,15 +151,11 @@ seconds (strace -f, through `sudo -n` where ptrace is scoped), a second by
 kind and by path pattern; --pycalls S, the uplink's Python-level calls for
 S seconds (cProfile, begun and ended by signal through the bench's hook),
 a second in all, of Python functions, and of each file call, its profile
-kept with --pycalls-prof. A window shorter than MEMBERS_WHOLE (60 s) holds
-the whole member round, a member read of every project (103 at the
-MacBook's shape), or not, as its phase falls, and so does a live
-machine's profile: compare windows of 60 s. --nudges N, N nudges of
+kept with --pycalls-prof. --nudges N, N nudges of
 `daemon run` a few seconds apart, each its tick's wall time and how long
 after the nudge it ended.
 Every `daemon run` tick's wall and CPU time is recorded through the hook
-(tick_all timed), the CPU window's said. --poll and --presence-every set the
-uplink's POLL and the plane's PRESENCE_EVERY. --measures-out FILE keeps
+(tick_all timed), the CPU window's said. --measures-out FILE keeps
 every figure as JSON. The hook is a sitecustomize on the PYTHONPATH of every
 process the bench starts; none of it is in the scripts measured.
 
@@ -170,25 +166,11 @@ polling uplink's, so a poll brought back fails), LIVE_CHANGES synthetic own
 events each at the stand-in within LIVE_MAX and their p95 under LIVE_P95
 (item 4's leg), `daemon run` and the uplink each under EVENTS_GATE_CPU of a
 core in the quiet window, no reconciliation in the uplink, and no "failed"
-in daemon.log. On the polling uplink (SMINOS_UPLINK_LOOP=poll) it is the
-count gate below.
-
-On the polling uplink, --idle-gate judges the run by its --pycalls counts and not by B2's gate:
-the idle uplink's Python-function calls and file calls a second, each under
-its limit (IDLE_GATE_PYTHON, IDLE_GATE_FILE) and at least IDLE_GATE_FLOOR of
-it (less is an uplink that stopped doing its work), the uplink's ticks a
-second (Link.tick's calls in the window, printed beside the counts) inside
-IDLE_GATE_TICKS, and no line of daemon.log saying "failed". A count holds on
-a loaded or slow machine, as a CPU share does not: it moves only with the
-ticks a second, a few percent, which is why the limits are read on the
-runner class that judges and a run outside the band is not judged. The
+in daemon.log; a run whose uplink writes no such status file fails it. The
 gate's run, as the `sminos-idle` gate makes it:
 
     python3 bench_scale.py run <scripts-dir> --preset macbook --words 0 --working 30 \
         --warmup 60 --seconds 10 --pycalls 60 --idle-gate
-
-The counting window is 60 s so that it holds one whole member round (the
-loop's longest period) wherever it falls.
 """
 
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
@@ -248,9 +230,7 @@ import os
 import sys
 import time
 
-KNOBS = {"sminos": [("TCC", "BENCH_TCC", lambda v: v == "1")],
-         "sminos_uplink": [("POLL", "BENCH_POLL", float)],
-         "sminos_plane": [("PRESENCE_EVERY", "BENCH_PRESENCE_EVERY", float)]}
+KNOBS = {"sminos": [("TCC", "BENCH_TCC", lambda v: v == "1")]}
 
 
 # The passes timed in the profile's window, each call's CPU time on its own thread (inclusive of what it
@@ -260,7 +240,7 @@ PASSES = {"sminos_uplink": [("Link", n) for n in (
               "machine_presence", "leave_pass", "sync_policy", "words_pass", "ask_words", "relay_requests",
               "relay_rpcs", "deliver_imports", "post_session")] + [(None, "hub_projects")],
           "sminos_plane": [("Plane", n) for n in ("tick", "presence", "stale", "reread", "refresh")]
-              + [("Records", "scan"), ("Subscription", "pump"), ("Bridges", "probe"), ("Bridges", "answers"),
+              + [("Subscription", "pump"), ("Bridges", "probe"), ("Bridges", "answers"),
                  ("Warmer", "tick"), ("Transcript", "work"), ("Disk", "meta"), ("Disk", "facts"), (None, "look")]}
 TIMED, ON = {}, [False]
 
@@ -750,10 +730,6 @@ class Env:
             self.env["BENCH_TCC"] = "1"
         if a.mode == "run":
             self.env["BENCH_TICK_TIMES"] = os.path.join(self.root, "ticks.jsonl")
-            if a.poll:
-                self.env["BENCH_POLL"] = str(a.poll)
-            if a.presence_every:
-                self.env["BENCH_PRESENCE_EVERY"] = str(a.presence_every)
             if a.pycalls:
                 self.env["BENCH_PROFILE"] = os.path.join(self.root, "uplink.prof")
             if a.channels is not None:
@@ -1261,23 +1237,9 @@ def percentile(xs, q):
 
 WORDS_EVERY, POLL_SLACK = 10.0, 1.0   # sminos_uplink.WORDS_EVERY; the tick loop's poll and the tick itself
 GATE_P95, GATE_CPU = 1.0, 5.0         # O14 B2 step 2: p95 per pass under 1 s, the uplink under 5 % of a core
-# The idle gate (`run --idle-gate`, on --preset macbook --words 0 --pycalls 60): the idle uplink's calls a second
-# under cProfile. A count holds on a loaded or slow machine, where a CPU share does not, so a CI runner can judge it.
-# The window is 60 s, the longest period in the loop (MEMBERS_WHOLE): a 20 s one read 46 k or 56 k as that round fell
-# outside or inside it, a 60 s one 30,515, 30,513 and 30,516 Python-function calls and 2,694 file calls a second in
-# each of three runs of sminos 1.46.3 at the presets' member rows of 2026-11-12 (1.46.2 read 50,263 and 2,789, 1.46.0
-# 112,648 and 4,634). Each limit is the highest figure plus 10 %, rounded up to ten. A change that lowers the figures lowers the limits with it; one that must raise them says so in its diff.
-# The counts still move a few percent with the runner's speed: the loop waits POLL after each tick ends, so the ticks a
-# second are 1 / (POLL + a tick's length), and the per-tick work moves with them. So the limits are set from figures
-# read on the runner class that judges (the sminos-idle gate's), the gate judges no run whose ticks a second fall
-# outside IDLE_GATE_TICKS (a runner on which the counts cannot be judged), and a count under IDLE_GATE_FLOOR of its
-# limit fails too: an uplink doing less than an idle one does has stopped doing its work (Link.tick catches a pass's
-# exception and goes on), as has one whose daemon.log says "failed".
-IDLE_GATE_PYTHON, IDLE_GATE_FILE = 33570, 2970
-IDLE_GATE_TICKS, IDLE_GATE_FLOOR = (3.0, 4.0), 0.6
-# The idle gate on the projection (the events spec's M4, item 12): the uplink waits for facts, so it is judged by what
-# quiet costs and by a synthetic change reaching the stand-in, not by calls in a band of ticks. Its quiet calls a second
-# stay far below the polling uplink's (33.6 k at the gate's shape, above): a 0.25 s loop brought back fails the limit.
+# The idle gate (`run --idle-gate`, the events spec's M4, item 12): the uplink waits for facts, so it is judged by what
+# quiet costs and by a synthetic change reaching the stand-in. Its quiet calls a second stay far below the polling
+# uplink's (33.6 k at the gate's shape, M4): a 0.25 s loop brought back fails the limit.
 # The limit is the gate runner's figure with headroom (EVENTS_GATE_PYTHON's comment has the readings). Liveness is
 # LIVE_CHANGES own events, each written and poked as this version's writer does, at the stand-in within item 4's leg
 # (p95 under LIVE_P95) and each within LIVE_MAX; the uplink's status file says it reconciled nothing. Quiet cost is
@@ -1288,8 +1250,6 @@ IDLE_GATE_TICKS, IDLE_GATE_FLOOR = (3.0, 4.0), 0.6
 EVENTS_GATE_PYTHON = 8000
 EVENTS_GATE_CPU = 4.0       # % of a core, each of `daemon run` and the uplink (the polling uplink's was 14.6 %, M0)
 LIVE_CHANGES, LIVE_P95, LIVE_MAX = 20, 0.05, 0.5
-IDLE_FILE_CALLS = ("posix.stat>", "posix.lstat>", "posix.fstat>", "'stat' of 'posix.DirEntry'", "posix.scandir>",
-                   "posix.listdir>", "_io.open>", "posix.open>", "posix.readlink>", "posix.getcwd>")
 
 
 def words_passes(path, t0, t1):
@@ -1384,7 +1344,7 @@ def cmd_run(a, env):
                 "" if held["asked"] == a.subs else " (fewer sessions to subscribe to than asked)"))
         ticks = tick_rows(env, run.pid, t0, t1)
         measures = {"preset": a.preset, "scripts": os.path.abspath(a.scripts), "window": dt, "warmup": a.warmup,
-                    "poll": a.poll, "presence_every": a.presence_every, "load1": os.getloadavg()[0],
+                    "load1": os.getloadavg()[0],
                     "subs": {"asked": a.subs, **(held or {})},
                     "cpu": {"daemon run": 100 * (r1 - r0) / dt, "uplink": uplink_share,
                             "stand-in": 100 * (e1 - e0) / dt},
@@ -1430,7 +1390,11 @@ def cmd_run(a, env):
                    "longest gap %.2f s, %g s allowed past the period for the tick loop" % (gap, POLL_SLACK))]
         gate = "O14 B2 step 2"
         status = uplink_status(env)
-        if a.idle_gate and status.get("mode") in ("provider", "standalone"):
+        if a.idle_gate and status.get("mode") not in ("provider", "standalone"):
+            gate = "idle on the projection"
+            checks = [("the uplink on the projection (daemon/uplink-status.json)", False,
+                       "no status file says its mode")]
+        elif a.idle_gate:
             gate, pc = "idle on the projection", measures.get("pycalls") or {}
             live = measures["live"] = live_changes(env, ep, LIVE_CHANGES)
             measures["uplink status"] = status
@@ -1455,25 +1419,6 @@ def cmd_run(a, env):
                        "daemon run %.1f%%, uplink %.1f%%" % (run_share, uplink_share)),
                       ("the uplink reconciled nothing", status.get("reconciles") == 0,
                        "reconciles %s" % status.get("reconciles")),
-                      ("daemon.log without a failure", not failed,
-                       "%d, the first: %s" % (len(failed), failed[0].strip()) if failed else "none")]
-        elif a.idle_gate:
-            gate, pc = "idle counts", measures.get("pycalls") or {}
-            files = sum(n for k, n in (pc.get("file") or {}).items() if any(x in k for x in IDLE_FILE_CALLS))
-            lo, hi = IDLE_GATE_TICKS
-            tps = pc.get("ticks_a_second")
-
-            def counted(what, n, limit):
-                floor = IDLE_GATE_FLOOR * limit
-                return ("%s %d to %d a second" % (what, floor, limit), bool(pc) and floor <= n < limit,
-                        "no profile" if not pc else "%.0f%s" % (n, ": less than an idle uplink does" if n < floor
-                                                               else ""))
-            checks = [("the uplink ticking %g to %g times a second, a runner on which the counts can be judged"
-                       % (lo, hi), tps is not None and lo <= tps <= hi,
-                       "no profile" if not pc else "Link.tick not timed" if tps is None else
-                       "%.2f a second%s" % (tps, "" if lo <= tps <= hi else ": the counts cannot be judged here")),
-                      counted("the idle uplink's Python-function calls", pc.get("python", 0), IDLE_GATE_PYTHON),
-                      counted("its file calls", files, IDLE_GATE_FILE),
                       ("daemon.log without a failure", not failed,
                        "%d, the first: %s" % (len(failed), failed[0].strip()) if failed else "none")]
         if "upload" in measures:
@@ -1974,7 +1919,9 @@ def cmd_shape(a, env):
     finally:
         ep.stop()
     sminos, _ = in_process(env, a.scripts)
-    up, pl, br = (sminos.sibling_module(m) for m in ("sminos_uplink", "sminos_plane", "sminos_bridge"))
+    up, br = (sminos.sibling_module(m) for m in ("sminos_uplink", "sminos_bridge"))
+    sys.path.insert(0, HERE)
+    import engine_records   # the engine's records as a reader of every one reads them
     records = sminos.records_module()
     known = sminos.known_projects()
     opened = up.hub_projects({"org": ORG, "machine": sminos.host_name()})
@@ -2007,7 +1954,7 @@ def cmd_shape(a, env):
         len(glob.glob(os.path.join(env.sh, "session-records", "*.json"))), len(members), len(in_open),
         sum(1 for s in members if records.read(s) is not None)))
     print("engine records %d, live %d; bridge sockets %d, answering %d" % (
-        len(glob.glob(os.path.join(env.home, ".claude", "sessions", "*.json"))), len(pl.Records().scan()),
+        len(glob.glob(os.path.join(env.home, ".claude", "sessions", "*.json"))), len(engine_records.Records().scan()),
         len(socks), answering))
     print("host stores %d (%d files); own writer files in open projects %d; under the former name %d" % (
         len(glob.glob(os.path.join(env.sh, "projects", "*", "host"))),
@@ -2068,10 +2015,10 @@ def cmd_passes(argv):
                 name, r["calls"], r["cpu"], pct(r["cpu"]), 1000 * r["cpu"] / max(1, r["calls"])))
     print("cProfile (wall time; on Python 3.12 one stack serves every thread, so a caller's cumulative time can "
           "read below its callees' while threads run: read the edges' calls, and the times as rough):")
-    show("Link.tick", find("sminos_uplink.py", "tick"))
-    show("Link.members", find("sminos_uplink.py", "members"))
+    show("Link.react", find("sminos_uplink.py", "react"))
+    show("Link.publish_members", find("sminos_uplink.py", "publish_members"))
     show("Link.upload_pass", find("sminos_uplink.py", "upload_pass"))
-    show("Plane.tick (or the warmer's, whichever took longer)", find("sminos_plane.py", "tick"))
+    show("Plane.tick_fed", find("sminos_plane.py", "tick_fed"))
     show("Bridges.probe (its threads)", find("sminos_plane.py", "probe"))
     show("Subscription.pump (each subscription, each plane tick)", find("sminos_plane.py", "pump"))
     for k in sorted(k for k in st.stats if k[0].endswith("sminos_plane.py") and k[2] in ("work", "look", "meta",
@@ -2420,12 +2367,9 @@ def main():
                                     help="then its Python-level calls for S seconds, under cProfile")
     sub.choices["run"].add_argument("--pycalls-prof", metavar="OUT", help="keep that profile at OUT (see `passes`)")
     sub.choices["run"].add_argument("--idle-gate", action="store_true",
-                                    help="judge the run by its --pycalls counts (IDLE_GATE_*), not by B2's gate")
+                                    help="judge the quiet uplink on the projection (item 12), not by B2's gate")
     sub.choices["run"].add_argument("--nudges", type=int, default=0, metavar="N",
                                     help="then N nudges of daemon run, each its tick's wall time")
-    sub.choices["run"].add_argument("--poll", type=float, default=0, metavar="S", help="the uplink's POLL")
-    sub.choices["run"].add_argument("--presence-every", type=float, default=0, metavar="S",
-                                    help="the plane's PRESENCE_EVERY")
     sub.choices["run"].add_argument("--measures-out", metavar="FILE", help="every figure of the run as JSON")
     sub.choices["run"].add_argument("--subs", type=int, default=0, metavar="N",
                                     help="transcript subscriptions held open from the warm-up through every window")

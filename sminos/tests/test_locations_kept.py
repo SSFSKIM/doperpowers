@@ -49,6 +49,7 @@ import sminos_daemon as daemon  # noqa: E402
 import sminos_records as records  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
+import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 
 ORG, MACHINE, URL = "org-1", "testhost", "http://127.0.0.1:9"
 CRED = {"org": ORG, "hub": URL, "machine": MACHINE, "key": None}
@@ -132,7 +133,7 @@ class Keeping(unittest.TestCase):
         cls.plain = folder(cls.base, "plain")
 
     def setUp(self):
-        self.link = uplink.Link(CRED, {}, transport=mock.Mock(number=1))
+        self.link = fed_link.link(CRED, {})
         self.addCleanup(self.link.close)
         self.link.generation = 1
         self.link.log_lane = self.link.session_lane = Lane()

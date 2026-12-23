@@ -49,7 +49,7 @@ import sheet_schema  # noqa: E402 — the validator of the sheet's subset, which
 tasks = sminos.sibling_module("sminos_tasks")
 
 CASES = sorted(os.listdir(os.path.join(SET, "fixtures")))
-SCHEMAS = ("state", "act-line", "verdict", "list", "show", "waiting", "stage")
+SCHEMAS = ("state", "act-line", "verdict", "list", "show", "waiting", "stage", "kept")
 
 
 def load(path):
@@ -220,7 +220,7 @@ class TheSet(unittest.TestCase):
                     with open(os.path.join(d, n), "rb") as f:
                         have[p] = hashlib.sha256(f.read()).hexdigest()
         self.assertEqual(m["files"], have)
-        self.assertEqual((m["v"], m["version"]), (1, 11))
+        self.assertEqual((m["v"], m["version"]), (1, 12))
         lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(have.items()))
         self.assertEqual(m["digest"], hashlib.sha256(lines.encode()).hexdigest())
 
@@ -251,6 +251,8 @@ class TheSet(unittest.TestCase):
             self.assertEqual(tasks.check_line(dict(line)), line, "the door takes what the schema takes")
         for i, v in enumerate(load(os.path.join(ex, "verdicts.json"))):
             valid(self, "verdict", v, "examples/verdicts.json[%d]" % i)
+        for i, v in enumerate(load(os.path.join(ex, "kept.json"))):
+            valid(self, "kept", v, "examples/kept.json[%d]" % i)
 
     def test_the_every_value_store_holds_every_told_and_every_send(self):
         s = load(os.path.join(SET, "examples", "state.json"))
@@ -361,9 +363,11 @@ class TheSet(unittest.TestCase):
                              [], "a done's stale names the open task it was refused on")
 
     def test_a_defers_and_an_undefers_failures_name_the_states_their_checks_imply(self):
-        """Version 8: a defer is stale only on an open task, and either act is closed only on a closed one."""
+        """Version 8: a defer is stale only on an open task, and either act is closed only on a closed one; version 12:
+        so is an undefer, which is stale where it names a deferral that does not stand."""
         head = {"v": 1, "key": "5eed0000-0000-4000-8000-00000000c085", "task": "t1", "revision": 2}
         for act, verdict_, good, bad in (("defer", "stale", ("open",), ("done", "declined", "withdrawn")),
+                                         ("undefer", "stale", ("open",), ("done", "declined", "withdrawn")),
                                          ("defer", "closed", ("done", "declined", "withdrawn"), ("open",)),
                                          ("undefer", "closed", ("done", "declined", "withdrawn"), ("open",))):
             for state in good + bad:
@@ -453,6 +457,9 @@ class Fixtures(unittest.TestCase):
                 p = os.path.join(d, side, "tasks", "state.json")
                 if os.path.exists(p):
                     valid(self, "state", load(p), "%s/%s" % (name, side))
+            if case["argv"][:2] == ["task", "kept"]:
+                for i, s in enumerate(case["stdout"].splitlines()):
+                    valid(self, "kept", json.loads(s), "%s kept %d" % (name, i))
             if case["argv"][:2] == ["task", "act"]:
                 for i, s in enumerate(case["stdin"].splitlines()):
                     valid(self, "act-line", json.loads(s), "%s line %d" % (name, i))

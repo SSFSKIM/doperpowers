@@ -1299,33 +1299,25 @@ def org_directory():
     again only once the file's stat key (file_bytes') moved: at 1,000
     projects a parse and walk of every entry each generation was most of
     what a qualified say's resolution grew by with the projects (M7 of the
-    events spec). Shared: read it, never change it. SMINOS_ORG_REREAD=1
-    makes it again every generation, as before (a rollout lever until M8's
-    soak)."""
+    events spec). Shared: read it, never change it."""
     if not _ORG_DIR:
         path = org_path()
         key = None
-        if os.environ.get("SMINOS_ORG_REREAD") != "1":
-            kept = _ORG_KEPT[0]
+        kept = _ORG_KEPT[0]
+        try:
+            there = (path,) + _file_key(os.stat(path))
+        except OSError:
+            there = None   # not there (or not to be looked at): nothing opened, as file_bytes opens nothing
+        if there is not None and kept is not None and kept[0] == there:
+            _ORG_DIR.append(kept[1])
+            return _ORG_DIR[0]
+        _ORG_KEPT[0] = None
+        d = None
+        if there is not None:
             try:
-                there = (path,) + _file_key(os.stat(path))
+                key, d = _json_keyed(path)   # the uplink writes it whole, by rename
+                key = (path,) + key
             except OSError:
-                there = None   # not there (or not to be looked at): nothing opened, as file_bytes opens nothing
-            if there is not None and kept is not None and kept[0] == there:
-                _ORG_DIR.append(kept[1])
-                return _ORG_DIR[0]
-            _ORG_KEPT[0] = None
-            d = None
-            if there is not None:
-                try:
-                    key, d = _json_keyed(path)   # the uplink writes it whole, by rename
-                    key = (path,) + key
-                except OSError:
-                    d = None
-        else:
-            try:
-                d = json_at(path)
-            except (OSError, ValueError):
                 d = None
         ok = isinstance(d, dict) and isinstance(d.get("projects"), list) and isinstance(d.get("machines"), list)
         if ok:
@@ -2275,36 +2267,31 @@ def _registered_at(root):
     the listing alone (M7 of the events spec: a parse of every registration
     each generation at 1,000 projects); one that is there and cannot be
     read is at "", as registration() reads it, and read again at the next
-    generation. (_guess_scan: each globbed and parsed, as before.)"""
+    generation."""
     if not _ROOTS:
         roots = {}
-        if _guess_scan():
-            for path in sorted(glob.glob(os.path.join(glob.escape(projects_root()), "*", "project.json"))):
-                pid = os.path.basename(os.path.dirname(path))
-                roots.setdefault(str(registration(pid).get("root") or ""), []).append(pid)
-        else:
-            for path in registration_paths():
-                pid = os.path.basename(os.path.dirname(path))
-                held = _ROOT_OF.get(path)
+        for path in registration_paths():
+            pid = os.path.basename(os.path.dirname(path))
+            held = _ROOT_OF.get(path)
+            try:
+                key = _file_key(os.stat(path))
+            except OSError:
+                if not os.path.lexists(path):
+                    continue   # a directory with no registration, which the glob passed by
+                key = None
+            if key is None:
+                held = (None, "")   # there and not to be stat'd: registration()'s {}, nothing opened
+            elif held is None or held[0] != key:
                 try:
-                    key = _file_key(os.stat(path))
+                    key, d = _json_keyed(path)
                 except OSError:
-                    if not os.path.lexists(path):
-                        continue   # a directory with no registration, which the glob passed by
-                    key = None
-                if key is None:
-                    held = (None, "")   # there and not to be stat'd: registration()'s {}, nothing opened
-                elif held is None or held[0] != key:
-                    try:
-                        key, d = _json_keyed(path)
-                    except OSError:
-                        # registration()'s {} for this generation, kept for none: a failure (EMFILE, a write
-                        # under way) is read again at the next.
-                        _ROOT_OF.pop(path, None)
-                        held = (None, "")
-                    else:
-                        held = _ROOT_OF[path] = (key, str((d if isinstance(d, dict) else {}).get("root") or ""))
-                roots.setdefault(held[1], []).append(pid)
+                    # registration()'s {} for this generation, kept for none: a failure (EMFILE, a write
+                    # under way) is read again at the next.
+                    _ROOT_OF.pop(path, None)
+                    held = (None, "")
+                else:
+                    held = _ROOT_OF[path] = (key, str((d if isinstance(d, dict) else {}).get("root") or ""))
+            roots.setdefault(held[1], []).append(pid)
         _ROOTS.append(roots)
     return _ROOTS[0].get(root, [])
 
@@ -2377,17 +2364,6 @@ _PROJECT_DIRS = []
 _HOLDERS = {"key": None, "of": {}, "stems": {}}
 
 
-def _guess_scan():
-    """SMINOS_GUESS_SCAN=1: where a session or a directory this process may
-    not read is told to be (recorded_project, registered_guess) read as
-    before M7 of the events spec (docs/doperpowers/specs/2026-12-13-sminos-
-    on-events-design.md): every log directory listed again each cache
-    generation and every project's listing looked through for each session
-    asked about (_holding_projects), every registration globbed and parsed
-    again (_registered_at). A rollout lever until M8's soak."""
-    return os.environ.get("SMINOS_GUESS_SCAN") == "1"
-
-
 def _log_listed(name, top=None):
     """(the names in projects/<name>/log, the plain writer file names its
     audience stream files are of: `<host>.<session>` for each
@@ -2401,19 +2377,9 @@ def _log_listed(name, top=None):
     a later generation stats the path and lists it again only once an entry
     was made, removed or renamed there (each moves its mtime), or another
     directory stands there: a coarse clock cannot hide a change made just
-    after the listing. (_guess_scan: listed by its path every generation,
-    as before.) `top`: projects_root(), as the caller read it."""
+    after the listing. `top`: projects_root(), as the caller read it."""
     if name not in _LOG_LISTED:
         d = os.path.join(top or projects_root(), name, "log")
-        if _guess_scan():
-            try:
-                names = frozenset(os.listdir(d))
-            except (FileNotFoundError, NotADirectoryError):
-                names = frozenset()
-            except OSError:
-                return None
-            _LOG_LISTED[name] = (names, _stream_bases(names))
-            return _LOG_LISTED[name]
         kept = _LOG_KEPT.get(d)
         if kept is not None:
             try:
@@ -2461,18 +2427,14 @@ STREAM_FILE_RE = re.compile(r"(.+)~[0-9a-f]{16}\.jsonl")
 def _log_dirs():
     """This generation's (names under projects/ as listed, {name: its place
     there}, [names whose log cannot be listed]), every log's listing taken
-    (_log_listed) and the holders' index (_HOLDERS) brought to them; with
-    _guess_scan, the names alone, each log listed where it is looked
-    through. None when projects/ cannot be listed."""
+    (_log_listed) and the holders' index (_HOLDERS) brought to them. None
+    when projects/ cannot be listed."""
     if not _PROJECT_DIRS:
         top = projects_root()
         try:
             names = [n for n in os.listdir(top) if not n.startswith(".")]   # what glob's `*` passes by
         except OSError:
             return None
-        if _guess_scan():
-            _PROJECT_DIRS.append((names, None, None))
-            return _PROJECT_DIRS[0]
         key = (top, tuple(sorted(set(machine_identity()[1]) | {host_name()})))
         if _HOLDERS["key"] != key:
             _HOLDERS.update(key=key, of={}, stems={})
@@ -2534,19 +2496,16 @@ def _holding_projects(session):
     since the listing is seen in the next generation, which is only as
     stale as a Guessed may be: nothing joins, moves or retires a session on
     one. last_project, whose answer a reconciliation acts on, never reads
-    through here. (_guess_scan: each listing looked through, as before.)"""
+    through here."""
     dirs = _log_dirs()
     if dirs is None:
         return
-    names, place, unlisted = dirs
+    _, place, unlisted = dirs
     hosts = [host for host, held in machine_identity()[1].items() if session in held] + [host_name()]
-    if place is None:
-        candidates = names
-    else:
-        found = set(unlisted)
-        for host in hosts:
-            found.update(_HOLDERS["stems"].get("%s.%s" % (host, session), ()))
-        candidates = sorted((n for n in found if n in place), key=place.get)
+    found = set(unlisted)
+    for host in hosts:
+        found.update(_HOLDERS["stems"].get("%s.%s" % (host, session), ()))
+    candidates = sorted((n for n in found if n in place), key=place.get)
     for name in candidates:
         listed = _log_listed(name)
         if listed is not None:
@@ -8747,11 +8706,6 @@ def project_view(project):
     return view_of(project)[:2]
 
 
-# [fn(project, view, sig, all_seats, titles)]: told of every View view_of draws, with the signature of the log
-# files it read and the seat read and title mode it drew with (sminos_members.Shadow, which compares the
-# projection's member rows with the tick's own views); empty, nothing.
-VIEW_TAP = []
-
 # [fn(project, titles) → a View or None]: `daemon run`'s threads status (sminos_threads_status), around its own
 # rows() alone, under no_reconcile on the loop's thread: the View view_of would draw from the log as it stands,
 # drawn from the member layer's rows after a read of the project's files by stat key (view_parts' rule over
@@ -8851,8 +8805,6 @@ def view_of(project, all_seats=None, titles=True):
         view = View([], [], [], events, {}, len(appended))
         if titles:
             views[project.id] = view
-        if VIEW_TAP:
-            VIEW_TAP[0](project, view, sig, all_seats, titles)
         return view
     # The projection of a log no file of which moved is the one made last:
     # a read-only View, as the generation's cache (_VIEWS) shares it too.
@@ -8867,8 +8819,6 @@ def view_of(project, all_seats=None, titles=True):
     view = View(out, rows, retired, events, info, len(appended), ended)
     if titles:
         views[project.id] = view
-    if VIEW_TAP:
-        VIEW_TAP[0](project, view, sig, all_seats, titles)
     return view
 
 
@@ -13941,6 +13891,8 @@ DELIVERY_RE = re.compile(r"The human responded to your async AskUserQuestion \(c
 # The engine's framing before a prompt the ask's plugin submitted, under
 # either plugin's name (ask.tsx PLUGIN_PROMPTS).
 PLUGIN_PROMPTS = ("The sminos plugin sent a message:\n", "The doperpowers plugin sent a message:\n")
+# How every item the question sheet puts in the main conversation opens (sminos_sheet_step, hooks/mods/sheet-model.tsx).
+SHEET_ITEM = "[sheet v1] "
 # The engine's framing after the text of a prompt a plugin submitted.
 PLUGIN_FRAMING = "\n\nThis is how Claude Code surfaces a prompt a plugin submits"
 # MAWS's ask tool, which a session under MAWS asks through instead (MAWS owns
@@ -13985,17 +13937,21 @@ def _result_text(content):
 def _delivery_texts(record):
     """The texts of a record that can deliver an answer, as ask.tsx reads
     them: a context attachment's entries, and a prompt the plugin submitted.
-    Never the model's own rows, a tool's output, or the human quoting one."""
+    Never the model's own rows, a tool's output, or the human quoting one; nor
+    an item of the question sheet's, whose questions and labels the session
+    wrote and which could quote a delivery (its answers are the record's)."""
     if record.get("type") == "attachment":
         att = record.get("attachment")
         if isinstance(att, dict) and att.get("type") == "hook_additional_context":
             content = att.get("content")
-            return [t for t in (content if isinstance(content, list) else [content]) if isinstance(t, str)]
+            return [t for t in (content if isinstance(content, list) else [content])
+                    if isinstance(t, str) and not t.startswith(SHEET_ITEM)]
         return []
     if record.get("type") != "user":
         return []
     return [t for t in (b.get("text") for b in _blocks(record, "text"))
-            if isinstance(t, str) and t.startswith(PLUGIN_PROMPTS)]
+            if isinstance(t, str) and t.startswith(PLUGIN_PROMPTS)
+            and not t.startswith(tuple(p + SHEET_ITEM for p in PLUGIN_PROMPTS))]
 
 
 def _deliveries(text):
@@ -14064,13 +14020,29 @@ def _maws_asked(text):
     return ask if isinstance(ask, str) and ask else None
 
 
+def sheet_form(inp):
+    """Whether an ask tool's input is of the question sheet's form (hooks/mods/sheet-model.tsx, isSheetCall). The
+    form does not say which tool answered: either answers a call of the other's (the result does)."""
+    return isinstance(inp, dict) and "questions" not in inp and ("ask" in inp or "withdraw" in inp)
+
+
+def _asked_of_sheet_form(inp, text):
+    """The questions the async ask took of a call of the sheet's form: the new entries, less those its result names
+    as not asked (sheet-model.tsx, fromSheet)."""
+    line = next((x for x in text.split("\n") if x.startswith("Not asked: ")), "")
+    refused = {int(n) for n in re.findall(r"(?:^Not asked: |\. )entry ([0-9]+), ", line)}
+    entries = inp.get("ask") if isinstance(inp.get("ask"), list) else []
+    return [q for i, q in enumerate(entries, 1) if isinstance(q, dict) and "id" not in q and i not in refused]
+
+
 def _ask_events(records):
     """(record index, event) for the async asks the records hold, in record
     order: a `question` for each tool_use of an ask tool called async (the
     plugin's with `async` not false, MAWS's with `blocking` false) whose paired
     tool_result is that tool's acceptance (for the plugin's, the result is
     what says: a call written before `async` defaulted to true has no key
-    whether it blocked or not), and an `answered` for each delivery
+    whether it blocked or not; a call of the sheet's form has the acceptance
+    with notes after it), and an `answered` for each delivery
     (the plugin's) or steer (MAWS's) of an answer. Each src is the call id;
     for MAWS's, the askId its acceptance and steer name, which is the call id
     unless the engine named no call to MAWS (then MAWS's request id). A
@@ -14095,10 +14067,12 @@ def _ask_events(records):
         text = _result_text(res.get("content")) if res is not None and res.get("is_error") is not True else None
         if text is None:
             continue
-        src = _maws_asked(text) if name == MAWS_ASK_TOOL else (call if text == ASYNC_RESULT else None)
+        converted = name in ASK_TOOLS and sheet_form(inp)
+        taken = text.startswith(ASYNC_RESULT + "\n") if converted else text == ASYNC_RESULT
+        src = _maws_asked(text) if name == MAWS_ASK_TOOL else (call if taken else None)
         if src is None:
             continue
-        questions = [q for q in inp.get("questions") or [] if isinstance(q, dict)]
+        questions = _asked_of_sheet_form(inp, text) if converted else [q for q in inp.get("questions") or [] if isinstance(q, dict)]
         out.append((i, {"kind": "question", "text": [str(q.get("question") or "") for q in questions],
                         "choices": [str(o.get("label") or "") for q in questions
                                     for o in q.get("options") or [] if isinstance(o, dict)], "src": src}))
@@ -14744,10 +14718,7 @@ def own_membership(project, session):
     no longer grows with its recipient's history. Each host's files
     (former names first, as _own_events) are merged by rank (_own_ranked).
     A file that cannot be read is left out, as _own_events leaves it with
-    no `unread`. SMINOS_OWN_READ=whole reads _own_events whole, as before
-    (the rollback, until M8's soak)."""
-    if os.environ.get("SMINOS_OWN_READ") == "whole":
-        return _own_events(project, session)
+    no `unread`."""
     identity = machine_identity()
     hosts = [host for host, held in identity[1].items() if session in held] + [identity[0]]
     out = []
@@ -17401,12 +17372,11 @@ def _peer_file(p):
     is within REGISTRY_RACY_NS of the read's start (timed before any stat),
     so a rewrite that kept every field of the key (within one clock tick of
     an earlier write, its mtime put back or not) is never taken for the
-    kept parse. SMINOS_PEER_REREAD=1 parses every file each time (the
-    rollback). Raises as open and json.load do."""
+    kept parse. Raises as open and json.load do."""
     before = time.time_ns()
     st = os.stat(p)
     held = _PEER_KEPT.get(p)
-    if held is not None and held[0] == _peer_key(st) and os.environ.get("SMINOS_PEER_REREAD") != "1":
+    if held is not None and held[0] == _peer_key(st):
         return dict(held[1]) if isinstance(held[1], dict) else held[1]
     with open(p) as f:
         st = os.fstat(f.fileno())   # what is parsed is this descriptor's file, whatever the path names meanwhile
@@ -19173,11 +19143,7 @@ def migrate_record_json(path):
     (M7 of the events spec: every CLI call, a served one too, parsed every
     seat record; the executor warms this, and its forked children stat).
     Each caller gets a copy of the record's top level; migrate changes
-    nothing in what it holds. SMINOS_MIGRATE_REREAD=1 parses every record
-    each call, as before."""
-    if os.environ.get("SMINOS_MIGRATE_REREAD") == "1":
-        with open(path) as f:
-            return json.load(f)
+    nothing in what it holds."""
     try:
         key = _file_key(os.stat(path))
     except OSError:
@@ -24940,8 +24906,11 @@ def guide_text(session, launch, source="", title="", tools=False):
         ' cross-session ("@alias", "@project/short", "@channel/alias", "@project/<uuid>.<agent>", or array),'
         ' or broadcast ("@all", "@<channel-or-project>/all", "@here", "@org").'
         ' Reply to incoming peer frames with MessageAgent({ to: "<@tag>", message: "..." }).',
+        # When it fits is SPAWN_THREAD_USE too (hooks/mods/tools-schema.tsx), which most sessions are not shown.
         "  SpawnThread     (deferred) spawns a persistent agent thread on the machine of your choice (optional name,"
-        " host, cwd, channel, model, effort).",
+        " host, cwd, channel, model, effort). For an independent task that needs no report back to you, only"
+        " occasional coordination; or work that should go on after your task ends, run on another enrolled machine,"
+        " or carry on directly with your human partner.",
         "  AgentRegistry   (replaces ListAgents) lists threads, subagents, channels, or inspects"
         " `@<tag>`/`self` with copyable @ addresses.",
         "  ListEnv         (deferred) lists spawnable machines and environments.",

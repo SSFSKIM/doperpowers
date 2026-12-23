@@ -4,7 +4,7 @@ docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md (E8's row "per-spaw
 after each step of a spawner's life its file's `status` is what `sminos list --spawned --json` answers for it,
 served by the executor and on today's path alike; it is written only when that moved, removed when the spawner
 stops or has no row left, never made for a session that spawned nothing; the mark is current while the producer is,
-and the tick's loop withdraws it.
+and a stopped producer leaves it to age.
 
 The mod's side (trusting the file, falling back to the command) is agent-thread-spawn's (hooks/mods/threads.tsx).
 Hermetic: a real `daemon run` over a temporary HOME and SMINOS_HOME (test_threads.Machine).
@@ -34,12 +34,14 @@ if sys.platform == "darwin" and os.path.isdir("/tmp"):
 
 from test_threads import SCRIPTS, sminos, threads  # noqa: E402
 from test_threads_stopped import wait_for  # noqa: E402
-from test_loop import CLI, Daemon  # noqa: E402
+from test_loop import Daemon  # noqa: E402
 
 import sminos_threads_status as TS  # noqa: E402
 import sminos_spawned as SP  # noqa: E402
 
-CLI_MAIN = os.path.join(SCRIPTS, "sminos_cli.py")
+CLI_MAIN = os.path.join(SCRIPTS, "sminos_cli.py")   # the launchers' entry: the executor first, else today's path
+# Today's path whole (only sminos_cli.py goes to the executor), imported so it runs from its cached bytecode.
+CLI_TODAY = ["-c", "import sys; sys.path.insert(0, %r); sys.argv[0] = 'sminos'; import sminos; sminos.main()" % SCRIPTS]
 
 
 def read(path):
@@ -78,10 +80,8 @@ class Rig(Daemon):
         """`list --spawned --json` as the spawner's mod runs it, served by the executor (`thin`) or on today's path,
         its `took` aside (the file's `status` has none)."""
         e = dict(os.environ, CLAUDE_CODE_SESSION_ID=spawner, SMINOS_THIN_TRACE=self.trace)
-        if not thin:
-            e["SMINOS_THIN"] = "0"
-        r = subprocess.run([sys.executable, "-B", CLI_MAIN, "list", "--spawned", "--json"], cwd=self.root, env=e,
-                           capture_output=True, text=True, timeout=60)
+        r = subprocess.run([sys.executable, "-B", *([CLI_MAIN] if thin else CLI_TODAY), "list", "--spawned", "--json"],
+                           cwd=self.root, env=e, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads(r.stdout)
         out.pop("took", None)
@@ -391,8 +391,8 @@ class NoReconcile(unittest.TestCase):
         self.assertTrue(sminos.reconciling())
 
 
-class TickLoop(Rig):
-    def test_the_ticks_loop_withdraws_the_mark(self):
+class Stopped(Rig):
+    def test_a_stopped_producer_leaves_its_mark_to_age(self):
         lead, _ = self.opened("lead", charge="leads")
         worker, _ = self.opened("worker", charge="works")
         self.spawn(lead, worker)
@@ -400,13 +400,6 @@ class TickLoop(Rig):
         self.agrees(lead)
         self.stop_daemon(self.dproc)
         self.assertIsNotNone(self.mark(), "a stopped producer leaves its mark to age")
-        e = dict(os.environ, SMINOS_DAEMON_LOOP="tick", SMINOS_SWEEP_EVERY="30")
-        out = open(os.path.join(self.home, "tick.out"), "a")
-        self.addCleanup(out.close)
-        proc = subprocess.Popen([sys.executable, "-B", CLI, "daemon", "run", "--interval", "1"], env=e,
-                                stdout=out, stderr=subprocess.STDOUT)
-        self.addCleanup(self.stop_daemon, proc)
-        self.assertTrue(wait_for(lambda: self.mark() is None, 30), "withdrawn: %s" % self.daemon_log())
 
 
 class FakeLoop:
@@ -767,13 +760,6 @@ class ProducerSteps(unittest.TestCase):
         self.p.presence({self.lead})
         self.p.step()
         self.assertIsNone(read(TS.spawner_path(self.lead, self.home)))
-
-    def test_withdraw_removes_the_mark(self):
-        os.makedirs(TS.status_dir(self.home))
-        with open(TS.mark_path(self.home), "w") as f:
-            f.write("{}")
-        TS.withdraw(self.home)
-        self.assertFalse(os.path.exists(TS.mark_path(self.home)))
 
 
 if __name__ == "__main__":

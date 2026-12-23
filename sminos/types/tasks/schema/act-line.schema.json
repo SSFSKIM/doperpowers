@@ -8,6 +8,10 @@
    "pattern": "^t[1-9][0-9]*$",
    "type": "string"
   },
+  "time": {
+   "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+   "type": "string"
+  },
   "uuid": {
    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
    "type": "string"
@@ -49,6 +53,18 @@
     },
     "key": {
      "$ref": "#/$defs/uuid"
+    },
+    "press": {
+     "additionalProperties": false,
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
     },
     "revision": {
      "minimum": 1,
@@ -122,6 +138,18 @@
     "key": {
      "$ref": "#/$defs/uuid"
     },
+    "press": {
+     "additionalProperties": false,
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
+    },
     "revision": {
      "minimum": 1,
      "type": "integer"
@@ -169,6 +197,18 @@
     },
     "key": {
      "$ref": "#/$defs/uuid"
+    },
+    "press": {
+     "additionalProperties": false,
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
     },
     "task": {
      "$ref": "#/$defs/taskId"
@@ -238,6 +278,18 @@
     "key": {
      "$ref": "#/$defs/uuid"
     },
+    "press": {
+     "additionalProperties": false,
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
+    },
     "task": {
      "$ref": "#/$defs/taskId"
     },
@@ -280,6 +332,18 @@
     },
     "key": {
      "$ref": "#/$defs/uuid"
+    },
+    "press": {
+     "additionalProperties": false,
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
     },
     "seq": {
      "minimum": 0,
@@ -390,6 +454,18 @@
     "key": {
      "$ref": "#/$defs/uuid"
     },
+    "press": {
+     "additionalProperties": false,
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
+    },
     "revision": {
      "minimum": 1,
      "type": "integer"
@@ -423,8 +499,30 @@
      "const": "defer",
      "type": "string"
     },
+    "deferral": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/outcomeKey"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "key": {
      "$ref": "#/$defs/uuid"
+    },
+    "press": {
+     "additionalProperties": false,
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
     },
     "revision": {
      "minimum": 1,
@@ -482,8 +580,30 @@
      "const": "undefer",
      "type": "string"
     },
+    "deferral": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/outcomeKey"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "key": {
      "$ref": "#/$defs/uuid"
+    },
+    "press": {
+     "additionalProperties": false,
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
     },
     "task": {
      "$ref": "#/$defs/taskId"
@@ -510,6 +630,18 @@
     },
     "key": {
      "$ref": "#/$defs/uuid"
+    },
+    "press": {
+     "additionalProperties": false,
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
     },
     "revision": {
      "minimum": 1,

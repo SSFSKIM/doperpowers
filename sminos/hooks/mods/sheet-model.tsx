@@ -1,4 +1,5 @@
 import type { AskSnapshot, SheetKept } from '../../types/sminos'
+import type { AskQuestion } from './ask'
 
 /**
  * The question sheet's model: everything of the sheet's mod that takes no `$`
@@ -15,8 +16,9 @@ export const SHEET_TOOL = 'mcp__sminos__AskUserQuestion'
 
 /**
  * `SMINOS_QUESTION_SHEET` unset: whether a terminal session with a surface
- * takes the sheet. Off until C7 turns the default on, so a session takes the
- * sheet only where someone opted in (composite §7).
+ * takes the sheet. Off: a session takes the sheet only where someone opted in
+ * (composite §7). C7 turned it on (1.131.0) and the owner had it turned off
+ * again (2026-12-23); it goes on at their word alone.
  */
 export const SHEET_DEFAULT = false
 
@@ -344,6 +346,153 @@ export function entryProblem(entry: Entry): string | undefined {
   return undefined
 }
 
+// ------------------------------------------------------------------ the call's other form
+
+// A resumed conversation is offered the schema it recorded (engine 2.1.355), so the model may call in the form of the
+// tool that does not serve now. Each tool therefore answers a whole call of the other's form by turning it into its
+// own; the two below say what goes where, and name what goes nowhere.
+
+const TODAY_QUESTION = ['question', 'header', 'options', 'multiSelect']
+const TODAY_OPTION = ['label', 'description', 'preview']
+
+/**
+ * Whether a call has the shape of today's form alone: `questions`, with no
+ * part of the sheet's beside it nor any field of another form inside it (an
+ * `id` on a question asks for a revise, which must not become a second question).
+ */
+export function isTodayCall(input: unknown): input is { questions: unknown; async?: unknown } {
+  const isOnly = (value: unknown, keys: readonly string[]) => !isRecord(value) || Object.keys(value).every((key) => keys.includes(key))
+  const each = (value: unknown, holds: (item: unknown) => boolean) => !Array.isArray(value) || value.every(holds)
+  return (
+    isRecord(input) &&
+    'questions' in input &&
+    isOnly(input, ['questions', 'async']) &&
+    each(input.questions, (q) => isOnly(q, TODAY_QUESTION) && (!isRecord(q) || each(q.options, (o) => isOnly(o, TODAY_OPTION))))
+  )
+}
+
+/** The schema's bounds, in characters. */
+const MAX = { question: 2000, header: 60, label: 200, description: 500, context: 8000 }
+
+/**
+ * The questions of a call of today's form (one its own rules let through) as a
+ * call of the sheet's. A text past its field's bound stands cut in its field,
+ * and whole in the entry's `context`, as does a preview of a multi-select
+ * question, which the sheet has none for; `unplaced` names what `context` had
+ * no room for.
+ */
+export function fromToday(questions: readonly AskQuestion[]): { call: SheetInput; unplaced: string[] } {
+  const unplaced: string[] = []
+  const ask = questions.map((q, i): Entry => {
+    let context = ''
+    /** `text` whole in the context under `title`, or `lost` named. */
+    const place = (title: string, text: string, lost: string) => {
+      const next = `${context === '' ? '' : `${context}\n\n`}${title}\n\n${text}`
+      if (codePoints(next) <= MAX.context) context = next
+      else unplaced.push(`${lost} (entry ${i + 1})`)
+    }
+    /** `text` within `max`, the whole of it placed when it is longer. */
+    const fit = (text: string, max: number, what: string) => {
+      if (codePoints(text) <= max) return text
+      place(`${(what[0] as string).toUpperCase()}${what.slice(1)}, in full:`, text, `the end of ${what}`)
+      return cut(text, max - 1)
+    }
+    const question = fit(q.question, MAX.question, 'the question')
+    const header = fit(q.header, MAX.header, 'the header')
+    const options = q.options.map((o): Option => {
+      const label = fit(o.label, MAX.label, 'an option')
+      const description = fit(o.description, MAX.description, `the description of "${label}"`)
+      if (o.preview !== undefined && q.multiSelect) place(`The preview of "${label}":`, o.preview, `the preview of "${label}"`)
+      return {
+        label,
+        ...(description !== '' && { description }),
+        ...(o.preview !== undefined && !q.multiSelect && { preview: fit(o.preview, MARKDOWN_PREVIEW_MAX, `the preview of "${label}"`) }),
+      }
+    })
+    return { question, ...(header !== '' && { header }), options, ...(q.multiSelect && { multiSelect: true }), ...(context !== '' && { context }) }
+  })
+  return { call: { ask }, unplaced }
+}
+
+/**
+ * The result of a call of today's form that the sheet answered: the sheet's
+ * own, its first line as the grammar has it, then where the questions went,
+ * and what the sheet had no place for, also where the outcome is not known
+ * yet. A call that added nothing has the sheet's alone.
+ */
+export function onSheetResult(result: string, isWaiting: boolean, unplaced: readonly string[]): string {
+  if (result.startsWith('Outcome not known yet.') && unplaced.length > 0) return `${result}\nIf the sheet took them, not carried onto it: ${unplaced.join('; ')}.`
+  if (!result.startsWith('Added ')) return result
+  return [
+    result,
+    `This session's questions now go on the question sheet: this call returned at once${isWaiting ? ' and did not wait for the answer, though it asked to' : ''}; the answers reach you in a later message, so go on with what does not depend on them.`,
+    ...(unplaced.length > 0 ? [`Not carried onto the sheet: ${unplaced.join('; ')}.`] : []),
+  ].join('\n')
+}
+
+/** Today's tool's bounds: a call's questions, and a question's options. */
+const TODAY = { questions: 4, least: 2, most: 4 }
+
+/**
+ * A call of the sheet's form (one `validateCall` let through) as today's
+ * tool's: the questions it can ask, each with the words of its own question
+ * (`own`: its text here holds the context and the files above them), and
+ * `notes`, what the tool answers beside them. From the input alone, so an ask
+ * is read back from the transcript as it was asked.
+ */
+export function fromSheet(call: SheetInput): { questions: AskQuestion[]; own: string[]; notes: string[] } {
+  const questions: AskQuestion[] = []
+  const own: string[] = []
+  const refused: string[] = []
+  const hidden: string[] = []
+  const revised: string[] = []
+  for (const [i, entry] of (call.ask ?? []).entries()) {
+    if (entry.id !== undefined) {
+      revised.push(entry.id)
+      continue
+    }
+    const files = (entry.references ?? []).map(({ path, lines }) => (lines === undefined ? path : `${path} (lines ${lines[0]} to ${lines[1]})`))
+    const question = [...(entry.context ? [entry.context] : []), ...(files.length > 0 ? [`Files: ${files.join(', ')}`] : []), entry.question].join('\n\n')
+    const options = (entry.options ?? []).map(({ label, description, preview, previewFormat, recommended }) => ({
+      label: recommended === true ? `${label} (Recommended)` : label,
+      description: description ?? '',
+      ...(preview !== undefined && previewFormat !== 'html' && { preview }),
+    }))
+    const count = options.length
+    const problem =
+      entryProblem(entry) ??
+      (count < TODAY.least || count > TODAY.most
+        ? `it has ${count === 0 ? 'no options' : `${count} option${count === 1 ? '' : 's'}`}, and a question takes ${TODAY.least} to ${TODAY.most} here; ask it so, or in your own text`
+        : new Set(options.map((o) => o.label)).size < count
+          ? 'two options share a label'
+          : questions.some((q) => q.question === question)
+            ? 'it is asked twice'
+            : questions.length === TODAY.questions
+              ? `a call asks at most ${TODAY.questions} questions here; ask it in another`
+              : undefined)
+    if (problem !== undefined) {
+      refused.push(`entry ${i + 1}, ${problem}`)
+      continue
+    }
+    for (const o of entry.options ?? []) {
+      if (o.preview !== undefined && o.previewFormat === 'html') hidden.push(`the HTML preview of "${o.label}" (entry ${i + 1})`)
+    }
+    questions.push({ question, header: entry.header || 'Question', options, multiSelect: entry.multiSelect === true })
+    own.push(entry.question)
+  }
+  const names = [...revised, ...(call.withdraw ?? [])]
+  return {
+    questions,
+    own,
+    notes: [
+      'This session has no question sheet now: its questions have no ids, and none can be revised or withdrawn.',
+      ...(refused.length > 0 ? [`Not asked: ${refused.join('. ')}.`] : []),
+      ...(hidden.length > 0 ? [`Not shown: ${hidden.join('; ')}.`] : []),
+      ...(names.length > 0 ? [`Not done: ${names.length === 1 ? `${names[0]} stands as it was` : `${names.slice(0, -1).join(', ')} and ${names.at(-1)} stand as they were`}.`] : []),
+    ],
+  }
+}
+
 // ------------------------------------------------------------------ references (I5 Capture, C0's P3)
 
 /** The path a reference names, absolute: as given when it is, else under the session's working directory. */
@@ -436,6 +585,11 @@ export const VIDEO_ROUTE_BUILDS: readonly { readonly build: string; readonly on:
     build: '2.1.346',
     on: '2026-12-14',
     run: "the weekly round's rerun on the second Mac at MAWS c74862afa (spikes/protocol-probe/qsheet-c9-reprobe.mjs, after MAWS #1168), both kinds of session, the stand-in model: valid, authorization no, provenance pass, compaction pass, a read carried as a reference to its path; same",
+  },
+  {
+    build: '2.1.355',
+    on: '2026-12-22',
+    run: "the rerun on the second Mac at MAWS 04e99f48f (spikes/protocol-probe/qsheet-c9-reprobe.mjs), both kinds of session, the stand-in model: valid, authorization no, provenance pass, compaction pass, a read carried as a reference to its path; same",
   },
 ]
 
@@ -690,9 +844,12 @@ export const FALLBACK_KEYS = 5_000
  * and the setting off it starts no process.
  */
 /** The environment variables the choice reads, each read only when its row is reached. */
-export type ChoiceEnv = 'SMNS_INTERNAL' | 'MAWS_QUESTION_SHEET' | 'MAWS_NATIVE_TO_HUMAN' | 'SSH_CONNECTION' | 'SMINOS_QUESTION_SHEET' | 'CLAUDE_CODE_SESSION_KIND'
+export type ChoiceEnv = 'SMNS_INTERNAL' | 'MAWS_QUESTION_SHEET' | 'MAWS_NATIVE_TO_HUMAN' | 'SSH_CONNECTION' | 'SMINOS_QUESTION_SHEET' | 'CLAUDE_CODE_SESSION_KIND' | 'CLAUDE_BG_SOURCE'
 
 export type StartSource = 'startup' | 'resume' | 'fork' | 'clear'
+
+/** What a conversation holds of today's tool: an ask still open, none, or a read that was not definite. */
+export type TodayHeld = 'open' | 'none' | 'unread'
 
 export type ChoiceReads = {
   kept: SheetKept | undefined
@@ -712,6 +869,11 @@ export type ChoiceReads = {
    * this session's (N10): directory listings, no process.
    */
   near: () => Promise<boolean>
+  /**
+   * Whether the conversation a fork starts with holds an open ask of today's tool that is on no sheet; `unread` where
+   * the read was not definite. Read only where a background fork would otherwise take the sheet (heldByToday).
+   */
+  todayAsks: () => Promise<TodayHeld>
   /** The probe; with `move`, it asks for a move, its probe waiting up to `move.wait` ms for the row; given `within`, stopped past that many ms. */
   probe: (remote: boolean, move?: { wait: number }, within?: number) => Promise<Probe | undefined>
   /** The process's clock in ms, and a pause of it: what bounds the probe's asks under MAWS's proof. */
@@ -769,7 +931,10 @@ export const isAdoptable = (probe: Probe | undefined): boolean => probe?.move?.d
  * a move's successor (a `fork` or a `resume` with a record near) asks for a
  * move, and takes the sheet where adoption is due and nothing waits, whatever
  * the setting and the surfaces say, as the drain rule does. Under the proof
- * a probe that reads no role is asked again within PROOF_PROBE_MS (C7).
+ * a probe that reads no role is asked again within PROOF_PROBE_MS (C7), and
+ * only a `resume` asks for a move: a fork MAWS starts is a copy. A background
+ * fork a move handed nothing, whose conversation holds open asks of today's
+ * tool, keeps that tool (heldByToday): a fork's record never imports them.
  */
 export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
   const log: string[] = []
@@ -787,15 +952,24 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
   if (isSet(maws)) {
     const refusal = proofRefusal(maws, reads.session)
     if (refusal === undefined) {
-      // A predecessor's row stands above the proof (N3, N14): MAWS's reader cannot see an unadopted move.
-      if (await reads.hasRecord()) {
-        const probe = await roleProbe(reads, isSet(await reads.env.SSH_CONNECTION()), log)
-        const why = probe === undefined ? "this conversation's place on its sheet could not be read (the probe gave no answer)" : predecessorWhy(probe)
-        if (why !== undefined) {
-          return done({ choice: reads.isInteractive ? 'today' : 'none', why })
-        }
+      // A predecessor's row stands above the proof (N3, N14): MAWS's reader cannot see an unadopted move. Nor can it see
+      // a successor's: one resumed here that never adopted looks once for its move, as a terminal's resume does (N10).
+      const hasRecord = await reads.hasRecord()
+      const look = (await reads.near()) && ((await reads.source()) ?? 'resume') === 'resume' ? { wait: 0 } : undefined
+      const remote = hasRecord || look !== undefined ? isSet(await reads.env.SSH_CONNECTION()) : false
+      const probe = hasRecord ? await roleProbe(reads, remote, log, look) : look !== undefined ? await reads.probe(remote, look) : undefined
+      const why = hasRecord && probe === undefined ? "this conversation's place on its sheet could not be read (the probe gave no answer)" : predecessorWhy(probe)
+      if (why !== undefined) {
+        return done({ choice: reads.isInteractive ? 'today' : 'none', why })
       }
-      return done({ choice: 'sheet', runner: 'maws', why: `MAWS_QUESTION_SHEET names this session in form ${MAWS_FORM}` })
+      const move = look === undefined ? {} : { move: { asked: 'resume' as const, ...(probe !== undefined && { probe }) } }
+      if (isAdoptable(probe)) {
+        return done({ choice: 'sheet', runner: 'maws', why: ADOPTED_WHY, ...move })
+      }
+      if (probe?.move?.waits !== undefined) {
+        log.push(waitsLine(probe.move))
+      }
+      return done({ choice: 'sheet', runner: 'maws', why: `MAWS_QUESTION_SHEET names this session in form ${MAWS_FORM}`, ...move })
     }
     log.push(`sheet: MAWS_QUESTION_SHEET ${refusal}: not taken as MAWS's proof`)
   }
@@ -818,7 +992,7 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
   const chosen = (row: Omit<Chosen, 'log' | 'move'>): Chosen => {
     const move = probe?.move
     if (move != null && move.waits !== undefined && row.why !== ADOPTED_WHY) {
-      log.push(`sheet: a move from ${move.keeper.slice(0, 8)} waits: ${move.waits}`)
+      log.push(waitsLine(move))
     }
     return done(asked === undefined ? row : { ...row, move: { asked, ...(probe !== undefined && { probe }) } })
   }
@@ -854,6 +1028,10 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
     }
   }
   if (probe?.surface != null) {
+    const why = await heldByToday(reads, probe)
+    if (why !== undefined) {
+      return chosen({ choice: 'today', why })
+    }
     return chosen({ choice: 'sheet', runner: 'terminal', why: `the surface ${probe.surface.name} is alive and suits` })
   }
   return chosen({ choice: 'today', why: todayWhy(probe, remote) })
@@ -866,12 +1044,12 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
  * lets the session drain its sheet in this process; where none is read the choice is `none`, and the engine's own
  * question tool stays.
  */
-async function roleProbe(reads: ChoiceReads, remote: boolean, log: string[]): Promise<Probe | undefined> {
+async function roleProbe(reads: ChoiceReads, remote: boolean, log: string[], look?: { wait: number }): Promise<Probe | undefined> {
   const started = await reads.clock.now()
   let pauses = 0
   // The time spent since the first ask, never less than the pauses taken: a clock that does not move still ends it.
   const spent = async () => Math.max((await reads.clock.now()) - started, pauses * PROOF_PROBE_PAUSE_MS)
-  let probe = await reads.probe(remote)
+  let probe = await reads.probe(remote, look)
   // An ask stopped at the bound answers nothing: the last that did answer says why no role was read.
   let answered = probe
   while ((probe === undefined || probe.role === 'unknown') && (await spent()) + PROOF_PROBE_PAUSE_MS < PROOF_PROBE_MS) {
@@ -881,7 +1059,7 @@ async function roleProbe(reads: ChoiceReads, remote: boolean, log: string[]): Pr
     const left = PROOF_PROBE_MS - (await spent())
     if (left <= 0) break
     log.push(`sheet: the probe ${why}: asked again`)
-    probe = await reads.probe(remote, undefined, left)
+    probe = await reads.probe(remote, look, left)
     answered = probe ?? answered
   }
   return probe ?? answered
@@ -895,6 +1073,25 @@ async function roleProbe(reads: ChoiceReads, remote: boolean, log: string[]): Pr
 async function mayBeMoveWorker(reads: ChoiceReads): Promise<boolean> {
   return (await reads.env.CLAUDE_CODE_SESSION_KIND()) === 'bg'
 }
+
+/**
+ * Why a start that would take the sheet keeps today's tool, or undefined. A move's worker whose predecessor asked
+ * through today's tool finds no record to adopt, and its own, a fork's, never imports: the question would be on no
+ * surface of the conversation that goes on. A fork that starts under today's tool holds the asks of the conversation
+ * it copied as its own, and its later start under the sheet imports them (the composite's §9). So does a /fork, which
+ * the engine starts the same way; a terminal's --fork-session is a copy, whose parent keeps its asks. A spare the
+ * background host starts ahead of use (doperpowers#710) holds no conversation and is never a move's worker. Where a
+ * move was found, what it makes due stands: nothing is read.
+ */
+async function heldByToday(reads: ChoiceReads, probe: Probe): Promise<string | undefined> {
+  if (probe.move != null || !(await mayBeMoveWorker(reads)) || (await reads.env.CLAUDE_BG_SOURCE()) === 'spare') return undefined
+  if (((await reads.source()) ?? 'fork') !== 'fork') return undefined
+  const held = await reads.todayAsks()
+  if (held === 'none') return undefined
+  return held === 'open' ? "a moved conversation's open questions are in today's tool" : "whether this conversation holds open questions of today's tool could not be read"
+}
+
+const waitsLine = (move: Move): string => `sheet: a move from ${move.keeper.slice(0, 8)} waits: ${move.waits}`
 
 /** Why a session with the setting on has today's tool (C6.4's §S3), the first condition that holds. */
 function todayWhy(probe: Probe | undefined, remote: boolean): string {
@@ -1071,6 +1268,20 @@ const FOOTER = /^New ids continue from q([1-9][0-9]{0,8})\.$/
 const FORK_LINE =
   '[sheet v1] This conversation is a copy: its question sheet starts empty. Questions asked before the copy belong to the conversation it was copied from, and their answers will not come here; ask again what you still need.'
 const LOST_LINE = "[sheet v1] The question sheet's record was not found, so the sheet starts empty; questions asked earlier are no longer open."
+/** The import's line in a start's context (sminos_sheet_step.py's `moved`), whose items each name their ask's call. */
+const MOVED_LINE = 'Moved onto the sheet from the earlier question tool: '
+const MOVED_CALL = /\(call ([A-Za-z0-9_-]+), question [0-9]+\)/g
+const MOVED_REST = /\band [0-9]+ more, q[1-9][0-9]*(?: to q[1-9][0-9]*)?: sminos sheet show/
+
+/**
+ * The asks of today's tool a conversation's text (a transcript's, or its api form as JSON) says were moved onto a
+ * sheet: they read open to today's tool, whose words hold no answer of theirs. `isAll` where the line was cut before
+ * it named each.
+ */
+export function movedAsks(text: string): { calls: Set<string>; isAll: boolean } {
+  const lines = text.split(MOVED_LINE).slice(1).map((rest) => rest.slice(0, 40_000))
+  return { calls: new Set(lines.flatMap((line) => [...line.matchAll(MOVED_CALL)].map((m) => m[1] as string))), isAll: lines.some((line) => MOVED_REST.test(line)) }
+}
 const EMPTY_START = / New ids start at q([1-9][0-9]{0,8})\.$/
 const ENVELOPE_HEADS = ['[sheet v1] The human answered questions on your sheet.', '[sheet v1] The human dismissed questions on your sheet; no answer will come for them.']
 const BLOCK_LINE = /^<sheet-delivery>(.*)<\/sheet-delivery>$/
@@ -1477,10 +1688,13 @@ export function landedSearchArgs(path: string, only: readonly string[] = [], end
 /**
  * The same search of a subagent's own transcript for the envelopes a send
  * handed it (C8, N29): read from `from`, the file's length when the send was
- * made, so nothing before the send is read; and the only row it takes is
- * the one a send lands as, a user row whose origin is this plugin's, as the
- * engine's coordinator (`{kind: "coordinator", plugin: "sminos"}`, measured
- * on 2.1.334: the live check's `move` case), printed as `send`: a route's
+ * made, so nothing before the send is read; and the only rows it takes are
+ * the two a send lands as, each with this plugin's origin as the engine's
+ * coordinator (`{kind: "coordinator", plugin: "sminos"}`), printed as `send`:
+ * a user row, where the agent is run again for it (measured on 2.1.334: the
+ * live check's `move` case), and an attachment of type `queued_command`,
+ * where the agent was inside a tool call and reads it with that call's
+ * result (2.1.331 and 2.1.355: MAWS's live rig, scene 11). A route's
  * row in an agent's transcript is no evidence of a send. A file
  * shorter than `from` exits 2, a failed search. Its flags are `--agent` and
  * `--from=<n>`, which no key can be (a key is at least 8 characters, and
@@ -1502,7 +1716,8 @@ const LANDED_SEARCH = [
   '  my @k = grep { defined $_ && !ref $_ } @{$b->{keys}}; my $n = (grep { ref $_ eq "HASH" && defined $_->{id} && !ref $_->{id} } @{$b->{answered}}) + (grep { defined $_ && !ref $_ } @{$b->{dismissed}});',
   '  next unless @k == @{$b->{keys}} && @k >= 1 && @k <= 200 && @k == $n; push @keys, @k } } return @keys }',
   'my $whole = 0; while (1) { if (defined $end) { my $at = tell($fh); if ($at == $end) { $whole = 1; last } exit 2 if $at > $end } my $line = <$fh>; last unless defined $line; next if index($line, "<sheet-delivery>") < 0; my $row = eval { $json->decode($line) }; next unless ref $row eq "HASH"; my ($kind, @t); my $type = $row->{type} // "";',
-  '  if ($agent) { next unless $type eq "user" && ref $row->{origin} eq "HASH" && ($row->{origin}{kind} // "") eq "coordinator" && ($row->{origin}{plugin} // "") eq "sminos"; $kind = "send"; @t = ref $row->{message} eq "HASH" ? texts($row->{message}{content}) : () }',
+  '  if ($agent) { my $a = $row->{attachment}; my $queued = $type eq "attachment" && ref $a eq "HASH" && ($a->{type} // "") eq "queued_command"; next unless $queued || $type eq "user"; my $o = $queued ? $a->{origin} : $row->{origin};',
+  '    next unless ref $o eq "HASH" && ($o->{kind} // "") eq "coordinator" && ($o->{plugin} // "") eq "sminos"; $kind = "send"; @t = $queued ? texts($a->{prompt}) : ref $row->{message} eq "HASH" ? texts($row->{message}{content}) : () }',
   '  elsif ($type eq "attachment" && ref $row->{attachment} eq "HASH") { my $a = $row->{attachment}; next unless ($a->{type} // "") eq "hook_additional_context"; $kind = $a->{hookName} // ""; next unless $kind eq "tool.call" || $kind eq "prompt.submit"; @t = strs($a->{content}) }',
   '  elsif ($type eq "user" && ref $row->{origin} eq "HASH" && ($row->{origin}{kind} // "") eq "plugin" && ($row->{origin}{name} // "") eq "sminos") { $kind = "plugin"; @t = ref $row->{message} eq "HASH" ? texts($row->{message}{content}) : () }',
   '  else { next } my @k = grep { !%only || $only{$_} } keys_of(@t); push @rows, [$kind, [@k]] if @k }',

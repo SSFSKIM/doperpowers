@@ -1,6 +1,6 @@
 {
  "seq": 15,
- "set": 11,
+ "set": 12,
  "tasks": [
   {
    "acts": 0,
@@ -196,6 +196,7 @@
      "form": 4,
      "key": "t4.1",
      "kind": "comment",
+     "press": null,
      "retold": null,
      "revision": 1,
      "send": null,
@@ -277,6 +278,7 @@
      "form": 5,
      "key": "t5.1",
      "kind": "done",
+     "press": null,
      "retold": null,
      "revision": 1,
      "send": null,
@@ -332,6 +334,7 @@
      "links": [],
      "n": 1,
      "outcome": "t6.1",
+     "press": null,
      "seq": 11,
      "text": "the March one"
     },
@@ -342,6 +345,7 @@
      "links": [],
      "n": 2,
      "outcome": "t6.2",
+     "press": null,
      "seq": 12,
      "text": "the April one"
     },
@@ -352,6 +356,7 @@
      "links": [],
      "n": 3,
      "outcome": "t6.3",
+     "press": null,
      "seq": 13,
      "text": "either"
     },
@@ -362,6 +367,7 @@
      "links": [],
      "n": 4,
      "outcome": "t6.4",
+     "press": null,
      "seq": 14,
      "text": "neither"
     },
@@ -372,6 +378,7 @@
      "links": [],
      "n": 5,
      "outcome": "t6.5",
+     "press": null,
      "seq": 15,
      "text": "both"
     }
@@ -397,6 +404,7 @@
      "form": 2,
      "key": "t6.1",
      "kind": "comment",
+     "press": null,
      "retold": null,
      "revision": 1,
      "send": {
@@ -432,6 +440,7 @@
      "form": 2,
      "key": "t6.2",
      "kind": "comment",
+     "press": null,
      "retold": null,
      "revision": 1,
      "send": {
@@ -467,6 +476,7 @@
      "form": 2,
      "key": "t6.3",
      "kind": "comment",
+     "press": null,
      "retold": null,
      "revision": 1,
      "send": {
@@ -502,6 +512,7 @@
      "form": 2,
      "key": "t6.4",
      "kind": "comment",
+     "press": null,
      "retold": null,
      "revision": 1,
      "send": {
@@ -537,6 +548,7 @@
      "form": 2,
      "key": "t6.5",
      "kind": "comment",
+     "press": null,
      "retold": null,
      "revision": 1,
      "send": {

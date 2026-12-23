@@ -71,7 +71,7 @@ class Profile:
         self.env = dict(HOME=str(self.home), SMINOS_HOME=str(self.home / "sm"),
                         SMINOS_CHECKOUTS_DIR=str(self.repo.parent), TMPDIR=str(self.home),
                         PATH=f"{bindir}:/usr/bin:/bin:/usr/sbin:/sbin", GIT_CONFIG_NOSYSTEM="1",
-                        SMINOS_TASK=str(TESTS / "task_standin.py"), SMINOS_THIN="0",
+                        SMINOS_TASK=str(TESTS / "task_standin.py"),
                         SMINOS_RL10=str(self.home / "offline"), PYTHONNOUSERSITE="1",
                         SMINOS_DEVCLOUD=str(TESTS / "devcloud_standin.py"), DAEMON_HOST=machine,
                         WAKE_ENGINE_STATE=str(self.engine), DAEMON_BOOT_ID="fixture",

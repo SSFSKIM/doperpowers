@@ -1,8 +1,7 @@
 """sminos_projection — `daemon run`'s projection of the machine, kept from
 facts (E1–E3 and E6 of docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md).
 
-M1 of that spec built its first layers, and nothing reads them for an
-effect yet: today's tick still drives every behavior. They are:
+`daemon run`'s loop (sminos_loop) acts on what it keeps. Its layers:
 
 - **Coverage** (E2, E6): what is watched, and the facts it turns hints
   into. The scoped watch set is `$SMINOS_HOME`'s directories whose entries
@@ -31,8 +30,9 @@ effect yet: today's tick still drives every behavior. They are:
 - **Sessions** (E1's session layer, E2's process exits): each engine record
   read when its fact comes, each process incarnation (pid and recorded
   start) watched for its exit, and from them the presence facts: `live()`
-  is the record of each session whose process runs, the answer of today's
-  reader (`sminos_plane.Records.scan`), which `Shadow` compares it with.
+  is the record of each session whose process runs, what a reader of
+  every record answers (the tests' `engine_records.Records.scan`;
+  presence_view is the comparison).
   An exit is never taken alone: the incarnation is read again (pid alive,
   the same process) and one still there is `unconfirmed`, read again on a
   backoff. A torn record keeps its last good reading for TORN_TRIES
@@ -40,7 +40,7 @@ effect yet: today's tick still drives every behavior. They are:
   a presence fact, never authority for an irreversible effect, which reads
   afresh at its own boundary (E2).
 - **Members** (M2, `sminos_members`): a writer file's fact is noted to
-  the member layer (`Logs.note`), which the tick's thread folds and
+  the member layer (`Logs.note`), which the loop's thread folds and
   queries; this thread reads no log.
 - **Projection**: the one waiter thread that runs both, the poke listener,
   the status file `daemon/waiter.json` (`daemon status` reads it), and the
@@ -49,17 +49,18 @@ effect yet: today's tick still drives every behavior. They are:
   uplink with no provider runs one of its own (listener `uplink`, no
   status file).
 
-The waiter thread shares the process with the tick, which owns sminos's
+The waiter thread shares the process with the loop, which owns sminos's
 module caches (`forget_caches`): nothing here calls a sminos function that
 keeps one, only pure ones (pid_alive, same_process with fresh=True,
 speaks_for, engine_spare) and `_read_registry`, whose only cache is
-file_bytes's dict, safe to share. `Shadow.compare` runs on the tick's
-thread, after a tick, since today's reader uses those caches.
+file_bytes's dict, safe to share.
 """
 
 import collections
+import errno
 import json
 import os
+import select
 import stat as stat_mod
 import sys
 import tempfile
@@ -91,14 +92,15 @@ LIST_WHOLE = 10         # the pass lists every directory, whatever its key, at l
 REPAIR_SETTLE = 0.05    # an overflow's repair starts this long after it, so a burst is one
 REPAIR_MIN = 1.0        # repairs start at most this often; a later overflow gets a trailing one
 HOT_FILES = 256         # macOS: writer files with a watch of their own, the most recently active
-HOT_FOR = 600.0         # a writer changed this recently is hot at the baseline (the uplink's HOT_FOR)
+HOT_FOR = 600.0         # a writer changed this recently is hot at the baseline
 RECORD_WATCHES = 1024   # macOS: engine records watched at most; more is degraded coverage
 FD_RESERVE = 128        # descriptors left to the rest of the process
 TORN_TRIES = 6          # a torn record keeps its last reading this many re-reads
 TORN_FIRST = 0.05       # its first re-read, doubling
 PID_FIRST = 0.25        # an exit not confirmed is read again after this, doubling to SWEEP_EVERY
 PENDING_SAYS = 1.0      # an unprocessed fact this old is written to the status file
-SHADOW_EVERY = 10.0     # the presence shadow's comparison, at most this often
+BLIND_EVERY = 5.0       # the coverage pass's period while the waiter has no kernel interface (Blind): the tick's
+INJECT_NO_WAITER = "inject-no-waiter"   # SMINOS_WAITER_INJECT=1: while daemon/<this> exists, no kernel waiter is had
 REWRITTEN = ("engine-record",)   # classes written in place: every hint is a re-read, whatever the key
 
 # Directory kinds: each entry of a directory of that kind is a file of a
@@ -236,8 +238,6 @@ class Coverage:
         self.last_pass = None       # {"at", "ms"}
         self.last_writer_pass = None
         self.wanted[self.home] = "home"
-        # SMINOS_SWEEP_RELIST=1: every pass lists every directory, the pass before M7 (a rollout lever until M8).
-        self.relist = os.environ.get("SMINOS_SWEEP_RELIST") == "1"
         self.list_whole = LIST_WHOLE   # None: no rolling slice (the tests)
 
     # ------------------------------------------------ arming
@@ -385,11 +385,10 @@ class Coverage:
         every entry with a rule was tracked by it, and it began at least
         RACY_S past the directory's mtime, so any later change of its
         entries stamps another mtime (T4, as for files; a timestamp coarser
-        than RACY_S is not one this rule is for). Not when its slice is due
-        or SMINOS_SWEEP_RELIST=1. What it holds is looked at all the same:
-        each tracked directory checked, each known file stat'd (rescan)."""
-        return (not self.relist and d.listed is not None and d.listed == _dir_key(st)
-                and not self.slice_due(path))
+        than RACY_S is not one this rule is for). Not when its slice is due.
+        What it holds is looked at all the same: each tracked directory
+        checked, each known file stat'd (rescan)."""
+        return d.listed is not None and d.listed == _dir_key(st) and not self.slice_due(path)
 
     def _entry(self, parent, name, is_dir, source):
         d = self.dirs.get(parent)
@@ -1048,7 +1047,7 @@ class Sessions:
     def live(self):
         """{session: record}: the record of every session whose process runs, a
         spare's left out, the newest (updatedAt) of a session with two (as
-        sminos_plane.Records.scan answers)."""
+        a reader of every record answers)."""
         with self.lock:
             return dict(self._live)
 
@@ -1153,10 +1152,91 @@ def _write_json(path, data):
             os.unlink(tmp)
 
 
+class Blind(waiter_mod._Base):
+    """The waiter thread's stand-in for a kernel waiter that could not be
+    had (its kqueue, epoll or inotify instance refused: a descriptor or
+    instance limit): deadlines, the wake and readers (the poke socket) by
+    poll(2), and every watch refused as an OSError, which coverage takes as
+    a gap. The projection then runs on its coverage pass alone, every
+    BLIND_EVERY, and asks for a kernel waiter again after each pass
+    (Projection.recovered)."""
+    kind = waiter_mod.KIND
+    files_need_watch = False
+
+    def __init__(self, why):
+        super().__init__()
+        self.why = why
+        self._readers = {}   # fd → token
+
+    def _refused(self, path):
+        raise OSError(errno.ENOSYS, "no kernel waiter (%s)" % self.why, path)
+
+    def watch_dir(self, path):
+        self._refused(path)
+
+    def watch_file(self, path):
+        self._refused(path)
+
+    def watch_own_file(self, path):
+        self._refused(path)
+
+    def watching(self, path):
+        return False
+
+    def unwatch(self, path):
+        pass
+
+    def watch_pid(self, pid):
+        self._refused("pid %s" % pid)
+
+    def unwatch_pid(self, pid):
+        pass
+
+    def watching_pid(self, pid):
+        return False
+
+    def pids(self):
+        return set()
+
+    def add_reader(self, fd, token):
+        self._readers[fd] = token
+
+    def remove_reader(self, fd):
+        self._readers.pop(fd, None)
+
+    def counts(self):
+        return {"dirs": 0, "files": 0, "pids": 0}
+
+    def watches(self):
+        return 0
+
+    def limits(self):
+        return {}
+
+    def wait(self, timeout=None):
+        poller = select.poll()
+        poller.register(self._wake_r, select.POLLIN)
+        for fd in self._readers:
+            poller.register(fd, select.POLLIN)
+        t = self._timeout(timeout)
+        out = []
+        for fd, _ in poller.poll(None if t is None else t * 1000):
+            if fd == self._wake_r:
+                out += self._drain_wake()
+            elif fd in self._readers:
+                out.append(("read", self._readers[fd], None))
+        return out + self._fired()
+
+    def close(self):
+        self._close_wake()
+
+
 class Projection(threading.Thread):
     """`daemon run`'s waiter thread (the module docstring). `start()`, then
     `stop()`. Never raises into its caller: a failure is in the status
-    file and daemon.log, and today's paths go on."""
+    file and daemon.log (`failed`). A kernel waiter that cannot be had at
+    the setup is no failure: the thread runs on Blind, its coverage
+    degraded (`blind` says why), until `recovered` says one can be had."""
 
     def __init__(self, home=None, sweep_every=None, inject=None, trace=None, fd_budget=None, log=None,
                  listener="run", status=True):
@@ -1178,6 +1258,8 @@ class Projection(threading.Thread):
         self.ready = threading.Event()
         self.stopping = False
         self.failed = None
+        self.blind = None          # why the kernel waiter could not be had: running on Blind (or no inotify instance)
+        self.recovered = False     # while blind: a kernel waiter can be had now (the loop restarts in place onto it)
         self.w = None
         self.listener = None
         self.coverage = None
@@ -1185,14 +1267,13 @@ class Projection(threading.Thread):
         self.pokes = {"received": 0, "dropped": 0, "listening": False, "why": ""}
         self.drop_pokes_until = 0.0
         self.loop = {}             # sminos_loop.Loop's figures, set from its thread (written with the next report)
-        self.shadow = {}           # Shadow's figures, set from the tick's thread
-        self.members = {}          # sminos_members.Shadow's, likewise
-        self.logs = members_mod.Logs(self.home)   # the member layer: this thread notes, the tick's folds
+        self.logs = members_mod.Logs(self.home)   # the member layer: this thread notes, the loop's folds
         self.owner = None          # fn(item), any thread's call: `daemon run`'s loop told of a fact (sminos_loop)
         self.nudge_poked = False   # a nudge poke of this version came since the last touch was judged
         self._said = None
         self._trace = None
         self.lock = threading.Lock()
+        self.status_lock = threading.Lock()   # the status file's write, from this thread or the loop's (not_ready)
         # Other processes whose exit is a fact for the loop (a Task Board surface's, M5): the loop asks for the
         # set (watch_pids, any thread), this thread watches them; each exit is told as ("pid-exit", pid).
         self.pids_wanted = set()
@@ -1202,8 +1283,24 @@ class Projection(threading.Thread):
 
     # ------------------------------------------------ setup
 
+    def _kernel_waiter(self):
+        """A kernel waiter, or the OSError that refused it."""
+        if self.inject and os.path.exists(os.path.join(self.home, "daemon", INJECT_NO_WAITER)):
+            raise OSError(errno.EMFILE, "injected: no kernel waiter")
+        return waiter_mod.Waiter()
+
     def _setup(self):
-        self.w = waiter_mod.Waiter()
+        try:
+            self.w = self._kernel_waiter()
+            if getattr(self.w, "init_error", None):   # Linux: no inotify instance, so every watch is refused
+                self.blind = "no inotify instance: %s" % os.strerror(self.w.init_error)
+        except OSError as e:
+            self.blind = repr(e)
+            self.w = Blind(self.blind)
+        if self.blind:
+            self.sweep_every = min(self.sweep_every, BLIND_EVERY)
+            self.log("waiter: no kernel waiter (%s): coverage degraded, its pass every %gs, until one can be had"
+                     % (self.blind, self.sweep_every))
         self.sessions = Sessions(self.w, self.home, fd_budget=self.fd_budget)
         self.coverage = Coverage(self.w, self.home, self._fact, fd_budget=self.fd_budget,
                                  on_state=lambda: self._status(force=True))
@@ -1219,8 +1316,8 @@ class Projection(threading.Thread):
         self.coverage.arm(self.home, "home")
         self.coverage.set_engine(self.sessions.set_registry(self.sessions.registry()))
         self.w.call_at(time.monotonic() + self.sweep_every, ("sweep",))
+        self.ready.set()   # before the status it writes: a not_ready of the loop's after it writes nothing
         self._status(force=True)
-        self.ready.set()
 
     def run(self):
         try:
@@ -1240,9 +1337,13 @@ class Projection(threading.Thread):
                 self._status()
         except Exception as e:  # noqa: BLE001
             self.failed = repr(e)
-            self.log("waiter stopped: %r" % e)
-            self._status(force=True)
-            self.ready.set()
+            try:
+                self.log("waiter stopped: %r" % e)
+                self._status(force=True)
+            except Exception:  # noqa: BLE001 — whatever the report meets, the loop must hear of the failure
+                pass
+            finally:
+                self.ready.set()
         finally:
             if self.listener is not None:
                 self.listener.close()
@@ -1282,8 +1383,7 @@ class Projection(threading.Thread):
                     self._route(h)
                 except Exception as e:  # noqa: BLE001 — one hint's failure is not the waiter's
                     self.log("waiter: %r on %r" % (e, h[:2]))
-        state, _why = self.coverage.coverage(self.sessions.problems) \
-            if self.coverage is not None else ("degraded", [])
+        state, _why = self.coverage_now()
         for token in tokens:
             self._tell(("barrier", token, state))
 
@@ -1366,11 +1466,25 @@ class Projection(threading.Thread):
             pass   # _status runs after every batch
 
     def sweep(self):
-        """The coverage pass (E6)."""
+        """The coverage pass (E6); while blind, a kernel waiter asked for
+        again after it."""
         self.coverage.set_engine(self.sessions.set_registry(self.sessions.registry()))
         self.coverage.rescan("sweep")
         self.sessions.revalidate()
+        if self.blind and not self.recovered:
+            self._try_kernel()
         self._status(force=True)
+
+    def _try_kernel(self):
+        try:
+            w = self._kernel_waiter()
+        except OSError:
+            return
+        ok = not getattr(w, "init_error", None)
+        w.close()
+        if ok:
+            self.recovered = True
+            self.log("waiter: a kernel waiter can be had again (it was refused: %s)" % self.blind)
 
     def _poke(self, body):
         if body.get("kind") == "inject":
@@ -1473,9 +1587,38 @@ class Projection(threading.Thread):
 
     # ------------------------------------------------ status
 
+    def coverage_now(self):
+        """("full" | "degraded", [why]): the coverage's own, and first why the kernel waiter is missing, or the
+        setup not done."""
+        if not self.ready.is_set():
+            # `coverage` is assigned before the setup's scan, so only `ready` says the baseline is done.
+            return "degraded", self._not_ready_why()
+        cov, why = self.coverage.coverage(self.sessions.problems)
+        if self.blind:
+            cov, why = "degraded", ["the waiter failed: %s; its coverage pass runs every %gs" % (
+                self.blind, self.sweep_every)] + list(why)
+        return cov, why
+
+    def _not_ready_why(self):
+        why = ["the waiter is not ready (its setup runs)"]
+        if self.blind:
+            why.append("the waiter failed: %s" % self.blind)
+        return why
+
+    def _not_ready_report(self):
+        """The status file's body while the setup runs, built from any thread: none of the tables the waiter
+        thread is filling (the coverage's directories, the kernel waiter's descriptors, the sessions) is read."""
+        with self.lock:
+            loop = dict(self.loop)
+        return {"v": STATUS_V, "pid": os.getpid(), "epoch": self.epoch, "started": self.started_at,
+                "updated": time.time(), "waiter": waiter_mod.KIND, "coverage": "degraded",
+                "why": self._not_ready_why(), "oldestPending": None, "watches": {}, "limits": {"nofile": _nofile()},
+                "pass": None, "sweepEvery": self.sweep_every, "pokes": {}, "facts": {}, "lastRecovered": None,
+                "sessions": {}, "loop": loop}
+
     def report(self):
         """The status file's body (`daemon status` prints it)."""
-        cov, why = self.coverage.coverage(self.sessions.problems) if self.coverage else ("degraded", ["not started"])
+        cov, why = self.coverage_now()
         if self.failed:
             cov, why = "degraded", ["the waiter stopped: %s" % self.failed]
         pending = dict(self.sessions.pending) if self.sessions else {}
@@ -1486,7 +1629,7 @@ class Projection(threading.Thread):
         if self.w is not None:
             limits.update(self.w.limits())
         with self.lock:
-            shadow, members = dict(self.shadow), dict(self.members)
+            loop = dict(self.loop)
         return {"v": STATUS_V, "pid": os.getpid(), "epoch": self.epoch, "started": self.started_at,
                 "updated": time.time(), "waiter": waiter_mod.KIND, "coverage": cov, "why": why,
                 "oldestPending": oldest if oldest is not None and time.time() - oldest >= PENDING_SAYS else None,
@@ -1495,10 +1638,10 @@ class Projection(threading.Thread):
                 "pokes": dict(self.pokes), "facts": dict(self.coverage.stats) if self.coverage else {},
                 "lastRecovered": self.coverage.last_recovered if self.coverage else None,
                 "sessions": {**self.sessions.counts(), **self.sessions.stats} if self.sessions else {},
-                "shadow": shadow, "members": members, "loop": dict(self.loop)}
+                "loop": loop}
 
     def _meaning(self):
-        cov, why = self.coverage.coverage(self.sessions.problems) if self.coverage else ("degraded", ())
+        cov, why = self.coverage_now()
         pending = list(self.sessions.pending.values()) if self.sessions else []
         if self.coverage and self.coverage.repair_since:
             pending.append(self.coverage.repair_since["since"])
@@ -1507,9 +1650,8 @@ class Projection(threading.Thread):
             self.w.call_at(time.monotonic() + PENDING_SAYS, ("status",))   # said once it is that old
             oldest = None
         with self.lock:
-            mismatches = (self.shadow.get("mismatches"), self.members.get("mismatches"))
             loop = _loop_meaning(self.loop)
-        return (cov, tuple(why), oldest, mismatches, self.failed, loop)
+        return (cov, tuple(why), oldest, self.failed, loop)
 
     def _status(self, force=False):
         """The status file written when what it says changed in meaning (or
@@ -1521,20 +1663,23 @@ class Projection(threading.Thread):
         if not force and meaning == self._said:
             return
         self._said = meaning
-        body = self.report()
-        try:
-            _write_json(status_path(self.home), body)
-        except OSError as e:
-            self.log("waiter: daemon/waiter.json could not be written: %s" % e)
+        self._write_status()
 
-    def note_shadow(self, figures):
-        """From the tick's thread (Shadow): the figures, and the file again when a mismatch is new."""
-        with self.lock:
-            new = figures.get("mismatches") != self.shadow.get("mismatches")
-            self.shadow = figures
-        if new and self.w is not None:
-            self.w.wake()   # the waiter reads the meaning again after the batch the wake ends (never its heap from here)
+    def _write_status(self, unless_ready=False):
+        with self.status_lock:
+            if unless_ready and self.ready.is_set():
+                return
+            body = self._not_ready_report() if unless_ready else self.report()
+            try:
+                _write_json(status_path(self.home), body)
+            except OSError as e:
+                self.log("waiter: daemon/waiter.json could not be written: %s" % e)
 
+    def not_ready(self):
+        """The loop's thread, when the setup has run READY_WAIT: the status file says the waiter is not ready
+        (degraded), unless it became ready meanwhile."""
+        if self.writes_status:
+            self._write_status(unless_ready=True)
 
     def note_loop(self, figures):
         """From the loop's thread (sminos_loop): its figures, and the file again when their meaning moved."""
@@ -1542,15 +1687,7 @@ class Projection(threading.Thread):
             new = _loop_meaning(figures) != _loop_meaning(self.loop)
             self.loop = figures
         if new and self.w is not None:
-            self.w.wake()
-
-    def note_members(self, figures):
-        """From the tick's thread (sminos_members.Shadow), as note_shadow."""
-        with self.lock:
-            new = figures.get("mismatches") != self.members.get("mismatches")
-            self.members = figures
-        if new and self.w is not None:
-            self.w.wake()
+            self.w.wake()   # the waiter reads the meaning again after the batch the wake ends (never its heap from here)
 
 
 def _loop_meaning(figures):
@@ -1574,68 +1711,11 @@ def send_inject(what, seconds=None, root=None):
     poke.send("inject", root=root, what=what, seconds=seconds)
 
 
-# ---------------------------------------------------------------- the shadow
+# ---------------------------------------------------------------- equivalence
 
 
 def presence_view(live):
-    """{session: (pid, the record's presence fields)}: what a presence comparison holds equal."""
+    """{session: (pid, the record's presence fields)}: what a presence comparison with a reader of every
+    record (the tests' `engine_records.Records.scan`) holds equal."""
     import sminos_plane as plane
     return {sid: (rec.get("pid"), plane.record_body(rec)) for sid, rec in live.items()}
-
-
-class Shadow:
-    """The projection's presence facts against today's reader
-    (`sminos_plane.Records.scan`, read afresh), on the tick's thread. A
-    difference counts as a mismatch only when the same one is seen at two
-    comparisons in a row, SHADOW_EVERY apart: a record written between the
-    two readings of one comparison differs once. A session today's reader
-    has and the projection does not, whose process is a zombie, is the
-    expected difference (the projection takes an exit hint as the end; a
-    zombie still answers kill(0)), counted as `expected`."""
-
-    def __init__(self, projection, every=None, log=None):
-        self.p = projection
-        self.every = every or _env_seconds("SMINOS_SHADOW_EVERY", SHADOW_EVERY)
-        self.log = log or (lambda line: None)
-        self.next = 0.0
-        self.seen = {}           # session → the difference the last comparison saw
-        self.figures = {"compared": 0, "agreed": 0, "mismatches": 0, "expected": 0, "last": None, "at": None}
-
-    def maybe_compare(self):
-        if self.p is None or not self.p.ready.is_set() or self.p.failed or time.monotonic() < self.next:
-            return None
-        self.next = time.monotonic() + self.every
-        try:
-            return self.compare()
-        except Exception as e:  # noqa: BLE001 — the shadow never fails a tick
-            self.log("presence shadow failed: %r" % e)
-            return None
-
-    def compare(self):
-        import sminos_plane as plane
-        mine = presence_view(self.p.sessions.live())
-        theirs = presence_view(plane.Records().scan())
-        diff = {}
-        for sid in set(mine) | set(theirs):
-            if mine.get(sid) != theirs.get(sid):
-                diff[sid] = (mine.get(sid), theirs.get(sid))
-        confirmed = {s: d for s, d in diff.items() if self.seen.get(s) == d}
-        self.seen = diff
-        f = self.figures
-        zombies = {s for s, (m, t) in confirmed.items()
-                   if m is None and t is not None and waiter_mod.process_state(t[0]) == "zombie"}
-        f["expected"] += len(zombies)
-        confirmed = {s: d for s, d in confirmed.items() if s not in zombies}
-        f["compared"] += 1
-        f["at"] = time.time()
-        f["sessions"] = len(theirs)
-        if confirmed:
-            f["mismatches"] += len(confirmed)
-            sid, (m, t) = sorted(confirmed.items())[0]
-            f["last"] = {"session": sid, "projection": m, "today": t, "at": time.time()}
-            self.log("presence shadow: the projection and today's reader differ on %d session(s), first %s: "
-                     "projection %r, today %r" % (len(confirmed), sid, m, t))
-        elif not diff:
-            f["agreed"] += 1
-        self.p.note_shadow(dict(f))
-        return confirmed

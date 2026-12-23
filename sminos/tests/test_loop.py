@@ -43,7 +43,6 @@ class DaemonRun:
     def start_daemon(self, **env):
         e = dict(os.environ)
         e.update({"SMINOS_SWEEP_EVERY": "30", "SMINOS_DERIVE_EVERY": "0", **self.extra, **env})
-        e.pop("SMINOS_DAEMON_LOOP", None)
         self.dlog = open(os.path.join(self.home, "daemon.out"), "a")
         self.addCleanup(self.dlog.close)
         proc = subprocess.Popen([sys.executable, "-B", CLI, "daemon", "run", "--interval", str(self.interval)],
@@ -173,6 +172,93 @@ class LocalDelivery(Daemon):
         print("an older copy's nudge-only send: p50 %.1f ms, max %.1f ms" % (
             1000 * times[len(times) // 2], 1000 * times[-1]), file=sys.stderr)
         self.assertLess(times[-1], 2.0, "near today's: a tick on the nudge")
+
+
+class WaiterWithoutKernel(Daemon):
+    """A waiter whose kernel interface cannot be had at the start (a descriptor or instance limit; injected here:
+    SMINOS_WAITER_INJECT=1 and daemon/inject-no-waiter) runs without it: coverage degraded and said so, its pass
+    every BLIND_EVERY, so a say no hint and no poke announces is delivered within that; once the kernel interface
+    can be had the loop restarts in place onto it and coverage is full again."""
+
+    def report(self):
+        try:
+            with open(os.path.join(os.environ["SMINOS_HOME"], "daemon", "waiter.json")) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def status(self):
+        return subprocess.run([sys.executable, "-B", CLI, "daemon", "status"], capture_output=True, text=True,
+                              timeout=60).stdout
+
+    def raw_say(self, sender, to, text):
+        """An addressed say appended to the sender's writer file, with no poke and no nudge."""
+        writer = sminos.writer_id(sender)
+        path = sminos.writer_path(self.p, writer)
+        with open(path) as f:
+            seq = sum(1 for line in f if line.strip()) + 1
+        e = {"ts": sminos.now(), "writer": writer, "seq": seq, "kind": "say", "session": sender, "from": "s-x",
+             "to": [{"session": to}], "text": text}
+        with open(path, "a") as f:
+            f.write(json.dumps(e) + "\n")
+
+    def test_degraded_delivered_at_the_pass_then_full_once_it_can_be_had(self):
+        sys.path.insert(0, SCRIPTS)
+        import sminos_projection as P
+        a, _ = self.opened(name="alpha", inbox=True)
+        b, _ = self.opened(name="beta", inbox=True)
+        self.append_say(a, b, "first")   # the writer's file, made by this copy
+        hook = os.path.join(os.environ["SMINOS_HOME"], "daemon", P.INJECT_NO_WAITER)
+        os.makedirs(os.path.dirname(hook), exist_ok=True)
+        open(hook, "a").close()
+        proc = self.start_daemon(SMINOS_WAITER_INJECT="1")
+        r = self.report()
+        self.assertEqual(r["coverage"], "degraded", r)
+        self.assertTrue(r["why"][0].startswith("the waiter failed: "), r["why"])
+        self.assertEqual(r["sweepEvery"], P.BLIND_EVERY, "its pass runs at the blind cadence")
+        out = self.status()
+        self.assertIn("coverage degraded (the waiter failed: ", out)
+        self.assertTrue(wait_for(lambda: self.received(b, "first"), 2 * P.BLIND_EVERY + 5), self.daemon_log())
+        times = []
+        for i in range(2):
+            t0 = time.time()
+            self.raw_say(a, b, "unannounced %d" % i)
+            self.assertTrue(wait_for(lambda: self.received(b, "unannounced %d" % i), 2 * P.BLIND_EVERY + 5),
+                            self.daemon_log())
+            times.append(time.time() - t0)
+        print("without a kernel waiter, an unannounced say: %s s" % ", ".join("%.2f" % t for t in times),
+              file=sys.stderr)
+        self.assertLess(max(times), P.BLIND_EVERY + 3.0, "within the pass's cadence (and slack for a loaded host)")
+        epoch = r["epoch"]
+        os.unlink(hook)
+        self.assertTrue(wait_for(lambda: self.report().get("epoch") not in (None, epoch)
+                                 and self.report().get("coverage") == "full"
+                                 and (self.report().get("loop") or {}).get("startMs") is not None, 60),
+                        "%s\n%s" % (self.report(), self.daemon_log()))
+        self.assertIsNone(proc.poll(), "the same daemon run, restarted in place")
+        self.assertEqual(self.report()["pid"], proc.pid)
+        self.assertIn("coverage full", self.status())
+        self.append_say(a, b, "after")
+        self.assertTrue(wait_for(lambda: self.received(b, "after"), 10), self.daemon_log())
+
+
+class RetiredLevers(Daemon):
+    """A service installed before M9 can carry a retired lever in its environment: `daemon run` says once that
+    it no longer reads them and runs on the projection all the same (sminos_daemon.RETIRED_LEVERS)."""
+
+    def test_a_service_environment_naming_a_retired_lever_runs_on_the_projection(self):
+        a, _ = self.opened(name="alpha", inbox=True)
+        b, _ = self.opened(name="beta", inbox=True)
+        # start_daemon waits for the loop's start in daemon/waiter.json: the projection's loop, not the tick's.
+        self.start_daemon(SMINOS_DAEMON_LOOP="tick", SMINOS_UPLINK_LOOP="poll", SMINOS_THIN="0")
+        said = "SMINOS_DAEMON_LOOP, SMINOS_UPLINK_LOOP, SMINOS_THIN in its environment, no longer read"
+        with open(os.path.join(os.environ["SMINOS_HOME"], "daemon.log")) as f:
+            log = f.read()
+        self.assertEqual(log.count(said), 1, log[-3000:])
+        self.append_say(a, b, "hello")
+        self.assertTrue(wait_for(lambda: self.received(b, "hello"), 10), self.daemon_log())
+        sock = os.path.join(os.environ["SMINOS_HOME"], "daemon", "cli.sock")
+        self.assertTrue(wait_for(lambda: os.path.exists(sock), 30), "the executor started: %s" % self.daemon_log())
 
 
 class Obligations(Daemon):
@@ -735,6 +821,7 @@ class Stub:
         if ready:
             self.ready.set()
         self.failed = failed
+        self.recovered = False
         self.owner = None
         self.sessions = types.SimpleNamespace(live=lambda: {}, live_of=lambda sids: {}, presence=lambda sid: "absent",
                                               peer_records=lambda: ([], []), subscribe=lambda fn: None,
@@ -756,15 +843,70 @@ class Units(Rig):
         import sminos_loop
         return sminos_loop, sminos_loop.Loop(Stub(os.environ["SMINOS_HOME"], **kw), interval=1.0)
 
-    def test_a_waiter_that_failed_or_never_got_ready_falls_back_before_anything_is_installed(self):
+    def test_a_waiter_not_ready_in_time_is_said_once_and_waited_for(self):
+        """No other path delivers: the loop says it once and goes on waiting, nothing installed meanwhile; a
+        SIGTERM while it waits ends it."""
+        import threading
         from unittest import mock
         mod, loop = self.loop(ready=False)
+        said, stop, got, told = [], [], [], []
+        loop.log = said.append
+        loop.p.not_ready = lambda: told.append(1)
         with mock.patch.object(mod, "READY_WAIT", 0.05):
-            self.assertEqual(loop.run([]), mod.FALLBACK)
+            t = threading.Thread(target=lambda: got.append(loop.run(stop)))
+            t.start()
+            self.assertTrue(wait_for(lambda: said, 5), "said")
+            time.sleep(0.6)
+            self.assertEqual(len(said), 1, said)
+            self.assertIn("not ready in 0.05s; still waiting", said[0])
+            self.assertEqual(told, [1], "and the status file says so, once")
+            self.assertTrue(t.is_alive(), "still waiting")
+            self.assertEqual(sminos.LOCAL_SESSIONS, [], "nothing installed")
+            self.assertIsNone(loop.p.owner)
+            stop.append(True)
+            t.join(5)
+        self.assertEqual(got, [False])
+
+    def test_a_waiter_ready_late_starts_the_loop(self):
+        import threading
+        from unittest import mock
+        mod, loop = self.loop(ready=False)
+        loop.log = lambda line: None
+        stop, batches = [], []
+        timer = threading.Timer(0.3, loop.p.ready.set)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        with mock.patch.object(mod, "READY_WAIT", 0.05):
+            got = loop.run(stop, lambda: batches.append(1) or stop.append(True) or False)
+        self.assertEqual((got, batches), (False, [1]), "it ran a batch once the waiter was ready")
+
+    def test_a_waiter_that_failed_at_its_start_ends_the_run_before_anything_is_installed(self):
+        """Its setup failed (anything but the kernel interface, which the projection runs without): daemon run
+        exits for its service manager to start it again."""
+        mod, loop = self.loop(failed="RuntimeError('boom')")
+        said = []
+        loop.log = said.append
+        self.assertEqual(loop.run([]), mod.FAILED)
         self.assertEqual(sminos.LOCAL_SESSIONS, [], "nothing installed")
-        mod, loop = self.loop(failed="OSError('no kqueue')")
-        self.assertEqual(loop.run([]), mod.FALLBACK)
         self.assertIsNone(loop.p.owner)
+        self.assertIn("failed at its start (RuntimeError('boom'))", said[0])
+
+    def test_a_waiter_thread_that_ended_before_its_setup_was_done_ends_the_run(self):
+        """A waiter thread gone with its ready event unset (a report that raised on its way out) will never be
+        ready: the run ends, FAILED, rather than wait for it."""
+        mod, loop = self.loop(ready=False)
+        loop.p.is_alive = lambda: False
+        said = []
+        loop.log = said.append
+        self.assertEqual(loop.run([]), mod.FAILED)
+        self.assertEqual(sminos.LOCAL_SESSIONS, [], "nothing installed")
+        self.assertIn("ended before its setup was done", said[0])
+
+    def test_a_waiter_that_can_have_its_kernel_interface_again_asks_for_a_restart_in_place(self):
+        mod, loop = self.loop()
+        loop.log = lambda line: None
+        loop.p.recovered = True
+        self.assertIs(loop.run([]), True)
 
     def test_only_a_failed_channel_head_is_paced(self):
         """Round 3: a pass that went well throttles no later one (a fresh channel event goes at once); a thread's
@@ -1664,22 +1806,20 @@ class Units(Rig):
             loop.sweep()
         self.assertNotIn(("sweep",), loop.owed)
 
-    def test_the_service_carries_the_loop_rollback(self):
+    def test_the_service_carries_what_it_needs_and_no_retired_lever(self):
+        """service_env: the machine name and devcloud's keys when set, and none of the levers M9 retired, so a
+        service installed now, and the sessions it launches (launch_env), carry none."""
         from unittest import mock
-        with mock.patch.dict(os.environ, {"SMINOS_DAEMON_LOOP": "tick"}):
-            self.assertEqual(self.daemon.service_env().get("SMINOS_DAEMON_LOOP"), "tick")
-        with mock.patch.dict(os.environ, {}):
-            os.environ.pop("SMINOS_DAEMON_LOOP", None)
-            self.assertNotIn("SMINOS_DAEMON_LOOP", self.daemon.service_env())
-
-    def test_the_service_carries_m8s_levers_to_the_sessions_it_launches(self):
-        from unittest import mock
-        with mock.patch.dict(os.environ, {"SMINOS_BRIDGE_BEAT": "every", "SMINOS_REQUESTS_ONLY": "0"}):
+        levers = {k: "x" for k in self.daemon.RETIRED_LEVERS}
+        kept = {"DAEMON_HOST": "h1", "DEVCLOUD_SEED_FILE": "/seed", "DEVCLOUD_PROFILE": "p"}
+        with mock.patch.dict(os.environ, {**levers, **kept}):
             env = self.daemon.service_env()
-        self.assertEqual((env.get("SMINOS_BRIDGE_BEAT"), env.get("SMINOS_REQUESTS_ONLY")), ("every", "0"))
+        self.assertEqual({k: env.get(k) for k in kept}, kept)
+        self.assertEqual([k for k in levers if k in env], [])
+        self.assertEqual(env["SMINOS_HOME"], sminos.root())
         with mock.patch.dict(os.environ, env, clear=True):
-            self.assertEqual(sminos.launch_env({"model": "x"}).get("SMINOS_BRIDGE_BEAT"), "every",
-                             "a session the service launches posts every beat")
+            launched = sminos.launch_env({"model": "x"})
+        self.assertEqual([k for k in levers if k in launched], [])
 
 
 class HistoryFlat(Rig):
@@ -1834,7 +1974,7 @@ class HistoryFlat(Rig):
 class PeerReadKept(Rig):
     """M8 of the events spec: a fresh read of the engine's records (sminos.running_now, every delivery's
     hold_now) parses a record again only once its file's stat key moved (sminos._peer_file), and keeps no parse
-    of a file written within REGISTRY_RACY_NS; SMINOS_PEER_REREAD=1 parses every file each time."""
+    of a file written within REGISTRY_RACY_NS."""
 
     def write(self, path, rec):
         with open(path, "w") as f:
@@ -1883,12 +2023,6 @@ class PeerReadKept(Rig):
             time.sleep(0.05)
         self.assertNotEqual(os.stat(path).st_ctime_ns, st.st_ctime_ns, "the ctime never moved")
         self.assertEqual(ids(later=3), [rec["sessionId"]])
-        with mock.patch.dict(os.environ, {"SMINOS_PEER_REREAD": "1"}):
-            calls = []
-            real = sminos.json.load
-            with mock.patch.object(sminos.json, "load", lambda f: calls.append(1) or real(f)):
-                ids(later=5)
-            self.assertGreaterEqual(len(calls), 1, "the rollback parses every file")
         os.unlink(path)
         self.assertEqual(ids(), [])
 
@@ -2154,7 +2288,7 @@ class StartFlat(Rig):
             out[r["sessionId"]] = r
         return out
 
-    def start(self, n, cold=False, **env):
+    def start(self, n, cold=False):
         """(CPU seconds from begin to the first delivery pass of the pending say, the projects the member layer
         had read then, the reads of the member layer in that window of a project not read yet, the loop)."""
         from unittest import mock
@@ -2196,9 +2330,8 @@ class StartFlat(Rig):
             self.turns_taken.append((q.id, kind))
             return real_turn(q, kind, *a, **k)
         loop.turn = turn
-        with mock.patch.dict(os.environ, env), \
-                mock.patch.multiple(logs, **{x: watched(x) for x in ("info", "memberships", "lineage", "delivery",
-                                                                     "writer_marks", "log_generation")}):
+        with mock.patch.multiple(logs, **{x: watched(x) for x in ("info", "memberships", "lineage", "delivery",
+                                                                  "writer_marks", "log_generation")}):
             loop.install()
             try:
                 t0.append(time.process_time())
@@ -2238,10 +2371,6 @@ class StartFlat(Rig):
         _, _, _, loop = self.start(5)
         self.assertEqual([k for q, k in self.turns_taken if q == self.p.id], [mod.LOG, mod.FULL],
                          "its start's log turn and one full turn")
-
-    def test_the_lever_reads_every_project_first(self):
-        _, read, unread, _ = self.start(30, SMINOS_START_AHEAD="0")
-        self.assertEqual(read, 31, "the baseline first, as before")
 
     def test_the_projects_that_may_owe_a_local_recipient_are_read_first_and_the_small_before_the_large(self):
         """M8 (the start at 300 live): each project here is read and given its log turn in ahead_order, so the

@@ -21,15 +21,15 @@ the session plane's, the members', the requests' and the RPC results — so
 an endpoint slow to read stops neither the pump nor the reader; and the
 process's main thread, which does every sminos call and never waits on
 the network. sminos's per-invocation caches are module globals no second
-thread may share, and a git phase of the tick loop, a derivation, or this
+thread may share, and a git phase of `daemon run`, a derivation, or this
 process's own delivery never holds the reader up. The main thread takes
 whatever is queued as one batch, then runs once (Link.step): a burst from
 the endpoint costs one run, not one a frame. The lane's continuations come
 back on the same queue and run there, in order: the socket is one ordered
 stream with no per-frame answer, so a frame written is a frame taken.
 
-**On the projection** (the events spec's M4, E4 and E8; the default). The
-uplink neither polls nor reconciles. It reads this machine's sessions and
+**On the projection** (the events spec's M4, E4 and E8). The uplink
+neither polls nor reconciles. It reads this machine's sessions and
 members from `daemon run`'s feed (sminos_feed: a baseline, then gap-free
 deltas, over daemon/feed.sock), or, with no provider at its start, from a
 read-only projection of its own. Each run (Link.react) does only what the
@@ -46,9 +46,7 @@ and the status file (daemon/uplink-status.json: the feed, the upload
 window's deferrals, the reconciles counted, which stay 0). A provider lost
 past sminos_feed.LOST_AFTER ends the uplink for its supervisor to start
 again. With a provider, `daemon run` delivers what the uplink imports (its
-append pokes); standalone, the uplink delivers it. SMINOS_UPLINK_LOOP=poll
-(or SMINOS_DAEMON_LOOP=tick) keeps the polling uplink below (Link.tick,
-every POLL), the rollback.
+append pokes); standalone, the uplink delivers it.
 
 The endpoint sends the org's directory (`org`: every project of the org,
 with its kind and whether it is retired, and every enrolled machine); the
@@ -109,7 +107,7 @@ words from them), the whole set after each welcome, then each one that
 changed, and `{session, gone: true}` for one that left. A revocation set
 from the endpoint marks every event owed here that a revoked signer signed
 (Link.mark_revoked: never delivered, its outcome up). And a person's words
-are delivered here alone, on the endpoint's verdict: each tick's words pass
+are delivered here alone, on the endpoint's verdict: each react's words pass
 (Link.ask_words), behind its upload pass, asks `words?` about the first
 owed event of each words-gated writer, naming the project whose log holds
 it, and the `words` answer is carried out at once (on_words,
@@ -156,13 +154,11 @@ import sminos_rpc as rpc  # noqa: E402
 import sminos_visibility as setters  # noqa: E402
 
 BACKOFF_MAX = 60
-POLL = 0.25               # how often the main thread looks up from an idle stream
-DRAIN_FRAMES = 1000       # what is queued is handled as one batch, then one tick: at most this many items
-DRAIN_FOR = 1.0           # or this long of handling, so a burst neither starves the tick nor holds delivery
+POLL = 0.25               # how often an idle lane's thread looks up for the uplink's end
+DRAIN_FRAMES = 1000       # what is queued is handled as one batch, then one react: at most this many items
+DRAIN_FOR = 1.0           # or this long of handling, so a burst neither starves the react nor holds delivery
 FRAME_LIMIT = 1 << 20     # every frame, either way, at most 1 MiB of UTF-8 a line; a larger one goes as parts
-SCAN_EVERY = 2.0          # how often the projects known here are looked over for a hub project to open
-UPLOAD_EVERY = 0.5        # how often this machine's writers are looked at for events to upload
-CHECKOUTS_EVERY = 10.0    # how often the machine presence's checkouts are read again (the policy: every scan)
+CHECKOUTS_EVERY = 10.0    # a machine presence drawn this long after its checkouts' last read reads them again
 SEND_QUEUE_MAX = 16 << 20  # a lane holding more unsent than this: the endpoint is not taking frames, the connection ends
 UPLOAD_AHEAD = 4 << 20    # an upload pass queues no more while the lane holds this much unsent
 LANE_ENTRY = 256 * 1024    # RL10: the host and words passes queue lane entries of at most this many bytes
@@ -180,9 +176,7 @@ LEAVE_SAVE_EVERY = 60.0   # how often a running count is written while it runs
 WORDS_TIMES = "SMINOS_WORDS_TIMES"
 
 # On the projection (the events spec's M4: E4, E5, E8). The uplink waits on its feed, its sockets and its deadlines;
-# nothing above that is a period (POLL, SCAN_EVERY, UPLOAD_EVERY, CHECKOUTS_EVERY, WORDS_EVERY, the plane's
-# PRESENCE_EVERY and MEMBERS_*) runs there. SMINOS_UPLINK_LOOP=poll (or SMINOS_DAEMON_LOOP=tick) keeps the polling
-# uplink whole: the rollback, until M7 retires it.
+# no period above wakes it (WORDS_EVERY paces a channel request's retry and CHECKOUTS_EVERY a presence's reads).
 FOLLOWUPS = 3             # reacts a react's own asks run at once, in a row, before they wait RETRY_FIRST
 RETRY_FIRST = 0.5         # an owed scope runs again after this, doubling while it stays unclean, up to the backstop
 SUBS_EVERY = POLL         # while a desk subscription is open, it is pumped at least this often (its own timers)
@@ -193,15 +187,6 @@ NUDGE_QUIET = 0.5         # a nudge naming nothing that no specific fact account
 FANOUT_EVERY = 1.0        # the nudges' fan-outs at most this often: a burst of them costs one
 STATUS_SLACK = 0.05        # s early a status wake may be and still write (write_status)
 STATUS_EVERY = 1.0        # written at most this often, when what it says moved
-
-
-def loop_mode():
-    """`events` (on the projection, the default) or `poll` (the rollback:
-    SMINOS_UPLINK_LOOP=poll, or SMINOS_DAEMON_LOOP=tick, which rolls the
-    pair back together)."""
-    if os.environ.get("SMINOS_UPLINK_LOOP") == "poll" or os.environ.get("SMINOS_DAEMON_LOOP") == "tick":
-        return "poll"
-    return "events"
 
 
 def backstop_every():
@@ -928,16 +913,12 @@ class Here:
 
     def record(self, sid):
         plane_ = self.link.plane
-        if not plane_.fed:
-            plane_.live = plane_.records.scan()
         return plane_.live.get(sid) if plane_.running(sid) else None
 
     def checkouts(self, project):
         plane_ = self.link.plane
-        if not plane_.fed:
-            return policy.known_checkouts(project)
-        # On the projection the feed's rows say who joined from here (none: an explicit empty map), read after
-        # a sync of the project: known_checkouts never reads a view (E1).
+        # The feed's rows say who joined from here (none: an explicit empty map), read after a sync of the
+        # project: known_checkouts never reads a view (E1).
         plane_.read_now(project)
         return policy.known_checkouts(project, plane_.here.get(project.id) or {})
 
@@ -966,10 +947,10 @@ class Link:
     that continuation. A continuation clears its in-flight flags whatever
     its local writes meet; a write that fails is kept and done on a later
     pass (settle_marks), so a disk error never holds the network back.
-    `wake` asks the main thread for a tick now."""
+    `wake` asks the main thread for a react now."""
 
     def __init__(self, cred, logs, ended=lambda: False, wake=lambda: None, bridges=None, reqs=None, rpcs=None,
-                 warmer=None, *, transport, feed=None, words_index=None, watch=None):
+                 warmer=None, *, transport, feed, words_index=None, watch=None):
         self.cred = cred
         self.ended = ended
         self.smns_seen = {}   # project id → ((its registered root, its .smns's stat key), why not carried): withdrawn()
@@ -988,9 +969,6 @@ class Link:
         self.press = False        # RL10: its own welcome listed `press` (H6's G5): a reply is asked about here alone
         self.press_said = set()   # H6: what the press pass said once in daemon.log (a reply that waits, and why)
         self.members_unsent = set()   # RL10: the sessions whose frame is due and not yet queued (publish_members)
-        self.member_read_for = None   # RL10: the running sessions the projects known here were last listed for
-        self.next_member_read = 0.0   # RL10: when they are read again (monotonic) when none came or went
-        self.next_member_whole = 0.0  # RL10: when every one is read again, whatever its inputs (Plane.stale)
         self.member_known = {}    # RL10: project id → project, every project known here as last listed (members)
         self.transitions_failing = ""   # complete_transitions' failure as last said
         self.unlisted = {}        # RL10: (project id, session) a writer named and its rows did not → its writer files
@@ -1005,22 +983,18 @@ class Link:
         self.words_kept = {}        # CH2's M6: a kept word's word_key → until when (monotonic) it is good: its event
         #                             is asked about nothing more meanwhile (ask_messages); forgotten at the deadline
         self.message_silent = set()  # CH2's M6: a channel's message whose ask went unanswered, said once in daemon.log
-        self.words_due = True     # RL10: the words pass runs at the next tick (and every WORDS_EVERY)
-        self.next_words = 0.0     # RL10: when it runs again unasked (monotonic)
+        self.words_due = True     # RL10: the words pass runs at the next react
         self.restating = False    # RL10: this connection's welcome began a restatement not closed by `restated` yet
         self.restate_scanned = False  # RL10: a whole scan (every hub project opened) ran since the welcome
         self.members_whole = False    # RL10: the whole member set was queued since the welcome
         self.logs = logs          # project id → HubLog, kept across streams
         self.generation = None
         self.opened = set()       # the projects `hello`ed on this stream
-        self.channels = set()     # the channels' logs among them (CH1), decided once, as each is opened: the tick's
-        #                           loops read this set and ask no log's id again, so a machine holding no channel
-        #                           pays nothing per tick for channels (the holder's ruling on their idle cost)
+        self.channels = set()     # the channels' logs among them (CH1), decided once, as each is opened: the passes
+        #                           read this set and ask no log's id again, so a machine holding no channel
+        #                           pays nothing per pass for channels (the holder's ruling on their idle cost)
         self.parts = Parts()
-        self.next_scan = self.next_upload = 0.0
-        self.look_whole = True    # the next upload pass looks at every own writer (tick)
         self.next_confirm = 0.0   # when the opened projects are `hello`ed again (sminos_archive)
-        self.nudge = daemon.nudged_at()
         self.passed = set()
         self.received = None      # when the reader took the frame being dispatched (epoch s), when known
         self.failing = self.plane_failing = ""
@@ -1046,8 +1020,8 @@ class Link:
         self.host_owed = {}       # RL10: project id → {(writer, seq): event} of an open's resend not queued yet
         self.leaving = Leaving()  # the registry's §E.4: the counts and the set, as daemon/leaving.json keeps them
         self.ack_owed = None      # the gen of a frame whose leaving write failed: acknowledged once it is kept
-        # On the projection (the events spec's M4; None: the polling uplink). The feed (sminos_feed.Feed) is kept
-        # across connections; the plane's maps are its rows and records (Plane.fed).
+        # The projection (the events spec's M4): the feed (sminos_feed.Feed) is kept across connections; the
+        # plane's maps are its rows and records (Plane.feed_rows).
         self.feed = feed
         self.words_index = words_index   # a member layer the words and reach passes read owed events from (E3)
         self.watch = watch               # the uplink's Watch: its subscriptions' transcripts
@@ -1068,10 +1042,8 @@ class Link:
         self.nudge_at = None      # monotonic: a nudge naming nothing, not accounted for yet (nudged)
         self.specific_at = -1e9   # monotonic: the last specific fact the feed told
         self.fanout_at = -1e9     # monotonic: the last fan-out of a nudge
-        if feed is not None:
-            self.plane.fed = True
-            self.plane.fresh = self.sync_now
-            self.fed_rows(None)
+        self.plane.fresh = self.sync_now
+        self.fed_rows(None)
         self.handlers = {"welcome": self.on_welcome, "have": self.on_have,
                          "events": self.on_events, "resend": self.on_resend, "refused": self.on_refused,
                          "part": self.on_part, "subscribe": self.on_subscribe, "unsubscribe": self.on_unsubscribe,
@@ -1139,10 +1111,9 @@ class Link:
             raise
         except (Exception, SystemExit) as e:  # noqa: BLE001 — one frame's failure is not the stream's
             log("handling a %r frame failed: %r" % (t, e))
-        if self.feed is not None and isinstance(frame.get("project"), str):
-            # On the projection: what the frame changed of the project (its have, a refusal, a position spent,
-            # an import, a resend) is followed by its passes at the next react, as the polling tick's next turn
-            # did, whatever the handler asked for itself.
+        if isinstance(frame.get("project"), str):
+            # What the frame changed of the project (its have, a refusal, a position spent, an import, a resend)
+            # is followed by its passes at the next react, whatever the handler asked for itself.
             self.want.projects.add(frame["project"])
             self.want.words.add(frame["project"])
 
@@ -1172,7 +1143,6 @@ class Link:
         self.plane.close()
         self.requests.reset()
         self.rpcs.reset()
-        self.next_scan = 0.0
         sminos.forget_caches()   # a new stream's first scan reads the machine as it is now
         self.next_confirm = time.time() + archive.archive_every()
         self.close_lanes()
@@ -1189,7 +1159,7 @@ class Link:
         self.restating = True
         self.restate_scanned = self.members_whole = False
         self.log_lane = self.session_lane = self.transport.lane()
-        self.want.everything()   # on the projection: everything again on this connection (react)
+        self.want.everything()   # everything again on this connection (react)
         log("connected to the endpoint (RL10, local-only) as %s (connection %d)"
             % (self.cred["machine"], self.generation))
         self.welcomed_rl10(frame)
@@ -1251,7 +1221,7 @@ class Link:
     def on_revoked(self, frame, _stream):
         """The endpoint's revocation set, kept in daemon/revoked.json: whole
         the first after a welcome, merged into after that (sminos_rl10);
-        the owed events it names are marked at the next tick (mark_revoked),
+        the owed events it names are marked at the next react (mark_revoked),
         once the members' rows are read."""
         whole, self.revoked_whole = self.revoked_whole, False
         if rl10.keep_revoked(frame, whole):
@@ -1422,7 +1392,7 @@ class Link:
             written = setters.notice_before(frame, self.visibility_project)
             if written is not None and written.id in self.logs:
                 self.logs[written.id].undraw()   # drawn afresh, the notice's writer first (complete_transitions)
-        except (Exception, SystemExit) as e:  # noqa: BLE001 — the tick's completion tries again
+        except (Exception, SystemExit) as e:  # noqa: BLE001 — the next react's completion tries again
             log("the unlisted notice of session %r could not be written (%r): tried again"
                 % (str(frame.get("session"))[:40], e))
         try:
@@ -1455,7 +1425,7 @@ class Link:
         """The pending policy changes whose audience the endpoint gave
         written (sminos_visibility.complete), what they wrote uploaded on
         the next pass; a failure said once while it holds, and tried again
-        at the next tick.
+        at the next react.
 
         Each completed session's project has its upload drawn afresh
         (HubLog.undraw): a draw suspended between frames was sorted before
@@ -1571,7 +1541,7 @@ class Link:
             self.upload(hl)
 
     def on_events(self, frame, _stream):
-        # A project open on this stream as the tick last registered it: each
+        # A project open on this stream as the scan last registered it: each
         # frame of a burst looking every project over again (hub_projects)
         # was most of an import's cost, and an `org` frame taken ahead of the
         # queue must not drop the events the hub sent before it.
@@ -1716,50 +1686,27 @@ class Link:
         self.scan_soon()
 
     def deliver_imports(self):
-        """What the frames handled since the last call imported, delivered
-        once per project (sminos_hublog's `deliver`: a fresh read of the
-        whole log), then the tick loop nudged once. The nudge is the tick
-        loop's and every sender's: this uplink takes its own as seen, so
-        what it imported costs its next tick no project scan, only the upload
-        pass that sends what delivery made of it (`deliveries`). On RL10 the
-        person's words it left owed are asked about by that tick's words
-        pass, behind its upload pass (ask_words).
-
-        On the projection (M4) `daemon run` is the one deliverer: what an
-        import appended pokes it (HubLog's append), and it delivers from its
-        own rows; here only the words passes and the outcomes are asked for.
-        An uplink running on a projection of its own (standalone: no
-        provider) delivers what it imported from that projection's rows, a
-        read that reconciles nothing, and nudges a daemon that may run
-        beside it."""
+        """What the frames handled since the last call imported: each such
+        project's upload pass (what delivery made of it, `deliveries`) and
+        its words and reach asks, behind it (ask_words), at the next react.
+        `daemon run` is the one deliverer: what an import appended pokes it
+        (HubLog's append), and it delivers from its own rows. An uplink
+        running on a projection of its own (standalone: no provider)
+        delivers what it imported from that projection's rows, a read that
+        reconciles nothing, and nudges a daemon that may run beside it."""
         if not self.imported:
             return
         imported, self.imported = self.imported, {}
-        if self.feed is not None:
-            for pid, hl in imported.items():
-                self.words_soon(pid)
-                self.upload_soon(pid)
-                if self.feed.mode == "standalone":
-                    try:
-                        self.deliver_standalone(hl)
-                    except (Exception, SystemExit) as e:  # noqa: BLE001 — daemon run delivers what is still owed
-                        log("delivering what was imported into %s failed: %r" % (hl.project.name, e))
+        for pid, hl in imported.items():
+            self.words_soon(pid)
+            self.upload_soon(pid)
             if self.feed.mode == "standalone":
-                sminos.nudge_daemon()
-            return
-        self.words_due = True
-        for hl in imported.values():
-            try:
-                hl.deliver()
-            except (Exception, SystemExit) as e:  # noqa: BLE001 — the daemon's tick delivers what is still owed
-                log("delivering what was imported into %s failed: %r" % (hl.project.name, e))
-        seen = daemon.nudged_at() == self.nudge
-        sminos.nudge_daemon()
-        if seen:
-            # Only when no sender's nudge was waiting: that one is still this
-            # uplink's to answer with a scan.
-            self.nudge = daemon.nudged_at()
-        self.next_upload = 0.0
+                try:
+                    self.deliver_standalone(hl)
+                except (Exception, SystemExit) as e:  # noqa: BLE001 — daemon run delivers what is still owed
+                    log("delivering what was imported into %s failed: %r" % (hl.project.name, e))
+        if self.feed.mode == "standalone":
+            sminos.nudge_daemon()
 
     # ---------------------------------------------------- frames up
 
@@ -1866,7 +1813,7 @@ class Link:
         drawn from for machine_presence."""
         pid = hl.project.id
         here = self.plane.here.get(pid)
-        if here is None and self.plane.fed:
+        if here is None:
             here = {}   # the feed told no rows of it: nobody joined it from here (never a view read, E1)
         machine = hl.presence(here)
         self.checkouts[pid] = bool(machine["message"]["body"]["checkouts"])
@@ -1902,11 +1849,8 @@ class Link:
             self.channels.add(pid)
             self.open_channel(hl)
             return
-        if self.feed is None:
-            hl.rejoin_former()   # on the projection, daemon run's (a log write after a reconciling read, E1)
         unreported = [] if self.reporting[pid] else [f for f in hl.unreported()
                                                        if f not in self.unrecorded.get(pid, ())]
-        self.plane.refresh(hl.project)
         machine = self.draw_machine(hl)
         follow = not self.holds(hl.project.id)
         sessions = [plane.frame(m) for m in self.plane.presence(hl.project.id, force=True)]
@@ -2010,7 +1954,7 @@ class Link:
             self.unsettled[key] = line
             log(line)
 
-    def upload_pass(self, hl, live):
+    def upload_pass(self, hl):
         """One open project's turn of the upload pass: its uploads, its
         delivery outcomes, its notices and its host events. uplink.json is
         read once for the upload's fresh draw and the host pass's cursor:
@@ -2022,7 +1966,7 @@ class Link:
         # registration that leaves the hub leaves the scan's set.
         held = self.held_back(hl, quick=True)
         if not held:
-            self.upload(hl, live, state, checked=True)
+            self.upload(hl, state, checked=True)
         self.deliveries(hl)
         hl.show_notices()   # what the hub withheld, told its sending session (P5 O18 D5)
         if not held:
@@ -2167,7 +2111,7 @@ class Link:
                     % (hl.project.name, self.cred["org"], why))
         return bool(why)
 
-    def upload(self, hl, live=None, state=None, checked=False):
+    def upload(self, hl, state=None, checked=False):
         """The project's uploads queued, each its own entry, as far as the log
         lane holds less than UPLOAD_AHEAD unsent: the rest go on a later pass,
         so a long backlog paces itself instead of filling the lane past its
@@ -2183,13 +2127,12 @@ class Link:
         pid = hl.project.id
         while self.log_lane.queued() < UPLOAD_AHEAD:
             retained = getattr(hl, "drawing", None) is not None
-            got = hl.next_upload(live, state)
+            got = hl.next_upload(state)
             state = None   # a later draw in this call reads it as it is then
             if got is None:
-                if retained and self.feed is not None and hl.owes_upload(live):
+                if retained and hl.owes_upload():
                     continue   # a draw kept from an earlier pass ended: what was appended since is drawn afresh
-                if self.feed is not None:
-                    self.window_deferred(pid, waiting=False)
+                self.window_deferred(pid, waiting=False)
                 return
             frame, reach = got
             try:
@@ -2209,15 +2152,14 @@ class Link:
             # neither refused nor asked again for since it was sent (HubLog.keep_taken's epochs).
             self.log_lane.send([frame], then=lambda reach=reach, epochs=epochs: hl.keep_taken(reach, epochs=epochs))
             hl.took(reach)
-        if self.feed is not None:
-            # Stopped at the window: whether anything waits behind it, told by the writers' last seqs, never by a
-            # draw (the draw left where it stopped goes on at the next pass), so the window's figures say a
-            # deferral only when an upload really waits for room (the events spec's M4).
-            if hl.owes_upload(live):
-                self.window_deferred(pid)
-            else:
-                hl.undraw()   # the draw kept is spent: the next pass draws afresh, whatever is appended meanwhile
-                self.window_deferred(pid, waiting=False)
+        # Stopped at the window: whether anything waits behind it, told by the writers' last seqs, never by a
+        # draw (the draw left where it stopped goes on at the next pass), so the window's figures say a deferral
+        # only when an upload really waits for room (the events spec's M4).
+        if hl.owes_upload():
+            self.window_deferred(pid)
+        else:
+            hl.undraw()   # the draw kept is spent: the next pass draws afresh, whatever is appended meanwhile
+            self.window_deferred(pid, waiting=False)
 
     def deliveries(self, hl):
         """What delivery made of the events from outside, as DX4 `delivery`
@@ -2378,10 +2320,10 @@ class Link:
         for pid in sorted(projects):
             hl = self.logs[pid]
             machine = None
-            # The checkouts come from the plane's last read (draw_machine),
-            # which the plane's tick, after this scan, renews: a session's
-            # new directory read since the last draw is drawn at this scan,
-            # not left until the deadline that may have just gone by.
+            # The checkouts come from the plane's rows (draw_machine), which
+            # the feed renews: a session's new directory read since the last
+            # draw is drawn at this look, not left until the deadline that
+            # may have just gone by.
             if fresh or drawn_from(pid, self.plane.here.get(pid)) != self.checkouts_from.get(pid):
                 machine = self.draw_machine(hl)
             follow = not self.holds(pid)
@@ -2444,46 +2386,14 @@ class Link:
             self.rpcs.sending(frames)
             self.session_lane.send(frames, then=lambda f=frames: self.rpcs.delivered(f))
 
-    def members(self, now):
-        """RL10's `member` frames up (member_frame): this machine's sessions
-        in every project known here, from the plane's rows, each with the
-        launch its bridge names. When a session
-        came or went, and every MEMBERS_EVERY (`now`, monotonic), the
-        projects known here are listed again and those the plane does not
-        read itself (not open on the stream) are read — at MEMBERS_EVERY only
-        those whose inputs moved (Plane.stale), every one when a session came
-        or went or MEMBERS_WHOLE went by — as is any never read; between,
-        what the plane's own reads changed is sent. The whole set
-        goes after each welcome (members_sent is new with the connection),
-        then each frame that changed, and `{session, gone: true}` for a
-        session no longer here; a session in two projects' rows is sent for
-        the first. The projects known here ({id: project}), as last listed."""
-        live = set(self.plane.live)
-        if live != self.member_read_for or now >= self.next_member_read:
-            whole = live != self.member_read_for or now >= self.next_member_whole
-            self.member_read_for, self.next_member_read = live, now + plane.MEMBERS_EVERY
-            if whole:
-                self.next_member_whole = now + plane.MEMBERS_WHOLE
-            self.member_known = {p.id: p for p in sminos.known_logs()}   # the leaving rule's come-back reads a channel's
-            self.unlisted.clear()
-            # Those whose inputs moved, as the plane reads its own (Plane.stale).
-            stale = self.plane.stale({pid: p for pid, p in self.member_known.items()
-                                      if pid not in self.opened or pid not in self.plane.member_rows}, whole)
-            if stale:
-                # Their inputs hold the engine's records as the plane last
-                # scanned them, which the cache generation can predate (the
-                # plane renews it in its tick, after this): a read kept
-                # against them draws on records at least as new.
-                sminos.forget_caches()
-            for project, inputs in stale:
-                self.plane.reread(project, inputs)
-        self.publish_members(now)
-        return self.member_known
-
     def publish_members(self, now):
-        """The member frames of the plane's rows as they are now, each that
-        differs from the last sent on this connection, and `gone` for each
-        session no longer among them (members). Queued as the host pass
+        """RL10's `member` frames up (member_frame): this machine's sessions
+        in every project known here (member_known), from the plane's rows as
+        the feed last gave them, each with the launch its bridge names. The
+        whole set goes after each welcome (members_sent is new with the
+        connection), then each frame that differs from the last sent, and
+        `{session, gone: true}` for a session no longer among them; a session
+        in two projects' rows is sent for the first. Queued as the host pass
         queues, in entries of at most LANE_ENTRY, none while the lane holds
         UPLOAD_AHEAD unsent (a frame carries the record's proofs, which a
         lineage inherits): what is left is due at the next pass
@@ -2557,7 +2467,7 @@ class Link:
         the visibility; for a record that names a spawner, what of it is
         published is worked out again at each publish, since the endpoint's
         word moves it. An unchanged member costs a stat at each publish
-        (twice a tick, every member: their parse and build were most of an
+        (at every publish, every member: their parse and build were most of an
         idle uplink's work, 2026-11-12). The stat is taken before the read, so a record
         rewritten between them is built again at the next publish. Kept
         only when the read agrees with the stat (a record read from a file
@@ -2633,10 +2543,11 @@ class Link:
         `words?`, by the same record. A session that joined since its project
         was last read, or whose record changed since, would otherwise go up
         attested from no record or an older one. A session among no member
-        sent is looked for in the project's rows, read again for it once per
-        listing (members); one not there (it left) has none to give. False
-        while a frame is due and not queued (publish_members): the caller
-        holds what depends on it for a later pass."""
+        sent is looked for in the project's rows, which the feed is asked to
+        read for it (ask_sync); one not there once it answered (it left) has
+        none to give. False while that answer or a frame is due and not
+        queued (publish_members): the caller holds what depends on it for a
+        later pass."""
         sessions = {sid for sid in sessions if sid}
         if not sessions:
             return True
@@ -2644,11 +2555,11 @@ class Link:
         missing = {sid for sid in sessions if sid not in self.members_sent
                    and not (self.unlisted.get((pid, sid)) is not None
                             and self.unlisted[(pid, sid)] == writer_files(project, sid))}
-        if missing and self.feed is not None:
-            # On the projection a session the rows lack may be one whose join the feed has not told yet (E5's
-            # causality rule: not yet seen is not absent): the project's rows are asked for as its files give them
-            # now, and what depends on them waits for that answer (the caller defers); after it, one still not
-            # there is no member here, as a fresh read finds it today.
+        if missing:
+            # A session the rows lack may be one whose join the feed has not told yet (E5's causality rule: not
+            # yet seen is not absent): the project's rows are asked for as its files give them now, and what
+            # depends on them waits for that answer (the caller defers); after it, one still not there is no
+            # member here.
             absent = {sid for sid in missing if sid not in self.plane.member_rows.get(pid, {})}
             answered = {}
             if absent:
@@ -2658,12 +2569,6 @@ class Link:
             self.member_known.setdefault(pid, project)
             # Kept with the writer files as they were when the read was asked: it stands only while they do.
             self.unlisted.update(((pid, sid), answered.get(sid)) for sid in missing
-                                 if sid not in self.plane.member_rows.get(pid, {}))
-        elif missing:
-            sminos.forget_caches()   # the engine's records as they are now (Plane.tick)
-            self.plane.refresh(project)
-            self.member_known.setdefault(pid, project)
-            self.unlisted.update(((pid, sid), writer_files(project, sid)) for sid in missing
                                  if sid not in self.plane.member_rows.get(pid, {}))
         changed = bool(missing)
         for sid in sessions:
@@ -2733,11 +2638,11 @@ class Link:
                             % (sminos.event_ref(e), project.name, sid[:8]))
                         self.upload_soon(pid)
         except BaseException:
-            self.revoked_due = True   # the next tick tries again
+            self.revoked_due = True   # the next react tries again
             raise
 
     def ask_words(self, known, only=None):
-        """The words pass (RL10, O12 M6), after the tick's upload pass, so an
+        """The words pass (RL10, O12 M6), after the react's upload pass, so an
         own event that could go up has gone up on this socket before its
         `words?`: for each local member of every project known here, the
         first owed event of each words-gated writer not yet asked
@@ -2828,7 +2733,7 @@ class Link:
                 self.ask_requests()
                 self.ask_messages()
         except BaseException:
-            self.words_due = True   # the next tick tries again
+            self.words_due = True   # the next react tries again
             raise
 
     def ask_requests(self):
@@ -3057,11 +2962,7 @@ class Link:
                 sminos.event_ref(e), o.channel.name, err.strerror or type(err).__name__))
             return
         self.words_kept[chans.word_key(o, e)] = time.monotonic() + chans.WORD_KEPT - (now - at)
-        seen = daemon.nudged_at() == self.nudge
         sminos.nudge_daemon()
-        if seen:
-            # Only when no sender's nudge was waiting: that one is still this uplink's to answer with a scan.
-            self.nudge = daemon.nudged_at()
 
     def member_on_lane(self, project, session):
         """Whether the session's member frame is on the lane under `project`,
@@ -3070,8 +2971,8 @@ class Link:
         its record read now (no lock), sent again when its frame changed
         (publish_members). False while the plane has no row for it there, or
         its frame names another project (it moved since the plane read it):
-        the request stays pending and is asked once the plane's own read
-        (Link.members, every tick before the words pass) has the row. A view
+        the request stays pending and is asked by a later words pass, once
+        the feed's rows have the row. A view
         reconciles, and a reconciliation replays the project's open entries,
         whose locks (a hand-off's cursor lock among them) no deadline bounds:
         nothing on the consumer's thread for a request waits on one (the
@@ -3103,13 +3004,8 @@ class Link:
         if under():
             return True
         sent = (self.members_sent.get(session) or {}).get("project")
-        if self.feed is None:
-            sminos.forget_caches()   # the engine's records and the logs as they are now (Plane.tick)
         for p in ([self.member_known[sent]] if sent in self.member_known and sent != project.id else []) + [project]:
-            if self.feed is None:
-                self.plane.refresh(p)
-            else:
-                self.plane.read_now(p)   # the feed's rows of it after a sync (its own reconciliation is daemon run's)
+            self.plane.read_now(p)   # the feed's rows of it after a sync (its own reconciliation is daemon run's)
             self.member_known.setdefault(p.id, p)
         self.unlisted.pop((project.id, session), None)
         self.publish_members(time.monotonic())
@@ -3284,14 +3180,6 @@ class Link:
         return self.restate_scanned and self.members_whole and not self.members_unsent \
             and not (self.requests.stale & self.opened) and not any(self.host_owed.values())
 
-    def words_now(self, nudged):
-        """Whether this tick runs the words pass: one was asked for (a nudge,
-        an import, a verdict, a welcome), an ask's deadline passed, or
-        WORDS_EVERY went by."""
-        now = time.monotonic()
-        return self.words_due or nudged or now >= self.next_words \
-            or any(held["deadline"] <= now for held in self.asks.values())
-
     # ---------------------------------------------------- on the projection (the events spec's M4)
     #
     # The uplink's work runs when a fact names it (react): the feed's rows, records and touches, the endpoint's
@@ -3304,19 +3192,17 @@ class Link:
     def upload_soon(self, pid=None):
         """The project's upload pass (its outcomes and host messages too) at
         the next look; every open project's for None."""
-        self.next_upload = 0.0
         if pid is None:
             self.want.projects |= set(self.opened)
         else:
             self.want.projects.add(pid)
 
     def scan_soon(self):
-        self.next_scan = 0.0
         self.want.scan = True
 
     def words_soon(self, pid=None):
         """The words and reach asks of the project (every project's for None) at the next look."""
-        if self.feed is None or pid is None:
+        if pid is None:
             self.words_due = True
         else:
             self.want.words.add(pid)
@@ -3325,9 +3211,8 @@ class Link:
         """A run of `scope` left work undone (the lane full, a frame its
         members must precede, a read the feed has not answered yet, a write
         that failed): it stays owed and runs again at its pace (RETRY_FIRST,
-        doubling up to the backstop), or at once when the lane takes a write.
-        Nothing on the polling uplink, whose next tick is every retry."""
-        if self.feed is None or scope in self.deferred_now:
+        doubling up to the backstop), or at once when the lane takes a write."""
+        if scope in self.deferred_now:
             return
         self.deferred_now.add(scope)
         held = self.owed.get(scope) or {"tries": 0}
@@ -3359,7 +3244,7 @@ class Link:
     def words_log(self, project):
         """The project's log as the words and reach passes read it (E3): a
         projected log of the uplink's words index, its owed events from the
-        addressed index, never the whole log; None on the polling uplink."""
+        addressed index, never the whole log; None with no words index."""
         logs = self.words_index
         if logs is None or sminos.is_channel_id(project.id):
             return None
@@ -3374,15 +3259,14 @@ class Link:
 
     def delivery_log(self, project, sid):
         """What a verdict's delivery reads of the project's log for `sid`
-        (sminos_members.DeliveryLog), or None on the polling uplink."""
+        (sminos_members.DeliveryLog), or None with no words index."""
         log_ = self.words_log(project)
         return log_.for_delivery(sid) if log_ is not None and sid else None
 
     def deliver_standalone(self, hl):
         """What an import made owed to this machine's members, delivered once
         from the uplink's own projection (standalone): its rows as the files
-        give them (Members.drawn), nothing reconciled, as the polling uplink
-        delivered an import. Retries are `daemon run`'s: it runs beside a
+        give them (Members.drawn), nothing reconciled. Retries are `daemon run`'s: it runs beside a
         standalone uplink (whose parent it is) and delivers from the import's
         log poke with its own pacing, so nothing is kept owed here. A
         channel's is the daemon's."""
@@ -3453,6 +3337,10 @@ class Link:
                 w.members = True   # a bridge's launch rides its frame
         for t in ch.touches:
             self.touched(t)
+        if any(t.get("cls") == "nudge" for t in ch.touches):
+            # `daemon profile`: one look a take, its window beginning after this react. One nudge is two
+            # touches (its poke, and daemon/nudge's write), which a take holds together once both have come.
+            profile.noticed("uplink")
         for ident in ch.synced:
             for pid, (asked, _, sids) in list(self.sync_asked.items()):
                 if asked == ident:
@@ -3550,8 +3438,7 @@ class Link:
             if pid:
                 w.words.add(pid)   # a head moved: what the record owes next is asked (a kept verdict's successor)
         elif cls == "nudge":
-            profile.noticed("uplink")   # `daemon profile`: its window begins after this react
-            self.nudged(pid)
+            self.nudged(pid)   # and `daemon profile`'s look, once for the take (take_feed)
 
     def resync_words(self):
         """The words index's projects read again by their files (a baseline,
@@ -3624,8 +3511,6 @@ class Link:
     def socks(self):
         """The bridges' sockets (plane.bridge_socks), listed again only after
         a fact of the bridges' directory, a baseline or the backstop."""
-        if self.feed is None:
-            return plane.bridge_socks()
         if self.socks_held is None:
             self.socks_held = plane.bridge_socks()
         return self.socks_held
@@ -3635,8 +3520,6 @@ class Link:
         (`waiting`), or sent with no project waiting any more: the window's
         figures (the status file), and a daemon.log line at each start and
         end of a full window."""
-        if self.feed is None:
-            return
         win = self.window
         if waiting:
             win["deferrals"] += 1
@@ -3654,11 +3537,8 @@ class Link:
                 log("the upload window drained after %.1f s" % (time.time() - (win["since"] or time.time())))
 
     def wait_for(self):
-        """How long serve_link waits for its next item: POLL on the polling
-        uplink; on the projection, until the next deadline (None: none, it
-        waits for a fact)."""
-        if self.feed is None:
-            return POLL
+        """How long serve_link waits for its next item: until the next
+        deadline (None: none, it waits for a fact)."""
         if self.generation is None:
             return None
         mono = time.monotonic()
@@ -3704,11 +3584,8 @@ class Link:
         return max(0.0, min(cands) - mono)
 
     def step(self):
-        """After each batch: the polling tick, or a react on the projection."""
-        if self.feed is None:
-            self.tick()
-        else:
-            self.react()
+        """After each batch: a react."""
+        self.react()
 
     def paced_reruns(self, rerun, mono):
         """After the passes: a scope this react ran again that no pass
@@ -3739,6 +3616,11 @@ class Link:
         if self.feed.mode == "provider" and self.feed.source.lost_for() > feed_mod.LOST_AFTER:
             raise FeedLost("the provider's feed has been gone %.0f s (%s)" % (
                 self.feed.source.lost_for(), self.feed.source.why))
+        if self.feed.mode == "standalone" and self.feed.source.p.recovered:
+            # Its own projection ran blind (no kernel waiter at its start) and can have one now: only daemon
+            # run's loop restarts a projection in place, so this one ends, and the restart builds it on a waiter.
+            raise FeedLost("the uplink's own projection can have a kernel waiter again (it was refused: %s)"
+                           % self.feed.source.p.blind)
         changed = self.plane.bridges.take_changed()
         if changed:
             self.want.presence |= self.sessions_projects(changed)
@@ -3756,7 +3638,7 @@ class Link:
         due = self.nudge_due(mono)
         if due is not None and mono >= due:
             # A nudge nothing specific accounted for: every open project's upload pass, every words and reach
-            # ask and a scan, as the polling tick's next turn ran them.
+            # ask and a scan.
             self.nudge_at = None
             self.fanout_at = mono
             self.figures["fan-outs"] += 1
@@ -3794,8 +3676,8 @@ class Link:
         if self.words_due or (self.asks and min(h["deadline"] for h in self.asks.values()) <= mono) or over or stale:
             w.words_all = True
         # The invocation's caches are this thread's (sminos.forget_caches): each react reads the files as they
-        # are now, as the polling tick's member read and its nudged scan did; where a directory resolves to is
-        # kept but for a scan or a whole pass, which a registration, a .smns or a nudge asks for.
+        # are now; where a directory resolves to is kept but for a scan or a whole pass, which a registration, a
+        # .smns or a nudge asks for.
         sminos.forget_caches(keep_resolution=not (w.whole or w.scan))
         self.deferred_now = set()
         ran = set()
@@ -3812,9 +3694,10 @@ class Link:
             profile.after_pass()
 
     def react_passes(self, w, ran):
-        """react's passes, in tick_passes' order: the member set first, every
-        hello, upload and host message after it; the plane; the words asks
-        behind the upload pass."""
+        """react's passes, in order: the member set first, and while it is
+        unsent every scan, hello, upload and host message is held behind it
+        (owed); then the scan, the projects' upload passes; the plane; the
+        words asks behind the upload pass."""
         now = time.time()
         held = True
         if w.whole:
@@ -3866,7 +3749,7 @@ class Link:
                 if held:
                     self.defer(("project", pid))
                     continue
-                self.upload_pass(self.logs[pid], None)
+                self.upload_pass(self.logs[pid])
             self.failing = ""
         except EndStream:
             raise
@@ -3921,7 +3804,7 @@ class Link:
                 log("the session plane failed: %r" % e)
 
     def scan_now(self):
-        """tick_passes' scan, on the projection: the hub projects known here
+        """The scan, on the projection: the hub projects known here
         looked over (registrations, the org's directory, the leaving counts,
         each one's consent at its files), a new one opened, one gone ending
         the stream, and the machine's presence."""
@@ -3974,135 +3857,13 @@ class Link:
         except OSError:
             pass
 
-    def tick(self):
-        """Between frames: new hub projects opened, and what this machine's
-        writers appended uploaded — at once when a sender nudged the daemon.
-        On RL10, the member set first: every hello, upload and host message
-        after it depends on the records the endpoint holds, so none goes
-        while the set is not all queued (members_before keeps each upload's
-        and host message's sessions current too); and
-        the person's words owed here asked about after the upload pass
-        (ask_words), behind the member frames the plane's reads changed."""
-        if self.generation is None:
-            return
-        now = time.time()
-        nudge = daemon.nudged_at()
-        nudged, self.nudge = nudge != self.nudge, nudge
-        if nudged:
-            profile.noticed("uplink")   # `daemon profile`: its window begins after this tick
-        try:
-            self.tick_passes(now, nudged)
-        finally:
-            profile.after_pass()
 
-    def tick_passes(self, now, nudged):
-        """tick's passes, once it has looked at the nudge."""
-        words = self.words_now(nudged)
-        held = True   # until the member set is published (a failure there holds the tick)
-        try:
-            scan = now >= self.next_scan or nudged
-            if scan:
-                self.next_scan = now + SCAN_EVERY
-                self.look_whole = True
-                if nudged:
-                    # A sender asked: what it did is read as it is now. A
-                    # scan it did not ask for reads within the cache
-                    # generation the session plane renews (once a session
-                    # came or went, else every MEMBERS_EVERY): forgetting
-                    # every cache at each scan re-resolved every seat's
-                    # project, launch directory and checkout every 2 s,
-                    # most of an idle uplink's work on a machine with a
-                    # history (2026-10-28).
-                    sminos.forget_caches()
-            self.members(time.monotonic())
-            # The member set is published in bounded entries: until the
-            # rest of it is queued, nothing that depends on it goes.
-            held = bool(self.members_unsent)
-            if held and scan:
-                self.next_scan = 0.0
-            self.complete_transitions()   # a policy change whose audience was kept before a restart
-            if scan and not held:
-                self.sync_policy()
-                register_own(self.cred)
-                known = hub_projects(self.cred)
-                left, back = self.leave_pass(known)
-                if back:
-                    known = hub_projects(self.cred)   # out of the set now: opened at this scan
-                for pid in left:
-                    known.pop(pid, None)
-                for pid in sorted(known):
-                    if self.withdrawn(known[pid]):
-                        known.pop(pid)   # its files left the hub before the registry's next resolution says so
-                gone = sorted(self.opened - set(known))
-                if gone:
-                    # The org's directory retired it (a revoked machine's
-                    # project), or it left (Leaving): nothing more goes up,
-                    # and a new stream, which opens only what is eligible,
-                    # takes it out of the hub's fan-out to this machine
-                    # (there is no frame that closes one project; a
-                    # revocation or a leaving is rare enough for a reconnect).
-                    raise EndStream("no longer a hub project of org %s here: %s" % (
-                        self.cred["org"], ", ".join(self.logs[pid].project.name for pid in gone)))
-                for pid in self.opened:
-                    # Each open project as it is registered now: a followed
-                    # one whose checkout registered since has its root, which
-                    # is what makes it held (machine_presence).
-                    self.logs[pid].project = known[pid]
-                for pid in sorted(set(known) - self.opened):
-                    self.open(self.log_of(pid, known))
-                self.machine_presence(time.monotonic())
-                self.restate_scanned = True
-            every = archive.archive_every()
-            if every > 0 and now >= self.next_confirm and not held:
-                # The hub reads the archive designation at each hello: asked
-                # again, it answers with the designation as it is now. One
-                # project per lane entry, as `open` sends them.
-                self.next_confirm = now + every
-                for pid in sorted(self.opened):
-                    self.log_lane.send([self.logs[pid].hello(self.follows.get(pid, False))])
-            if (now >= self.next_upload or nudged or words) and not held:
-                self.next_upload = now + UPLOAD_EVERY
-                # Every own writer looked at once after each scan, a nudge
-                # and a words pass; the hot ones alone between (HubLog.hot).
-                live = None if self.look_whole or nudged or words else set(self.plane.live)
-                self.look_whole = False
-                for pid in sorted(self.opened):
-                    self.upload_pass(self.logs[pid], live)
-            self.failing = ""
-        except EndStream:
-            raise
-        except (Exception, SystemExit) as e:  # noqa: BLE001 — said once while it keeps failing
-            if repr(e) != self.failing:
-                self.failing = repr(e)
-                log("syncing failed: %r" % e)
-        try:
-            self.post_session(self.plane.tick({pid: self.logs[pid].project for pid in self.open_projects()}))
-            self.relay_requests()
-            self.relay_rpcs()
-            known = self.members(time.monotonic())
-            if self.revoked_due:
-                self.mark_revoked(known)
-            if words and not held:
-                self.words_pass(known)   # behind the upload pass, which a held tick did not run
-                self.ask_presses(known)  # behind it, its expiry made (H6)
-            if self.restating and self.restated_due():
-                self.session_lane.send([{"t": "restated"}])
-                self.restating = False
-            self.plane_failing = ""
-        except EndStream:
-            raise
-        except (Exception, SystemExit) as e:  # noqa: BLE001 — said once while it keeps failing
-            if repr(e) != self.plane_failing:
-                self.plane_failing = repr(e)
-                log("the session plane failed: %r" % e)
-
-
-def serve(stream, cred, ended, logs, bridges=None, reqs=None, rpcs=None, warmer=None, kept=None):
+def serve(stream, cred, ended, kept):
     """Handle one connection's frames until it closes, a write is not
     delivered, or the uplink ends; whether the endpoint welcomed it. A wake
-    (the session plane's readers; on the projection, its feed and its watch
-    too) is a tick after the batch in hand; at most one waits. `stream` is
-    RL10's SocketTransport, its welcome first."""
+    (the session plane's readers, the feed, the watch) is a react after the
+    batch in hand; at most one waits. `stream` is RL10's SocketTransport,
+    its welcome first; `kept` what the uplink keeps across connections."""
     woken = threading.Event()
 
     def wake():
@@ -4110,19 +3871,15 @@ def serve(stream, cred, ended, logs, bridges=None, reqs=None, rpcs=None, warmer=
             woken.set()
             stream.items.put(("wake",))
 
-    feed = kept.feed if kept is not None else None
-    link = Link(cred, logs, ended, wake, bridges, reqs, rpcs, warmer, transport=stream, feed=feed,
-                words_index=kept.words_index if kept is not None else None,
-                watch=kept.watch if kept is not None else None)
-    if kept is not None:
-        kept.wake = wake
+    link = Link(cred, kept.logs, ended, wake, kept.bridges, kept.reqs, kept.rpcs, kept.warmer, transport=stream,
+                feed=kept.feed, words_index=kept.words_index, watch=kept.watch)
+    kept.wake = wake
     WAKES.append(wake)
     try:
         return serve_link(link, stream, ended, woken)
     finally:
         WAKES.remove(wake)
-        if kept is not None:
-            kept.wake = lambda: None
+        kept.wake = lambda: None
         link.close()
 
 
@@ -4131,9 +3888,9 @@ def serve_link(link, stream, ended, woken):
     answers in arrival order — ("sent", thens) runs the continuations of what
     was written, ("closed", NotDelivered) ends the connection. What is queued
     when the main thread looks up is one batch (DRAIN_FRAMES, DRAIN_FOR), its
-    imports delivered once, then one tick: a tick can be slow (its reads of
-    the fleet, a delivery to a slow session), and one a frame would let a
-    burst queue for minutes."""
+    imports delivered once, then one react: a react can be slow (a whole
+    pass, a delivery to a slow session), and one a frame would let a burst
+    queue for minutes."""
     welcomed = False
 
     while True:
@@ -4231,11 +3988,10 @@ class Kept:
     inside its checks across the welcome, and a second owner would run its
     op again."""
 
-    def __init__(self, cred, feed=None, words_index=None, watch=None):
-        # On the projection each bridge's pushed status line is followed (M5, E8; SMINOS_BRIDGE_PUSH=0: probes
-        # alone); the polling uplink keeps its probes.
-        self.bridges, self.warmer = plane.Bridges(push=feed is not None and plane.push_wanted()), plane.Warmer()
-        self.feed, self.words_index, self.watch = feed, words_index, watch   # on the projection (M4)
+    def __init__(self, cred, feed, words_index=None, watch=None):
+        # Each bridge's pushed status line is followed (M5, E8); one that pushes none is probed (Bridges).
+        self.bridges, self.warmer = plane.Bridges(), plane.Warmer()
+        self.feed, self.words_index, self.watch = feed, words_index, watch   # the projection (M4)
         self.wake = lambda: None   # the connection's in hand (serve)
         self.cred = None
         self.reqs = requests.Requests(cred["machine"])
@@ -4252,17 +4008,17 @@ class Kept:
 
     def close(self):
         self.reqs.close()
-        if self.feed is not None:
-            self.feed.close()
+        self.feed.close()
         if self.watch is not None:
             self.watch.close()
 
 
-def rl10_connection(info, kept, ended, setup=None):
+def rl10_connection(info, kept, ended, setup):
     """One connection to the endpoint (RL10): dialled, `hello` and its
     welcome, the identity kept (sminos_rl10.welcomed: the cutover), then its
-    frames served until it closes; whether it was welcomed. `kept` is
-    adopted for the identity the welcome gave."""
+    frames served until it closes; what the uplink keeps, or False when it
+    was not welcomed. `kept` is adopted for the identity the welcome gave;
+    with none yet, it is made, over `setup()`'s (feed, words index, watch)."""
     try:
         conn = rl10.Connection.dial(info["socket"])
     except OSError as e:
@@ -4281,14 +4037,13 @@ def rl10_connection(info, kept, ended, setup=None):
         return False
     cred = rl10.credential(identity)
     if kept is None:
-        kept = Kept(cred, *(setup() if setup is not None else (None, None, None)))
+        kept = Kept(cred, *setup())
     else:
         kept.adopt(cred)
     transport = SocketTransport(conn, welcome, ended)
     transport.start()
     try:
-        serve(transport, cred, ended, kept.logs, kept.bridges, kept.reqs, kept.rpcs, kept.warmer,
-              kept=kept if kept.feed is not None else None)
+        serve(transport, cred, ended, kept)
     finally:
         transport.close()
     return kept
@@ -4300,39 +4055,35 @@ def run_rl10(ended, halt):
     names an endpoint; the uplink ends once it names none (the supervisor
     says what follows: waiting for it). The daemon runs it on a cut-over
     machine only; its welcome would cut one over, as a probe's does."""
-    log("started (pid %d) for the endpoint (RL10, local-only)%s" % (
-        os.getpid(), "" if loop_mode() == "events" else ", polling (SMINOS_UPLINK_LOOP=poll or SMINOS_DAEMON_LOOP=tick)"))
+    log("started (pid %d) for the endpoint (RL10, local-only)" % os.getpid())
     plane.sweep_builds()
     backoff, kept = 1, None
     held = {}
-    if loop_mode() != "events":
-        setup = None
-    else:
 
-        def setup():
-            # The projection's feed (sminos_feed: daemon run's when it answers, else one of this uplink's own),
-            # the words index, the watch: made once, before the first connection is served, and kept across them.
-            if "feed" not in held:
-                feed = feed_mod.Feed(wake=lambda: kept_wake())
-                feed_mod.connect(feed, ended=ended)
-                log("on the projection: %s (feed epoch %s, generation %s)" % (
-                    "daemon run's feed" if feed.mode == "provider" else "a projection of its own (no provider)",
-                    feed.epoch, feed.gen))
-                words = feed.source.p.logs if feed.mode == "standalone" else \
-                    sminos.sibling_module("sminos_members").Logs(partial=True)
-                watch = Watch(PARENT[0], watched)
-                watch.start()
-                held["feed"] = (feed, words, watch)
-            return held["feed"]
+    def setup():
+        # The projection's feed (sminos_feed: daemon run's when it answers, else one of this uplink's own), the
+        # words index, the watch: made once, before the first connection is served, and kept across them.
+        if "feed" not in held:
+            feed = feed_mod.Feed(wake=lambda: kept_wake())
+            feed_mod.connect(feed, ended=ended)
+            log("on the projection: %s (feed epoch %s, generation %s)" % (
+                "daemon run's feed" if feed.mode == "provider" else "a projection of its own (no provider)",
+                feed.epoch, feed.gen))
+            words = feed.source.p.logs if feed.mode == "standalone" else \
+                sminos.sibling_module("sminos_members").Logs(partial=True)
+            watch = Watch(PARENT[0], watched)
+            watch.start()
+            held["feed"] = (feed, words, watch)
+        return held["feed"]
 
-        def kept_wake():   # the connection being served, if any (WAKES): between connections, nothing waits
-            for wake in list(WAKES):
-                wake()
+    def kept_wake():   # the connection being served, if any (WAKES): between connections, nothing waits
+        for wake in list(WAKES):
+            wake()
 
-        def watched(kind, _path):
-            if kind == "parent":
-                halt.set()
-            kept_wake()
+    def watched(kind, _path):
+        if kind == "parent":
+            halt.set()
+        kept_wake()
     while not ended():
         info, why = rl10.check()   # the supervisor says what is wrong with it
         if info is None:
@@ -4349,7 +4100,7 @@ def run_rl10(ended, halt):
             backoff = min(backoff * 2, BACKOFF_MAX)
         deadline = time.time() + backoff
         while not ended() and time.time() < deadline:
-            halt.wait(POLL if setup is None else max(0.0, deadline - time.time()))
+            halt.wait(max(0.0, deadline - time.time()))
     return kept
 
 

@@ -444,6 +444,8 @@ function reads(
     /** The probe's answers in turn, the last one again once they run out (in place of `probed`), each taking `probeMs` on the clock. */
     probes?: (Probe | undefined)[]
     probeMs?: number
+    /** What the conversation holds of today's tool; none open otherwise. */
+    today?: 'open' | 'none' | 'unread'
   } = {},
 ) {
   const asked: string[] = []
@@ -455,7 +457,7 @@ function reads(
     session: over.session ?? 'S1',
     isInteractive: over.isInteractive ?? true,
     env: Object.fromEntries(
-      (['SMNS_INTERNAL', 'MAWS_QUESTION_SHEET', 'MAWS_NATIVE_TO_HUMAN', 'SSH_CONNECTION', 'SMINOS_QUESTION_SHEET', 'CLAUDE_CODE_SESSION_KIND'] as ChoiceEnv[]).map((name) => [
+      (['SMNS_INTERNAL', 'MAWS_QUESTION_SHEET', 'MAWS_NATIVE_TO_HUMAN', 'SSH_CONNECTION', 'SMINOS_QUESTION_SHEET', 'CLAUDE_CODE_SESSION_KIND', 'CLAUDE_BG_SOURCE'] as ChoiceEnv[]).map((name) => [
         name,
         async () => (asked.push(name), over.env?.[name]),
       ]),
@@ -463,6 +465,7 @@ function reads(
     hasRecord: async () => (asked.push('record'), over.record ?? false),
     near: async () => (asked.push('near'), over.isNear ?? false),
     source: async () => (asked.push('source'), over.started),
+    todayAsks: async () => (asked.push('today asks'), over.today ?? 'none'),
     probe: async (remote, move, within) => {
       asked.push(`${remote ? 'probe --remote' : 'probe'}${move === undefined ? '' : ` --move ${move.wait}`}${within === undefined ? '' : ` within ${within}`}`)
       now += over.probeMs ?? 0
@@ -476,6 +479,9 @@ function reads(
 const ALIVE: Probe = { record: false, open: 0, pending: 0, queued: 0, surface: { name: 'standin', url: 'http://sheet.localhost:47590', reach: 'local' }, surfaces: 1, remotes: 0 }
 const NONE: Probe = { ...ALIVE, surface: null, surfaces: 0 }
 const SSH = { SMINOS_QUESTION_SHEET: '1', SSH_CONNECTION: '10.0.0.1 1 10.0.0.2 22' }
+/** The setting off, given: what holds whatever the default is. */
+const OFF = { SMINOS_QUESTION_SHEET: '0' }
+const ON = { SMINOS_QUESTION_SHEET: '1' }
 /** A worker of the engine's background host, as a move's successor is started (C7). */
 const BG = { CLAUDE_CODE_SESSION_KIND: 'bg' }
 const CARDS = { name: 'mawsd-cards', url: 'https://desk.example/cards/mref-0000000000000001', reach: 'remote' }
@@ -540,10 +546,21 @@ describe("the start choice: I8's table, row by row", () => {
   })
 
   test('with no record and the setting off, the choice starts no process', async () => {
-    const { r, asked } = reads({ probed: ALIVE })
+    const { r, asked } = reads({ probed: ALIVE, env: OFF })
     expect(await chooseStart(r)).toMatchObject({ choice: 'today', why: 'the setting is off' })
     expect(asked.filter((a) => a.startsWith('probe'))).toEqual([])
     expect(asked).toContain('record')
+  })
+
+  test("the setting unset, or a word that is neither on nor off, is off: today's tool with a surface alive that suits, and no process started", async () => {
+    const unset = reads({ probed: ALIVE })
+    expect(await chooseStart(unset.r)).toEqual({ choice: 'today', why: 'the setting is off' })
+    expect(unset.asked.filter((a) => a.startsWith('probe'))).toEqual([])
+    expect(await chooseStart(reads({ env: { SMINOS_QUESTION_SHEET: 'maybe' }, probed: ALIVE }).r)).toEqual({
+      choice: 'today',
+      why: 'the setting is off',
+      log: ['sheet: SMINOS_QUESTION_SHEET is neither on nor off; its default holds'],
+    })
   })
 
   test("under SSH, C6.4's reasons for today's tool, in order; a cards registration that reaches the session is the sheet", async () => {
@@ -576,12 +593,12 @@ describe("the start choice: I8's table, row by row", () => {
 
   test('C8: a fork whose probe says adoption is due takes the sheet, the setting off and no surface alive, asking with the 3 s wait', async () => {
     const moved: Probe = { ...NONE, move: { storage: 'X', keeper: 'X', keeperGen: 0, due: 'adopt' } }
-    const { r, asked } = reads({ isNear: true, started: 'fork', moved, probed: NONE, env: BG })
+    const { r, asked } = reads({ isNear: true, started: 'fork', moved, probed: NONE, env: { ...BG, ...OFF } })
     expect(await chooseStart(r)).toEqual({ choice: 'sheet', runner: 'terminal', why: "a moved conversation's sheet is adopted", move: { asked: 'fork', probe: moved } })
     expect(asked.filter((a) => a.startsWith('probe'))).toEqual(['probe --move 3000'])
     // A source that never came is a fork's; a resume looks once, with no wait.
-    expect(await chooseStart(reads({ isNear: true, moved, probed: NONE }).r)).toMatchObject({ choice: 'sheet', move: { asked: 'fork' } })
-    const resumed = reads({ isNear: true, started: 'resume', moved, probed: NONE })
+    expect(await chooseStart(reads({ isNear: true, moved, probed: NONE, env: OFF }).r)).toMatchObject({ choice: 'sheet', move: { asked: 'fork' } })
+    const resumed = reads({ isNear: true, started: 'resume', moved, probed: NONE, env: OFF })
     expect(await chooseStart(resumed.r)).toMatchObject({ choice: 'sheet', move: { asked: 'resume' } })
     expect(resumed.asked.filter((a) => a.startsWith('probe'))).toEqual(['probe --move 0'])
   })
@@ -598,15 +615,15 @@ describe("the start choice: I8's table, row by row", () => {
 
   test('C8: no move is asked for a startup or a clear, nor where no record is near (no source is waited for then); a move that waits goes on down the table, said in the debug log', async () => {
     for (const started of ['startup', 'clear'] as const) {
-      const { r, asked } = reads({ isNear: true, started, probed: NONE })
+      const { r, asked } = reads({ isNear: true, started, probed: NONE, env: OFF })
       expect(await chooseStart(r)).toEqual({ choice: 'today', why: 'the setting is off' })
       expect(asked.filter((a) => a.startsWith('probe'))).toEqual([])
     }
-    const far = reads({ isNear: false, started: 'fork', probed: NONE })
+    const far = reads({ isNear: false, started: 'fork', probed: NONE, env: OFF })
     expect(await chooseStart(far.r)).toEqual({ choice: 'today', why: 'the setting is off' })
     expect(far.asked).not.toContain('source')
     const waits: Probe = { ...NONE, move: { storage: 'X', keeper: '5eed0000-aaaa', keeperGen: 0, due: 'adopt', waits: 'an earlier sminos daemon runs' } }
-    const chosen = await chooseStart(reads({ isNear: true, started: 'fork', moved: waits, probed: NONE }).r)
+    const chosen = await chooseStart(reads({ isNear: true, started: 'fork', moved: waits, probed: NONE, env: OFF }).r)
     expect(chosen).toEqual({ choice: 'today', why: 'the setting is off', move: { asked: 'fork', probe: waits }, log: ['sheet: a move from 5eed0000 waits: an earlier sminos daemon runs'] })
     // With the setting on, the same probe's surface decides, as for any start.
     const on = await chooseStart(reads({ isNear: true, started: 'fork', moved: { ...waits, surface: ALIVE.surface }, env: { SMINOS_QUESTION_SHEET: '1' } }).r)
@@ -696,6 +713,69 @@ describe("the start choice: I8's table, row by row", () => {
     const { r, asked } = reads({ record: true, probes: [unread, { ...NONE, record: true, role: 'keeper', storage: 'S1' }], env: { SMINOS_QUESTION_SHEET: '1' } })
     expect(await chooseStart(r)).toMatchObject({ choice: 'today' })
     expect(asked.filter((a) => a.startsWith('probe') || a.startsWith('sleep'))).toEqual(['probe'])
+  })
+
+  test("a background fork with nothing to adopt, whose conversation holds an open ask of today's tool: today's tool, as before the flip; so too where the asks could not be read", async () => {
+    const why = { open: "a moved conversation's open questions are in today's tool", unread: "whether this conversation holds open questions of today's tool could not be read" }
+    for (const today of ['open', 'unread'] as const) {
+      const { r, asked } = reads({ env: { ...BG, ...ON }, started: 'fork', probed: ALIVE, today })
+      expect(await chooseStart(r)).toEqual({ choice: 'today', why: why[today] })
+      expect(asked).toContain('today asks')
+    }
+    // Near another session's record, found to hand this one nothing: the same, and the start still asked for the move.
+    expect(await chooseStart(reads({ env: { ...BG, ...ON }, isNear: true, started: 'fork', moved: ALIVE, today: 'open' }).r)).toMatchObject({ choice: 'today', move: { asked: 'fork' } })
+    // A source that never came is a fork's.
+    expect(await chooseStart(reads({ env: { ...BG, ...ON }, probed: ALIVE, today: 'open' }).r)).toMatchObject({ choice: 'today' })
+    // None open: the sheet.
+    expect(await chooseStart(reads({ env: { ...BG, ...ON }, started: 'fork', probed: ALIVE }).r)).toMatchObject({ choice: 'sheet', why: 'the surface standin is alive and suits' })
+  })
+
+  test("the asks of today's tool are read for no other start: a terminal's --fork-session, a background startup or resume, a spare, a move found (adopted, or waiting), or where today's tool is the choice anyway", async () => {
+    const moved = (move: Partial<NonNullable<Probe['move']>>): Probe => ({ ...ALIVE, move: { storage: 'X', keeper: 'X', keeperGen: 0, due: 'adopt', ...move } })
+    for (const over of [
+      { env: ON, started: 'fork', probed: ALIVE },
+      { env: { ...BG, ...ON }, started: 'startup', probed: ALIVE },
+      { env: { ...BG, ...ON, CLAUDE_BG_SOURCE: 'spare' }, probed: ALIVE },
+      { env: { ...BG, ...ON }, started: 'resume', probed: ALIVE },
+      { env: { ...BG, ...ON }, isNear: true, started: 'fork', moved: moved({}) },
+      { env: { ...BG, ...ON }, isNear: true, started: 'fork', moved: moved({ waits: 'an earlier sminos daemon runs' }) },
+    ] as const) {
+      const { r, asked } = reads({ ...over, today: 'open' })
+      expect(await chooseStart(r)).toMatchObject({ choice: 'sheet' })
+      expect(asked).not.toContain('today asks')
+    }
+    const none = reads({ env: { ...BG, ...ON }, started: 'fork', probed: NONE, today: 'open' })
+    expect(await chooseStart(none.r)).toMatchObject({ choice: 'today', why: 'no surface is alive' })
+    expect(none.asked).not.toContain('today asks')
+  })
+
+  test("under MAWS's proof a resume near another session's record looks once for a move, with no wait, and adopts as a terminal's does, run by MAWS; a fork, a startup, or nothing near looks for none", async () => {
+    const env = { MAWS_QUESTION_SHEET: '2:S1', MAWS_NATIVE_TO_HUMAN: '1' }
+    const move = { storage: 'X', keeper: '5eed0000-aaaa', keeperGen: 0, due: 'adopt' as const }
+    const moved: Probe = { ...NONE, move }
+    const resumed = reads({ env, isInteractive: false, isNear: true, started: 'resume', moved })
+    expect(await chooseStart(resumed.r)).toEqual({ choice: 'sheet', runner: 'maws', why: "a moved conversation's sheet is adopted", move: { asked: 'resume', probe: moved } })
+    expect(resumed.asked.filter((a) => a.startsWith('probe'))).toEqual(['probe --move 0'])
+    // Its own (empty) record there: the role and the move are read by one probe.
+    const kept: Probe = { ...NONE, record: true, role: 'keeper', storage: 'S1', move }
+    const own = reads({ env, isInteractive: false, record: true, isNear: true, started: 'resume', moved: kept })
+    expect(await chooseStart(own.r)).toMatchObject({ choice: 'sheet', runner: 'maws', move: { asked: 'resume' } })
+    expect(own.asked.filter((a) => a.startsWith('probe'))).toEqual(['probe --move 0'])
+    // A move that waits, or none: MAWS's sheet as before, with what the look found for the passes.
+    const waits: Probe = { ...NONE, move: { ...move, waits: 'an earlier sminos daemon runs' } }
+    expect(await chooseStart(reads({ env, isInteractive: false, isNear: true, started: 'resume', moved: waits }).r)).toEqual({
+      choice: 'sheet', runner: 'maws', why: 'MAWS_QUESTION_SHEET names this session in form 2', move: { asked: 'resume', probe: waits }, log: ['sheet: a move from 5eed0000 waits: an earlier sminos daemon runs'],
+    })
+    // A look that gave no answer is no reason to lose the sheet of a session with no record, and is not asked again.
+    const silent = reads({ env, isInteractive: false, isNear: true, started: 'resume' })
+    expect(await chooseStart(silent.r)).toMatchObject({ choice: 'sheet', runner: 'maws', move: { asked: 'resume' } })
+    expect(silent.asked.filter((a) => a.startsWith('probe'))).toEqual(['probe --move 0'])
+    for (const over of [{ isNear: true, started: 'fork' }, { isNear: true, started: 'startup' }, { isNear: false, started: 'resume' }] as const) {
+      const { r, asked } = reads({ env, isInteractive: false, moved, ...over })
+      expect(await chooseStart(r)).toEqual({ choice: 'sheet', runner: 'maws', why: 'MAWS_QUESTION_SHEET names this session in form 2' })
+      expect(asked.filter((a) => a.startsWith('probe'))).toEqual([])
+      if (!over.isNear) expect(asked).not.toContain('source')
+    }
   })
 
   test('one probe serves both rows: a record with nothing in it, then the setting', async () => {
@@ -1169,9 +1249,10 @@ describe("a video's evidence: Read's own refusal of the path asked (§S3, step 4
 
 describe('a video: the builds and the places (V18, V3)', () => {
   test('the route is on for the builds the probe proved alone, compared whole', () => {
-    expect(VIDEO_ROUTE_BUILDS.map((b) => b.build)).toEqual(['2.1.337', '2.1.346'])
+    expect(VIDEO_ROUTE_BUILDS.map((b) => b.build)).toEqual(['2.1.337', '2.1.346', '2.1.355'])
     expect(isVideoRouteBuild('2.1.337')).toBe(true)
     expect(isVideoRouteBuild('2.1.346')).toBe(true)
+    expect(isVideoRouteBuild('2.1.355')).toBe(true)
     for (const other of ['2.1.338', '2.1.33', '2.1.337-dev', ' 2.1.337', undefined, 2.1337]) expect(isVideoRouteBuild(other)).toBe(false)
   })
 

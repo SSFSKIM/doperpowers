@@ -12,7 +12,6 @@ docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md):
   `latest_membership` / `in_effect` of each agree.
 - Flatness: a call after an append reads the appended bytes and a bounded
   check, not the writer's history: bytes read per call do not grow with it.
-- SMINOS_OWN_READ=whole is today's read.
 Hermetic: every test has its own SMINOS_HOME under /tmp.
 Run: python3 -B sminos/tests/test_own_membership.py
 """
@@ -35,7 +34,7 @@ HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent / "skills" / "sminos" / "scripts"
 BASE = os.path.realpath(tempfile.mkdtemp(prefix="smo.", dir="/tmp"))
 for var in ("SMINOS_RL10", "MAWS_USER_DATA", "CLAUDE_CODE_SESSION_ID", "DAEMON_HOME", "AGORA_HOME",
-            "MAWS_LANE", "SMNS_MEMBER", "SMNS_INTERNAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "SMINOS_OWN_READ"):
+            "MAWS_LANE", "SMNS_MEMBER", "SMNS_INTERNAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR"):
     os.environ.pop(var, None)
 os.environ.update(HOME=os.path.join(BASE, "home"), SMINOS_HOME=os.path.join(BASE, "s"), SMINOS_DERIVE_EVERY="0",
                   DAEMON_HOST="testhost")
@@ -113,9 +112,9 @@ class Store:
 
 
 def truth(project, session):
+    """The whole read of the session's own files (sminos._own_events), the reference own_membership is held to."""
     sminos._OWN_FILES.clear()
-    with mock.patch.dict(os.environ, {"SMINOS_OWN_READ": "whole"}):
-        return sminos._own_events(project, session)
+    return sminos._own_events(project, session)
 
 
 class Equivalence(unittest.TestCase):
@@ -309,16 +308,6 @@ class Equivalence(unittest.TestCase):
                 t.join()
         self.assertEqual(errors, [])
         self.check(store)
-
-    def test_lever(self):
-        store = Store(self, random.Random(4))
-        for w in store.writers:
-            store.append(w, b"".join(store.line(w) for _ in range(5)))
-        with mock.patch.dict(os.environ, {"SMINOS_OWN_READ": "whole"}):
-            got = sminos.own_membership(store.project, SID)
-        self.assertEqual(got, sminos._own_events(store.project, SID))
-        self.assertEqual(sminos._OWN_FILES, {})
-        self.assertNotEqual(sminos.own_membership(store.project, SID), got)   # the lever off: membership's alone
 
 
 class Flat(unittest.TestCase):

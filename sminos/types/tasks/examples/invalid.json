@@ -83,5 +83,60 @@
   "home": "fixtures/revise/after",
   "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c227\",\"act\":\"dismiss\",\"task\":\"t1\",\"text\":\"\"}",
   "why": "a dismiss with no revision"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c330\",\"act\":\"done\",\"task\":\"t1\",\"revision\":2,\"text\":\"logged in with account B\",\"wake\":null,\"press\":\"2026-11-27T16:07:30.250Z\"}",
+  "why": "a done whose press is a bare time"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c331\",\"act\":\"done\",\"task\":\"t1\",\"revision\":2,\"text\":\"logged in with account B\",\"wake\":null,\"press\":null}",
+  "why": "a done whose press is null"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c332\",\"act\":\"done\",\"task\":\"t1\",\"revision\":2,\"text\":\"logged in with account B\",\"wake\":null,\"press\":{}}",
+  "why": "a done whose press has no at"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c333\",\"act\":\"done\",\"task\":\"t1\",\"revision\":2,\"text\":\"logged in with account B\",\"wake\":null,\"press\":{\"at\":\"2026-11-27T16:07:30.250Z\",\"proof\":\"x\"}}",
+  "why": "a done whose press has more than at"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c334\",\"act\":\"done\",\"task\":\"t1\",\"revision\":2,\"text\":\"logged in with account B\",\"wake\":null,\"press\":{\"at\":\"2026-11-27T16:07:30Z\"}}",
+  "why": "a done pressed at a time with no milliseconds"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c335\",\"act\":\"shown\",\"task\":\"t1\",\"session\":\"5eed0000-0000-4000-8000-0000000000a2\",\"keys\":[\"t1.1\",\"t1.2\",\"t1.3\"],\"press\":{\"at\":\"2026-11-27T16:07:30.250Z\"}}",
+  "why": "a shown with a press"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c336\",\"act\":\"tell\",\"task\":\"t1\",\"session\":\"5eed0000-0000-4000-8000-0000000000a3\",\"keys\":[\"t1.1\"],\"press\":{\"at\":\"2026-11-27T16:07:30.250Z\"}}",
+  "why": "a tell with a press"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c337\",\"act\":\"done\",\"task\":\"t1\",\"revision\":2,\"text\":\"logged in with account B\",\"wake\":null,\"deferral\":null}",
+  "why": "a done that names a deferral"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c338\",\"act\":\"dismiss\",\"task\":\"t1\",\"revision\":1,\"text\":\"already merged\",\"deferral\":\"t1.1\"}",
+  "why": "a dismiss that names a deferral"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c339\",\"act\":\"defer\",\"task\":\"t2\",\"revision\":1,\"text\":\"after the release\",\"until\":\"2099-12-10\",\"wake\":null,\"deferral\":\"t2\"}",
+  "why": "a defer whose deferral is no outcome's key"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c340\",\"act\":\"undefer\",\"task\":\"t2\",\"deferral\":{\"outcome\":\"t2.1\"}}",
+  "why": "an undefer whose deferral is an object"
  }
 ]
