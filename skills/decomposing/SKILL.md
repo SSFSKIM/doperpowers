@@ -129,7 +129,8 @@ outward-facing batch action — do not touch the board before approval.
 
 Each child section fixes:
 - **Purpose** — one paragraph, the child's reason to exist;
-- **Acceptance** — observable behavior that closes the child;
+- **Acceptance** — observable behavior that shows the child's Purpose was
+  reached; an instance named here is a sample of it;
 - **Edges** — what blocks it, what it blocks;
 - **Contracts** — Cross-Child Contracts it participates in, by id;
 - **Design inheritance** — which parent Design sections/decisions bear on it;
