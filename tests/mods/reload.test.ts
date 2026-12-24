@@ -20,6 +20,7 @@ import {
   registerReload,
   reloadRow,
   resetReload,
+  UNEXPLAINED_MS,
   runningRecord,
   type InstallRecord,
   type Place,
@@ -263,6 +264,23 @@ describe('createReloader', () => {
     await h.ticks(3)
     expect(h.reloads()).toBe(0)
     h.state.isEngineBusy = false
+    await h.ticks(1)
+    expect(h.reloads()).toBe(1)
+  })
+
+  test('a session busy with what neither the hooks nor its agents tell of, a workflow, holds the reload a minute, counted anew after each turn', async () => {
+    const h = harness()
+    await h.reloader.start()
+    h.install('to-human@dp', '0.2.0')
+    h.state.isEngineBusy = true
+    await h.ticks(2)
+    h.state.clock += UNEXPLAINED_MS
+    h.state.isTurnRunning = true
+    await h.ticks(1)
+    h.state.isTurnRunning = false
+    await h.ticks(1)
+    expect(h.reloads()).toBe(0)
+    h.state.clock += UNEXPLAINED_MS
     await h.ticks(1)
     expect(h.reloads()).toBe(1)
   })

@@ -1146,6 +1146,17 @@ describe('registerCompact', () => {
     expect(h.submitted()).toEqual(['Resume M3.'])
   })
 
+  test("the harness's own compaction inside the turn that called lets a held prompt go, with the resume prompt", async () => {
+    const h = harness()
+    await h.begin()
+    await h.call({ tool: COMPACT, tool_use_id: 'c', resume: 'Resume M3.' })
+    const typed = h.typed('and keep the ids', 't')
+    await h.settle()
+    expect(h.passed()).toEqual([])
+    await h.sessionCompact(compactAt('auto'))
+    expect(await typed).toMatchObject({ context: [stood] })
+  })
+
   test('a prompt refused beneath takes the outcome nowhere: the next one brings it', async () => {
     const h = await waited()
     const e = { text: 'p', origin: { kind: 'peer' }, wait: false }

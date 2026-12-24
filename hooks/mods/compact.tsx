@@ -778,6 +778,7 @@ export function registerCompact(on: On) {
       if (owed?.stage === 'due' && !isCompacting) {
         const request: Owed = { ...owed, stage: 'stood' }
         owe(request)
+        release()
         sendAt = Date.now() + GRACE_MS
         $.clock.after(GRACE_MS, async () => {
           if (owed === request) {

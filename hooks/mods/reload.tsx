@@ -196,6 +196,8 @@ export function changeText(changes: readonly Change[]): string {
 export const POLL_MS = 15_000
 /** How long after a reload the engine refused (an Esc since the last input, a stop that dropped it) the next is tried. */
 export const RETRY_MS = 60_000
+/** How long the engine's being busy with no turn and no agent the hooks or its list tell of holds a reload: a main turn is told of within seconds, and what lasts longer is a workflow, which a reload does not stop. */
+export const UNEXPLAINED_MS = 60_000
 
 export const FORCE_TEXT =
   'A plugin update is not applied: this reload would add or remove a plugin MCP or LSP server, so the next message re-reads the whole conversation. /reload-plugins --force applies it.'
@@ -255,6 +257,8 @@ export function createReloader(io: ReloadIo, where: ReloadWhere) {
   /** The mtime the person was told of: a reload the engine refused is tried again without telling them again. */
   let toastedFor: number | undefined
   let retryAt = 0
+  /** Since when, at each look, the engine has been busy with nothing the hooks tell of. */
+  let unexplainedAt: number | undefined
   let isBusy = false
 
   async function installed(): Promise<Installed | undefined> {
@@ -371,6 +375,9 @@ export function createReloader(io: ReloadIo, where: ReloadWhere) {
     // the model asked for at that end, which then fails. The ask mod keeps
     // its open questions across the reload, but not a dialog it has up. And
     // not while the machine's fetch is mid-batch, so a roll reloads once.
+    if (io.isTurnRunning()) {
+      unexplainedAt = undefined
+    }
     if (due === undefined || firedFor === mtimeMs || io.now() < retryAt || io.isAskDialogUp() || io.isTurnRunning() || (await isApplying())) {
       return
     }
@@ -389,9 +396,15 @@ export function createReloader(io: ReloadIo, where: ReloadWhere) {
     }
     toldHeld = undefined
     // The engine's own word last: it is busy from the moment it takes a
-    // prompt from its queue, before any hook hears of it.
-    if (await io.isEngineBusy()) {
-      return
+    // prompt from its queue, before any hook hears of it. Only for a while:
+    // a workflow's agents keep it busy for hours, and it lists none of them.
+    if (!(await io.isEngineBusy())) {
+      unexplainedAt = undefined
+    } else {
+      unexplainedAt ??= io.now()
+      if (io.now() - unexplainedAt < UNEXPLAINED_MS) {
+        return
+      }
     }
     // Read again after the waits above: a turn may have started in them.
     if (io.isAskDialogUp() || io.isTurnRunning()) {

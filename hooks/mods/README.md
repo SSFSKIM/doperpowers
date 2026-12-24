@@ -1097,7 +1097,9 @@ that had just begun, for up to three hours. So a turn counts from its
 prompt's `prompt.submit` (or, for a prompt of this plugin's own from a timer,
 which that hook does not hear, from the prompt's row) until its
 `turn.complete`, and the tick that fires asks the engine last whether it is
-busy with no agent running. What is left is a prompt that enters in the few
+busy with no agent running. That holds the reload for a minute at the most:
+a workflow keeps the session busy for hours, and `$.agent.list` names none
+of its agents. What is left is a prompt that enters in the few
 milliseconds between that answer and the command; its reload waits for the
 turn's end as before, and a compaction asked for there is made by the module
 it loads. Open async questions and undelivered
