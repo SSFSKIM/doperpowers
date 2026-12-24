@@ -652,7 +652,7 @@ check('an answer: counted, and listed as an answered ask with the real answer', 
 putR({ key: 'kr000002', kind: 'dismiss', id: 'q2' })
 await sheetForTests.drain(port, sheetForTests.sheet().gen!)
 hops.splice(0)
-check('a dismissal: no answer, not counted', last()?.answered === 1 && last()?.asks.length === 1 && last()?.sheet?.open.length === 0 && last()?.sheet?.owed === 2, last())
+check('a dismissal: no answer, not counted, nothing owed of it', last()?.answered === 1 && last()?.asks.length === 1 && last()?.sheet?.open.length === 0 && last()?.sheet?.owed === 1, last())
 await new Promise((resolve) => setTimeout(resolve, 50))
 const sr = JSON.parse(readFileSync(\`\${HOME}/sheet/\${SR}/state.json\`, 'utf8'))
 check('each step that owed the log ordered its projection; in no project it wrote nothing, and all four are owed', logRuns() >= 2 && sr.log.owed.map((e: { kind: string }) => e.kind).join() === 'question,question,answered,answered', { runs: logRuns(), owed: sr.log.owed })

@@ -36,32 +36,7 @@
   }
  },
  "nextId": 3,
- "pending": [
-  {
-   "acceptedAt": "2026-11-23T10:00:00.000Z",
-   "acrossStop": false,
-   "at": "2026-11-23T09:59:58.000Z",
-   "by": "page",
-   "id": "q1",
-   "key": "page-0601d001",
-   "kind": "dismiss",
-   "question": {
-    "askedAt": "2026-11-23T09:30:00.000Z",
-    "asker": "main",
-    "header": "Auth method",
-    "multiSelect": false,
-    "options": [
-     "OAuth",
-     "Passkeys",
-     "Magic link"
-    ],
-    "question": "Which auth method should the login use?"
-   },
-   "recipient": "main",
-   "revision": 2,
-   "taken": false
-  }
- ],
+ "pending": [],
  "questions": [
   {
    "askedAt": "2026-11-23T09:02:00.000Z",

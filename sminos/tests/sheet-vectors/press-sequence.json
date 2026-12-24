@@ -156,32 +156,6 @@
      "revision": 1,
      "taken": false,
      "text": ""
-    },
-    {
-     "acceptedAt": "2026-11-24T10:00:00.000Z",
-     "acrossStop": false,
-     "at": "2026-11-24T09:59:00.000Z",
-     "by": "desk",
-     "id": "q2",
-     "key": "desk-c110d003",
-     "kind": "dismiss",
-     "press": {
-      "at": "2026-11-24T08:00:00.000Z"
-     },
-     "question": {
-      "askedAt": "2026-11-23T09:02:00.000Z",
-      "asker": "main",
-      "header": "Migration",
-      "multiSelect": false,
-      "options": [
-       "Yes",
-       "No"
-      ],
-      "question": "Ship the migration today?"
-     },
-     "recipient": "main",
-     "revision": 1,
-     "taken": false
     }
    ],
    "press": {
@@ -342,7 +316,7 @@
   },
   "sheet/surfaces/standin.keepers": "1\n"
  },
- "covers": "§W4's sequence: the inbox's unread lines, then the press file's; a line of today's and a press's answer to one question: the act made at the Mac is applied, the press's reads closed; a press's dismissal of another question applied, its outcome keeping `press`",
+ "covers": "§W4's sequence: the inbox's unread lines, then the press file's; a line of today's and a press's answer to one question: the act made at the Mac is applied, the press's reads closed; a press's dismissal of another question applied, with nothing pending",
  "event": {
   "acked": [],
   "event": "drain",

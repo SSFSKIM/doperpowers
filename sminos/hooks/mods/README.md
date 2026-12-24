@@ -294,7 +294,7 @@ MAWS's proof without a terminal), with the reason in the debug line; a fork
 or a resume whose transcript lies beside another record's keeper's asks the
 probe for a move (`--move`, a fork waiting up to 3 s for the row) and is the
 sheet where adoption is due; a record that holds an
-open question, a pending outcome (an answer or a dismissal) or a queued
+open question, a pending outcome or a queued
 line is the sheet (by whichever probe answered, the one after the setting
 too); under MAWS's proof a resume beside another record's keeper's looks for a move too, once,
 and adopts as a terminal's does (a fork MAWS starts is a copy and looks for none); then
@@ -457,16 +457,21 @@ The command's side is in `skills/sminos/scripts/sminos_sheet.py`'s docstrings.
 **Delivery** (I9). Each view holds the envelope ready for each recipient:
 `[sheet v1] The human answered questions on your sheet.`, a line an answer
 (its id, the question, the picked labels, the human's text, `[Image source:
-<path>]` for each picture), `Dismissed: …`, and a `<sheet-delivery>` block
+<path>]` for each picture), and a `<sheet-delivery>` block
 the readers read. In a terminal session the main conversation's envelope
 goes by the first route that opens: as this plugin's prompt when no main
 turn runs and it holds a fresh answer (handed to the engine from a
 `$.clock.after(0)` hop, never inside a dispatch; a prompt that enters first
 takes it instead); as context on the result of the model's next main-loop
 call that returned (not a denied or aborted one, nor a plugin's own call);
-or as context on the next prompt that enters (not a slash command). A dismissal, and an
-answer given while the session was stopped (marked with its times), start
-no turn and leave with whatever route opens next. A large Send leaves in
+or as context on the next prompt that enters (not a slash command). An
+answer given while the session was stopped (marked with its times) starts
+no turn and leaves with whatever route opens next. A dismissal goes by none:
+the step closes the question and the agent is not told, so it learns of one
+where it revises or withdraws the question (`q3 is not open (dismissed at
+…)`). One that a sminos before 1.140.0 left pending in a record is still
+delivered, once: `Dismissed: …` after an envelope's answers, or an envelope of
+its own, by a route that opens for something else. A large Send leaves in
 envelopes of at most 60,000 UTF-16 units and 200 keys, a long text carried
 by its head and its file, each but the last saying `More follows.`. A
 running subagent's answer goes to it by `$.session.send`, opening with a
@@ -551,7 +556,7 @@ owed to the main conversation, is later than it (the same millisecond is
 held); that envelope carries everything as ever. The step reads its clock
 once it holds the record's lock, so an answer it accepts after waiting on
 the lock is stamped after a Stop taken in the wait.
-A dismissal, a reroute or a `landed` retry changes no answer's time and
+A reroute or a `landed` retry changes no answer's time and
 opens nothing. A ring orders no step.
 
 **A moved conversation** (MAWS's composite §3, child C8; plan

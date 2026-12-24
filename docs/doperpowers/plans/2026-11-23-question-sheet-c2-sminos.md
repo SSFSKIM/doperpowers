@@ -433,7 +433,7 @@ offset stays just past a newline.
    | answer | open, revision differs | none | `stale`, with `current` |
    | answer, dismiss | closed | none | `closed`, with `how` and when |
    | answer, dismiss | no such id, ever (U3) | none | `closed`, `how: "unknown"` |
-   | dismiss | open, any revision | → dismissed; an outcome joins `pending` | `applied` |
+   | dismiss | open, any revision | → dismissed; since the set's version 8 nothing joins `pending` and the agent is not told (before it, an outcome did) | `applied` |
    | delivered, keys K… | — | each K in `pending` leaves it; any other K is left alone | `applied` |
 
 5. The offset moves to just past the last newline.
@@ -2788,7 +2788,7 @@ rests on it fails, and names the probe.
 | `max-send` | `put`s fifty answers of 20,000 characters each in one call: every envelope the model's requests hold is whole (the engine cut none to a head and a path), each text is there in full or by its head and a file that exists, every key lands, every envelope has at most 200 keys, and each but the last says more follows | I7's limits |
 | `revise` | `show`, then has the agent revise `q2`; `answer q2 --pick 1` is refused and names `q2@2`; a line `put` with revision 1 prints `stale` with `current` 2; `answer q2@2 --pick 1` is applied to the new first option | Acceptance 3 |
 | `note` | answers with a pick and a text; the agent repeats both | Acceptance 4 |
-| `dismiss` | dismisses a question in an idle session: no turn starts within 20 s; after another answer the agent names the dismissal | Acceptance 5 |
+| `dismiss` | dismisses a question in an idle session: no turn starts within 20 s, and nothing given to the agent after, with another answer, names it; withdrawing it is refused, `not open (dismissed at …)` | Acceptance 5 |
 | `stopped` | ends the session; `show` lists its questions; `answer` prints `queued`; `retract` takes one back; resumes; the first prompt's context carries the other with its two times; the project log has one `question` and one `answered` for it | Acceptance 6 |
 | `subagent` | a subagent asks; `show` names it as asker; answered while it runs, the subagent's own transcript holds the envelope under its opening line and the main one does not; answered after it ended, the main conversation's does, naming it, and the subagent was not resumed | Acceptance 8 |
 | `both` | one `put` answers the main agent's question and a running subagent's: each conversation holds an envelope with its own key only | G2 |

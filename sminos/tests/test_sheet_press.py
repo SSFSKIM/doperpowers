@@ -873,12 +873,12 @@ class Acceptance22(Press):
         self.assertEqual([(k, s) for k, s, _ in got], [(k1, "queued"), (k2, "queued")])
         start = self.step_({"event": "start", "start": {"source": "resume"}})
         sent, pending = self.keys_(k1, k2)
-        self.assertEqual((sent[k1]["state"], sent[k2]["state"]), ("accepted", "accepted"))
-        self.assertEqual([(o["key"], o["press"]) for o in pending], [(k1, {"at": PRESSED}), (k2, {"at": PRESSED})])
+        self.assertEqual((sent[k1]["state"], sent[k2]["state"]), ("accepted", "delivered"), "a dismissal pends nothing")
+        self.assertEqual([(o["key"], o["press"]) for o in pending], [(k1, {"at": PRESSED})])
         main = next(e["text"] for e in start["view"]["ready"] if e["recipient"] == "main")
         self.assertRegex(main, r'q1 \(asked \d{4}-\d\d-\d\d \d\d:\d\d, answered 2026-11-24 08:00, while this session '
                                r'was stopped\) "Ship it\?" → Yes\.')
-        seen.append("2. put %s, %s: queued, queued; at the start: accepted, accepted; the envelope: answered "
+        seen.append("2. put %s, %s: queued, queued; at the start: accepted, delivered; the envelope: answered "
                     "2026-11-24 08:00, the pressed time" % (k1, k2))
 
         def receipt(got):
@@ -896,7 +896,7 @@ class Acceptance22(Press):
             self.assertEqual((self.open_(id_)["revision"], self.open_(id_)["question"]),
                              (2, shown[id_]["question"] + " Said again."))
             st = self.state(self.sid)
-            self.assertEqual([o["key"] for o in st["pending"]], [k1, k2], "no outcome recorded")
+            self.assertEqual([o["key"] for o in st["pending"]], [k1], "no outcome recorded")
             self.assertEqual(len(st["log"]["owed"]), owed, "what the log is owed did not grow")
             self.assertEqual(drained["effects"]["applied"], [])
             first = st[verdict_in][key]
@@ -940,7 +940,7 @@ class Acceptance22(Press):
         sent, _ = self.keys_(*[x["key"] for x in send])
         self.assertEqual([sent[x["key"]]["state"] for x in send], ["stale"] * 4)
         self.assertEqual(self.open_("q5")["revision"], 1, "q5 open")
-        self.assertEqual([o["key"] for o in self.state(self.sid)["pending"]], [k1, k2], "pending did not grow")
+        self.assertEqual([o["key"] for o in self.state(self.sid)["pending"]], [k1], "pending did not grow")
         seen.append("5. the same for an answer (%s); four lines against q5, the right digest with revision 2 and "
                     "revision 1 with another digest: stale, stale, stale, stale" % k4)
 
