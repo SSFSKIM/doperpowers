@@ -4258,6 +4258,20 @@ class Warmer(unittest.TestCase):
         self.assertEqual(sorted(visits[:40]), sessions, "every live session warmed once before any twice")
         self.assertEqual(sorted(visits[40:80]), sessions, "and the next round each once again")
 
+    def test_builds_let_go_of_are_saved_a_few_at_a_time(self):
+        """Transcripts.let_go retires at most WARM_PARALLEL at once, never one held, until none is left."""
+        ts = [self.transcripts.acquire(self.transcript("s%d" % i)) for i in range(5)]
+        for t in ts[1:]:
+            self.transcripts.release(t)
+        gate = threading.Event()
+        with mock.patch.object(plane.Transcript, "save_changed", lambda t: gate.wait(10)):
+            self.transcripts.let_go()
+            self.transcripts.let_go()
+            self.assertEqual((len(self.transcripts.retiring), len(self.transcripts.held)), (2, 3))
+            gate.set()
+            self.assertTrue(wait_for(lambda: self.transcripts.let_go() or not self.transcripts.retiring
+                                     and list(self.transcripts.held) == [ts[0].path]))
+
     def test_the_plane_warms_the_live_members_of_its_open_projects(self):
         """While the plane is in use, Plane.tick_fed hands the warmer each live
         member of an open project (its rows and records the feed's); a member

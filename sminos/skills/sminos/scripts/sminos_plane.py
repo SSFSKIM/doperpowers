@@ -914,11 +914,15 @@ class Transcripts:
             g.submit_background(lambda t, n=n: self.retire(t, n))
 
     def let_go(self):
-        """Every transcript nobody holds retired, as an eviction retires one:
-        the plane is not in use (Plane.tick_fed)."""
+        """The transcripts nobody holds retired, as an eviction retires one:
+        the plane is not in use (Plane.tick_fed, at each react). At most
+        WARM_PARALLEL are retiring at once, the rest at later calls: each
+        save pickles a build under the GIL, and all of them together would
+        hold the main thread for seconds."""
         with self.lock:
+            idle = [p for p, t in self.held.items() if t.users <= 0]
             retired = [(self.held.pop(p), next(self.retirements))
-                       for p in [p for p, t in self.held.items() if t.users <= 0]]
+                       for p in idle[:max(0, WARM_PARALLEL - len(self.retiring))]]
             for t, n in retired:
                 self.retiring[t.path] = (t, n)
         for t, n in retired:
