@@ -963,6 +963,28 @@ class HostPass(Machine):
         self.assertEqual(own.call_count, 0, "nothing in it past the cursor, and it did not move")
         self.assertEqual(len(self.link.session_lane.sent), sent)
 
+    def test_logs_read_whole_are_let_go_of_and_not_read_again_for_nothing(self):
+        """The uplink holds no log it once read for good (LOGS_KEEP), and a host file with nothing to send is
+        told so by a stat, never read again for it."""
+        self.host(self.w, "one")
+        self.link.host_pass(self.hl)
+        sminos._store_whole(self.p, "log", shared=True)
+        path, = self.hl.host_files
+        self.assertIn(path, sminos._LOG_FILES)
+        self.link.generation = 1
+        with mock.patch.object(self.link, "react_passes"):
+            self.link.react()
+            self.assertIn(path, sminos._LOG_FILES, "kept for the passes that follow")
+            self.link.logs_let_go -= uplink.LOGS_KEEP
+            self.link.react()
+        self.assertEqual((sminos._LOG_FILES, sminos._MERGED, sminos._MEMOS), ({}, {}, {}))
+        with mock.patch.object(sminos, "_log_file_held", side_effect=AssertionError("read")):
+            self.link.host_pass(self.hl)
+        self.host(self.w, "two")
+        before = len(self.link.session_lane.sent)
+        self.link.host_pass(self.hl)
+        self.assertEqual(len(self.link.session_lane.sent), before + 1, "and one that moved is")
+
     def test_an_appended_event_goes_up_at_the_next_pass(self):
         self.host(self.w, "one")
         self.link.host_pass(self.hl)

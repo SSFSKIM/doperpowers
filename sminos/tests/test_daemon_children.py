@@ -107,6 +107,8 @@ class Inherited(Machine):
 
     def test_the_loop_on_the_projection_reaps_what_it_inherited(self):
         proc, kids = self.run_restarted()
+        command = subprocess.run(["ps", "-o", "command=", "-p", str(proc.pid)], capture_output=True, text=True).stdout
+        self.assertIn("sminos_cli.py daemon run --interval 0.5", command, "the script's syntax tree not kept (run_imported)")
         self.assertTrue(wait_for(lambda: "daemon run on the projection: started" in self.daemon_log(), 30),
                         self.daemon_log())
         said = "daemon run (pid %d): 3 children left by an image before a restart in place, 2 reaped now, the rest " \

@@ -1377,6 +1377,8 @@ class Bridge:
             S.export_live(cwd, self.session, records)
         except (Exception, SystemExit) as err:  # noqa: BLE001 — the next export must still run
             sys.stderr.write("sminos bridge: export to the log failed: %s: %s\n" % (type(err).__name__, err))
+        finally:
+            S.forget_logs()   # a log the export read whole is not kept for the session's life
 
     def _keep(self, kept):
         """What is kept for the session: the mod's copy, written at the end of
