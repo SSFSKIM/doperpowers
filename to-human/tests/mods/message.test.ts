@@ -12,6 +12,7 @@ import {
   RELAYED_RESULT,
   SENT,
   SUBAGENT_NOTE,
+  SUBAGENT_NOTE_MAWS,
   SUBAGENT_REFUSAL,
   TO_HUMAN_STYLE,
   readMessage,
@@ -208,9 +209,16 @@ describe('the message tool', () => {
     expect(notified).toEqual([])
   })
 
-  for (const advertised of ['8', '9']) {
-    test(`under MAWS (${advertised}), which draws no relayed row, a subagent's call is refused and kept nowhere`, async ($, on) => {
-      const { clock, notified } = engine(on, { env: { MAWS_NATIVE_TO_HUMAN: advertised } })
+  /** A MAWS that does not say, with exactly `1`, that it draws subagents' messages. */
+  const NOT_DRAWING: Record<string, string>[] = [
+    { MAWS_NATIVE_TO_HUMAN: '8' },
+    { MAWS_NATIVE_TO_HUMAN: '9' },
+    ...['', '0', 'true', ' 1'].map((value) => ({ MAWS_NATIVE_TO_HUMAN: '9', MAWS_SUBAGENT_MESSAGES: value })),
+  ]
+
+  for (const env of NOT_DRAWING) {
+    test(`under a MAWS that draws no subagent's message (${JSON.stringify(env)}), a subagent's call is refused and kept nowhere`, async ($, on) => {
+      const { clock, notified } = engine(on, { env })
       const session = mock.session(on)
       const result = await $.tool.call(call('Done.', 'agent-1'))
       await clock.settle()
@@ -220,6 +228,20 @@ describe('the message tool', () => {
         'message is for the main conversation; a subagent reaches the human through the session that dispatched it: put this in your report.',
       )
       expect(session.appended()).toEqual([])
+      expect(notified).toEqual([])
+    })
+  }
+
+  for (const advertised of ['8', '9']) {
+    test(`under a MAWS (${advertised}) that says it draws them, a subagent's call is taken as outside MAWS, and notifies no one`, async ($, on) => {
+      const { clock, notified } = engine(on, { env: { MAWS_NATIVE_TO_HUMAN: advertised, MAWS_SUBAGENT_MESSAGES: '1' } })
+      const session = mock.session(on)
+      agents(on, [{ id: 'agent-1', description: 'Fix the parser', type: 'general-purpose', kind: 'local_agent' }])
+      const result = await $.tool.call(call('Done.', 'agent-1'))
+      await clock.settle()
+
+      expect(result).toEqual({ result: RELAYED_RESULT })
+      expect(session.appended().map((row) => row.message.content)).toEqual([[{ type: 'text', text: relayedText('Fix the parser', 'Done.') }]])
       expect(notified).toEqual([])
     })
   }
@@ -238,10 +260,21 @@ describe('the message tool', () => {
     expect((await $.classic.SubagentStart({ agent_id: 'agent-1', agent_type: 'general-purpose' } as never)).additionalContext ?? []).toEqual([])
   })
 
-  test("under MAWS, which refuses a subagent's call, a subagent is told nothing", async ($, on) => {
-    engine(on, { env: { MAWS_NATIVE_TO_HUMAN: '9' } })
-    await $.session.start({ cwd: '/w', surface: null, isInteractive: true })
-    expect((await $.classic.SubagentStart({ agent_id: 'agent-1', agent_type: 'general-purpose' } as never)).additionalContext ?? []).toEqual([])
+  for (const env of NOT_DRAWING) {
+    test(`under a MAWS that refuses a subagent's call (${JSON.stringify(env)}), a subagent is told nothing`, async ($, on) => {
+      engine(on, { env })
+      await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
+      expect((await $.classic.SubagentStart({ agent_id: 'agent-1', agent_type: 'general-purpose' } as never)).additionalContext ?? []).toEqual([])
+    })
+  }
+
+  test("under a MAWS that draws subagents' messages, a subagent is told it reaches the human, and promised no reply", async ($, on) => {
+    engine(on, { env: { MAWS_NATIVE_TO_HUMAN: '9', MAWS_SUBAGENT_MESSAGES: '1' } })
+    await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
+    const told = await $.classic.SubagentStart({ agent_id: 'agent-1', agent_type: 'general-purpose' } as never)
+    expect(told.additionalContext).toEqual([SUBAGENT_NOTE_MAWS])
+    expect(SUBAGENT_NOTE_MAWS).not.toContain('reply')
+    expect(SUBAGENT_NOTE.startsWith(`${SUBAGENT_NOTE_MAWS} They may reply: `)).toBe(true)
   })
 
   test('a call with no text to send is refused, and notifies no one', async ($, on) => {
