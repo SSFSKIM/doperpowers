@@ -212,33 +212,6 @@
      "at": "2026-11-24T09:59:00.000Z",
      "batch": "desk-c114b000",
      "by": "desk",
-     "id": "q2",
-     "key": "desk-c114d002",
-     "kind": "dismiss",
-     "press": {
-      "at": "2026-11-24T08:00:00.000Z"
-     },
-     "question": {
-      "askedAt": "2026-11-23T09:02:00.000Z",
-      "asker": "main",
-      "header": "Migration",
-      "multiSelect": false,
-      "options": [
-       "Yes",
-       "No"
-      ],
-      "question": "Ship the migration today?"
-     },
-     "recipient": "main",
-     "revision": 1,
-     "taken": false
-    },
-    {
-     "acceptedAt": "2026-11-24T10:00:00.000Z",
-     "acrossStop": false,
-     "at": "2026-11-24T09:59:00.000Z",
-     "batch": "desk-c114b000",
-     "by": "desk",
      "id": "q3",
      "images": [],
      "key": "desk-c114a003",
@@ -431,7 +404,7 @@
   },
   "sheet/surfaces/standin.keepers": "1\n"
  },
- "covers": "a press's Send of three lines, one batch: applied whole, each outcome with the batch and `press`",
+ "covers": "a press's Send of three lines, one batch: applied whole, each answer's outcome with the batch and `press`, the dismissal with none",
  "event": {
   "acked": [],
   "event": "drain",

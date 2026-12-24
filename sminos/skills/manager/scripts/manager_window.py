@@ -228,8 +228,8 @@ class Classifier:
     blocking question its answer (`answered`, source `blocking`). The async ask's questions and answers are read
     at the end over the rows that can hold them (sminos._ask_events; source `async`). The question sheet's are read
     as they come: a call's questions once its result names their ids, a revise as `asked` again, a withdrawal as a
-    `notice`, and what the owner answered or dismissed from the envelopes its routes carry (`answered`, source
-    `async`), where the question and labels are quoted and `wrote` opens the owner's own text. A `you·desk` entry says
+    `notice`, and what the owner answered from the envelopes its routes carry (`answered`, source `async`; a question
+    they dismissed too, where sminos before 1.140.0 told the session: since, a dismissal is in no transcript), where the question and labels are quoted and `wrote` opens the owner's own text. A `you·desk` entry says
     how it came (`via`: `composer`, a MAWS launch's composer; `bridge`, a bridge delivery).
     `chars`: the rendered size of the entries so far, for the window's budget."""
 

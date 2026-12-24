@@ -145,6 +145,10 @@ V5_DIGEST = "35ce991e702d894b31a8de70858f1c0b9492b8a05ce3e3c7e5c64e60e8f76a85"
 # ...and as version 6 published it (C9's Track V; MAWS pinned it before C11), the manifest at doperpowers 38c9ce630.
 V6_MANIFEST = os.path.join(HERE, "sheet-set-v6.MANIFEST.json")
 V6_DIGEST = "78c07a59353c109dbfdc7779f7115aba24f62fe6ffa1a9583c4b93bb439a70f5"
+# ...and as version 7 published it (C11; MAWS pinned it before a dismissal was silent), the manifest at doperpowers
+# 62fec2a02.
+V7_MANIFEST = os.path.join(HERE, "sheet-set-v7.MANIFEST.json")
+V7_DIGEST = "7eb7ef46ea5f22b9068c69215d50bad96ea98eea410a0f06a06047a35e70ec7c"
 PREVIEW_CASES = ["html-preview", "mixed"]
 VIDEO_CASES = ["mixed-video", "video", "video-closed", "video-revised"]
 PRESS_CASES = ["press-after-earlier-step", "press-answer-applied", "press-closed", "press-dismiss-applied",
@@ -211,7 +215,7 @@ class TheSet(unittest.TestCase):
 
     def test_the_manifest_is_the_files(self):
         m = load(os.path.join(SET, "MANIFEST.json"))
-        self.assertEqual((m["v"], m["version"]), (1, 7))
+        self.assertEqual((m["v"], m["version"]), (1, 8))
         self.assertEqual(sheet.SET, m["version"], "what `sheet version` prints is the set's version")
         have = {p: hashlib.sha256(d).hexdigest() for p, d in files(SET).items() if p != "MANIFEST.json"}
         self.assertEqual(m["files"], have)
@@ -304,13 +308,33 @@ class TheSet(unittest.TestCase):
         what is new is the closed question's schema, one case, and in the `after` of the cases of before the questions
         their steps close: every state.json, and what every reader makes of it, is version 6's byte for byte."""
         old = load(V6_MANIFEST)["files"]
-        new = load(os.path.join(SET, "MANIFEST.json"))["files"]
+        seven = load(V7_MANIFEST)
+        lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(seven["files"].items()))
+        self.assertEqual((seven["version"], seven["digest"], hashlib.sha256(lines.encode()).hexdigest()),
+                         (7, V7_DIGEST, V7_DIGEST))
+        new = seven["files"]
         self.assertEqual(sorted(p for p in old if p in new and new[p] != old[p]),
                          ["README.md", "examples/door/version-session.json", "examples/door/version.json"])
         self.assertEqual(sorted(set(old) - set(new)), [])
         added = [p for p in sorted(set(new) - set(old)) if not p.startswith("fixtures/withdrawn/")]
         self.assertEqual([p for p in added if not re.fullmatch(r"fixtures/[a-z-]+/after/sheet/[^/]+/closed/q[0-9]+\.json",
                                                                p)], ["schema/closed-question.schema.json"])
+
+    def test_version_8_moved_only_a_dismissals_outcome(self):
+        """Against version 7's manifest: no schema, grammar, digest or envelope changed and no file came or went. The
+        README, the door's two `version` examples, and the cases whose step applies a dismissal, of which the record
+        holds nothing pending."""
+        old, new = load(V7_MANIFEST)["files"], load(os.path.join(SET, "MANIFEST.json"))["files"]
+        self.assertEqual(sorted(old), sorted(new))
+        moved = sorted(p for p in old if new[p] != old[p])
+        self.assertEqual([p for p in moved if not p.startswith("fixtures/")],
+                         ["README.md", "examples/door/version-session.json", "examples/door/version.json"])
+        cases = ["batch", "dismiss-applied", "press-dismiss-applied", "stopped-queue", "today-beside-press"]
+        self.assertEqual(sorted({p.split("/")[1] for p in moved if p.startswith("fixtures/")}), cases)
+        for case in cases:
+            state = load(glob.glob(os.path.join(SET, "fixtures", case, "after", "sheet", "*", "state.json"))[0])
+            self.assertTrue([c for c in state["closed"].values() if c["how"] == "dismissed"], case)
+            self.assertEqual([o for o in state["pending"] if o["kind"] == "dismiss"], [], case)
 
     def test_version_6_only_adds(self):
         """V5: each schema version 6 changed, with `videos` and its definition taken out, is version 5's byte for byte;
@@ -626,7 +650,7 @@ class TheSet(unittest.TestCase):
         for why, v in bad_verdicts.items():
             self.assertNotEqual(sheet_schema.errors(verdict, v), [], why)
         outcome = {"$ref": "#/$defs/outcome", "$defs": D}
-        after = load(glob.glob(os.path.join(SET, "fixtures", "batch", "after", "sheet", "*", "state.json"))[0])
+        after = load(glob.glob(os.path.join(SET, "fixtures", "seam-cleared", "after", "sheet", "*", "state.json"))[0])
         dismissal = next(o for o in after["pending"] if o["kind"] == "dismiss")
         self.assertEqual(sheet_schema.errors(outcome, dismissal), [])
         for f, v in (("picks", []), ("text", ""), ("images", [])):
@@ -665,7 +689,7 @@ class TheSet(unittest.TestCase):
                          "the record's strings unbounded")
         self.assertNotEqual(sheet_schema.errors(SCHEMA["inbox-line"], {"v": 1, "key": "page-00000001", "kind": "dismiss",
                                                                      "id": "q1234567890", "by": "page"}), [])
-        answered = after["closed"]["q1"]
+        answered = after["closed"]["q2"]
         self.assertNotEqual(sheet_schema.errors(closed, {k: v for k, v in answered.items() if k != "places"}), [])
         # Patterns end at the end of input (ECMA-262): a key with a newline after it is no key.
         self.assertNotEqual(sheet_schema.errors(SCHEMA["inbox-line"], {"v": 1, "key": "test-key-1\n",

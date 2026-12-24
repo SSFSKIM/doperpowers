@@ -89,7 +89,8 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   (those belong to a delivery). The log's is whole; `Closed.answer` is its first 2,000 characters. `receipt` is
   written for an answered question only. A closed question keeps the `key` of the line that closed it.
 - **A `delivered` line** (I2) sets `closed[id].deliveredAt` for each key it takes out of `pending`, as `landed`
-  does. Only an answered or a dismissed question has a `deliveredAt`: a withdrawal is delivered to nobody (U5).
+  does. Only an answered question has a `deliveredAt`, and a dismissed one a step of before version 8 dismissed: a
+  withdrawal is delivered to nobody (U5), nor is a dismissal from version 8.
 - **`sent`** (I4) lists the keys with a verdict, sorted by key, then the queued lines in inbox order. A queued
   retract carries its `target`. A `delivered` line's own key reads `delivered` (verdict `applied`, never pending).
 - **A line a reader drops** (I4) is one a drain skips (U2): it is not JSON (NaN and the infinities are not), it
@@ -299,6 +300,21 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   The captured bodies under `refs/` and the images under `uploads/` are there for the record's life; a recording's
   bytes went when its question closed, so `question.videos` names it and no file holds it. A fixture's `before/` has
   no file for a question closed in it, as a record of before version 7 has none.
+- **A dismissal is silent** (version 8). The step that applies a dismissal, from either file, closes the question as
+  before (`closed[id]` with `how` `dismissed`, its `closed/<id>.json`, the line's verdict `applied`, the closing the
+  project's log is owed) and leaves nothing in `pending`: no envelope and no start context names it, and nothing it
+  does starts a turn, whoever asked. An agent learns of one where it acts on the question: a revise or a withdrawal is
+  refused `<id> is not open (dismissed at …)` (`grammar/result.md`). So a dismissal's key reads `delivered` in `sent`
+  from the step that applied it, by the rule of every applied key with nothing pending: it says nothing of the line is
+  left to do, not that the agent was told, and its question's `closed` entry has no `deliveredAt`. Every shape stands,
+  since a record may hold what a step of before version 8 left: a `pending` entry of kind `dismiss`, a `deliveredAt`
+  on a dismissed question, a block that lists `dismissed`. Such a pending dismissal is delivered once, as before
+  version 8, by the envelope or the start context that was to carry it (`examples/terminal/` and `examples/more/` are
+  such records; `seam-cleared` and `seam-landed` hold one at the seam).
+- **What a mix does** (version 8). A reader of version 7 reads a record of version 8 as it stands: a dismissed question
+  is closed, and its key reads `delivered`. A step of version 7 that applies a dismissal pends it and tells the agent,
+  on any record; a step of version 8 that comes to the record after delivers that one once and makes no other. An
+  answer is in every mix what it was.
 - **What a mix does** (version 7). A reader of version 6 ignores the directory: the models `show.<side>.json` holds are
   its own, so no case of version 7 has an `earlier` model. A step of version 6 that closes a question on a record of
   version 7 leaves no file, and that question is shown from its short form. A record of version 6 under a step of

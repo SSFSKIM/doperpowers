@@ -31,7 +31,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 OUT = os.path.join(HERE, "sheet-vectors")
 G = runpy.run_path(os.path.join(HERE, "sheet-contract.gen.py"))
 record, question, opt, L, inbox, offset = G["record"], G["question"], G["opt"], G["L"], G["inbox"], G["offset"]
-answer_out, dismiss_out, V = G["answer_out"], G["dismiss_out"], G["V"]
+answer_out, V = G["answer_out"], G["V"]
 closed_answered, closed_other = G["closed_answered"], G["closed_other"]
 owed_question, owed_answered, owed_closed = G["owed_question"], G["owed_answered"], G["owed_closed"]
 q_auth, q_ship, q_empty, sha, PNG = G["q_auth"], G["q_ship"], G["q_empty"], G["sha"], G["PNG"]
@@ -943,10 +943,10 @@ pa = P("desk-c110a002", "answer", "desk", "2026-11-24T09:59:00.000Z", PRESSED, b
 pd = P("desk-c110d003", "dismiss", "desk", "2026-11-24T09:59:00.000Z", PRESSED, bound_of(q2), id="q2")
 vs = {a["key"]: V("applied", "answer", NOW, id="q1"), pa["key"]: V("closed", "answer", NOW, id="q1", how="answered"),
       pd["key"]: V("applied", "dismiss", NOW, id="q2")}
-outs = [answer_out(a, q1, NOW), dict(dismiss_out(pd, q2, NOW), press=pd["press"])]
+outs = [answer_out(a, q1, NOW)]
 vector("press-sequence", "§W4's sequence: the inbox's unread lines, then the press file's; a line of today's and a "
        "press's answer to one question: the act made at the Mac is applied, the press's reads closed; a press's "
-       "dismissal of another question applied, its outcome keeping `press`", 110,
+       "dismissal of another question applied, with nothing pending", 110,
        ev("drain", keys=list(vs)),
        prec(S, record(S, 4, 3, 0, [q1, q2]), [a], [pa, pd]),
        prec(S, record(S, 5, 3, offset(a), [], outs,
@@ -1016,10 +1016,10 @@ s3 = P("desk-c114a003", "answer", "desk", "2026-11-24T09:59:00.000Z", PRESSED, b
        text="Nothing waiting for you.", batch=BT)
 vs = {s1["key"]: V("applied", "answer", NOW, id="q1"), s2["key"]: V("applied", "dismiss", NOW, id="q2"),
       s3["key"]: V("applied", "answer", NOW, id="q3")}
-outs = [dict(answer_out(s1, q1, NOW), press=s1["press"]), dict(dismiss_out(s2, q2, NOW), press=s2["press"]),
+outs = [dict(answer_out(s1, q1, NOW), press=s1["press"]),
         dict(answer_out(s3, q3, NOW), press=s3["press"])]
-vector("press-batch", "a press's Send of three lines, one batch: applied whole, each outcome with the batch and "
-       "`press`", 114, ev("drain", keys=list(vs)),
+vector("press-batch", "a press's Send of three lines, one batch: applied whole, each answer's outcome with the batch "
+       "and `press`, the dismissal with none", 114, ev("drain", keys=list(vs)),
        prec(S, record(S, 4, 4, 0, [q1, q2, q3]), [], [s1, s2, s3]),
        prec(S, record(S, 5, 4, 0, [], outs, {"q1": closed_answered(q1, s1, NOW),
                                              "q2": closed_other(q2, "dismissed", NOW, s2["key"]),
@@ -1041,7 +1041,7 @@ torn = '{"v":1,"key":"desk-c116d009","kind":"dis'
 vector("press-cursor-torn", "an unfinished write at the press file's end: the drain stops at the last newline", 116,
        ev("drain", keys=[y1["key"]]),
        prec(S, record(S, 3, 2, 0, [q1]), [], [y1, torn]),
-       prec(S, record(S, 4, 2, 0, [], [dict(dismiss_out(y1, q1, NOW), press=y1["press"])],
+       prec(S, record(S, 4, 2, 0, [], [],
                       {"q1": closed_other(q1, "dismissed", NOW, y1["key"])},
                       {y1["key"]: V("applied", "dismiss", NOW, id="q1")}, 3, [owed_closed(2, S, q1, "dismissed")],
                       press=cursor(y1)), [], [y1, torn]),

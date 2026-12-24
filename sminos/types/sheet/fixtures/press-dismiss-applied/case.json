@@ -1,5 +1,5 @@
 {
- "covers": "the same for a press's dismissal: hidden while queued, applied at the start, its outcome pending with `press`",
+ "covers": "the same for a press's dismissal: hidden while queued, applied at the start, with nothing pending (version 8)",
  "event": {
   "acked": [],
   "agents": {
