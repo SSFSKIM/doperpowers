@@ -13,7 +13,7 @@ This repository is a Claude Code plugin marketplace. The four plugins the
   for the tasks sessions give you. It stands alone, and its verbs for your
   tasks run `sminos task`.
 
-The marketplace also carries `devcloud`, `web` and `ci-kit`, each opt-in and
+The marketplace also carries `devcloud`, `web`, `antigravity`, `codex` and `ci-kit`, each opt-in and
 documented in its own directory.
 
 ## Prerequisites
