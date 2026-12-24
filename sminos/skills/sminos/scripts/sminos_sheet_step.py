@@ -1145,12 +1145,25 @@ def _strings(v):
 
 
 def read_block(line):
-    """The `<sheet-delivery>` block a line is, checked against its published shape (I7), or None."""
+    """The `<sheet-delivery>` block a line is, checked against its published shape (I7), or None.
+
+    Read too, though nothing writes it yet, is the short block, version 2: `{"v":2,"answered":{"q7":"<key>"},
+    "dismissed":{"q9":"<key>"}}`, an empty member left out, `more` as in version 1. It says what was delivered and
+    leaves the words to the prose, which already holds them. A writer uses it only where the prose reads back to the
+    same words and every question was answered at its first revision, and only once every reader takes it (MAWS's
+    does not): an older sminos sees no delivery in it, and would deliver the answers again."""
     m = BLOCK_LINE.fullmatch(line)
     try:
         b = json.loads(m.group(1)) if m else None
     except ValueError:
         return None
+    if isinstance(b, dict) and type(b.get("v")) is int and b["v"] == 2:
+        ans, dis = b.get("answered", {}), b.get("dismissed", {})
+        if not isinstance(ans, dict) or not isinstance(dis, dict) or not 1 <= len(ans) + len(dis) <= ENVELOPE_KEYS \
+                or not all(ID_RE.fullmatch(i) and isinstance(k, str) for d in (ans, dis) for i, k in d.items()):
+            return None
+        return {"v": 2, "keys": [*ans.values(), *dis.values()], "answered": [{"id": i} for i in ans],
+                "dismissed": list(dis), "more": b.get("more") is True}
     if not isinstance(b, dict) or type(b.get("v")) is not int or b["v"] != 1 or not _strings(b.get("keys")) \
             or not _strings(b.get("dismissed")) or not isinstance(b.get("answered"), list):
         return None
@@ -1221,6 +1234,32 @@ def _said(body, a):
     return body[:i], text
 
 
+# What ends an answer's body in the prose: its images' lines, and before them its text, inline or by its file.
+IMAGE_LINES = re.compile(r"(?:\n\[Image source: [^\n]*\])+\Z")
+INLINE_TEXT = re.compile(r'(?:\A|\. )[tT]heir text: ("(?:[^"\\\n]|\\.)*")\Z')
+FILED_TEXT = re.compile(r'(?:\A|\. )[tT]heir text, [0-9,]+ characters, is in ([^\n]+) and begins: ("(?:[^"\\\n]|\\.)*")\Z')
+
+
+def _said_alone(body):
+    """An answer's body read with no block to check it against (version 2): {labels, text, cut, file, images}, or None
+    where it is not as `answer_line` writes one."""
+    pictures = IMAGE_LINES.search(body)
+    images = pictures.group(0).count("\n") if pictures else 0
+    body = body[:pictures.start()] if pictures else body
+    for pattern in (FILED_TEXT, INLINE_TEXT):
+        m = pattern.search(body)
+        if m is None:
+            continue
+        try:
+            text = json.loads(m.group(m.lastindex))
+        except ValueError:
+            return None
+        filed = pattern is FILED_TEXT
+        return {"labels": body[:m.start()], "text": text.removesuffix("…") if filed else text, "cut": filed,
+                "file": m.group(1) if filed else None, "images": images}
+    return {"labels": body[:-1], "text": "", "cut": False, "file": None, "images": images} if body.endswith(".") else None
+
+
 def read_envelope(text):
     """{"answered": [{id, question, labels, picks, text, cut, file, images}], "dismissed": [ids], "keys"} of a text one
     of the sheet's routes carried to the main conversation (the caller knows the row it came in is a route's), or
@@ -1228,7 +1267,8 @@ def read_envelope(text):
 
     The person's own words come from the block, or from the prose where it holds more of the same text; `cut` says the
     text is only its beginning, `file` where the whole is. `question` and `labels` stand in the prose alone and are
-    the asker's words; they are None where the prose can be read more than one way."""
+    the asker's words; they are None where the prose can be read more than one way. A version 2 block holds neither
+    places nor text: `picks` is None, and `text` is None too where the prose cannot be read."""
     own = text.rstrip()
     at = own.rfind("\n") + 1
     blk = read_block(own[at:]) if own.startswith("[sheet v1] ") else None
@@ -1238,6 +1278,11 @@ def read_envelope(text):
     answered = []
     for a in blk["answered"]:
         question, body = segments.get(a["id"], (None, None))
+        if blk["v"] == 2:
+            said = _said_alone(body) if body is not None else None
+            said = said or {"labels": None, "text": None, "cut": False, "file": None, "images": 0}
+            answered.append({"id": a["id"], "question": question, "picks": None, **said})
+            continue
         labels, whole = (_said(body, a) if body is not None else None) or (None, a["text"])
         answered.append({"id": a["id"], "question": question, "labels": labels, "picks": a["picks"], "text": whole,
                          "cut": a.get("textCut") is True and len(whole) <= BLOCK_TEXT, "file": a.get("textFile"),

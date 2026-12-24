@@ -1132,6 +1132,16 @@ describe('sheetAnswerLine', () => {
     expect(sheetAnswerLine(envelope)).toBe('q1 → option 1\nq2 → Yes\nq3 → Yes\n"Fine?" → Yes')
   })
 
+  test("a short block (version 2) names the questions, and the prose gives the words; one not of its shape is no envelope", async () => {
+    const short = (json: string) => SHEET_ENVELOPE.replace(/<sheet-delivery>.*$/, `<sheet-delivery>${json}</sheet-delivery>`)
+    const envelope = short('{"v":2,"answered":{"q7":"page-7f3a91c2","q8":"page-7f3a91c3","q12":"cli-20c41d07"},"dismissed":{"q9":"page-7f3a91c4","q11":"page-7f3a91c5"}}')
+    expect(sheetAnswerLine(envelope)).toBe(SHEET_LINE)
+    expect(promptRow({ origin: { kind: 'plugin', name: 'sminos' }, text: envelope })).toBe('mixed')
+    for (const bad of ['{"v":2}', '{"v":2,"answered":["q7"]}', '{"v":2,"answered":{"x":"page-7f3a91c2"}}', '{"v":2,"answered":null,"dismissed":{"q9":"page-7f3a91c4"}}', '{"v":3,"answered":{"q7":"page-7f3a91c2"}}']) {
+      expect(sheetAnswerLine(short(bad))).toBeUndefined()
+    }
+  })
+
   test('a text that is no envelope gives nothing', async () => {
     for (const text of ['Continue from the summary.', SHEET_NOTICE, SHEET_ENVELOPE.slice(0, -1), `x\n${SHEET_ENVELOPE}`, SHEET_ENVELOPE.replace('"answered":[', '"answered":7,"x":[')]) {
       expect(sheetAnswerLine(text)).toBeUndefined()

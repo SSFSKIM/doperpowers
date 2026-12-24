@@ -458,7 +458,8 @@ The command's side is in `skills/sminos/scripts/sminos_sheet.py`'s docstrings.
 `[sheet v1] The human answered questions on your sheet.`, a line an answer
 (its id, the question, the picked labels, the human's text, `[Image source:
 <path>]` for each picture), `Dismissed: …`, and a `<sheet-delivery>` block
-the readers read. In a terminal session the main conversation's envelope
+the readers read (a shorter one, version 2, is read too and written by
+nothing yet: `read_block` in `sminos_sheet_step.py`). In a terminal session the main conversation's envelope
 goes by the first route that opens: as this plugin's prompt when no main
 turn runs and it holds a fresh answer (handed to the engine from a
 `$.clock.after(0)` hop, never inside a dispatch; a prompt that enters first

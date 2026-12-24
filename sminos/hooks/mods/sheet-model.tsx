@@ -1373,6 +1373,9 @@ function floorOfItemText(text: string): number {
 function blockIds(body: string): number[] {
   try {
     const block: unknown = JSON.parse(body)
+    if (isRecord(block) && block.v === 2) {
+      return [block.answered, block.dismissed].flatMap((held) => (isRecord(held) && !Array.isArray(held) ? Object.keys(held).flatMap(idsIn) : []))
+    }
     if (isRecord(block) && block.v === 1 && Array.isArray(block.answered) && Array.isArray(block.dismissed)) {
       return [...block.answered.map((a) => (isRecord(a) ? a.id : undefined)), ...block.dismissed].flatMap((id) => (typeof id === 'string' ? idsIn(id) : []))
     }
@@ -1543,8 +1546,8 @@ const FLOOR_SEARCH = [
   "sub hi { my $m = 0; for (@_) { $m = $_ if $_ > $m } return $m < $MAX - 1 ? $m : $MAX - 1 }",
   "sub ids { my ($t) = @_; my @n; push @n, $1 while $t =~ /(?<![A-Za-z0-9_])q([1-9][0-9]{0,8})(?![A-Za-z0-9_])/g; return @n }",
   "sub of_result { my ($t) = @_; my ($first) = split /\\n/, $t, 2; $first //= \"\"; return $first =~ /^(?:Added|Revised|Withdrew) q[1-9]/ ? hi(ids($first)) : 0 }",
-  "sub is_num1 { my ($v) = @_; return 0 if !defined $v || ref $v; my $f = B::svref_2object(\\$v)->FLAGS; return ($f & (B::SVf_IOK() | B::SVf_NOK())) && !($f & B::SVf_POK()) && $v == 1 }",
-  "sub block_ids { my ($body) = @_; my $b = eval { $text->decode($body) }; return () unless ref $b eq \"HASH\" && is_num1($b->{v}) && ref $b->{answered} eq \"ARRAY\" && ref $b->{dismissed} eq \"ARRAY\";",
+  "sub is_num { my ($v, $n) = @_; return 0 if !defined $v || ref $v; my $f = B::svref_2object(\\$v)->FLAGS; return ($f & (B::SVf_IOK() | B::SVf_NOK())) && !($f & B::SVf_POK()) && $v == $n }",
+  "sub block_ids { my ($body) = @_; my $b = eval { $text->decode($body) }; return map { ref $_ eq \"HASH\" ? map { ids($_) } keys %$_ : () } ($b->{answered}, $b->{dismissed}) if ref $b eq \"HASH\" && is_num($b->{v}, 2); return () unless ref $b eq \"HASH\" && is_num($b->{v}, 1) && ref $b->{answered} eq \"ARRAY\" && ref $b->{dismissed} eq \"ARRAY\";",
   "  return map { defined $_ && !ref $_ && !JSON::PP::is_bool($_) && B::svref_2object(\\$_)->FLAGS & B::SVf_POK() ? ids($_) : () } ((map { ref $_ eq \"HASH\" ? $_->{id} : undef } @{$b->{answered}}), @{$b->{dismissed}}) }",
   "sub of_item_text { my ($t) = @_; my @l = split /\\n/, $t, -1; @l = (\"\") unless @l; my ($first, $last) = ($l[0], $l[-1]);",
   "  if (starts($first, $START)) { return @l > 1 && $last =~ /^New ids continue from q([1-9][0-9]{0,8})\\.\\z/ ? hi($1 - 1) : 0 }",
@@ -1603,13 +1606,27 @@ const BLOCK_KEYS = 200
  * together, at most 200). The block escapes `<`, `>` and `&`, so neither its
  * own closing tag nor a reminder's tag occurs inside it, and it is one line;
  * a prose line above it that quotes a tag is no block. A line that is not
- * one names nothing.
+ * one names nothing. The short block, version 2, is read as well, though
+ * nothing writes it yet: `read_block` in `sminos_sheet_step.py` says its shape
+ * and what must hold before a writer may use it.
  */
 export function blocksOf(text: string): Block[] {
   return blockLines(text).map(({ block }) => block)
 }
 
-/** Each block line of `text`, read, with its answered entries as they stand. */
+const isId = (id: string) => /^q[1-9][0-9]{0,8}$/.test(id)
+
+/** A version 2 block, whose answers' words are in the prose alone, or undefined where it is not of that shape. */
+function shortBlock(block: Record<string, unknown>): Block | undefined {
+  const { answered = {}, dismissed = {} } = block
+  if (!isRecord(answered) || !isRecord(dismissed) || Array.isArray(answered) || Array.isArray(dismissed)) return undefined
+  const held = [...Object.entries(answered), ...Object.entries(dismissed)]
+  const keys = held.map(([, key]) => key).filter((key): key is string => typeof key === 'string')
+  if (keys.length !== held.length || keys.length === 0 || keys.length > BLOCK_KEYS || !held.every(([id]) => isId(id))) return undefined
+  return { keys, answered: Object.keys(answered), dismissed: Object.keys(dismissed), more: block.more === true }
+}
+
+/** Each block line of `text`, read, with its answered entries as they stand (none for a version 2 block). */
 function blockLines(text: string): { block: Block; entries: Record<string, unknown>[] }[] {
   const out: { block: Block; entries: Record<string, unknown>[] }[] = []
   for (const line of text.split('\n')) {
@@ -1617,6 +1634,11 @@ function blockLines(text: string): { block: Block; entries: Record<string, unkno
     if (match === null) continue
     try {
       const block: unknown = JSON.parse(match[1] as string)
+      if (isRecord(block) && block.v === 2) {
+        const short = shortBlock(block)
+        if (short !== undefined) out.push({ block: short, entries: [] })
+        continue
+      }
       if (!isRecord(block) || block.v !== 1 || !Array.isArray(block.keys) || !Array.isArray(block.answered) || !Array.isArray(block.dismissed)) continue
       const keys = block.keys.filter((key): key is string => typeof key === 'string')
       const entries = block.answered.filter((a): a is Record<string, unknown> => isRecord(a) && typeof a.id === 'string')
@@ -1720,7 +1742,9 @@ const LANDED_SEARCH = [
   'sub texts { my ($c) = @_; return ($c) if defined $c && !ref $c; return () unless ref $c eq "ARRAY";',
   '  return map { ref $_ ne "HASH" ? () : ($_->{type} // "") eq "text" && defined $_->{text} && !ref $_->{text} ? ($_->{text}) : ($_->{type} // "") eq "tool_result" ? texts($_->{content}) : () } @$c }',
   'sub keys_of { my @keys; for my $t (@_) { for my $l (split /\\n/, $t) { $l =~ s/\\r$//; next unless $l =~ /^<sheet-delivery>(.*)<\\/sheet-delivery>$/;',
-  '  my $b = eval { $text->decode($1) }; next unless ref $b eq "HASH" && defined $b->{v} && !ref $b->{v} && $b->{v} eq "1" && ref $b->{keys} eq "ARRAY" && ref $b->{answered} eq "ARRAY" && ref $b->{dismissed} eq "ARRAY";',
+  '  my $b = eval { $text->decode($1) }; if (ref $b eq "HASH" && defined $b->{v} && !ref $b->{v} && $b->{v} eq "2") { my @h = map { exists $b->{$_} ? ($b->{$_}) : () } qw(answered dismissed); next if grep { ref $_ ne "HASH" } @h;',
+  '    my @i = map { my $h = $_; map { [$_, $h->{$_}] } sort keys %$h } @h; push @keys, map { $_->[1] } @i if @i >= 1 && @i <= 200 && !grep { $_->[0] !~ /^q[1-9][0-9]{0,8}\\z/ || !defined $_->[1] || ref $_->[1] } @i; next }',
+  '  next unless ref $b eq "HASH" && defined $b->{v} && !ref $b->{v} && $b->{v} eq "1" && ref $b->{keys} eq "ARRAY" && ref $b->{answered} eq "ARRAY" && ref $b->{dismissed} eq "ARRAY";',
   '  my @k = grep { defined $_ && !ref $_ } @{$b->{keys}}; my $n = (grep { ref $_ eq "HASH" && defined $_->{id} && !ref $_->{id} } @{$b->{answered}}) + (grep { defined $_ && !ref $_ } @{$b->{dismissed}});',
   '  next unless @k == @{$b->{keys}} && @k >= 1 && @k <= 200 && @k == $n; push @keys, @k } } return @keys }',
   'my $whole = 0; while (1) { if (defined $end) { my $at = tell($fh); if ($at == $end) { $whole = 1; last } exit 2 if $at > $end } my $line = <$fh>; last unless defined $line; next if index($line, "<sheet-delivery>") < 0; my $row = eval { $json->decode($line) }; next unless ref $row eq "HASH"; my ($kind, @t); my $type = $row->{type} // "";',
@@ -2030,8 +2054,35 @@ export function surfaceOf(files: readonly { file: string; text: string }[], now:
   return alive.find((a) => (a.projects === undefined ? !remote : reaches(a.projects, facts)))?.surface ?? null
 }
 
-/** What a delivery's block says of a question: answered at a revision with places and a text, or dismissed. */
-export type Delivered = { how: 'answered'; revision: number; picks: number[]; text: string } | { how: 'dismissed' }
+/** What a delivery says of a question: answered at a revision with places and a text (`labels` for the places where the block holds none), or dismissed. */
+export type Delivered = { how: 'answered'; revision: number; picks: number[]; labels?: string; text: string } | { how: 'dismissed' }
+
+/** An answer's line up to its body (I7): its id, who asked and the times where they are said, and the question, a JSON string. */
+const ANSWER_HEAD =
+  /^(q[1-9][0-9]{0,8})(?: \(from the subagent [^\n]{0,410}?, [^\s,()]+, which (?:has ended|could not be sent it)\))?(?: \(asked [^()\n]*, answered [^()\n]*, while this session was stopped\))? "(?:[^"\\\n]|\\.)*" → /gm
+/** What ends an answer's body: its images' lines, and before them its text, inline or by its file. */
+const IMAGE_LINES = /(?:\n\[Image source: [^\n]*\])+$/
+const BODY_TEXT = /(?:^|\. )[tT]heir text(?:, [0-9,]+ characters, is in [^\n]+ and begins)?: ("(?:[^"\\\n]|\\.)*")$/
+
+/** What the prose of an envelope whose block is version 2 says each question in `ids` was answered with, for drawing only. */
+function answersIn(text: string, ids: readonly string[]): Map<string, Delivered> {
+  const prose = text.slice(0, text.lastIndexOf('\n<sheet-delivery>')).replace(/\nDismissed: q[0-9, q]*\.$/, '')
+  const heads = [...prose.matchAll(ANSWER_HEAD)].filter((head, i, all) => ids.includes(head[1] as string) && all.findIndex((other) => other[1] === head[1]) === i)
+  return new Map(
+    heads.map((head, i) => {
+      const body = prose.slice(head.index + head[0].length, heads[i + 1]?.index ?? prose.length).replace(/\n$/, '').replace(IMAGE_LINES, '')
+      const said = BODY_TEXT.exec(body)
+      const labels = said === null ? body.replace(/\.$/, '') : body.slice(0, said.index)
+      let words = ''
+      try {
+        words = said === null ? '' : (JSON.parse(said[1] as string) as string)
+      } catch {
+        // Not a string the envelope wrote: the labels stand alone.
+      }
+      return [head[1] as string, { how: 'answered', revision: 1, picks: [], labels, text: words }]
+    }),
+  )
+}
 
 /** The outcomes the blocks of `texts` deliver, by question id (a later block's over an earlier one's). */
 export function deliveredIn(texts: readonly string[]): Map<string, Delivered> {
@@ -2047,6 +2098,7 @@ export function deliveredIn(texts: readonly string[]): Map<string, Delivered> {
           text: typeof entry.text === 'string' ? entry.text : '',
         })
       }
+      if (entries.length === 0 && block.answered.length > 0) answersIn(text, block.answered).forEach((outcome, id) => out.set(id, outcome))
       block.dismissed.forEach((id) => out.set(id, { how: 'dismissed' }))
     }
   }
@@ -2135,8 +2187,8 @@ export function rowLines(input: SheetInput, parsed: Parsed, facts: RowFacts): st
     if (delivered.how === 'dismissed') return `${name} · Dismissed`
     if (delivered.revision > revision) return `${name} · Revised below`
     if (delivered.revision < revision) return open
-    const labels = delivered.picks.map((place) => entry?.options?.[place - 1]?.label ?? `option ${place}`)
-    return `${name} → ${labels.length > 0 ? receiptText(labels.join(', ')) : receiptText([...delivered.text].slice(0, 80).join(''))}`
+    const labels = delivered.labels ?? delivered.picks.map((place) => entry?.options?.[place - 1]?.label ?? `option ${place}`).join(', ')
+    return `${name} → ${labels !== '' ? receiptText(labels) : receiptText([...delivered.text].slice(0, 80).join(''))}`
   })
   return [...lines, ...parsed.withdrew.map((id) => `${id} · Withdrawn`)].map(terminalText)
 }

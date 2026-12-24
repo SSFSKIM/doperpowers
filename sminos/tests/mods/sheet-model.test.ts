@@ -821,6 +821,17 @@ describe('the block (I7) and the rows that land one (I9)', () => {
     expect(blocksOf(block(['a', 'b'], ['q1'], ['q2']))).toEqual([{ keys: ['a', 'b'], answered: ['q1'], dismissed: ['q2'], more: false }])
   })
 
+  test('a short block (version 2), which nothing writes yet, names its keys and ids; one not of its shape names nothing', async () => {
+    const short = (value: unknown) => `<sheet-delivery>${JSON.stringify(value)}</sheet-delivery>`
+    expect(blocksOf(short({ v: 2, answered: { q7: 'a', q8: 'b' }, dismissed: { q9: 'c' }, more: true }))).toEqual([{ keys: ['a', 'b', 'c'], answered: ['q7', 'q8'], dismissed: ['q9'], more: true }])
+    expect(blocksOf(short({ v: 2, dismissed: { q9: 'c' } }))).toEqual([{ keys: ['c'], answered: [], dismissed: ['q9'], more: false }])
+    const many = Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`q${i + 1}`, `k${i}`]))
+    for (const bad of [{ v: 2 }, { v: 2, answered: ['a'] }, { v: 2, answered: { q1: 1 } }, { v: 2, answered: { x: 'a' } }, { v: 2, answered: null, dismissed: { q9: 'c' } }, { v: 2, answered: many }]) {
+      expect(blocksOf(short(bad))).toEqual([])
+    }
+    expect(floorOfSheetText(`[sheet v1] The human answered questions on your sheet.\nq42 "Q?" → Yes.\n${short({ v: 2, answered: { q42: 'a' } })}`)).toBe(42)
+  })
+
   test("the rows of the routes' kinds: a context of tool.call or prompt.submit, this plugin's prompt; of the main conversation only", async () => {
     expect(isRouteRow({ door: 'hook-context', origin: { kind: 'plugin', event: 'tool.call' } })).toBe(true)
     expect(isRouteRow({ door: 'hook-context', origin: { kind: 'plugin', event: 'prompt.submit' } })).toBe(true)
@@ -1020,6 +1031,31 @@ describe("the terminal's drawing (M5, §8.3)", () => {
     // The line: a registration that stops naming the project gives none, and the line names the command.
     expect(bandLine({ open: 1, owed: 0 }, surfaceOf([cards(['p1'])], now, true, reached), S)).toBe(`1 open question · ${CARDS.url}/s/${S}`)
     expect(bandLine({ open: 1, owed: 0 }, surfaceOf([cards([])], now, true, reached), S)).toBe('1 open question · the page is unreachable: sminos sheet show 5eed0000')
+  })
+
+  test("a short block's receipts come from the prose: labels as picked, the text inline or by its file, images passed over", async () => {
+    const envelope = [
+      '[sheet v1] The human answered questions on your sheet.',
+      'q7 "Auth → which?" → OAuth, Passkeys. Their text: "only on \\"mobile\\""',
+      '[Image source: /s/a.png]',
+      'q8 (asked 2026-11-23 14:02, answered 2026-11-23 16:40, while this session was stopped) "Empty?" → their text: "Nothing waiting."',
+      'q10 "Long?" → Yes. Their text, 20,000 characters, is in /s/t.txt and begins: "abc…"',
+      'q12 (from the subagent reviewer, a1b2c3, which has ended) "Ship?" → Yes.',
+      'Dismissed: q9, q11.',
+      '<sheet-delivery>{"v":2,"answered":{"q7":"k1","q8":"k2","q10":"k3","q12":"k4"},"dismissed":{"q9":"k5","q11":"k6"}}</sheet-delivery>',
+    ].join('\n')
+    const found = deliveredIn([envelope])
+    const answered = (labels: string, text: string) => ({ how: 'answered', revision: 1, picks: [], labels, text })
+    expect(Object.fromEntries(found)).toEqual({
+      q7: answered('OAuth, Passkeys', 'only on "mobile"'),
+      q8: answered('', 'Nothing waiting.'),
+      q10: answered('Yes', 'abc…'),
+      q12: answered('Yes', ''),
+      q9: { how: 'dismissed' },
+      q11: { how: 'dismissed' },
+    })
+    const row = (id: string) => rowLines({ ask: [{ question: 'Q?' }] }, parseResult(`Added ${id}.`)!, { delivered: found })
+    expect([row('q7'), row('q8'), row('q9')].flat()).toEqual(['q7 → OAuth, Passkeys', 'q8 → Nothing waiting.', 'q9 · Dismissed'])
   })
 
   test("a delivery's block read for receipts: each answered entry's revision, places and text; the dismissed ids", async () => {

@@ -47,6 +47,13 @@ for (const dir of examples) {
     failures.push(`${name}: not read as a sheet answer`)
     continue
   }
+  // The same envelope with the short block (version 2), its words in the prose alone, draws the same.
+  const short = text.replace(/<sheet-delivery>(.*)<\/sheet-delivery>$/, (_, json: string) => {
+    const { answered, dismissed, keys } = JSON.parse(json) as Block & { keys: string[] }
+    const held = [...answered.map((a) => a.id), ...dismissed].map((id, i) => [id, keys[i]] as const)
+    return `<sheet-delivery>${JSON.stringify({ v: 2, answered: Object.fromEntries(held.slice(0, answered.length)), dismissed: Object.fromEntries(held.slice(answered.length)) })}</sheet-delivery>`
+  })
+  if (sheetAnswerLine(short) !== line) failures.push(`${name}: with a short block reads ${JSON.stringify(sheetAnswerLine(short)?.slice(0, 300))}, expected ${JSON.stringify(line.slice(0, 300))}`)
   const block = JSON.parse(/<sheet-delivery>(.*)<\/sheet-delivery>$/.exec(text)?.[1] ?? '{}') as Block
   const sheets = join(dir, 'input', 'sheet')
   const session = readdirSync(sheets).find((entry) => !entry.startsWith('.')) ?? ''

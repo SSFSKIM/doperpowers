@@ -298,6 +298,34 @@ class Envelopes(unittest.TestCase):
                     self.assertEqual(a["text"], o["text"][:500] if a["cut"] else o["text"])
                     self.assertTrue(a["file"] or not a["cut"])
 
+    @staticmethod
+    def shortened(text):
+        """An envelope with its block as version 2 writes it: ids and keys, the words left to the prose."""
+        prose, line = text.rsplit("\n", 1)
+        b = step_module.read_block(line)
+        n = len(b["answered"])
+        short = {"v": 2, "answered": dict(zip([a["id"] for a in b["answered"]], b["keys"][:n])),
+                 "dismissed": dict(zip(b["dismissed"], b["keys"][n:])), "more": b.get("more")}
+        return prose + "\n" + step_module.block({k: v for k, v in short.items() if v})
+
+    def test_a_short_block_reads_the_same_words_from_the_prose(self):
+        """Version 2, which nothing writes yet: every published envelope says the same with it, places aside."""
+        for path in sorted(glob.glob(os.path.join(SET, "examples", "**", "envelope.txt"), recursive=True)):
+            with self.subTest(path=path):
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+                want, got = step_module.read_envelope(text), step_module.read_envelope(self.shortened(text))
+                if want is None:
+                    self.assertIsNone(got)
+                    continue
+                self.assertLess(len(self.shortened(text)), len(text))
+                self.assertEqual((got["keys"], got["dismissed"]), (want["keys"], want["dismissed"]))
+                self.assertEqual([{**a, "picks": None, "file": a["file"] if a["cut"] else None} for a in want["answered"]],
+                                 got["answered"])
+        for bad in ('{"v":2}', '{"v":2,"answered":["q1"]}', '{"v":2,"answered":{"x1":"key-00001"}}',
+                    '{"v":2,"answered":{"q1":7}}', '{"v":2,"answered":null,"dismissed":{"q1":"key-00001"}}'):
+            self.assertIsNone(step_module.read_block("<sheet-delivery>" + bad + "</sheet-delivery>"), bad)
+
     def test_each_published_result_reads_back(self):
         for c in load(os.path.join(SET, "grammar", "result.examples.json")):
             with self.subTest(c["result"][:60]):
@@ -321,6 +349,10 @@ class Envelopes(unittest.TestCase):
                     self.assertEqual([(a["id"], a["picks"], a["text"]) for a in got],
                                      [("q1", [1], note), ("q2", [], "red")])
                     self.assertEqual(got[0]["labels"], label if n == 0 else None)
+                    # A short block has nothing to fall back on: it says so, and never takes the label for the person.
+                    short = step_module.read_envelope(self.shortened(env["text"]))["answered"]
+                    self.assertEqual([(a["labels"], a["text"]) for a in short],
+                                     [(label, note), ("", "red")] if n == 0 else [(None, None)] * 2)
 
     def test_what_is_no_envelope(self):
         with open(os.path.join(SET, "examples", "terminal", "envelope.txt"), encoding="utf-8") as f:

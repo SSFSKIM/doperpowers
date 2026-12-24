@@ -457,7 +457,7 @@ class Classifier:
             lines = []
             for a in got["answered"]:
                 said = []
-                if a["picks"]:
+                if a["picks"] or a["labels"]:
                     said.append("picked " + (_quoted(a["labels"]) if a["labels"] is not None else
                                              "option " + ", ".join(map(str, a["picks"]))))
                 if a["text"]:
@@ -465,7 +465,8 @@ class Classifier:
                         " (only its beginning%s)" % ("; whole in " + a["file"] if a["file"] else "") if a["cut"] else ""))
                 if a["images"]:
                     said.append("%d image%s" % (a["images"], "" if a["images"] == 1 else "s"))
-                lines.append("%s → %s" % (self._named(a["id"], a["question"]), "; ".join(said) or "answered with nothing"))
+                lines.append("%s → %s" % (self._named(a["id"], a["question"]), "; ".join(said) or (
+                    "answered" if a["text"] is None else "answered with nothing")))
             lines += ["%s → dismissed, no answer will come" % self._named(i) for i in got["dismissed"]]
             self._add(0, ts, "answered", "\n".join(lines), source="async")
 

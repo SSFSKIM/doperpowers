@@ -403,7 +403,10 @@ const ASK_DELIVERY = /^(?:The (?:sminos|doperpowers) plugin sent a message:\s*)?
  * `<sheet-delivery>{…}</sheet-delivery>`, which names each answer's id,
  * picks (by place), text (its first 500 characters, `textCut` past them, and
  * `textFile` where it was filed) and images, and the dismissed. The labels
- * picked are in the prose alone.
+ * picked are in the prose alone. The short block, version 2
+ * (`{"v":2,"answered":{"q7":"<key>"},"dismissed":{"q9":"<key>"}}`, an empty
+ * member left out), names the questions alone, and every word is read from the
+ * prose; no sminos writes it yet.
  */
 const SHEET_PLUGIN = 'sminos'
 const SHEET_FRAME = `The ${SHEET_PLUGIN} plugin sent a message:\n`
@@ -442,14 +445,32 @@ const SHEET_JSON_STRING = /^"(?:[^"\\\n]|\\.)*"$/
 
 type SheetAnswer = { id: string; picks: number[]; text: string; textCut?: boolean; textFile?: string; images: string[] }
 
+/** What ends an answer's line: its images' lines, and before them its text, inline or by its file. */
+const SHEET_IMAGES = /(?:\n\[Image source: [^\n]*\])+$/
+const SHEET_SAID = /(?:^|\. )[tT]heir text(, [0-9,]+ characters, is in [^\n]+ and begins)?: ("(?:[^"\\\n]|\\.)*")$/
+/** How much of a text version 1's block holds, and so how much of one read from the prose is shown. */
+const SHEET_TEXT = 500
+
 const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string')
 
-/** The block's answers and dismissals, or undefined where it is not one of version 1. */
-function sheetBlock(json: string): { answered: SheetAnswer[]; dismissed: string[] } | undefined {
+/** The ids a member of a version 2 block names, or undefined where it is no map of ids to keys. */
+function idsOf(member: unknown): string[] | undefined {
+  if (member === undefined) return []
+  if (typeof member !== 'object' || member === null || Array.isArray(member)) return undefined
+  return Object.entries(member).every(([id, key]) => SHEET_ID.test(id) && typeof key === 'string') ? Object.keys(member) : undefined
+}
+
+/** The block's answers and dismissals, or undefined where it is of neither version; `isShort` where the words are in the prose alone. */
+function sheetBlock(json: string): { answered: SheetAnswer[]; dismissed: string[]; isShort?: true } | undefined {
   try {
     const block: unknown = JSON.parse(json)
     if (typeof block !== 'object' || block === null) return undefined
     const { v, answered, dismissed } = block as { v?: unknown; answered?: unknown; dismissed?: unknown }
+    if (v === 2) {
+      const [ids, gone] = [idsOf(answered), idsOf(dismissed)]
+      if (ids === undefined || gone === undefined || ids.length + gone.length === 0) return undefined
+      return { answered: ids.map((id) => ({ id, picks: [], text: '', images: [] })), dismissed: gone, isShort: true }
+    }
     if (v !== 1 || !Array.isArray(answered) || !isStrings(dismissed) || !dismissed.every((id) => SHEET_ID.test(id))) return undefined
     const isAnswer = (a: unknown): a is SheetAnswer => {
       const { id, picks, text, textFile, images } = (typeof a === 'object' && a !== null ? a : {}) as Partial<Record<keyof SheetAnswer, unknown>>
@@ -564,6 +585,27 @@ function labelsOf(line: string, answer: SheetAnswer): string | undefined {
   return undefined
 }
 
+/** What an answer's prose line (`line` from its id on) says where the block holds none of it: the labels, the text, whether it was cut, and how many images. */
+function saidIn(line: string): { labels: string; text: string; isCut: boolean; images: number } {
+  const head = answerHead(line, 0)
+  if (head === undefined) return { labels: '', text: '', isCut: false, images: 0 }
+  const whole = line.slice(head).replace(/\n$/, '')
+  const pictures = SHEET_IMAGES.exec(whole)?.[0] ?? ''
+  const body = whole.slice(0, whole.length - pictures.length)
+  const images = pictures.split('\n').length - 1
+  const said = SHEET_SAID.exec(body)
+  if (said === null) return { labels: body.replace(/\.$/, ''), text: '', isCut: false, images }
+  const isFiled = said[1] !== undefined
+  let text = ''
+  try {
+    text = JSON.parse(said[2] as string) as string
+  } catch {
+    // Not the text the envelope wrote: the labels stand alone.
+  }
+  const chars = Array.from(isFiled ? text.replace(/…$/, '') : text)
+  return { labels: body.slice(0, said.index), text: chars.slice(0, SHEET_TEXT).join(''), isCut: isFiled || chars.length > SHEET_TEXT, images }
+}
+
 /**
  * Where the envelope's head line stands in `own` (the text sent, its block
  * at `at`): at its start, or past the sheet's own items above it, the first
@@ -623,18 +665,19 @@ export function sheetAnswerLine(text: string): string | undefined {
     const start = starts[i] ?? -1
     const next = starts.slice(i + 1).find((later) => later >= 0)
     let line = start < 0 ? '' : prose.slice(start, next === undefined ? prose.length : next - 1)
+    const said = block.isShort === true ? saidIn(line) : undefined
     for (const image of [...answer.images].reverse()) {
       const imageLine = `\n[Image source: ${image}]`
       if (line.endsWith(imageLine)) line = line.slice(0, -imageLine.length)
     }
-    const labels = answer.picks.length === 0 ? '' : (labelsOf(line, answer) ?? answer.picks.map((place) => `option ${place}`).join(', '))
-    const count = answer.images.length
+    const labels = said !== undefined ? said.labels : answer.picks.length === 0 ? '' : (labelsOf(line, answer) ?? answer.picks.map((place) => `option ${place}`).join(', '))
+    const count = said?.images ?? answer.images.length
     return {
       id: answer.id,
       question: start < 0 ? undefined : questionOf(line),
       labels: oneLine(labels),
-      note: Array.from(oneLine(answer.text)),
-      isCut: answer.textCut === true,
+      note: Array.from(oneLine(said?.text ?? answer.text)),
+      isCut: said?.isCut ?? answer.textCut === true,
       images: count === 0 ? '' : `${count} image${count === 1 ? '' : 's'}`,
     }
   })

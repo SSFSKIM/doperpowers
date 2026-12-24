@@ -290,6 +290,10 @@ const envelopeOf = (ids: string[], dismissed: string[] = []) => \`[sheet v1] The
 const ended = '[sheet v1] The subagent r (a1) ended with questions still open on your sheet: q4 "S?". Their answers will come to you; withdraw what you no longer need.'
 const forms = [
   envelopeOf(['q9'], ['q11']),
+  // The short block, version 2, and two not of its shape.
+  '[sheet v1] The human answered questions on your sheet.\nq13 "x" → Yes.\n<sheet-delivery>{"v":2,"answered":{"q13":"k1"},"dismissed":{"q14":"k2"}}</sheet-delivery>',
+  '[sheet v1] The human answered questions on your sheet.\nq15 "x" → Yes.\n<sheet-delivery>{"v":"2","answered":{"q15":"k1"}}</sheet-delivery>',
+  '[sheet v1] The human answered questions on your sheet.\nq16 "x" → Yes.\n<sheet-delivery>{"v":2,"answered":["q16"]}</sheet-delivery>',
   '[sheet v1] Your question sheet, after a resume.\nOpen: q3 (revision 1) "a"\nNew ids continue from q12.',
   '[sheet v1] This conversation is a copy: its question sheet starts empty. Questions asked before the copy belong to the conversation it was copied from, and their answers will not come here; ask again what you still need. New ids start at q30.',
   "[sheet v1] The question sheet's record was not found, so the sheet starts empty; questions asked earlier are no longer open. New ids start at q8.",
@@ -464,6 +468,12 @@ check("given the start's complete \`before\`, the search prints those keys alone
 const cut = evidence.slice(0, 4096)
 check('an output cut short still holds the newest rows', searchedKeys(cut.split('\n').slice(0, -1)).slice(0, 2).join() === 'recent-1,old-0', cut.slice(0, 120))
 check('the evidence is compact: a small part of what it searched', evidence.length < bigSize / 10, [evidence.length, bigSize])
+// The short block, version 2, lands its keys as the module reads them; one not of its shape names nothing.
+const shortRows = ['{"v":2,"answered":{"q1":"short-01"},"dismissed":{"q2":"short-02"}}', '{"v":2,"dismissed":{"q3":"short-03"}}', '{"v":2,"answered":["short-04"]}', '{"v":2,"answered":{"x":"short-05"}}', '{"v":2,"answered":{"q1":{"a":"short-06"}}}', '{"v":2,"answered":null,"dismissed":{"q1":"short-07"}}', '{"v":2}']
+  .map((body) => \`\${head}\n<sheet-delivery>\${body}</sheet-delivery>\`)
+writeFileSync('$work/short.jsonl', shortRows.map((content) => JSON.stringify({ type: 'attachment', attachment: { type: 'hook_additional_context', content: [content], hookName: 'tool.call' } })).join('\n') + '\n')
+const shortFound = searchedKeys(spawnSync('perl', landedSearchArgs('$work/short.jsonl').slice(1), { encoding: 'utf8' }).stdout.split('\n'))
+check('a short block lands its keys, one not of its shape none, as blocksOf reads them', shortFound.sort().join() === 'short-01,short-02,short-03' && shortRows.flatMap((text) => blocksOf(text).flatMap((b) => b.keys)).sort().join() === shortFound.join(), shortFound)
 check('a transcript with no envelope exits 1', spawnSync('perl', landedSearchArgs('$work/none.jsonl').slice(1)).status === 1)
 
 // A fresh answer after two hundred owed across a stop that fill an envelope: the composer packs it first, so the
