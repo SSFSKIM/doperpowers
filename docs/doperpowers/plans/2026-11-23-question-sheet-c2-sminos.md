@@ -325,7 +325,7 @@ I2 to I9 give the shapes these tables name.
 | actor | process | what it may change |
 |---|---|---|
 | the mod | the session's engine process (one per session; U8 for two) | nothing in a record: it orders steps, holds the view, the flights and the turn's state in memory, and writes a step's large input to the staging (I1) |
-| a step | `sminos sheet step`, started by the mod, short-lived | `state.json`, `refs/`, `texts/`; it empties the staging |
+| a step | `sminos sheet step`, started by the mod, short-lived | `state.json`, `refs/`, `texts/`, and since C9 `videos/` and C11 `closed/`; it empties the staging |
 | the door | `sminos sheet put`, started by a surface or by the command's `answer`, `dismiss`, `retract`; any number at once | `inbox.jsonl`, by appending |
 | the log's projection | `sminos sheet log`, started by the mod, by the Stop hook's `sminos record`, by removal | the project's log; in `state.json` only `log`, which it shortens |
 | a surface | the page's server, MAWS, the command line | `uploads/` (before the door names a file), its own registration |
@@ -578,7 +578,8 @@ Paths are from the repository's root. `S/` is
 ### I1 · Files
 
     $SMINOS_HOME/sheet/
-      <session>/              the record (composite §3): state.json, inbox.jsonl, refs/, uploads/, texts/
+      <session>/              the record (composite §3): state.json, inbox.jsonl, refs/, uploads/, texts/, and since
+                              C10 press.jsonl, C9 videos/, C11 closed/
       <session>.lock          the record's lock: an empty file, flock'd exclusively; never removed
       .staging/<session>/     what the mod hands a step: <callId>/call.json, entry-<n>.json, ref-<n>-<m>; start-<nonce>/ask-<n>.json
       surfaces/<name>.json    a surface's registration (X4)

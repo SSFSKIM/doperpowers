@@ -1,0 +1,18 @@
+{
+ "at": "2026-11-23T10:00:00.000Z",
+ "how": "dismissed",
+ "id": "q3",
+ "question": {
+  "askedAt": "2026-11-23T09:03:00.000Z",
+  "asker": "main",
+  "callId": "toolu_01Empt0003",
+  "header": "Empty state",
+  "id": "q3",
+  "multiSelect": false,
+  "options": [],
+  "question": "What should the empty state say?",
+  "references": [],
+  "revision": 1
+ },
+ "v": 1
+}

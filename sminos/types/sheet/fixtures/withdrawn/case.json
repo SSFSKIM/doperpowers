@@ -1,0 +1,21 @@
+{
+ "covers": "a call, given inline, withdraws a subagent's question at revision 2 that has references and recordings: closed/q2.json is the question whole, its recordings named and their files under videos/ gone. The record holds, before, what a step that died before its replace left: a closed/q1.json and a closed/q2.json of answers taken back since. q2's is written over; q1 is still open, so its file stays and no reader shows it",
+ "event": {
+  "acked": [],
+  "call": {
+   "asker": "main",
+   "callId": "toolu_01Wdrw0046",
+   "entries": [],
+   "withdraw": [
+    "q2"
+   ]
+  },
+  "event": "call",
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "withdrawn",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000046",
+ "verdicts": {}
+}

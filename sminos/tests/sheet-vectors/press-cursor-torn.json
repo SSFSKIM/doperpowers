@@ -1,5 +1,36 @@
 {
  "after": {
+  "sheet/5eed0000-0000-4000-8000-000000000c16/closed/q1.json": {
+   "at": "2026-11-24T10:00:00.000Z",
+   "how": "dismissed",
+   "id": "q1",
+   "question": {
+    "askedAt": "2026-11-23T09:01:00.000Z",
+    "asker": "main",
+    "callId": "toolu_01Auth0001",
+    "header": "Auth method",
+    "id": "q1",
+    "multiSelect": false,
+    "options": [
+     {
+      "description": "The provider's flow; nothing stored here.",
+      "label": "OAuth",
+      "recommended": true
+     },
+     {
+      "description": "WebAuthn; needs a fallback on old devices.",
+      "label": "Passkeys"
+     },
+     {
+      "label": "Magic link"
+     }
+    ],
+    "question": "Which auth method should the login use?",
+    "references": [],
+    "revision": 1
+   },
+   "v": 1
+  },
   "sheet/5eed0000-0000-4000-8000-000000000c16/inbox.jsonl": "",
   "sheet/5eed0000-0000-4000-8000-000000000c16/press.jsonl": "{\"v\":1,\"key\":\"desk-c115d001\",\"kind\":\"dismiss\",\"id\":\"q1\",\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q1\",\"revision\":1,\"digest\":\"d99135df7df80d949146ae868cf2862fffd47290e4906efbbc5c4afac653bbbd\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n{\"v\":1,\"key\":\"desk-c116d009\",\"kind\":\"dis",
   "sheet/5eed0000-0000-4000-8000-000000000c16/state.json": {

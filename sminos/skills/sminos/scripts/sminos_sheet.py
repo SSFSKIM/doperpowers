@@ -58,6 +58,10 @@ record. `RECORD_KINDS` holds `videos` to a directory. `show` names a video and p
 reach the step as videos, and under which decisions, is the module's (hooks/mods/sheet.tsx, `videoOf`): one Read
 refused as a file it cannot read, shown to be Read's own refusal, on an engine build the plugin lists, inside the
 session's launch folder or a directory its settings add; a settings PreToolUse hook on Read guards none.
+
+A closed question (C11): the step that closes one writes `closed/<id>.json` before its replace, the question whole with
+its answer (sminos_sheet_step.close). It is for a surface that shows a session's previous questions; nothing in this
+module reads or removes it, and it goes with the record's directory.
 """
 
 import base64
@@ -100,7 +104,7 @@ FIELDS = ("v", "key", "kind", "id", "revision", "picks", "text", "images", "targ
 # A press's line (§W2): today's fields with `press` and `bound`, in the order the door writes them.
 PRESS_FIELDS = FIELDS[:-1] + ("press", "bound", "at")
 PRESS = "press.jsonl"     # a record's press file (§W1)
-SET = 6                   # the published set's version this code knows (MANIFEST.json's `version`; `sheet version`)
+SET = 7                   # the published set's version this code knows (MANIFEST.json's `version`; `sheet version`)
 DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 SAFE_INT = (1 << 53) - 1  # the digest's numbers: 0 to 2^53 - 1, which both languages hold exactly (§W3)
 
@@ -1136,7 +1140,8 @@ def _regular(path):
 RECORD_KINDS = (("inbox.jsonl", stat.S_ISREG, "file"), (PRESS, stat.S_ISREG, "file"),
                 ("state.json", stat.S_ISREG, "file"),
                 ("refs", stat.S_ISDIR, "directory"), ("texts", stat.S_ISDIR, "directory"),
-                ("uploads", stat.S_ISDIR, "directory"), ("videos", stat.S_ISDIR, "directory"))
+                ("uploads", stat.S_ISDIR, "directory"), ("videos", stat.S_ISDIR, "directory"),
+                ("closed", stat.S_ISDIR, "directory"))
 
 
 def record_problem(rec):
@@ -1735,7 +1740,7 @@ def _write_file(rec, rel, data):
 def _holds(path, body):
     """Whether the file at `path` holds `body`, read whole (a body is a few MiB at most): a `refs/` or `texts/`
     file named by its digest is reused only when it is those bytes, since an unclean stop can leave one damaged
-    at its full length."""
+    at its full length; a `closed/` file, named by its question's id, is written over unless it is this closing's."""
     try:
         if os.path.getsize(path) != len(body):
             return False

@@ -1,0 +1,39 @@
+{
+ "answer": {
+  "at": "2026-11-23T09:59:50.000Z",
+  "by": "page",
+  "images": [],
+  "key": "page-1401a002",
+  "picks": [
+   "No"
+  ],
+  "text": "wait for the backup"
+ },
+ "at": "2026-11-23T10:00:00.000Z",
+ "how": "answered",
+ "id": "q2",
+ "question": {
+  "askedAt": "2026-11-23T09:02:00.000Z",
+  "asker": {
+   "agentId": "a1b2c3",
+   "name": "reviewer"
+  },
+  "callId": "toolu_01Ship0002",
+  "header": "Migration",
+  "id": "q2",
+  "multiSelect": false,
+  "options": [
+   {
+    "label": "Yes",
+    "recommended": true
+   },
+   {
+    "label": "No"
+   }
+  ],
+  "question": "Ship the migration today?",
+  "references": [],
+  "revision": 1
+ },
+ "v": 1
+}

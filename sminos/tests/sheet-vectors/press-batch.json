@@ -1,5 +1,98 @@
 {
  "after": {
+  "sheet/5eed0000-0000-4000-8000-000000000c14/closed/q1.json": {
+   "answer": {
+    "at": "2026-11-24T08:00:00.000Z",
+    "by": "desk",
+    "images": [],
+    "key": "desk-c114a001",
+    "picks": [
+     "OAuth"
+    ],
+    "text": ""
+   },
+   "at": "2026-11-24T10:00:00.000Z",
+   "how": "answered",
+   "id": "q1",
+   "question": {
+    "askedAt": "2026-11-23T09:01:00.000Z",
+    "asker": "main",
+    "callId": "toolu_01Auth0001",
+    "header": "Auth method",
+    "id": "q1",
+    "multiSelect": false,
+    "options": [
+     {
+      "description": "The provider's flow; nothing stored here.",
+      "label": "OAuth",
+      "recommended": true
+     },
+     {
+      "description": "WebAuthn; needs a fallback on old devices.",
+      "label": "Passkeys"
+     },
+     {
+      "label": "Magic link"
+     }
+    ],
+    "question": "Which auth method should the login use?",
+    "references": [],
+    "revision": 1
+   },
+   "v": 1
+  },
+  "sheet/5eed0000-0000-4000-8000-000000000c14/closed/q2.json": {
+   "at": "2026-11-24T10:00:00.000Z",
+   "how": "dismissed",
+   "id": "q2",
+   "question": {
+    "askedAt": "2026-11-23T09:02:00.000Z",
+    "asker": "main",
+    "callId": "toolu_01Ship0002",
+    "header": "Migration",
+    "id": "q2",
+    "multiSelect": false,
+    "options": [
+     {
+      "label": "Yes",
+      "recommended": true
+     },
+     {
+      "label": "No"
+     }
+    ],
+    "question": "Ship the migration today?",
+    "references": [],
+    "revision": 1
+   },
+   "v": 1
+  },
+  "sheet/5eed0000-0000-4000-8000-000000000c14/closed/q3.json": {
+   "answer": {
+    "at": "2026-11-24T08:00:00.000Z",
+    "by": "desk",
+    "images": [],
+    "key": "desk-c114a003",
+    "picks": [],
+    "text": "Nothing waiting for you."
+   },
+   "at": "2026-11-24T10:00:00.000Z",
+   "how": "answered",
+   "id": "q3",
+   "question": {
+    "askedAt": "2026-11-23T09:03:00.000Z",
+    "asker": "main",
+    "callId": "toolu_01Empt0003",
+    "header": "Empty state",
+    "id": "q3",
+    "multiSelect": false,
+    "options": [],
+    "question": "What should the empty state say?",
+    "references": [],
+    "revision": 1
+   },
+   "v": 1
+  },
   "sheet/5eed0000-0000-4000-8000-000000000c14/inbox.jsonl": "",
   "sheet/5eed0000-0000-4000-8000-000000000c14/press.jsonl": "{\"v\":1,\"key\":\"desk-c114a001\",\"kind\":\"answer\",\"id\":\"q1\",\"revision\":1,\"picks\":[\"OAuth\"],\"batch\":\"desk-c114b000\",\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q1\",\"revision\":1,\"digest\":\"d99135df7df80d949146ae868cf2862fffd47290e4906efbbc5c4afac653bbbd\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n{\"v\":1,\"key\":\"desk-c114d002\",\"kind\":\"dismiss\",\"id\":\"q2\",\"batch\":\"desk-c114b000\",\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q2\",\"revision\":1,\"digest\":\"e1eaa11e135f2433645aa341375c64981394bc3a70ca38a2e28c466e34073a41\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n{\"v\":1,\"key\":\"desk-c114a003\",\"kind\":\"answer\",\"id\":\"q3\",\"revision\":1,\"text\":\"Nothing waiting for you.\",\"batch\":\"desk-c114b000\",\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q3\",\"revision\":1,\"digest\":\"7d49deeeff5e999ff6c293d188345a4b039ff08256789d2b5223992a42d04140\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n",
   "sheet/5eed0000-0000-4000-8000-000000000c14/state.json": {

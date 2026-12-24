@@ -1645,6 +1645,16 @@ class Sheet(LB.Live):
         said = self.replies(sid, since)
         self.check("note: an answer with a pick and a text; the agent repeats both",
                    "Blue" in said and "only on tuesdays" in said.lower(), repr(said[-300:]))
+        try:
+            with open(os.path.join(self.smh, "sheet", sid, "closed", "q10.json")) as f:
+                kept = json.load(f)
+        except (OSError, ValueError) as e:
+            kept = {"error": repr(e)}
+        q, a = kept.get("question") or {}, kept.get("answer") or {}
+        self.check("note: the record keeps the answered question whole, its options and the answer in it",
+                   kept.get("at") == self.state(sid)["closed"].get("q10", {}).get("at") and q.get("question") == "D10: which colour?"
+                   and [o["label"] for o in q["options"]] == ["Red", "Blue"]
+                   and (a.get("key"), a.get("picks"), a.get("text")) == (keys[0], ["Blue"], "only on tuesdays"), repr(kept))
 
     def case_dismiss(self, name, sid):
         since = len(self.rows(sid))

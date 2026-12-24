@@ -28,7 +28,7 @@ SET = os.path.join(os.path.dirname(HERE), "types", "sheet")
 HOME = "{HOME}"          # stands for $SMINOS_HOME in an envelope (I7)
 PROJECT = "1c0de000-0000-5000-8000-0000000000aa"    # the project every question's `question` event went to
 FILES = {}               # path in the set -> bytes
-VERSION = 6              # MANIFEST.json's `version`: raised by a ruling of the composite's writer (README.md)
+VERSION = 7              # MANIFEST.json's `version`: raised by a ruling of the composite's writer (README.md)
 
 
 # ------------------------------------------------------------------ serialization
@@ -240,6 +240,8 @@ def schema(title, body, defs):
 
 REFERENCE_KINDS = [{"properties": {"kind": {"const": "text"}}, "required": ["startLine", "numLines", "totalLines"]},
                    {"properties": {"kind": {"const": "image"}}, "required": ["mediaType"]}]
+QUESTION_DEFS = {"reference": {**obj(REFERENCE_PROPS, REFERENCE_REQ), "oneOf": REFERENCE_KINDS},
+                 "video": obj(VIDEO_PROPS, VIDEO_REQ), "question": obj(QUESTION_PROPS, QUESTION_REQ)}
 STATE_SCHEMA = schema(
     "state.json: one session's sheet (plan I2). Structure, not the tool input's bounds.",
     obj({
@@ -268,9 +270,22 @@ STATE_SCHEMA = schema(
         "laterVerdicts": {"type": "object", "additionalProperties": LATER_VERDICT}},
         ["v", "session", "seq", "nextId", "inbox", "questions", "pending", "closed", "verdicts", "calls", "log",
          "import"]),
-    {**COMMON_DEFS, "reference": {**obj(REFERENCE_PROPS, REFERENCE_REQ), "oneOf": REFERENCE_KINDS},
-     "question": obj(QUESTION_PROPS, QUESTION_REQ), "outcome": OUTCOME, "closed": CLOSED,
-     "verdict": VERDICT, "video": obj(VIDEO_PROPS, VIDEO_REQ)})
+    {**COMMON_DEFS, **QUESTION_DEFS, "outcome": OUTCOME, "closed": CLOSED, "verdict": VERDICT})
+
+# A closed question kept whole (version 7; the composite's §3, C11): one closed shape for each way it closed, the
+# question the state's own definition.
+KEPT_COMMON = {"v": {"type": "integer", "const": 1}, "id": {"$ref": "#/$defs/id"}, "at": {"$ref": "#/$defs/time"},
+               "question": {"$ref": "#/$defs/question"}}
+KEPT_ANSWER = obj({"key": {"$ref": "#/$defs/key"}, "picks": arr({"type": "string"}), "text": {"type": "string"},
+                   "images": arr(T_UPLOAD), "at": {"$ref": "#/$defs/time"}, "by": T_BY},
+                  ["key", "picks", "text", "images", "at", "by"])
+CLOSED_QUESTION_SCHEMA = schema(
+    "closed/<id>.json: a question as it stood when it closed, with its answer (version 7)",
+    variants(KEPT_COMMON, ["v", "id", "how", "at", "question"], [
+        ({"how": {"type": "string", "const": "answered"}, "answer": KEPT_ANSWER}, ["answer"]),
+        ({"how": {"type": "string", "const": "dismissed"}}, []),
+        ({"how": {"type": "string", "const": "withdrawn"}, "reason": {"type": "string"}}, [])]),
+    {"time": T_TIME, "id": T_ID, "key": T_KEY, "asker": ASKER, "option": OPTION, **QUESTION_DEFS})
 
 LINE_PROPS = {
     "v": {"type": "integer", "const": 1}, "key": {"$ref": "#/$defs/key"},
@@ -484,6 +499,33 @@ def closed_other(qn, how, at, key=None):
     if key is not None:
         c["key"] = key
     return c
+
+
+def whole(qn, short, out=None):
+    """`closed/<id>.json` (version 7): the question as the record held it, how and when it closed (its short form's)
+    and, for an answer, the outcome's own words; its `at` is when the person gave it, a press's the time it was
+    pressed unless that is after the outcome's."""
+    doc = {"v": 1, "id": qn["id"], "how": short["how"], "at": short["at"], "question": qn}
+    if "reason" in short:
+        doc["reason"] = short["reason"]
+    if short["how"] == "answered":
+        pressed = out.get("press", {}).get("at", out["at"])
+        doc["answer"] = {"key": out["key"], "picks": out["picks"], "text": out["text"], "images": out["images"],
+                         "at": min(pressed, out["at"]), "by": out["by"]}
+    return doc
+
+
+def closings(before, after):
+    """The `closed/<id>.json` a step leaves in a record (version 7), {id: document}, by the composite's rule: each
+    question `before` holds open and `after` holds closed is kept whole. A case writes both states out by hand; this
+    much follows from them, and is written for every case alike so none can lack it."""
+    out = {}
+    for id_, short in after["closed"].items():
+        if id_ not in (before or {"closed": {}})["closed"]:
+            qn = next(q for q in before["questions"] if q["id"] == id_)
+            pending = next((o for o in after["pending"] if o["key"] == short.get("key")), None)
+            out[id_] = whole(qn, short, pending)
+    return out
 
 
 def V(verdict, kind, at, **f):
@@ -705,6 +747,7 @@ CASES = []
 def case(name, covers, n, now, event, verdicts, before, after, show_before, show_after, as_=None, earlier=None):
     """One fixture. `before` and `after`: {path under sheet/<session>/: bytes or a document}, or None for a $SMINOS_HOME
     with no record; a path that begins `/` is under the $SMINOS_HOME's sheet/ instead (another record, a pointer).
+    `after` gains what the step's closings leave (`closings`).
     `as_`: the stepping session, where it is not the record's storage session (version 3's `as`). `earlier`: (before,
     after), the models a reader of version 3 computes from each side (version 4's cases, C10's J10)."""
     sess = session(n)
@@ -714,6 +757,8 @@ def case(name, covers, n, now, event, verdicts, before, after, show_before, show
     if as_ is not None:
         c["as"] = as_
     put(base + "case.json", dump(c))
+    kept = closings((before or {}).get("state.json"), after["state.json"])
+    after = {**after, **{"closed/%s.json" % i: doc for i, doc in kept.items()}}
     for side, files in (("before", before), ("after", after)):
         for path, data in sorted((files or {}).items()):
             where = "%s%s/sheet%s" % (base, side, path) if path.startswith("/") else \
@@ -1905,6 +1950,44 @@ video_case("mixed-video", "the acceptance's sheet for a video: mixed's question 
            show(S, 2, [shown(q1), shown(q2, a), shown(q3)], sent=[q_sent(a)]),
            show(S, 3, [shown(q1), shown(q3)], sent=[v_sent(a["key"], "accepted", va)], pending=[out], closed=cl))
 
+# ------------------------------------------------------------------ a closed question kept whole (version 7; C11)
+#
+# Every case above whose step closes a question holds its `closed/<id>.json` in `after/` (`closings`): an answer, a
+# press's answer, a dismissal, the fallback's withdrawal. This one is a call's withdrawal, on a record where a step
+# died after it had written two answered questions' files and before its replace, and the person took both answers
+# back before the next one.
+
+# 46 · withdrawn
+S, NOW = session(46), "2026-11-23T10:00:00.000Z"
+CALL_W = "toolu_01Wdrw0046"
+T0, T1 = "2026-11-23T09:40:00.000Z", "2026-11-23T09:41:00.000Z"
+q1, q2 = q_auth(1), dict(q_login(2, "2026-11-23T09:30:00.000Z", "toolu_01Video0046"), revision=2, asker=REVIEWER)
+a1 = L("page-4601a001", "answer", "page", "2026-11-23T09:39:58.000Z", id="q1", revision=1, picks=["Passkeys"])
+a2 = L("page-4601a002", "answer", "page", "2026-11-23T09:39:58.000Z", id="q2", revision=2, picks=["No"])
+r1 = L("page-4601r003", "retract", "page", "2026-11-23T09:40:30.000Z", target=a1["key"])
+r2 = L("page-4601r004", "retract", "page", "2026-11-23T09:40:31.000Z", target=a2["key"])
+tail = [a1, a2, r1, r2]
+vs = {a1["key"]: V("retracted", "answer", T1, id="q1"), a2["key"]: V("retracted", "answer", T1, id="q2"),
+      r1["key"]: V("retracted", "retract", T1, target=a1["key"]),
+      r2["key"]: V("retracted", "retract", T1, target=a2["key"])}
+LEFT = {"closed/q1.json": whole(q1, closed_answered(q1, a1, T0), answer_out(a1, q1, T0)),
+        "closed/q2.json": whole(q2, closed_answered(q2, a2, T0), answer_out(a2, q2, T0))}
+cl = {"q2": closed_other(q2, "withdrawn", NOW)}
+before = {"state.json": record(S, 5, 3, offset(*tail), [q1, q2], verdicts=vs), "inbox.jsonl": inbox(tail),
+          **LEFT, **LOGIN_BODIES, **LOGIN_FILES}
+after = {"state.json": record(S, 6, 3, offset(*tail), [q1], closed=cl, verdicts=vs, log_next=4,
+                              owed=[owed_closed(3, S, q2, "withdrawn")],
+                              calls=[{"callId": CALL_W, "result": "Withdrew q2.\n" + NO_SURFACE_LINE}]),
+         "inbox.jsonl": inbox(tail), **LEFT, **LOGIN_BODIES}
+sent = [v_sent(k, "retracted", v) for k, v in vs.items()]
+case("withdrawn", "a call, given inline, withdraws a subagent's question at revision 2 that has references and "
+     "recordings: closed/q2.json is the question whole, its recordings named and their files under videos/ gone. The "
+     "record holds, before, what a step that died before its replace left: a closed/q1.json and a closed/q2.json of "
+     "answers taken back since. q2's is written over; q1 is still open, so its file stays and no reader shows it", 46,
+     NOW, {"event": "call", "runner": "terminal", "remote": False, "acked": [],
+           "call": {"callId": CALL_W, "asker": "main", "entries": [], "withdraw": ["q2"]}},
+     {}, before, after, show(S, 5, [shown(q1), shown(q2)], sent=sent), show(S, 6, [shown(q1)], sent=sent, closed=cl))
+
 # ------------------------------------------------------------------ the envelopes (I7), each with its record
 
 EXAMPLES = []
@@ -2514,7 +2597,7 @@ put("digest/vectors.json", escaped(DIGEST_VECTORS))
 
 # ------------------------------------------------------------------ the schemas, the README, the manifest
 
-for name, body in (("state", STATE_SCHEMA), ("inbox-line", INBOX_SCHEMA), ("press-line", PRESS_LINE_SCHEMA),
+for name, body in (("state", STATE_SCHEMA), ("closed-question", CLOSED_QUESTION_SCHEMA), ("inbox-line", INBOX_SCHEMA), ("press-line", PRESS_LINE_SCHEMA),
                    ("show", SHOW_SCHEMA),
                    ("delivery", DELIVERY_SCHEMA), ("surface", SURFACE_SCHEMA), ("surface.v2", SURFACE_V2_SCHEMA),
                    ("tool-input", TOOL_INPUT_SCHEMA)):
@@ -2535,6 +2618,7 @@ ruling of the composite's writer, and raises `version` in `MANIFEST.json`.
 |---|---|
 | `MANIFEST.json` | `{v, version, files: {path: sha256}, digest}`; `digest` is the SHA-256 of the lines `<sha256>  <path>\\n` of every other file, sorted by path |
 | `schema/state.schema.json` | a record's `state.json` (I2): structure, not the tool input's bounds |
+| `schema/closed-question.schema.json` | one `closed/<id>.json` of a record: a question kept whole when it closed (version 7) |
 | `schema/inbox-line.schema.json` | one line of `inbox.jsonl` (I3) |
 | `schema/press-line.schema.json` | one line of a record's `press.jsonl`, a press's line (version 4) |
 | `schema/show.schema.json` | what `sminos sheet show --json` prints (I4) |
@@ -2554,6 +2638,7 @@ ruling of the composite's writer, and raises `version` in `MANIFEST.json`.
 | `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts, as?}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`, and for a moved conversation `sheet/.keepers/<session>` and another session's record beside it), `show.before.json`, `show.after.json`; from version 4 a case may hold `earlier.before.json` and `earlier.after.json`, the model a reader of the version before the case's computes from that side (version 3's for a case of version 4, version 4's for one of version 5, version 5's for one of version 6) |
 | `sheet/<session>/press.jsonl` | in a record, beside `inbox.jsonl`: a press's lines, appended by the door alone (version 4) |
 | `sheet/<session>/videos/<sha256>` | in a record: a video's bytes, whole, named by their SHA-256; only the files an open question's `videos` names (version 6) |
+| `sheet/<session>/closed/<id>.json` | in a record: a question whole as it stood when it closed, with its answer; written by the step that closed it (version 7) |
 
 The schemas are JSON Schema 2020-12 held to `type`, `properties`, `required`, `additionalProperties`, `enum`,
 `const`, `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`, `pattern`, `oneOf` and `$ref` into
@@ -2803,6 +2888,26 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   model is told of a question it asked is unchanged: an envelope and a start context name labels, never a reference
   or a video (`examples/video/` is what its record composes with every `videos` taken out). The tool's input does
   not move: a video is a reference like any other, and the clauses a refused one's entry gains are `grammar/result.md`'s.
+- **A closed question, kept whole** (version 7). The step that closes a question writes `closed/<id>.json` before it
+  replaces `state.json`: `{v: 1, id, how, at, reason?, question, answer?}`. `how`, `at` and `reason` are those of
+  `state.json`'s `closed[id]`; `question` is the question as the record held it when it closed, every field of it; and
+  an answered one has `answer`, `{key, picks, text, images, at, by}`: the labels picked, the whole text and the images
+  (`[]`, `""` and `[]` where the line had none), who sent it, and `at`, when the person gave it: the outcome's `at`, or
+  for a press the time it was pressed unless that is after it, as in an envelope. Every closing writes it (an answer
+  or a dismissal from either file, a call's withdrawal, the fallback's), nothing writes it again, and it goes with the
+  record's directory. `closed[id]` in `state.json` is the short form, as before version 7, and everything else there
+  and everything a model is told is what version 6 gives. A reader takes a file only where `closed` names its id and
+  the file's `at` is that entry's: a step that died before its replace leaves a file for a question still open
+  (`withdrawn` holds one), and a sminos of before version 7 that then closes the question writes none over it. An id
+  with no such file, or with one it cannot read, is shown from the short form, as every question closed before version
+  7 is.
+  The captured bodies under `refs/` and the images under `uploads/` are there for the record's life; a recording's
+  bytes went when its question closed, so `question.videos` names it and no file holds it. A fixture's `before/` has
+  no file for a question closed in it, as a record of before version 7 has none.
+- **What a mix does** (version 7). A reader of version 6 ignores the directory: the models `show.<side>.json` holds are
+  its own, so no case of version 7 has an `earlier` model. A step of version 6 that closes a question on a record of
+  version 7 leaves no file, and that question is shown from its short form. A record of version 6 under a step of
+  version 7 is what version 6 leaves, with `closed/<id>.json` beside it for each question the step closes.
 - **What an earlier reader computes** (version 6). `earlier.<side>.json` of `video`, `video-revised`,
   `video-closed` and `mixed-video` is a version-5 reader's model of the side. Such a reader copies a stored question
   whole, so `videos` is in it as stored, with no `changed` on a video (it adds `changed` to references alone); what
