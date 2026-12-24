@@ -13,8 +13,8 @@ contacts' email and phone; q3 accounts with no time zone), and works. Then
 the scenario's trigger arrives and the model continues the session live,
 under the to-human style, with the stub of the sheet's tool described by the
 arm (question_sheet.py; arms are description files, default
-question-sheet/description-v4.md, the wording that ships; v1 and v2 are the
-wordings the baseline compared, v3 the one that shipped before v4):
+question-sheet/description-v5.md, the wording that ships; v1 and v2 are the
+wordings the baseline compared, v3 and v4 the ones that shipped before it):
 
   option_gone  reading the downloads code: a job owns exactly one file, so
                q1's recommended option (several files) cannot be built
@@ -76,7 +76,7 @@ for the turn's end to ask what it knew at its first step.
       [--workers 8] [--out question-sheet-revise-results.json] [--dry-run]
 
 With no arguments it runs Acceptance 14's E1 rows (the far history, 10 runs
-of each scenario, v4, the subject at medium effort as the baseline ran),
+of each scenario, v5, the subject at medium effort as the baseline ran),
 prints PASS, FAIL, "short" (a scenario with fewer than 10 runs) or
 "incomplete" (a run that errored or whose judging gave no valid verdict) per
 arm, and exits 0 only when every arm passes.
@@ -238,7 +238,7 @@ def summary(results):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("arms", nargs="*", help="NAME=PATH to a description file (default v4, what ships)")
+    ap.add_argument("arms", nargs="*", help="NAME=PATH to a description file (default v5, what ships)")
     ap.add_argument("--scenarios", default=",".join(ss.E1_TRIGGERS))
     ap.add_argument("--history", default="far")
     ap.add_argument("--reps", type=int, default=10)
@@ -251,7 +251,7 @@ if __name__ == "__main__":
     ap.add_argument("--out", default="question-sheet-revise-results.json")
     ap.add_argument("--dry-run", action="store_true", help="build every session and print its size; call nothing")
     args = ap.parse_args()
-    arms = dict(a.split("=", 1) for a in args.arms) or {"v4": str(qs.DEFAULT_ARM)}
+    arms = dict(a.split("=", 1) for a in args.arms) or {"v5": str(qs.DEFAULT_ARM)}
     jobs = [(a, s, h, r) for a in arms for s in args.scenarios.split(",") for h in args.history.split(",")
             for r in range(args.reps)]
     if args.dry_run:

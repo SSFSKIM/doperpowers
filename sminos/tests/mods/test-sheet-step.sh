@@ -68,8 +68,8 @@ const check = (what: string, ok: boolean, got?: unknown) => {
 }
 
 // The tool as registered: C1's description word for word, and the published schema plus C1's descriptions.
-const described = readFileSync('$repo/tests/output-styles/question-sheet/description-v4.md', 'utf8').replace(/\n$/, '')
-check('the description is description-v4.md', DESCRIPTION === described)
+const described = readFileSync('$repo/tests/output-styles/question-sheet/description-v5.md', 'utf8').replace(/\n$/, '')
+check('the description is description-v5.md', DESCRIPTION === described)
 const strip = (value: unknown): unknown =>
   Array.isArray(value) ? value.map(strip)
   : typeof value === 'object' && value !== null
