@@ -215,8 +215,10 @@ export type ReloadIo = {
   reload: () => Promise<{ text?: string }>
   /** An async ask's dialog is up: the module that raised it takes its answer, and one a reload starts meanwhile would show it open still. */
   isAskDialogUp: () => boolean
-  /** A main turn is running, so a reload run now would wait for its end. */
+  /** A main turn is running or on its way, so a reload run now would wait for its end. */
   isTurnRunning: () => boolean
+  /** The engine says the session is busy, and no background agent accounts for it: a main turn the hooks have not told of yet. */
+  isEngineBusy: () => Promise<boolean>
   now: () => number
   toast: (text: string) => void
   /** `transcript` for what the person must act on, `debug` for the rest. */
@@ -386,6 +388,11 @@ export function createReloader(io: ReloadIo, where: ReloadWhere) {
       return
     }
     toldHeld = undefined
+    // The engine's own word last: it is busy from the moment it takes a
+    // prompt from its queue, before any hook hears of it.
+    if (await io.isEngineBusy()) {
+      return
+    }
     // Read again after the waits above: a turn may have started in them.
     if (io.isAskDialogUp() || io.isTurnRunning()) {
       return
@@ -782,20 +789,31 @@ const ASK = { plugin: 'sminos', key: 'ask' } as const
 /** What the reloader's idle check reads, kept current by hooks (the check is synchronous). */
 let isDialogUp = false
 let runningTurn: string | undefined
+/** When the newest prompt that starts a turn of its own was heard of, until that turn's start; see `isMainTurnRunning`. */
+let startingAt: number | undefined
+
+/** How long a prompt whose turn never starts (one dropped where no hook hears it) counts as starting. */
+export const STARTING_MS = 5 * 60_000
 
 /** Whether an ask's dialog is up, as sminos's snapshot last said. */
 export const isAskDialogUp = () => isDialogUp
 /**
- * Whether a main-conversation turn is running, a slash command run now
- * waiting for its end, or a compaction the model asked for is still to come,
- * which the reload would outrun or forget.
+ * Whether a main-conversation turn is running or starting, a slash command
+ * run now waiting for its end, or a compaction the model asked for is still
+ * to come, which the reload would outrun. A turn is the engine's from the
+ * moment it takes its prompt, but turn.start comes only once the prompt is
+ * ready: after the settings hooks on it and the engine's own reading of the
+ * workspace, 8 to 37 s on a Mac with a load of 300 (12-24). A tick in that
+ * window found no turn, and its reload waited for the end of the one just
+ * begun: some 30 of 280 on the MacBook in the day after 7.270.0.
  */
-export const isMainTurnRunning = () => runningTurn !== undefined || isCompactOwed()
+export const isMainTurnRunning = () => runningTurn !== undefined || (startingAt !== undefined && Date.now() - startingAt < STARTING_MS) || isCompactOwed()
 
 /** Forgets what the hooks read; for tests, which share this module. */
 export function resetReload() {
   isDialogUp = false
   runningTurn = undefined
+  startingAt = undefined
 }
 
 const dialogUpIn = (value: unknown) => isRecord(value) && value.isDialogUp === true
@@ -822,6 +840,29 @@ export function registerReload(on: On) {
   on('turn.start', { turnId: /./ }, (_, e, next) => {
     if (e.agentId === undefined) {
       runningTurn = e.turnId
+      startingAt = undefined
+    }
+    return next(e)
+  })
+  // The turn that is starting: from its prompt's own event, and from the row
+  // the prompt is kept as, which is all this module hears of a prompt a mod
+  // of its own submitted from a timer. A prompt that carries a turnId joins
+  // the turn that runs.
+  on('prompt.submit', { text: /^/ }, async (_, e, next) => {
+    if (e.turnId !== undefined) {
+      return next(e)
+    }
+    const at = Date.now()
+    startingAt = at
+    const entered = await next(e)
+    if (entered.drop !== undefined && startingAt === at) {
+      startingAt = undefined
+    }
+    return entered
+  }).catch((_, e, next) => next(e))
+  on('session.append', { door: 'prompt' }, (_, e, next) => {
+    if (e.agentId === undefined) {
+      startingAt = Date.now()
     }
     return next(e)
   })
@@ -903,6 +944,15 @@ export function registerReload(on: On) {
         reload: () => $.command.run({ command: 'reload-plugins' }),
         isAskDialogUp,
         isTurnRunning: isMainTurnRunning,
+        isEngineBusy: async () => {
+          try {
+            const { state } = await $.session.info()
+            return state?.status === 'busy' && !(await $.agent.list()).some((agent) => agent.status === 'running' || agent.status === 'pending')
+          } catch (error) {
+            $.ui.log(`reload: what the session is doing could not be read: ${message(error)}`, { to: 'debug' })
+            return false
+          }
+        },
         now: () => Date.now(),
         toast: (line) => $.ui.toast(line, { timeoutMs: 8000 }),
         log: (line, to) => $.ui.log(line, { to }),

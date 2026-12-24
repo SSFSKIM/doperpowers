@@ -126,6 +126,7 @@ function harness(
     clock: 0,
     isDialogUp: false,
     isTurnRunning: false,
+    isEngineBusy: false,
     answer: (): Promise<{ text?: string }> => Promise.resolve({ text: 'Reloaded: 4 plugins · 30 skills' }),
     /** When the machine's fetch last marked that it applies a batch; undefined while it applies none. */
     applyingAt: undefined as number | undefined,
@@ -163,6 +164,7 @@ function harness(
       reload: () => (calls.push({ op: 'reload' }), state.answer()),
       isAskDialogUp: () => state.isDialogUp,
       isTurnRunning: () => state.isTurnRunning,
+      isEngineBusy: async () => state.isEngineBusy,
       now: () => state.clock,
       toast: (text) => calls.push({ op: 'toast', text }),
       log: (text, to) => calls.push({ op: `log:${to}`, text }),
@@ -249,6 +251,18 @@ describe('createReloader', () => {
     await h.ticks(4)
     expect(h.reloads()).toBe(0)
     h.state.isTurnRunning = false
+    await h.ticks(1)
+    expect(h.reloads()).toBe(1)
+  })
+
+  test("a session the engine says is busy with a main turn no hook has told of yet holds the reload", async () => {
+    const h = harness()
+    await h.reloader.start()
+    h.install('to-human@dp', '0.2.0')
+    h.state.isEngineBusy = true
+    await h.ticks(3)
+    expect(h.reloads()).toBe(0)
+    h.state.isEngineBusy = false
     await h.ticks(1)
     expect(h.reloads()).toBe(1)
   })
@@ -919,7 +933,11 @@ describe("what the reload waits for, read without the ask's module: sminos's ask
       hook('state.set', { plugin: 'sminos', key: 'ask' })(engine(value), { plugin: 'sminos', key: 'ask', value }, async () => ({ isSet: true, version: 4 }))
     const turn = (event: 'turn.start' | 'turn.complete', agentId?: string, turnId = 't1', beneath: () => Promise<unknown> = async () => ({})) =>
       hook(event, { turnId })(engine(undefined), { turnId, ...(agentId !== undefined && { agentId }) }, beneath)
-    return { start, write, turn }
+    const prompt = (beneath: () => Promise<unknown>, turnId?: string) =>
+      hook('prompt.submit', { text: 'p' })(engine(undefined), { text: 'p', origin: { kind: 'peer' }, ...(turnId !== undefined && { turnId }) }, beneath)
+    const row = (agentId?: string) =>
+      hook('session.append', { door: 'prompt' })(engine(undefined), { door: 'prompt', message: { type: 'user', content: [] }, ...(agentId !== undefined && { agentId }) }, async () => ({}))
+    return { start, write, turn, prompt, row }
   }
   const SNAPSHOT = { shape: 2, asks: [], undelivered: [], isTurnRunning: false, answered: 0 }
 
@@ -960,6 +978,36 @@ describe("what the reload waits for, read without the ask's module: sminos's ask
     expect(isMainTurnRunning()).toBe(false)
   })
 
+  test("a turn is on its way from its prompt on: turn.start comes only once the prompt is ready, seconds later on a loaded machine", async () => {
+    const h = startHarness()
+    await h.start()
+    let isStarting: boolean | undefined
+    await h.prompt(async () => ((isStarting = isMainTurnRunning()), { text: 'p' }))
+    expect(isStarting).toBe(true)
+    // The last turn's hooks may still hold back this one's start.
+    expect(isMainTurnRunning()).toBe(true)
+    await h.turn('turn.start')
+    await h.turn('turn.complete')
+    expect(isMainTurnRunning()).toBe(false)
+    // One refused starts no turn; one that joins the running turn has none of its own.
+    await h.prompt(async () => ({ drop: 'no' }))
+    expect(isMainTurnRunning()).toBe(false)
+    await h.prompt(async () => ({ text: 'p' }), 't1')
+    expect(isMainTurnRunning()).toBe(false)
+  })
+
+  test("a prompt this plugin submitted from a timer, whose prompt.submit the module does not hear, is known by its row", async () => {
+    const h = startHarness()
+    await h.start()
+    await h.row('a1')
+    expect(isMainTurnRunning()).toBe(false)
+    await h.row()
+    expect(isMainTurnRunning()).toBe(true)
+    await h.turn('turn.start')
+    await h.turn('turn.complete')
+    expect(isMainTurnRunning()).toBe(false)
+  })
+
   test("a waiting prompt's turn, begun before the last one's hooks are through, is still running after them", async () => {
     const h = startHarness()
     await h.start()
@@ -992,6 +1040,9 @@ describe("the main turn the reload waits on, through the plugin's hooks in their
           isRunningWhileCompacting = isMainTurnRunning()
           return { messages: [] }
         },
+        id: async () => 's1',
+        info: async () => ({ state: { status: 'idle' } }),
+        append: async () => ({}),
       },
       prompt: { submit: async () => ({}) },
       ui: { log: () => undefined, toast: () => undefined },
@@ -1006,13 +1057,17 @@ describe("the main turn the reload waits on, through the plugin's hooks in their
     await dispatch('turn.start', { turnId: 't1', text: '' })
     const tool = hooks.find((h) => h.event === 'tool.call' && h.matcher?.tool === 'mcp__doperpowers__compact')!
     await tool.handler($, { tool: 'mcp__doperpowers__compact', resume: 'go on' }, async () => ({}))
-    // Outrun, the compaction is still to come: a reload now would forget it.
+    // Outrun, the compaction is still to come: a reload now would come before it.
     await dispatch('turn.complete', { turnId: 't1', reason: 'answer' })
     expect(isRunningWhileCompacting).toBeUndefined()
     expect(isMainTurnRunning()).toBe(true)
     await dispatch('turn.start', { turnId: 't2', text: '' })
     await dispatch('turn.complete', { turnId: 't2', reason: 'answer' })
     expect(isRunningWhileCompacting).toBe(true)
+    // The resume prompt is on its way, then its turn runs.
+    expect(isMainTurnRunning()).toBe(true)
+    await dispatch('turn.start', { turnId: 't3', text: 'go on' })
+    await dispatch('turn.complete', { turnId: 't3', reason: 'answer' })
     expect(isMainTurnRunning()).toBe(false)
   })
 })
@@ -1022,6 +1077,7 @@ describe("a reload's rows", () => {
     const hooks: { event: string; matcher: unknown; handler: (...args: unknown[]) => unknown }[] = []
     registerReload(((event: string, matcher: unknown, handler: (...args: unknown[]) => unknown) => {
       hooks.push({ event, matcher, handler })
+      return { catch: () => undefined }
     }) as unknown as On)
     const logged: unknown[][] = []
     const toasted: unknown[][] = []
@@ -1029,8 +1085,7 @@ describe("a reload's rows", () => {
       plugin: { name: 'doperpowers' },
       ui: { log: (...args: unknown[]) => logged.push(args), toast: (...args: unknown[]) => toasted.push(args) },
     }
-    const hook = hooks.find((h) => h.event === 'session.append')!
-    expect(hook.matcher).toEqual({ door: 'command' })
+    const hook = hooks.find((h) => h.event === 'session.append' && (h.matcher as { door: string }).door === 'command')!
     const stored: unknown[] = []
     const append = async (message: Record<string, unknown>, origin: unknown) => {
       await hook.handler($, { message, door: 'command', origin, uuid: 'u' }, async (e: { message: unknown }) => (stored.push(e.message), { message: e.message, uuid: 'u' }))

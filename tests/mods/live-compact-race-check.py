@@ -9,20 +9,24 @@ otherwise a second or less, is long enough to send something into:
   turn's last row is the mod's own, and the conversation compacts, then the
   resume prompt the model wrote enters;
 - a prompt the person types over that turn waits for the compaction (the mod
-  holds it at prompt.submit): the turn's end compacts, then it is answered,
-  then the resume prompt enters. Run ROUNDS times: let through, it started
-  its turn first about half the time;
+  holds it at prompt.submit): the turn's end compacts, then it is answered
+  in the first turn after, which brings the resume prompt beside it and is
+  answered for both. Run ROUNDS times: let through, it started its turn
+  first about half the time;
 - a task notification that arrives in that time may start its turn before the
   turn.complete hooks run, so that the compaction finds a turn begun (one run
   in three, 2.1.356). It then waits for that turn's end, with no notice
   queued, which would outrun it in turn, and the resume prompt enters after
-  it. Either way the model asks once, and the check says which came first;
+  it. Where it waited instead, its turn brings the resume prompt. Either way
+  the model asks once, and the check says which came first;
 - a message that reaches the session through the bridge (the human's words
   from the desk) in that time is a row the engine holds through the
   compaction and sends, word for word, with the resume prompt;
 - a slash command waiting in the queue (a plugin's, as the reload mod's
-  /reload-plugins) outruns the compaction too, and is no turn with an end to
-  try again at: the mod's timer compacts once the session is idle.
+  /reload-plugins) may outrun the compaction too, and is no turn with an end
+  to try again at: the mod's timer compacts once the session is idle. Either
+  way it compacts once and the resume prompt enters; the check says which
+  came first.
 
 It spends model calls (haiku, short prompts, six compactions), so
 no suite runs it: run it by hand with the model gateway's keys in the
@@ -64,6 +68,14 @@ def is_ours(row):
     origin = row.get("origin") or {}
     return (row.get("type") == "user" and not row.get("isCompactSummary") and origin.get("kind") == "plugin"
             and origin.get("name") == "doperpowers")
+
+
+def brings(row, resume):
+    """The resume prompt as the model reads it: a prompt of the plugin's, or the context of one that came first."""
+    if row.get("type") == "user":
+        return is_ours(row) and resume in text_of(row)
+    said = json.dumps((row.get("attachment") or {}).get("content") or "", ensure_ascii=False)
+    return "Your resume prompt, from the compaction" in said and resume in said
 
 
 ROUNDS = 2
@@ -148,8 +160,10 @@ class Race(OC.Context):
         rows = wait_for("the resume prompt's answer", 240, lambda: self.resumed_after(start, "Say outrun."))
         ran = [i for i, r in enumerate(rows) if r.get("subtype") == "local_command" or "/context" in text_of(r)]
         found = self.places(rows)
-        self.check("a slash command that outran the compaction leaves it to run once the session is idle",
-                   ran and ran[0] < found["compacted"][0] and not found["told"] and len(found["called"]) == 1,
+        print("    (the command %s the compaction)" % ("outran" if ran and ran[0] < found["compacted"][0] else "waited for"), flush=True)
+        self.check("with a slash command waiting, the conversation compacts once, asked for once, and the resume prompt enters",
+                   ran and not found["told"] and len(found["called"]) == 1
+                   and len([i for i in found["compacted"] if rows[i].get("subtype") == "compact_boundary"]) == 1,
                    "the command's rows at %s, %s" % (ran, found))
 
     def alone(self):
@@ -169,16 +183,16 @@ class Race(OC.Context):
             t1 = time.time()
             self.prompt(ASK)
             wait_for("the compact call's result", 120, lambda: self.compact_result(t1))
-            self.prompt("Reply with the single word queued and nothing else.")
+            self.prompt("Say queued.")
             rows = wait_for("the turns through the resume prompt's answer", 300, lambda: self.resumed_after(start))
             found = self.places(rows)
-            queued = [i for i, r in enumerate(rows) if r.get("type") == "user" and "single word queued" in text_of(r)]
-            queued_said = self.said(rows, "queued")
-            self.check("round %d: a prompt typed over the turn that asked waits: the turn's end compacts, then it is "
-                       "answered, then the resume prompt enters and is answered" % n,
-                       queued and queued_said and not found["told"]
-                       and found["compacted"][0] < queued[-1] < queued_said[0] < found["resumed"][0],
-                       "queued prompt at %s, answered at %s, %s" % (queued, queued_said[:1], found))
+            queued = [i for i, r in enumerate(rows) if r.get("type") == "user" and text_of(r).strip() == "Say queued."]
+            said = " ".join(text_of(rows[i]) for i in answers(rows) if queued and i > queued[-1]).lower()
+            self.check("round %d: a prompt typed over the turn that asked waits: the turn's end compacts, then its turn "
+                       "answers it and the resume prompt it brings, and none is queued behind it" % n,
+                       queued and "queued" in said and "done" in said and not found["told"] and not found["ours"]
+                       and found["compacted"][0] < queued[-1] and len(found["resumed"]) == 1,
+                       "queued prompt at %s, answered %r, %s" % (queued, said[:200], found))
 
     def notification(self):
         """The engine starts a task notification's turn before the compaction can run."""
@@ -198,7 +212,7 @@ class Race(OC.Context):
         print("    (the notification %s the compaction)" % ("outran" if outrun else "waited for"), flush=True)
         self.check("with a task notification waiting, the conversation compacts once, asked for once, and both the "
                    "notification and the resume prompt enter",
-                   noted and len(found["called"]) == 1 and len(found["ours"]) == 1 and not found["told"]
+                   noted and len(found["called"]) == 1 and len(found["resumed"]) == 1 and not found["told"]
                    and len([i for i in found["compacted"] if rows[i].get("subtype") == "compact_boundary"]) == 1
                    and found["compacted"][0] < found["resumed"][0], "notification at %s, %s" % (noted, found))
 
@@ -226,7 +240,7 @@ class Race(OC.Context):
                 "compacted": [i for i, r in enumerate(rows) if is_compaction(r)],
                 "ours": ours,
                 "told": [i for i in ours if "did not run" in text_of(rows[i])],
-                "resumed": [i for i in ours if "Say done." in text_of(rows[i])]}
+                "resumed": [i for i, r in enumerate(rows) if brings(r, "Say done.")]}
 
     def said(self, rows, word):
         """The indexes of the model's answers that are `word` alone."""
@@ -236,8 +250,9 @@ class Race(OC.Context):
         """The rows from `start`, once a resume prompt of the plugin's after a compaction has been answered."""
         rows = self.after(start)
         boundary = [i for i, r in enumerate(rows) if is_compaction(r)]
-        resumed = [i for i, r in enumerate(rows) if boundary and i > boundary[-1] and is_ours(r) and resume in text_of(r)]
-        return rows if resumed and any(i > resumed[0] for i in answers(rows)) else None
+        resumed = [i for i, r in enumerate(rows) if boundary and i > boundary[-1] and brings(r, resume)]
+        ended = [i for i, r in enumerate(rows) if r.get("subtype") == "turn_duration"]
+        return rows if resumed and any(i > resumed[0] for i in ended) else None
 
 
 def main():
