@@ -2239,6 +2239,7 @@ def main(argv):
         given[name] = value
     if not S.UUID_RE.fullmatch(given.get("--session") or ""):
         return
+    os.umask(0o077)   # as importing sminos.py sets it: a state root the child is the first to make is its user's alone
     serve(given["--session"], given.get("--lane"), given.get("--launch"))
     sys.exit(0)
 

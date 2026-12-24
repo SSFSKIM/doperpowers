@@ -290,6 +290,13 @@ class Work(Thin):
             code, _, err = self.run_cli("bridge", *argv)
             self.assertEqual(code, sminos.EXIT_USAGE, (argv, err))
             self.assertTrue(err)
+        with mock.patch.dict(os.environ, {"SMINOS_HOME": os.path.join(self.home, "new", "root")}):
+            old = os.umask(0o022)
+            try:
+                Child(self, "5f0c2a1e-6b7d-4c3e-9a8f-0123456789ab")
+            finally:
+                os.umask(old)
+            self.assertEqual(os.stat(os.environ["SMINOS_HOME"]).st_mode & 0o777, 0o700)
         sid, _ = self.opened("alpha")
         c = self.child(sid, "--lane", "match", "--launch=5f0c2a1e")
         self.assertEqual(c.loaded() & HEAVY, set())

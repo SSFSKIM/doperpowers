@@ -27,7 +27,7 @@ import sminos_thin  # noqa: E402
 if sminos_thin.wanted(sys.argv[1:]):
     sminos_thin.call(sys.argv[1:])   # returns only when today's path is to run the verb
 
-if sys.argv[1:2] == ["bridge"]:
+if sys.argv[1:2] == ["bridge"] and sys.version_info >= (3, 10):   # sminos.MIN_PYTHON: older, sminos.py says so
     import sminos_bridge
     sminos_bridge.main(sys.argv[2:])   # returns only when its arguments are not the mod's, for the parser to say
 
