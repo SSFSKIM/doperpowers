@@ -28,7 +28,7 @@
 ### C1: [Child name] — [grain: direct | spec | spike | decomposing]
 
 - **Purpose:** [one paragraph — the child's reason to exist]
-- **Acceptance:** [observable behavior that closes the child; a child may declare multiple named gates flagged required or conditional (stating when a conditional gate becomes evaluable and what failure triggers)]
+- **Acceptance:** [observable behavior that shows the child's Purpose was reached; an instance named here is a sample of it; a child may declare multiple named gates flagged required or conditional (stating when a conditional gate becomes evaluable and what failure triggers)]
 - **Edges:** [blocked-by: — | C_n | C_n.G_k (gate-level) | external:<condition> (start-time gate — child still runs); conditional-on: C_n's gate outcome | external:<condition> (whether it runs is contingent); blocks: C_m]
 - **Contracts:** [Cross-Child Contracts it participates in, by id]
 - **Design inheritance:** [Design sections/decisions that bear on this child; delete if Design is absent]
