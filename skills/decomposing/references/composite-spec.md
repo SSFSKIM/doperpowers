@@ -1,0 +1,45 @@
+# Composite Specs
+
+A composite spec is a living spec
+([../../execspec/references/living-spec.md](../../execspec/references/living-spec.md))
+whose work is divided into children. Sections, order, and headings follow the
+goal: use the patterns below where they help, combine or invent others, and
+leave out what this goal does not need.
+
+## What downstream agents expect to find
+
+A child is dispatched with only this file's path and its id, and Recomposition
+checks the whole against it:
+
+- **The whole:** Purpose, Parent-Level Acceptance (for open-ended quality or
+  generality claims, sampled per living-spec with part drawn at Recomposition),
+  and parent link if part of a larger tree.
+- **Each child, under a stable id** (`C1`, `C2`): what `decomposing`'s Child
+  Routes fixes (purpose, acceptance — showing the child's purpose was reached,
+  with any named instance a sample of it — edges, contracts, inherited design,
+  grain), plus whether it is required to close the unit.
+- **Cross-child commitments:** shared decisions marked
+  `[binding — <joint-view reason>]` (unmarked text is advisory) and contracts
+  with id and owner.
+- **Verification & tracking:** default `doperpowers:review-code` rung for
+  `direct` children (with exceptions), approved baseline commit, per-child
+  status, artifact/PR, and dispatch `Base SHA` (or `pre-cut`) for
+  Recomposition's lineage check (conventionally `Tracking Map`), plus
+  `Outcomes & Retrospective`.
+
+## Patterns
+
+- **Children layout:** a section per child (distinct/nuanced children); one
+  table (many small similar children); active core cut with later phases as
+  one-paragraph intent; or grouped by seam/owner.
+- **Ordering:** edges on each child alone; a short dependency map when the
+  critical path is non-obvious; or intra-child gates (`C2.G1`) when siblings
+  can overlap.
+- **Shared design:** inline; a linked architecture spec (keep binding decisions
+  in the composite so Recomposition's lineage check over this file's history
+  sees changes); or a companion interface ledger when parallel children extend
+  one contract.
+- **Include when relevant:** grounding baseline, conditional children and
+  triggers, open unknowns with resolving child/spike, sibling hazards/lessons,
+  deferred vs. out-of-scope items, and contracts marked for promotion to the
+  parent at close.

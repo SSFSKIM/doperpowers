@@ -1,6 +1,6 @@
 ---
 name: decomposing
-description: Use when a goal is too big for one agent to own as one unit and must become child goals (a roadmap), or when tending a live goal tree as children land.
+description: Use when a goal is too big for one agent to own as one unit and must become child goals (a roadmap of known parts), or when tending a live goal tree as children land.
 ---
 
 # Decomposing
@@ -15,7 +15,7 @@ skill divides a goal that fails the gate below into child goals one level
 down, and tends the tree as children land.
 
 The product of one run is a **composite spec** per
-[references/composite-spec-template.md](references/composite-spec-template.md) —
+[references/composite-spec.md](references/composite-spec.md) —
 the same concise Architecture & Acceptance species as any living spec
 ([../execspec/references/living-spec.md](../execspec/references/living-spec.md)):
 joint architecture and binding contracts up top, children, edges, and tracking
@@ -227,7 +227,7 @@ here with thin or absent Design sections.
    phasing/deferrals, cross-child contracts, and edges. Do not re-grill
    settled architectural decisions from brainstorming.
 4. **Author the composite spec** — per
-   [references/composite-spec-template.md](references/composite-spec-template.md),
+   [references/composite-spec.md](references/composite-spec.md),
    extending the approved design spec in place for coupled goals.
 5. **Self-review and human gate** — check for contradictions, missing
    observable acceptance, or missing contract owners, and run the traceability
@@ -243,8 +243,13 @@ here with thin or absent Design sections.
 6. **Board (optional)** — register tickets (`task:tickets`) pointing at this
    composite path + child id for work that outlives sessions (especially
    deferred items).
-7. **Dispatch and tend** — dispatch children by grain; update the Tracking Map
-   as children land, and rewrite Design or Cross-Child Contracts only when a
+7. **Dispatch and tend** — dispatch children by grain (give
+   substantial multi-track children, such as `decomposing` subsystems, a
+   persistent peer thread via `SpawnThread` against their contracts and
+   acceptance, and retire finished tracks with `StopThread` `mode: "retire"`);
+   update the Tracking Map as children land, cutting a landed child's section
+   to its heading, its PR and whatever still binds later work (git keeps the
+   rest, and every later child reads this document); and rewrite Design or Cross-Child Contracts only when a
    binding commitment or shared contract actually changes, or a landed child
    leaves a lesson its siblings need (Risks & Mitigations). When every required
    child has landed and every conditional one is settled, run Recomposition and write `Outcomes & Retrospective`.

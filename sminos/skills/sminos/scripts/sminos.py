@@ -25070,8 +25070,10 @@ def guide_text(session, launch, source="", title="", tools=False):
         # When it fits is SPAWN_THREAD_USE too (hooks/mods/tools-schema.tsx), which most sessions are not shown.
         "  SpawnThread     (deferred) spawns a persistent agent thread on the machine of your choice (optional name,"
         " host, cwd, channel, model, effort). For an independent task that needs no report back to you, only"
-        " occasional coordination; or work that should go on after your task ends, run on another enrolled machine,"
-        " or carry on directly with your human partner.",
+        " occasional coordination; work that should go on after your task ends, run on another enrolled machine,"
+        " or carry on directly with your human partner; or long-horizon work that outgrows what one agent and its"
+        " subagents can manage — organize a team in a sminos channel and coordinate with peers each owning"
+        " long-term responsibilities for their subsystems, briefed with clear ownership and the root objective.",
         "  AgentRegistry   (replaces ListAgents) lists threads, subagents, channels, or inspects"
         " `@<tag>`/`self` with copyable @ addresses.",
         "  ListEnv         (deferred) lists spawnable machines and environments.",

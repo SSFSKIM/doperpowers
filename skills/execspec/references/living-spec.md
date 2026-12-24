@@ -8,7 +8,8 @@ implementation. Its length is an output of the design it holds, never a target.
 the work against the live codebase — purpose, binding commitments and contracts with their
 reasoning, scope boundaries, observable acceptance, the design reasoning the session
 produced, and current state included. Reference repo common knowledge instead of duplicating
-it.
+it. Write it for the agents who will work from it: your human partner asks a session when they
+want to know something.
 
 ## What goes in, and what stays out
 
@@ -46,10 +47,12 @@ significant time to a non-obvious trap — without this sentence?*
 contract call as `TBD` is a defect. Leaving reversible local implementation choices open for
 execution is intentional, not a placeholder.
 
-## Core sections
+## What every spec answers
 
-Form fits the problem (tables for state machines, JSON for schemas, prose for concepts),
-with five parts every spec carries because downstream readers look for them:
+Five things readers of any spec come looking for, whoever wrote it. The names are the usual
+headings, which other skills and agents refer to; everything else about the form follows the
+work: which sections exist beyond these, their order and depth, whether something is a table,
+a state machine, a schema or prose. A small spec may answer several in one short passage.
 
 1. **`## Purpose`** — user-visible outcome first: what someone can do after this change that
    they could not before, and how to see it working. What it delivers is behavior that can be
@@ -62,15 +65,16 @@ with five parts every spec carries because downstream readers look for them:
    condition on it, spec review completed) and major phases or PRs landed (with PR number or
    commit SHA). Not commit-by-commit bookkeeping, and never a timestamped log of cross-session
    messages, review rounds, intermediate timings, or rulings — those belong in commit
-   messages, PR bodies, or `## Outcomes & Retrospective` (timestamped message logs in
-   `Progress` alone have grown past 100 KB on multi-day tracks). If a unit stops partway
+   messages and PR bodies (timestamped message logs in `Progress` alone have grown past
+   100 KB on multi-day tracks). If a unit stops partway
    (pause or handoff), split its item into one line for what is done and one for
    what remains so a recovering session sees the true state.
 
        - [x] (2026-12-06) Approved baseline (<sha7>); architectural spec review folded.
        - [ ] Core implementation and whole-branch review.
 
-3. **`## Design` (or `## Architecture & Binding Commitments`)** — core architecture,
+3. **`## Design` (or `## Architecture & Binding Commitments`; `## Roadmap` when the route is
+   still open, [roadmap.md](roadmap.md))** — core architecture,
    non-negotiables, and cross-boundary contracts, with reasoning beside each decision (why
    this over what a reader with the code would otherwise pick; a seriously weighed rejected
    alternative in a clause; a product/taste call stated directly as a product requirement and
@@ -108,9 +112,11 @@ with five parts every spec carries because downstream readers look for them:
    items at their stated stage before closing, and states explicitly any check the
    environment cannot run.
 5. **`## Outcomes & Retrospective`** — one line (`Pending`) until finish; after whole-branch
-   review, summarize what was achieved against Purpose, what remains, and lessons learned.
+   review, a short close: what was achieved against Purpose, what remains, and lessons
+   learned, with the few figures that show it. Per-milestone accounts and measurement tables
+   go in the PR or a ledger it links; kept here, they become the largest part of the document.
 
-## Optional: phasing and checkpoints (only when needed)
+## Patterns: phasing and checkpoints (only when needed)
 
 Most specs execute continuously without a phase split. Name optional coarse phases (`### Phase 1 — <title>`, `### M1 — <title>`, etc.) **only** when an irreversible foundation (such as a schema or protocol cutover) warrants an intermediate `doperpowers:review-code` checkpoint or separate landing before downstream work builds on it, or when disjoint parallel seams are worth calling out up front. Work too large for one accountable track belongs in `doperpowers:decomposing` as separate children.
 
@@ -193,7 +199,7 @@ tech-debt tracker, a lesson to `## Outcomes & Retrospective`.
 When course changes — a ruling, a review finding, a discovery — rewrite every section the
 change touches so the document reads as if it had always said this: the rule and its reason,
 with nothing in it that a reader who never saw the earlier text could tell had changed. Who
-ruled, when, in whose words, and what the text said before go in the commit message, the
+ruled, when, and what the text said before go in the commit message, the
 change committed apart from code (`git log -- <spec>`,
 `git diff --word-diff <approved-commit> -- <spec>`). Every executor and reviewer reads the
 whole document, and a superseded statement left standing, or a sentence that tells its own
@@ -207,9 +213,9 @@ or withdrawal narratives ("proposed X, second run showed Y, withdrew X, ruled Z"
 `Progress`, a decision entry, or an active phase's bullets. Keep only the rule that holds now
 and its reason in a line or two (including any rejected alternative and its measured cause as
 one clause so later sessions do not retry dead ends); put detailed benchmark tables and
-measurement protocols in `## Outcomes & Retrospective` or a spike ledger under
-`docs/doperpowers/ledgers/`, and leave the sequence of attempts and rulings to commit messages
-and the PR.
+measurement protocols in a ledger under `docs/doperpowers/ledgers/`, and leave the sequence of attempts and rulings to commit messages
+and the PR (open-route work records its attempts in ledgers, [roadmap.md](roadmap.md)).
+When rewriting, drop what no longer governs remaining work (landed detail, resolved unknowns).
 Keep decision ids (`C5`, `X8`) stable across rewrites when code or other docs cite them; a
 withdrawn id is not reused.
 
