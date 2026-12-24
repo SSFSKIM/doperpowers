@@ -4451,11 +4451,28 @@ def _log_file_events(path):
     return _log_file_held(path)[1]
 
 
+def _log_file_key(path):
+    """What _log_file_held keeps a file's events by: its (inode, size, mtime). OSError as stat raises it."""
+    st = os.stat(path)
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def forget_logs():
+    """Every log read whole let go of, with what was derived from it: a
+    process that lives on calls it between its passes (`daemon run`'s loop
+    after each batch, the uplink every LOGS_KEEP), or it holds each log it
+    ever read, parsed, some three times the files' size."""
+    _LOG_FILES.clear()
+    _MERGED.clear()
+    _PROJECTED.clear()
+    _MEMOS.clear()
+    _LINEAGE_INDEX[0] = None
+
+
 def _log_file_held(path):
     """(the file's (inode, size, mtime) or None, _log_file_events)."""
     try:
-        st = os.stat(path)
-        key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        key = _log_file_key(path)
         held = _LOG_FILES.get(path)
         if held is None or held[0] != key:
             with open(path, encoding="utf-8", errors="replace") as f:
@@ -5844,7 +5861,7 @@ def mixed_owners(sid, rec):
     return sorted(set(resolved)) if set(beside) <= set(resolved) else None
 
 
-_LINEAGE_INDEX = [None, -1, None]   # the events last indexed, their count, (continuations, publications, memberships)
+_LINEAGE_INDEX = [None]   # [(the events last indexed, their count, (continuations, publications, memberships))]
 
 
 def publication(event):
@@ -5892,10 +5909,11 @@ def _lineage_index(events):
     projected = getattr(events, "lineage", None)
     if projected is not None:
         return projected()
-    if _LINEAGE_INDEX[0] is events and _LINEAGE_INDEX[1] == len(events):
-        return _LINEAGE_INDEX[2]
+    held = _LINEAGE_INDEX[0]   # read once: another thread may put its own there, or forget_logs none
+    if held is not None and held[0] is events and held[1] == len(events):
+        return held[2]
     index = log_memo(events, "lineage", _lineage_scan)
-    _LINEAGE_INDEX[:] = [events, len(events), index]
+    _LINEAGE_INDEX[0] = (events, len(events), index)
     return index
 
 
@@ -15564,6 +15582,14 @@ def chat_host(project, a):
 # starts hit the 30 s limit) where sessions starting in the same minutes
 # took 1.3 s and 2.9 s: the daemon's processes ran in launchd's lower
 # scheduling band, which a loaded machine starves (the plist's ProcessType).
+#
+# A compaction's derive (smns-derive.sh, --compacted-payload) forks nothing:
+# the PostCompact hook is handed the summary the engine just wrote, and
+# Haiku is asked about that text alone (sminos_fork.headless_ask). A fork
+# started from the hook read the whole conversation from before the
+# compaction, since the engine writes the compaction to the transcript only
+# after its hooks end (430,305 tokens where the summary's call read 13,293;
+# docs/doperpowers/specs/2026-11-08-sminos-derive-on-compact-design.md §7).
 
 # The fork's frame, ahead of the question. A headless fork's engine follows
 # the prompt with notes on its own process — no tools that run commands or
@@ -15579,6 +15605,11 @@ DERIVE_FRAME = ("You are a fork of this session, started by sminos to say what t
                 "you answer reaches the session. Notes that follow this question about the working directory, tools, "
                 "MCP servers or instruction files describe this fork, not the session, which runs as before: answer "
                 "as if they were not there.")
+# The frame of a compaction's derive, ahead of the summary it answers from.
+DERIVE_SUMMARY_FRAME = (
+    "Below is the compaction summary of a Claude Code session in this project, handed to you by sminos "
+    "to say what the session works on. Answer from this summary alone: it needs no tools and no files, "
+    "and nothing you answer reaches the session.")
 # An answer that is a refusal, not a line of work: one that opens with the
 # fork saying it cannot or is not able to answer, or apologising. A line of
 # work names the work (DERIVE_QUESTION) and never opens so; an "I run …" or
@@ -15966,14 +15997,19 @@ def charge_naming(project, m):
                         names_taken(project, m.session, m.former))
 
 
-def derive_prompt(naming, current=""):
+def derive_prompt(naming, current="", summary=None):
     """The derive prompt: the fork's frame (DERIVE_FRAME), the question,
     the member's `current` line to keep (DERIVE_KEEP) when it has one, and,
     where it may be named (a
     ChargeNaming), the ask for a charge name with the line, the taken list
     naming only what could be answered (the kept form); then, on every
-    prompt, the ask for the summary (SUMMARY_ASK)."""
-    question = DERIVE_FRAME + "\n" + DERIVE_QUESTION + (DERIVE_KEEP % current if current else "")
+    prompt, the ask for the summary (SUMMARY_ASK). With a compaction's
+    `summary`, asked of a model afresh, its own frame
+    (DERIVE_SUMMARY_FRAME) and the summary come first, so everything asked
+    follows the text it is asked about."""
+    frame = DERIVE_FRAME + "\n" if summary is None else \
+        "%s\n\n<compaction-summary>\n%s\n</compaction-summary>\n\n" % (DERIVE_SUMMARY_FRAME, summary)
+    question = frame + DERIVE_QUESTION + (DERIVE_KEEP % current if current else "")
     if naming is None:
         return "%s\n%s\nAnswer with these four lines only." % (question, SUMMARY_ASK)
     shown = sorted(t for t in naming.taken if CHARGE_NAME_RE.fullmatch(t) and len(t) <= CHARGE_NAME_MAX)
@@ -16250,35 +16286,41 @@ def derive_pause_release(claim):
         warn("the forks' probe could not be handed back: %s" % e)
 
 
-def derive_line(project, m, prompt):
+def derive_line(project, m, prompt, *, summary=False):
     """Ask the member's session `prompt` through a headless fork on
     DERIVE_MODEL and return (line, answer): its one-line answer (answer_line)
     and the whole text the answer's name is read from. The fork is safe mode,
     uncached, persisting nothing, no tools (the section's note), and starts
-    only where it may (DeriveSkipped: launch_refused). How it asked goes to
+    only where it may (DeriveSkipped: launch_refused). With `summary`, the
+    prompt carries a compaction's summary and is put to a fresh call on the
+    same model, uncached as well (headless_ask), which starts in
+    $SMINOS_HOME, so where the member works is not asked. How it asked goes to
     stderr; a failure of the fork says why (DeriveFailed). The fork is
     preceded by the fresh reading of T1's rule (stopped_human: a session that
     stopped, or whose process moved to another, since derive_refusal read
     it): DeriveHeld, nothing asked."""
-    fork = sibling_module("sminos_fork")
+    fork, asked = sibling_module("sminos_fork"), "summary call" if summary else "fork"
     timeout = float(os.environ.get("SMINOS_DERIVE_TIMEOUT") or 120)
     if threads_module().stopped_human(m.session, fresh=True):
         raise DeriveHeld(DERIVE_HELD)
-    refused = launch_refused(member_cwd(project, m))
+    refused = "" if summary else launch_refused(member_cwd(project, m))
     if refused:
         raise DeriveSkipped(refused)
     try:
-        got = fork.headless_fork(project, m, prompt, tools=False, cache=False, model=DERIVE_MODEL,
-                                 effort=DERIVE_EFFORT, timeout=timeout)
+        if summary:
+            got = fork.headless_ask(prompt, cache=False, model=DERIVE_MODEL, effort=DERIVE_EFFORT, timeout=timeout)
+        else:
+            got = fork.headless_fork(project, m, prompt, tools=False, cache=False, model=DERIVE_MODEL,
+                                     effort=DERIVE_EFFORT, timeout=timeout)
     except fork.ForkFailed as e:
         raise DeriveFailed(e.reason, e.stderr, stalled=e.code == "timeout" or bool(e.limit), limit=e.limit,
                            unexplained=e.unexplained, unstarted=e.code == "not-started")
     line = answer_line(got.text)
     if not line:
-        raise DeriveFailed("the fork answered nothing")
+        raise DeriveFailed("the %s answered nothing" % asked)
     if is_refusal(line):
         # Nothing recorded, the line and summary before it kept: a refusal's summary lines are no surer than it.
-        raise DeriveFailed(("the fork refused: " + line)[:DERIVE_WHY_MAX])
+        raise DeriveFailed(("the %s refused: %s" % (asked, line))[:DERIVE_WHY_MAX])
     _derive_said(m, got)
     return line, got.text
 
@@ -16289,13 +16331,67 @@ def _derive_said(m, got):
         m.alias, got.via, format(got.usage["cacheRead"], ","), format(got.usage["input"], ",")))
 
 
+def _read_compacted_payload(path):
+    """(session, summary, cwd, transcript path) of the PostCompact payload
+    the compaction hook left at `path` (smns-derive.sh), the file removed
+    whatever it holds: a session's conversation is in it. `summary` is None
+    where the payload has none. None for a payload no derive follows: one
+    that cannot be read or names no session, and a subagent's compaction,
+    whose payload gives the main session's `session_id` beside the
+    subagent's `agent_id` (absent on the main thread; the subagent's own
+    transcript is told by its place too). Read from the parsed payload
+    alone, since a summary's text may quote any of these keys."""
+    try:
+        with open(path, "rb") as f:
+            data = json.loads(f.read().decode("utf-8", "replace"))
+    except (OSError, ValueError):
+        return None
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    if not isinstance(data, dict) or data.get("agent_id"):
+        return None
+    sid, summary, cwd, tpath = (x if isinstance(x, str) else "" for x in map(
+        data.get, ("session_id", "compact_summary", "cwd", "transcript_path")))
+    where, name = os.path.split(tpath)   # <session>/subagents/agent-<id>.jsonl, a workflow's agents further down
+    if name.startswith("agent-") and "subagents" in where.split(os.sep):
+        return None
+    if not UUID_RE.fullmatch(sid):
+        return None
+    # A lone surrogate (an escape JSON allows) could not be written to the call's standard input.
+    return sid, summary.strip().encode("utf-8", "replace").decode("utf-8") or None, cwd, tpath
+
+
+def _compacted_target(sid, cwd, tpath):
+    """find_target's answer for the session of a compaction's payload. A
+    session that holds no seat is looked for first in its own project, read
+    as `sminos record` reads it (session_project, from the launch directory
+    its transcript names, else `cwd`), where every reconciliation puts its
+    membership; find_target reads the log of every project known here for it
+    (over 120 s across the owner's 153). A seat's session, and one its
+    project does not hold, are find_target's."""
+    if find_seat(sid)[0] == "none":
+        project = session_project(sid, launch_cwd(sid, tpath, fallback=cwd))
+        m = next((x for x in members(project) if x.session == sid and x.local and not x.seat), None) \
+            if project is not None else None
+        if m is not None:
+            return "member", project, m
+    return find_target(sid)
+
+
 def cmd_derive(a):
     """`derive <member> [--compacted] | --all`: ask a local member what it
     works on, and its summary, by a headless internal fork, and record
     the answer as a derived line — only where §5 allows (derive_refusal).
-    --compacted (the compaction hook's, smns-derive.sh, at every compaction):
-    the member just compacted, so its `now:` status is cleared and the
-    pacing rules are waived. --all: every local member of every
+    --compacted: the member just compacted, so its `now:` status is cleared
+    and the pacing rules are waived. --compacted-payload FILE (the
+    compaction hook's, smns-derive.sh, at every compaction): --compacted of
+    the session the hook's payload in FILE names, answered from the
+    compaction's summary the payload carries, or by the fork where it has
+    none; the file is removed, and a payload no derive follows
+    (_read_compacted_payload) is nothing to do. --all: every local member of every
     project known here, as the daemon runs it every five minutes, but a
     member whose fork failed within the hour (DERIVE_RETRY), and no fork
     while the forks' pause holds (DERIVE_PAUSE_AFTER; a member's own derive
@@ -16305,19 +16401,28 @@ def cmd_derive(a):
     forks go one after another, never holds a first line back for long.
     --changes (the daemon's, with --all): a member not derived is said only
     when its reason changed since the last such run (RefusalsSaid)."""
-    if bool(a.member) == bool(a.all) or (a.compacted and a.all):
+    from_hook = a.compacted_payload is not None
+    if from_hook and (a.member or a.all or a.refreshes is not None or a.changes):
+        die("usage: sminos derive --compacted-payload FILE — alone: the payload names the session")
+    if not from_hook and (bool(a.member) == bool(a.all) or (a.compacted and a.all)):
         die("usage: sminos derive <member> [--compacted] | --all")
     if a.refreshes is not None and (not a.all or a.refreshes < 0):
         die("usage: sminos derive --all [--refreshes N] — N, at least 0, with --all only")
     if a.changes and not a.all:
         die("usage: sminos derive --all [--changes] — --changes with --all only")
+    member, compacted, summary = a.member, a.compacted or from_hook, None
+    if from_hook:
+        payload = _read_compacted_payload(a.compacted_payload)
+        if payload is None:
+            return
+        member, summary, cwd, tpath = payload
     sweep_internal()
     if a.all:
         targets = [(p, m) for p in known_projects() for m in members(p) if m.local]
     else:
-        target = find_target(a.member)
+        target = _compacted_target(member, cwd, tpath) if from_hook else find_target(member)
         if target[0] == "none":
-            die("no seat or member matching '%s'" % a.member, EXIT_UNKNOWN)
+            die("no seat or member matching '%s'" % member, EXIT_UNKNOWN)
         if target[0] == "seat":
             s = target[1]
             p = seat_project(s)
@@ -16330,10 +16435,11 @@ def cmd_derive(a):
     if a.all:
         sweep_pending_names()
         sweep_older("derive-failed", DERIVE_RETRY)
+        sweep_older("derive-payloads", DERIVE_RETRY)   # a hook's payload whose derive never came to read it
         targets = derive_probe_order(derive_order(targets))
     else:
         targets = [(p, m, False) for p, m in targets]
-    if a.compacted:
+    if compacted:
         for project, m, _ in targets:
             clear_status(project, m)
     forked_refreshes = failed = 0
@@ -16342,7 +16448,7 @@ def cmd_derive(a):
         for project, m, refresh in targets:
             spent = refresh and a.refreshes is not None and forked_refreshes >= a.refreshes
             outcome = derive_member(project, m, held_off=a.all, refreshes_spent=a.refreshes if spent else None,
-                                    compacted=a.compacted, said=said)
+                                    compacted=compacted, said=said, summary=summary)
             failed += outcome == "failed"
             forked_refreshes += refresh and outcome in ("derived", "failed")
     finally:
@@ -16427,7 +16533,7 @@ class RefusalsSaid:
                   % (self.quiet, "" if self.quiet == 1 else "s"))
 
 
-def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=False, said=None):
+def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=False, said=None, summary=None):
     """Derive one member's line where §5 allows (derive_refusal), with its
     summary (answer_fields: on the in-charge event when the answer gives all
     three lines, the line alone when not — the summary never fails a
@@ -16445,7 +16551,9 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
     kept; a probe whose fork never started is handed back). One whose fork may not start where it works (DeriveSkipped) is
     refused, said once in daemon.log. `refreshes_spent`, the run's cap on
     refreshes once it is reached: a member that would be forked is left to
-    the next run. `compacted`: derive_refusal's. `said`: --changes'
+    the next run. `compacted`: derive_refusal's. `summary`: the text of the
+    compaction's summary, which is asked about in place of a fork of the
+    session (derive_line). `said`: --changes'
     RefusalsSaid, through which a refusal is said. Returns
     "refused", "deferred", "paused", "derived", or "failed" (nothing
     recorded)."""
@@ -16478,7 +16586,8 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
             return "paused"
     naming = charge_naming(project, m)
     try:
-        line, answer = derive_line(project, m, derive_prompt(naming, current_line(project, m)))
+        line, answer = derive_line(project, m, derive_prompt(naming, current_line(project, m), summary or None),
+                                   summary=bool(summary))
     except DeriveHeld as e:
         # As derive_refusal's hold: refused, nothing stamped, so its reopening derives it at the next run.
         derive_pause_release(probe)
@@ -16522,9 +16631,9 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
             name = answer_name(answer)
             why_not = charge_name_refusal(name, naming.taken)
             name = "" if why_not else name
-    summary = answer_fields(answer).summary
+    state = answer_fields(answer).summary
     lifecycle(project, m.session, "in-charge", text=line, source="derived", **({"name": name} if name else {}),
-              **({"summary": summary} if summary else {}))
+              **({"summary": state} if state else {}))
     print("%s: %s" % (m.alias, line))
     if name:
         print("%s: name %s" % (m.alias, name))
@@ -26347,6 +26456,7 @@ def build_parser():
     dv.add_argument("--all", action="store_true")
     dv.add_argument("--refreshes", type=int, default=None)
     dv.add_argument("--compacted", action="store_true")
+    dv.add_argument("--compacted-payload", default=None)
     dv.add_argument("--changes", action="store_true")
     dv.set_defaults(fn=cmd_derive)
 
@@ -26867,5 +26977,22 @@ def main(argv=None):
         die(e.message, 1)
 
 
+def run_imported():
+    """This process executed again as sminos_cli.py, which imports this file:
+    Python keeps the syntax tree of the script it was given until the script
+    ends (some 50 MB of this one), and none of what it imports. For
+    `daemon run`, which lives for weeks and whose installed service names this
+    file. The pid, the interpreter's options and the arguments stay; returns
+    only when that cannot be done, and this image goes on."""
+    argv = list(sys.orig_argv)
+    try:
+        argv[argv.index(sys.argv[0])] = os.path.join(SCRIPT_DIR, "sminos_cli.py")
+        os.execv(sys.executable, [sys.executable] + argv[1:])
+    except (ValueError, OSError):
+        pass
+
+
 if __name__ == "__main__":
+    if sys.argv[1:3] == ["daemon", "run"]:
+        run_imported()
     main()

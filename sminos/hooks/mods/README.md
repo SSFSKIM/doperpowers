@@ -299,7 +299,7 @@ line is the sheet (by whichever probe answered, the one after the setting
 too); under MAWS's proof a resume beside another record's keeper's looks for a move too, once,
 and adopts as a terminal's does (a fork MAWS starts is a copy and looks for none); then
 `SMINOS_QUESTION_SHEET` (on for `1`, `true`, `on`, `yes`, off for `0`,
-`false`, `off`, `no`, in any case; unset, or any other word, is off,
+`false`, `off`, `no`, in any case; unset, or any other word, is on,
 `SHEET_DEFAULT`) with a
 surface alive that suits is the sheet, but for a background worker that
 starts as a fork with no move found and whose conversation holds an open ask of today's tool
@@ -381,7 +381,7 @@ MOV or WebM, at most 64 MB), which Read itself refuses by its name as a
 file it cannot read, is kept whole instead (C9's Track V; plan
 `docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md`, V1 to V3,
 V18, §S3): only on an engine build the probe proved (`VIDEO_ROUTE_BUILDS`
-in `sheet-model.tsx`, 2.1.337, 2.1.346 and 2.1.355; on any other a recording is
+in `sheet-model.tsx`, 2.1.337, 2.1.346, 2.1.355 and 2.1.357; on any other a recording is
 refused until the probe is run on it and a release names it); only where the sheet's
 own `tool.call` hook on Read shows the refusal to be the built-in Read's
 own, of the path asked (`readsOwnRefusal`: every Read the sheet raises
@@ -420,7 +420,8 @@ A call that adds raises `$.ui.notify` with its first question.
 **The record.** One directory a session, `$SMINOS_HOME/sheet/<session>/`
 (`state.json`, `inbox.jsonl`, `press.jsonl` for a press's lines (C10),
 `refs/` for captured bodies, `videos/` for the recordings open questions
-name, `uploads/`, `texts/`), its lock beside it;
+name, `uploads/`, `texts/`, `closed/<id>.json` for each question whole as it
+stood when it closed, with its answer (C11)), its lock beside it;
 written only by the command (the plan's K1: a hook can neither lock nor
 replace a file) and read by every surface. The mod holds no copy of the
 sheet: it orders steps and keeps the last view one answered, adopted in the

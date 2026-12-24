@@ -5,13 +5,10 @@ import type { AskNote } from '../../hooks/mods/ask'
 import { DESCRIPTION, SHEET_TOOL, WITHDRAWN } from '../../hooks/mods/sheet-model'
 import type { Probe } from '../../hooks/mods/sheet-model'
 import { sheetView } from '../../hooks/mods/sheet'
-import { ALIVE, HOME, S1, S2, SHEET_OFF, SHEET_ON, defaultStep, harness as bare, linesOf, ok } from './sheet-harness'
+import { ALIVE, HOME, S1, S2, SHEET_OFF, defaultStep, harness, linesOf, ok } from './sheet-harness'
 import type { StepEvent, StepScript } from './sheet-harness'
 
 tier('user')
-
-/** A session that opted in to the sheet, whose default is off. */
-const harness = (over: Parameters<typeof bare>[0] = {}) => bare({ ...over, env: { ...SHEET_ON, ...over.env } })
 
 /**
  * The starts where the choice made at the flip (C7) lost a question: a background successor of a session on today's

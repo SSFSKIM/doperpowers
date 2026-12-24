@@ -230,21 +230,22 @@ open(sys.argv[1], 'a').write(json.dumps(
 PY
 }
 
-# `-p` with no `--resume` (find's model call, a fresh internal process): the
-# find-env line records whether it was marked internal and which transport and
+# `-p` with no `--resume` (a fresh internal process: find's model call, or the
+# call a compaction's derive puts its summary to): the
+# find-env line records whether it was marked internal and sent uncached, and which transport and
 # login variables it was given (never a value: `set`, and for the OAuth token
 # whether it is the suite's own `first-party`), its standard input is kept in
-# find-prompt.txt, and STUB_FIND_RESULT is its answer; it fails
+# find-prompt.txt, and STUB_FIND_RESULT, else the fork's STUB_FORK_RESULT, is its answer; it fails
 # (STUB_FORK_FAIL=1), crashes (STUB_FORK_CRASH=1) or is slow (STUB_FORK_SLEEP)
 # on the switches the fork reads.
 if [ "${1:-}" = "-p" ] && [ -z "$resume_uuid" ]; then
-  echo "find-env:internal=${SMNS_INTERNAL:-} marker=$([ -f "$SMINOS_HOME/internal/$$" ] && echo yes || echo no) base=${ANTHROPIC_BASE_URL:+set} token=${ANTHROPIC_AUTH_TOKEN:+set} key=${ANTHROPIC_API_KEY:+set} model=${ANTHROPIC_MODEL:+set} bedrock=${CLAUDE_CODE_USE_BEDROCK:+set} gateway=${GATEWAY_ONLY_KEY:+set} clodex=${CLODEX_SETTINGS:+set} oauth=$([ "${CLAUDE_CODE_OAUTH_TOKEN:-}" = first-party ] && echo first-party || echo "${CLAUDE_CODE_OAUTH_TOKEN:+other}") cwd=$PWD" >> "$STUB_STATE/log/calls.log"
+  echo "find-env:internal=${SMNS_INTERNAL:-} marker=$([ -f "$SMINOS_HOME/internal/$$" ] && echo yes || echo no) nocache=${DISABLE_PROMPT_CACHING:-} base=${ANTHROPIC_BASE_URL:+set} token=${ANTHROPIC_AUTH_TOKEN:+set} key=${ANTHROPIC_API_KEY:+set} model=${ANTHROPIC_MODEL:+set} bedrock=${CLAUDE_CODE_USE_BEDROCK:+set} gateway=${GATEWAY_ONLY_KEY:+set} clodex=${CLODEX_SETTINGS:+set} oauth=$([ "${CLAUDE_CODE_OAUTH_TOKEN:-}" = first-party ] && echo first-party || echo "${CLAUDE_CODE_OAUTH_TOKEN:+other}") cwd=$PWD" >> "$STUB_STATE/log/calls.log"
   cat > "$STUB_STATE/log/find-prompt.txt"
   if [ "${STUB_FORK_CRASH:-0}" = "1" ]; then echo "stub: the engine crashed" >&2; exit 3; fi
   [ -n "${STUB_FORK_SLEEP:-}" ] && sleep "$STUB_FORK_SLEEP"
   is_error=false; [ "${STUB_FORK_FAIL:-0}" = "1" ] && is_error=true
   python3 -c 'import json, sys; print(json.dumps({"type": "result", "is_error": sys.argv[2] == "true", "result": sys.argv[1], "session_id": sys.argv[3]}))' \
-    "${STUB_FIND_RESULT:-}" "$is_error" "$session_id"
+    "${STUB_FIND_RESULT:-${STUB_FORK_RESULT:-}}" "$is_error" "$session_id"
   [ "$is_error" = "true" ] && exit 1
   exit 0
 fi
@@ -5790,14 +5791,16 @@ assert_equals "$(json_row hc charge)" "구글 테이크아웃 Gemini 대화 기�
 # and closes on the lines it asks for.
 DERIVE_FRAME_NOW="You are a fork of this session, started by sminos to say what the session works on, from the conversation above. Answer from the conversation alone: it needs no tools and no files, and nothing you answer reaches the session. Notes that follow this question about the working directory, tools, MCP servers or instruction files describe this fork, not the session, which runs as before: answer as if they were not there."
 DERIVE_QUESTION_NOW="$DERIVE_FRAME_NOW"$'\n'"In one line of at most 120 characters: what does this session work on in this project — its standing area of work, not its latest step? Name the work, not a claim to it: no session owns an area."
-SUMMARY_ASK_NOW="$(cat <<'SUMMARY_ASK'
+# A function: bash 3.2 (macOS's) reads an apostrophe in a here-document inside "$(…)" as a quote.
+summary_ask_now() { cat <<'SUMMARY_ASK'
 Then three lines that summarize this session's work now, for a session in another project that has never seen this conversation and is deciding whether to ask you about something:
 doing: the task in hand and how far it has got
 made: what you own or have produced, named so that session can find it: file and spec paths, PR and issue numbers with their repository, the decisions taken
 next: what you are waiting on, and what comes next
 Name everything by what it is, never by a label coined in this conversation (a milestone, finding or step number, a nickname for a piece of work) unless you say what it stands for. At most 200 characters a line. Write the three lines afresh each time, whether or not the line above changes.
 SUMMARY_ASK
-)"
+}
+SUMMARY_ASK_NOW="$(summary_ask_now)"
 DERIVE_PROMPT_NOW="$DERIVE_QUESTION_NOW"$'\n'"$SUMMARY_ASK_NOW"$'\nAnswer with these four lines only.'
 HD=5f000006-0000-4000-8000-00000000005f
 TD="$TXD/$HD.jsonl"
@@ -5879,7 +5882,7 @@ assert_equals "$(grep -c -- "--resume $HD --fork-session" "$STUB_STATE/log/calls
 tx "$TD" asst f3000001 "one more turn"
 run "$SMINOS" derive hd
 assert_contains "$OUT" "hd: owns the stub tool" "once one more record is written, it is derived again"
-# Every compaction derives again at once (smns-derive.sh runs derive --compacted):
+# Every compaction derives again at once (smns-derive.sh's derive is --compacted):
 # the pacing rules are waived, nothing else is, and nothing is counted (the
 # session-search design's §2, replacing the every-third count of
 # docs/doperpowers/specs/2026-11-08-sminos-derive-on-compact-design.md §4).
@@ -5958,42 +5961,104 @@ wait "$HF_DERIVE"
 assert_contains "$(cat "$TEST_ROOT/hf-derive.out")" "hf: Owns the fixture, from a slow fork." \
   "a derive whose fork answered after a line was set records its line"
 assert_equals "$(json_row hf charge)|$(json_row hf charge_source)" "Owns the fixture, from a slow fork.|derived" "which replaces the set one"
-# The hook: the compaction's SessionStart payload starts the derive detached
-# and returns at once, printing nothing into the session's context.
+# The hook: the compaction's PostCompact payload starts the derive detached and
+# returns at once, printing nothing; the derive asks about the summary the
+# payload carries, in one fresh call, and forks nothing (§7). `SessionStart`,
+# where it hung before, tells no subagent's compaction from the session's and
+# carries no summary.
+if python3 - "$PLUGIN_ROOT/hooks/hooks.json" <<'PY_DERIVE_WIRED'
+import json, sys
+hooks = json.load(open(sys.argv[1]))["hooks"]
+wired = [(e, g.get("matcher")) for e in hooks for g in hooks[e] for h in g["hooks"] if "smns-derive.sh" in h.get("command", "")]
+sys.exit(0 if wired == [("PostCompact", None)] else 1)
+PY_DERIVE_WIRED
+then pass "hooks.json runs the compaction hook on every PostCompact, and on nothing else"
+else fail "hooks.json runs the compaction hook on every PostCompact, and on nothing else"; fi
 DERIVE_HOOK="$PLUGIN_ROOT/hooks/smns-derive.sh"
 hd_forks() { grep -c -- "--resume $HD --fork-session" "$STUB_STATE/log/calls.log" || true; }
-HD_FORKS="$(hd_forks)"
+hd_asks() { grep -c -- '^-p --safe-mode' "$STUB_STATE/log/calls.log" || true; }
+hd_payload() { # [key=value …] — hd's PostCompact payload as the engine gives it, each pair set over it
+  python3 - "$HD" "$R3" "$TD" "$@" <<'PY_PAYLOAD'
+import json, sys
+sid, cwd, tx = sys.argv[1:4]
+d = {"session_id": sid, "transcript_path": tx, "cwd": cwd, "hook_event_name": "PostCompact", "trigger": "auto",
+     "compact_summary": "The stub tool: its fork branch is rewritten."}
+d.update(x.split("=", 1) for x in sys.argv[4:])
+print(json.dumps(d), end="")
+PY_PAYLOAD
+}
+hd_hook() { CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$DERIVE_HOOK"; }
+payloads_read() { [ -z "$(ls -A "$SMINOS_HOME/derive-payloads" 2>/dev/null)" ]; }
+CLAUDE_CODE_SESSION_ID="$HD" run "$SMINOS" status hd "rewriting the stub"
+HD_FORKS="$(hd_forks)" HD_ASKS="$(hd_asks)"
+HD_PAYLOAD="$(hd_payload)"
 HOOK_START=$SECONDS
-HOOK_OUT="$(printf '{"session_id":"%s","hook_event_name":"SessionStart","source":"compact","cwd":"%s"}' "$HD" "$R3" \
-  | STUB_FORK_SLEEP=4 STUB_FORK_RESULT="Owns the stub after its compaction." CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$DERIVE_HOOK")"
+HOOK_OUT="$(printf '%s' "$HD_PAYLOAD" | STUB_FORK_SLEEP=4 STUB_FORK_RESULT="Owns the stub after its compaction." hd_hook)"
 assert_rc 0 "$?" "the compaction hook exits 0"
-assert_equals "$HOOK_OUT" "" "and prints nothing (its stdout would reach the model)"
-# The fork takes four seconds: a hook that waited on it could not be back in two,
+assert_equals "$HOOK_OUT" "" "and prints nothing"
+# The call takes four seconds: a hook that waited on it could not be back in two,
 # nor find the line still unwritten.
 if [ $((SECONDS - HOOK_START)) -le 2 ]; then pass "and returns without waiting on the derive"; else
   fail "and returns without waiting on the derive"; fi
 assert_not_contains "$(tail -1 "$HPLOG/testhost.$HD.jsonl")" "Owns the stub after its compaction." \
   "(the derive still runs when the hook is back)"
-hd_derived_after_compaction() { grep -q '"text": "Owns the stub after its compaction."' "$HPLOG/testhost.$HD.jsonl"; }
-wait_until hd_derived_after_compaction || true
+hd_derived() { grep -qF "\"text\": \"$HD_LINE\"" "$HPLOG/testhost.$HD.jsonl"; }
+HD_LINE="Owns the stub after its compaction."
+wait_until hd_derived || true
 assert_contains "$(tail -1 "$HPLOG/testhost.$HD.jsonl")" '"text": "Owns the stub after its compaction.", "source": "derived"' \
   "the derive it started records the session's line, minutes after the last"
-assert_equals "$(hd_forks)" "$((HD_FORKS + 1))" "through one fork"
-# A failed fork's reason is said only on stderr: the hook keeps it in daemon.log,
+assert_equals "$(hd_asks)|$(hd_forks)" "$((HD_ASKS + 1))|$HD_FORKS" "through one fresh call, and no fork of the session"
+HD_CALL="$(grep -- '^-p --safe-mode' "$STUB_STATE/log/calls.log" | tail -1)"
+assert_contains "$HD_CALL" "-p --safe-mode --no-session-persistence --session-id" "safe mode, persisting nothing"
+assert_contains "$HD_CALL" "--model haiku --effort medium --tools  --verbose --output-format stream-json" "haiku, no tools, its stream read"
+assert_contains "$(grep '^find-env:' "$STUB_STATE/log/calls.log" | tail -1)" "internal=1 marker=yes nocache=1" \
+  "an internal process, marked before it starts, sent uncached"
+assert_contains "$(cat "$STUB_STATE/log/find-prompt.txt")" $'<compaction-summary>\nThe stub tool: its fork branch is rewritten.\n</compaction-summary>' \
+  "the payload's summary on its standard input"
+assert_equals "$(json_row hd status)" "" "the compaction clears the session's now: status"
+if payloads_read; then pass "and the payload's file is gone"; else fail "and the payload's file is gone"; fi
+# A failed call's reason is said only on stderr: the hook keeps it in daemon.log,
 # where the daemon's derive --all keeps its own, and still prints nothing.
-HOOK_OUT="$(printf '{"session_id":"%s","source":"compact"}' "$HD" \
-  | STUB_FORK_FAIL=1 STUB_FORK_RESULT="API Error: 401 compaction-hook-probe" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$DERIVE_HOOK")"
+HOOK_OUT="$(hd_payload | STUB_FORK_FAIL=1 STUB_FORK_RESULT="API Error: 401 compaction-hook-probe" hd_hook)"
 assert_equals "$HOOK_OUT" "" "a failing derive prints nothing into the session either"
 hd_failure_logged() { grep -q "compaction-hook-probe" "$SMINOS_HOME/daemon.log" 2>/dev/null; }
 wait_until hd_failure_logged || true
-assert_contains "$(grep "compaction-hook-probe" "$SMINOS_HOME/daemon.log" 2>/dev/null)" "derive hd failed" \
+assert_contains "$(grep "compaction-hook-probe" "$SMINOS_HOME/daemon.log" 2>/dev/null)" "derive hd failed: the summary call failed" \
   "and its reason survives in daemon.log"
 rm -f "$SMINOS_HOME/derive-failed/$HD"
-HD_FORKS="$(hd_forks)"
-printf '{"session_id":"%s","source":"compact"}' "$HD" | SMNS_INTERNAL=1 CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$DERIVE_HOOK"
-printf '{"session_id":"not-a-session","source":"compact"}' | CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$DERIVE_HOOK"
+# What is no compaction of the session starts nothing and leaves its status: a
+# subagent's (its payload gives the session's id beside its own), told by its
+# id or by its transcript's place; an internal process's; a payload that names
+# no session.
+CLAUDE_CODE_SESSION_ID="$HD" run "$SMINOS" status hd "dispatching subagents"
+HD_FORKS="$(hd_forks)" HD_ASKS="$(hd_asks)"
+hd_hook <<<"$(hd_payload agent_id=a1234567)"
+hd_hook <<<"$(hd_payload transcript_path=/tmp/x/subagents/agent-abc.jsonl)"
+SMNS_INTERNAL=1 hd_hook <<<"$(hd_payload)"   # it reads nothing: a pipe into it could fail the suite's pipefail
+hd_hook <<<"$(hd_payload session_id=not-a-session)"
+hd_hook </dev/null
+wait_until payloads_read || true
 sleep 1
-assert_equals "$(hd_forks)" "$HD_FORKS" "in an internal fork, or with no session id, the hook starts nothing"
+assert_equals "$(hd_asks)|$(hd_forks)" "$HD_ASKS|$HD_FORKS" \
+  "a subagent's compaction, an internal process, or a payload of no session starts nothing"
+assert_equals "$(json_row hd status)" "dispatching subagents" "nor clears the session's status"
+if payloads_read; then pass "and no payload stays behind"; else fail "and no payload stays behind"; fi
+# A summary quotes its conversation, the payload's own keys included: only the
+# payload's fields are read.
+hd_payload 'compact_summary=The hook skips "agent_id": "a99", "session_id": "x" and /tmp/subagents/agent-x.jsonl.' \
+  | STUB_FORK_RESULT="Owns the hook that quotes itself." hd_hook
+HD_LINE="Owns the hook that quotes itself."
+wait_until hd_derived || true
+assert_contains "$(tail -1 "$HPLOG/testhost.$HD.jsonl")" '"text": "Owns the hook that quotes itself."' \
+  "a summary that quotes a subagent's payload is still the session's"
+assert_equals "$(hd_asks)|$(hd_forks)" "$((HD_ASKS + 1))|$HD_FORKS" "asked about in one fresh call"
+# A payload with no summary is derived by the fork, as `derive --compacted` is.
+hd_payload compact_summary= | STUB_FORK_RESULT="Owns the stub, summary or none." hd_hook
+HD_LINE="Owns the stub, summary or none."
+wait_until hd_derived || true
+assert_contains "$(tail -1 "$HPLOG/testhost.$HD.jsonl")" '"text": "Owns the stub, summary or none."' \
+  "with no summary in its payload the session is derived all the same"
+assert_equals "$(hd_asks)|$(hd_forks)" "$((HD_ASKS + 1))|$((HD_FORKS + 1))" "through a fork of it"
 # A user-named session with tool calls enough and no line set: its name is its
 # line until it is derived, as it is; its name is left alone.
 HU=6e000009-0000-4000-8000-00000000006e

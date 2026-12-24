@@ -4,7 +4,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 
 ## Modules
 
-- `sminos` — launcher of `sminos.py`, through `sminos_cli.py`, which imports it so its bytecode is cached (its docstring says why; the daemon still runs `sminos.py`).
+- `sminos` — launcher of `sminos.py`, through `sminos_cli.py`, which imports it so its bytecode is cached (its docstring says why; `daemon run` and its uplink run through it too, `sminos.run_imported`).
 - `lib.sh` — sourced shell half: registry root and host/boot identity for the board's dispatchers.
 - `sminos.py` — the CLI and core: projects, members, seats, the log, delivery, derive, find.
 - `sminos_daemon.py` — `daemon` verbs: `daemon run` (its loop is `sminos_loop`), the one-shot `daemon tick`, git mirror, duties, sweeps, the service.

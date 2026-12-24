@@ -30,9 +30,9 @@ passed.
 Cases (M3's): many, revise, withdraw, two-surfaces, secret, fork (one
 terminal session asks, revises, withdraws; a subagent's acts; the door;
 the refused references; its copies by --fork-session and /branch, and what
-each copy's first context says), then no-surface, default (with no setting
-given a session has today's tool and no record though the stand-in is alive;
-no model call), ssh-reach (C6.4: under SSH a
+each copy's first context says), then no-surface, default (C7's flip: with no
+setting given a session takes the sheet while the stand-in is alive and today's
+tool once it is stopped; no model call), ssh-reach (C6.4: under SSH a
 version-2 stand-in that names the session's project is the sheet, one that
 names another is today's tool, each for its reason; no model call) and nested
 (sessions of their own). `many` comes first whatever is asked: the cases after it act on
@@ -74,7 +74,12 @@ sheet in place and delivers it; one on the sheet that resumes a moved conversati
 place, and back in its own session the sheet again. A resumed conversation is offered the question tool as it recorded
 it, not as it stands registered (measured on 2.1.355), so the tool answers a call in either form: resume-form resumes
 under the sheet a session that asked through today's tool and one that never asked, prints the form each is offered, and
-calls in both forms. The question sheet's C9 (plan
+calls in both forms. The closing run's (2026-12-23), scripted too, with no model call: typed-fork: `/fork` typed in a
+session with questions open: the copy starts with an empty sheet and, prompted by a person, is told so in the first
+request it makes of a model; the first id it asks under is past every id that request's conversation holds; the
+original's questions stay its own, and an answer to one reaches the original alone. pressed: a press's line (C10), its question bound, pressed some minutes before
+`sminos sheet put` appended it to a stopped session's record: resumed, the envelope says it was answered when it was
+pressed and not when it was appended, once. The question sheet's C9 (plan
 docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md, M2): html-preview, in a session of its own: the model,
 told what three options' previews are (two small HTML documents, one Markdown) and not how the tool marks them, writes
 `previewFormat: "html"` on the two; the record keeps it there and nowhere else, `show` marks the two `(HTML
@@ -150,7 +155,8 @@ DOOR_S = 1.0          # M3's At its end: a `put` to a live session prints its ve
 DELIVERY = ("rendering", "subset", "note", "dismiss", "compaction", "both", "subagent", "agent-open", "stopped")
 FIRST = ("many", "revise", "withdraw", "two-surfaces", "secret", "fork")      # the cases of the first session
 CASES = FIRST + ("import", "no-surface", "default", "ssh-reach", "nested") + DELIVERY + ("max-send", "move", "spare", "prestart",
-                                                                             "fork-near", "today-move", "resume-inside", "resume-form", "html-preview", "video")
+                                                                             "fork-near", "today-move", "resume-inside", "resume-form", "typed-fork", "pressed", "cache",
+                                                                             "html-preview", "video")
 # html-preview's spend guard (C9's V16: Track H's share of the owner's cap). US$ per million tokens, as input, output,
 # cache read and cache write, for each Haiku the gateway may name: list prices for prompts up to 100K tokens, a cache
 # write at the hour's rate (twice the input's), so a count errs high. A message whose model is none of these has a
@@ -230,7 +236,11 @@ if deny:
 """ % json.dumps(HOOK_DENIAL)
 # A model endpoint nothing listens on: a case that must spend nothing points its sessions here, so no request is answered.
 NO_MODEL = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_AUTH_TOKEN": "no-model"}
-NO_MODEL_CASES = ("default", "ssh-reach", "spare", "prestart", "fork-near", "today-move", "resume-inside", "resume-form")
+NO_MODEL_CASES = ("default", "ssh-reach", "spare", "prestart", "fork-near", "today-move", "resume-inside", "resume-form",
+                  "typed-fork", "pressed", "cache")
+COPY_LINE = "[sheet v1] This conversation is a copy: its question sheet starts empty."     # a copy's first context
+PRESSED_AGO_S = 7 * 60    # pressed: how long before the door's append the press was
+ACROSS_STOP = re.compile(r"\(asked ([-0-9: ]{16}), answered ([-0-9: ]{16}), while this session was stopped\)")
 FORK_NEAR_RUNS = 3        # each form's runs, with a record near and without
 FORK_NEAR_SLACK_S = 1.0   # C7's bound: a start with a record near takes no longer than the control's median and this
 FORK_NEAR_WAIT_S = 3.0    # /fork's: C8's bounded wait for a move's row (MOVE_WAIT_MS), which it keeps (C7's ruling)
@@ -765,6 +775,45 @@ LAUNCH_WAIT = "the dialog's pointer not drawn yet"
 LAUNCH_POINTER_BOUND = 5.0   # s a launch's trust dialog may show with no pointer before the check fails
 
 
+def unmarked(value):
+    """A request's part without its cache marks, which move to the newest message at every request."""
+    if isinstance(value, dict):
+        return {k: unmarked(v) for k, v in value.items() if k != "cache_control"}
+    return [unmarked(v) for v in value] if isinstance(value, list) else value
+
+
+def as_blocks(messages):
+    """Each message with its content as blocks: a lone text is sent as a string or as a block."""
+    return [dict(m, content=[{"type": "text", "text": m["content"]}] if isinstance(m.get("content"), str) else m.get("content"))
+            for m in messages or []]
+
+
+def changed(before, after):
+    """What of `before` a later request of the same conversation does not repeat, in the order the prompt cache reads a
+    request (tools, system, messages); empty where all of it is there, so the cache written by `before` is read."""
+    out = []
+    a, b = unmarked(before.get("tools") or []), unmarked(after.get("tools") or [])
+    if a != b:
+        names = [[t.get("name") for t in tools] for tools in (a, b)]
+        out.append("tools: gone %s, new %s, other %s%s" % (
+            [n for n in names[0] if n not in names[1]], [n for n in names[1] if n not in names[0]],
+            [x.get("name") for x in a for y in b if x.get("name") == y.get("name") and x != y],
+            "" if sorted(names[0], key=str) != sorted(names[1], key=str) or names[0] == names[1] else ", another order"))
+    a, b = unmarked(before.get("system")), unmarked(after.get("system"))
+    if a != b:
+        x, y = json.dumps(a), json.dumps(b)
+        at = next((i for i, (p, q) in enumerate(zip(x, y)) if p != q), min(len(x), len(y)))
+        out.append("system at %d of %d: %r became %r" % (at, len(x), x[at:at + 120], y[at:at + 120]))
+    a, b = unmarked(as_blocks(before.get("messages"))), unmarked(as_blocks(after.get("messages")))
+    for i, m in enumerate(a):
+        if i >= len(b) or m != b[i]:
+            x, y = json.dumps(m), json.dumps(b[i]) if i < len(b) else ""
+            at = next((k for k, (p, q) in enumerate(zip(x, y)) if p != q), min(len(x), len(y)))
+            out.append("message %d of %d at %d: %r became %r" % (i, len(a), at, x[at:at + 160], y[at:at + 160]))
+            break
+    return out
+
+
 def pane_gist(text):
     """A pane's text lines in one line, its rules (lines of box-drawing alone) left out, at most 1000 characters."""
     return " | ".join(ln.strip() for ln in str(text).split("\n") if ln.strip() and ln.strip().strip("─━")
@@ -1106,6 +1155,12 @@ class Sheet(LB.Live):
             self.case_resume_inside()
         if self.wants("resume-form"):
             self.case_resume_form()
+        if self.wants("cache"):
+            self.case_cache()
+        if self.wants("typed-fork"):
+            self.case_typed_fork()
+        if self.wants("pressed"):
+            self.case_pressed()
         if self.wants("html-preview"):
             self.case_html_preview()
         if self.wants("video"):
@@ -1590,6 +1645,16 @@ class Sheet(LB.Live):
         said = self.replies(sid, since)
         self.check("note: an answer with a pick and a text; the agent repeats both",
                    "Blue" in said and "only on tuesdays" in said.lower(), repr(said[-300:]))
+        try:
+            with open(os.path.join(self.smh, "sheet", sid, "closed", "q10.json")) as f:
+                kept = json.load(f)
+        except (OSError, ValueError) as e:
+            kept = {"error": repr(e)}
+        q, a = kept.get("question") or {}, kept.get("answer") or {}
+        self.check("note: the record keeps the answered question whole, its options and the answer in it",
+                   kept.get("at") == self.state(sid)["closed"].get("q10", {}).get("at") and q.get("question") == "D10: which colour?"
+                   and [o["label"] for o in q["options"]] == ["Red", "Blue"]
+                   and (a.get("key"), a.get("picks"), a.get("text")) == (keys[0], ["Blue"], "only on tuesdays"), repr(kept))
 
     def case_dismiss(self, name, sid):
         since = len(self.rows(sid))
@@ -1646,22 +1711,46 @@ class Sheet(LB.Live):
         asker = (q or {}).get("asker")
         if self.wants("subagent"):
             self.check("subagent: a subagent asks; show names it as the asker", isinstance(asker, dict) and asker.get("agentId"), q)
+        # The put waits for the agent's sleep to have started, so the send reaches it inside a tool call: the engine then
+        # stores it as a `queued_command` attachment (measured on 2.1.331 and 2.1.355), not as a user row.
+        agent = asker.get("agentId") if isinstance(asker, dict) else None
+        try:
+            wait_for("the subagent's sleep", 60, lambda: any('"sleep 25"' in json.dumps(r.get("message") or {}) for r in self.rows(sid, sub=True)
+                                                          if r.get("type") == "assistant" and r.get("agentId") == agent))
+        except TimeoutError:
+            pass
         keys = self.put_answers(sid, [(q["id"], 1, "sub-only-a", "Mars"), ("q15", 1, "main-only-b", "Red")]) if q else []
+        # The main turn ends while the sleep still runs, and what the module takes for undelivered it gives the main
+        # conversation only once the agent has ended: both conversations are read after that end and its grace, and an
+        # end that was not seen fails the checks, whose reading would then have come too early.
+        ended = False
+        if keys and agent:
+            self.landed(sid, [keys[0]], 120)
+            try:
+                ended = wait_for("the agent's end told to the main conversation", 120, lambda: any(
+                    "<task-notification>" in json.dumps(r) and agent in json.dumps(r) for r in self.rows(sid)))
+            except TimeoutError:
+                pass
+            time.sleep(5)       # past the module's second read of the agent's end (END_READ_MS) and its search
         self.idle(sid, 300)
+        entered = [(r.get("type"), (r.get("attachment") or {}).get("type")) for r in self.rows(sid, sub=True)
+                   if keys and keys[0] in json.dumps(r) and r.get("type") in ("user", "attachment")]
         sub_text = "".join(open(p, errors="replace").read() for p in self.sub_files(sid) if p not in subs)
         main_rows = self.envelopes(sid)
         main_keys = {k for _, _, _, bs in main_rows for b in bs for k in b[0]}
         # Asserted whatever the setup gave: a question that never appeared, or a put that failed, is a failure here.
         took = len(keys) == 2
         if self.wants("subagent"):
-            self.check("subagent: answered while it runs, its own transcript holds the envelope under its opening line, the main one does not",
-                       took and keys[0] in sub_text and SUBAGENT_OPENING in sub_text and keys[0] not in main_keys,
-                       "question %s; keys %s; sub has key %s, opening %s; main has it %s" % (
-                           q and q["id"], keys, took and keys[0] in sub_text, SUBAGENT_OPENING in sub_text, took and keys[0] in main_keys))
+            self.check("subagent: answered inside its tool call, its own transcript holds the envelope once under its opening line, and "
+                       "after it ended the main conversation has not been given it too",
+                       took and ended and entered == [("attachment", "queued_command")] and SUBAGENT_OPENING in sub_text
+                       and keys[0] not in main_keys,
+                       "question %s; keys %s; its end seen %s; the subagent's rows with it %s, opening %s; main has it %s" % (
+                           q and q["id"], keys, ended, entered, SUBAGENT_OPENING in sub_text, took and keys[0] in main_keys))
         if self.wants("both"):
             self.check("both: one put answers the main agent's question and a running subagent's; each conversation holds its own key only",
-                       took and keys[0] in sub_text and keys[1] not in sub_text and keys[1] in main_keys and keys[0] not in main_keys,
-                       "question %s; keys %s; sub %s; main %s" % (q and q["id"], keys, [k in sub_text for k in keys], [k in main_keys for k in keys]))
+                       took and ended and keys[0] in sub_text and keys[1] not in sub_text and keys[1] in main_keys and keys[0] not in main_keys,
+                       "question %s; keys %s; the agent's end seen %s; sub %s; main %s" % (q and q["id"], keys, ended, [k in sub_text for k in keys], [k in main_keys for k in keys]))
         # A subagent asks and ends: the main conversation's next route names its open question; the answer given after
         # it ended goes to the main conversation, naming it, and does not resume it.
         inner = call_prompt({"ask": [{"question": "Sub-B: which metal?", "options": [{"label": "Gold"}, {"label": "Iron"}]}]})
@@ -2326,30 +2415,36 @@ class Sheet(LB.Live):
             self.surface_up()
 
     def case_default(self):
-        """With no model call: a session opened with no setting given (the env file names none) has today's tool and no
-        record, though the stand-in is alive."""
+        """C7's flip, with no model call: a session opened with no setting given (the env file names none) takes the
+        sheet while the stand-in is alive, its record made at its start, and today's tool once the stand-in is stopped,
+        with no record."""
+        for label, up, want in (("the stand-in alive", True, "sheet: sheet (terminal): the surface standin is alive and suits"),
+                                ("the stand-in stopped", False, "sheet: today: no surface is alive")):
+            if up != bool(self.surfaces_alive()):
+                self.surface_up() if up else self.surface_down()
+            name = "default-%d" % len(self.results)
+            sid = self.open(name, env=NO_MODEL)
+            try:
+                line = wait_for("the choice's debug line", 60,
+                                lambda: next((l for l in self.debug(name).splitlines() if CHOICE.search(l)), None))
+                chose = line[CHOICE.search(line).start():]
+            except TimeoutError:
+                chose = None
+            try:
+                wait_for("the record", 30 if up else 3, lambda: self.has_record(sid))
+            except TimeoutError:
+                pass
+            # The choice is logged before the tool is registered, and either handler that fails to register it says so
+            # and goes on (the sheet's handler still starts the record): such a line fails the case. The registered
+            # schema itself is not observed with no model (TECH-DEBT 73); the model cases see the tool in use.
+            unregistered = [l for l in self.debug(name).splitlines() if UNREGISTERED.search(l)]
+            self.check("default (%s): with no setting given, %s, %s, and no handler logged a failed registration" % (
+                           label, "the sheet" if up else "today's tool", "its record made at its start" if up else "no record"),
+                       chose == want and self.has_record(sid) == up and not unregistered,
+                       "choice %r; record %s; %s" % (chose, self.has_record(sid), [l[-160:] for l in unregistered[:2]]))
+            self.close(name)
         if not self.surfaces_alive():
             self.surface_up()
-        name = "default-%d" % len(self.results)
-        sid = self.open(name, env=NO_MODEL)
-        try:
-            line = wait_for("the choice's debug line", 60,
-                            lambda: next((l for l in self.debug(name).splitlines() if CHOICE.search(l)), None))
-            chose = line[CHOICE.search(line).start():]
-        except TimeoutError:
-            chose = None
-        try:
-            wait_for("the record", 3, lambda: self.has_record(sid))
-        except TimeoutError:
-            pass
-        # The choice is logged before the tool is registered, and a handler that fails to register it says so and goes
-        # on: such a line fails the case. The registered schema itself is not observed with no model (TECH-DEBT 73).
-        unregistered = [l for l in self.debug(name).splitlines() if UNREGISTERED.search(l)]
-        self.check("default: with no setting given, today's tool with a surface alive, no record, and no handler logged a "
-                   "failed registration",
-                   chose == "sheet: today: the setting is off" and not self.has_record(sid) and not unregistered,
-                   "choice %r; record %s; %s" % (chose, self.has_record(sid), [l[-160:] for l in unregistered[:2]]))
-        self.close(name)
 
     def cards_up(self, projects):
         """A version-2 stand-in (sheet_surface.py --v 2) naming `projects`, beside the local one."""
@@ -2403,7 +2498,7 @@ class Sheet(LB.Live):
     def case_nested(self):
         other = str(uuid.uuid4())
         debug = os.path.join(self.root, "debug-nested.log")
-        inner = ("set -e; . %s; export MAWS_QUESTION_SHEET=%s SMINOS_QUESTION_SHEET=1; cd %s; exec claude -p "
+        inner = ("set -e; . %s; export MAWS_QUESTION_SHEET=2:%s SMINOS_QUESTION_SHEET=1; cd %s; exec claude -p "
                  "--plugin-dir %s --model haiku --output-format stream-json --verbose --debug-file %s 'Reply with ok.'") % (
             shlex.quote(self.envfile), other, shlex.quote(self.work), shlex.quote(self.plugin), shlex.quote(debug))
         r = subprocess.run(["env", "-i", "/bin/bash", "--noprofile", "--norc", "-c", inner], capture_output=True,
@@ -2640,6 +2735,13 @@ class Sheet(LB.Live):
                        first.get("at"), seen, [o.get("key") for o in st.get("pending", [])]))
         self.end_move(name, y)
 
+    def fresh_host(self):
+        """The background host an earlier case left is stopped with its sessions: the engine refuses a shell whose
+        gateway is not the one the host was started with ("the background service lacks this shell's LLM gateway"), and
+        the cases differ in theirs. The host is this run's own (daemon_of)."""
+        subprocess.run(["claude", "daemon", "stop", "--any"], cwd=self.work, env=self.local_env(), capture_output=True,
+                       text=True, timeout=60)
+
     def spares(self):
         """The session ids of the engine's live registry records marked `spare` (a spare nobody has used yet)."""
         out = []
@@ -2669,6 +2771,7 @@ class Sheet(LB.Live):
         none for it. A task typed in the agents view is its use: its record is made then (the turn itself fails, as
         no model answers). The spare the host starts next, stopped unused, leaves no record."""
         name = "spare"
+        self.fresh_host()
         x = self.open(name, env=dict(NO_MODEL, SMINOS_QUESTION_SHEET="1", CLAUDE_CODE_DEBUG_LOGS_DIR=self.workers,
                                      DEBUG_SDK="1"))
         try:
@@ -2793,6 +2896,7 @@ class Sheet(LB.Live):
         and after `/background`, and the host's spare; a form whose reading was never taken fails."""
         # The engine retries a request nobody answers for minutes; with none, a typed prompt's turn fails at once and
         # the prompt stays in the conversation (an Esc would take it back into the input, and /fork would find nothing).
+        self.fresh_host()
         quiet = dict(NO_MODEL, CLAUDE_CODE_MAX_RETRIES="0")
         env = dict(quiet, SMINOS_QUESTION_SHEET="0", CLAUDE_CODE_DEBUG_LOGS_DIR=self.workers, DEBUG_SDK="1")
         z = self.open("fn-z", env=dict(quiet, SMINOS_QUESTION_SHEET="1"))
@@ -2878,13 +2982,14 @@ class Sheet(LB.Live):
     def scripted(self):
         """A scripted model whose prompts `RUN-today`, `RUN-sheet` call the question tool in today's form and in the
         sheet's, and the environment of a session it answers, whose background workers write their debug logs."""
+        self.fresh_host()
         described = lambda *labels: [{"label": l, "description": l} for l in labels]
         model = SM.ScriptedModel({
             "today": [{"name": SHEET_TOOL, "input": {"questions": [
                 {"question": "Which colour?", "header": "Colour", "options": described("Red", "Blue"), "multiSelect": False}]}}],
             "sheet": [{"name": SHEET_TOOL, "input": {"ask": [
                 {"question": "Which fruit?", "header": "Fruit", "options": described("Apple", "Pear")}]}}]})
-        return model, dict(model.env, SMINOS_QUESTION_SHEET="1", CLAUDE_CODE_DEBUG_LOGS_DIR=self.workers, DEBUG_SDK="1")
+        return model, dict(model.env, CLAUDE_CODE_DEBUG_LOGS_DIR=self.workers, DEBUG_SDK="1")
 
     def surface_is(self, up):
         if up != bool(self.surfaces_alive()):
@@ -3017,6 +3122,61 @@ class Sheet(LB.Live):
         finally:
             model.close()
 
+    def case_cache(self):
+        """What the prompt cache keys on, before and after the sheet becomes the default under a session begun on
+        today's tool: the plugin replaced and reloaded in the running process, then a resume and a fork that take the
+        sheet. Each request must repeat the one before it whole and only add to its end; with the engine's tool search
+        on and off, since it decides which tools a request carries whole."""
+        for search in ("true", "false"):
+            model, env = self.scripted()
+            env = dict(env, ENABLE_TOOL_SEARCH=search)
+            own, copy = self.plugin, os.path.join(self.root, "plugin-cache-" + search)
+            shutil.copytree(own, copy, symlinks=True)
+            source = os.path.join(copy, "hooks", "mods", "sheet-model.tsx")
+            flag = "export const SHEET_DEFAULT = %s"
+            with open(source) as f:
+                new = f.read()
+            if flag % "true" not in new:
+                raise ValueError("sheet-model.tsx names no default that is on")
+            with open(source, "w") as f:
+                f.write(new.replace(flag % "true", flag % "false"))
+            self.plugin, name = copy, "cache-" + search
+            try:
+                self.surface_is(True)
+                sid = self.open(name, env=env)
+                self.turn(model, name, sid, "RUN-today")
+                before = self.turn(model, name, sid, "One.")
+                with open(source, "w") as f:
+                    f.write(new)
+                seen = len(self.debug(name))
+                self.say(name, "/reload-plugins")
+                wait_for("the reload", 60, lambda: "session.start settled" in self.debug(name)[seen:])
+                after = self.turn(model, name, sid, "Two.")
+                chose = self.choices(name)
+                self.check("cache (%s, tool search %s): the default turned on under a running session keeps its tool, and "
+                           "its next request repeats the last one" % ("reload", search),
+                           chose and all(c.startswith("sheet: today: ") for c in chose) and not changed(before, after),
+                           "choices %s; %s" % (chose, changed(before, after)))
+                self.close(name)
+                for how, args in (("resume", []), ("fork", ["--fork-session"])):
+                    other = "%s-%s" % (name, how)
+                    again = self.open(other, args=["--resume", sid, *args], env=env)
+                    got = self.turn(model, other, again, "Three.")
+                    chose = self.choices(other)
+                    self.check("cache (%s, tool search %s): the session takes the sheet and its first request repeats the "
+                               "last one" % (how, search),
+                               any(c.startswith("sheet: sheet (terminal)") for c in chose) and not changed(after, got),
+                               "choices %s; %s" % (chose, changed(after, got)))
+                    self.close(other)
+                    if how == "resume":
+                        after = got
+            finally:
+                self.plugin = own
+                model.close()
+
+    def choices(self, name):
+        return [l[CHOICE.search(l).start():][:120] for l in self.debug(name).splitlines() if CHOICE.search(l)]
+
     def resume_in(self, name, target):
         """`/resume <id>` typed in a running session: the lines its debug log gained, once the process holds the target."""
         pid, t0 = self.panes[name][0], time.time()
@@ -3086,6 +3246,136 @@ class Sheet(LB.Live):
         finally:
             model.close()
 
+    def attach(self, name, job):
+        """A background session opened in a terminal of its own, as a person opens it: `claude attach <id>`."""
+        inner = "set -e; . %s; cd %s; exec claude attach %s" % tuple(shlex.quote(v) for v in (self.envfile, self.work, job))
+        subprocess.run(self.tmux + ["new-session", "-d", "-s", name, "-x", "200", "-y", "50",
+                                    "env -i /bin/bash --noprofile --norc -c %s" % shlex.quote(inner)], check=True)
+        wait_for("%s's prompt" % name, 30, lambda: "for shortcuts" in self.pane_of(name))
+        time.sleep(1.0)
+
+    def case_typed_fork(self):
+        """`/fork` typed in X with two questions open, twice: the background host makes each copy, which waits for a
+        prompt. The first gets it as a person gives it, typed in the copy opened by `claude attach`; the second through
+        its bridge, as a desk sends one, for which the engine raises sminos's module no `prompt.submit`, so what waits for
+        a route waits for the first tool result: noted, not judged."""
+        model, env = self.scripted()
+        env = dict(env, SMINOS_QUESTION_SHEET="1")
+        name, copies = "typed-fork", []
+        try:
+            self.surface_is(True)
+            x = self.open(name, env=env)
+            for _ in range(2):
+                self.turn(model, name, x, "RUN-sheet")
+            asked = [q["id"] for q in (self.show(x) or {}).get("open", [])]
+            for way in ("typed in it", "through its bridge"):
+                before = set(self.jobs())
+                self.say(name, "/fork")
+                job, state = wait_for("the fork's job", 30, lambda: next(
+                    ((j, s) for j, s in self.jobs().items() if j not in before), None))
+                copy = state["sessionId"]
+                copies.append((job, copy))
+                wait_for("the copy's record", 30, lambda: self.has_record(copy))
+                wait_for("the copy's bridge", 60, lambda: self.ping(copy))
+                empty = (self.show(copy) or {}).get("open")
+                typed = way == "typed in it"
+                if typed:
+                    self.attach("the-copy", job)
+                t0 = time.time()
+                if typed:
+                    self.say("the-copy", "RUN-sheet")
+                else:
+                    self.prompt_to(copy, "RUN-sheet")
+                wait_for("the copy's question", 60, lambda: (self.read_state(copy) or {}).get("questions"))
+                self.idle(copy, 60)
+                if typed:
+                    self.close("the-copy")
+                # The scripted model answers no other session now, so every request since is the copy's.
+                sent = model.since(t0)
+                telling = [json.dumps(b["messages"]).count(COPY_LINE) for b in sent]
+                results = [text_of(b.get("content")) for m in (sent[0]["messages"] if sent else []) if isinstance(m.get("content"), list)
+                           for b in m["content"] if b.get("type") == "tool_result"]
+                held = sorted({int(n) for r in results for n in re.findall(r"\bq(\d+)\b", r)})
+                got = [r for _, r in self.calls(copy) if r]
+                added = re.match(r"Added q(\d+)\.", got[-1] if got else "")
+                own = [q["id"] for q in (self.show(copy) or {}).get("open", [])]
+                told = [(k, t) for _, k, t, _ in self.envelopes(copy) if COPY_LINE in t]
+                self.check("typed-fork (%s): /fork typed with questions open: the copy's sheet starts empty, and it is told so once" % way,
+                           asked == ["q1", "q2"] and copy != x and empty == [] and len(told) == 1 and telling and telling[-1] == 1,
+                           "X's open %s; the copy %s; its open %s; told %r" % (asked, copy, empty, told))
+                line = "the line in each of the copy's requests %s (its first turn's), by the route %s" % (telling, [k for k, _ in told])
+                if typed:
+                    self.check("typed-fork (%s): the first request the copy makes of a model says so" % way, telling[:1] == [1], line)
+                else:
+                    self.note("typed-fork (%s): when the copy is told" % way, line)
+                self.check("typed-fork (%s): the first id the copy asks under is past every id its conversation holds" % way,
+                           held and added and int(added.group(1)) > held[-1] and own == ["q" + added.group(1)],
+                           "the conversation holds %s; the results in the copy %s; its open %s" % (["q%d" % n for n in held], got, own))
+            r = self.cli("sheet", "answer", "--session", x, "q1", "--pick", "Pear")
+            key = ((json.loads(r.stdout) if r.returncode == 0 else {}).get("results") or [{}])[0].get("key", "-")
+            landed = self.landed(x, [key], 60)
+            self.idle(x, 60)
+            in_x, in_copies = self.carrying(x, key), [self.carrying(c, key) for _, c in copies]
+            still = [q["id"] for q in (self.show(x) or {}).get("open", [])]
+            theirs = [[q["id"] for q in (self.show(c) or {}).get("open", [])] for _, c in copies]
+            self.check("typed-fork: an answer to the original's question reaches the original once and never a copy",
+                       landed and len(in_x) == 1 and in_copies == [[], []] and still == ["q2"] and theirs == [["q3"], ["q3"]],
+                       "X's rows %r; the copies' %s; X's open %s; the copies' %s" % ([t[:200] for _, t, _ in in_x], in_copies, still, theirs))
+        finally:
+            for job, copy in copies:
+                self.stop_job(job, copy)
+            self.close(name)
+            model.close()
+
+    def case_pressed(self):
+        """A press's line as a machine that was handed one puts it (test_sheet_press.py's `press` and `bound`), pressed
+        PRESSED_AGO_S before the append, the session stopped between."""
+        model, env = self.scripted()
+        env = dict(env, SMINOS_QUESTION_SHEET="1")
+        try:
+            self.surface_is(True)
+            sid = self.open("pressed", env=env)
+            self.turn(model, "pressed", sid, "RUN-sheet")
+            self.close("pressed")
+            wait_for("the session's process gone", 30, lambda: sid not in [s for _, s in self.presences()])
+            q = self.state(sid)["questions"][0]
+            scripts = os.path.join(self.plugin, "skills", "sminos", "scripts")
+            digest = subprocess.run([sys.executable, "-B", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); import sminos; "
+                                     "print(sminos.sibling_module('sminos_sheet').question_digest(json.load(sys.stdin)))", scripts],
+                                    env=self.local_env(), input=json.dumps(q), capture_output=True, text=True, check=True).stdout.strip()
+            pressed = time.time() - PRESSED_AGO_S
+            at = datetime.datetime.fromtimestamp(pressed, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (pressed % 1 * 1000)
+            key = "desk-%s" % uuid.uuid4().hex[:16]
+            code, out, err = self.put(sid, [{"v": 1, "key": key, "kind": "answer", "id": q["id"], "revision": q["revision"], "picks": ["Pear"],
+                                             "by": "desk", "press": {"at": at},
+                                             "bound": {"id": q["id"], "revision": q["revision"], "digest": digest}}])
+            with open(os.path.join(self.smh, "sheet", sid, "press.jsonl")) as f:
+                line = json.loads(f.read().splitlines()[-1])
+            appended = datetime.datetime.strptime(line["at"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=datetime.timezone.utc).timestamp()
+            self.check("pressed: put to a stopped session, a press's line waits in the press file under the door's own time",
+                       code == 0 and [r.get("state") for r in (out or {}).get("results", [])] == ["queued"] and line["press"] == {"at": at}
+                       and appended - pressed >= PRESSED_AGO_S, "exit %s %s %s; pressed %s, appended %s" % (code, out, err, at, line["at"]))
+            self.open("pressed-again", args=["--resume", sid], env=env)
+            body = self.turn(model, "pressed-again", sid, "Two.")
+            self.landed(sid, [key], 30)
+            rows = self.carrying(sid, key)
+            said = next((l for l in (rows[0][1] if rows else "").splitlines() if ACROSS_STOP.search(l)), "")
+            minute = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t))
+            times = ACROSS_STOP.search(said)
+            self.check("pressed: resumed, the envelope says the answer was given when it was pressed, not when it was appended, once",
+                       len(rows) == 1 and json.dumps(body["messages"]).count(key) == 1 and times
+                       and times.group(2) == minute(pressed) != minute(appended) and "Pear" in said,
+                       "pressed %s, appended %s; the envelope's line %r; rows %d" % (minute(pressed), minute(appended), said, len(rows)))
+            st = self.read_state(sid) or {}
+            verdict = (st.get("laterVerdicts") or {}).get(key) or (st.get("verdicts") or {}).get(key)      # as the step looks one up
+            self.check("pressed: applied once, its verdict and outcome recorded, nothing left pending or open",
+                       (verdict or {}).get("verdict") == "applied" and not st.get("questions") and not st.get("pending") and "deliveredAt" in (st.get("closed") or {}).get("q1", {})
+                       and st.get("press", {}).get("skipped") == 0,
+                       "verdict %s; closed %s; pending %s; press %s" % (verdict, st.get("closed"), st.get("pending"), st.get("press")))
+            self.close("pressed-again")
+        finally:
+            model.close()
+
     def typed_row(self, name, sid, mark):
         """A prompt typed with no model: whether its user row reached the session's transcript, the turn that fails
         over (no retry) and the session idle."""
@@ -3115,7 +3405,7 @@ class Sheet(LB.Live):
         """Each `sminos sheet probe` of this check's plugin seen running, from `ps` polled every 50 ms until the event
         returned is set: {pid: (session, first seen, last seen, whether it looks for a move, its wait or None)}."""
         seen, stop = {}, threading.Event()
-        script = os.path.join(self.plugin, "skills", "sminos", "scripts", "sminos.py")
+        script = os.path.join(self.plugin, "skills", "sminos", "scripts", "sminos_cli.py")   # what the launcher runs
 
         def poll():
             while not stop.is_set():
@@ -3224,6 +3514,11 @@ class Sheet(LB.Live):
         if got.get("took") is not None and starts != 1:
             got["took"] = None      # not one start in the copy's own lines: the choice is no one's for sure
         got["note"] = "job %s made %.2f s after the key; %s, %d session.start raised in it since" % (job, made - t0, how, starts)
+        self.stop_job(job, sid)
+        return got
+
+    def stop_job(self, job, sid):
+        """A background session stopped by `claude stop`, or by its presence's pid where that did not end it."""
         subprocess.run(["claude", "stop", job], cwd=self.work, env=dict(self.local_env(), **NO_MODEL),
                        capture_output=True, text=True, timeout=60)
         try:
@@ -3232,7 +3527,6 @@ class Sheet(LB.Live):
             for pid, s in self.presences():
                 if s == sid:
                     os.kill(pid, signal.SIGTERM)
-        return got
 
     def copy_log(self, sid, since):
         """A background session's own lines from `since` on, and how they were found: the file of the workers' logs the

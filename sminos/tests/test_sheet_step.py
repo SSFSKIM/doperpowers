@@ -53,6 +53,12 @@ def dump(obj):
     return (json.dumps(obj, sort_keys=True, indent=1, ensure_ascii=False) + "\n").encode()
 
 
+def is_document(rel):
+    """A file a step writes as JSON: compared as the generator serializes it."""
+    return os.path.basename(rel) in ("state.json", ".start-receipt.json") or \
+        os.path.basename(os.path.dirname(rel)) == "closed"
+
+
 def tree(root):
     """Every file under root, a JSON document re-serialized as the generator writes it."""
     out = {}
@@ -62,7 +68,7 @@ def tree(root):
             rel = os.path.relpath(p, root)
             with open(p, "rb") as f:
                 data = f.read()
-            out[rel] = dump(json.loads(data)) if n in ("state.json", ".start-receipt.json") else data
+            out[rel] = dump(json.loads(data)) if is_document(rel) else data
     return out
 
 
@@ -92,6 +98,12 @@ def materialize(files):
         with open(p, "wb") as f:
             f.write(content(c))
     return h
+
+
+def without_closings(v):
+    """A vector as every version before 7 has it: no `closed/<id>.json` in its `after`."""
+    v["after"] = {p: c for p, c in v["after"].items() if "/closed/" not in p}
+    return v
 
 
 def without_locks(t):
@@ -175,7 +187,7 @@ class Replay(unittest.TestCase):
         self.assertEqual(len(pinned), 100)
         gained = 0
         for name, digest in sorted(pinned.items()):
-            v = load(os.path.join(VECTORS, name))
+            v = without_closings(load(os.path.join(VECTORS, name)))
             for side in ("before", "after"):
                 for path, c in v[side].items():
                     if path.endswith("/" + sheet.RECEIPT):
@@ -193,7 +205,7 @@ class Replay(unittest.TestCase):
         self.assertEqual(len(pinned), count)
         receipts = 0
         for name, digest in sorted(pinned.items()):
-            v = load(os.path.join(VECTORS, name))
+            v = without_closings(load(os.path.join(VECTORS, name)))
             for side in ("before", "after"):
                 for path, c in v[side].items():
                     if path.endswith("/" + sheet.RECEIPT):
@@ -213,6 +225,11 @@ class Replay(unittest.TestCase):
         of theirs."""
         self.pinned_but_for_the_set("sheet-vectors-v5.MANIFEST.json", 114, 5)
 
+    def test_every_vector_of_version_6_is_as_pinned_but_for_its_receipts_set_and_its_closings(self):
+        """C11: the vectors committed at 7c571d6ee (sheet-vectors-v6.MANIFEST.json). Every state.json a step leaves and
+        every answer it gives is version 6's; the questions it closes, kept whole beside them, are all version 7 adds."""
+        self.pinned_but_for_the_set("sheet-vectors-v6.MANIFEST.json", 117, 6)
+
     def test_every_vector_replays(self):
         names = sorted(os.listdir(VECTORS))
         self.assertGreaterEqual(len(names), 112)
@@ -229,8 +246,8 @@ class Replay(unittest.TestCase):
                     self.assertEqual(out["effects"], answer["effects"])
                 else:
                     self.assertEqual({k: out.get(k) for k in answer}, answer, out)
-                want = {rel: (dump(json.loads(content(c))) if rel.endswith(("state.json", ".start-receipt.json"))
-                              else content(c)) for rel, c in v["after"].items()}
+                want = {rel: (dump(json.loads(content(c))) if is_document(rel) else content(c))
+                        for rel, c in v["after"].items()}
                 got = without_locks(tree(h))
                 self.assertEqual(sorted(got), sorted(want))
                 for p in want:
@@ -531,7 +548,7 @@ class Deaths(unittest.TestCase):
 
         def short(fd, data):
             calls.append(len(data))
-            if len(calls) == 2:           # texts/ first, then state.json's temporary file: half of it, then death
+            if len(calls) == 3:           # texts/, closed/, then state.json's temporary file: half of it, then death
                 REAL_WRITE(fd, bytes(data[:len(data) // 2]))
                 raise OSError(28, "no space left")
             return REAL_WRITE(fd, data)
@@ -542,6 +559,25 @@ class Deaths(unittest.TestCase):
         os.write = REAL_WRITE
         self.assertTrue(sheet.run_step(c["session"], json.dumps(c["event"]).encode(), now=c["now"], tz=UTC)["ok"])
         self.assertEqual(without_locks(tree(h)), want)
+
+    def test_a_closing_is_kept_before_the_state_names_it_and_over_what_a_dead_step_left(self):
+        """C11: a step that dies at its replace has written the question it was closing, which is still open; the
+        person takes the answer back and dismisses it instead, and the file is the dismissal's."""
+        c = load(os.path.join(SET, "fixtures", "answer-applied", "case.json"))
+        h = scratch(os.path.join(SET, "fixtures", "answer-applied", "before"))
+        kept = os.path.join(h, "sheet", c["session"], "closed", "q1.json")
+        os.replace = lambda src, dst: (_ for _ in ()).throw(OSError(5, "no")) if dst.endswith("state.json") \
+            else REAL_REPLACE(src, dst)
+        with self.assertRaises(OSError):
+            step(c["event"], c["now"], c["session"])
+        os.replace = REAL_REPLACE
+        asked = state_of(c["session"])["questions"][0]
+        self.assertEqual((load(kept)["how"], load(kept)["question"], asked["id"]), ("answered", asked, "q1"))
+        put_raw(c["session"], [line("page-0201r002", "retract", target="page-0201a001"),
+                               line("page-0201d003", "dismiss", id="q1")])
+        self.assertTrue(step(c["event"], NOW, c["session"])["ok"])
+        self.assertEqual(state_of(c["session"])["closed"]["q1"]["how"], "dismissed")
+        self.assertEqual(load(kept), {"v": 1, "id": "q1", "how": "dismissed", "at": NOW, "question": asked})
 
     def test_a_call_whose_replace_raised_is_settled_as_foreclosed(self):
         v, h = vector_home("call-add")
@@ -978,7 +1014,7 @@ class Packing(unittest.TestCase):
         st = built([{"question": "Section %d?" % i} for i in range(1, 51)])
         texts = {i: ("Answer %d, every word of it. " % i * 1000)[:20000] for i in range(1, 51)}
         st, fx, writes = drained(st, answers(range(1, 51), texts.get, batch="page-b0000001"))
-        self.assertEqual(len(writes), 50, "each text past 2,000 has its file")
+        self.assertEqual(sum(p.startswith("texts/") for p in writes), 50, "each text past 2,000 has its file")
         envs = delivered_all(self, st)
         self.assertGreater(len(envs), 1)
         seen = []

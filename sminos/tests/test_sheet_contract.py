@@ -124,7 +124,8 @@ def as_version_2(schema_):
 
 
 SCHEMA = {n: load(os.path.join(SET, "schema", n + ".schema.json")) for n in
-          ("state", "inbox-line", "press-line", "show", "delivery", "surface", "surface.v2", "tool-input")}
+          ("state", "closed-question", "inbox-line", "press-line", "show", "delivery", "surface", "surface.v2",
+           "tool-input")}
 # The set as version 1 published it (the manifest MAWS pinned before C6.4), kept whole beside this test and held to
 # its own digest.
 V1_MANIFEST = os.path.join(HERE, "sheet-set-v1.MANIFEST.json")
@@ -141,6 +142,9 @@ V4_DIGEST = "70170b29eb5a9c8b349ac77a547ff1b45f3ce5f6033d904d13f2d7609eeb6994"
 # ...and as version 5 published it (C9's Track H; MAWS pinned it before Track V), the manifest at doperpowers b29c30b5f.
 V5_MANIFEST = os.path.join(HERE, "sheet-set-v5.MANIFEST.json")
 V5_DIGEST = "35ce991e702d894b31a8de70858f1c0b9492b8a05ce3e3c7e5c64e60e8f76a85"
+# ...and as version 6 published it (C9's Track V; MAWS pinned it before C11), the manifest at doperpowers 38c9ce630.
+V6_MANIFEST = os.path.join(HERE, "sheet-set-v6.MANIFEST.json")
+V6_DIGEST = "78c07a59353c109dbfdc7779f7115aba24f62fe6ffa1a9583c4b93bb439a70f5"
 PREVIEW_CASES = ["html-preview", "mixed"]
 VIDEO_CASES = ["mixed-video", "video", "video-closed", "video-revised"]
 PRESS_CASES = ["press-after-earlier-step", "press-answer-applied", "press-closed", "press-dismiss-applied",
@@ -199,7 +203,7 @@ class TheSet(unittest.TestCase):
     def test_the_generator_reproduces_the_set(self):
         out = os.path.join(BASE, "gen")
         p = subprocess.run([sys.executable, "-B", GEN, "--out", out], capture_output=True, text=True, check=True)
-        self.assertRegex(p.stdout, r"^sheet-contract: 45 cases, 10 examples, digest [0-9a-f]{64}\n$")
+        self.assertRegex(p.stdout, r"^sheet-contract: 46 cases, 10 examples, digest [0-9a-f]{64}\n$")
         made, have = files(out), files(SET)
         self.assertEqual(sorted(made), sorted(have), "the same files")
         self.assertEqual([p for p in made if made[p] != have[p]], [], "byte for byte")
@@ -207,7 +211,7 @@ class TheSet(unittest.TestCase):
 
     def test_the_manifest_is_the_files(self):
         m = load(os.path.join(SET, "MANIFEST.json"))
-        self.assertEqual((m["v"], m["version"]), (1, 6))
+        self.assertEqual((m["v"], m["version"]), (1, 7))
         self.assertEqual(sheet.SET, m["version"], "what `sheet version` prints is the set's version")
         have = {p: hashlib.sha256(d).hexdigest() for p, d in files(SET).items() if p != "MANIFEST.json"}
         self.assertEqual(m["files"], have)
@@ -277,7 +281,11 @@ class TheSet(unittest.TestCase):
         calls and the result's grammar, the digest's vectors and the README changed, none gone, and what is new is the
         four cases of a video, each with its earlier models, and the envelope of an answer to one."""
         old = load(V5_MANIFEST)["files"]
-        new = load(os.path.join(SET, "MANIFEST.json"))["files"]
+        six = load(V6_MANIFEST)
+        lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(six["files"].items()))
+        self.assertEqual((six["version"], six["digest"], hashlib.sha256(lines.encode()).hexdigest()),
+                         (6, V6_DIGEST, V6_DIGEST))
+        new = six["files"]
         self.assertEqual(sorted(p for p in old if p in new and new[p] != old[p]),
                          ["README.md", "digest/vectors.json", "examples/door/version-session.json",
                           "examples/door/version.json", "grammar/result.examples.json", "grammar/result.md",
@@ -290,6 +298,19 @@ class TheSet(unittest.TestCase):
         for case in VIDEO_CASES:
             for side in ("before", "after"):
                 self.assertIn("fixtures/%s/earlier.%s.json" % (case, side), added)
+
+    def test_version_7_moved_only_what_c11_names(self):
+        """C11: against version 6's manifest, the README and the door's two `version` examples changed, none gone, and
+        what is new is the closed question's schema, one case, and in the `after` of the cases of before the questions
+        their steps close: every state.json, and what every reader makes of it, is version 6's byte for byte."""
+        old = load(V6_MANIFEST)["files"]
+        new = load(os.path.join(SET, "MANIFEST.json"))["files"]
+        self.assertEqual(sorted(p for p in old if p in new and new[p] != old[p]),
+                         ["README.md", "examples/door/version-session.json", "examples/door/version.json"])
+        self.assertEqual(sorted(set(old) - set(new)), [])
+        added = [p for p in sorted(set(new) - set(old)) if not p.startswith("fixtures/withdrawn/")]
+        self.assertEqual([p for p in added if not re.fullmatch(r"fixtures/[a-z-]+/after/sheet/[^/]+/closed/q[0-9]+\.json",
+                                                               p)], ["schema/closed-question.schema.json"])
 
     def test_version_6_only_adds(self):
         """V5: each schema version 6 changed, with `videos` and its definition taken out, is version 5's byte for byte;
@@ -501,6 +522,8 @@ class TheSet(unittest.TestCase):
             rel = os.path.relpath(path, SET)
             if rel.endswith("state.json"):
                 self.assertEqual(sheet_schema.errors(SCHEMA["state"], load(path)), [], rel)
+            elif "/closed/" in rel:
+                self.assertEqual(sheet_schema.errors(SCHEMA["closed-question"], load(path)), [], rel)
             elif rel.endswith("inbox.jsonl"):
                 data = raw_bytes(path)
                 whole = data[:data.rfind(b"\n") + 1].splitlines()
@@ -672,7 +695,7 @@ class TheSet(unittest.TestCase):
         self.assertEqual(sheet_schema.errors(SCHEMA["tool-input"], {"ask": [preview]}), [])
 
     def test_case_files(self):
-        self.assertEqual(len(CASES), 45)
+        self.assertEqual(len(CASES), 46)
         for n, case in enumerate(CASES):
             c = load(os.path.join(SET, "fixtures", case, "case.json"))
             self.assertEqual(sorted(set(c) - {"as"}), ["covers", "event", "name", "now", "session", "verdicts"], case)

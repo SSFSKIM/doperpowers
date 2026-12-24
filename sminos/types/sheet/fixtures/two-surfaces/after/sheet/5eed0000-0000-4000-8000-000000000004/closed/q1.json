@@ -1,0 +1,36 @@
+{
+ "answer": {
+  "at": "2026-11-23T09:59:50.000Z",
+  "by": "page",
+  "images": [],
+  "key": "page-0401a001",
+  "picks": [
+   "Yes"
+  ],
+  "text": ""
+ },
+ "at": "2026-11-23T10:00:00.000Z",
+ "how": "answered",
+ "id": "q1",
+ "question": {
+  "askedAt": "2026-11-23T09:02:00.000Z",
+  "asker": "main",
+  "callId": "toolu_01Ship0001",
+  "header": "Migration",
+  "id": "q1",
+  "multiSelect": false,
+  "options": [
+   {
+    "label": "Yes",
+    "recommended": true
+   },
+   {
+    "label": "No"
+   }
+  ],
+  "question": "Ship the migration today?",
+  "references": [],
+  "revision": 1
+ },
+ "v": 1
+}

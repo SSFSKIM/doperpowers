@@ -1313,10 +1313,7 @@ class Loop:
         self.D.mark_tick()
         self.p.note_loop(self.figures())
         # The whole log is read only by an action's path, and kept for nothing past this batch.
-        sminos._LOG_FILES.clear()
-        sminos._MERGED.clear()
-        sminos._PROJECTED.clear()
-        sminos._MEMOS.clear()
+        sminos.forget_logs()
 
     def feed_flush(self, presence=()):
         """The uplink's rows (sminos_feed): each session whose evidence moved

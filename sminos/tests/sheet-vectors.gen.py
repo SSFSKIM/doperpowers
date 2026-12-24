@@ -78,8 +78,14 @@ def fx(applied=(), skipped=0, verdicts=None, owed=0, **f):
 
 
 def vector(name, covers, n, event, before, after, answer, now=NOW, surface=True, sess=None, transcripts=None):
+    """One vector. `after` gains what the step's closings leave in each record, `closed/<id>.json` (version 7), by
+    the contract generator's rule (`closings`)."""
     sess = sess or session(n)
     s = dict(SURFACE) if surface is True else dict(surface or {})
+    for path, state in list(after.items()):
+        if path.endswith("/state.json"):
+            kept = G["closings"](before.get(path), state)
+            after = {**after, **{path[:-len("state.json")] + "closed/%s.json" % i: doc for i, doc in kept.items()}}
     VECTORS[name] = {"name": name, "covers": covers, "session": sess, "now": now, "tz": "UTC", "event": event,
                      "before": dict(before, **s), "after": dict(after, **s), "answer": answer}
     if transcripts:
@@ -92,10 +98,11 @@ NOW_MS = 1795514400000  # NOW in epoch milliseconds: a first start's count, whic
 def receipt(sess, nonce=None, empty=None, imported=(), adopted=None, started=NOW_MS):
     """What a start leaves in the staging: its count of starts, the record's first here (a clear's witness reads it),
     and `fence`, which every start of a step that fences writes (C8, N8); `set`, the published set its step knew
-    (C10, §W1; 5 from C9's Track H, 6 from its Track V); for a start with a nonce, that nonce and what the record cannot give again, for its own retry; for a
+    (C10, §W1); for a start with a nonce, that nonce and what the record cannot give again, for its own retry; for a
     start that adopted, what it adopted (§T3)."""
-    r = {"started": started, "fence": 1, "set": 6} if nonce is None else \
-        {"nonce": nonce, "empty": empty, "imported": list(imported), "started": started, "fence": 1, "set": 6}
+    r = {"started": started, "fence": 1, "set": G["VERSION"]}
+    if nonce is not None:
+        r.update(nonce=nonce, empty=empty, imported=list(imported))
     if adopted is not None:
         r["adopted"] = adopted
     return {"sheet/.staging/%s/.start-receipt.json" % sess: r}

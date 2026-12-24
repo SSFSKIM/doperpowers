@@ -12,6 +12,14 @@
   there, and an answer without one still records its line.
 - Every compaction derives: two `--compacted` derives in a row fork twice,
   and nothing is counted under `$SMINOS_HOME/compactions/`.
+- A compaction's derive (`--compacted-payload`, 2026-12-24): the hook's
+  PostCompact payload read and removed whatever it holds; a subagent's
+  compaction, told by its `agent_id` or its transcript's place and never by
+  what a summary quotes, derives nothing; the main session's is answered
+  from the payload's summary by one fresh call on the session's own route
+  (headless_ask: no fork, uncached, internal, in $SMINOS_HOME), the rules
+  of derive kept but where the member works, or by the fork without a
+  summary; its session is found in its own project as find_target finds it.
 - `who @<session>` and `who <commit>` show the summary with its age;
   `list` does not, `list --json` carries it; a summary from another
   machine's writer shows; a withdrawn session's summary never does, through
@@ -45,8 +53,12 @@ import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from 
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import json
 import os
+import re
+import stat
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 import uuid as uuidlib
 from unittest import mock
@@ -349,6 +361,356 @@ class Derive(Deriving):
             forks += len(prompts)
         self.assertEqual(forks, 2, "each compaction forks")
         self.assertFalse(os.path.exists(os.path.join(os.environ["SMINOS_HOME"], "compactions")))
+
+
+# The `claude` a compaction's derive starts (headless_ask, headless_fork): its argv, standard input, directory and
+# environment kept in $FAKE_ASK_STATE/calls.jsonl, then $FAKE_ASK_ANSWER as its stream-json result, or a hang after
+# its turn started ($FAKE_ASK_HANG).
+ASK_BIN = os.path.join(T.BASE, "ask-bin")
+os.makedirs(ASK_BIN, exist_ok=True)
+with open(os.path.join(ASK_BIN, "claude"), "w") as _f:
+    _f.write(r'''#!/usr/bin/env python3
+import json, os, sys, time
+argv = sys.argv[1:]
+home = os.environ["SMINOS_HOME"]
+sid = argv[argv.index("--session-id") + 1]
+left = os.path.join(os.environ["HOME"], ".claude", "projects", "written-anyway", sid + ".jsonl")
+os.makedirs(os.path.dirname(left), exist_ok=True)
+open(left, "w").close()
+with open(os.path.join(os.environ["FAKE_ASK_STATE"], "calls.jsonl"), "a") as f:
+    f.write(json.dumps({"argv": argv, "stdin": sys.stdin.read(), "cwd": os.getcwd(), "env": dict(os.environ),
+                        "marker": os.path.exists(os.path.join(home, "internal", str(os.getpid()))),
+                        "payloads": os.listdir(os.path.join(home, "derive-payloads"))}) + "\n")
+print(json.dumps({"type": "system", "subtype": "init", "session_id": sid}), flush=True)
+if os.environ.get("FAKE_ASK_HANG"):
+    time.sleep(60)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": os.environ["FAKE_ASK_ANSWER"],
+                  "session_id": sid, "usage": {"input_tokens": 13293, "output_tokens": 7}}))
+''')
+os.chmod(os.path.join(ASK_BIN, "claude"), 0o755)
+
+TEXT = "## Goal\nRewrite the parser's error paths.\n## State\nPR #12 in example/repo is under review."
+# What a session that works on these very hooks says in its summary: every key and path the payload is told by.
+QUOTING = TEXT + ('\nThe hook skips a payload with "agent_id": "a99" and one whose "transcript_path" is '
+                  '"/x/subagents/agent-x.jsonl"; "session_id": "00000000-0000-4000-8000-000000000000" is the test\'s.')
+
+
+class Compacted(Deriving):
+    """`derive --compacted-payload` (the derive-on-compact design's §7)."""
+
+    def setUp(self):
+        super().setUp()
+        self.state = os.path.join(self.home, "ask")
+        os.makedirs(self.state)
+        env = mock.patch.dict(os.environ, {"PATH": ASK_BIN + os.pathsep + os.environ["PATH"],
+                                           "FAKE_ASK_STATE": self.state,
+                                           "FAKE_ASK_ANSWER": "Owns the parser.\n" + THREE})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def payload(self, sid, raw=None, **fields):
+        """The hook's payload file, a main session's PostCompact with `fields` over it (None: left out), or `raw`."""
+        d = os.path.join(os.environ["SMINOS_HOME"], "derive-payloads")
+        os.makedirs(d, exist_ok=True)
+        fd, path = tempfile.mkstemp(prefix="derive-hook.", dir=d)
+        data = {"session_id": sid, "hook_event_name": "PostCompact", "trigger": "auto", "cwd": self.root,
+                "transcript_path": os.path.join(os.environ["HOME"], ".claude", "projects", "p-work", sid + ".jsonl"),
+                "compact_summary": TEXT, **fields}
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw if raw is not None else
+                    json.dumps({k: v for k, v in data.items() if v is not None}).encode())
+        return path
+
+    def compacted(self, sid, **fields):
+        """The hook's derive of `sid`: (exit, output, the calls of the engine it made)."""
+        path = self.payload(sid, **fields)
+        code, out = self.cli("derive", "--compacted-payload", path)
+        self.assertFalse(os.path.exists(path), "the payload is removed")
+        try:
+            with open(os.path.join(self.state, "calls.jsonl")) as f:
+                calls = [json.loads(line) for line in f]
+        except FileNotFoundError:
+            calls = []
+        return code, out, calls
+
+    # ---- the payload
+
+    def test_a_payload_is_read_and_removed(self):
+        sid = str(uuidlib.uuid4())
+        path = self.payload(sid)
+        self.assertEqual(sminos._read_compacted_payload(path),
+                         (sid, TEXT, self.root, os.path.join(os.environ["HOME"], ".claude", "projects", "p-work",
+                                                             sid + ".jsonl")))
+        self.assertFalse(os.path.exists(path))
+        self.assertIsNone(sminos._read_compacted_payload(path), "one already gone")
+
+    def test_a_summary_that_quotes_the_payloads_keys_is_still_the_sessions(self):
+        sid = str(uuidlib.uuid4())
+        self.assertEqual(sminos._read_compacted_payload(self.payload(sid, compact_summary=QUOTING))[:2],
+                         (sid, QUOTING))
+
+    def test_a_payload_without_a_summary_names_the_session_alone(self):
+        sid = str(uuidlib.uuid4())
+        for summary in (None, "", "  \n", 7, ["x"]):
+            with self.subTest(summary=summary):
+                got = sminos._read_compacted_payload(self.payload(sid, compact_summary=summary))
+                self.assertEqual(got[:2], (sid, None))
+        got = sminos._read_compacted_payload(self.payload(sid, cwd=None, transcript_path=None))
+        self.assertEqual(got, (sid, TEXT, "", ""))
+
+    def test_a_payload_no_derive_follows_is_none_and_removed_all_the_same(self):
+        sid = str(uuidlib.uuid4())
+        sub = "/p/%s/subagents/agent-a99.jsonl" % sid
+        cases = {"a subagent's": {"agent_id": "a1234567", "transcript_path": sub},
+                 "its agent_id alone": {"agent_id": "a1234567"},
+                 "its transcript alone": {"transcript_path": sub},
+                 "a workflow agent's": {"transcript_path": "/p/%s/subagents/workflows/wf_1/agent-a9.jsonl" % sid},
+                 "no session": {"session_id": None}, "a session that is no id": {"session_id": "not-a-session"},
+                 "a session that is no string": {"session_id": 7}}
+        paths = {name: self.payload(sid, **fields) for name, fields in cases.items()}
+        paths.update({repr(raw): self.payload(sid, raw=raw) for raw in (b"", b"{", b"[]", b'"x"', b"\xff\xfe")})
+        for name, path in paths.items():
+            with self.subTest(name):
+                self.assertIsNone(sminos._read_compacted_payload(path))
+                self.assertFalse(os.path.exists(path))
+        for agent_id in (None, ""):   # the main thread's: absent, and none if ever given empty
+            self.assertIsNotNone(sminos._read_compacted_payload(self.payload(sid, agent_id=agent_id)))
+
+    def test_a_summary_with_a_lone_surrogate_can_be_written_to_the_call(self):
+        sid, _ = self.live()
+        code, out, calls = self.compacted(sid, compact_summary="Rewrites the parser \ud83d")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Rewrites the parser ?", calls[0]["stdin"])
+
+    # ---- the prompt
+
+    def test_the_prompt_is_the_frame_the_summary_then_the_question_as_asked_of_a_fork(self):
+        naming = sminos.ChargeNaming("s-1", 1, "parser-owner", {"other-session"})
+        for given in ((None, ""), (None, "Owns the parser."), (naming, "Owns the parser.")):
+            with self.subTest(given=given):
+                asked = sminos.derive_prompt(*given)
+                self.assertTrue(asked.startswith(sminos.DERIVE_FRAME + "\n" + sminos.DERIVE_QUESTION))
+                got = sminos.derive_prompt(*given, summary="100%s sure")
+                self.assertEqual(got, "%s\n\n<compaction-summary>\n%s\n</compaction-summary>\n\n%s" % (
+                    sminos.DERIVE_SUMMARY_FRAME, "100%s sure", asked[len(sminos.DERIVE_FRAME) + 1:]))
+
+    # ---- the call
+
+    def test_the_summary_is_asked_about_by_one_fresh_call_on_the_sessions_own_route(self):
+        sid, _ = self.live()
+        self.cli("status", self.member(sid).alias, "drafting the parser")
+        route = {"ANTHROPIC_BASE_URL": "http://gateway.invalid", "ANTHROPIC_AUTH_TOKEN": "tok",
+                 "ANTHROPIC_DEFAULT_HAIKU_MODEL": "a-haiku"}
+        with mock.patch.dict(os.environ, route), \
+                mock.patch.object(FORK, "headless_fork", side_effect=AssertionError("forked")), \
+                mock.patch.object(sminos, "launch_refused", return_value="a protected folder"):
+            code, out, calls = self.compacted(sid)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(calls), 1)
+        c = calls[0]
+        minted = c["argv"][c["argv"].index("--session-id") + 1]
+        self.assertEqual(c["argv"], ["-p", "--safe-mode", "--no-session-persistence", "--session-id", minted, "--model",
+                                     "haiku", "--effort", "medium", "--tools", "", "--verbose", "--output-format",
+                                     "stream-json"])
+        self.assertEqual(c["stdin"], sminos.derive_prompt(None, "", TEXT))
+        self.assertEqual({k: c["env"].get(k) for k in route}, route, "the session's own route")
+        self.assertEqual((c["env"]["DISABLE_PROMPT_CACHING"], c["env"]["SMNS_INTERNAL"], c["marker"]), ("1", "1", True))
+        self.assertEqual(os.path.realpath(c["cwd"]), os.path.realpath(os.environ["SMINOS_HOME"]))
+        self.assertEqual(c["payloads"], [], "the payload is gone before anything is asked")
+        written = os.path.join(os.environ["HOME"], ".claude", "projects", "written-anyway")
+        self.assertEqual(os.listdir(written), [], "the transcript the engine wrote anyway is deleted")
+        self.assertEqual(os.listdir(os.path.join(os.environ["SMINOS_HOME"], "internal")), [])
+        self.assertRegex(out, r"sminos: derive \S+ via summary · cache read 0 · input 13,293\n")
+        e = self.charge(sid)
+        self.assertEqual((e["text"], e["source"], e["summary"]), ("Owns the parser.", "derived", SUMMARY))
+        self.assertEqual(self.member(sid).status, "", "a compaction clears the status")
+
+    def test_a_second_compaction_right_after_derives_again_and_keeps_the_line(self):
+        sid, _ = self.live()
+        self.compacted(sid)
+        code, out, calls = self.compacted(sid)
+        self.assertEqual((code, len(calls)), (0, 2), out)
+        self.assertIn(sminos.DERIVE_KEEP % "Owns the parser.", calls[1]["stdin"])
+
+    def test_a_subagents_compaction_does_nothing(self):
+        sid, _ = self.live()
+        self.cli("status", self.member(sid).alias, "drafting the parser")
+        for fields in ({"agent_id": "a1234567"}, {"transcript_path": "/p/subagents/agent-a99.jsonl"}):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.compacted(sid, **fields), (0, "", []))
+        self.assertEqual(self.member(sid).status, "drafting the parser")
+
+    def test_a_payload_without_a_summary_forks_the_session(self):
+        sid, _ = self.live()
+        code, out, calls = self.compacted(sid, compact_summary=None)
+        self.assertEqual((code, len(calls)), (0, 1), out)
+        argv = calls[0]["argv"]
+        self.assertEqual(argv[argv.index("--resume") + 1], sid)
+        self.assertIn("--fork-session", argv)
+        self.assertEqual(argv[-1], sminos.derive_prompt(None, ""))
+        self.assertIn(" via headless fork ", out)
+
+    def test_the_rules_that_are_no_pacing_still_refuse(self):
+        few, proc = self.session()
+        self.reconcile()
+        self.tools(few, 9)
+        code, out, calls = self.compacted(few)
+        self.assertEqual((code, calls), (0, []))
+        self.assertIn("not derived — 9 tool calls, needs 10", out)
+        # Held by its human between derive_refusal's reading and the call's own (derive_line's fresh one).
+        sid, _ = self.live()
+        with mock.patch.object(sminos.threads_module(), "stopped_human", lambda s, fresh=False: fresh):
+            code, out, calls = self.compacted(sid)
+        self.assertEqual((code, calls), (0, []))
+        self.assertIn(sminos.DERIVE_HELD, out)
+        self.assertIsNone(sminos.derive_failed_age(sid))
+
+    def test_a_call_that_stalls_or_refuses_counts_as_a_failed_fork(self):
+        sid, _ = self.live()
+        with mock.patch.dict(os.environ, FAKE_ASK_HANG="1", SMINOS_DERIVE_TIMEOUT="3"):
+            code, out, _ = self.compacted(sid)
+        self.assertEqual(code, 1, out)
+        self.assertIn("failed: the summary call timed out after 3s: the engine ", out)
+        self.assertEqual([x["session"] for x in sminos.derive_pause_read()["streak"]], [sid], "in the forks' pause")
+        self.assertIsNotNone(sminos.derive_failed_age(sid))
+        with mock.patch.dict(os.environ, FAKE_ASK_ANSWER=REFUSED_WITH_SUMMARY):
+            code, out, _ = self.compacted(sid)
+        self.assertEqual(code, 1, out)
+        self.assertIn("the summary call refused: I can't give an accurate line", out)
+        self.assertEqual([e for e in self.own(sid) if e["kind"] == "in-charge"], [])
+        code, out, _ = self.compacted(sid)
+        self.assertEqual(code, 0, out)
+        self.assertEqual((sminos.derive_pause_read(), sminos.derive_failed_age(sid)), ({}, None))
+
+    def test_the_payload_names_the_session_alone(self):
+        sid, _ = self.live()
+        path = self.payload(sid)
+        for more in ([sid], ["--all"], ["--refreshes", "1"], ["--changes"]):
+            with self.subTest(more=more):
+                code, out = self.cli("derive", "--compacted-payload", path, *more)
+                self.assertEqual(code, 2, out)
+
+    def test_all_sweeps_a_payload_no_derive_read(self):
+        old, new = self.payload("x"), self.payload("x")
+        aged = os.stat(old).st_mtime - sminos.DERIVE_RETRY - 1
+        os.utime(old, (aged, aged))
+        code, out = self.cli("derive", "--all")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((os.path.exists(old), os.path.exists(new)), (False, True))
+
+    # ---- whose it is
+
+    def target(self, sid, cwd="", tpath=""):
+        """(what the payload's session is taken for, find_target's answer, whether find_target was asked first)."""
+        sminos.forget_caches()
+        with mock.patch.object(sminos, "find_target", wraps=sminos.find_target) as asked:
+            got = sminos._compacted_target(sid, cwd, tpath)
+            slow = asked.called
+        sminos.forget_caches()
+        want = sminos.find_target(sid)
+
+        def key(t):
+            return (t[0], t[1].id, t[2].session, t[2].thread) if t[0] == "member" else \
+                (t[0], t[1]["seat_id"], t[2]) if t[0] == "seat" else t
+        return key(got), key(want), slow
+
+    def test_a_seatless_session_is_found_in_its_own_project_as_find_target_finds_it(self):
+        sid, _ = self.live()
+        other = self.repo("other")
+        self.project_of(other)
+        # Its transcript names where it was launched; the hook's cwd is where its shell is now.
+        tpath = os.path.join(self.home, "t.jsonl")
+        with open(tpath, "w") as f:
+            f.write(json.dumps({"type": "user", "cwd": self.root}) + "\n")
+        for given in ((other, tpath), (self.root, ""), (self.root, "/nowhere/%s.jsonl" % sid)):
+            with self.subTest(given=given):
+                got, want, slow = self.target(sid, *given)
+                self.assertEqual(got, want)
+                self.assertEqual((got[:3], slow), (("member", self.p.id, sid), False))
+        # Where its directory names a project that does not hold it, or none, every project is asked.
+        for cwd in (other, self.home):
+            with self.subTest(cwd=cwd):
+                got, want, slow = self.target(sid, cwd, "/nowhere/%s.jsonl" % sid)
+                self.assertEqual((got, slow), (want, True))
+        self.assertEqual(self.target(str(uuidlib.uuid4()), self.root), (("none",), ("none",), True))
+
+    def test_a_session_that_joined_another_project_is_found_there(self):
+        sid, _ = self.live()
+        q = self.project_of(self.repo("other"))
+        with mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID=sid):
+            code, out = self.cli("join", q.id)
+        self.assertEqual(code, 0, out)
+        got, want, slow = self.target(sid, self.root)
+        self.assertEqual(got, want)
+        self.assertEqual((got[:3], slow), (("member", q.id, sid), False))
+
+    def test_a_seats_session_is_find_targets(self):
+        sid, _ = self.session()
+        seat = self.seed_seat("worker", sid)
+        got, want, slow = self.target(sid, self.root)
+        self.assertEqual((got, slow), (want, True))
+        self.assertEqual(got[:1], ("seat",))
+        self.assertIsNotNone(seat)
+
+
+HOOK = os.path.join(os.path.dirname(HERE), "hooks", "smns-derive.sh")
+
+
+class Hook(unittest.TestCase):
+    """smns-derive.sh alone, a stand-in for the CLI under its plugin root."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(dir=T.BASE)
+        self.sminos_home = os.path.join(self.home, "s")
+        os.makedirs(self.sminos_home)
+        scripts = os.path.join(self.home, "plugin", "skills", "sminos", "scripts")
+        os.makedirs(scripts)
+        self.cli = os.path.join(scripts, "sminos")
+        with open(self.cli, "w") as f:
+            f.write('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$SEEN.part"\n'
+                    'mv "$SEEN.part" "$SEEN"\n')
+        os.chmod(self.cli, 0o755)
+        self.seen = os.path.join(self.home, "seen")
+
+    def run_hook(self, payload, **env):
+        got = subprocess.run(["bash", HOOK], input=payload, capture_output=True, timeout=60, env={
+            **os.environ, "SMINOS_HOME": self.sminos_home, "CLAUDE_PLUGIN_ROOT": os.path.join(self.home, "plugin"),
+            "SEEN": self.seen, "TMPDIR": self.home, **env})
+        self.assertEqual((got.returncode, got.stdout, got.stderr), (0, b"", b""))
+
+    def started(self):
+        for _ in range(600):
+            if os.path.exists(self.seen):
+                with open(self.seen) as f:
+                    return f.read().splitlines()
+            time.sleep(0.05)
+        self.fail("nothing started")
+
+    def test_the_payload_reaches_derive_whole_in_a_private_file(self):
+        raw = json.dumps({"session_id": "s", "compact_summary": "%s \\ $(x) `y`\n\"agent_id\"" * 5000}).encode()
+        self.run_hook(raw)
+        argv = self.started()
+        self.assertEqual(argv[:2], ["derive", "--compacted-payload"])
+        d = os.path.join(self.sminos_home, "derive-payloads")
+        self.assertRegex(argv[2], "^" + re.escape(d) + r"/derive-hook\.\w+$")
+        with open(argv[2], "rb") as f:
+            self.assertEqual(f.read(), raw)
+        self.assertEqual([stat.S_IMODE(os.stat(p).st_mode) for p in (d, argv[2])], [0o700, 0o600])
+
+    def test_with_no_sminos_home_the_payload_goes_to_the_temporary_directory(self):
+        self.run_hook(b"{}", SMINOS_HOME=os.path.join(self.home, "none"))
+        self.assertTrue(self.started()[2].startswith(os.path.join(self.home, "derive-hook.")))
+        self.assertFalse(os.path.exists(os.path.join(self.home, "none")))
+
+    def test_nothing_starts_and_nothing_stays(self):
+        self.run_hook(b"")
+        self.run_hook(b"{}", SMNS_INTERNAL="1")
+        os.unlink(self.cli)
+        self.run_hook(b"{}")
+        d = os.path.join(self.sminos_home, "derive-payloads")
+        self.assertEqual(os.listdir(d) if os.path.isdir(d) else [], [])
+        time.sleep(0.5)
+        self.assertFalse(os.path.exists(self.seen))
 
 
 def git(root, *argv):

@@ -233,6 +233,9 @@ class RowsFromCursors(unittest.TestCase):
         for seed in range(seeds):
             with self.subTest(seed=seed):
                 rng = random.Random(seed)
+                patch = mock.patch.object(M, "KEPT_LOOSE", rng.choice((1, 3, 64)))   # packs of every length
+                patch.start()
+                self.addCleanup(patch.stop)
                 store = Store(self, rng)
                 writers = {sid: ["testhost/" + sid] for sid in SIDS}
                 for sid in SIDS[:3]:
@@ -346,6 +349,23 @@ class RowsFromCursors(unittest.TestCase):
         line = store.write(h, [store.event(h, "status", SIDS[3], back=True, text="old")])
         self.check(store, (line,))
         self.assertEqual(store.logs.stats["refolds"] - before, 2)
+
+    def test_the_events_kept_for_a_refold_are_packed(self):
+        """A file read whole keeps no parsed event of its own for a refold, one appended to at most KEPT_LOOSE,
+        and what it keeps reads back as it was written, in order."""
+        store = Store(self, random.Random(3))
+        w = "testhost/" + SIDS[0]
+        written = [store.event(w, "state", SIDS[0], state="idle", text="t%d" % i) for i in range(200)]
+        path = store.write(w, written[:50])
+        self.check(store)
+        kept = store.logs.projects[os.path.abspath(store.project.home)].cursors[path].by_sid[SIDS[0]]
+        self.assertEqual((kept.loose, len(kept.packed)), ([], 1))
+        for e in written[50:]:
+            store.write(w, [e])
+            store.mine((path,))
+            self.assertLess(len(kept.loose), M.KEPT_LOOSE)
+        self.assertEqual([e for _, e in kept], written)
+        self.check(store)
 
     def test_a_sync_in_steps_is_whole_between_any_two(self):
         """sync_steps, stopped after any step (a child of sminos_executor forked there): the rows are those of the

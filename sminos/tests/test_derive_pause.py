@@ -298,10 +298,10 @@ class Pause(Stalls):
         self.age_pause(sminos.DERIVE_RETRY + 1)
         real = sminos.derive_line
 
-        def derive_line(project, m, prompt):
+        def derive_line(project, m, prompt, **kw):
             if m.session == sids[3]:
                 raise sminos.DeriveSkipped("a protected folder")
-            return real(project, m, prompt)
+            return real(project, m, prompt, **kw)
         with mock.patch.object(sminos, "derive_line", derive_line):
             _, out, forked = self.all()
         self.assertEqual(forked, [sids[4]], "the probe passed to the next member, which answered: %s" % out)

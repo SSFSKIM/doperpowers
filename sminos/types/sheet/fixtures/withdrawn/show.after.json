@@ -1,0 +1,81 @@
+{
+ "closed": {
+  "q2": {
+   "asker": {
+    "agentId": "a1b2c3",
+    "name": "reviewer"
+   },
+   "at": "2026-11-23T10:00:00.000Z",
+   "header": "Login flow",
+   "how": "withdrawn",
+   "revision": 2
+  }
+ },
+ "hidden": [],
+ "open": [
+  {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Auth0001",
+   "handle": "q1",
+   "header": "Auth method",
+   "id": "q1",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [],
+   "revision": 1
+  }
+ ],
+ "pending": [],
+ "sent": [
+  {
+   "at": "2026-11-23T09:41:00.000Z",
+   "id": "q1",
+   "key": "page-4601a001",
+   "kind": "answer",
+   "state": "retracted",
+   "verdict": "retracted"
+  },
+  {
+   "at": "2026-11-23T09:41:00.000Z",
+   "id": "q2",
+   "key": "page-4601a002",
+   "kind": "answer",
+   "state": "retracted",
+   "verdict": "retracted"
+  },
+  {
+   "at": "2026-11-23T09:41:00.000Z",
+   "key": "page-4601r003",
+   "kind": "retract",
+   "state": "retracted",
+   "target": "page-4601a001",
+   "verdict": "retracted"
+  },
+  {
+   "at": "2026-11-23T09:41:00.000Z",
+   "key": "page-4601r004",
+   "kind": "retract",
+   "state": "retracted",
+   "target": "page-4601a002",
+   "verdict": "retracted"
+  }
+ ],
+ "seq": 6,
+ "session": "5eed0000-0000-4000-8000-000000000046",
+ "v": 1
+}

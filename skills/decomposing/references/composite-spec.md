@@ -15,7 +15,8 @@ checks the whole against it:
   generality claims, sampled per living-spec with part drawn at Recomposition),
   and parent link if part of a larger tree.
 - **Each child, under a stable id** (`C1`, `C2`): what `decomposing`'s Child
-  Routes fixes (purpose, acceptance, edges, contracts, inherited design,
+  Routes fixes (purpose, acceptance — showing the child's purpose was reached,
+  with any named instance a sample of it — edges, contracts, inherited design,
   grain), plus whether it is required to close the unit.
 - **Cross-child commitments:** shared decisions marked
   `[binding — <joint-view reason>]` (unmarked text is advisory) and contracts

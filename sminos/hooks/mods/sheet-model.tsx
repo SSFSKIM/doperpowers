@@ -16,11 +16,11 @@ export const SHEET_TOOL = 'mcp__sminos__AskUserQuestion'
 
 /**
  * `SMINOS_QUESTION_SHEET` unset: whether a terminal session with a surface
- * takes the sheet. Off: a session takes the sheet only where someone opted in
- * (composite §7). C7 turned it on (1.131.0) and the owner had it turned off
- * again (2026-12-23); it goes on at their word alone.
+ * takes the sheet. On since C7 (the flip): a terminal session takes the sheet
+ * where a surface of suitable reach is alive, and today's tool where none is,
+ * unless the setting is off (composite §7, §9).
  */
-export const SHEET_DEFAULT = false
+export const SHEET_DEFAULT = true
 
 /**
  * The setting's word: on for `1`, `true`, `on`, `yes`, off for `0`, `false`,
@@ -591,6 +591,11 @@ export const VIDEO_ROUTE_BUILDS: readonly { readonly build: string; readonly on:
     build: '2.1.355',
     on: '2026-12-22',
     run: "the rerun on the second Mac at MAWS 04e99f48f (spikes/protocol-probe/qsheet-c9-reprobe.mjs), both kinds of session, the stand-in model: valid, authorization no, provenance pass, compaction pass, a read carried as a reference to its path; same",
+  },
+  {
+    build: '2.1.357',
+    on: '2026-12-24',
+    run: "the rerun on the second Mac at MAWS 947946cd99 (spikes/protocol-probe/qsheet-c9-reprobe.mjs), both kinds of session, the stand-in model: valid, authorization no, provenance pass, compaction pass, a read carried as a reference to its path; same",
   },
 ]
 

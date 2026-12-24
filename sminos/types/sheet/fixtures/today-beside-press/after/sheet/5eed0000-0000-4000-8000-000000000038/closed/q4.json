@@ -1,0 +1,36 @@
+{
+ "answer": {
+  "at": "2026-11-23T09:58:00.000Z",
+  "by": "cli",
+  "images": [],
+  "key": "cli-3801a004",
+  "picks": [
+   "No"
+  ],
+  "text": ""
+ },
+ "at": "2026-11-23T10:00:00.000Z",
+ "how": "answered",
+ "id": "q4",
+ "question": {
+  "askedAt": "2026-11-23T09:04:00.000Z",
+  "asker": "main",
+  "callId": "toolu_01Cach0038",
+  "header": "Cache key",
+  "id": "q4",
+  "multiSelect": false,
+  "options": [
+   {
+    "label": "Yes",
+    "recommended": true
+   },
+   {
+    "label": "No"
+   }
+  ],
+  "question": "Should the cache key include the locale?",
+  "references": [],
+  "revision": 1
+ },
+ "v": 1
+}

@@ -16,6 +16,8 @@ The human chose this on 2026-11-08: first the compaction trigger with the six-ho
 
 ### 1. The trigger: a `SessionStart` hook with the `compact` source
 
+(Since 2026-12-24 the trigger is `PostCompact`, and the derive asks about the compaction's summary instead of forking the session: §7.)
+
 The engine runs a plugin's `SessionStart` hooks after a compaction with `source: "compact"`; the payload carries the session's `session_id`, the same id as before the compaction. A new shell hook, `sminos/hooks/smns-derive.sh`, is registered in `sminos/hooks/hooks.json` under `SessionStart` with the matcher `compact`. It reads the session id from the payload, starts `sminos derive <session-id> --compacted` detached in the background, and exits 0 at once. The session never waits on it, and it prints nothing: a `SessionStart` hook's stdout would reach the model as context. Like `smns-record.sh`, it does nothing when `SMNS_INTERNAL` is set, which marks an internal fork that sminos started.
 
 (Since 2026-11-30 `derive_line` asks only through the headless fork, on Haiku: the session manager design's §`derive` on `btw` says why. What follows describes the design as built.)
@@ -65,7 +67,25 @@ The human chose, having heard the cost argument above, to derive at every third 
 
 The human ruled that the background derive is the in-charge line's default: a session is no longer taught to write its own line (the guide's verb list, the skill and the spawn preamble drop `sminos charge`), since the derive's side question is the session itself answering from its own context, asked on a schedule instead of when the session remembers. A set line — a spawn's `--brief`, which gives a seat a line before its tenth tool call, or an operator's `sminos charge` from a terminal — is a placeholder: `derive_refusal` no longer refuses a member for a set line, so the daemon's first-line derive or six-hour refresh, or a due compaction, replaces it, and `charge_of` shows the later of the two. The §4 rule that a daemon derive yields to a line set while its fork answered is withdrawn with it.
 
+### 7. Amendment, 2026-12-24: `PostCompact`, and the summary instead of a fork
+
+Over the last 3,000 lines of the owner's MacBook `daemon.log`, 440 of the hook's derives read 118.1M uncached tokens, about 79% of all that derive read, at a median of 289k. Two facts of the engine (measured live on 2.1.357) break §1:
+
+- **A subagent's compaction runs the hook too**, its payload giving the main session's `session_id`. Each one derived the main session, which had not compacted, and cleared its `now:` status (54 such derives and 13.1M tokens for one session). The payload's `agent_id`, present only inside a subagent, tells the two apart.
+- **The compaction is not in the transcript yet when the hook runs.** `SessionStart` (`compact`) and `PostCompact` both fire before the engine writes the boundary and the summary, 70 to 350 ms after its hooks have ended, for `/compact` and for `$.session.compact()`. So the fork resumed the whole conversation, never the compacted one §1 counted on: 430,305 tokens for a session compacted to 12,710.
+
+What changed:
+
+- `smns-derive.sh` hangs on `PostCompact`, whose payload carries the summary itself (`compact_summary`). It leaves the payload whole in a private file, under `$SMINOS_HOME/derive-payloads/`, and starts `sminos derive --compacted-payload <file>` detached. The verb reads and removes the file, parses it (the hook matches nothing in it: a summary quotes its conversation, these keys included), and does nothing for a subagent's.
+- The derive asks about the summary in one fresh call (`sminos_fork.headless_ask`: Haiku, no tools, uncached, safe mode, in `$SMINOS_HOME`), the summary first and the same questions after it. For the session above the call read 13,293 tokens. It keeps the session's own route, as the fork does: the summary goes where the conversation already goes. A session whose directory `launch_refused` holds is derived too, since nothing starts there. Every other rule of §2 stands, and a call that stalls counts toward the forks' pause.
+- A payload with no summary falls back to the fork, which then reads what §1's did.
+- A session with no seat is looked for first in its own project, as `sminos record` resolves it, rather than in every project's log (over 120 s across that Mac's 153 projects).
+
+`derive <member> --compacted` by hand is unchanged: it forks, and by then the transcript holds the compaction. *Alternative: wait in the detached derive until the transcript holds the boundary, then fork as before.* It fixes the second fact alone, by polling for a write whose timing the engine does not promise, and a fork of a compacted session still carries the attachments `--resume` adds (about 25k tokens).
+
 ## Acceptance
+
+Items 1 and 6 are the hook as first built; since §7, its payload is `PostCompact`'s and a derive from it makes one fresh call.
 
 1. A compaction's `SessionStart` hook payload, given to `sminos/hooks/smns-derive.sh`, starts `sminos derive <session-id> --compacted` and returns at once with no output. In the suite: the hook exits 0 within a second, prints nothing, and the stub fork's call log shows the derive's fork for that session.
 2. `sminos derive <member> --compacted` derives a member whose line is minutes old, and records a new `derived` line; a plain `sminos derive <member>` right after refuses with `not derived — derived … ago`.
