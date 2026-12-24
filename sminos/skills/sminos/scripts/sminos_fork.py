@@ -14,7 +14,7 @@ Two ways to fork a session, and what each costs:
   --fork-session`, a process of its own that never reads the session's cache
   (its system prompt and tools differ from the session's), for a session
   that is not running or whose bridge cannot do the above, and for every
-  derive, which runs it on Haiku.
+  derive but a compaction's (below), on Haiku.
 
 The bridge's third op, the side question (`btw`), is the desk's: it forks
 on the session's own model, which derive stopped paying for (sminos.py, the
@@ -25,9 +25,12 @@ for its end by the op's id. A silence past the timeout leaves the fork to
 finish on its own: stopping it through the bridge would leave a note in the
 session's conversation.
 
-Beside the forks, `find` asks a model afresh (ask_model: no session behind
-it; docs/doperpowers/specs/2026-11-23-sminos-session-search-design.md, §3b).
-It and the headless fork are both internal processes, started and cleaned
+Beside the forks, two calls ask a model afresh, no session behind them:
+`find`'s (ask_model;
+docs/doperpowers/specs/2026-11-23-sminos-session-search-design.md, §3b), and
+a compaction's derive, put to the compaction's own summary (headless_ask;
+docs/doperpowers/specs/2026-11-08-sminos-derive-on-compact-design.md, §7).
+They and the headless fork are all internal processes, started and cleaned
 up by one helper (run_internal).
 """
 
@@ -60,7 +63,7 @@ HEADLESS_TOOLS = "Read,Grep,Glob,Bash"
 
 class ForkAnswer(NamedTuple):
     text: str
-    via: str            # "btw" | "fork agent" | "headless fork"
+    via: str            # "btw" | "fork agent" | "headless fork" | "summary" | "model"
     usage: dict         # {"input", "output", "cacheRead", "cacheWrite"}
     truncated: bool
 
@@ -436,6 +439,18 @@ def run_internal(args, *, cwd, env, timeout, stdin_text=None, cleanup=None, what
                     pass
 
 
+def _fork_env(cache):
+    """The environment of an internal call on the caller's own route: the
+    caller's, marked internal, sent uncached (DISABLE_PROMPT_CACHING) unless
+    `cache`."""
+    env = {**os.environ, "SMNS_INTERNAL": "1"}
+    if cache:
+        env.pop("DISABLE_PROMPT_CACHING", None)
+    else:
+        env["DISABLE_PROMPT_CACHING"] = "1"
+    return env
+
+
 def headless_fork(project, m, prompt, *, tools, cache, timeout, model=None, effort=None):
     """Fork member `m`'s session headless and ask it `prompt`, as an
     internal process (run_internal). It starts in safe mode and persists
@@ -450,11 +465,7 @@ def headless_fork(project, m, prompt, *, tools, cache, timeout, model=None, effo
     prompt comes last: `--tools` takes several values and would swallow a
     prompt right after it."""
     fork = str(uuidlib.uuid4())
-    env = {**os.environ, "SMNS_INTERNAL": "1"}
-    if cache:
-        env.pop("DISABLE_PROMPT_CACHING", None)
-    else:
-        env["DISABLE_PROMPT_CACHING"] = "1"
+    env = _fork_env(cache)
     args = ["claude", "-p", "--resume", m.session, "--fork-session", "--session-id", fork, "--safe-mode",
             "--no-session-persistence"]
     args += ["--model", model] if model else []
@@ -474,6 +485,43 @@ def headless_fork(project, m, prompt, *, tools, cache, timeout, model=None, effo
 
 
 # ------------------------------------------------------------------ a model, asked afresh
+
+
+def _minted_cleanup(env, minted):
+    """run_internal's cleanup for a call with no session behind it: the
+    transcript an engine wrote despite --no-session-persistence, under the
+    id minted for the call alone and the config dir the child ran under (its
+    CLAUDE_CONFIG_DIR, else the default); never an id its result names,
+    which could be any session's."""
+    def cleanup(_obj):
+        for path in glob.glob(os.path.join(glob.escape(S.config_dir(env)), "projects", "*", minted + ".jsonl")):
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+    return cleanup
+
+
+def headless_ask(prompt, *, cache=False, timeout=120, model=None, effort=None):
+    """One fresh, tool-less `claude -p` call, `prompt` on its standard input,
+    for a prompt that carries all it is asked about (a compaction's
+    summary): nothing is resumed, so it reads the prompt alone. An internal
+    process (run_internal) in $SMINOS_HOME, never a protected folder or a
+    project's; safe mode, persisting nothing. As headless_fork, and unlike
+    ask_model, it keeps the caller's own route: the summary goes where the
+    session's conversation already goes. `cache`, `model` and `effort`, the
+    stream-json output and ForkFailed: headless_fork's."""
+    minted = str(uuidlib.uuid4())
+    env = _fork_env(cache)
+    args = ["claude", "-p", "--safe-mode", "--no-session-persistence", "--session-id", minted]
+    args += ["--model", model] if model else []
+    args += ["--effort", effort] if effort else []
+    args += ["--tools", "", "--verbose", "--output-format", "stream-json"]
+    os.makedirs(S.root(), exist_ok=True)
+    obj = run_internal(args, cwd=S.root(), env=env, timeout=timeout, stdin_text=prompt,
+                       cleanup=_minted_cleanup(env, minted), what="summary call")
+    return ForkAnswer(str(obj.get("result") or ""), "summary", _result_usage(obj.get("usage")), False)
+
 
 # What would carry a call, or the prompt, off the owner's first-party login
 # (§3b of docs/doperpowers/specs/2026-11-23-sminos-session-search-design.md):
@@ -513,23 +561,13 @@ def ask_model(prompt, *, model="haiku", effort="medium", timeout=120):
     directory $SMINOS_HOME, never a protected folder or a project's. Safe
     mode: no plugins, hooks, MCP servers or CLAUDE.md, the machine's own
     login (bare mode would read an API key alone). Its session id is minted
-    only so a transcript the engine wrote despite --no-session-persistence
-    is found and deleted: that id alone, under the config dir the child ran
-    under (its CLAUDE_CONFIG_DIR, else the default), never an id its result
-    names, which could be any session's. ForkFailed as headless_fork raises
-    it."""
+    only so a transcript the engine wrote anyway is found and deleted
+    (_minted_cleanup). ForkFailed as headless_fork raises it."""
     minted = str(uuidlib.uuid4())
     env = model_env()
-
-    def cleanup(_obj):
-        for path in glob.glob(os.path.join(glob.escape(S.config_dir(env)), "projects", "*", minted + ".jsonl")):
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                pass
     args = ["claude", "-p", "--safe-mode", "--no-session-persistence", "--session-id", minted, "--model", model,
             "--effort", effort, "--tools", "", "--output-format", "json"]
     os.makedirs(S.root(), exist_ok=True)
-    obj = run_internal(args, cwd=S.root(), env=env, timeout=timeout, stdin_text=prompt, cleanup=cleanup,
-                       what="model call")
+    obj = run_internal(args, cwd=S.root(), env=env, timeout=timeout, stdin_text=prompt,
+                       cleanup=_minted_cleanup(env, minted), what="model call")
     return ForkAnswer(str(obj.get("result") or ""), "model", _result_usage(obj.get("usage")), False)
