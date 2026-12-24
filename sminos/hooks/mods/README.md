@@ -420,7 +420,8 @@ A call that adds raises `$.ui.notify` with its first question.
 **The record.** One directory a session, `$SMINOS_HOME/sheet/<session>/`
 (`state.json`, `inbox.jsonl`, `press.jsonl` for a press's lines (C10),
 `refs/` for captured bodies, `videos/` for the recordings open questions
-name, `uploads/`, `texts/`), its lock beside it;
+name, `uploads/`, `texts/`, `closed/<id>.json` for each question whole as it
+stood when it closed, with its answer (C11)), its lock beside it;
 written only by the command (the plan's K1: a hook can neither lock nor
 replace a file) and read by every surface. The mod holds no copy of the
 sheet: it orders steps and keeps the last view one answered, adopted in the

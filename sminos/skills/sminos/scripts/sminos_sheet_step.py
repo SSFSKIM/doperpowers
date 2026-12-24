@@ -8,9 +8,9 @@ recorded offset, an event already read whole (the shell, `sminos_sheet.run_step`
 the inline form below), the step's clock, the session's id and the surface that suits it (None for none: a call's
 result then says no surface can show the questions, except under the event's runner `maws`, whose app shows them). It
 returns the new state (a copy: the input is not touched), the step's effects (I5), the files the step owes the
-record before its replace ({path under the record: bytes}: `refs/` bodies and `texts/` files) and the videos it keeps
-({"videos/<sha256>": the copy's temporary file under videos/}, renamed before the replace). It reads no file and
-writes none: the lock, the staging, the copies, the replace and the answer are the shell's.
+record before its replace ({path under the record: bytes}: `refs/` bodies, `texts/` files and `closed/` questions)
+and the videos it keeps ({"videos/<sha256>": the copy's temporary file under videos/}, renamed before the replace). It
+reads no file and writes none: the lock, the staging, the copies, the replace and the answer are the shell's.
 
 A normalized event is I5's `in` with `call` holding the call's body: {callId, floor?, asker, entries, withdraw},
 each entry {"refused": "<clause after 'entry <n>, '>"} or {"entry": <the tool's entry>, "captures": [Capture with
@@ -104,6 +104,11 @@ what version 5 writes. A revise replaces a question whole, its videos those of t
 names any more leaves `videos/` by the shell's reclaim (sminos_sheet.reclaim), which every locked writer runs; `apply`
 and `fall_back` decide nothing about a file. The digest (sminos_sheet.bound_value) and every composer here read no
 video, so what the model is told of a question is the same with its videos as without (V13).
+
+A closed question is kept whole (C11; MAWS's composite, §3). Whatever closes a question here (`accept`, a call's
+withdrawal, `fall_back`) closes it through `close`: the short form in the state's `closed`, as before, and among the
+step's writes `closed/<id>.json`, the question as the record held it and, for an answer, the answer. The file is the
+readers' alone: nothing here reads it, and the state says nothing of it, so the state is what version 6 writes.
 """
 
 import copy
@@ -252,6 +257,21 @@ def closed_base(q, how, now):
     if "header" in q:
         c["header"] = q["header"]
     return c
+
+
+def close(st, q, short, writes, o=None):
+    """`q` closes (C11): `short`, its short form, under the state's `closed`, and the whole of it, which the step
+    writes before its replace, over whatever a step that died before its own replace left. `o`: the outcome of the
+    answer that closed it; its `at` there is when the person gave it (answered_at)."""
+    st["closed"][q["id"]] = short
+    whole = {"v": 1, "id": q["id"], "how": short["how"], "at": short["at"]}
+    if "reason" in short:
+        whole["reason"] = short["reason"]
+    whole["question"] = q
+    if o is not None:
+        whole["answer"] = {"key": o["key"], "picks": o["picks"], "text": o["text"], "images": o["images"],
+                           "at": answered_at(o), "by": o["by"]}
+    writes["closed/%s.json" % q["id"]] = SH._dumps(whole).encode()
 
 
 def closed_order(st):
@@ -434,11 +454,11 @@ def accept(st, q, line, event, now, session, fx, writes, answered_now):
         c = closed_base(q, "answered", now)
         c.update(receipt=", ".join(picks) if picks else text[:80], places=places(snap, picks), key=line["key"],
                  answer=line_after[:2000])
-        st["closed"][q["id"]] = c
+        close(st, q, c, writes, o)
         answered_now.append(q["id"])
         owe(st, {"kind": "answered", "src": src(session, q["id"]), "text": line_after})
     else:
-        st["closed"][q["id"]] = dict(closed_base(q, "dismissed", now), key=line["key"])
+        close(st, q, dict(closed_base(q, "dismissed", now), key=line["key"]), writes)
         owe_closing(st, session, q["id"], "dismissed")
     st["pending"].append(o)
     fx["applied"].append(line["key"])
@@ -669,7 +689,7 @@ def run_call(st, call, now, session, shown, tz, fx, writes, moves):
                             % (id_, asker_name(q["asker"])))
         else:
             st["questions"].remove(q)
-            st["closed"][id_] = closed_base(q, "withdrawn", now)
+            close(st, q, closed_base(q, "withdrawn", now), writes)
             owe_closing(st, session, id_, "withdrawn")
             withdrew.append(id_)
     numbered = bool(clauses or refusals)
@@ -859,7 +879,7 @@ def fall_back(state, data, event, now, session, successor, why, press=b""):
     for k in event["landed"]:
         deliver(st, k, now)
     for q in st["questions"]:
-        st["closed"][q["id"]] = dict(closed_base(q, "withdrawn", now), reason="moved")
+        close(st, q, dict(closed_base(q, "withdrawn", now), reason="moved"), writes)
         owe_closing(st, session, q["id"], "withdrawn")
     st["questions"] = []
     for o in st["pending"]:

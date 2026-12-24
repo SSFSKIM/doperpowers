@@ -1,0 +1,103 @@
+{
+ "calls": [
+  {
+   "callId": "toolu_01Wdrw0046",
+   "result": "Withdrew q2.\nNo surface can show these questions right now; they wait on the sheet and show when one returns."
+  }
+ ],
+ "closed": {
+  "q2": {
+   "asker": {
+    "agentId": "a1b2c3",
+    "name": "reviewer"
+   },
+   "at": "2026-11-23T10:00:00.000Z",
+   "header": "Login flow",
+   "how": "withdrawn",
+   "question": "Does the login flow in these recordings match the design?",
+   "revision": 2
+  }
+ },
+ "import": {
+  "calls": {},
+  "never": false
+ },
+ "inbox": {
+  "offset": 494,
+  "skipped": 0
+ },
+ "log": {
+  "next": 4,
+  "owed": [
+   {
+    "closed": "withdrawn",
+    "kind": "answered",
+    "n": 3,
+    "src": "sheet:5eed0000-0000-4000-8000-000000000046:q2",
+    "text": "withdrawn"
+   }
+  ],
+  "projects": {
+   "q1": "1c0de000-0000-5000-8000-0000000000aa",
+   "q2": "1c0de000-0000-5000-8000-0000000000aa"
+  }
+ },
+ "nextId": 3,
+ "pending": [],
+ "questions": [
+  {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Auth0001",
+   "header": "Auth method",
+   "id": "q1",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [],
+   "revision": 1
+  }
+ ],
+ "seq": 6,
+ "session": "5eed0000-0000-4000-8000-000000000046",
+ "v": 1,
+ "verdicts": {
+  "page-4601a001": {
+   "at": "2026-11-23T09:41:00.000Z",
+   "id": "q1",
+   "kind": "answer",
+   "verdict": "retracted"
+  },
+  "page-4601a002": {
+   "at": "2026-11-23T09:41:00.000Z",
+   "id": "q2",
+   "kind": "answer",
+   "verdict": "retracted"
+  },
+  "page-4601r003": {
+   "at": "2026-11-23T09:41:00.000Z",
+   "kind": "retract",
+   "target": "page-4601a001",
+   "verdict": "retracted"
+  },
+  "page-4601r004": {
+   "at": "2026-11-23T09:41:00.000Z",
+   "kind": "retract",
+   "target": "page-4601a002",
+   "verdict": "retracted"
+  }
+ }
+}

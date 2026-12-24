@@ -1,0 +1,26 @@
+{
+ "answer": {
+  "at": "2026-11-23T09:57:00.000Z",
+  "by": "desk",
+  "images": [],
+  "key": "desk-3801a003",
+  "picks": [],
+  "text": "Nothing waiting for you."
+ },
+ "at": "2026-11-23T10:00:00.000Z",
+ "how": "answered",
+ "id": "q3",
+ "question": {
+  "askedAt": "2026-11-23T09:03:00.000Z",
+  "asker": "main",
+  "callId": "toolu_01Empt0003",
+  "header": "Empty state",
+  "id": "q3",
+  "multiSelect": false,
+  "options": [],
+  "question": "What should the empty state say?",
+  "references": [],
+  "revision": 1
+ },
+ "v": 1
+}

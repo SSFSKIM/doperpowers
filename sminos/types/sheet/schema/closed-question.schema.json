@@ -1,0 +1,443 @@
+{
+ "$defs": {
+  "asker": {
+   "oneOf": [
+    {
+     "const": "main",
+     "type": "string"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "agentId": {
+       "maxLength": 128,
+       "minLength": 1,
+       "type": "string"
+      },
+      "name": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "agentId",
+      "name"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "id": {
+   "pattern": "^q[1-9][0-9]{0,8}$",
+   "type": "string"
+  },
+  "key": {
+   "pattern": "^[A-Za-z0-9._:-]{8,128}$",
+   "type": "string"
+  },
+  "option": {
+   "additionalProperties": false,
+   "properties": {
+    "description": {
+     "type": "string"
+    },
+    "label": {
+     "type": "string"
+    },
+    "preview": {
+     "type": "string"
+    },
+    "previewFormat": {
+     "const": "html",
+     "type": "string"
+    },
+    "recommended": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "label"
+   ],
+   "type": "object"
+  },
+  "question": {
+   "additionalProperties": false,
+   "properties": {
+    "askedAt": {
+     "$ref": "#/$defs/time"
+    },
+    "asker": {
+     "$ref": "#/$defs/asker"
+    },
+    "callId": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "context": {
+     "type": "string"
+    },
+    "header": {
+     "type": "string"
+    },
+    "id": {
+     "$ref": "#/$defs/id"
+    },
+    "importedFrom": {
+     "additionalProperties": false,
+     "properties": {
+      "callId": {
+       "minLength": 1,
+       "type": "string"
+      },
+      "index": {
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "callId",
+      "index"
+     ],
+     "type": "object"
+    },
+    "multiSelect": {
+     "type": "boolean"
+    },
+    "options": {
+     "items": {
+      "$ref": "#/$defs/option"
+     },
+     "type": "array"
+    },
+    "question": {
+     "type": "string"
+    },
+    "references": {
+     "items": {
+      "$ref": "#/$defs/reference"
+     },
+     "type": "array"
+    },
+    "revision": {
+     "minimum": 1,
+     "type": "integer"
+    },
+    "videos": {
+     "items": {
+      "$ref": "#/$defs/video"
+     },
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "required": [
+    "id",
+    "revision",
+    "asker",
+    "question",
+    "options",
+    "multiSelect",
+    "references",
+    "askedAt",
+    "callId"
+   ],
+   "type": "object"
+  },
+  "reference": {
+   "additionalProperties": false,
+   "oneOf": [
+    {
+     "properties": {
+      "kind": {
+       "const": "text"
+      }
+     },
+     "required": [
+      "startLine",
+      "numLines",
+      "totalLines"
+     ]
+    },
+    {
+     "properties": {
+      "kind": {
+       "const": "image"
+      }
+     },
+     "required": [
+      "mediaType"
+     ]
+    }
+   ],
+   "properties": {
+    "abs": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "bytes": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "kind": {
+     "enum": [
+      "text",
+      "image"
+     ],
+     "type": "string"
+    },
+    "lines": {
+     "items": {
+      "minimum": 1,
+      "type": "integer"
+     },
+     "maxItems": 2,
+     "minItems": 2,
+     "type": "array"
+    },
+    "mediaType": {
+     "type": "string"
+    },
+    "mtimeMs": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "numLines": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "path": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "sha256": {
+     "pattern": "^[0-9a-f]{64}$",
+     "type": "string"
+    },
+    "size": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "startLine": {
+     "minimum": 1,
+     "type": "integer"
+    },
+    "totalLines": {
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "path",
+    "abs",
+    "sha256",
+    "bytes",
+    "kind",
+    "size",
+    "mtimeMs"
+   ],
+   "type": "object"
+  },
+  "time": {
+   "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+   "type": "string"
+  },
+  "video": {
+   "additionalProperties": false,
+   "properties": {
+    "abs": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "bytes": {
+     "minimum": 1,
+     "type": "integer"
+    },
+    "kind": {
+     "const": "video",
+     "type": "string"
+    },
+    "mediaType": {
+     "enum": [
+      "video/mp4",
+      "video/quicktime",
+      "video/webm"
+     ],
+     "type": "string"
+    },
+    "mtimeMs": {
+     "type": "integer"
+    },
+    "path": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "place": {
+     "minimum": 1,
+     "type": "integer"
+    },
+    "sha256": {
+     "pattern": "^[0-9a-f]{64}$",
+     "type": "string"
+    },
+    "size": {
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "place",
+    "path",
+    "abs",
+    "sha256",
+    "bytes",
+    "kind",
+    "mediaType",
+    "size",
+    "mtimeMs"
+   ],
+   "type": "object"
+  }
+ },
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "oneOf": [
+  {
+   "additionalProperties": false,
+   "properties": {
+    "answer": {
+     "additionalProperties": false,
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      },
+      "by": {
+       "enum": [
+        "page",
+        "maws",
+        "desk",
+        "cli"
+       ],
+       "type": "string"
+      },
+      "images": {
+       "items": {
+        "pattern": "^uploads/[A-Za-z0-9._-]{1,250}\\.(png|jpg|jpeg|gif|webp)$",
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "key": {
+       "$ref": "#/$defs/key"
+      },
+      "picks": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "text": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "key",
+      "picks",
+      "text",
+      "images",
+      "at",
+      "by"
+     ],
+     "type": "object"
+    },
+    "at": {
+     "$ref": "#/$defs/time"
+    },
+    "how": {
+     "const": "answered",
+     "type": "string"
+    },
+    "id": {
+     "$ref": "#/$defs/id"
+    },
+    "question": {
+     "$ref": "#/$defs/question"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "v",
+    "id",
+    "how",
+    "at",
+    "question",
+    "answer"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "at": {
+     "$ref": "#/$defs/time"
+    },
+    "how": {
+     "const": "dismissed",
+     "type": "string"
+    },
+    "id": {
+     "$ref": "#/$defs/id"
+    },
+    "question": {
+     "$ref": "#/$defs/question"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "v",
+    "id",
+    "how",
+    "at",
+    "question"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "at": {
+     "$ref": "#/$defs/time"
+    },
+    "how": {
+     "const": "withdrawn",
+     "type": "string"
+    },
+    "id": {
+     "$ref": "#/$defs/id"
+    },
+    "question": {
+     "$ref": "#/$defs/question"
+    },
+    "reason": {
+     "type": "string"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "v",
+    "id",
+    "how",
+    "at",
+    "question"
+   ],
+   "type": "object"
+  }
+ ],
+ "title": "closed/<id>.json: a question as it stood when it closed, with its answer (version 7)"
+}

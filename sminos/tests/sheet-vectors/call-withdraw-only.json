@@ -7,6 +7,35 @@
     "q2"
    ]
   },
+  "sheet/5eed0000-0000-4000-8000-000000000108/closed/q2.json": {
+   "at": "2026-11-24T10:00:00.000Z",
+   "how": "withdrawn",
+   "id": "q2",
+   "question": {
+    "askedAt": "2026-11-23T09:02:00.000Z",
+    "asker": {
+     "agentId": "a1b2c3",
+     "name": "reviewer"
+    },
+    "callId": "toolu_01Ship0002",
+    "header": "Migration",
+    "id": "q2",
+    "multiSelect": false,
+    "options": [
+     {
+      "label": "Yes",
+      "recommended": true
+     },
+     {
+      "label": "No"
+     }
+    ],
+    "question": "Ship the migration today?",
+    "references": [],
+    "revision": 1
+   },
+   "v": 1
+  },
   "sheet/5eed0000-0000-4000-8000-000000000108/inbox.jsonl": "",
   "sheet/5eed0000-0000-4000-8000-000000000108/state.json": {
    "calls": [

@@ -1,0 +1,31 @@
+{
+ "at": "2026-11-23T10:00:00.000Z",
+ "how": "dismissed",
+ "id": "q1",
+ "question": {
+  "askedAt": "2026-11-23T09:30:00.000Z",
+  "asker": "main",
+  "callId": "toolu_01Auth0006",
+  "header": "Auth method",
+  "id": "q1",
+  "multiSelect": false,
+  "options": [
+   {
+    "description": "The provider's flow; nothing stored here.",
+    "label": "OAuth",
+    "recommended": true
+   },
+   {
+    "description": "WebAuthn; needs a fallback on old devices.",
+    "label": "Passkeys"
+   },
+   {
+    "label": "Magic link"
+   }
+  ],
+  "question": "Which auth method should the login use?",
+  "references": [],
+  "revision": 2
+ },
+ "v": 1
+}
