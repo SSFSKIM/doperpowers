@@ -298,6 +298,7 @@ class Work(Thin):
                 os.umask(old)
             self.assertEqual(os.stat(os.environ["SMINOS_HOME"]).st_mode & 0o777, 0o700)
         sid, _ = self.opened("alpha")
+        self.lane_said(sid)
         c = self.child(sid, "--lane", "match", "--launch=5f0c2a1e")
         self.assertEqual(c.loaded() & HEAVY, set())
 
