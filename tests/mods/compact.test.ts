@@ -6,6 +6,9 @@ import {
   COMPACTING,
   CONTEXT_GATE,
   HOLD_SPARE_MS,
+  GRACE_MS,
+  KEPT_MS,
+  RENEW_MS,
   RETRY_MS,
   RESUME_DEFAULT,
   compactStart,
@@ -21,6 +24,9 @@ import {
   note,
   notRunReason,
   notRunText,
+  outcomeContext,
+  outcomeText,
+  readKept,
   readRequest,
   registerCompact,
   resetCompact,
@@ -206,9 +212,32 @@ describe('texts', () => {
 })
 
 
+describe('the kept request', () => {
+  const now = 1_800_000_000_000
+  const kept = { stage: 'due', resume: 'Resume M3.', instructions: 'keep the ids', session: 's1', at: now - 60_000 }
+
+  test('is read back by the session that wrote it, while it is fresh', async () => {
+    expect(readKept(kept, 's1', now)).toEqual({ stage: 'due', resume: 'Resume M3.', instructions: 'keep the ids' })
+    expect(readKept({ ...kept, stage: 'failed', why: 'x' }, 's1', now)).toEqual({ stage: 'failed', resume: 'Resume M3.', instructions: 'keep the ids', why: 'x' })
+    // A fork or a branch copies the rows.
+    expect(readKept(kept, 's2', now)).toBeUndefined()
+    // A session opened again later is left alone; so is one whose clock makes no sense.
+    expect(readKept(kept, 's1', now + KEPT_MS)).toBeUndefined()
+    expect(readKept(kept, 's1', now - 2 * KEPT_MS)).toBeUndefined()
+  })
+
+  test('that is over, or of another shape, is nothing', async () => {
+    for (const data of [undefined, null, 'x', { stage: 'over' }, { ...kept, resume: 7 }, { ...kept, at: 'then' }, { ...kept, stage: 'later' }]) {
+      expect(readKept(data, 's1', now)).toBeUndefined()
+    }
+  })
+})
+
 type Handler = (...args: unknown[]) => unknown
 type Matcher = Record<string, unknown> | undefined
 type Entered = { text: string } | { drop: string }
+/** A kept row's data. */
+type Row = Record<string, unknown>
 
 const start = (isInteractive: boolean) => ({ cwd: '/', surface: isInteractive ? ('terminal' as const) : null, isInteractive })
 const turnEnd = (agentId?: string, turnId = 't') => ({ ...(agentId !== undefined && { agentId }), turnId, answer: '', durationMs: 1, isAborted: false, reason: 'answer' as const })
@@ -256,6 +285,9 @@ function harness(
     compact?: () => Promise<unknown>
     usage?: () => never
     append?: () => Promise<unknown>
+    /** The conversation's rows named doperpowers.compactOwed, for a module that starts on one. */
+    rows?: Row[]
+    session?: string
   } = {},
 ) {
   const hooks: { event: string; matcher: Matcher; handler: Handler; fallback?: Handler }[] = []
@@ -272,12 +304,17 @@ function harness(
   }
   // The figure the next usage read answers; a test moves it between turns.
   // Undefined is the engine's answer until a response follows a compaction.
-  const state: { tokens: number | undefined } = { tokens: options.tokens ?? 12_000 }
+  // What the engine says the session does: `busy` where a prompt waited for the compaction, or a background agent runs.
+  const state: { tokens: number | undefined; status: string; session: string } = { tokens: options.tokens ?? 12_000, status: 'idle', session: options.session ?? 's1' }
+  // The mod's kept rows, and what the conversation holds after the newest of them.
+  const rows: Row[] = options.rows ?? []
+  const after: { role: string; text: string }[] = []
   // The timers the hooks started, run when a test says so.
   const timers: { ms: number; fn: () => void }[] = []
   // Prompts submitted and not yet settled, in the order they were queued.
   const queue: { text: string; settle: (entered: Entered) => void }[] = []
   const $ = {
+    plugin: { name: 'doperpowers' },
     session: {
       surfaces: async () => options.surfaces ?? ['terminal'],
       // The breakdown, asked for, measures against the compaction window.
@@ -294,7 +331,15 @@ function harness(
           rateLimits: [],
         }
       },
+      id: async () => state.session,
+      info: async () => ({ transcriptPath: '', state: { status: state.status } }),
+      messages: async (args: { name?: string; after?: string }) => (args.name !== undefined ? rows.map((data, i) => ({ role: 'user', text: '', toolUses: [], uuid: `r${i}`, data })) : after),
       append: async (args: unknown) => {
+        const { name, data } = (args as { message: { name?: string; data?: Row } }).message
+        if (name === 'doperpowers.compactOwed') {
+          rows.push(data as Row)
+          return { uuid: 'r', message: {} }
+        }
         calls.push({ op: 'session.append', args })
         return options.append === undefined ? { uuid: 'u', message: (args as { message: unknown }).message } : options.append()
       },
@@ -326,6 +371,7 @@ function harness(
   }
   resetCompact()
   registerCompact(on)
+  // Real time, held still where a test moves it.
   const engine = $ as unknown as EngineInterface
   const mod = { start: compactStart, turnStart: compactTurnStart, turnComplete: compactTurnComplete }
   const find = (event: string, e: Record<string, unknown>) => {
@@ -337,7 +383,7 @@ function harness(
   }
   // Lets the detached submit settle: a few microtask turns, no timer.
   const settle = async () => {
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 60; i++) {
       await Promise.resolve()
     }
   }
@@ -475,7 +521,7 @@ function harness(
   }
   const sessionCompact = (e: Record<string, unknown>, beneath: Record<string, unknown> = { messages: [], tokensBefore: 362_400, tokensAfter: 20_000 }) =>
     find('session.compact', e).handler($, e, async () => beneath) as Promise<Record<string, unknown>>
-  return { calls, call, open, keep, askCompact, request, tick, timers, begin, step, end, turn, enter, submitted, lines, typed, passed, prompt, attach, sessionCompact, mod, engine, settle, registered, state, queue, hooks }
+  return { calls, call, open, keep, askCompact, request, tick, timers, begin, step, end, turn, enter, submitted, lines, typed, passed, prompt, attach, sessionCompact, mod, engine, settle, registered, state, queue, hooks, rows, after }
 }
 
 describe('registerCompact', () => {
@@ -725,7 +771,7 @@ describe('registerCompact', () => {
     const ops = h.calls.filter((c) => c.op === 'session.compact' || c.op === 'prompt.submit')
     expect(ops).toEqual([
       { op: 'session.compact', args: { instructions: 'keep the plan' } },
-      { op: 'prompt.submit', args: { text: 'Resume M3.' } },
+      { op: 'prompt.submit', args: { text: 'Resume M3.', wait: false } },
     ])
     expect(await h.enter()).toBe('Resume M3.')
 
@@ -782,9 +828,10 @@ describe('registerCompact', () => {
     expect(h.passed()).toEqual([])
     finish()
     await ending
-    expect(await held).toMatchObject({ text: 'and keep the ids' })
+    // Its turn is the first after the compaction, so it brings the resume prompt.
+    expect(await held).toMatchObject({ text: 'and keep the ids', context: [outcomeContext({ stage: 'stood', resume: 'Resume M3.' })] })
     expect(h.passed()).toEqual(['and keep the ids'])
-    expect(h.submitted()).toEqual(['Resume M3.'])
+    expect(h.submitted()).toEqual([])
   })
 
   test("a held prompt goes on its own before its hook's budget runs out, the compaction still due", async () => {
@@ -861,7 +908,6 @@ describe('registerCompact', () => {
     expect(told).toContain('The compaction you asked for did not run: Error during compaction: overloaded.')
     expect(told).toContain('Your instructions were: keep the plan')
     expect(told).toContain('Your resume prompt was: Resume M3.')
-    expect(isCompactOwed()).toBe(false)
   })
 
   /** A harness whose first `losses` compactions find another turn begun. */
@@ -893,6 +939,10 @@ describe('registerCompact', () => {
     await h.end(turnEnd(undefined, 't3'))
     expect(compactions(h)).toEqual(Array.from({ length: 3 }, () => ({ instructions: 'keep the plan' })))
     expect(h.submitted()).toEqual(['Resume M3.'])
+    // Owed until the model answers over its resume prompt, so no reload comes between.
+    await h.enter()
+    expect(isCompactOwed()).toBe(true)
+    await h.step(30_000)
     expect(isCompactOwed()).toBe(false)
   })
 
@@ -954,7 +1004,6 @@ describe('registerCompact', () => {
       await h.end(turnEnd(undefined, 't2'))
       expect(compactions(h)).toHaveLength(1)
       expect(h.submitted()).toEqual(['Resume M3.'])
-      expect(isCompactOwed()).toBe(false)
     }
     // A summary kept for later replaces nothing.
     const kept = outrun(1)
@@ -1034,5 +1083,251 @@ describe('registerCompact', () => {
     await dropped.askCompact()
     await dropped.end({ ...turnEnd(), isAborted: true, reason: 'aborted' })
     expect((await dropped.request()).isAsked).toBe(true)
+  })
+
+  /** The kept rows' stages, in order. */
+  const stages = (h: ReturnType<typeof harness>) => h.rows.map((row) => row.stage)
+  const stood = outcomeContext({ stage: 'stood', resume: 'Resume M3.' })
+  /** A call compacted at its turn's end while a prompt waits, whose turn the engine is starting. */
+  const waited = async (options: Parameters<typeof harness>[0] = {}) => {
+    const h = harness(options)
+    await h.open()
+    await h.begin()
+    h.state.status = 'busy'
+    await h.call({ tool: COMPACT, tool_use_id: 'c', resume: 'Resume M3.' })
+    await h.end()
+    return h
+  }
+
+  test('the prompt that waited for the compaction starts the first turn after it and brings the resume prompt; none is queued behind it', async () => {
+    const h = await waited()
+    expect(compactions(h)).toHaveLength(1)
+    expect(h.submitted()).toEqual([])
+    expect((await h.prompt(undefined, 'peer')).context).toEqual([stood])
+    // Once: not beside the next prompt, nor on its own.
+    expect(await h.prompt(undefined, 'peer', 't2')).not.toHaveProperty('context')
+    await h.tick()
+    await h.step(20_000)
+    await h.end(turnEnd(undefined, 't2'))
+    await h.tick()
+    expect(h.submitted()).toEqual([])
+    expect(isCompactOwed()).toBe(false)
+    expect(stages(h)).toEqual(['due', 'stood', 'over'])
+  })
+
+  test('a prompt whose hook runs before the compaction is answered waits for its outcome', async () => {
+    let finish = () => {}
+    const h = harness({ compact: () => new Promise((resolve) => (finish = () => resolve({ messages: [] }))) })
+    await h.open()
+    h.state.status = 'busy'
+    await h.call({ tool: COMPACT, tool_use_id: 'c', resume: 'Resume M3.' })
+    const ending = h.end()
+    await h.settle()
+    const entering = h.prompt(undefined, 'peer')
+    await h.settle()
+    finish()
+    await ending
+    expect((await entering).context).toEqual([stood])
+  })
+
+  test('a compaction that failed is told beside a prompt that waited, not queued behind it', async () => {
+    const h = await waited({ compact: async () => ({ skip: 'blocked by a hook' }) })
+    expect(h.submitted()).toEqual([])
+    expect((await h.prompt(undefined, 'peer')).context).toEqual([notRunText({ resume: 'Resume M3.' }, 'blocked by a hook')])
+  })
+
+  test('a session busy with something else (a background agent) gets the resume prompt on its own once no prompt came', async () => {
+    const h = await waited()
+    await new Promise((resolve) => setTimeout(() => resolve(undefined), GRACE_MS + 100))
+    expect(h.submitted()).toEqual(['Resume M3.'])
+    // On its way, it is not brought by a prompt as well.
+    expect(await h.prompt(undefined, 'peer')).not.toHaveProperty('context')
+    await h.tick()
+    expect(h.submitted()).toEqual(['Resume M3.'])
+  })
+
+  test("the harness's own compaction inside the turn that called lets a held prompt go, with the resume prompt", async () => {
+    const h = harness()
+    await h.begin()
+    await h.call({ tool: COMPACT, tool_use_id: 'c', resume: 'Resume M3.' })
+    const typed = h.typed('and keep the ids', 't')
+    await h.settle()
+    expect(h.passed()).toEqual([])
+    await h.sessionCompact(compactAt('auto'))
+    expect(await typed).toMatchObject({ context: [stood] })
+  })
+
+  test('a prompt refused beneath takes the outcome nowhere: the next one brings it', async () => {
+    const h = await waited()
+    const e = { text: 'p', origin: { kind: 'peer' }, wait: false }
+    const next = Object.assign(async () => ({ drop: 'no' }), { budget: { ms: 10_000, remainingMs: 10_000 } })
+    await h.hooks.find((x) => x.event === 'prompt.submit')!.handler(h.engine, e, next)
+    expect((await h.prompt(undefined, 'peer')).context).toEqual([stood])
+  })
+
+  test('a turn that brought the resume prompt and was never answered has not told it: it is sent, once', async () => {
+    // The interim mod rests a turn with no request; an API error ends one with no answer.
+    for (const reason of ['answer', 'error']) {
+      const h = await waited()
+      await h.prompt(undefined, 'task-notification')
+      await h.begin(undefined, 't2')
+      await h.step(null, { tools: 0 })
+      await h.end({ ...turnEnd(undefined, 't2'), reason })
+      expect(h.submitted()).toEqual(['Resume M3.'])
+      await h.enter()
+      await h.end({ ...turnEnd(undefined, 't3'), reason: 'error' })
+      await h.tick()
+      expect(h.submitted()).toEqual(['Resume M3.'])
+      expect(isCompactOwed()).toBe(false)
+    }
+  })
+
+  test('a resume prompt the engine refuses is told to the person once, and goes with the next prompt', async () => {
+    const h = harness()
+    await h.open()
+    await h.call({ tool: COMPACT, tool_use_id: 'c', resume: 'Resume M3.' })
+    await h.end()
+    h.queue.shift()!.settle({ drop: 'the session was stopped and nobody has sent input since' })
+    await h.settle()
+    await h.tick()
+    expect(h.submitted()).toEqual(['Resume M3.'])
+    expect(h.calls.filter((c) => c.op === 'ui.toast')).toHaveLength(1)
+    expect((await h.prompt(undefined, 'composer')).context).toEqual([stood])
+  })
+
+  test('a call made in the turn that brought the last resume prompt is a request of its own', async () => {
+    const h = await waited()
+    await h.prompt(undefined, 'peer')
+    // The engine runs the tool as the response streams, before the step is through.
+    await h.call({ tool: COMPACT, tool_use_id: 'c2', resume: 'Resume M4.' })
+    await h.step(20_000)
+    expect(isCompactOwed()).toBe(true)
+    h.state.status = 'idle'
+    await h.end(turnEnd(undefined, 't2'))
+    expect(compactions(h)).toHaveLength(2)
+    expect(h.submitted()).toEqual(['Resume M4.'])
+  })
+
+  /** A module that starts on a conversation holding `rows`: a reload of the plugin, or a new process that resumes it. */
+  const restarted = async (rows: Row[], options: Parameters<typeof harness>[0] = {}) => {
+    const h = harness({ ...options, rows })
+    await h.open()
+    await h.settle()
+    return h
+  }
+  const asked = async () => {
+    const h = harness()
+    await h.call({ tool: COMPACT, tool_use_id: 'c', instructions: 'keep the ids', resume: 'Resume M3.' })
+    return h.rows
+  }
+
+  test('a request is kept from the call on, and a module that starts before its compaction makes it', async () => {
+    const h = await restarted(await asked())
+    expect(isCompactOwed()).toBe(true)
+    await h.tick()
+    expect(compactions(h)).toEqual([{ instructions: 'keep the ids' }])
+    expect(h.submitted()).toEqual(['Resume M3.'])
+  })
+
+  test('one that starts after the compaction stood, or failed, tells the outcome and compacts nothing', async () => {
+    for (const outcome of [{ stage: 'stood' }, { stage: 'failed', why: 'x' }]) {
+      const [row] = await asked()
+      const h = await restarted([{ ...row, ...outcome }])
+      await h.tick()
+      expect(h.submitted()).toEqual([])
+      expect((await h.prompt(undefined, 'peer')).context).toEqual([outcomeContext({ resume: 'Resume M3.', instructions: 'keep the ids', ...outcome } as never)])
+      expect(compactions(h)).toHaveLength(0)
+    }
+    const [row] = await asked()
+    const quiet = await restarted([{ ...row, stage: 'stood' }])
+    await new Promise((resolve) => setTimeout(() => resolve(undefined), GRACE_MS + 100))
+    await quiet.tick()
+    expect(quiet.submitted()).toEqual([outcomeText({ stage: 'stood', resume: 'Resume M3.' })])
+  })
+
+  test('a prompt that reaches the new module before its session start brings the outcome too', async () => {
+    const [row] = await asked()
+    const h = harness({ rows: [{ ...row, stage: 'stood' }] })
+    expect((await h.prompt(undefined, 'peer')).context).toHaveLength(1)
+  })
+
+  test('a compaction the module before the reload was still making is not made again: its rows tell how it came out', async () => {
+    const [row] = await asked()
+    const h = await restarted([row!])
+    h.rows.push({ ...row, stage: 'stood' })
+    // That module's resume prompt is starting its turn.
+    h.state.status = 'busy'
+    await h.tick()
+    expect(compactions(h)).toHaveLength(0)
+    // The resume prompt that module sent is the outcome itself, once.
+    const e = { text: 'Resume M3.', origin: { kind: 'plugin', name: 'doperpowers' }, wait: false }
+    const next = Object.assign(async (down: object) => down, { budget: { ms: 10_000, remainingMs: 10_000 } })
+    expect(await h.hooks.find((x) => x.event === 'prompt.submit')!.handler(h.engine, e, next)).not.toHaveProperty('context')
+    await h.tick()
+    await h.step(20_000)
+    expect(h.submitted()).toEqual([])
+    expect(isCompactOwed()).toBe(false)
+  })
+
+  test('a request over, of another session, too old, or answered since is not taken up', async () => {
+    const [row] = await asked()
+    const over = harness()
+    await over.call({ tool: COMPACT, tool_use_id: 'c' })
+    await over.end({ ...turnEnd(), isAborted: true, reason: 'aborted' })
+    expect(stages(over)).toEqual(['due', 'over'])
+    for (const [rows, options] of [
+      [over.rows, {}],
+      [[row!], { session: 'a fork' }],
+      [[{ ...row, at: Date.now() - KEPT_MS - 1_000 }], {}],
+      [[row!], { surfaces: [] }],
+    ] as [Row[], Parameters<typeof harness>[0]][]) {
+      const h = await restarted(rows, options)
+      await h.tick()
+      expect(isCompactOwed()).toBe(false)
+      expect(compactions(h)).toHaveLength(0)
+    }
+    const answered = harness({ rows: [{ ...row, stage: 'stood' }] })
+    answered.after.push({ role: 'user', text: 'Resume M3.' }, { role: 'assistant', text: 'M3 done.' })
+    await answered.open()
+    await answered.settle()
+    expect(isCompactOwed()).toBe(false)
+  })
+
+  test('while a turn that came first runs on, the kept copy is written again before it grows too old', async () => {
+    const [row] = await asked()
+    const h = await restarted([{ ...row, at: Date.now() - RENEW_MS }])
+    await h.step(20_000)
+    await h.step(20_000)
+    expect(stages(h)).toEqual(['due', 'due'])
+    expect(Date.now() - Number(h.rows[1]!.at)).toBeLessThan(5_000)
+  })
+
+  test('another conversation ends the request in the rows of the one it was asked in; a rewind that leaves its row ends it again', async () => {
+    const h = harness()
+    await h.open()
+    await h.call({ tool: COMPACT, tool_use_id: 'c' })
+    const load = (beneath: () => object) => h.hooks.find((x) => x.event === 'session.load')!.handler(h.engine, { messages: [] }, async () => beneath())
+    await load(() => ({ skip: 'on hold' }))
+    expect(stages(h)).toEqual(['due', 'over', 'due'])
+    await load(() => (expect(stages(h).at(-1)).toBe('over'), h.rows.splice(1), { id: 's1' }))
+    expect(stages(h)).toEqual(['due', 'over'])
+    expect(isCompactOwed()).toBe(false)
+  })
+
+  test("the person's Stop on the compaction drops the request, and nothing is sent", async () => {
+    let refuse = (_: Error) => {}
+    const h = harness({ compact: () => new Promise((_, reject) => (refuse = reject)) })
+    await h.open()
+    await h.call({ tool: COMPACT, tool_use_id: 'c', resume: 'Resume M3.' })
+    const ending = h.end()
+    await h.settle()
+    const stop = h.hooks.find((x) => x.event === 'session.stop')!.handler(h.engine, { isTurnRunning: true }, async (e: unknown) => e)
+    refuse(new Error('doperpowers: $.session.compact: Compaction canceled.'))
+    await ending
+    await stop
+    await h.tick()
+    expect(h.submitted()).toEqual([])
+    expect(isCompactOwed()).toBe(false)
+    expect(stages(h)).toEqual(['due', 'over'])
   })
 })
