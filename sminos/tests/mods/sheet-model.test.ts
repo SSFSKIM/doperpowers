@@ -1259,10 +1259,11 @@ describe("a video's evidence: Read's own refusal of the path asked (§S3, step 4
 
 describe('a video: the builds and the places (V18, V3)', () => {
   test('the route is on for the builds the probe proved alone, compared whole', () => {
-    expect(VIDEO_ROUTE_BUILDS.map((b) => b.build)).toEqual(['2.1.337', '2.1.346', '2.1.355'])
+    expect(VIDEO_ROUTE_BUILDS.map((b) => b.build)).toEqual(['2.1.337', '2.1.346', '2.1.355', '2.1.357'])
     expect(isVideoRouteBuild('2.1.337')).toBe(true)
     expect(isVideoRouteBuild('2.1.346')).toBe(true)
     expect(isVideoRouteBuild('2.1.355')).toBe(true)
+    expect(isVideoRouteBuild('2.1.357')).toBe(true)
     for (const other of ['2.1.338', '2.1.33', '2.1.337-dev', ' 2.1.337', undefined, 2.1337]) expect(isVideoRouteBuild(other)).toBe(false)
   })
 
