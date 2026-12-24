@@ -168,6 +168,7 @@ REACH_WAIT = 10.0         # RL10: how long a `reach?` waits for its answer; past
 PRESS_WAIT = 10.0         # RL10: how long a `press?` waits for its answer; past it, owed still, nothing counted (H6)
 SNAPSHOT_PAGE = 200       # RL10: a `snapshots` page carries at most this many events, in at most LANE_ENTRY bytes
 SNAPSHOT_KINDS = ("joined", "state")
+LOGS_KEEP = 60.0          # a log or host file read whole stays parsed for the passes after it at most about this long
 LEAVE_AFTER_S = 86400     # the registry's §E.4: counted seconds before a followed project with no folder here leaves
 LEAVE_STEP_MAX = 60.0     # a longer gap between two looks counts this much (Leaving)
 LEAVE_SAVE_EVERY = 60.0   # how often a running count is written while it runs
@@ -1032,6 +1033,7 @@ class Link:
         self.socks_held = None    # the bridges' sockets as last listed; None: listed again (a bridge-sock fact)
         self.sync_asked = {}      # project id → (the feed's sync id, when asked, {the sessions missed}): members_before's
         self.synced_at = {}       # project id → {the sessions its answered sync was asked for}   fresh read
+        self.logs_let_go = time.monotonic()   # when the logs read whole were last let go of (LOGS_KEEP)
         self.next_backstop = 0.0  # monotonic: the whole pass (backstop_every), the first at once
         self.figures = collections.Counter()   # reacts, backstops, rebases, deferrals; in the status file
         self.window = {"deferrals": 0, "waiting": set(), "since": None, "lastDeferred": None, "lastDrained": None}
@@ -2222,12 +2224,15 @@ class Link:
         sent = hl.host_sent(state)
         by_writer, seen = {}, {}
         for path in hl.host_paths():
-            key, events = sminos._log_file_held(path)
             held = hl.host_files.get(path)
-            if not again and key is not None and held is not None and held[0] == key \
-                    and all(seq <= sent.get(w, 0) for w, seq in held[1].items()):
-                seen[path] = held
-                continue
+            if not again and held is not None and all(seq <= sent.get(w, 0) for w, seq in held[1].items()):
+                try:
+                    if sminos._log_file_key(path) == held[0]:   # a stat: a file with nothing to send is not read
+                        seen[path] = held
+                        continue
+                except OSError:
+                    pass   # read below, as one that cannot be
+            key, events = sminos._log_file_held(path)
             tops = {}
             for e in events:
                 if sminos.writer_session(e["writer"]):
@@ -3691,6 +3696,9 @@ class Link:
                 now = time.monotonic()
                 self.watch.want({p for p in (s.path(now) for s in self.plane.subs.values()) if p})
             self.write_status()
+            if time.monotonic() - self.logs_let_go >= LOGS_KEEP:
+                self.logs_let_go = time.monotonic()
+                sminos.forget_logs()
             profile.after_pass()
 
     def react_passes(self, w, ran):

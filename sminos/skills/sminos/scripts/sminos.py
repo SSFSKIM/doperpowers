@@ -4451,11 +4451,28 @@ def _log_file_events(path):
     return _log_file_held(path)[1]
 
 
+def _log_file_key(path):
+    """What _log_file_held keeps a file's events by: its (inode, size, mtime). OSError as stat raises it."""
+    st = os.stat(path)
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def forget_logs():
+    """Every log read whole let go of, with what was derived from it: a
+    process that lives on calls it between its passes (`daemon run`'s loop
+    after each batch, the uplink every LOGS_KEEP), or it holds each log it
+    ever read, parsed, some three times the files' size."""
+    _LOG_FILES.clear()
+    _MERGED.clear()
+    _PROJECTED.clear()
+    _MEMOS.clear()
+    _LINEAGE_INDEX[0] = None
+
+
 def _log_file_held(path):
     """(the file's (inode, size, mtime) or None, _log_file_events)."""
     try:
-        st = os.stat(path)
-        key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        key = _log_file_key(path)
         held = _LOG_FILES.get(path)
         if held is None or held[0] != key:
             with open(path, encoding="utf-8", errors="replace") as f:
@@ -5844,7 +5861,7 @@ def mixed_owners(sid, rec):
     return sorted(set(resolved)) if set(beside) <= set(resolved) else None
 
 
-_LINEAGE_INDEX = [None, -1, None]   # the events last indexed, their count, (continuations, publications, memberships)
+_LINEAGE_INDEX = [None]   # [(the events last indexed, their count, (continuations, publications, memberships))]
 
 
 def publication(event):
@@ -5892,10 +5909,11 @@ def _lineage_index(events):
     projected = getattr(events, "lineage", None)
     if projected is not None:
         return projected()
-    if _LINEAGE_INDEX[0] is events and _LINEAGE_INDEX[1] == len(events):
-        return _LINEAGE_INDEX[2]
+    held = _LINEAGE_INDEX[0]   # read once: another thread may put its own there, or forget_logs none
+    if held is not None and held[0] is events and held[1] == len(events):
+        return held[2]
     index = log_memo(events, "lineage", _lineage_scan)
-    _LINEAGE_INDEX[:] = [events, len(events), index]
+    _LINEAGE_INDEX[0] = (events, len(events), index)
     return index
 
 
@@ -26865,5 +26883,22 @@ def main(argv=None):
         die(e.message, 1)
 
 
+def run_imported():
+    """This process executed again as sminos_cli.py, which imports this file:
+    Python keeps the syntax tree of the script it was given until the script
+    ends (some 50 MB of this one), and none of what it imports. For
+    `daemon run`, which lives for weeks and whose installed service names this
+    file. The pid, the interpreter's options and the arguments stay; returns
+    only when that cannot be done, and this image goes on."""
+    argv = list(sys.orig_argv)
+    try:
+        argv[argv.index(sys.argv[0])] = os.path.join(SCRIPT_DIR, "sminos_cli.py")
+        os.execv(sys.executable, [sys.executable] + argv[1:])
+    except (ValueError, OSError):
+        pass
+
+
 if __name__ == "__main__":
+    if sys.argv[1:3] == ["daemon", "run"]:
+        run_imported()
     main()

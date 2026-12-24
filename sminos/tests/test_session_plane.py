@@ -4258,10 +4258,25 @@ class Warmer(unittest.TestCase):
         self.assertEqual(sorted(visits[:40]), sessions, "every live session warmed once before any twice")
         self.assertEqual(sorted(visits[40:80]), sessions, "and the next round each once again")
 
+    def test_builds_let_go_of_are_saved_a_few_at_a_time(self):
+        """Transcripts.let_go retires at most WARM_PARALLEL at once, never one held, until none is left."""
+        ts = [self.transcripts.acquire(self.transcript("s%d" % i)) for i in range(5)]
+        for t in ts[1:]:
+            self.transcripts.release(t)
+        gate = threading.Event()
+        with mock.patch.object(plane.Transcript, "save_changed", lambda t: gate.wait(10)):
+            self.transcripts.let_go()
+            self.transcripts.let_go()
+            self.assertEqual((len(self.transcripts.retiring), len(self.transcripts.held)), (2, 3))
+            gate.set()
+            self.assertTrue(wait_for(lambda: self.transcripts.let_go() or not self.transcripts.retiring
+                                     and list(self.transcripts.held) == [ts[0].path]))
+
     def test_the_plane_warms_the_live_members_of_its_open_projects(self):
-        """Plane.tick_fed hands the warmer each live member of an open project
-        (its rows and records the feed's); a member that is not live is not
-        warmed."""
+        """While the plane is in use, Plane.tick_fed hands the warmer each live
+        member of an open project (its rows and records the feed's); a member
+        that is not live is not warmed. Unused, it warms nobody, and what it
+        held leaves memory saved, WARM_KEEP after the last subscription."""
         project, runs, ended = Lifecycle.ended_presence_project(self, "warm-plane")
         path = os.path.join(os.environ["HOME"], ".claude", "projects", "-warm-plane", runs + ".jsonl")
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -4273,11 +4288,23 @@ class Warmer(unittest.TestCase):
         import sminos_feed
         rows, pl.live = fed_link.rows_of(project)
         pl.feed_rows(project.id, rows, sminos_feed.member_of)
+        for _ in range(3):
+            pl.tick_fed({project.id: project}, set(), warm=True)
+        self.assertEqual((warmer.held, warmer.next_round, dict(self.transcripts.held)), ({}, None, {}),
+                         "nobody subscribed: nothing warmed")
+        warmer.in_use(time.monotonic(), True)
         self.assertTrue(wait_for(lambda: pl.tick_fed({project.id: project}, set(), warm=True) is not None and
                                  path in self.transcripts.held and self.transcripts.held[path].index.uuids))
         self.assertEqual(list(warmer.held), [runs], "the running member only")
         pl.close()
         self.assertIn(runs, warmer.held, "a warmer the uplink keeps across streams holds on past the plane")
+        warmer.used -= plane.WARM_KEEP
+        pl.tick_fed({project.id: project}, set())
+        self.assertEqual((warmer.held, dict(self.transcripts.held)), ({}, {}), "unused: let go")
+        self.assertTrue(wait_for(lambda: not self.transcripts.retiring), "once its save has run")
+        t = plane.Transcript(path)
+        t.extended()
+        self.assertEqual((t.how, t.index.uuids), ("loaded", ["w1"]), "and the next open loads it")
 
 
 class Lifecycle(unittest.TestCase):
@@ -5079,11 +5106,13 @@ class UplinkOnRl10(unittest.TestCase):
     def tearDown(self):
         self.fake.stop_bridge()
 
-    def test_a0_a_live_members_build_is_warmed_and_saved_before_any_subscription(self):
-        """The warmer in the uplink (open-fast M7): the live member's main
-        transcript is built in the background and saved, no open asked."""
+    def test_a0_a_live_members_build_is_warmed_and_saved_once_the_plane_is_in_use(self):
+        """The warmer in the uplink (open-fast M7): once a subscription was
+        asked for, whatever came of it, the live member's main transcript is
+        built in the background and saved, no open of it asked."""
         self.assertFalse([m for m in self.hub.messages() if m.get("sub")], "no subscription yet")
         saved = plane.build_file(self.fake.path(None))
+        self.subscribe(agent="no-such-agent")
         self.assertTrue(wait_for(lambda: os.path.exists(saved), timeout=15), "warmed and saved by the uplink")
 
     # ---------------------------------------------------- helpers

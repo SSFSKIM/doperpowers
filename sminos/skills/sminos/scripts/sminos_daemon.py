@@ -3340,8 +3340,9 @@ class UplinkSupervisor(threading.Thread):
                 # The child is told who spawned it: an uplink whose parent is
                 # gone before it could look must not take the service
                 # manager (its new parent) for it.
+                # Through sminos_cli.py: run as the script, sminos.py costs its syntax tree for life (run_imported).
                 self.proc = subprocess.Popen(
-                    [sys.executable, os.path.join(sminos.SCRIPT_DIR, "sminos.py"), "daemon", "uplink"],
+                    [sys.executable, os.path.join(sminos.SCRIPT_DIR, "sminos_cli.py"), "daemon", "uplink"],
                     stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                     env={**os.environ, UPLINK_PARENT_ENV: str(os.getpid())})
             while self.proc.poll() is None and not self.halt.wait(0.2):

@@ -20,9 +20,12 @@ The build — the index, the loop's jobs ledger and its chain — is saved under
 daemon/plane/ as it is first made and as it grows, as it leaves memory, and
 at the uplink's stop, and a process that has not built a file loads it
 while the file still holds, before the saved end, the very bytes it read (a
-CRC-32 of that prefix), so a restart costs an open a load, not a parse. The
-live members of the stream's open projects have their main transcripts held
-and extended in the background (Warmer): a warm job runs only while its
+CRC-32 of that prefix), so a restart costs an open a load, not a parse. While
+the plane is in use (a subscription open, or one asked for in the last
+WARM_KEEP), the live members of the stream's open projects have their main
+transcripts held and extended in the background (Warmer); a plane nobody
+subscribes to holds no build in memory, since a build is some 0.5 KB a row
+and a machine's live sessions' together hundreds of MB. While it warms, a warm job runs only while its
 worker has no foreground job — an open's build, a page, a look, an
 `output` — queued, at most one per transcript and WARM_PARALLEL across the
 process, round-robin; so a live session's first open is warm and never
@@ -205,6 +208,7 @@ QUEUE_KEY, NOTICE_KEY = b'"queue-operation"', b"<task-notification>"
 READ_BLOCK = 8 << 20      # bytes an index reads at a time
 INDEX_KEEP = 32           # transcripts whose index is kept after their last subscription went (or the warmer let go)
 WARM_EVERY = 2.0          # s: how often the live members are looked over and a round of warm jobs begins
+WARM_KEEP = 1800.0        # s: the live members stay warm, and the builds in memory, this long after the last subscription
 WARM_PARALLEL = 2         # warm jobs queued or running at once, in the process
 SAVE_GROWTH = 16 << 20    # bytes of transcript an index grows by before its build is saved again
 STOP_SAVE_SECONDS = 5.0   # s: the uplink's stop waits this long for the held builds to be saved
@@ -909,6 +913,21 @@ class Transcripts:
         for g, n in retired:
             g.submit_background(lambda t, n=n: self.retire(t, n))
 
+    def let_go(self):
+        """The transcripts nobody holds retired, as an eviction retires one:
+        the plane is not in use (Plane.tick_fed, at each react). At most
+        WARM_PARALLEL are retiring at once, the rest at later calls: each
+        save pickles a build under the GIL, and all of them together would
+        hold the main thread for seconds."""
+        with self.lock:
+            idle = [p for p, t in self.held.items() if t.users <= 0]
+            retired = [(self.held.pop(p), next(self.retirements))
+                       for p in idle[:max(0, WARM_PARALLEL - len(self.retiring))]]
+            for t, n in retired:
+                self.retiring[t.path] = (t, n)
+        for t, n in retired:
+            t.submit_background(lambda t, n=n: self.retire(t, n))
+
     def retire(self, t, n):
         """Retirement `n`'s job: the build saved, then let go, unless the
         Transcript was acquired again meanwhile (and maybe retired anew)."""
@@ -959,7 +978,10 @@ class Warmer:
     background job, taken only while its worker has no foreground job
     queued: it extends the index, and the Transcript's save rule follows. It
     does not look at the disk: a look is a subscription's. One per uplink
-    process, kept across its streams as the Transcripts are.
+    process, kept across its streams as the Transcripts are. The plane ticks
+    it only while it is in use (in_use), and lets go of everything it holds
+    otherwise (close): the first open after a quiet spell loads its saved
+    build and parses what was written since.
 
     A worker's queue orders the jobs of one transcript; the GIL is shared by
     all of them and the uplink's main thread. So the first round begins
@@ -975,9 +997,17 @@ class Warmer:
         self.held = {}                      # session → its main Transcript, held while it is handed in
         self.round = collections.deque()    # the sessions this round has still to visit
         self.next_round = None
+        self.used = None                    # monotonic: when the plane last had a subscription (in_use)
         self.lock = threading.Lock()
         self.running = 0                    # warm jobs queued or running (under the lock)
         self.failing = {}                   # path → the failure last said (under the lock)
+
+    def in_use(self, now, subscribed):
+        """Whether the live members are kept warm: a subscription is open
+        (`subscribed`), or the last one was within WARM_KEEP."""
+        if subscribed:
+            self.used = now
+        return self.used is not None and now - self.used < WARM_KEEP
 
     def tick(self, sessions, now=None, opening=False):
         now = time.monotonic() if now is None else now
@@ -1031,8 +1061,9 @@ class Warmer:
                 self.running -= 1
 
     def close(self):
-        """Lets go of everything held."""
+        """Lets go of everything held; a later tick begins as a first one."""
         self.round.clear()
+        self.next_round = None
         for sid in list(self.held):
             self.transcripts.release(self.held.pop(sid))
 
@@ -1247,6 +1278,11 @@ class Disk:
             self.held.move_to_end(key)
             while len(self.held) > self.keep:
                 self.held.popitem(last=False)
+
+    def let_go(self):
+        """Everything kept, forgotten: read again when next asked."""
+        with self.lock:
+            self.held.clear()
 
     def meta(self, path, st):
         """The meta file verbatim (a dict), or None when it is not one."""
@@ -3092,6 +3128,7 @@ class Plane:
             presence=lambda: self.presence_of(sid, time.monotonic()), alive=lambda: self.running(sid),
             transcripts=self.transcripts, wake=self.wake, disk=self.disk, received=received,
             host=(lambda: sminos.host_events_of(project, sid)) if agent is None else None)
+        self.warmer.in_use(time.monotonic(), True)   # one that ends in this very pump counts too
         return out + self.pump_one(sub)
 
     def running(self, sid):
@@ -3187,8 +3224,9 @@ class Plane:
     def tick_fed(self, projects, due, warm=False, socks=None):
         """What is due of the plane: the presence of the projects `due` names
         (of those open, `projects` {id: project}) as it is now, each
-        subscription pumped, finished diffs and reads; the warmer handed the live members when `warm` (a session's record or
-        rows moved: its transcript grew) or a round is in hand. Nothing is
+        subscription pumped, finished diffs and reads; while the plane is in use (Warmer.in_use), the warmer handed the
+        live members when `warm` (a session's record or rows moved: its transcript grew), a round is in hand or none
+        was begun yet, and otherwise every build nobody holds let go of memory. Nothing is
         read of the members or the records: the feed keeps them."""
         now = time.monotonic()
         out = []
@@ -3203,7 +3241,11 @@ class Plane:
                 out += s.pump()
             if s.ended:
                 self.subs.pop(sub, None)
-        if warm or self.warmer.round:
+        if not self.warmer.in_use(now, bool(self.subs)):
+            self.warmer.close()
+            self.transcripts.let_go()
+            self.disk.let_go()
+        elif warm or self.warmer.round or self.warmer.next_round is None:
             self.warmer.tick({sid for pid in projects for sid in self.members.get(pid, ()) if sid in self.live}, now,
                              opening=any(s.n is None for s in self.subs.values()))
         out += self.answered()

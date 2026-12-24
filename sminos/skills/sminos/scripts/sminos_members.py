@@ -64,9 +64,12 @@ import collections
 import hashlib
 import heapq
 import os
+import pickle
 import re
+import sys
 from array import array
 import threading
+import zlib
 
 import sminos
 
@@ -137,6 +140,16 @@ def _parse_at(data, base):
     return out
 
 
+def shared(e):
+    """The event with its keys, and the values its writer repeats on every
+    line, one string each however many events hold them: json.loads makes
+    new ones for every line, and the rows keep tens of thousands of events."""
+    return {sys.intern(k): sys.intern(v) if type(v) is str and k in REPEATED else v for k, v in e.items()}
+
+
+REPEATED = frozenset(("writer", "kind", "session", "thread", "alias", "source", "machine", "cwd", "seat"))
+
+
 def read_line(f, off, writer, seq):
     """The event `writer`:`seq` of the byte line at `off` of the open file
     `f`, parsed as _parse_at parses it; None when that line holds no such
@@ -153,7 +166,7 @@ def read_line(f, off, writer, seq):
 
 class Cursor:
     """One writer file's cursor (the module docstring). `by_sid` holds each
-    session's lifecycle events of the file as (rank, event); `rmax`, each
+    session's lifecycle events of the file as (rank, event) (Kept); `rmax`, each
     writer's highest ts so far in the file, over every event of it (`say`s
     too): an event's rank (merge_rank)."""
     __slots__ = ("key", "born", "changed", "offset", "head", "guard", "tail", "by_sid", "rmax", "smax", "to")
@@ -231,6 +244,46 @@ class Cursor:
 
 
 SEQ_MIN, SEQ_MAX = -(2 ** 63), 2 ** 63 - 1   # what array("q") holds
+
+
+class Kept:
+    """One file's lifecycle events of one session, (rank, event) in the order
+    added: what a refold reads (Logs._refold) and nothing else does, so they
+    wait packed (`seal`: pickled and compressed, some twentieth of the
+    parsed events' memory, which was most of what the member layer held in
+    each of the three processes that keep one). Appended ones stand parsed
+    until KEPT_LOOSE of them are packed together. An iteration gives equal
+    events each time, not the same objects."""
+    __slots__ = ("packed", "loose")
+
+    def __init__(self):
+        self.packed, self.loose = (), []
+
+    def add(self, r, e):
+        self.loose.append((r, e))
+        if len(self.loose) >= KEPT_LOOSE:
+            self.seal()
+
+    def seal(self):
+        if self.loose:
+            self.packed += (zlib.compress(pickle.dumps(self.loose, protocol=5), 1),)
+            self.loose = []
+
+    def __iter__(self):
+        for data in self.packed:
+            yield from pickle.loads(zlib.decompress(data))
+        yield from self.loose
+
+
+KEPT_LOOSE = 64
+
+
+def kept_of(c, sid):
+    """The cursor's Kept of the session, made at its first event."""
+    kept = c.by_sid.get(sid)
+    if kept is None:
+        kept = c.by_sid[sid] = Kept()
+    return kept
 
 
 class Refs:
@@ -675,7 +728,7 @@ class Logs:
             for to in c.index(r, e, off):
                 p.to_files.setdefault(to, set()).add(path)
             if _wanted(e):
-                c.by_sid.setdefault(e["session"], []).append((r, e))
+                kept_of(c, e["session"]).loose.append((r, shared(e)))   # packed by its refold, below in _apply
         after = set(c.by_sid)
         for sid in before - after:
             s = p.sessions.get(sid)
@@ -736,10 +789,11 @@ class Logs:
                 p.beyond = True   # anything but a session's own word: a delivery, a settlement may read it
             if not _wanted(e):
                 continue
+            e = shared(e)
             sid = e["session"]
             if e["kind"] not in WORDS:
                 p.moved.add(sid)
-            c.by_sid.setdefault(sid, []).append((r, e))
+            kept_of(c, sid).add(r, e)
             s = p.sessions.get(sid)
             if s is None:
                 s = p.sessions[sid] = Session()
@@ -763,8 +817,13 @@ class Logs:
         s.reset()
         streams = {}
         for path in sorted(s.files):
-            for re_ in p.cursors[path].by_sid.get(sid, ()):
+            kept = p.cursors[path].by_sid.get(sid)
+            if kept is None:
+                continue
+            for re_ in kept:
                 streams.setdefault(re_[1]["writer"], []).append(re_)
+            if not kept.packed:
+                kept.seal()   # a file read whole: its events stood parsed for this read of them
         if not streams:
             del p.sessions[sid]
             return
