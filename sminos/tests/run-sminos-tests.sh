@@ -475,6 +475,8 @@ run_suites_a() {
   echo
   if "$SCRIPT_DIR/test-bridge-order.sh"; then pass "the bridge's row order and snapshot cut (test-bridge-order.sh)"; else
     fail "the bridge's row order and snapshot cut (test-bridge-order.sh)"; fi
+  if python3 -B "$SCRIPT_DIR/test_light_bridge.py"; then pass "the bridge child without sminos.py: what it loads, its work done by the executor or here, once and in order (test_light_bridge.py)"; else
+    fail "the bridge child without sminos.py: what it loads, its work done by the executor or here, once and in order (test_light_bridge.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_bridge_events.py"; then pass "the bridge child on events: no idle wakeups, the dialog's observation bound to its dialog, the pushed status line (test_bridge_events.py)"; else
     fail "the bridge child on events: no idle wakeups, the dialog's observation bound to its dialog, the pushed status line (test_bridge_events.py)"; fi
 }

@@ -139,11 +139,17 @@ ordinary startup (the seed's read), its server, its lock or its exports. Its
 first line, the bootstrap, precedes the ordinary hello; its docstring is the
 contract the mod consumes. Every stdout line, the holder's and this
 module's, is written whole under one lock (write_line).
+
+Every session keeps one child for its life, so what the child loads is paid
+some forty times over on a busy machine: it runs without sminos.py
+(sminos_light, `main`), http.client or http.server (sminos_http), and what
+needs sminos.py is done by `daemon run`'s executor, or here when that does
+not take it (work_done). tests/test_light_bridge.py names what an ordinary
+child must not load.
 """
 
 import collections
 import glob
-import http.client
 import json
 import os
 import queue
@@ -155,11 +161,15 @@ import sys
 import threading
 import time
 import uuid as uuidlib
-from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, unquote, urlparse
 
-import sminos as S
-import sminos_holder as H
+import sminos_http
+import sminos_light
+
+if "sminos" in sys.modules:
+    import sminos as S
+else:   # a session's child, started by sminos_cli.py ahead of sminos.py: its small functions alone, the rest on demand
+    S = sminos_light
 
 PROTOCOL = 1
 SOCKET_PATH_MAX = 103          # sun_path on macOS (104 with the NUL); Linux allows 107
@@ -338,21 +348,37 @@ def _mark(key):
 # ------------------------------------------------------------------ the client
 
 
-class _UnixConnection(http.client.HTTPConnection):
-    def __init__(self, path, timeout):
-        super().__init__("bridge", timeout=timeout)
-        self._path = path
+def __getattr__(name):
+    """What only a client of an endpoint uses, made when first asked for: a child, which serves one, never loads
+    http.client (sminos_http says what that costs). `H`, the holder's gate client, is MAWS's lane B's alone."""
+    if name == "_UnixConnection":
+        import http.client
 
-    def connect(self):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(self.timeout)
-        self.sock.connect(self._path)
+        class _UnixConnection(http.client.HTTPConnection):
+            def __init__(self, path, timeout):
+                super().__init__("bridge", timeout=timeout)
+                self._path = path
+
+            def connect(self):
+                self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.sock.settimeout(self.timeout)
+                self.sock.connect(self._path)
+        return globals().setdefault(name, _UnixConnection)
+    if name == "H":
+        import sminos_holder
+        return globals().setdefault(name, sminos_holder)
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
+
+
+def _lazy(name):
+    """A name of __getattr__'s, as this module itself asks for it."""
+    return globals().get(name) or __getattr__(name)
 
 
 def request(path, method, url, body=None, timeout=10):
     """One request to an endpoint: (status, parsed JSON or None). Raises
     OSError when nothing answers."""
-    c = _UnixConnection(path, timeout)
+    c = _lazy("_UnixConnection")(path, timeout)
     try:
         data = None if body is None else json.dumps(body).encode()
         c.request(method, url, body=data, headers={"content-type": "application/json"})
@@ -368,6 +394,7 @@ def request(path, method, url, body=None, timeout=10):
 
 def probe(path):
     """The endpoint's /status when a bridge answers there, else None."""
+    import http.client
     try:
         status, body = request(path, "GET", "/status", timeout=3)
     except (OSError, http.client.HTTPException):
@@ -414,7 +441,7 @@ def subscribe(path, opened=None):
     mod's first resync within its wait. `opened`, when given, is called with
     the connection once its socket is connected, so a caller can shut it to
     end the stream from another thread."""
-    c = _UnixConnection(path, timeout=None)
+    c = _lazy("_UnixConnection")(path, timeout=None)
     try:
         c.request("GET", "/events")
         if opened is not None:
@@ -608,16 +635,93 @@ def relay_controller(session, lane):
     once it does, False while the session has no record yet (or it could
     not be written). A record already saying it is left alone, its `since`
     the launch that first said so."""
+    said = sminos_light.session_lane(session)
+    if said is None:
+        return False   # no record yet
+    return said == lane or work_done(session, {"op": "controller", "lane": lane}) == 0
+
+
+# ------------------------------------------------------------ what needs the whole of sminos.py
+
+
+# A child has sminos_light in sminos.py's place (S), so what needs more is a piece of work: one JSON object
+# `{v, op, ...}`, done by `work` in a process with sminos.py loaded. work_done asks `daemon run`'s executor for it
+# (`sminos bridge-work`, in a fork of the executor: some tens of ms), and does it here, as every child did before,
+# when the executor does not take it: no daemon, one from before this verb, one too busy to answer in READY_WAIT.
+# Doing it here imports sminos.py, which then stays, so the child asks the executor for nothing more.
+#
+# The executor is the daemon's version and the child its session's, which a session keeps for days: this form is a
+# contract between versions. A new `op`, or a field that changes what an old one means, raises WORK_V; a reader
+# answers one it does not know with WORK_UNKNOWN, having done nothing.
+#
+#     {"v": 1, "op": "export", "cwd": the session's directory, "records": [transcript rows]}   sminos.export_live
+#     {"v": 1, "op": "inbox", "text": ...}               a wake, as a frame on the session's own inbox socket
+#     {"v": 1, "op": "controller", "lane": "A" | "B"}    the lane on the session's record; 1 while it has none
+WORK_V = 1
+WORK_UNKNOWN = 64
+AGAIN = ("export", "controller")   # ops whose doing twice is their doing once: an export appends what the log lacks
+
+
+def work_done(session, order):
+    """The order carried out: its exit code (0 done, 1 not). One whose
+    outcome was lost with the executor's process is done again here where
+    twice is the same as once (AGAIN); a wake is not sent twice, and stderr
+    says so."""
+    order = {"v": WORK_V, **order}
+    if S is sminos_light and "sminos" not in sys.modules:
+        import sminos_thin
+        taken, code = sminos_thin.work([sminos_thin.WORK, "--session", session], json.dumps(order).encode())
+        if taken and code is None and order["op"] not in AGAIN:
+            sys.stderr.write("sminos bridge: the wake may not have arrived: the executor ended before it said\n")
+            return 1
+        if taken and code is not None and code != WORK_UNKNOWN:
+            return code
+    return work(session, order)
+
+
+def work(session, order):
+    """One order, in a process with sminos.py loaded: its exit code."""
+    import sminos   # by name: `S` may be sminos_light still
+    if not isinstance(order, dict) or order.get("v") != WORK_V:
+        return WORK_UNKNOWN
+    if order.get("op") == "export":
+        try:
+            sminos.export_live(order["cwd"], session, order["records"])
+        except (Exception, SystemExit) as err:  # noqa: BLE001 — the next export must still run
+            sys.stderr.write("sminos bridge: export to the log failed: %s: %s\n" % (type(err).__name__, err))
+            return 1
+        finally:
+            sminos.forget_logs()   # a log the export read whole is not kept for the session's life
+        return 0
+    if order.get("op") == "inbox":
+        sminos.forget_caches()   # the registry as it is now: a child lives as long as its session
+        peer = sminos.peer_for_session(session)
+        if peer is None:
+            sys.stderr.write("sminos bridge: no inbox socket of the session answers: the wake did not go\n")
+            return 1
+        try:
+            sminos.send_frame(sminos.socket_path_of(peer), order["text"], WAKE_SENDER)
+        except sminos.SendFailed as err:
+            sys.stderr.write("sminos bridge: the wake %s: %s\n" % (
+                "may not have arrived" if err.phase == "after" else "did not go", err))
+            return 1
+        return 0
+    if order.get("op") == "controller":
+        try:
+            return 0 if sminos.set_session_controller(session, order["lane"]) else 1
+        except (OSError, ValueError) as e:
+            sminos.warn("the session's controller was not recorded (%s): tried again" % e)
+            return 1
+    return WORK_UNKNOWN
+
+
+def cmd_bridge_work(a):
+    """`sminos bridge-work`: the order on stdin (work_done's), carried out for the session named."""
     try:
-        rec = S.session_record(session)
-        if rec is None:
-            return False
-        if (rec.get("controller") or {}).get("lane") == lane:
-            return True
-        return bool(S.set_session_controller(session, lane))
-    except (OSError, ValueError) as e:
-        S.warn("the session's controller was not recorded (%s): tried again" % e)
-        return False
+        order = json.loads(sys.stdin.buffer.read())
+    except ValueError:
+        order = None   # cut off with the child that was writing it: nothing is done
+    sys.exit(work(a.session, order) if S.UUID_RE.fullmatch(a.session or "") else WORK_UNKNOWN)
 
 
 def transcripts(session):
@@ -1342,16 +1446,7 @@ class Bridge:
             sys.stderr.write("sminos bridge: an inbox frame was dropped (%d waiting)\n" % EXPORTS_QUEUED)
 
     def _send_inbox(self, text):
-        S.forget_caches()   # the registry as it is now: this child lives as long as its session
-        peer = S.peer_for_session(self.session)
-        if peer is None:
-            sys.stderr.write("sminos bridge: no inbox socket of the session answers: the wake did not go\n")
-            return
-        try:
-            S.send_frame(S.socket_path_of(peer), text, WAKE_SENDER)
-        except S.SendFailed as err:
-            sys.stderr.write("sminos bridge: the wake %s: %s\n" % (
-                "may not have arrived" if err.phase == "after" else "did not go", err))
+        work_done(self.session, {"op": "inbox", "text": text})
 
     def run_exports(self):
         """Appends what the mod exports through the record path's own writer
@@ -1359,9 +1454,11 @@ class Bridge:
         lock that serves the stream: the log's locks may be held a while (the
         daemon's sync), and a slow append must not hold up the session's events.
         A failure is the Stop hook's to make good: its export appends whatever
-        of the same rows the log does not hold. This thread is the only one in
-        the child that reads sminos's caches, which each export clears; so it
-        also sends the inbox frames the mod asks for (_inbox)."""
+        of the same rows the log does not hold. It is work of sminos.py's,
+        which `daemon run`'s executor does when it can (work_done); where it is
+        done here, this thread is the only one in the child that reads
+        sminos's caches, which each export clears, so it also sends the inbox
+        frames the mod asks for (_inbox)."""
         while not self.closing.is_set():
             item = self.exports.get()   # no timeout: close() puts None
             if item is None:
@@ -1373,12 +1470,7 @@ class Bridge:
                 sys.stderr.write("sminos bridge: %s failed: %s: %s\n" % (work.__name__.strip("_"), type(err).__name__, err))
 
     def _export_now(self, cwd, records):
-        try:
-            S.export_live(cwd, self.session, records)
-        except (Exception, SystemExit) as err:  # noqa: BLE001 — the next export must still run
-            sys.stderr.write("sminos bridge: export to the log failed: %s: %s\n" % (type(err).__name__, err))
-        finally:
-            S.forget_logs()   # a log the export read whole is not kept for the session's life
+        work_done(self.session, {"op": "export", "cwd": cwd, "records": records})
 
     def _keep(self, kept):
         """What is kept for the session: the mod's copy, written at the end of
@@ -1708,15 +1800,8 @@ class Bridge:
                 self.waiters.pop(cid, None)
 
 
-class _Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
+class _Handler(sminos_http.Handler):
     server_version = "sminos-bridge/%d" % PROTOCOL
-
-    def log_message(self, *_args):
-        pass
-
-    def address_string(self):
-        return "local"
 
     def _send(self, status, body=None):
         data = b"" if body is None else json.dumps(body).encode()
@@ -1726,7 +1811,6 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
-        self.close_connection = True
 
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -1847,7 +1931,6 @@ class _Handler(BaseHTTPRequestHandler):
             pass
         finally:
             bridge.unsubscribe(q)
-            self.close_connection = True
 
 
 def _peer_gone(conn):
@@ -1906,7 +1989,8 @@ def serve(session, lane=None, launch=None):
     # One that cannot serve its route leaves the session unobserved, as
     # before M4a, never without its bridge.
     holder = None
-    if is_lane_marked() and lane != "mismatch" and H.gate_path():
+    if is_lane_marked() and lane != "mismatch" and _lazy("H").gate_path():
+        H = _lazy("H")
         try:
             holder = H.Holder(session, H.gate_path(), os.path.join(d, "h%d.sock" % os.getpid()), write_line,
                               launch=launch or None).start()
@@ -2139,6 +2223,26 @@ def cmd_bridge(a):
     serve(a.session, getattr(a, "lane", None), getattr(a, "launch", None))
 
 
+def main(argv):
+    """`sminos bridge <argv>` without sminos.py and its parser (sminos_cli): serves, then exits. Returns when `argv`
+    is not `--session`, `--lane` and `--launch` with a value each, which sminos.py's parser is to read."""
+    given = {}
+    rest = list(argv)
+    while rest:
+        name, eq, value = rest.pop(0).partition("=")
+        if name not in ("--session", "--lane", "--launch"):
+            return
+        if not eq:
+            if not rest or rest[0].startswith("-"):
+                return
+            value = rest.pop(0)
+        given[name] = value
+    if not S.UUID_RE.fullmatch(given.get("--session") or ""):
+        return
+    serve(given["--session"], given.get("--lane"), given.get("--launch"))
+    sys.exit(0)
+
+
 # ------------------------------------------------------------------ watch
 
 
@@ -2362,6 +2466,7 @@ def _follow_window():
 
 
 def cmd_watch(a):
+    import http.client
     session = watch_session(a.member)
     path = endpoint(session)
     if probe(path) is None:

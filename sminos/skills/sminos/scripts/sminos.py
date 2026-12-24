@@ -26000,6 +26000,10 @@ def cmd_bridge(a):
     bridge_module().cmd_bridge(a)
 
 
+def cmd_bridge_work(a):
+    bridge_module().cmd_bridge_work(a)
+
+
 def cmd_watch(a):
     bridge_module().cmd_watch(a)
 
@@ -26459,6 +26463,9 @@ def build_parser():
     br.add_argument("--lane", default=None)   # the process's lane verdict its module holds (O12 M3)
     br.add_argument("--launch", default=None)   # the process's launch its module minted (O12 M7): `--launch=<id>`
     br.set_defaults(fn=cmd_bridge)
+    bw = sub.add_parser("bridge-work", add_help=False)   # a bridge child's, by the executor (sminos_bridge.work_done)
+    bw.add_argument("--session", default="")
+    bw.set_defaults(fn=cmd_bridge_work)
 
     # The question sheet (sminos_sheet). Given --session, a verb is dispatched ahead of the migration (main): a
     # session's own hooks and surfaces call it, and it reads no registry.
@@ -26787,10 +26794,10 @@ def main(argv=None):
     if a.cmd == "record":
         run_record()
         return
-    if a.cmd == "bridge":
+    if a.cmd in ("bridge", "bridge-work"):
         # A session's own child, started in every session: it reads no
         # registry, so it runs no migration (which takes the registry's lock).
-        cmd_bridge(a)
+        a.fn(a)
         return
     if a.cmd == "sheet" and (getattr(a, "session", "") or getattr(a, "storage", None) is not None
                              or getattr(a, "sheet_op", None) in ("surfaces", "version")):

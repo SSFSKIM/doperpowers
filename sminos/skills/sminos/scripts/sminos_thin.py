@@ -30,6 +30,9 @@ EXIT_UNKNOWN, as today's CLI says an unknown outcome, never resubmitted;
 `record`, a hook's, stays quiet (a hook prints nothing and never fails a
 turn) and says it in daemon.log.
 
+A bridge child's work goes the same way (`work`, the verb WORK): its data on the verb's stdin, its outcome returned
+to the child, which decides what an unknown one means (sminos_bridge.work_done).
+
 `SMINOS_THIN_TRACE` names a file this appends one line to for each call: whether the executor
 took it, else why not (the tests' and the bench's).
 """
@@ -45,7 +48,9 @@ import time
 PROTOCOL = 1
 SOCKET = "cli.sock"
 VERBS = ("say", "who", "list", "record", "registry")
+WORK_WAIT = 30.0          # seconds for a taken piece of work to end: past it its outcome is unknown
 READY_WAIT = 2.0          # seconds for `ready`: past it the call is today's (the child acts on nothing before `go`)
+WORK = "bridge-work"      # a bridge child's (sminos_bridge.work_done): never a typed verb, served whatever version asks
 EXIT_UNKNOWN = 4          # sminos.EXIT_UNKNOWN
 LINE_MAX = 1 << 16       # an answer longer than this is no answer
 FORWARDED = ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT")
@@ -140,14 +145,14 @@ def _log(root, line):
         pass
 
 
-def call(argv):
-    """Runs `argv` through the executor. False, having done nothing, when
-    today's path is to run it; else it never returns (exits with the verb's
-    code, or with an unknown outcome)."""
+def _accepted(argv, passed):
+    """(the connection, its lines, the child's pid) once the executor has a
+    process ready to run `argv` with `passed` ({0, 1 or 2: a descriptor
+    here}) as its descriptors, which acts on nothing before `go`; None,
+    nothing done, when today's path is to run it."""
     root = home(os.environ)
     if root is None:
-        return False
-    fds = _fds()   # before the socket, which takes the lowest free number: a closed 0 would be it
+        return None
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         s.settimeout(READY_WAIT)
@@ -155,10 +160,10 @@ def call(argv):
         req = {"t": "call", "v": PROTOCOL, "argv": list(argv), "env": dict(os.environ), "cwd": _cwd(), "ppid": os.getppid(),
                "scripts": os.path.dirname(os.path.realpath(__file__)), "executable": sys.executable,
                "argv0": sys.argv[0] if sys.argv else "", "stdio": _stdio()}
-        req["fds"] = fds
+        req["fds"] = list(passed)
         data = (json.dumps(req, separators=(",", ":"), ensure_ascii=False, default=str) + "\n").encode(
             "utf-8", "surrogateescape")
-        sent = s.sendmsg([data], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))])
+        sent = s.sendmsg([data], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", passed.values()))])
         if sent < len(data):
             s.sendall(data[sent:])
         lines = _Lines(s)
@@ -166,13 +171,79 @@ def call(argv):
     except (OSError, TimeoutError, ValueError, UnicodeError) as e:
         s.close()
         _trace(argv, False, "no executor (%s)" % type(e).__name__)
-        return False
+        return None
     if not got or got.get("t") != "ready" or got.get("v") != PROTOCOL or not isinstance(got.get("pid"), int):
         s.close()   # a refusal, another protocol, or nothing: the child acts on nothing without `go`
         _trace(argv, False, str((got or {}).get("why") or "no answer"))
-        return False
-    child = got["pid"]
+        return None
     _trace(argv, True, "")
+    return s, lines, got["pid"]
+
+
+def _exit_code(s, lines, wait=None):
+    """`go`, then the call's exit code; None when nobody knows it, or none
+    came within `wait` seconds."""
+    try:
+        s.sendall(b'{"t":"go"}\n')
+        while True:
+            msg = lines.next(wait)
+            if msg is None:
+                return None
+            if msg.get("t") == "exit" and isinstance(msg.get("code"), int):
+                return msg["code"]
+    except (OSError, TimeoutError):
+        return None
+
+
+def work(argv, data):
+    """A bridge child's piece of work, `data` on its stdin, run by the
+    executor: (True, its exit code, or None when it ended, or WORK_WAIT
+    did, before it said one: the work may have been done), or (False,
+    None) when it was not taken and nothing was done. Its stderr is this
+    process's; what it prints goes nowhere, since this process's stdout is
+    the bridge mod's. Any thread's: it touches no signal."""
+    import threading   # a CLI's call, which never comes here, does not pay for it
+    fds = []
+    try:
+        r, w = os.pipe()
+        fds += [r, w]
+        null = os.open(os.devnull, os.O_WRONLY)
+        fds.append(null)
+        got = _accepted(argv, {0: r, 1: null, 2: 2})
+        if got is None:
+            return False, None
+        s, lines, _ = got
+        os.close(fds.pop(0))
+        # Its stdin is written beside the wait: more than a pipe holds is read only once it runs.
+        fds.remove(w)
+        threading.Thread(target=_feed, args=(w, data), daemon=True).start()
+        try:
+            return True, _exit_code(s, lines, WORK_WAIT)
+        finally:
+            s.close()
+    except OSError:
+        return False, None
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def _feed(fd, data):
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+    except OSError:
+        pass   # its reader is gone: the wait says so
+
+
+def call(argv):
+    """Runs `argv` through the executor. False, having done nothing, when
+    today's path is to run it; else it never returns (exits with the verb's
+    code, or with an unknown outcome)."""
+    got = _accepted(argv, {fd: fd for fd in _fds()})
+    if got is None:
+        return False
+    s, lines, child = got
     # The acceptance boundary: from the moment `go` may have left, the verb may run, and today's path never does.
     for name in FORWARDED:
         sig = getattr(signal, name, None)
@@ -181,17 +252,10 @@ def call(argv):
                 signal.signal(sig, lambda n, _f: _forward(child, n))
             except (OSError, ValueError):
                 pass
-    try:
-        s.sendall(b'{"t":"go"}\n')
-        while True:
-            msg = lines.next()
-            if msg is None:
-                break
-            if msg.get("t") == "exit" and isinstance(msg.get("code"), int):
-                sys.exit(msg["code"])
-    except (OSError, TimeoutError):
-        pass
-    _unknown(root, argv)
+    code = _exit_code(s, lines)
+    if code is not None:
+        sys.exit(code)
+    _unknown(home(os.environ), argv)
 
 
 def _trace(argv, served, why):

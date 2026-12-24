@@ -18,8 +18,10 @@ from a client, so no client can hold it up. It exits when `daemon run` goes
   was imported (IMPORT_ENV, recorded by a spy as the executor imported it)
   and every `PYTHON*` that shapes an interpreter equal; the caller's
   scripts the same code as these (a digest of their `*.py`, kept by their
-  stat keys in daemon/executor-digests.json); its directory one this
-  process can enter;
+  stat keys in daemon/executor-digests.json), but for a bridge child's work
+  (sminos_bridge.work_done), whose form is its own contract, since a session
+  keeps its child, and so its version, across the daemon's updates; its
+  directory one this process can enter;
 - then `ready`, and nothing is done without the caller's `go`;
 - then the caller's descriptors 0-2 (its streams rebuilt with its
   encodings), directory, environment, `sys.argv` and `sys.executable`;
@@ -634,7 +636,8 @@ def refusal(req, home, peer_uid, peer_pid, scripts_ok):
     env, argv = req.get("env"), req.get("argv")
     if not (isinstance(env, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in env.items())):
         return "no environment"
-    if not (isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv)) or argv[0] not in thin.VERBS:
+    if not (isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv)) \
+            or argv[0] not in thin.VERBS + (thin.WORK,):
         return "not a served verb"
     root = thin.home(env)
     if root is None or os.path.abspath(root) != home:
@@ -647,7 +650,7 @@ def refusal(req, home, peer_uid, peer_pid, scripts_ok):
     for key in SAME_PYTHON:
         if env.get(key) != os.environ.get(key):
             return "%s differs from the executor's" % key
-    if not scripts_ok:
+    if not scripts_ok and argv[0] != thin.WORK:
         return "the caller's scripts are not the executor's code"
     return ""
 
@@ -768,8 +771,10 @@ def _context(sminos, req, fds, peer_pid):
     ppid = req.get("ppid")
     if isinstance(ppid, int) and ppid > 0:
         os.getppid = lambda: ppid   # the client's own word, of its own parent: nothing served reads it today
-    _SCRIPTS[:] = [os.path.realpath(req["scripts"])]
-    _reroot(os.path.dirname(os.path.realpath(sminos.__file__)), _SCRIPTS[0])
+    here = os.path.dirname(os.path.realpath(sminos.__file__))
+    # A bridge child's work is this copy's, whatever copy asks (thin.WORK), so its paths stay this copy's.
+    _SCRIPTS[:] = [here if req["argv"][0] == thin.WORK else os.path.realpath(req["scripts"])]
+    _reroot(here, _SCRIPTS[0])
     sminos.forget_caches()
     sminos.SERVED[:] = [Served(os.path.abspath(sminos.root()))]
 
