@@ -10,6 +10,9 @@ Its short children still run sminos.py.
 Its own directory is put on the path first: Python adds a script's directory only where safe-path mode is off, and a
 runner such as runpy.run_path adds none.
 
+A session's bridge child (`bridge`, one for every session, for its life) imports sminos_bridge alone: sminos.py is
+megabytes a child rarely has a use for (sminos_light).
+
 The common verbs go to `daemon run`'s executor first (sminos_thin, the events spec's M6): served there, sminos.py is
 never imported here; anything short of the executor's acceptance runs today's path below, whole.
 """
@@ -23,6 +26,10 @@ import sminos_thin  # noqa: E402
 
 if sminos_thin.wanted(sys.argv[1:]):
     sminos_thin.call(sys.argv[1:])   # returns only when today's path is to run the verb
+
+if sys.argv[1:2] == ["bridge"] and sys.version_info >= (3, 10):   # sminos.MIN_PYTHON: older, sminos.py says so
+    import sminos_bridge
+    sminos_bridge.main(sys.argv[2:])   # returns only when its arguments are not the mod's, for the parser to say
 
 import sminos  # noqa: E402
 

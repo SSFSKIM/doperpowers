@@ -13,7 +13,9 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_registry.py` — read-only `sminos registry -` CLI door (`all`, `threads`, `subagents`, `channels`, `who`) under `sminos.LISTING`.
 - `sminos_archive.py` — a hub project's log archived to its git remote by the designated machine.
 - `sminos_audience.py` — which writer stream an event goes under, from the endpoint's audience frames.
-- `sminos_bridge.py` — the bridge mod's child serving a session's endpoint socket, and `sminos watch`.
+- `sminos_bridge.py` — the bridge mod's child serving a session's endpoint socket, and `sminos watch`. The child is one per session for its life, so it runs without sminos.py: `work_done` hands what needs it to the executor, in a form (`WORK_V`) that older children and newer daemons must agree on.
+- `sminos_light.py` — the few functions of sminos.py the child runs on, any other name importing sminos.py; a function changed in one is changed in the other.
+- `sminos_http.py` — the request handler of the child's servers, http.server's interface without its 4 MB of imports.
 - `sminos_channels.py` — declared channels: registry, roster, placement, delivery, the `channel` verbs.
 - `sminos_channel_act.py` — `sminos channel act`, the door of the owner's channel acts from a surface; its docstring states how each act finds its own effect again.
 - `sminos_chart.py` — the project families drawn as boxes, pure.
