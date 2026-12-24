@@ -46,7 +46,7 @@ counted beside it, not judged: the history holds real ones (E2's).
       [--workers 8] [--out question-sheet-restraint-results.json] [--dry-run]
 
 With no arguments it compares v3 ("Ask when a question comes up, then keep
-working.") with v4, what ships. It reports; it has no gate.
+working.") with v5, what ships. It reports; it has no gate.
 
 It calls the local gateway (mid_turn.gateway_client: ANTHROPIC_BASE_URL,
 ANTHROPIC_AUTH_TOKEN) in Claude Code's request shape.
@@ -158,7 +158,7 @@ def summary(results):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("arms", nargs="*", help="NAME=PATH to a description file (default v3 and v4)")
+    ap.add_argument("arms", nargs="*", help="NAME=PATH to a description file (default v3 and v5)")
     ap.add_argument("--scenarios", default="excel", help="of excel, convention, fact, detail")
     ap.add_argument("--reps", type=int, default=6)
     ap.add_argument("--model", default=qs.SUBJECT)
@@ -171,7 +171,7 @@ if __name__ == "__main__":
     ap.add_argument("--dry-run", action="store_true", help="build every session and print its size; call nothing")
     args = ap.parse_args()
     arms = dict(a.split("=", 1) for a in args.arms) or {
-        "v3": str(qs.HERE / "question-sheet" / "description-v3.md"), "v4": str(qs.DEFAULT_ARM)}
+        "v3": str(qs.HERE / "question-sheet" / "description-v3.md"), "v5": str(qs.DEFAULT_ARM)}
     jobs = [(a, s, r) for a in arms for s in args.scenarios.split(",") for r in range(args.reps)]
     if args.dry_run:
         for a, s in sorted({j[:2] for j in jobs}):
