@@ -825,7 +825,7 @@ class TheReader(unittest.TestCase):
         full = sheet.model(c["session"])
         got = sheet.model(c["session"], ["page-1401a002", "page-1401d003"])
         self.assertEqual(sorted(got), ["pending", "sent", "seq", "session", "v"])
-        self.assertEqual([o["key"] for o in got["pending"]], ["page-1401a002", "page-1401d003"])
+        self.assertEqual([o["key"] for o in got["pending"]], ["page-1401a002"], "the dismissal pends nothing")
         self.assertEqual(got["sent"], [s for s in full["sent"] if s["key"] in ("page-1401a002", "page-1401d003")])
         self.assertEqual(sheet_schema.errors(SCHEMA["show"], got), [])
 
