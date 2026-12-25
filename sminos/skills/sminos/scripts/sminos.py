@@ -15668,8 +15668,10 @@ DERIVE_WHY_MAX = 200
 NAMING_ASK = ("On a second line, name the session after that work: `name: ` followed by 2 to 4 lowercase "
               "English words joined by hyphens, specific enough that another session reading only the name knows "
               "what this one works on. Leave out the project's name, which is shown beside it.")
-NAMING_KEEP = (" Its current name is `%s`: answer with it unchanged unless it no longer fits the work, as "
-               "for the line. A better wording is no reason: a name that changes is a session others lose track of.")
+NAMING_KEEP = (" Its current name is `%s`: answer with it unchanged in nearly every case, since other sessions and "
+               "your human partner find this session by it. Give a new name only when the work has shifted so far that "
+               "this name would point them to different work. A next phase of the same work, a wider or narrower scope, "
+               "or a better wording is no reason.")
 NAMING_TAKEN = " Taken by other sessions: %s."
 CHARGE_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+){1,3}")
 CHARGE_NAME_MAX = 48
