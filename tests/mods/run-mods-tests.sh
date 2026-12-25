@@ -21,6 +21,10 @@ cp -R "$root/tests/mods" "$stage/tests/mods"
 cp -R "$root/sminos/types" "$stage/sminos/types"
 mkdir -p "$stage/sminos/hooks/mods"
 cp "$root/sminos/hooks/mods/sheet-model.tsx" "$stage/sminos/hooks/mods/sheet-model.tsx"
+# antigravity's hook that carries a Neon call under code mode's REPL, which an
+# appeal case runs in one chain with the appeal's.
+mkdir -p "$stage/antigravity/hooks/mods"
+cp "$root/antigravity/hooks/mods/main-session.tsx" "$stage/antigravity/hooks/mods/main-session.tsx"
 
 status=0
 claude plugin test "$stage" || status=1

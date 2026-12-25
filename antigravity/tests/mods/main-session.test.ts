@@ -1373,7 +1373,7 @@ describe('antigravity main-session Neon ACP', () => {
     test('a failed tool, a refusal and a plain No reach Neon as errors, and the No ends the turn', async () => {
       const no = "The user doesn't want to proceed with this tool use. STOP what you are doing and wait for the user to tell you how to proceed."
       const answers: Record<string, unknown>[] = [
-        { result: 'x', text: '<tool_use_error>No task found</tool_use_error>', isError: true },
+        { result: 'x', text: '<tool_use_error>No task found</tool_use_error>', isError: true, context: ['PostToolUseFailure says: check the id'] },
         { deny: 'Permission to use Bash has been denied.' },
         { deny: no },
       ]
@@ -1387,7 +1387,7 @@ describe('antigravity main-session Neon ACP', () => {
         expect(h.abortedTurns).toEqual([])
         got.push((await h.fire('tool.call', { tool: CODE_MODE_TOOL, tool_use_id: id }, isReplCall)).result)
       }
-      expect(got).toEqual([{ deny: 'No task found' }, { deny: 'Permission to use Bash has been denied.' }, { deny: no }])
+      expect(got).toEqual([{ deny: 'No task found\n\nPostToolUseFailure says: check the id' }, { deny: 'Permission to use Bash has been denied.' }, { deny: no }])
       expect(h.abortedTurns).toEqual(['t1'])
     })
 

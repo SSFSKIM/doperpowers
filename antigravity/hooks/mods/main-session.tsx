@@ -1260,7 +1260,8 @@ async function serveCarriedCall(
     return { deny: ran.deny || 'Permission denied' }
   }
   const text = (ran.text ?? '').replace(/^<tool_use_error>([\s\S]*)<\/tool_use_error>$/, '$1')
-  if (ran.isError) return { deny: text || `${call.tool} failed` }
+  // An error result takes no context, so what hooks left for the model goes on its text.
+  if (ran.isError) return { deny: [text || `${call.tool} failed`, ...(ran.context ?? [])].join('\n\n') }
   const blocks: unknown = ran.result
   const hasImage = Array.isArray(blocks) && blocks.some(b => b?.type === 'image')
   return { result: hasImage ? blocks : text, ...(ran.context ? { context: ran.context } : {}) }

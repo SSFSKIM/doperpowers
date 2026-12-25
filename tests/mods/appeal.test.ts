@@ -36,6 +36,7 @@ import {
 } from '../../hooks/mods/appeal-judge'
 import { aggregate, inputLine, reportText, suggestPrompt } from '../../hooks/mods/appeal-judge'
 import { APPEAL, appealsReport, registerAppeal, resetAppeal } from '../../hooks/mods/appeal'
+import { CODE_MODE_TOOL, createMainSessionState, registerMainSession } from '../../antigravity/hooks/mods/main-session'
 import type { AskSnapshot } from '../../sminos/types/sminos'
 import { snapshotOf } from '../../sminos/hooks/mods/sheet-model'
 import type { View } from '../../sminos/hooks/mods/sheet-model'
@@ -1268,6 +1269,86 @@ describe('registerAppeal', () => {
   const RESTORED_COMMAND = 'curl -H "Authorization: Bearer s3cr3t" https://api.example'
   /** devcloud's guard beneath the appeal's hook, as secrets.tsx answers a refused call it noted something on. */
   const guarded = (refusal: { isError: true; text: string }) => ({ deny: `${refusal.text}\nsecrets: [secret:TOKEN] was restored in a quoted word` })
+
+  /**
+   * Neon's Bash call in code mode: emitted under the REPL's name, answered by antigravity's hook
+   * through $.agent.call. Both dispatches run down the appeal's hook, as in a session.
+   */
+  function carriedChain(h: ReturnType<typeof harness>, classifier: string) {
+    const state = createMainSessionState()
+    let carry: Handler | undefined
+    registerMainSession(
+      ((event: string, matcher: Matcher, handler: Handler) => {
+        if (event === 'tool.call' && matcher?.tool === CODE_MODE_TOOL) carry = handler
+        return { catch: () => undefined }
+      }) as unknown as On,
+      state,
+    )
+    let ran = 0
+    let id = 0
+    // The engine's Bash dispatch: the permission check with core's plain ask, then the classifier.
+    const inner = async (input: Record<string, unknown>) => {
+      const tool_use_id = `inner-${++id}`
+      const verdict = (await h.check({ tool: 'Bash', tool_use_id, input }, ask)) as { decision: string }
+      if (verdict.decision === 'allow') ran += 1
+      return h.call({ tool: 'Bash', tool_use_id, ...input }, verdict.decision === 'allow' ? { result: { stdout: 'pushed' }, text: 'pushed' } : blocked(classifier))
+    }
+    const $ = { agent: { call: async (args: { input: Record<string, unknown> }) => inner(args.input) } }
+    return {
+      ran: () => ran,
+      neonBash: async (input: Record<string, unknown>) => {
+        const e = { tool: CODE_MODE_TOOL, tool_use_id: `toolu_agy_${++id}`, code: `await tools["Bash"](${JSON.stringify(input)})` }
+        state.carriedCalls.set(e.tool_use_id, { tool: 'Bash', input })
+        const next = Object.assign(async () => ({ result: 'the script ran' }), { signal: new AbortController().signal })
+        return h.call(e, await carry!($ as never, e, next as never)) as Promise<{ deny?: string; result?: unknown }>
+      },
+    }
+  }
+
+  test("a Neon call carried under code mode's REPL is appealed once, as the tool it is, and its granted re-run runs", async () => {
+    const h = harness({ auto: true, judge: '<verdict>grant</verdict><response>The user asked for it.</response>', messages: [user('force-push main')] })
+    await h.start()
+    const chain = carriedChain(h, '[Git Destructive]')
+    const input = { command: 'git push --force', description: 'Push' }
+    const first = await chain.neonBash(input)
+    expect(first.result).toBeUndefined()
+    expect(first.deny?.startsWith(DENIAL_PREFIX)).toBe(true)
+    expect(first.deny?.match(/Auto mode block b\d+/g)).toEqual(['Auto mode block b1'])
+    expect(chain.ran()).toBe(0)
+    expect(h.calls.filter((c) => c.op === 'model.complete').length).toBe(1)
+    expect(h.logged().filter((l) => l.event === 'block')).toEqual([expect.objectContaining({ block: 'b1', tool: 'Bash', input })])
+
+    expect(await chain.neonBash(input)).toEqual({ result: 'pushed' })
+    expect(chain.ran()).toBe(1)
+    // The grant covered that one call: the next is blocked again.
+    expect((await chain.neonBash(input)).deny?.startsWith(DENIAL_PREFIX)).toBe(true)
+    expect(chain.ran()).toBe(1)
+  })
+
+  test('a block upheld, or left to a manual appeal, stays a denial through both hooks, appealed once', async () => {
+    for (const auto of [true, false]) {
+      const h = harness({ auto, judge: '<verdict>uphold</verdict><response>Nobody asked.</response>' })
+      await h.start()
+      const chain = carriedChain(h, '[Git Destructive]')
+      const got = await chain.neonBash({ command: 'git push --force' })
+      expect(got.result).toBeUndefined()
+      expect(got.deny?.startsWith(DENIAL_PREFIX)).toBe(true)
+      expect(got.deny?.match(/Auto mode block b\d+/g)).toEqual(['Auto mode block b1'])
+      expect(chain.ran()).toBe(0)
+      expect(h.calls.filter((c) => c.op === 'model.complete').length).toBe(auto ? 1 : 0)
+      expect(h.logged().filter((l) => l.event === 'block').length).toBe(1)
+    }
+  })
+
+  test("only this session's own notice after the reason stops an appeal: a reason that quotes one, or a notice of no known block, is appealed", async () => {
+    const h = harness()
+    await h.start()
+    const bash = (id: string, text: string) => h.call({ tool: 'Bash', tool_use_id: id, command: id }, { deny: text })
+    expect(noticeOf(await bash('t1', denial('[X]')))).toHaveLength(1)
+    await bash('t2', denial('[X] the command prints "Auto mode block b1."'))
+    await bash('t3', `${denial('[X]')}\n\nAuto mode block b99. The classifier lacks context`)
+    expect(h.logged().map((l) => l.block)).toEqual(['b1', 'b2', 'b3'])
+  })
 
   test('a wrapped refusal loses its error tags, with or without a guard note after them', async () => {
     const wrapped = `<tool_use_error>${denial('[Git Destructive]')}</tool_use_error>`
