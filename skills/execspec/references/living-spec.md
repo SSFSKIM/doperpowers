@@ -54,9 +54,12 @@ with five parts every spec carries because downstream readers look for them:
 1. **`## Purpose`** — user-visible outcome first: what someone can do after this change that
    they could not before, and how to see it working. What it delivers is behavior that can be
    demonstrated, not code changes that meet a definition: a feature described so narrowly by
-   its letter that the code compiles and does nothing meaningful has missed. Define
-   non-ordinary terms of art in plain language where they first appear, with repo-relative
-   paths where useful.
+   its letter that the code compiles and does nothing meaningful has missed. For open-ended
+   or domain-wide capabilities, state the outcome in generalized terms rather than naming a
+   concrete sample or prior-art product as the goal; cite prior art as a conceptual baseline
+   for depth and breadth, separate from any explicit interoperability or import-fidelity
+   contract. Define non-ordinary terms of art in plain language where they first appear,
+   with repo-relative paths where useful.
 2. **`## Progress`** — right after Purpose: a coarse checkbox ledger, **one line per item**,
    recording events that leave no diff (your human partner's approval commit and any
    condition on it, spec review completed) and major phases or PRs landed (with PR number or
@@ -77,6 +80,15 @@ with five parts every spec carries because downstream readers look for them:
    what it is for). Include optional short `### Architectural Notes / Pitfalls` (explicitly
    provisional) and `### Empirical Unknowns` (naming the spike or experiment that resolves
    each) when helpful.
+
+   Design for the generalized purpose, not for the examples that surfaced it. Where a
+   concrete prototype, benchmark, or reference artifact exposed a gap, build the general,
+   composable primitive that resolves the class of cases — stating what broader work that
+   primitive opens and where its structure caps future reach. Keep any external compatibility
+   or import-fidelity requirement fenced as a boundary contract rather than letting an
+   external tool's internals set the native model. Refer to concrete comparison artifacts as
+   *reference samples* or *probes* rather than "targets": calling a sample a "target" pulls
+   downstream executors toward reproducing the instance instead of building the capability.
 4. **`## Acceptance & Verification`** — a legitimate end-to-end check of the feature, not a
    summary of it: what someone can do once the work has landed, the commands to run, and the
    output to expect. Each item is phrased as behavior a person can verify ("after starting the
