@@ -128,7 +128,9 @@ outward-facing batch action — do not touch the board before approval.
 ## Child Routes & Derivation Contract
 
 Each child section fixes:
-- **Purpose** — one paragraph, the child's reason to exist;
+- **Purpose** — one paragraph, the general capability or architectural seam
+  this child owns (never a sample demo or prior-art parity list; see
+  `living-spec.md`);
 - **Acceptance** — observable behavior that shows the child's Purpose was
   reached; an instance named here is a sample of it;
 - **Edges** — what blocks it, what it blocks;
@@ -234,8 +236,10 @@ here with thin or absent Design sections.
    observable acceptance, or missing contract owners, and run the traceability
    check: every capability the Purpose needs and every load-bearing statement
    in the Design is carried by a child's section or a contract a child owns.
-   Cut from those, not from the parent's demonstrations: children that each
-   build toward the same few examples leave the rest of the purpose unbuilt. Each child builds only what its own
+   Cut from those, not from the parent's demonstrations or a prior-art tool's
+   feature list: children that each build toward the same few examples — or
+   mirror another tool's layout — leave the rest of the purpose unbuilt or
+   inherit that tool's ceilings. Each child builds only what its own
    section names, so a statement none carries is never built; Parent-Level
    Acceptance verifies the whole and builds nothing. Commit the spec and get
    your human partner's approval, recording the approved commit SHA in the

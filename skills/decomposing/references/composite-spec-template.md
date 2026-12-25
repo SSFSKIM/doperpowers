@@ -7,7 +7,7 @@
 
 ## Purpose
 
-[User-visible outcome this unit buys, in the project's terms.]
+[User-visible outcome this unit buys, in the project's terms — generalized for open-ended domains, with prior art cited as a conceptual baseline rather than a parity goal (see living-spec.md).]
 
 ## Parent-Level Acceptance
 
@@ -27,7 +27,7 @@
 
 ### C1: [Child name] — [grain: direct | spec | spike | decomposing]
 
-- **Purpose:** [one paragraph — the child's reason to exist]
+- **Purpose:** [one paragraph — the general capability or architectural seam this child owns, not a sample instance or tool-parity list]
 - **Acceptance:** [observable behavior that shows the child's Purpose was reached; an instance named here is a sample of it; a child may declare multiple named gates flagged required or conditional (stating when a conditional gate becomes evaluable and what failure triggers)]
 - **Edges:** [blocked-by: — | C_n | C_n.G_k (gate-level) | external:<condition> (start-time gate — child still runs); conditional-on: C_n's gate outcome | external:<condition> (whether it runs is contingent); blocks: C_m]
 - **Contracts:** [Cross-Child Contracts it participates in, by id]
