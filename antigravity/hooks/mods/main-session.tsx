@@ -4678,9 +4678,9 @@ function unescapeXml(text: string): string {
  * never asked. `''` when the request has no such notes: the engine then shows no new label.
  */
 export function progressLabelFor(req: NeonEngineRequest): string | null {
-  const ask = req.prompt.find(b => b.type === 'text' && typeof b.text === 'string' && PROGRESS_LABEL_RE.test(b.text))
-  if (!ask || typeof ask.text !== 'string') return null
-  const notes = ask.text.slice(0, ask.text.search(PROGRESS_LABEL_RE))
+  const ask = req.prompt.map(b => (b.type === 'text' ? b.text : '')).find(text => PROGRESS_LABEL_RE.test(text))
+  if (ask === undefined) return null
+  const notes = ask.slice(0, ask.search(PROGRESS_LABEL_RE))
   for (const tag of ['started_not_finished', 'recent_steps']) {
     const start = notes.lastIndexOf(`<${tag}>`)
     const end = notes.lastIndexOf(`</${tag}>`)
