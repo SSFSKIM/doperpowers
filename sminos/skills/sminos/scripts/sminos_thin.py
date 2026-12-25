@@ -51,10 +51,11 @@ VERBS = ("say", "who", "list", "record", "registry")
 WORK_WAIT = 30.0          # seconds for a taken piece of work to end: past it its outcome is unknown
 READY_WAIT = 2.0          # seconds for `ready`: past it the call is today's (the child acts on nothing before `go`)
 WORK = "bridge-work"      # a bridge child's (sminos_bridge.work_done): never a typed verb
-# Served whatever version asks, each by a form of its own that no version reads otherwise. A session keeps its version
-# across the daemon's updates, for days, and every other verb of it takes today's path meanwhile. `registry` reads one
-# JSON object and prints text for a model, which no mod parses: a field given another meaning would need another verb.
-ANY_VERSION = (WORK, "registry")
+# Served whatever version asks, by the number of the verb's form: a session keeps its version across the daemon's
+# updates, for days, and every other verb of it takes today's path meanwhile. `registry` reads one JSON object and
+# prints text for a model, which no mod parses. Raise a verb's number with any change to what it takes (a key or a value
+# added, or read otherwise): a caller of another number, either way, takes today's path. One that names none is of 1.
+ANY_VERSION = {WORK: 1, "registry": 1}
 EXIT_UNKNOWN = 4          # sminos.EXIT_UNKNOWN
 LINE_MAX = 1 << 16       # an answer longer than this is no answer
 FORWARDED = ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT")
@@ -165,6 +166,8 @@ def _accepted(argv, passed):
                "scripts": os.path.dirname(os.path.realpath(__file__)), "executable": sys.executable,
                "argv0": sys.argv[0] if sys.argv else "", "stdio": _stdio()}
         req["fds"] = list(passed)
+        if argv[0] in ANY_VERSION:
+            req["form"] = ANY_VERSION[argv[0]]
         data = (json.dumps(req, separators=(",", ":"), ensure_ascii=False, default=str) + "\n").encode(
             "utf-8", "surrogateescape")
         sent = s.sendmsg([data], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", passed.values()))])

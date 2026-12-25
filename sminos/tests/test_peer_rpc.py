@@ -585,7 +585,22 @@ class PeerDoorRecoveryAndStopTest(PeerRpcBase):
         with mock.patch.object(peer, "DOOR_PAUSES_S", (0.01, 0.01)), self.assertRaises(peer.PeerDoorError) as said:
             peer.PeerDoorClient(timeout=5).__enter__()
         self.assertEqual((said.exception.code, said.exception.ambiguous, shut.accepted), ("door-closed", False, 3))
-        self.assertIn("nothing was sent", said.exception.message)
+        # Said of the door alone: a recovery opens it too, after its operation was sent.
+        self.assertNotIn("nothing was sent", said.exception.message)
+        identity = {"op_id": "peer-x", "op_created": "now", "target_ref": "ref_macb_00000000000001"}
+        with mock.patch.object(peer, "DOOR_PAUSES_S", (0.01, 0.01)):
+            ok, code, words = peer._dispatch("peer.spawn", {}, "", "", identity, 5)
+        self.assertEqual((ok, code), (False, "door-closed"))
+        self.assertIn("nothing was sent", words)
+
+    def test_a_door_whose_endpoint_restarts_is_tried_again_and_one_never_served_is_not(self):
+        srv, where = self.door("again.sock", turned_away=1), rl10.find()
+        with mock.patch.object(peer, "DOOR_PAUSES_S", (0.01, 0.01)), \
+                mock.patch.object(rl10, "find", side_effect=[where, None, where]), peer.PeerDoorClient(timeout=5):
+            self.assertEqual(srv.accepted, 2)
+        with mock.patch.object(rl10, "find", side_effect=[None]), self.assertRaises(peer.PeerDoorError) as said:
+            peer.PeerDoorClient(timeout=5).__enter__()
+        self.assertEqual(said.exception.code, "no-endpoint")
 
     def test_remote_halt_retire_and_stop_thread_dispatch_peer_stop(self):
         sock_path = os.path.join(self.tmp, "door-stop.sock")

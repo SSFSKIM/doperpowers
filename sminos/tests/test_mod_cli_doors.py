@@ -923,6 +923,10 @@ class ModCliDoorsTest(unittest.TestCase):
                 {"scope": sminos.agent_address(self.proj.id, self.caller_sid, agent)})), self.caller_sid)
             run.assert_called_once_with(["list", "--subagents", self.caller_sid, "--all"], words=[agent])
         self.assertIn(self.caller_alias, out.getvalue())
+        gone = sminos.agent_address(self.proj.id, str(uuid.uuid4()), agent)
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            sreg.answer("thread", sreg.read_input(json.dumps({"scope": gone})), self.caller_sid)
+        self.assertIn("is a member here now", err.getvalue())
 
         # Multiple tags refused
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

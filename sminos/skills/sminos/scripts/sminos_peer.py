@@ -212,18 +212,20 @@ class PeerDoorClient:
         self.welcome = None
 
     def __enter__(self):
-        began = time.monotonic()
+        began, tried = time.monotonic(), False
         for pause in DOOR_PAUSES_S + (None,):
-            info = rl10.find()   # read again each try: a restarted endpoint has another token
-            if not info:
-                raise PeerDoorError("no-endpoint", "local mawsd endpoint is not serving RL10 (rl10.json absent)")
             try:
+                info = rl10.find()   # read again each try: a restarted endpoint has another token
+                if not info:
+                    raise PeerDoorError("no-endpoint", "local mawsd endpoint is not serving RL10 (rl10.json absent)")
                 return self._open(info)
             except PeerDoorError as e:
-                if pause is None or time.monotonic() - began + pause > DOOR_OPEN_S:
-                    raise PeerDoorError(e.code, "this machine's mawsd endpoint did not take the connection, so nothing "
-                                        "was sent: %s" % e.message)
-                time.sleep(pause)
+                # No endpoint at the first look is a machine without one; after a failed opening, one restarting.
+                if (e.code == "no-endpoint" and not tried) or pause is None \
+                        or time.monotonic() - began + pause > DOOR_OPEN_S:
+                    raise PeerDoorError(e.code, "this machine's mawsd endpoint did not take the connection: %s" % e.message)
+            tried = True
+            time.sleep(pause)
 
     def _open(self, info):
         # Made before connecting: the endpoint's 10 s for the hello run from the connect, and the first use of the wire
@@ -467,7 +469,7 @@ def _dispatch(name, args, project, session, identity, timeout):
             reply = door.request(frame, timeout=timeout)
     except PeerDoorError as e:
         if not sent:
-            return False, e.code, e.message
+            return False, e.code, "nothing was sent: %s" % e.message
         reply = {"state": "unknown"}
     if (reply.get("state") == "unknown" or reply.get("code") in AMBIGUOUS_CODES
             or reply.get("targetRef", target_ref) != target_ref or reply.get("opId", op_id) != op_id):

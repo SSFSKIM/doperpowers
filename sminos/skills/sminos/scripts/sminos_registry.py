@@ -263,11 +263,16 @@ def inspect_thread(target, include_all=False):
         refuse("scope %r must name one thread tag (e.g. @alias, @project/alias, @channel/alias, or @short)" % target)
     t = tags[0]
     agent = t.get("agent")
-    if agent:
-        t = dict(t, name=t["session"], short="")   # the thread a subagent's address names, by its session
     left_channel = ""
     ch = sminos.registered_channel(t["project"]) if t["project"] else None
-    if ch is not None:
+    if agent:
+        # By the exact session, as a message to it goes: a session that replaced it never had this subagent.
+        if ch is not None:
+            p, m = sminos.channels_module().agent_entry(ch, t["session"])[1]
+        else:
+            p, m = sminos.agent_member(sminos.project_tiers(t["project"]) if t["project"] else sminos.org_scope(),
+                                       t["session"])
+    elif ch is not None:
         status, p, m = sminos.channels_module().reach_in(ch, t["name"], t["short"], at="@")
         if status == "out":
             if p is None or m is None:

@@ -35,7 +35,9 @@ const OUTCOMES = {
   unknown: /^Outcome unknown for thread "([^"]*)": ([\s\S]*)$/,
 } as const
 
-const REFUSED = /^SpawnThread(?: refused| failed)?: /
+/** Errors that leave the launch unknown: the hook failed or timed out, or its answer was not read (`runSpawnThread`, `failClosedResult`). */
+const UNCERTAIN = /^SpawnThread(?: failed: |: outcome could not be parsed| aborted before returning)/
+const OPENING = /^SpawnThread(?: refused| failed)?: /
 
 /** What a SpawnThread row draws, from the call as the row has it. */
 export function spawnView(props: { input: unknown; output?: unknown; isRunning: boolean; isErrored: boolean; isInterrupted?: boolean }): SpawnView {
@@ -56,7 +58,11 @@ export function spawnView(props: { input: unknown; output?: unknown; isRunning: 
   const base = { name, detail, preview }
   if (props.isInterrupted === true) return { ...base, state: 'interrupted', status: 'interrupted' }
   if (props.isRunning || props.output === undefined) return { ...base, state: 'running', status: 'starting…' }
-  if (props.isErrored) return { ...base, state: 'failed', error: refusalOf(text).replace(REFUSED, '') }
+  if (props.isErrored) {
+    const why = refusalOf(text)
+    const reason = why.replace(OPENING, '')
+    return UNCERTAIN.test(why) ? { ...base, state: 'unknown', status: `not known to have started: ${reason}` } : { ...base, state: 'failed', error: reason }
+  }
   if (started !== null) return { ...base, state: 'started', status: `started [${started[2]}]` }
   if (accepted !== null) return { ...base, state: 'accepted', status: 'launching; its outcome comes as a message' }
   if (unknown !== null) return { ...base, state: 'unknown', status: `not known to have started: ${cut(unknown[2]!)}` }

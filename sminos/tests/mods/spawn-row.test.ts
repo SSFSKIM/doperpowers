@@ -39,6 +39,11 @@ describe('spawnView', () => {
     expect(refused).toMatchObject({ state: 'failed', error: 'spawn: no active hub project alpha on this machine' })
     expect(refused.status).toBeUndefined()
     expect(row('Error: SpawnThread requires a non-empty prompt.', { isErrored: true }).error).toBe('SpawnThread requires a non-empty prompt.')
+    for (const why of ['SpawnThread failed: timed out', 'SpawnThread: outcome could not be parsed (exit 1). Check AgentRegistry before retrying.', 'SpawnThread aborted before returning outcome; outcome will arrive by message.']) {
+      const left = row(`Error: ${why}`, { isErrored: true })
+      expect(left).toMatchObject({ state: 'unknown', status: `not known to have started: ${why.replace(/^SpawnThread(?: failed)?: /, '')}` })
+      expect(left.error).toBeUndefined()
+    }
     expect(row(undefined, { isInterrupted: true }).state).toBe('interrupted')
   })
 })
