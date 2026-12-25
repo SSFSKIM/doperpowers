@@ -6422,8 +6422,8 @@ assert_equals "$(last_joined_source "$CA")" "user" "a resumed session joins agai
 cn_age "$CA"
 STUB_FORK_RESULT=$'Owns the desk\'s uplink.\nname: desk-uplink-owner' run "$SMINOS" derive desk-uplink-owner
 assert_not_contains "$OUT" "its human named it" "derive does not take the resumed name for its human's"
-assert_contains "$(cat "$FORK_PROMPT")" 'Its current name is `desk-uplink-owner`: answer with it unchanged unless it no longer fits the work, as for the line. A better wording is no reason: a name that changes is a session others lose track of.' \
-  "the fork is told to keep the name it holds unless it no longer fits, a better wording being no reason"
+assert_contains "$(cat "$FORK_PROMPT")" 'Its current name is `desk-uplink-owner`: answer with it unchanged in nearly every case, since other sessions and your human partner find this session by it. Give a new name only when the work has shifted so far that this name would point them to different work. A next phase of the same work, a wider or narrower scope, or a better wording is no reason.' \
+  "the fork is told to keep the name it holds in nearly every case, and what is no reason to change it"
 assert_contains "$(cat "$FORK_PROMPT")" $'\nIts current line is: Owns the desk\'s uplink.\nOther sessions and your human partner follow this session by its line' \
   "and shown its current line, to answer unchanged while it holds"
 assert_contains "$OUT" "desk-uplink-owner: name desk-uplink-owner" "and keeps it"
