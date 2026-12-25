@@ -20,7 +20,8 @@ Scopes:
 - `"self"`: this session's identity, `@address`, project, machine, channels,
   and commit attribution line.
 - `"@<tag>"`: inspect one thread (`who` status/summary/reachability) plus its
-  subagents when it runs on this machine.
+  subagents when it runs on this machine; a subagent's own address
+  (`@<log>/<uuid>.<agentId>`), the thread it belongs to and that subagent.
 - `"<project-or-channel>"` (string or list): filter to named project(s) or
   declared channel(s) by name or id (refuses mixing projects with channels).
 """
@@ -243,13 +244,13 @@ def print_channels(include_retired=False):
             print("  members: (none)")
 
 
-def _print_subagents_quiet(include_all=False, member=""):
+def _print_subagents_quiet(include_all=False, member="", words=()):
     sys.stdout.flush()
     print()
     err = io.StringIO()
     try:
         with contextlib.redirect_stderr(err):
-            run(subagents_argv(include_all=include_all, member=member))
+            run(subagents_argv(include_all=include_all, member=member), words=words)
     except SystemExit:
         msg = err.getvalue().strip()
         if msg:
@@ -258,9 +259,12 @@ def _print_subagents_quiet(include_all=False, member=""):
 
 def inspect_thread(target, include_all=False):
     tags = sminos.parse_to_tags([target])
-    if len(tags) != 1 or tags[0].get("agent"):
+    if len(tags) != 1:
         refuse("scope %r must name one thread tag (e.g. @alias, @project/alias, @channel/alias, or @short)" % target)
     t = tags[0]
+    agent = t.get("agent")
+    if agent:
+        t = dict(t, name=t["session"], short="")   # the thread a subagent's address names, by its session
     left_channel = ""
     ch = sminos.registered_channel(t["project"]) if t["project"] else None
     if ch is not None:
@@ -282,7 +286,7 @@ def inspect_thread(target, include_all=False):
     if not m.local:
         print("(runs on %s; subagents can only be listed on that machine)" % (m.machine or "another machine"))
         return
-    _print_subagents_quiet(include_all=include_all, member=m.session)
+    _print_subagents_quiet(include_all=include_all or bool(agent), member=m.session, words=[agent] if agent else ())
 
 
 def cmd_registry(a):

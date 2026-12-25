@@ -50,7 +50,11 @@ SOCKET = "cli.sock"
 VERBS = ("say", "who", "list", "record", "registry")
 WORK_WAIT = 30.0          # seconds for a taken piece of work to end: past it its outcome is unknown
 READY_WAIT = 2.0          # seconds for `ready`: past it the call is today's (the child acts on nothing before `go`)
-WORK = "bridge-work"      # a bridge child's (sminos_bridge.work_done): never a typed verb, served whatever version asks
+WORK = "bridge-work"      # a bridge child's (sminos_bridge.work_done): never a typed verb
+# Served whatever version asks, each by a form of its own that no version reads otherwise. A session keeps its version
+# across the daemon's updates, for days, and every other verb of it takes today's path meanwhile. `registry` reads one
+# JSON object and prints text for a model, which no mod parses: a field given another meaning would need another verb.
+ANY_VERSION = (WORK, "registry")
 EXIT_UNKNOWN = 4          # sminos.EXIT_UNKNOWN
 LINE_MAX = 1 << 16       # an answer longer than this is no answer
 FORWARDED = ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT")

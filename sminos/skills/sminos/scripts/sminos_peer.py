@@ -37,6 +37,8 @@ RPC_TIMEOUT_S = float(os.environ.get("SMINOS_PEER_TIMEOUT_S", "120"))
 QUERY_TIMEOUT_S = float(os.environ.get("SMINOS_PEER_QUERY_TIMEOUT_S", "15"))
 RECOVER_IN_PROGRESS_S = float(os.environ.get("SMINOS_PEER_RECOVER_S", "20"))
 FRAME_LIMIT = rl10.FRAME_LIMIT
+DOOR_OPEN_S = 20.0          # past this no further try at opening the door is begun (PeerDoorClient.__enter__)
+DOOR_PAUSES_S = (0.5, 2.0)  # what is waited before the second and the third try
 
 AMBIGUOUS_CODES = frozenset({
     "timeout", "hub-closed", "hub-error", "hub-timeout", "hub-unreachable",
@@ -196,7 +198,12 @@ def _wire_lines(frame, limit=FRAME_LIMIT):
 
 
 class PeerDoorClient:
-    """Short-lived Unix-socket client for mawsd's RL10 `peer-hello` door."""
+    """Short-lived Unix-socket client for mawsd's RL10 `peer-hello` door.
+
+    Opening it sends no operation, so a failed opening is tried again: the
+    endpoint restarts, holds a bounded number of these connections, and
+    closes one that has sent no hello within 10 s (HELLO_MS in MAWS's
+    rl10/server.ts), which a loaded machine can take between two lines."""
 
     def __init__(self, timeout=RPC_TIMEOUT_S):
         self.timeout = timeout
@@ -205,9 +212,24 @@ class PeerDoorClient:
         self.welcome = None
 
     def __enter__(self):
-        info = rl10.find()
-        if not info:
-            raise PeerDoorError("no-endpoint", "local mawsd endpoint is not serving RL10 (rl10.json absent)")
+        began = time.monotonic()
+        for pause in DOOR_PAUSES_S + (None,):
+            info = rl10.find()   # read again each try: a restarted endpoint has another token
+            if not info:
+                raise PeerDoorError("no-endpoint", "local mawsd endpoint is not serving RL10 (rl10.json absent)")
+            try:
+                return self._open(info)
+            except PeerDoorError as e:
+                if pause is None or time.monotonic() - began + pause > DOOR_OPEN_S:
+                    raise PeerDoorError(e.code, "this machine's mawsd endpoint did not take the connection, so nothing "
+                                        "was sent: %s" % e.message)
+                time.sleep(pause)
+
+    def _open(self, info):
+        # Made before connecting: the endpoint's 10 s for the hello run from the connect, and the first use of the wire
+        # codec imports sminos_uplink, which on a loaded machine has taken longer than that alone.
+        hello = _wire_lines({"t": "peer-hello", "protocol": dict(rl10.PROTOCOL), "token": info["token"]})
+        self.buf = b""
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(min(self.timeout, 10.0))
         try:
@@ -217,7 +239,7 @@ class PeerDoorClient:
             raise PeerDoorError("no-endpoint", "cannot connect to local mawsd RL10 socket: %s" % e)
         self.sock = sock
         try:
-            self._send({"t": "peer-hello", "protocol": dict(rl10.PROTOCOL), "token": info["token"]})
+            self._send_lines(hello)
             w = self._recv(10.0)
         except PeerDoorError:
             self.close()
@@ -240,8 +262,11 @@ class PeerDoorClient:
             self.sock = None
 
     def _send(self, frame):
+        self._send_lines(_wire_lines(frame))
+
+    def _send_lines(self, lines):
         try:
-            for line in _wire_lines(frame):
+            for line in lines:
                 self.sock.sendall(line)
         except OSError as e:
             raise PeerDoorError("door-closed", "RL10 peer door write failed: %s" % e, ambiguous=True)

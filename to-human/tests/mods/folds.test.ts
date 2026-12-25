@@ -211,6 +211,8 @@ describe('lineOf: one call as one line', () => {
     expect(lineOf('MessageAgent', { to: '@fleet/log', message: 'hi' })).toBe("Note in fleet's log")
     expect(lineOf('MessageAgent', {})).toBe('MessageAgent')
     expect(lineOf('SpawnThread', { name: 'worker', host: 'mini', prompt: 'run' })).toBe('Spawn worker on mini')
+    expect(lineOf('SpawnThread', { name: 'worker', host: 'mini', model: 'opus', effort: 'high', prompt: 'run' })).toBe('Spawn worker on mini (opus · high)')
+    expect(lineOf('SpawnThread', { name: 'worker', effort: 'high', prompt: 'run' })).toBe('Spawn worker (high)')
     expect(lineOf('SpawnThread', { name: 'worker', prompt: 'run' })).toBe('Spawn worker')
     expect(lineOf('SpawnThread', { host: 'mini', prompt: 'run' })).toBe('Spawn thread on mini')
     expect(lineOf('SpawnThread', { prompt: 'run' })).toBe('Spawn thread')

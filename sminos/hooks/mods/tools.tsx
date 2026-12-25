@@ -22,6 +22,7 @@ import {
 import type { Delivery, Recipient, SayReport, SayVerdict } from './message-row'
 import { addressed, cut, localOutcome, messageRow, messageView, plain, reportOutcomes, reportText, sayOutcomes, sayReport } from './message-row'
 import { runCli } from './run'
+import { spawnRow, spawnView } from './spawn-row'
 
 /**
  * Dedicated sminos mod tools (docs/doperpowers/specs/2026-12-18-sminos-mod-tools-design.md):
@@ -101,6 +102,7 @@ type SpawnOutcome = {
   where?: string
 }
 
+/** What the model reads of a spawn; its row reads the outcome back from each one's opening words (`OUTCOMES`, spawn-row.tsx). */
 export function formatSpawnOutcome(o: SpawnOutcome): { result: string } | { deny: string } {
   if (o.outcome === 'started') {
     const on = o.machine ? ` on ${o.machine}` : ''
@@ -944,9 +946,13 @@ export function registerTools(on: On) {
     return d.description.includes(SEND_MESSAGE_NOTE) ? d : { ...d, description: `${d.description}\n\n${SEND_MESSAGE_NOTE}` }
   })
 
-  // MessageAgent's row names who the message went to and what became of it for each (message-row.tsx); its result row
-  // draws nothing beside it. ctrl+o (`isExpanded`) shows the call as the engine draws it.
+  // MessageAgent's row names who the message went to and what became of it for each (message-row.tsx), SpawnThread's the
+  // thread, its model and effort and its machine (spawn-row.tsx); neither's result row draws anything beside it. ctrl+o
+  // (`isExpanded`) shows the call as the engine draws it.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+    if (e.props.tool === SPAWN_THREAD_TOOL && e.props.isExpanded !== true) {
+      return spawnRow($, e, spawnView(e.props))
+    }
     if (e.props.tool !== MESSAGE_AGENT_TOOL || e.props.isExpanded === true) {
       return next(e)
     }
@@ -959,7 +965,7 @@ export function registerTools(on: On) {
     return messageRow($, e, messageView(e.props, delivery, named))
   })
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
-    if (e.props.tool !== MESSAGE_AGENT_TOOL || e.props.isExpanded === true) {
+    if ((e.props.tool !== MESSAGE_AGENT_TOOL && e.props.tool !== SPAWN_THREAD_TOOL) || e.props.isExpanded === true) {
       return next(e)
     }
     const { Box } = $.ui.resolve(e)

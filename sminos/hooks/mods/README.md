@@ -1191,7 +1191,7 @@ installed engine lay every plugin's headless in a throwaway HOME, as the
 Their MCP tools are those connected at that load, so a mod's own registered
 tool is known once a session has loaded the plugin.
 
-## tools (`tools.tsx`, `tools-schema.tsx`, `message-row.tsx`)
+## tools (`tools.tsx`, `tools-schema.tsx`, `message-row.tsx`, `spawn-row.tsx`)
 
 Adds six top-level non-MCP tools in `tool.list` (`MessageAgent` and `AgentRegistry`
 eager; `SpawnThread`, `ListEnv`, `SearchThreads`, and `StopThread` deferred,
@@ -1221,3 +1221,11 @@ knows as it draws. Known limits: such a row leaves out an outcome it cannot
 attribute to one recipient, and names as written a subagent the process does
 not know (after a resume) and `parent`, whose calling loop the row does not
 carry.
+
+`SpawnThread`'s call draws its own row too (`spawn-row.tsx`): `Spawn thread →
+<name>` with the model, the effort and the machine it was given (`default
+model`, `on this machine` where it was given none), what became of the call,
+and the task's first line; its result row draws nothing beside it, and ctrl+o
+draws the call as the engine does. The outcome is read from the result text,
+so a resumed row says the same. Known limit: a launch that outlasted the call
+stays `launching`; its outcome is the message that comes later.

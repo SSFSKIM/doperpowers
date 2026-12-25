@@ -19728,6 +19728,10 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
                 die("spawn: the launcher (claude --bg) was started here and named no job (%s): a session may have "
                     "started all the same; no outcome is reported for it, so the machine that asked says it is not "
                     "known: sminos list here shows whether one runs" % why, 1)
+            if "Workspace not trusted" in banner:
+                die("spawn: no session was started: Claude Code on this machine (%s) has not been told to trust %s. "
+                    "Run `claude` in that directory there once and accept its trust prompt, then spawn again"
+                    % (host_name(), launch_cwd), 1)
             sys.stderr.write("sminos: %s failed — could not parse background id from:\n%s\n" % (verb, banner))
             sys.exit(1)
         if asked is not None:

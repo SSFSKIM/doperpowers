@@ -18,10 +18,10 @@ from a client, so no client can hold it up. It exits when `daemon run` goes
   was imported (IMPORT_ENV, recorded by a spy as the executor imported it)
   and every `PYTHON*` that shapes an interpreter equal; the caller's
   scripts the same code as these (a digest of their `*.py`, kept by their
-  stat keys in daemon/executor-digests.json), but for a bridge child's work
-  (sminos_bridge.work_done), whose form is its own contract, since a session
-  keeps its child, and so its version, across the daemon's updates; its
-  directory one this process can enter;
+  stat keys in daemon/executor-digests.json), but for what has a form of its
+  own (thin.ANY_VERSION: a bridge child's work, sminos_bridge.work_done, and
+  `registry -`), since a session keeps its version across the daemon's
+  updates; its directory one this process can enter;
 - then `ready`, and nothing is done without the caller's `go`;
 - then the caller's descriptors 0-2 (its streams rebuilt with its
   encodings), directory, environment, `sys.argv` and `sys.executable`;
@@ -650,7 +650,7 @@ def refusal(req, home, peer_uid, peer_pid, scripts_ok):
     for key in SAME_PYTHON:
         if env.get(key) != os.environ.get(key):
             return "%s differs from the executor's" % key
-    if not scripts_ok and argv[0] != thin.WORK:
+    if not scripts_ok and argv[0] not in thin.ANY_VERSION:
         return "the caller's scripts are not the executor's code"
     return ""
 
@@ -772,8 +772,8 @@ def _context(sminos, req, fds, peer_pid):
     if isinstance(ppid, int) and ppid > 0:
         os.getppid = lambda: ppid   # the client's own word, of its own parent: nothing served reads it today
     here = os.path.dirname(os.path.realpath(sminos.__file__))
-    # A bridge child's work is this copy's, whatever copy asks (thin.WORK), so its paths stay this copy's.
-    _SCRIPTS[:] = [here if req["argv"][0] == thin.WORK else os.path.realpath(req["scripts"])]
+    # What is served whatever version asks is this copy's work, so its paths stay this copy's.
+    _SCRIPTS[:] = [here if req["argv"][0] in thin.ANY_VERSION else os.path.realpath(req["scripts"])]
     _reroot(here, _SCRIPTS[0])
     sminos.forget_caches()
     sminos.SERVED[:] = [Served(os.path.abspath(sminos.root()))]
