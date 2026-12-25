@@ -26,6 +26,7 @@ import {
   SYNCED_THROUGH_SUMMARY,
   parseNeonEngineRequest,
   isPromptSuggestionRequest,
+  progressLabelFor,
   buildAnthropicTextResponse,
   toHarnessMcpToolName,
   formatNeonToolHistoryForClaude,
@@ -2198,6 +2199,32 @@ describe('antigravity main-session Neon ACP', () => {
       messages: [{ role: 'user', content: '[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]' }],
     }))
     expect(isPromptSuggestionRequest(suggestion!)).toBe(true)
+  })
+
+  test('a background Neon subagent progress label is read off the request notes, never asked of Neon', async () => {
+    const ask = "Describe the agent's most recent action in 3-5 words using present tense (-ing). Name the file or function, not the branch.\n\nGood: \"Reading runAgent.ts\""
+    const labelBody = (content: unknown, stream = false) =>
+      JSON.stringify({ model: MAIN_NEON_MODEL_ID, stream, messages: [{ role: 'user', content }] })
+    const label = (content: unknown) => progressLabelFor(parseNeonEngineRequest('http://x/v1/messages', 'POST', labelBody(content))!)
+    const did = 'did: Bash - cd /repo &amp;&amp; ls  (described as: List the runtime)'
+
+    expect(label(`<task>\nSpeed it up\n</task>\n<recent_steps>\ndid: Read - a.ts\n${did}\n</recent_steps>\n<started_not_finished>\nBash - npm test (described as: Run tests &amp; lint)\n</started_not_finished>\n\n${ask}`)).toBe('Run tests & lint')
+    expect(label(`<recent_steps>\n${did}\n</recent_steps>\n\n${ask}`)).toBe('List the runtime')
+    expect(label(`<recent_steps>\ndid: Read - /repo/${'a'.repeat(80)}.ts\n</recent_steps>\n\n${ask}`)).toMatch(/^Read - \/repo\/a+…$/)
+    // The engine's other form sends the subagent's conversation instead of notes: no new label.
+    expect(label([{ type: 'text', text: 'Your report has not been delivered.' }, { type: 'text', text: "\nDescribe your most recent action in 3-5 words using present tense (-ing). Do not use tools." }])).toBe('')
+    // A person's question about such a request is still theirs.
+    expect(label('Why does "Describe your most recent action in 3-5 words" appear in my log?')).toBeNull()
+
+    // The main session is on Claude, as when it only launches Neon subagents: no driver, no fork.
+    const h = makeMainHarness({ initialModel: 'claude-opus-5-5', httpFetch: async () => { throw new Error('asked Neon') } })
+    await h.fire('session.start', { isInteractive: true })
+    const res = await h.fire('http.fetch', { url: 'http://x/v1/messages', init: { method: 'POST', body: labelBody(`<recent_steps>\n${did}\n</recent_steps>\n\n${ask}`) } })
+    const value = (res.result as { value: { status: number; text: string } }).value
+    expect(value.status).toBe(200)
+    expect(JSON.parse(value.text).content[0].text).toBe('List the runtime')
+    expect(h.httpCalls.length).toBe(0)
+    expect(h.sentToDriver.length).toBe(0)
   })
 
   test('Neon engine answers are well-formed Anthropic replies: SSE events in order when streaming, a message otherwise', () => {

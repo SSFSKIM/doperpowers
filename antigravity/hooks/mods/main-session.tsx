@@ -4544,11 +4544,12 @@ async function trySteerActiveNeonTurn(
 // The main loop never reaches the network (turn.step answers it) and inherited subagents are
 // redirected, but the engine also sends background requests of its own on the main model: the
 // /btw side question, the /recap away summary, prompt suggestions, the rewind menu's partial
-// "Summarize up to/from here". Each would carry `antigravity/gemini-4-neon` to Anthropic and fail
-// (HTTP 400). They all ask the main model one more question over the main conversation, so the
-// `http.fetch` hook answers each from a fork of the live Neon session: the fork holds Neon's full
-// working context, and the request's own new input (everything after its last assistant message)
-// is the fork's prompt.
+// "Summarize up to/from here". It also asks a background subagent's model for progress labels.
+// Each would carry `antigravity/gemini-4-neon` to Anthropic and fail (HTTP 400). Suggestions and
+// labels are answered without Neon. The others ask the main model one more question over the main
+// conversation, so the `http.fetch` hook answers each from a fork of the live Neon session: the
+// fork holds Neon's full working context, and the request's own new input (everything after its
+// last assistant message) is the fork's prompt.
 
 /** How long a failed answer is replayed to the engine's retries instead of forking again. */
 const ENGINE_FAILURE_TTL_MS = 60_000
@@ -4656,6 +4657,41 @@ export function parseNeonEngineRequest(url: string, method: string | undefined, 
 /** The engine's prompt-suggestion request, recognised by the mode marker its prompt opens with. */
 export function isPromptSuggestionRequest(req: NeonEngineRequest): boolean {
   return req.prompt.some(b => b.type === 'text' && typeof b.text === 'string' && b.text.includes('[SUGGESTION MODE:'))
+}
+
+const PROGRESS_LABEL_RE = /^\s*Describe (?:the agent's|your) most recent action in 3-5 words/m
+const PROGRESS_LABEL_MAX_CHARS = 60
+
+function unescapeXml(text: string): string {
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&(?:#39|apos);/g, "'")
+    .replace(/&amp;/g, '&')
+}
+
+/**
+ * The label for the engine's progress-label request, or `null` for any other request. The engine
+ * asks for one every half minute or so while a background Neon subagent runs, so the label is read
+ * off the notes the request carries (the last step's description, else the step itself) and Neon is
+ * never asked. `''` when the request has no such notes: the engine then shows no new label.
+ */
+export function progressLabelFor(req: NeonEngineRequest): string | null {
+  const ask = req.prompt.map(b => (b.type === 'text' ? b.text : '')).find(text => PROGRESS_LABEL_RE.test(text))
+  if (ask === undefined) return null
+  const notes = ask.slice(0, ask.search(PROGRESS_LABEL_RE))
+  for (const tag of ['started_not_finished', 'recent_steps']) {
+    const start = notes.lastIndexOf(`<${tag}>`)
+    const end = notes.lastIndexOf(`</${tag}>`)
+    if (start < 0 || end < start) continue
+    const step = notes.slice(start + tag.length + 2, end).trim().split('\n').pop()?.trim() ?? ''
+    if (!step) continue
+    const described = /\(described as: (.+)\)$/.exec(step)?.[1]
+    const label = unescapeXml(described ?? step.replace(/^did: /, '')).replace(/\s+/g, ' ').trim()
+    return label.length > PROGRESS_LABEL_MAX_CHARS ? `${label.slice(0, PROGRESS_LABEL_MAX_CHARS - 1).trimEnd()}…` : label
+  }
+  return ''
 }
 
 /** An Anthropic Messages reply carrying `text`: an SSE stream when the request streamed, else JSON. */
@@ -5406,6 +5442,10 @@ export function registerMainSession(
     if (isPromptSuggestionRequest(req)) {
       return { value: buildAnthropicTextResponse(req.model, '', req.stream) }
     }
+    // A fork for a Neon subagent's progress label would send Neon the whole main conversation,
+    // over and over for as long as the subagent runs.
+    const label = progressLabelFor(req)
+    if (label !== null) return { value: buildAnthropicTextResponse(req.model, label, req.stream) }
     return { value: await answerNeonEngineRequest($, mainState, req) }
   }).catch(($, e, next) => next(e))
 
