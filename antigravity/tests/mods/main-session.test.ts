@@ -4,7 +4,9 @@ import { register } from '../../hooks/mods/register'
 import {
   MAIN_NEON_MODEL_ID,
   MAIN_NEON_MODEL_NAME,
+  CODE_MODE_TOOL,
   boundMcpContentForIpc,
+  callableTools,
   boundPromptBlocksForIpc,
   buildHarnessCatalog,
   buildSystemPromptAppend,
@@ -63,6 +65,9 @@ type MainHarnessOpts = {
   failSendOnType?: string
   hookEnv?: Record<string, string>
   composedSections?: Array<{ id: string; text: string; scope: 'shared' | 'session' }>
+  /** What `$.prompt.compose` answers, by its argument (default: `composedSections`). */
+  compose?: (args?: { tools?: readonly string[] }) => Array<{ id: string; text: string; scope: 'shared' | 'session' }>
+  agentCall?: (args: { tool: string; input: Record<string, unknown> }) => Record<string, unknown>
   modelReplies?: Array<{ isAnswered: boolean; text?: string; reason?: string }>
   httpFetch?: (url: string, init: Record<string, unknown>) => Promise<{ status: number; ok: boolean; headers: Record<string, string>; text: string }>
   ancestors?: (req: { names: readonly string[]; of?: string; below?: string }) => Array<{
@@ -101,6 +106,8 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
   const opened: Array<{ argv: readonly string[]; cwd?: string; env?: Record<string, string> }> = []
   const sentToDriver: Record<string, unknown>[] = []
   const appendedRows: Record<string, unknown>[] = []
+  const agentCalls: Array<{ tool: string; input: Record<string, unknown> }> = []
+  const abortedTurns: string[] = []
   const askCalls: Array<{ question: string; options?: unknown }> = []
   const logs: string[] = []
   const requeuedPrompts: string[] = []
@@ -165,6 +172,15 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
     agent: {
       register: async (spec: { name: string }) => ({ agent: `antigravity:${spec.name}` }),
       list: async () => [],
+      call: async (args: { tool: string; input: Record<string, unknown> }) => {
+        agentCalls.push(args)
+        return opts.agentCall?.(args) ?? { result: 'ok', text: 'ok' }
+      },
+    },
+    turn: {
+      abort: async (args: { turnId: string }) => {
+        abortedTurns.push(args.turnId)
+      },
     },
     tool: {
       list: async () => sessionTools,
@@ -253,7 +269,9 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
         requeuedPrompts.push(args.text)
         return { text: args.text }
       },
-      compose: async () => ({ sections: opts.composedSections ?? [] }),
+      compose: async (args?: { tools?: readonly string[] }) => ({
+        sections: opts.compose?.(args) ?? opts.composedSections ?? [],
+      }),
     },
     process: {
       open: async (args: { argv: readonly string[]; cwd?: string; env?: Record<string, string> }) => {
@@ -365,6 +383,8 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
     opened,
     sentToDriver,
     appendedRows,
+    agentCalls,
+    abortedTurns,
     askCalls,
     logs,
     requeuedPrompts,
@@ -1278,6 +1298,130 @@ describe('antigravity main-session Neon ACP', () => {
     expect(prompt).toContain('MessageAgent -> claude_message_agent')
     expect(prompt).not.toContain('claude_send_message')
     expect(prompt).not.toContain('claude_spawn_thread')
+  })
+
+  describe('code mode (the code-mode plugin hides every tool but its REPL and the kept few)', () => {
+    const POOL: ToolInfo[] = [
+      ...['Bash', 'Agent', 'ListEnv', 'Monitor', 'TaskStop', 'Skill', 'Workflow'].map(name => ({ name, description: name, mcp: false })),
+      { name: 'mcp__web__fetch', description: 'Fetch a page', mcp: true },
+      { name: 'mcp__to-human__message', description: 'Message the human', mcp: true },
+      { name: CODE_MODE_TOOL, description: 'Run a script', mcp: true },
+    ]
+
+    /** A Neon turn whose first event is `calls`; later steps answer with text. */
+    function codeModeHarness(calls: Array<{ callId: string; name: string; arguments: Record<string, unknown> }>, opts: MainHarnessOpts = {}) {
+      const h = makeMainHarness({
+        initialModel: MAIN_NEON_MODEL_ID,
+        tools: POOL,
+        apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'go' }] }],
+        // As code mode answers it: its own prompt while its tool is among the tools composed for.
+        compose: args =>
+          args?.tools && !args.tools.includes(CODE_MODE_TOOL)
+            ? [{ id: 'other-plugin:note', text: 'NATIVE SECTION', scope: 'session' }]
+            : [{ id: 'code-mode:repl', text: 'Your one tool is REPL', scope: 'session' }],
+        ...opts,
+      })
+      h.setDriverHandler(cmd => {
+        if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-cm', resumed: false })
+        if (cmd.type === 'prompt') {
+          h.pushDriverEvent({ type: 'prompt_active', turnSeq: cmd.turnSeq })
+          h.pushDriverEvent({ type: 'mcp_tool_calls', turnSeq: cmd.turnSeq, calls })
+        }
+      })
+      return h
+    }
+    const step = (index: number) => ({ turnId: 't1', index, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    const toolIds = (chunks: TurnStepChunk[]) => chunks.flatMap(c => (c.kind === 'tool' ? [c.id] : []))
+    const isReplCall = (m: Record<string, unknown>) => m.tool === CODE_MODE_TOOL
+
+    test('Neon is shown only what it can call, and none of code mode\'s instructions', async () => {
+      const h = codeModeHarness([{ callId: 'b1', name: 'claude_bash', arguments: { command: 'echo hi' } }])
+      await h.runTurnStep(step(0))
+      const init = h.sentToDriver.find(c => c.type === 'init')!
+      const shown = (init.tools as Array<{ name: string }>).map(t => t.name)
+      for (const name of ['claude_bash', 'claude_agent', 'claude_list_env', 'claude_monitor', 'claude_task_stop', 'claude_skill', 'claude_message', 'mcp__web__fetch']) {
+        expect(shown).toContain(name)
+      }
+      expect(shown).not.toContain('claude_workflow')
+      expect(shown).not.toContain(CODE_MODE_TOOL)
+      const prompt = String(init.systemPromptAppend)
+      expect(prompt).toContain('NATIVE SECTION')
+      expect(prompt).not.toContain('REPL')
+      expect(prompt).not.toContain('claude_workflow')
+    })
+
+    test('a hidden tool is emitted under the REPL and answered with the tool\'s own result, as the main conversation\'s call', async () => {
+      const input = { command: 'echo hi', description: 'Say hi' }
+      const h = codeModeHarness(
+        [
+          { callId: 'b1', name: 'claude_bash', arguments: input },
+          { callId: 'm1', name: 'claude_message', arguments: { text: 'note' } },
+        ],
+        { agentCall: () => ({ result: { stdout: 'hi' }, text: 'hi', context: ['from a hook'] }) },
+      )
+      const s0 = await h.runTurnStep(step(0))
+      expect(s0.result.toolUses).toEqual([
+        { name: CODE_MODE_TOOL, input: { code: `await tools["Bash"](${JSON.stringify(input)})`, description: 'Bash: Say hi' } },
+        { name: 'mcp__to-human__message', input: { text: 'note' } },
+      ])
+      const [bashId] = toolIds(s0.chunks)
+      const served = await h.fire('tool.call', { tool: CODE_MODE_TOOL, tool_use_id: bashId }, isReplCall)
+      expect(served).toEqual({ result: { result: 'hi', context: ['from a hook'] }, passedThrough: false })
+      expect(h.agentCalls).toEqual([{ tool: 'Bash', input }])
+    })
+
+    test('a failed tool, a refusal and a plain No reach Neon as errors, and the No ends the turn', async () => {
+      const no = "The user doesn't want to proceed with this tool use. STOP what you are doing and wait for the user to tell you how to proceed."
+      const answers: Record<string, unknown>[] = [
+        { result: 'x', text: '<tool_use_error>No task found</tool_use_error>', isError: true, context: ['PostToolUseFailure says: check the id'] },
+        { deny: 'Permission to use Bash has been denied.' },
+        { deny: no },
+      ]
+      const h = codeModeHarness(
+        ['a', 'b', 'c'].map(callId => ({ callId, name: 'claude_bash', arguments: { command: 'x' } })),
+        { agentCall: () => answers.shift()! },
+      )
+      const s0 = await h.runTurnStep(step(0))
+      const got: unknown[] = []
+      for (const id of toolIds(s0.chunks)) {
+        expect(h.abortedTurns).toEqual([])
+        got.push((await h.fire('tool.call', { tool: CODE_MODE_TOOL, tool_use_id: id }, isReplCall)).result)
+      }
+      expect(got).toEqual([{ deny: 'No task found\n\nPostToolUseFailure says: check the id' }, { deny: 'Permission to use Bash has been denied.' }, { deny: no }])
+      expect(h.abortedTurns).toEqual(['t1'])
+    })
+
+    test('a Claude model\'s own REPL call passes through untouched', async () => {
+      const h = codeModeHarness([])
+      const { passedThrough } = await h.fire('tool.call', { tool: CODE_MODE_TOOL, tool_use_id: 'toolu_01', code: '1' }, isReplCall)
+      expect(passedThrough).toBe(true)
+      expect(h.agentCalls).toEqual([])
+    })
+
+    test('a message tool code mode does not keep offered is carried once the engine has refused it', async () => {
+      const message = { callId: 'm1', name: 'claude_message', arguments: { text: 'note' } }
+      const h = codeModeHarness([message])
+      const s0 = await h.runTurnStep(step(0))
+      const [id] = toolIds(s0.chunks)
+      h.currentMessages.push(
+        { role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__to-human__message', input: { text: 'note' } }] },
+        {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: '<tool_use_error>Error: No such tool available: mcp__to-human__message</tool_use_error>' }],
+        },
+      )
+      h.setDriverHandler(cmd => {
+        if (cmd.type === 'mcp_tool_result') h.pushDriverEvent({ type: 'mcp_tool_calls', turnSeq: 1, calls: [{ ...message, callId: 'm2' }] })
+      })
+      const s1 = await h.runTurnStep(step(1))
+      expect(s1.result.toolUses.map(u => u.name)).toEqual([CODE_MODE_TOOL])
+    })
+
+    test('subagents keep native calls and are not shown the REPL, which code mode refuses them', () => {
+      const { tools, carried } = callableTools(POOL, new Set(['Monitor']), true)
+      expect(carried.size).toBe(0)
+      expect(tools.map(t => t.name)).toEqual(POOL.map(t => t.name).filter(n => n !== 'Monitor' && n !== CODE_MODE_TOOL))
+    })
   })
 
   test('synchronizes ACP permission mode via set_mode/mode_set before resuming after EnterPlanMode, and fails cleanly if mode sync fails', async () => {

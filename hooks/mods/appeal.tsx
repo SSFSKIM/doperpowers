@@ -31,6 +31,7 @@ import {
   bumpEpoch,
   canRelay,
   carriesHandle,
+  carriesNotice,
   endPass,
   isAppealable,
   judgePrompt,
@@ -532,6 +533,12 @@ export function registerAppeal(on: On) {
     }
     const reason = blockReason(text)
     if (reason === undefined || !isAppealable(reason)) {
+      return result
+    }
+    // The inner call was appealed as the tool it is; the denial goes on as it
+    // came. A second appeal would judge the tool that carried it, and its
+    // grant would cover that tool's call, not the blocked one.
+    if (carriesNotice(ledger, text)) {
       return result
     }
     const cwd = await $.session.cwd()

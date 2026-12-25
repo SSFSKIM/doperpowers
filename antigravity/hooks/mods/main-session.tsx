@@ -9,6 +9,7 @@ import type {
   SessionCompactInput,
   SessionCompactResult,
   SessionMessage,
+  ToolCallResult,
   ToolInfo,
   TurnStepChunk,
   TurnStepInput,
@@ -116,6 +117,25 @@ export const INTENTIONALLY_OMITTED_TOOL_PARAMS: Readonly<Record<string, readonly
 export const INTENTIONALLY_REQUIRED_TOOL_PARAMS: Readonly<Record<string, readonly string[]>> = {
   TaskStop: ['task_id'],
 }
+
+/**
+ * Code mode's script tool (the code-mode plugin). While it is in the pool, the main conversation is
+ * offered it and little else, and the engine refuses a native call to any tool it left out. That
+ * plugin's `tool.offer` hook answers without `next`, so ours hears nothing of what it hides: the
+ * pool is the signal.
+ */
+export const CODE_MODE_TOOL = 'mcp__code-mode__REPL'
+
+/** Tools whose meaning is being the model's own call: made natively in code mode unless known to be hidden. */
+const OWN_CALL_TOOLS: ReadonlySet<string> = new Set([
+  'Skill',
+  'AskUserQuestion',
+  'mcp__sminos__AskUserQuestion',
+  'mcp__to-human__message',
+])
+
+/** What `$.agent.call` cannot stand in for: it refuses Workflow and drops an inline skill's instructions. */
+const UNCARRIABLE_TOOLS: ReadonlySet<string> = new Set(['Skill', 'Workflow'])
 
 const TO_HUMAN_TOOLS = new Set(['mcp__to-human__message', 'mcp__maws__message'])
 
@@ -233,6 +253,12 @@ type DriverEvent =
 /** The driver's side channel for the hooks module: its `/control/*` base URL and bearer token. */
 type DriverControl = { url: string; token: string }
 
+/** How every tool_use_id this module mints begins. */
+const TOOL_USE_ID_PREFIX = 'toolu_agy_'
+
+/** A Claude Code tool call emitted under code mode's tool, by its tool_use_id (`serveCarriedCall`). */
+type CarriedCall = { tool: string; input: Record<string, unknown> }
+
 type DispatchedMcpCall = {
   callId: string
   toolUseId: string
@@ -300,6 +326,10 @@ type HarnessCatalog = {
   askToolName: string | null
   askToolMode: 'sheet' | 'dialog' | null
   enabledHostTools: Set<string>
+  /** Host tools the engine accepts from this loop only under code mode's tool. */
+  carriedTools: ReadonlySet<string>
+  /** Whether this loop is in code mode (`CODE_MODE_TOOL`). */
+  isCodeMode: boolean
   allowedMcpTools: Set<string>
   mcpToolAliasMap: Map<string, string>
   signature: string
@@ -387,6 +417,8 @@ export type MainSessionState = {
   turnStartTexts: Map<string, string>
   /** Tools withheld by `tool.offer` (`for: 'list'`), keyed by `agentId ?? 'main'`. */
   hiddenToolsByLoop: Map<string, Set<string>>
+  /** Main-loop calls in flight under code mode's tool, by tool_use_id. */
+  carriedCalls: Map<string, CarriedCall>
   /** The live driver's control channel, from its `ready` event. */
   driverControl: DriverControl | null
   /** Recent failures of Neon-answered engine requests, by request key, so the engine's retries don't fork again. */
@@ -444,6 +476,7 @@ export function createMainSessionState(): MainSessionState {
     registeredAgentName: 'antigravity:neon',
     turnStartTexts: new Map(),
     hiddenToolsByLoop: new Map(),
+    carriedCalls: new Map(),
     driverControl: null,
     engineRequestFailures: new Map(),
     turnCheckpoints: [],
@@ -779,13 +812,29 @@ export function buildSystemPromptAppend(opts: {
     )
   }
   if (opts.catalog.tools.length > 0) {
-    const coordination = Object.entries(COORDINATION_TOOL_MAP)
-      .filter(([, host]) => opts.catalog.enabledHostTools.has(host))
-      .map(([alias, host]) => `${host} -> ${alias}, `)
-      .join('')
-    preambleLines.push(
-      `- Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): Agent -> claude_agent (supports model opus/fable/sonnet/haiku and subagent_type antigravity:neon or fork), ${coordination}TaskStop -> claude_task_stop, Skill -> claude_skill, Workflow -> claude_workflow, Monitor -> claude_monitor, CronCreate/Delete/List -> claude_cron_create/delete/list, ScheduleWakeup -> claude_schedule_wakeup, PushNotification -> claude_push_notification, ReportFindings -> claude_report_findings, EnterPlanMode/ExitPlanMode -> claude_enter_plan_mode/claude_exit_plan_mode, AskUserQuestion / mcp__sminos__AskUserQuestion -> claude_ask_user, other mcp__* tools (each exposed as its own lazy tool on claude_harness with its full description, or via claude_mcp_call({ tool, input })), and MCP resources -> claude_list_mcp_resources / claude_read_mcp_resource.`,
-    )
+    const has = (host: string) => opts.catalog.enabledHostTools.has(host)
+    const cron = ['Create', 'Delete', 'List'].filter(verb => has(`Cron${verb}`))
+    const planMode = ['EnterPlanMode', 'ExitPlanMode'].filter(has)
+    const resources = ['ListMcpResourcesTool', 'ReadMcpResourceTool'].filter(has)
+    const mappings = [
+      ...(has('Agent') ? ['Agent -> claude_agent (supports model opus/fable/sonnet/haiku and subagent_type antigravity:neon or fork)'] : []),
+      ...Object.entries(COORDINATION_TOOL_MAP).filter(([, host]) => has(host)).map(([alias, host]) => `${host} -> ${alias}`),
+      ...['TaskStop', 'Skill', 'Workflow', 'Monitor'].filter(has).map(host => `${host} -> ${HOST_ALIASES[host]}`),
+      ...(cron.length > 0 ? [`Cron${cron.join('/')} -> claude_cron_${cron.join('/').toLowerCase()}`] : []),
+      ...['ScheduleWakeup', 'PushNotification', 'ReportFindings'].filter(has).map(host => `${host} -> ${HOST_ALIASES[host]}`),
+      ...(planMode.length > 0 ? [`${planMode.join('/')} -> ${planMode.map(host => HOST_ALIASES[host]).join('/')}`] : []),
+      ...(opts.catalog.askToolName ? ['AskUserQuestion / mcp__sminos__AskUserQuestion -> claude_ask_user'] : []),
+      ...(opts.catalog.allowedMcpTools.size > 0
+        ? ['other mcp__* tools (each exposed as its own lazy tool on claude_harness with its full description, or via claude_mcp_call({ tool, input }))']
+        : []),
+      ...(resources.length > 0 ? [`MCP resources -> ${resources.map(host => HOST_ALIASES[host]).join(' / ')}`] : []),
+    ]
+    // Only what the catalog holds: a mapping to a tool this loop lacks sends Neon to a call that fails.
+    if (mappings.length > 0) {
+      preambleLines.push(
+        `- Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): ${mappings.join(', ')}.`,
+      )
+    }
   }
   if (opts.catalog.hasToHumanMessage) {
     preambleLines.push(
@@ -1129,6 +1178,93 @@ const COORDINATION_TOOL_MAP: Readonly<Record<string, string>> = {
   claude_send_message: 'SendMessage',
   claude_list_agents: 'ListAgents',
   ...SMINOS_TOOL_MAP,
+}
+
+/**
+ * The pool's tools this loop can call, and which of them only reach the engine under code mode's
+ * tool. `hidden` is what `tool.offer` (or a refused call) showed to be withheld from the loop.
+ */
+export function callableTools(
+  pool: readonly ToolInfo[],
+  hidden: ReadonlySet<string> | undefined,
+  isSubagent: boolean,
+): { tools: ToolInfo[]; carried: Set<string>; isCodeMode: boolean } {
+  const carried = new Set<string>()
+  const isCodeMode = !isSubagent && pool.some(t => t.name === CODE_MODE_TOOL)
+  const tools = pool.filter(t => {
+    if (t.name === CODE_MODE_TOOL) return false
+    const isHidden = hidden?.has(t.name) ?? false
+    if (!isCodeMode) return !isHidden
+    if (OWN_CALL_TOOLS.has(t.name) && !isHidden) return true
+    if (UNCARRIABLE_TOOLS.has(t.name)) return false
+    carried.add(t.name)
+    return true
+  })
+  return { tools, carried, isCodeMode }
+}
+
+/** The catalog of what this loop can call now. */
+async function currentCatalog(
+  $: EngineInterface,
+  state: MainSessionState,
+  hidden: ReadonlySet<string> | undefined,
+): Promise<HarnessCatalog> {
+  const isSubagent = state.agentId !== undefined
+  const { tools, carried, isCodeMode } = callableTools(await $.tool.list(), hidden, isSubagent)
+  state.catalog = { ...buildHarnessCatalog(tools, isSubagent), carriedTools: carried, isCodeMode }
+  return state.catalog
+}
+
+/**
+ * The tool_use block a host call is emitted as: the call itself, or in code mode the script that
+ * makes it, under the one tool the engine lets the main conversation call. `serveCarriedCall`
+ * answers that block with the tool's own result; the script is what the transcript shows (and what
+ * code mode would run if this module lost the call to a reload).
+ */
+export function hostToolUse(
+  toolName: string,
+  input: Record<string, unknown>,
+  carriedTools: ReadonlySet<string>,
+): { name: string; input: Record<string, unknown>; carried?: CarriedCall } {
+  if (!carriedTools.has(toolName)) return { name: toolName, input }
+  const detail = [input.description, input.command, input.message].find(v => typeof v === 'string' && v.trim() !== '')
+  const label = typeof detail === 'string' ? `${toolName}: ${detail.trim().split('\n')[0]!.slice(0, 80)}` : toolName
+  return {
+    name: CODE_MODE_TOOL,
+    input: { code: `await tools[${JSON.stringify(toolName)}](${JSON.stringify(input)})`, description: label },
+    carried: { tool: toolName, input },
+  }
+}
+
+/** The refusal Claude Code writes when the person answers a prompt with No and no words. */
+const PLAIN_NO_RE = /STOP what you are doing and wait for the user/
+
+/**
+ * Answers a carried call at `tool.call`, so whichever order the plugins load in it comes before
+ * code mode's own `tool.run`. `$.agent.call` makes the real call as the main conversation's:
+ * its rules, hooks, dialog and auto mode's classifier decide it, under its own name and input.
+ */
+async function serveCarriedCall(
+  $: EngineInterface,
+  state: MainSessionState,
+  call: CarriedCall,
+  signal: AbortSignal,
+): Promise<ToolCallResult> {
+  const ran = await $.agent.call({ tool: call.tool, input: call.input }, { signal })
+  if (ran.deny !== undefined) {
+    const turnId = state.activeTurn?.turnId
+    // A plain No to the model's own call ends the turn; to this one it only refuses the call.
+    if (turnId !== undefined && !signal.aborted && PLAIN_NO_RE.test(ran.deny) && !ran.deny.includes('the user said:')) {
+      void $.turn.abort({ turnId }).catch(() => undefined)
+    }
+    return { deny: ran.deny || 'Permission denied' }
+  }
+  const text = (ran.text ?? '').replace(/^<tool_use_error>([\s\S]*)<\/tool_use_error>$/, '$1')
+  // An error result takes no context, so what hooks left for the model goes on its text.
+  if (ran.isError) return { deny: [text || `${call.tool} failed`, ...(ran.context ?? [])].join('\n\n') }
+  const blocks: unknown = ran.result
+  const hasImage = Array.isArray(blocks) && blocks.some(b => b?.type === 'image')
+  return { result: hasImage ? blocks : text, ...(ran.context ? { context: ran.context } : {}) }
 }
 
 export function buildHarnessCatalog(
@@ -1580,7 +1716,7 @@ export function buildHarnessCatalog(
   }
 
   const signature = `${askToolMode ?? 'none'}|${tools.map(t => `${t.name}:${hashString(t.description)}`).join('|')}`
-  return { tools, hasToHumanMessage, askToolName, askToolMode, enabledHostTools, allowedMcpTools, mcpToolAliasMap, signature }
+  return { tools, hasToHumanMessage, askToolName, askToolMode, enabledHostTools, allowedMcpTools, mcpToolAliasMap, carriedTools: new Set(), isCodeMode: false, signature }
 }
 
 /**
@@ -1625,6 +1761,11 @@ export const HOST_TOOL_MAP: Readonly<Record<string, string>> = {
   claude_read_mcp_resource: 'ReadMcpResourceTool',
   claude_read_mcp_resource_dir: 'ReadMcpResourceDirTool',
 }
+
+/** The `claude_harness` name of each host tool. */
+const HOST_ALIASES: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(HOST_TOOL_MAP).map(([alias, host]) => [host, alias]),
+)
 
 export function mapMcpCallToClaudeTool(
   call: DriverMcpCall,
@@ -2602,6 +2743,7 @@ export async function shutdownMainSession(
   state.lastComposedSections = null
   state.turnStartTexts.clear()
   state.hiddenToolsByLoop.clear()
+  state.carriedCalls.clear()
   state.neonChildAgents.clear()
   state.childLabels.clear()
   state.childEfforts.clear()
@@ -2869,7 +3011,12 @@ async function fetchComposedSections(
   $: EngineInterface,
 ): Promise<readonly PromptComposeSection[] | null> {
   try {
-    const composed = await $.prompt.compose()
+    // Code mode rewrites the prompt for a model that works through its script tool; composing for the
+    // tools without it leaves the engine's own sections, which is what Neon's tools match.
+    const names = (await $.tool.list()).map(t => t.name)
+    const composed = names.includes(CODE_MODE_TOOL)
+      ? await $.prompt.compose({ tools: names.filter(n => n !== CODE_MODE_TOOL) })
+      : await $.prompt.compose()
     return composed && Array.isArray(composed.sections) ? composed.sections : null
   } catch {
     return null
@@ -3375,9 +3522,7 @@ async function handleMainSessionCompact(
   state.injectedDateFromContext = false
   resetNestedMemory(state)
   try {
-    const tools = await $.tool.list()
-    const catalog = buildHarnessCatalog(tools)
-    state.catalog = catalog
+    const catalog = await currentCatalog($, state, state.hiddenToolsByLoop.get('main'))
     const mode = mapEngineModeToAcpMode(await getEngineMode($))
     let compactMessages: readonly ApiMessage[] = []
     try {
@@ -3506,10 +3651,7 @@ async function compactMainNeonSession(
   const pausedAcpSessionId = state.acpSessionId
 
   const messages = await readApiMessages($, state.agentId)
-  const rawTools = await $.tool.list()
-  const offeredTools = hiddenTools && hiddenTools.size > 0 ? rawTools.filter(t => !hiddenTools.has(t.name)) : rawTools
-  const catalog = buildHarnessCatalog(offeredTools, state.agentId !== undefined)
-  state.catalog = catalog
+  const catalog = await currentCatalog($, state, hiddenTools)
   const acpMode = mapEngineModeToAcpMode(await getEngineMode($))
   const modelId = await resolveActiveNeonModelId($, state)
 
@@ -3761,13 +3903,7 @@ async function* runMainNeonTurnStep(
   const acpMode = mapEngineModeToAcpMode(engineMode)
   const isSubagent = state.agentId !== undefined
 
-  const rawSessionTools = await $.tool.list()
-  const sessionTools =
-    hiddenTools && hiddenTools.size > 0
-      ? rawSessionTools.filter(t => !hiddenTools.has(t.name))
-      : rawSessionTools
-  const catalog = buildHarnessCatalog(sessionTools, isSubagent)
-  state.catalog = catalog
+  let catalog = await currentCatalog($, state, hiddenTools)
 
   const messages = await readApiMessages($, state.agentId)
 
@@ -4029,6 +4165,12 @@ async function* runMainNeonTurnStep(
           if (item.isFinalToHumanMessage && isRecordedMessageDelivered(recorded)) {
             turn.finalMessageSent = true
           }
+          if (catalog.isCodeMode && res.isError && res.content.some(c => c.type === 'text' && c.text.includes(`No such tool available: ${item.claudeToolName}`))) {
+            // Code mode does not keep this one offered: from here on it is carried, or not shown.
+            const hidden = new Set(state.hiddenToolsByLoop.get('main')).add(item.claudeToolName)
+            state.hiddenToolsByLoop.set('main', hidden)
+            catalog = await currentCatalog($, state, hidden)
+          }
           const contentToSend: McpContentBlock[] = [...res.content]
           // Nested instruction files found while the turn was paused for host tools ride the last result.
           const nestedForResult = i === dispatched.length - 1 ? turn.pendingNestedMemory.splice(0) : []
@@ -4257,11 +4399,13 @@ async function* runMainNeonTurnStep(
             })
             continue
           }
-          const toolUseId = `toolu_agy_${state.loadNonce}_${++state.toolUseSeq}_${call.callId}`
+          const toolUseId = `${TOOL_USE_ID_PREFIX}${state.loadNonce}_${++state.toolUseSeq}_${call.callId}`
           const blockIdx = nextBlockIndex++
-          yield { kind: 'tool', index: blockIdx, id: toolUseId, name: mapped.toolName }
-          yield { kind: 'input', index: blockIdx, json: JSON.stringify(mapped.input) }
-          toolUses.push({ name: mapped.toolName, input: mapped.input })
+          const use = hostToolUse(mapped.toolName, mapped.input, catalog.carriedTools)
+          if (use.carried) state.carriedCalls.set(toolUseId, use.carried)
+          yield { kind: 'tool', index: blockIdx, id: toolUseId, name: use.name }
+          yield { kind: 'input', index: blockIdx, json: JSON.stringify(use.input) }
+          toolUses.push({ name: use.name, input: use.input })
           dispatched.push({
             callId: call.callId,
             toolUseId,
@@ -4328,17 +4472,19 @@ async function* runMainNeonTurnStep(
           !turn.synthesizedFinalMessage
         ) {
           turn.synthesizedFinalMessage = true
-          const toolUseId = `toolu_agy_msg_${state.loadNonce}_${++state.toolUseSeq}`
+          const toolUseId = `${TOOL_USE_ID_PREFIX}msg_${state.loadNonce}_${++state.toolUseSeq}`
           const input = { text: finalText, final: true }
           const blockIdx = nextBlockIndex++
-          yield { kind: 'tool', index: blockIdx, id: toolUseId, name: 'mcp__to-human__message' }
-          yield { kind: 'input', index: blockIdx, json: JSON.stringify(input) }
+          const use = hostToolUse('mcp__to-human__message', input, catalog.carriedTools)
+          if (use.carried) state.carriedCalls.set(toolUseId, use.carried)
+          yield { kind: 'tool', index: blockIdx, id: toolUseId, name: use.name }
+          yield { kind: 'input', index: blockIdx, json: JSON.stringify(use.input) }
           yield { kind: 'stop', stopReason: 'tool_use', usage }
           return {
             turnId: e.turnId,
             index: e.index,
             answer: stepAnswer,
-            toolUses: [{ name: 'mcp__to-human__message', input }],
+            toolUses: [{ name: use.name, input: use.input }],
             stopReason: 'tool_use',
             usage,
           }
@@ -4865,8 +5011,7 @@ async function answerNeonEngineRequest(
     if (!turnRunning) {
       const messages = await readApiMessages($)
       if (!state.driverToken || !state.driverControl || !state.acpSessionId) {
-        const catalog = buildHarnessCatalog(await $.tool.list())
-        state.catalog = catalog
+        const catalog = await currentCatalog($, state, state.hiddenToolsByLoop.get('main'))
         const acpMode = mapEngineModeToAcpMode(await getEngineMode($))
         await ensureMainDriverReady($, state, activeModelId, acpMode, catalog, messages)
       }
@@ -5170,6 +5315,21 @@ export function registerMainSession(
     }
     return res
   }).catch(($, e, next) => next(e))
+
+  on('tool.call', { tool: CODE_MODE_TOOL }, async ($, e, next) => {
+    const call = mainState.carriedCalls.get(e.tool_use_id)
+    if (!call) return next(e)
+    try {
+      return await serveCarriedCall($, mainState, call, next.signal)
+    } finally {
+      mainState.carriedCalls.delete(e.tool_use_id)
+    }
+  }).catch((_$, e, next) =>
+    // Passing a carried call on could make it twice: its script would run.
+    e.tool_use_id.startsWith(TOOL_USE_ID_PREFIX)
+      ? { deny: `The call failed: ${next.error instanceof Error ? next.error.message : String(next.error)}` }
+      : next(e),
+  )
 
   on('agent.spawn', ($, e, next) => {
     // Claude Code does not include workflow agents in $.agent.list() or allow

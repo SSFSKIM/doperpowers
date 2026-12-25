@@ -1152,3 +1152,7 @@ Accepted by Phase 2 sminos mod tools (`docs/doperpowers/specs/2026-12-18-sminos-
 Accepted by the charge-name keep wording (`docs/doperpowers/specs/2026-10-20-sminos-charge-names-design.md`, amended 2026-12-25):
 
 - **A proposed name another session took before it applied is still shown as the current one.** `charge_naming` passes the latest proposal as `current` whether or not the engine took it up, so the prompt says to keep the name and, right after, that it is taken; a fork that keeps it has it dropped, and the session stays under its generated name until a derive answers another. Older than the wording, rare (a proposal has to lose a race), and costs one missing rename. T3. Trigger: a session seen printing `no name: … is taken by another session` at derive after derive.
+
+Accepted by antigravity 0.8.2's review (Neon in code mode, `antigravity/hooks/mods/main-session.tsx`):
+
+- **A refused final message that the bridge wrote itself is not learned from.** The to-human message synthesized at `turn_done` is not in `dispatchedCalls`, so its "No such tool available" refusal never moves later ones under code mode's REPL. Only where code mode's `keepTools` leaves out the message tool; this owner's names it. T3. Trigger: a Neon reply in code mode missing from the to-human report.
