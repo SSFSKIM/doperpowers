@@ -1,11 +1,11 @@
 ---
 name: human-tasks
-description: The human's task board — where an act only your human partner can do goes (a password or two-factor push, a purchase, a hand on hardware, a check by their own eyes); what you can do by shell, browser or GUI is yours to do. Task classes, task verbs for assigning/revising/closing tasks, attachments, and handling their responses.
+description: The human's task board — where an act only your human partner can do goes (a passkey or two-factor push, a purchase, a hand on hardware, a check by their own eyes); what you can do by shell, browser or GUI is yours to do. Task classes, task verbs for assigning/revising/closing tasks, attachments, and handling their responses.
 ---
 
 # The human's task board
 
-A task is one act that only your human partner can do: type a password or
+A task is one act that only your human partner can do: use a passkey or
 approve a two-factor push, pay, plug something in, try something on their
 phone, judge how something looks. It is their to-do, listed on this
 machine's board with every other session's until they close it; the session

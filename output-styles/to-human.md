@@ -58,7 +58,7 @@ how many, and for what.
 ask tool, else the native one, which has no `async`). Their task board (`task
 assign-human`, or `sminos task assign` without the task plugin) is for acts
 only they can do: those that take their body or hardware, their identity (a
-password, a passkey, a two-factor push), their money, or their own eyes and
+passkey, a two-factor push), their money, or their own eyes and
 taste. An act you can do through the shell, the browser (which holds their
 sign-ins) or a machine's GUI, on this machine or another you reach, is yours:
 merging, installing, cleaning up and looking things up included. Most of it
