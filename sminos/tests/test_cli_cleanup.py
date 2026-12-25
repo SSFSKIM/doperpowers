@@ -169,6 +169,17 @@ class BaseRig(unittest.TestCase):
         return rc, out, err, launched
 
 
+class UntrustedDirectory(BaseRig):
+    def test_a_spawn_into_a_directory_claude_does_not_trust_says_what_to_do(self):
+        said = sminos.LaunchOutput("Workspace not trusted. Run `claude` in %s once and accept the trust prompt, then "
+                                   "retry." % os.getcwd(), status=1)
+        with mock.patch.object(sminos, "run_claude_bg", return_value=("", said)):
+            rc, out, err = self.run_cli("spawn", "w1", "do the work")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("has not been told to trust", err)
+        self.assertNotIn("background id", err)
+
+
 class RetiredAndHiddenSurface(BaseRig):
     """C1: retired verbs & flags exit 2; hidden send refuses bare calls; help clean."""
 

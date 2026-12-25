@@ -386,6 +386,24 @@ class FallbackTest(Thin):
         self.assertEqual(self.last_trace().get("served"), False, self.traced())
         self.assertIn("not the executor's code", self.last_trace()["why"])
         self.assertTrue(wait_for(lambda: any("other code" in c for c in self.inbox(b)), 10))
+        # AgentRegistry's door is served all the same, as today's path of that copy answers: a session keeps its
+        # version across the daemon's updates.
+        for text in ("{}", '{"scope": "@beta"}', '{"nope": 1}'):
+            with self.subTest(stdin=text):
+                got = self.run_cli("registry", "-", sid=a, stdin=text, argv0=os.path.join(copy, "sminos_cli.py"))
+                self.assertTrue(self.last_trace().get("served"), self.traced())
+                today = self.run_cli("registry", "-", sid=a, stdin=text, thin=False,
+                                     argv0=os.path.join(copy, "sminos_cli.py"))
+                self.assertEqual((got[0], norm(got[1]), norm(got[2])), (today[0], norm(today[1]), norm(today[2])))
+        # But for a copy whose registry takes another form: its own code answers it.
+        client = os.path.join(copy, "sminos_thin.py")
+        with open(client) as f:
+            code = f.read()
+        self.assertIn('"registry": 1}', code)
+        with open(client, "w") as f:
+            f.write(code.replace('"registry": 1}', '"registry": 2}'))
+        self.assertEqual(self.run_cli("registry", "-", sid=a, stdin="{}", argv0=os.path.join(copy, "sminos_cli.py"))[0], 0)
+        self.assertEqual(self.last_trace().get("served"), False, self.traced())
 
 
 class FreshnessTest(Thin):

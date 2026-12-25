@@ -36,8 +36,11 @@ import sminos_rpc as rpc  # noqa: E402
 class FakePeerDoorServer:
     """Real AF_UNIX server speaking mawsd's Phase 3 C4 RL10 `peer-hello` door protocol."""
 
-    def __init__(self, sock_path, token, handler):
+    def __init__(self, sock_path, token, handler, hello_within=2.0, turned_away=0):
+        """`hello_within`: how long a connection has for its first line, as the endpoint's HELLO_MS; `turned_away`:
+        how many connections are closed as they come, before any is served."""
         self.sock_path = sock_path
+        self.hello_within, self.turned_away, self.accepted = hello_within, turned_away, 0
         self.token = token
         self.handler = handler
         self.requests = []
@@ -58,17 +61,23 @@ class FakePeerDoorServer:
                 continue
             except OSError:
                 break
+            self.accepted += 1
+            if self.accepted <= self.turned_away:
+                conn.close()
+                continue
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
 
     def _serve(self, conn):
         buf = b""
         welcomed = False
-        conn.settimeout(2.0)
+        conn.settimeout(min(2.0, self.hello_within))
         try:
             while not self._stop.is_set():
                 try:
                     chunk = conn.recv(65536)
                 except socket.timeout:
+                    if not welcomed:
+                        return
                     continue
                 if not chunk:
                     break
@@ -546,6 +555,52 @@ class PeerDoorRecoveryAndStopTest(PeerRpcBase):
             self.assertIn(track3["target_ref"], track3["said"])
         finally:
             srv3.close()
+
+    def door(self, name, **how):
+        sock_path = os.path.join(self.tmp, name)
+        _, token = self.write_rl10(sock_path)
+        srv = FakePeerDoorServer(sock_path, token, lambda f: {"t": "peer-result", "id": f["id"], "state": "done"}, **how)
+        self.addCleanup(srv.close)
+        return srv
+
+    def test_the_hello_is_ready_before_the_connection_whose_wait_for_it_is_bounded(self):
+        """The wire codec's first use can take longer than the endpoint gives a connection for its hello."""
+        srv, lines, slow = self.door("slow.sock", hello_within=0.4), peer._wire_lines, [0.9]
+
+        def late(frame, **kw):
+            time.sleep(slow.pop() if slow else 0)
+            return lines(frame, **kw)
+
+        with mock.patch.object(peer, "_wire_lines", side_effect=late), peer.PeerDoorClient(timeout=5) as door:
+            self.assertEqual(door.request({"t": "peer-query"})["state"], "done")
+        self.assertEqual((srv.accepted, slow), (1, []))
+
+    def test_a_door_that_did_not_open_is_tried_again_and_the_operation_sent_once(self):
+        srv = self.door("busy.sock", turned_away=2)
+        with mock.patch.object(peer, "DOOR_PAUSES_S", (0.01, 0.01)), peer.PeerDoorClient(timeout=5) as door:
+            self.assertEqual(door.request({"t": "peer-rpc"})["state"], "done")
+        self.assertEqual((srv.accepted, [r["t"] for r in srv.requests]), (3, ["peer-rpc"]))
+
+        shut = self.door("shut.sock", turned_away=99)
+        with mock.patch.object(peer, "DOOR_PAUSES_S", (0.01, 0.01)), self.assertRaises(peer.PeerDoorError) as said:
+            peer.PeerDoorClient(timeout=5).__enter__()
+        self.assertEqual((said.exception.code, said.exception.ambiguous, shut.accepted), ("door-closed", False, 3))
+        # Said of the door alone: a recovery opens it too, after its operation was sent.
+        self.assertNotIn("nothing was sent", said.exception.message)
+        identity = {"op_id": "peer-x", "op_created": "now", "target_ref": "ref_macb_00000000000001"}
+        with mock.patch.object(peer, "DOOR_PAUSES_S", (0.01, 0.01)):
+            ok, code, words = peer._dispatch("peer.spawn", {}, "", "", identity, 5)
+        self.assertEqual((ok, code), (False, "door-closed"))
+        self.assertIn("nothing was sent", words)
+
+    def test_a_door_whose_endpoint_restarts_is_tried_again_and_one_never_served_is_not(self):
+        srv, where = self.door("again.sock", turned_away=1), rl10.find()
+        with mock.patch.object(peer, "DOOR_PAUSES_S", (0.01, 0.01)), \
+                mock.patch.object(rl10, "find", side_effect=[where, None, where]), peer.PeerDoorClient(timeout=5):
+            self.assertEqual(srv.accepted, 2)
+        with mock.patch.object(rl10, "find", side_effect=[None]), self.assertRaises(peer.PeerDoorError) as said:
+            peer.PeerDoorClient(timeout=5).__enter__()
+        self.assertEqual(said.exception.code, "no-endpoint")
 
     def test_remote_halt_retire_and_stop_thread_dispatch_peer_stop(self):
         sock_path = os.path.join(self.tmp, "door-stop.sock")

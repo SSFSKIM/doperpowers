@@ -14,8 +14,8 @@ exit 2 here, sminos or not.
 
 The run: `sminos task <verb>` with the arguments as given (`assign-human`
 runs `assign`; `list --human` runs `list` without the flag), sminos found as
-every call `task` makes to it is (`sminos_client.find`), bounded at
-`sminos_client.TIMEOUT` but for `done` and `reopen`, which are waited for
+every call `task` makes to it is (`sminos_client.find`), bounded at `WAIT`
+but for `done` and `reopen`, which are waited for
 however long they take: each may send to the session that asked the task once
 it is applied, a done's sending may wake it, and no one bound covers either
 (B8's L41); cut off, an applied act would read as failed and its sending be
@@ -52,6 +52,11 @@ ONLY_HUMAN = {"assign-human": "assign", "revise": "revise", "withdraw": "withdra
               "done": "done"}
 # The verbs the front waits for however long they take: each may send once applied (B8's L41).
 UNBOUNDED = ("done", "reopen")
+# Every other verb's bound, in seconds, inside the two minutes a session's shell command has by default. On a loaded
+# machine sminos alone has taken past 30 s to start.
+WAIT = 100
+# The verbs that read the board and change nothing on it.
+READS = ("list", "show")
 HELP = (pathlib.Path(__file__).resolve().parent / "human_help.txt").read_text()
 
 
@@ -92,10 +97,11 @@ def run(verb, args):
                          "TASK_SMINOS, else sminos on the PATH, else the doperpowers marketplace's clone)\n" % verb)
         return FAILED
     try:
-        done = subprocess.run([cli, "task"] + args, timeout=None if verb in UNBOUNDED else sminos_client.TIMEOUT)
+        done = subprocess.run([cli, "task"] + args, timeout=None if verb in UNBOUNDED else WAIT)
     except subprocess.TimeoutExpired:
-        sys.stderr.write("task %s: sminos task %s gave no answer within %d s\n"
-                         % (verb, args[0], sminos_client.TIMEOUT))
+        unknown = "" if verb in READS else ("; whether it was applied is not known: look at `task list --human` before "
+                                            "you run it again")
+        sys.stderr.write("task %s: sminos task %s gave no answer within %d s%s\n" % (verb, args[0], WAIT, unknown))
         return FAILED
     except OSError as e:
         sys.stderr.write("task %s: sminos (%s) could not be run: %s\n" % (verb, cli, e.strerror or e))

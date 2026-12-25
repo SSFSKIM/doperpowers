@@ -904,7 +904,7 @@ class ModCliDoorsTest(unittest.TestCase):
         tag = "@alpha/" + self.caller_alias
         with mock.patch.object(sreg, "run") as run, contextlib.redirect_stdout(io.StringIO()) as out:
             sreg.answer("thread", sreg.read_input(json.dumps({"scope": tag, "include": "all"})), self.caller_sid)
-            run.assert_called_once_with(["list", "--subagents", self.caller_sid, "--all"])
+            run.assert_called_once_with(["list", "--subagents", self.caller_sid, "--all"], words=())
         self.assertIn(self.caller_alias, out.getvalue())
 
         # Remote thread shows who info + clear note instead of failing
@@ -916,10 +916,21 @@ class ModCliDoorsTest(unittest.TestCase):
         self.assertIn("other", out.getvalue())
         self.assertIn("subagents can only be listed on that machine", out.getvalue())
 
-        # Multiple tags or subagent tag refused
-        for bad in (tag + " " + tag, sminos.agent_address(self.proj.id, self.caller_sid, "sub1")):
-            with self.subTest(bad=bad), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                sreg.answer("thread", sreg.read_input(json.dumps({"scope": bad})), self.caller_sid)
+        # A subagent's own address: its thread, and that subagent whatever its state
+        agent = "a" + "1" * 16
+        with mock.patch.object(sreg, "run") as run, contextlib.redirect_stdout(io.StringIO()) as out:
+            sreg.answer("thread", sreg.read_input(json.dumps(
+                {"scope": sminos.agent_address(self.proj.id, self.caller_sid, agent)})), self.caller_sid)
+            run.assert_called_once_with(["list", "--subagents", self.caller_sid, "--all"], words=[agent])
+        self.assertIn(self.caller_alias, out.getvalue())
+        gone = sminos.agent_address(self.proj.id, str(uuid.uuid4()), agent)
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            sreg.answer("thread", sreg.read_input(json.dumps({"scope": gone})), self.caller_sid)
+        self.assertIn("is a member here now", err.getvalue())
+
+        # Multiple tags refused
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            sreg.answer("thread", sreg.read_input(json.dumps({"scope": tag + " " + tag})), self.caller_sid)
 
     def test_registry_scopes_hosts_include_filter_and_channel_resolution(self):
         # Register a declared channel alongside project alpha (channel IDs are UUIDv8)
