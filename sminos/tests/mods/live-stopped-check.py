@@ -5,7 +5,8 @@ What only a running engine shows: after an Esc it refuses a plugin's messages in
 input starts a turn, so what they write into a running turn lifts nothing. A session starts two subagents and is
 stopped with Esc; one ends (the helper), the other runs on (the speaker). Then, in turn:
 - a peer's message starts a turn and the person has written nothing: MessageAgent to the helper, from the main
-  conversation and from the speaker, and from the speaker to the main conversation, is refused, saying to wait;
+  conversation and from the speaker, and from the speaker to the main conversation, is refused, saying to wait, and so
+  is the main conversation's own SendMessage to the helper;
 - the person types while that turn runs: the main conversation is told to use its own SendMessage, finds it through
   ToolSearch, and wakes the helper with it; the speaker's message to the main conversation arrives through the inbox;
   its message to the helper is handed to the main conversation, which wakes the helper with it;
@@ -78,8 +79,8 @@ class Stopped(PC.Peer):
                       gate("s3"), tell("$helper", "word DELTA\nRUN-pass"),
                       gate("s4"), tell("main", "word ELDER"),
                       gate("s5"), tell("$helper", "word FENNEL"), tell("main", "word GRAPE")],
-            "peer": [gate("m1"), tell("$helper", "word HAZEL"), gate("m2"), tell("$helper", "word IRIS")]
-                    + own + [send("word IRIS")],
+            "peer": [gate("m1"), tell("$helper", "word HAZEL")] + own + [send("word JUNIPER"), gate("m2"), tell("$helper", "word IRIS"),
+                                                                         send("word IRIS")],
             "pass": own + [send("word DELTA")],
             "again": [gate("never")]})
         self.model.ids = self.ids
@@ -179,6 +180,8 @@ class Stopped(PC.Peer):
         said = self.answered("main", "MessageAgent", "HAZEL")
         self.check("not written: the main conversation's message to the ended subagent is refused, saying to wait",
                    WAIT in said, said)
+        said = self.answered("main", "SendMessage", "JUNIPER")
+        self.check("not written: nor does the main conversation's own SendMessage wake it", WAIT in said, said)
         self.open_gate("s1")
         for word, to in (("APPLE", "the ended subagent"), ("BERRY", "the main conversation")):
             said = self.answered("speaker", "MessageAgent", word)
@@ -195,11 +198,11 @@ class Stopped(PC.Peer):
         self.open_gate("s2")
         said = self.answered("speaker", "MessageAgent", "CEDAR")
         self.check("a subagent's message to the main conversation arrives through the inbox",
-                   "through its inbox" in said and self.got("main", "CEDAR"), said)
+                   "in the main conversation's inbox" in said and self.got("main", "CEDAR"), said)
         self.idle()
         self.open_gate("s3")
         said = self.answered("speaker", "MessageAgent", "DELTA")
-        self.check("its message to the ended subagent is handed to the main conversation", "handed to the main" in said, said)
+        self.check("its message to the ended subagent is handed to the main conversation", "inbox to be sent on" in said, said)
         said = self.answered("main", "SendMessage", "DELTA")
         self.check("which wakes that subagent with it", "Resuming agent" in said and self.got("helper", "DELTA"), said)
         self.idle()

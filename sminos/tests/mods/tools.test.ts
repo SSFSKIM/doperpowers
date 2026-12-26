@@ -449,13 +449,72 @@ describe('MessageAgent', () => {
       resetStopped()
       const { $, runs } = mockEngine({ agents, agentCall: refusing, written: true, proc: () => ({ exitCode: 0 }) })
       const said = okOf(await runMessageAgent($, { to: ['main', 'a1'], message: 'the finding', agentId: 'a2' }))
-      expect(said).toContain('main: sent to the main conversation through its inbox.')
-      expect(said).toContain('a1: handed to the main conversation to send on')
+      expect(said).toContain("main: put in the main conversation's inbox. Its arrival is not confirmed")
+      expect(said).toContain("a1: put in the main conversation's inbox to be sent on")
       const [toMain, relay] = runs.map(orderOf)
       expect(toMain).toMatchObject({ op: 'inbox', sender: 'subagent' })
       expect(toMain!.text).toBe('[MessageAgent] From this session\'s own subagent a2 ("asker"):\nthe finding\n[To reply, use MessageAgent with to: "a2"]')
       expect(relay!.text).toContain('is sending the message below to a1')
       expect(relay!.text.endsWith('From subagent a2 ("asker"):\nthe finding')).toBe(true)
+    })
+
+    test('until they have written, a live subagent beside a stopped one has the message, and the refusal names the stopped one alone', async () => {
+      resetStopped()
+      const { $ } = mockEngine({ agents, agentCall: refusing, written: false })
+      const said = okOf(await runMessageAgent($, { to: ['live', 'a1'], message: 'go on' }))
+      expect(said).toContain('Message queued for delivery to live')
+      expect(said).toContain(`failed: a1: ${STILL_STOPPED}`)
+      expect(STILL_STOPPED).toContain('to those named here alone')
+    })
+
+    const hooksOf = (register: (on: On) => void, tool?: string) => {
+      const hooks = new Map<string, (...args: unknown[]) => unknown>()
+      register(((event: string, a: unknown, b?: unknown) => {
+        if (tool === undefined || event !== 'tool.call' || (a as { tool?: unknown })?.tool === tool) {
+          hooks.set(event, (typeof a === 'function' ? a : b) as (...args: unknown[]) => unknown)
+        }
+        return { catch: () => undefined }
+      }) as unknown as On)
+      return hooks
+    }
+    const echo = async (e: unknown) => e
+
+    test('a Stop while the first inbox message is sent holds the second', async () => {
+      resetStopped()
+      const hooks = hooksOf(registerStopped)
+      const eng = mockEngine({ agents, agentCall: refusing, written: true, proc: () => {
+        void hooks.get('session.stop')!(eng.$, { isTurnRunning: true, source: 'user' }, echo)
+        return { exitCode: 0 }
+      } })
+      const said = okOf(await runMessageAgent(eng.$, { to: ['main', 'a1'], message: 'x', agentId: 'a2' }))
+      expect(eng.runs).toHaveLength(1)
+      expect(said).toContain("main: put in the main conversation's inbox")
+      expect(said).toContain(`failed: a1: ${STILL_STOPPED}`)
+    })
+
+    test("a model's own SendMessage wakes nothing while the Stop holds; MessageAgent's delivery, a live subagent and a session never stopped pass", async () => {
+      const own = hooksOf(registerTools, SEND_MESSAGE_AGENT_TOOL).get('tool.call')!
+      const call = async (written: boolean | undefined, to: string) => {
+        resetStopped()
+        const { $ } = mockEngine({ agents: [makeAgent('a1', { status: 'completed' }), makeAgent('live')], ...(written !== undefined && { written }) })
+        return (await own($, { tool: SEND_MESSAGE_AGENT_TOOL, to, message: 'go on' }, async () => ({ text: 'passed' }))) as { deny?: string; text?: string }
+      }
+      for (const to of ['a1', 'a1 [246073]', 'main', 'unknown']) expect((await call(false, to)).deny).toBe(`${to}: ${STILL_STOPPED}`)
+      expect((await call(false, 'live')).text).toBe('passed')
+      expect((await call(true, 'a1')).text).toBe('passed')
+      expect((await call(undefined, 'a1')).text).toBe('passed')
+      resetStopped()
+      const passed: string[] = []
+      const eng = mockEngine({ agents, written: false, agentCall: () => ({ text: 'x' }) })
+      const inner = eng.$.agent.call
+      ;(eng.$.agent as { call: unknown }).call = async (args: { tool: string; input: Record<string, unknown>; agentId?: string }) => {
+        const r = (await own(eng.$, { tool: args.tool, ...args.input, agentId: args.agentId }, async () => ({}))) as { deny?: string }
+        passed.push(r.deny ?? 'passed')
+        return inner(args as never)
+      }
+      await runMessageAgent(eng.$, { to: 'a1', message: 'go on', agentId: 'a2' })
+      expect(passed).toEqual(['passed'])
+      resetStopped()
     })
 
     test('an inbox that did not take it is a failure; one that may have is uncertain', async () => {

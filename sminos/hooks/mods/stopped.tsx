@@ -13,7 +13,8 @@ import { runCli } from './run'
  * So this module notes whether the person has written since their last Stop, and only then takes the ways the engine
  * leaves open: a message to the main conversation goes through the session's inbox, and a stopped subagent is woken by
  * the main model's own SendMessage, which the engine never refuses there. A message to a subagent still running is not
- * refused at all. Until the person has written, the refusal stands, and says so.
+ * refused at all. Until the person has written, the refusal stands, and says so; the main model's own SendMessage, which
+ * the engine would let through then too, is refused in tools.tsx.
  */
 
 /** Whether the person has written since their last Stop, kept for a module reload; never written: no Stop seen. */
@@ -40,8 +41,7 @@ async function note($: EngineInterface, value: boolean): Promise<void> {
   await $.state.set(WRITTEN, value).catch((error: unknown) => $.ui.log(`stopped: not kept for a reload: ${String(error)}`, { to: 'debug' }))
 }
 
-/** Whether the person has written since the last Stop. Where neither was seen (the module loaded after the Stop), no. */
-export async function hasWrittenSinceStop($: EngineInterface): Promise<boolean> {
+async function known($: EngineInterface): Promise<boolean | undefined> {
   if (isWritten === undefined) {
     const kept = await $.state.get(WRITTEN).then(
       (read) => read.value,
@@ -49,7 +49,17 @@ export async function hasWrittenSinceStop($: EngineInterface): Promise<boolean> 
     )
     isWritten ??= kept
   }
-  return isWritten === true
+  return isWritten
+}
+
+/** Whether the person has written since the last Stop. Where neither was seen (the module loaded after the Stop), no. */
+export async function hasWrittenSinceStop($: EngineInterface): Promise<boolean> {
+  return (await known($)) === true
+}
+
+/** Whether a Stop was seen and nothing the person wrote since: what a model's own SendMessage is held by (tools.tsx). */
+export async function isHeldByStop($: EngineInterface): Promise<boolean> {
+  return (await known($)) === false
 }
 
 export function registerStopped(on: On) {
@@ -92,7 +102,13 @@ export const useOwnSend = (to: readonly string[]) =>
 
 /** What any loop is told while the person has not written since their Stop. */
 export const STILL_STOPPED =
-  'The user stopped this session and has not written since, so MessageAgent sends nothing inside it. Do not try another way. Send it again once they have written, or put what matters in your final report.'
+  'not sent: the user stopped this session and has not written since, so nothing wakes a stopped subagent or the main conversation. Do not try another way. Once they have written, send it again to those named here alone, or put what matters in your final report.'
+
+/** What a subagent is told of a message put in the session's inbox: the engine says nothing of taking it, and drops one when its queue is full. */
+export const TO_MAIN_SAID =
+  "put in the main conversation's inbox. Its arrival is not confirmed: Claude Code drops a message without a word when the queue is full. If an answer you need does not come, ask again, saying it is a repeat."
+export const RELAY_SAID =
+  "put in the main conversation's inbox to be sent on, since after the user's stop only it can wake a stopped subagent. Its arrival is not confirmed. If the subagent does not answer, ask the main conversation rather than sending it again."
 
 /**
  * One text to the main conversation through the session's own inbox, which the engine takes after a Stop: undefined once

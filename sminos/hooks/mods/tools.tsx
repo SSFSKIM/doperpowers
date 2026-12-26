@@ -23,7 +23,19 @@ import type { Delivery, Recipient, SayReport, SayVerdict } from './message-row'
 import { addressed, cut, localOutcome, messageRow, messageView, plain, reportOutcomes, reportText, sayOutcomes, sayReport } from './message-row'
 import { runCli } from './run'
 import { spawnRow, spawnView } from './spawn-row'
-import { STILL_STOPPED, hasWrittenSinceStop, isStopRefusal, registerStopped, relayText, sendToOwnInbox, toMainText, useOwnSend } from './stopped'
+import {
+  RELAY_SAID,
+  STILL_STOPPED,
+  TO_MAIN_SAID,
+  hasWrittenSinceStop,
+  isHeldByStop,
+  isStopRefusal,
+  registerStopped,
+  relayText,
+  sendToOwnInbox,
+  toMainText,
+  useOwnSend,
+} from './stopped'
 
 /**
  * Dedicated sminos mod tools (docs/doperpowers/specs/2026-12-18-sminos-mod-tools-design.md):
@@ -449,13 +461,29 @@ function explainBareName(msg: string, raw: string): string {
 
 type LocalSend = { to: string; message: string; agentId?: string }
 
+/** MessageAgent's own SendMessage calls under way, which the hook on that tool tells from a model's. */
+const ownSends = new Set<string>()
+const sendKey = ({ to, message, agentId }: LocalSend) => JSON.stringify([agentId ?? null, to, message])
+
+/** Whether a SendMessage's local recipient is at work: a message to it wakes nothing. */
+async function isAtWork($: EngineInterface, to: string): Promise<boolean> {
+  const base = to.replace(/\s+\[[a-z0-9]+\]$/i, '').trim()
+  return (await $.agent.list()).some(
+    (a) => [a.id, a.teammateId, a.name].some((n) => n === to || n === base) && ['running', 'pending', 'waiting'].includes(a.status),
+  )
+}
+
 /** One local delivery through the engine's SendMessage: its answer, and `failure`, what it said when nothing was delivered. */
 async function sendLocal($: EngineInterface, { to, message, agentId }: LocalSend): Promise<{ text: string; failure?: string }> {
-  const call = await $.agent.call({
-    tool: SEND_MESSAGE_AGENT_TOOL,
-    input: { to, message },
-    ...(agentId !== undefined ? { agentId } : {}),
-  })
+  const key = sendKey({ to, message, ...(agentId !== undefined && { agentId }) })
+  ownSends.add(key)
+  const call = await $.agent
+    .call({
+      tool: SEND_MESSAGE_AGENT_TOOL,
+      input: { to, message },
+      ...(agentId !== undefined ? { agentId } : {}),
+    })
+    .finally(() => ownSends.delete(key))
   if (call.deny !== undefined) return { text: '', failure: call.deny }
   if (call.isError) {
     const said = call.text ?? (typeof call.result === 'string' ? call.result : JSON.stringify(call.result))
@@ -656,6 +684,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
 
   if (stopped.length > 0) {
     const failed = (items: typeof stopped, msg: string, status: string) => {
+      if (items.length === 0) return
       errLines.push(`${items.map((item) => item.raw).join(', ')}: ${msg}`)
       for (const item of items) localOutcomes.set(item.agentId, { status, isFailed: true })
     }
@@ -671,6 +700,8 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
       const from = { id: e.agentId, ...(description !== undefined && { description }) }
       const inbox = async (items: typeof stopped, text: string, said: string, status: string) => {
         if (items.length === 0) return
+        // Asked again before each: the person may have stopped the session while the one before was sent.
+        if (!(await hasWrittenSinceStop($))) return failed(items, STILL_STOPPED, 'not sent: the session was stopped')
         try {
           const why = await sendToOwnInbox($, cli($), session, text)
           if (why !== undefined) return failed(items, `not sent: ${why}`, cut(`not sent: ${why}`))
@@ -682,12 +713,12 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
           failed(items, msg, cut(`outcome uncertain: ${msg}`))
         }
       }
-      await inbox(toMain, toMainText(from, body), 'sent to the main conversation through its inbox.', 'sent through its inbox')
+      await inbox(toMain, toMainText(from, body), TO_MAIN_SAID, 'put in its inbox (arrival not confirmed)')
       await inbox(
         toAgents,
         relayText(from, ids, body),
-        "handed to the main conversation to send on: since the user's stop only it can wake a stopped subagent. Do not send it again.",
-        'handed to the main session to send on',
+        RELAY_SAID,
+        'put in the main session\'s inbox to send on (arrival not confirmed)',
       )
     }
   }
@@ -1001,10 +1032,17 @@ export function registerTools(on: On) {
 
   // A SendMessage to an @ address, or to several, is refused with the MessageAgent call to make: the engine's SendMessage
   // takes one local name, and Claude Code's own frame around a peer's message says to reply with SendMessage. A bare
-  // name goes on to the engine, MessageAgent's own local delivery included.
-  on('tool.call', { tool: SEND_MESSAGE_AGENT_TOOL }, (_$, e, next) =>
-    peerBound((e as unknown as MessageAgentInput).to) ? { deny: sendMessageRefusal((e as unknown as MessageAgentInput).to) } : next(e),
-  )
+  // name goes on to the engine, MessageAgent's own local delivery included; but while the person's Stop holds, a model's
+  // own send wakes nothing (stopped.tsx): the engine would let it.
+  on('tool.call', { tool: SEND_MESSAGE_AGENT_TOOL }, async ($, e, next) => {
+    const { to, message, agentId } = e as unknown as MessageAgentInput
+    if (peerBound(to)) return { deny: sendMessageRefusal(to) }
+    if (typeof to === 'string' && (await isHeldByStop($))) {
+      const isOwn = ownSends.has(sendKey({ to, message: String(message), ...(agentId !== undefined && { agentId }) }))
+      if (!isOwn && !(await isAtWork($, to))) return { deny: `${to}: ${STILL_STOPPED}` }
+    }
+    return next(e)
+  })
 
   // Hide SpawnThread and StopThread from built-in read-only Explore / Plan loops.
   on('tool.offer', { tool: new RegExp(`^(?:${SPAWN_THREAD_TOOL}|${STOP_THREAD_TOOL})$`) }, (_$, e, next) =>

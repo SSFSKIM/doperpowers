@@ -1218,13 +1218,15 @@ and the person's words since. Until they have written, MessageAgent's refusal
 says to wait. Once they have, a subagent's message to the main conversation
 goes through the session's inbox, one to an ended subagent is handed to the
 main conversation that way, and the main model is told to wake a subagent with
-its own SendMessage, which the engine does not refuse. A subagent still running
-is reached as ever. Known limits: a conversation whose tool list was made while
+its own SendMessage, which the engine does not refuse; until they have written,
+`tool.call` refuses that one too, but to a subagent at work. A subagent still
+running is reached as ever. Known limits: a conversation whose tool list was made while
 SendMessage was withheld from it finds none until it compacts or starts again
 (the text then says that a message sent while the session is idle lifts the
 refusal); a Stop from before the module loaded reads as not written since; the
 owner's words sent through the bridge are not counted; an inbox message is not
-sent again if the engine's full queue drops it. Live check:
+sent again if the engine's full queue drops it, so its sender is told that its
+arrival is not confirmed. Live check:
 `tests/mods/live-stopped-check.py`.
 
 A message to a subagent the session left behind when it was moved to the
