@@ -153,7 +153,7 @@ def brought(session):
                 rec = json.loads(f.read(1 << 14).partition(',"entries":')[0] + "}")
         except (OSError, ValueError):
             continue
-        if rec.get("session") == session and rec.get("side") == "put" and rec.get("kind") in ("worktree", "outside"):
+        if session in (rec.get("sessions") or [rec.get("session")]) and rec.get("side") == "put" and rec.get("kind") in ("worktree", "outside"):
             out[rec["path"]] = rec["kind"]
     return out
 
@@ -399,7 +399,7 @@ class Finder:
                     continue
                 if any(inside(common, h) for h in homes):
                     continue   # the clone itself travels, and this with it
-                chosen.append({"path": path, "repo": common, "why": why, "branch": w["branch"], "head": w["head"], "locked": w["locked"]})
+                chosen.append({"path": path, "session": self.session, "repo": common, "why": why, "branch": w["branch"], "head": w["head"], "locked": w["locked"]})
         return chosen, left, sorted(checkouts)
 
     def folders(self, units, chosen):
