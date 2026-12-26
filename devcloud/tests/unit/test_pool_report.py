@@ -140,6 +140,20 @@ class Cost(Record):
         self.assertEqual([(c["job"], c["machine"], c["cost"]) for c in found["cut_short"]], [(job, "one", {"USD": 2})])
         self.assertEqual(found["projects"][0]["jobs"], 1)
 
+    def test_a_job_from_long_ago_is_there_while_it_ran_and_what_it_waited_for(self):
+        self.machine("one", on=[(0, 24 * H)])
+        self.machine("two", on=[(0, 24 * H)])
+        self.billed("one", -200 * H, None)
+        first = self.job("two", -199 * H, 23 * H, submitted=-200 * H, cores=1, name="first")
+        self.job("one", -100 * H, 23.5 * H, submitted=-110 * H, cores=16)
+        self.job("one", 23.5 * H, 23.6 * H, submitted=-109 * H, after=[dict(job=first, path=None)])
+        self.job("one", -120 * H, -110 * H)
+        found = self.report(23 * H)
+        self.assertEqual(found["cost"], {"USD": dict(total=2, jobs=1.2, idle=.8, off=0)})
+        self.assertEqual(found["waits"], dict(jobs=1, waited=1, s=30 * M, starting_s=0, wasted=1, wasted_s=30 * M))    # on two, once its job was over
+        self.store.db.execute("UPDATE jobs SET state='lost',ended=? WHERE id=2", (T0 - 90 * H,))        # it told its end after all
+        self.assertEqual(self.report(23 * H)["cost"]["USD"]["jobs"], 1.2)
+
     def test_what_still_runs_costs_until_now(self):
         self.machine("one")
         self.billed("one", 0, None)
@@ -231,11 +245,39 @@ class Waste(Record):
         job = self.waited(limit_s=600)                              # its ten minutes would be 4 min longer there: nothing of its project ran there
         self.assertEqual(self.waste(), [(job, "two", 21 * M)])
         self.put("use_history", job=0, project="example/p", name="build", seconds=1200, machine="two", cores=8, gb=16, gpu=0, gpu_gb=0)
-        self.put("jobs", id=0, key="0", submitted=T0 - 90 * H, state="finished", submission={})
+        self.put("jobs", id=0, key="0", submitted=T0 - 90 * H, ended=T0 - 89 * H, state="finished", submission={})
         self.assertEqual(self.waste(), [(job, "two", 15 * M - 14)])     # known there, twice as slow, and another worktree
         made = self.job("one", 0, 2 * M, cores=1, gb=1, name="made")
         fed = self.waited(cores=8, name="fed", granted=30 * M, ended=31 * M, after=[dict(job=made, path="bin")])
         self.assertIn((fed, "two", 25 * M - 10), self.waste())
+
+    def test_its_own_machine_was_cold_before_the_work_that_warmed_it(self):
+        self.short.stop()
+        self.addCleanup(self.short.start)
+        warms = self.job("one", 40 * M, 50 * M, cores=4, project="example/q", worktree="w")
+        job = self.job("one", 60 * M, 70 * M, submitted=35 * M, limit_s=600, project="example/q")
+        w, = self.report()["waste"]     # cold at 35 min it ends at 49; warm at 50, at 60
+        self.assertEqual((w["job"], w["at"], w["lost_s"]), (job, T0 + 35 * M, 21 * M))
+        self.store.db.execute("UPDATE jobs SET submitted=? WHERE id=?", (T0 + 49 * M, job))
+        w, = self.report()["waste"]     # cold at 49 it would end at 63, warm a minute later at 60
+        self.assertEqual((w["at"], w["lost_s"], warms), (T0 + 50 * M, 10 * M, job - 1))
+
+    def test_a_job_that_is_to_be_alone_is_not_offered_a_machine_that_others_use(self):
+        self.machine("two", on=[(0, 3 * H)], gpus=[24])
+        job = self.waited(alone=True)
+        self.assertEqual(self.waste(), [(job, "two", 25 * M)])
+        busy = [dict(index=0, use=1, used_gb=0, pool_gb=0)]
+        self.samples("two", 0, 14 * M, gpus=busy)
+        self.assertEqual(self.waste(), [(job, "two", 16 * M)])          # from the 14th minute
+        self.samples("two", 14 * M, 16 * M, gpus=[dict(busy[0], use=0)])
+        self.samples("two", 16 * M, 3 * H, gpus=[dict(busy[0], use=0)], busy_cores=1)
+        self.assertEqual(self.waste(), [])                              # two minutes of quiet are not enough
+
+    def test_load_from_outside_that_comes_later_slows_a_job_down_too(self):
+        self.machine("two", on=[(0, 11 * M)])
+        self.samples("two", 11 * M, 3 * H, busy_cores=16)
+        job = self.waited()
+        self.assertEqual(self.waste(), [(job, "two", 20 * M)])          # 16 and its 8 on 16 processors: 15 min instead of 10
 
     def test_a_machine_that_had_room_itself_is_named_too(self):
         job = self.job("one", 60 * M, 70 * M, submitted=40 * M)
@@ -282,6 +324,15 @@ class Else(Record):
         self.assertEqual(found["starts"], [dict(what="create", name="big", times=1, took_s=4 * M, jobs=2, waited_s=5 * M),
                                            dict(what="start", name="big", times=1, took_s=M, jobs=0, waited_s=0)])
         self.assertEqual(found["waits"]["starting_s"], 5 * M)
+
+    def test_a_job_that_waited_twice_for_the_same_machine_waited_for_both(self):
+        self.machine("s", cloud=True)
+        self.change("s", "start", 0, 4 * M)
+        job = self.job("s", 4 * M, 5 * M, submitted=2 * M, why=None)
+        self.change("s", "start", 6 * M, 9 * M)
+        self.job("s", 9 * M, 20 * M, attempt=2, id=job)
+        found = self.report()
+        self.assertEqual(found["starts"], [dict(what="start", name="s", times=2, took_s=3.5 * M, jobs=1, waited_s=5 * M)])
 
     def test_starts_that_failed(self):
         self.machine("big-1", kind="big", power="gone")
@@ -335,6 +386,13 @@ class Told(Record):
         self.assertEqual(self.text("--project", "example/none"), "no job of example/none ran in the 7d since 2027-01-09 08:00")
         self.assertEqual(set(json.loads(self.text("--json", "--project", "example/p"))),
                          {"from", "to", "projects", "sessions", "waste", "asked", "cut_short", "first"})
+
+    def test_starts_that_all_failed_are_told_without_any_machine(self):
+        self.machine("big-1", kind="big", power="gone")
+        self.put("changes", id=9, machine="big-1", what="create", made=T0, ended=T0 + M, state="failed", error="quota: none", step={}, why="")
+        lines = self.text("--since", "1d").splitlines()
+        self.assertRegex(lines[0], "^no machine was on")
+        self.assertRegex(lines[1], "^failed: big did not come up 1 time, .*: quota: none$")
 
     def test_since(self):
         self.assertEqual(self.text("--since", "2h"), "no machine was on in the 2h since 06:00")

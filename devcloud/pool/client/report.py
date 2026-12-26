@@ -93,7 +93,7 @@ def _when(found):
 def _pool(found):
     machines, cost = found["machines"], found["cost"]
     if not machines:
-        return [f"no machine was on {_when(found)}"]
+        return [f"no machine was on {_when(found)}", *_waiting(found), *_wasted(found)]
     lines = []
     parts = [(_money(_part(cost, name)), what) for name, what in (
         ("jobs", "while jobs ran"), ("idle", "while machines stood without one"), ("off", "for machines switched off"))]

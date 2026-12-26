@@ -22,7 +22,7 @@ from .plan import SHORT_S, _Calendar, _Forecast, _Span, eligible
 from .plan_api import History, Job, Machine
 
 LEAST_S = 60            # shorter waits and gains are not told
-BEFORE_S = 3 * 86400    # a job submitted longer than this before the report's time is in it only while it runs
+BEFORE_S = 3 * 86400    # of jobs that were over before the report's time, which tell what was warm and how long work takes
 LOOK_S = 4 * 3600       # of its wait, in which room is looked for: a long queue must not make the report itself a load
 RUNS = 3                # of the same name, before anything is said of what it asks for
 
@@ -96,15 +96,21 @@ def _read(store, since, until):
         def rows(sql, *args):
             return [dict(r) for r in db.execute(sql, args)]
         db.execute("BEGIN")
+        db.execute("CREATE TEMP TABLE mine(id INTEGER PRIMARY KEY)")
+        # Whatever was there in this time, however long ago it was submitted. A machine declared lost may tell an end after its job's.
+        db.execute("INSERT INTO mine SELECT id FROM jobs WHERE submitted<? AND (ended>=? OR ended IS NULL)", (until, since))
+        db.execute("INSERT OR IGNORE INTO mine SELECT a.job FROM attempts a JOIN jobs j ON j.id=a.job WHERE j.state IN ('lost','cancelled') "
+                   "AND a.granted<? AND json_extract(a.end,'$.ended')>=?", (until, since))
+        # What these waited for, and some history.
+        db.execute("INSERT OR IGNORE INTO mine SELECT json_extract(dep.value,'$.job') FROM jobs j, json_each(j.submission,'$.after') dep "
+                   "WHERE j.id IN (SELECT id FROM mine) AND dep.type='object'")
         states = "','".join(("queued", "granted", "running", *wire.FINAL))
-        first = db.execute(f"SELECT min(id) FROM jobs WHERE state IN ('{states}') AND submitted>=?", (since - BEFORE_S,)).fetchone()[0]
-        first = 1 << 60 if first is None else first
-        ours = "{0}>=? OR {0} IN (SELECT id FROM jobs WHERE state IN ('granted','running'))".format
-        jobs = rows(f"SELECT id,submission,submitted,state,ended FROM jobs WHERE {ours('id')}", first)
+        db.execute(f"INSERT OR IGNORE INTO mine SELECT id FROM jobs WHERE state IN ('{states}') AND submitted>=? AND submitted<?", (since - BEFORE_S, until))
+        jobs = rows("SELECT id,submission,submitted,state,ended FROM jobs WHERE id IN (SELECT id FROM mine)")
         attempts = rows("SELECT a.job,a.attempt,a.machine,a.granted,a.state,a.end,json_extract(a.grant_body,'$.gpu') AS gpu "
-                        f"FROM attempts a WHERE {ours('a.job')} ORDER BY a.job,a.attempt", first)
-        used = rows("SELECT * FROM use_history WHERE job>=?", first)
-        before = rows("SELECT * FROM use_history WHERE job<? ORDER BY job DESC LIMIT 5000", first)
+                        "FROM attempts a WHERE a.job IN (SELECT id FROM mine) ORDER BY a.job,a.attempt")
+        used = rows("SELECT * FROM use_history WHERE job IN (SELECT id FROM mine)")
+        before = rows("SELECT * FROM use_history WHERE job<(SELECT max(id) FROM mine) AND job NOT IN (SELECT id FROM mine) ORDER BY job DESC LIMIT 5000")
         machines = rows("SELECT name,config,facts,power FROM machines")
         spans = rows('SELECT machine,since,until,"is",price FROM power_spans WHERE since<? AND (until IS NULL OR until>?) ORDER BY since',
                      until, since)
@@ -114,7 +120,7 @@ def _read(store, since, until):
         kinds = {r["name"]: json.loads(r["spec"]) for r in rows("SELECT name,spec FROM kinds")}
         windows = rows("SELECT * FROM first_windows WHERE until>? ORDER BY until", since)
         samples = {m["name"]: [tuple(r) for r in db.execute("SELECT minute,sample FROM samples WHERE machine=? AND minute BETWEEN ? AND ?",
-                                                             (m["name"], int(since // 60), int(until // 60)))] for m in machines}
+                                                             (m["name"], int(since // 60) - 1, int(until // 60)))] for m in machines}
         db.execute("COMMIT")
 
     past = SimpleNamespace(store=store, since=since, until=until, first=windows, changes=changes, jobs={}, machines={}, used=used,
@@ -325,7 +331,7 @@ class _Past(_Calendar):
 
     def __init__(self, m, past, forecast):
         f = m.facts
-        self.cores, self.spans, self.outside, same = f["cores"], [], {}, 0
+        self.cores, self.spans, self.outside, same = f["cores"], [], {}, 0      # `outside`: by minute, in whole processors begun
         cards = f.get("gpus") or []
         booked, counted, asked = [], defaultdict(float), defaultdict(float)
         for r in m.runs:
@@ -345,15 +351,17 @@ class _Past(_Calendar):
                 peak = round(max(0, min(s["pool_cores"] * 1.2, asked[minute]) - counted[minute]))
                 load = {g["index"]: g for g in s["gpus"]}
                 # Whose use of a card it is isn't known by the minute: the pool's where a job of it has memory there.
+                others = math.ceil(_others(s) - .25)        # below that the planner takes it for nothing
                 room = (min(f["gb"] - f["reserve_gb"], int(s["free_gb"] + (s.get("pool_gb") or 0))), self.cores - peak,
-                        tuple((g["index"], 1 - round(load[g["index"]]["use"], 1) * (not load[g["index"]]["pool_gb"]),
+                        others,
+                        tuple((g["index"], 1 - math.ceil(load[g["index"]]["use"] * 10) / 10 * (not load[g["index"]]["pool_gb"]),
                                g["gb"] - round(max(0, load[g["index"]]["used_gb"] - load[g["index"]]["pool_gb"]), 1))
                               for g in cards if g["index"] in load))
-                if others := _others(s):
+                if others:
                     self.outside[minute] = others
             if room != same:
                 same = room
-                gb, cores, held = room or (0, 0, ())
+                gb, cores, _, held = room or (0, 0, 0, ())
                 self.spans.append(_Span(max(minute * 60, past.since), cores, gb, {i: (use, free, 0) for i, use, free in held}, (), room is None))
         for r, d in booked:
             self.hold(r.start, r.end, d, r.gpu)
@@ -365,22 +373,22 @@ class _Past(_Calendar):
 
     def earliest(self, d, card, ready, seconds, before, own=None):
         """(from, to) of the first place that ends before a moment, or None. `own`: from then on the job had this machine."""
-        start, end = ready, None
+        start, end = ready, None        # of the place looked at; no end: none yet
         for i in range(max(0, bisect_right(self.spans, ready, key=lambda s: s.start) - 1), len(self.spans)):
             span = self.spans[i]
             if end is not None and span.start >= min(end, own or end):
                 break
             others = self.outside.get(int(max(start, span.start) // 60), 0)
-            if card is not None and card not in span.cards or span.blocker(d, card) or d.alone and others >= .25:
+            fits = (card is None or card in span.cards) and not span.blocker(d, card) and not (
+                d.alone and (others or any(free < 1 for free, _, _ in span.cards.values())))
+            if fits:        # as slow as at the worst moment of its run
+                slower = max(1, (self.cores - span.cores + others + d.cores) / self.cores) if others else 1
+                end = max(end or 0, start + seconds * slower)
+            if not fits or end >= before:
                 if i + 1 == len(self.spans):
                     return None
                 start, end = self.spans[i + 1].start, None
                 if start + seconds >= before or start > ready + LOOK_S:
-                    return None
-            elif end is None:
-                slower = max(1, (self.cores - span.cores + others + d.cores) / self.cores) if others else 1
-                end = start + seconds * slower
-                if end >= before:
                     return None
         return end and (start, end)
 
@@ -396,6 +404,11 @@ class _Warmth:
             for r in job.runs:
                 for key in ((r.machine, job.project), (r.machine, job.project, job.submission.get("worktree"))):
                     self.since[key] = min(self.since.get(key, r.end), r.end)
+
+    def changes(self, job, machine, start, end):
+        """When it became warmer for this job in that time."""
+        known = (self.since.get(key, 0) for key in ((machine, job.project), (machine, job.project, job.submission.get("worktree"))))
+        return sorted({at for at in known if start < at < end})
 
     def cost(self, job, q, machine, at, inputs):
         s, d = job.submission, job.needs
@@ -436,7 +449,7 @@ def _waits(past):
         for c in ups[r.machine]:
             if (coming := min(c["ended"], r.start) - max(since, c["made"])) > 0:
                 starting += coming
-                c.setdefault("waited", {})[job.id] = coming
+                c.setdefault("waited", defaultdict(float))[r.job.id] += coming
         job, s = r.job, r.job.submission
         length, before = r.end - r.start, r.end - LEAST_S
         if job.state != "finished" or r is not job.runs[-1] or r.end >= past.until or s.get("in") or ready + length >= before:
@@ -452,14 +465,13 @@ def _waits(past):
         for name in fitting[key]:
             if name not in calendars:
                 calendars[name] = _Past(past.machines[name], past, forecast)
-            seconds, own = length, r.start if name == r.machine else None
-            if not own:
-                there_usual = forecast.length.get((*q.key, name))
-                seconds *= max(1, there_usual / usual) if usual and there_usual else 1
-                seconds += max(0, warmth.cost(job, q, name, ready, inputs) - real)
-            for card in [g["index"] for g in there[name].facts["gpus"]] if d.gpu else [None]:
-                if place := calendars[name].earliest(d, card, ready, seconds, best[0] if best else before, own):
-                    best = place[1], place[0], name, card
+            own, there_usual = r.start if name == r.machine else None, forecast.length.get((*q.key, name))
+            seconds = length * (max(1, there_usual / usual) if usual and there_usual else 1)
+            for after in (ready, *warmth.changes(job, name, ready, min(r.start, ready + LOOK_S))):
+                colder = max(0, warmth.cost(job, q, name, after, inputs) - real)
+                for card in [g["index"] for g in there[name].facts["gpus"]] if d.gpu else [None]:
+                    if place := calendars[name].earliest(d, card, after, seconds + colder, best[0] if best else before, own):
+                        best = place[1], place[0], name, card
         if best:
             end, start, name, card = best
             calendars[name].hold(start, min(end, r.start) if name == r.machine else end, d, card)
@@ -546,13 +558,13 @@ def _starts(past):
     found = {}
     for c in past.changes:
         if c["what"] in ("create", "start") and c["state"] == "done" and past.since <= c["ended"] < past.until:
-            row = found.setdefault((c["what"], _named(past, c)), dict(what=c["what"], name=_named(past, c), times=0, took=[], jobs=0, waited_s=0))
+            row = found.setdefault((c["what"], _named(past, c)), dict(what=c["what"], name=_named(past, c), times=0, took=[], jobs=set(), waited_s=0))
             row["times"] += 1
             row["took"].append(c["ended"] - c["made"])
-            row["jobs"] += len(c.get("waited", ()))
+            row["jobs"].update(c.get("waited", ()))
             row["waited_s"] += sum(c.get("waited", {}).values())
     for row in found.values():
-        row["took_s"] = median(row.pop("took"))
+        row["took_s"], row["jobs"] = median(row.pop("took")), len(row["jobs"])
     return sorted(found.values(), key=lambda r: -r["waited_s"])
 
 
