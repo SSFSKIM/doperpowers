@@ -12,7 +12,7 @@ import uuid
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from home_rig import OP, S, Two  # noqa: E402
+from home_rig import DESK, OP, S, Two  # noqa: E402
 from test_threads import threads, records  # noqa: E402
 import sminos_home as H  # noqa: E402
 import sminos_marker as marker  # noqa: E402
@@ -35,6 +35,30 @@ class Fold(Two):
             for e in order:
                 fold.add("s", e)
             self.assertEqual((fold.effect["s"]["kind"], fold.effect["s"]["machine"]), ("joined", "mb"), order)
+
+    def test_the_channels_it_left_with_are_its_own_until_its_new_home_states_them(self):
+        def e(kind, m, seq, home, **more):
+            return dict({"session": "s", "thread": "t", "ts": "x", "kind": kind, "writer": m + "/s", "seq": seq,
+                         "home": home, "machine": m}, **more)
+
+        def says(*events):
+            fold = threads.Fold()
+            for x in events:
+                (fold.state if x["kind"] == "channels" else fold.add)("s", x)
+            return threads.stated_set(fold.stated.get("s"))
+        other = "6" + DESK[1:]
+        left = [e("joined", "ma", 1, 0), e("channels", "ma", 2, 0, channels=[DESK], op="o"),
+                e("moved", "ma", 3, 1, to={"machine": "mb", "ref": "r"}, op=OP)]
+        there = [e("joined", "mb", 1, 1), e("joined", "mb", 2, 1)]
+        for n in range(3):
+            self.assertEqual(says(*left, *there[:n]), (DESK,), n)
+        self.assertEqual(says(left[0], left[1], there[0]), (DESK,), "its `moved` not heard")
+        self.assertEqual(says(*left, *there, e("channels", "mb", 3, 1, channels=[other], op="o")), (other,))
+        self.assertEqual(says(*left, *there, e("channels", "mb", 3, 1, channels=[], op="o")), ())
+        self.assertEqual(says(*left, there[0], e("channels", "mb", 2, 1, channels=[other], op="o"),
+                              e("joined", "mb", 3, 1)), (), "as without a move: stated again under each `joined`")
+        self.assertEqual(says(*left, there[0], e("retired", "mb", 2, 1, reason="ended"),
+                              e("joined", "mb", 3, 1)), ())
 
     def test_until_its_new_home_joins_it_a_moved_session_is_a_member_there(self):
         self.begin()
