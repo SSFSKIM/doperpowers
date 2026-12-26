@@ -214,7 +214,7 @@ A reason is `{"kind": "cores|memory|gpu|gpu-memory|disk|alone|workspace|input|lo
 
 ## On a worker's disk
 
-`~/.local/share/devcloud-pool/`: `config.json` (coordinator, name, token, `lock`, `rule`, `awake`, `serve`, `systemd`), everything beside it, `store/` (`id`, `generation`, `attempts/<job>-<attempt>/`
+`~/.local/share/devcloud-pool/`: `config.json` (coordinator, name, token, `lock`, `rule`, `awake`, `claim`, `serve`, `systemd`), everything beside it, `store/` (`id`, `generation`, `attempts/<job>-<attempt>/`
 with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `repos/<owner>/<repo>.git`, `ws/<id>/`.
 
 - An output is a copy (reflinked where the file system can) made when the job ends, or when a consumer first names it while the workspace
@@ -230,6 +230,8 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
   runner restarts. `rule`: a command that says by its exit status whether a job may start now, and why not on its output.
 - `awake`: the path of a file to hold a shared lock on while a job runs or is granted, without which none starts; or two commands, one run before the first attempt starts and one after the last ends. Machines switch themselves off by their own
   measures (an ssh connection, load, GPU use), none of which a runner that only calls out makes.
+- `claim`: `{"take", "every_s", "release"}`, two commands: the first is run when the runner starts and then every so often (an hour unless said), the
+  second when the machine leaves the pool. They tell whoever works there by hand, in that machine's own way.
 - `busy_cores` counts all processes but those at nice 19: work that stands aside takes no room. `now.load_cores` (optional) is what work outside the
   pool would use if it could, in processors, and may exceed the machine's.
 

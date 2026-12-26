@@ -885,6 +885,20 @@ class Runner:
             except (OSError, subprocess.TimeoutExpired) as error:
                 say(f"awake: {line!r}: {error}")
 
+    def claim(self):
+        """Says on the machine, in the way of whoever works there by hand, that the pool has it: `claim` in the config is
+        {"take": <command>, "every_s": <seconds>, "release": <command, run by uninstall>}."""
+        asked = self.config.get("claim")
+        while asked:
+            try:
+                ran = subprocess.run(["bash", "-c", asked["take"]], cwd=self.base, stdin=subprocess.DEVNULL, capture_output=True,
+                                     text=True, timeout=60)
+                if ran.returncode:
+                    say(f"claim: ended with {ran.returncode}: {(ran.stdout + ran.stderr).strip()[:300]}")
+            except (OSError, subprocess.TimeoutExpired) as error:
+                say(f"claim: {error}")
+            time.sleep(max(10, float(asked.get("every_s", 3600))))
+
     def measuring(self):
         looks = 0
         while True:
@@ -1119,5 +1133,7 @@ class Runner:
                 say(gpu.BLIND)
         for work in (self.measuring, self.reporting, self.housekeeping, *[self.replaying] * REPLAYS):
             self.always(work)
+        if self.config.get("claim"):
+            self.always(self.claim)
         self.news.set()
         self.waiting()

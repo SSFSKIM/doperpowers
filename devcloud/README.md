@@ -62,11 +62,12 @@ On a worker the runner is a service of the ordinary user. It turns on that
 user's lingering and writes one file outside the home,
 `/etc/systemd/system/user@.service.d/devcloud-pool.conf`, both through
 `sudo -n`; `remove` takes the file back and leaves the lingering on, and
-Tailscale, which you put there. For GPU jobs the user has to be in the group `adm`, to see a card's
-faults. What only that machine needs goes into
+Tailscale, which you put there. For GPU jobs the user has to be in the group
+`adm`, to see a card's faults. What only that machine needs goes into
 `~/.local/share/devcloud-pool/config.json` there: `awake`, the path of a file
 that whoever switches the machine off looks for a lock on; `lock`, the file of
-an older queue to hold while the machine is in the pool; `rule`, a command
+an older queue to hold while the machine is in the pool; `claim`, commands that
+tell people who work there by hand (`{"take", "every_s", "release"}`); `rule`, a command
 whose exit status says whether a job may start now.
 
 **When the coordinator's machine is lost**, put the newest copy

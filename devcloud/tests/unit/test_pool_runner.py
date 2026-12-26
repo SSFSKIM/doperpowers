@@ -405,6 +405,11 @@ class Jobs(standin.Case):
         c.over(1)
         c.until(lambda: not self.held(file), "the file to be let go")
 
+    def test_the_machines_people_are_told(self):
+        said = self.base / "said"
+        self.machine(claim={"take": f"echo taken >> {said}; exit 3"})
+        self.c.until(lambda: said.exists() and said.read_text() == "taken\n", "the claim")
+
     def held(self, path):
         import fcntl
         if not path.exists():
