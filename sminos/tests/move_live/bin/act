@@ -1,0 +1,3 @@
+#!/bin/sh
+# act <agent> <step> [<seconds>]: an agent's own log. One line when the command begins, one when it ends.
+exec "$RIG_ROOT/bin/python3" -B "$RIG_ROOT/rig/act.py" "$@"

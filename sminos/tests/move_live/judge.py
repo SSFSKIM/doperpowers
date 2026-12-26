@@ -1,0 +1,427 @@
+"""What became of a subject, judged from the files of both machines (README.md):
+
+    judge.py <run> [--at <epoch>] [--only agents,messages,…] [--cut D:1,…] [--json]
+
+Each judge answers {"ok", "why": [plain sentences], "facts"}. None asks the session anything: what it still
+knows shows in its own script, since every loop ends with its codeword. `--at` is the
+moment a move began (its journal's), for the judges that compare before and after; `--cut` names commands that were
+rightly ended by the limit.
+
+    agents      every loop went on: each logged step ran once, whole, somewhere, in order; each said its codeword at its
+                end; each report stands once in the conversation of the agent that launched it, and in no other
+    messages    every message is in the conversation of the loop it was sent to, once, and each writer's in order
+    copies      no two processes held the session at once, or one of the two did nothing at all (acts, model steps)
+    standstill  the longest time in which no loop did anything, and each loop's own
+    steps       model steps a loop, calls answered as not run, compactions
+    cache       what the first request after `--at` read from the cache, loop by loop
+    history     the conversation at A, kept, is byte for byte the beginning of the one at B, for every loop
+    trees       the run's worktrees are equal at both ends
+    views       what `sminos list` of all three machines says of where the session lives
+    asks        the question answered once, the scheduled prompt fired once a slot and on one machine
+"""
+import argparse
+import datetime
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import time
+
+import common as C
+import look
+import subject
+import trees
+
+NOTE = re.compile(r"\[note ([a-z]+-[0-9a-f]+:[a-z-]+:[A-Za-z-]+:\d+)\]")
+READ = ("queued_command", "plugin_note", "peer_message", "agent_message")   # attachments the model is given as words
+
+
+def epoch(ts):
+    return datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+
+
+def collect(d, dest=None):
+    """The run's files from both machines, below live/out/<run>/<machine>/ as they lie under the root."""
+    out = dest or os.path.join(C.LIVE, "out", d["run"])
+    shutil.rmtree(out, ignore_errors=True)
+    got = {}
+    for key in ("a", "b"):
+        m = C.machines()[key]
+        sid = d["session"]
+        listing = m.sh("cd %s && ls -d h/.claude/projects/*/%s.jsonl h/.claude/projects/*/%s s/moved/%s acts/%s.jsonl "
+                       "run/samples.jsonl run/writers/%s.jsonl 2>/dev/null; true" % (m.root, sid, sid, sid, sid, d["run"]))
+        here = os.path.join(out, m.name)
+        m.fetch([os.path.join(m.root, p) for p in listing.split("\n") if p], here)
+        ts = [p for p in glob.glob(os.path.join(here, "h/.claude/projects/*/%s.jsonl" % sid))]
+        got[m.name] = {"dir": here, "transcript": max(ts, key=os.path.getsize) if ts else None,
+                       "acts": os.path.join(here, "acts", sid + ".jsonl"),
+                       "samples": [s for s in C.lines(os.path.join(here, "run", "samples.jsonl")) if s["session"] == sid],
+                       "writers": list(C.lines(os.path.join(here, "run", "writers", d["run"] + ".jsonl")))}
+    return got
+
+
+class Case:
+    def __init__(self, d, at=None, cut=()):
+        self.d, self.at, self.cut = d, at, set(cut)
+        self.got = collect(d)
+        homes = [n for n, g in self.got.items() if g["transcript"]]
+        # after a move the one conversation in place is at the home; A's is kept behind the fence
+        self.home = max(homes, key=lambda n: os.path.getsize(self.got[n]["transcript"])) if homes else None
+        self.loops = look.loops_of(self.got[self.home]["transcript"]) if self.home else {}
+        self.rows = {a: list(C.lines(x["path"])) for a, x in self.loops.items()}
+        self.names = {**d.get("agents", {}), "main": "main"}
+        self.acts = {}
+        for g in self.got.values():
+            for who, st in look.acts_of(g["acts"]).items():
+                for step, runs in st.items():
+                    self.acts.setdefault(who, {}).setdefault(step, []).extend(runs)
+
+    def read_by(self, loop):
+        """[(place, time, text)] of what the loop was given to read as words: its user rows and the attachments that
+        carry a message. The engine's queue notes, its request logs and a plugin's notices to the terminal are not."""
+        out = []
+        for i, row in enumerate(self.rows.get(loop, [])):
+            t = row.get("timestamp")
+            if row.get("type") == "user" and not row.get("isCompactSummary"):
+                out.append((i, t, "\n".join(look.text_of(b) for b in look.content(row))))
+            a = row.get("attachment")
+            if isinstance(a, dict) and a.get("type") in READ:
+                c = a.get("content") if a.get("content") is not None else a.get("prompt")
+                out.append((i, t, c if isinstance(c, str) else json.dumps(c, ensure_ascii=False)))
+        return out
+
+    def said_by(self, loop):
+        return ["\n".join(b.get("text") or "" for b in look.content(r) if b.get("type") == "text") + "\n" +
+                "\n".join("SubagentHandback " + json.dumps(b.get("input"), ensure_ascii=False) for b in look.content(r)
+                          if b.get("type") == "tool_use" and b.get("name") == "SubagentHandback")
+                for r in self.rows.get(loop, []) if r.get("type") == "assistant"]
+
+    # ------------------------------------------------------------ the judges
+
+    def agents(self):
+        why, facts = [], {}
+        for who, n in self.d["acts"].items():
+            runs, whole, never = self.acts.get(who, {}), [], []
+            for i in range(1, n + 1):
+                r = runs.get(str(i), [])
+                key = "%s:%d" % (who, i)
+                if not r:
+                    never.append(i)
+                elif len(r) > 1:
+                    why.append("%s ran %d times (%s)" % (key, len(r), ", ".join(x["host"] + ("" if x["ended"] else ", cut")
+                                                                              for x in sorted(r, key=lambda x: x["begun"]))))
+                elif not r[0]["ended"] and key not in self.cut:
+                    why.append("%s was cut on %s" % (key, r[0]["host"]))
+                else:
+                    whole.append(r[0])
+            if never:
+                why.append("%s never ran step %s" % (who, spans_of(never)))
+            if any(x["begun"] > y["begun"] for x, y in zip(whole, whole[1:])):
+                why.append("%s ran its steps out of order" % who)
+            facts[who] = {"ran": len(whole), "of": n, "hosts": sorted({x["host"] for x in whole})}
+        for name, parent in {**self.d["loops"], "main": None}.items():
+            loop, word = self.names.get(name), self.d["words"].get(name)
+            if loop not in self.loops:
+                why.append("%s has no conversation" % name)
+                continue
+            mark = "%s-finished" % name
+            if name == "main" and self.d["scenario"] in ("asks", "dialog"):
+                mark = "answered"
+            said = [t for t in self.said_by(loop) if mark in t]
+            if not said:
+                why.append("%s never said it finished" % name)
+            elif mark != "answered" and word not in " ".join(said):
+                why.append("%s finished without its codeword" % name)
+            if parent is None or not said:
+                continue
+            # An agent written to after its end runs again and reports again, so its reports are counted, not taken for one.
+            made = sum(1 for t in said if "SubagentHandback" in t) or 1
+            for other_name, other in self.names.items():
+                n = sum(1 for _, _, t in self.read_by(other) if mark in t and self.reports(t, name))
+                if other_name == parent and n != made:
+                    why.append("%s reported %d time(s), and %s read %d" % (name, made, parent, n))
+                if other_name not in (parent, name) and n and not self.above(other_name, parent):
+                    why.append("%s's report reached %s, which did not launch it" % (name, other_name))
+        return why, facts
+
+    def reports(self, text, name):
+        """A hand-back of that agent itself, not another's that quotes it: its id heads the frame."""
+        aid = self.names[name]
+        return bool(re.search(r"(<agent-message from=\"%s\"|<task-id>%s</task-id>)" % (aid, aid), text))
+
+    def above(self, name, of):
+        while of in self.d["loops"]:
+            of = self.d["loops"][of]
+            if of == name:
+                return True
+        return False
+
+    def messages(self):
+        why, facts = [], {}
+        sent = [m for g in self.got.values() for m in g["writers"]]
+        bad = [m for m in sent if m["code"]]
+        if bad:
+            why.append("%d message(s) were not taken by sminos, the first: %s: %s" % (len(bad), bad[0]["id"], bad[0]["said"]))
+        for (writer, target, loop) in sorted({(m["writer"], m["target"], m["loop"]) for m in sent}):
+            mine = [m["id"] for m in sent if (m["writer"], m["target"]) == (writer, target) and not m["code"]]
+            seen = [i for _, _, t in self.read_by(loop) for i in NOTE.findall(t) if i in set(mine)]
+            lost, twice = [i for i in mine if i not in seen], sorted({i for i in seen if seen.count(i) > 1})
+            label = "%s to %s" % (writer, target)
+            if lost:
+                why.append("%s: %d of %d never arrived: number %s" % (label, len(lost), len(mine),
+                                                                     spans_of(int(i.rsplit(":", 1)[1]) for i in lost)))
+            if twice:
+                why.append("%s: arrived more than once: number %s" % (label, spans_of(sorted(int(i.rsplit(":", 1)[1]) for i in twice))))
+            nums = [int(i.rsplit(":", 1)[1]) for i in dict.fromkeys(seen)]
+            if nums != sorted(nums):
+                why.append("%s: out of order: %s" % (label, " ".join(map(str, nums))[:300]))
+            elsewhere = {n for n, x in self.names.items() if x != loop
+                         for _, _, t in self.read_by(x) for i in NOTE.findall(t) if i in set(mine)}
+            if elsewhere:
+                why.append("%s: read by %s as well" % (label, ", ".join(sorted(elsewhere))))
+            facts[label] = {"sent": len(mine), "read": len(set(seen))}
+        if not sent:
+            why.append("nobody wrote to it")
+        return why, facts
+
+    def doings(self, name=None):
+        """[(time, loop, what)]: every step of a model and every logged command of the run's loops, since it began."""
+        out = []
+        for loop, rows in self.rows.items():
+            for r in rows:
+                if r.get("type") == "assistant" and r.get("timestamp") and r.get("requestId"):
+                    out.append((epoch(r["timestamp"]), loop, "step"))
+        by = {v: k for k, v in self.names.items()}
+        for who, st in self.acts.items():
+            for runs in st.values():
+                for x in runs:
+                    out += [(x[k], self.names.get(who, who), "%s on %s" % (k, x["host"])) for k in ("begun", "ended") if x[k]]
+        return sorted((t, by.get(a, a), w) for t, a, w in out
+                      if t >= self.d["started"] and (a in by or a in self.names) and (name is None or by.get(a, a) == name))
+
+    def copies(self):
+        why, facts, spans = [], {}, []
+        for host, g in self.got.items():
+            open_ = {}
+            for s in g["samples"]:
+                here = {(p["pid"], p["start"]) for p in s["procs"]}
+                for p in here:
+                    open_.setdefault(p, [host, p[0], s["at"], s["at"]])[3] = s["at"]
+                if len(here) > 1:
+                    facts.setdefault("two on " + host, []).append(s["at"])
+            spans += list(open_.values())
+        spans.sort(key=lambda x: x[2])
+        facts["processes"] = ["%s pid %d, %s to %s" % (h, p, hm(x), hm(y)) for h, p, x, y in spans]
+        steps = [r for rows in self.rows.values() for r in rows if r.get("type") == "assistant" and r.get("requestId")]
+        for i, x in enumerate(spans):
+            for y in spans[i + 1:]:
+                lo, hi = max(x[2], y[2]), min(x[3], y[3])
+                if lo >= hi:
+                    continue
+                # Which process made a step is not in its row, so any step within the overlap counts as the later
+                # copy's; a command of either names its host.
+                at = [epoch(r["timestamp"]) for r in steps if lo + 1 < epoch(r["timestamp"]) < hi - 1]
+                ran = [r for st in self.acts.values() for rs in st.values() for r in rs if lo + 1 < r["begun"] < hi - 1]
+                facts["overlap"] = round(hi - lo, 1)
+                if at or ran:
+                    why.append("%s pid %d and %s pid %d both held it for %.0f s, and %d step(s) and %d command(s) were "
+                               "begun meanwhile" % (x[0], x[1], y[0], y[1], hi - lo, len(at), len(ran)))
+        hosts = [(r["begun"], r["host"]) for st in self.acts.values() for rs in st.values() for r in rs]
+        turns = [h for _, h in sorted(hosts)]
+        changes = sum(1 for p, q in zip(turns, turns[1:]) if p != q)
+        facts["commands changed machine"] = changes
+        if changes > self.d.get("moves", 0):
+            why.append("commands were begun on both machines by turns (%d changes)" % changes)
+        if not spans:
+            why.append("no sample shows a process of it: was the sampler on?")
+        return why, facts
+
+    def standstill(self):
+        every = self.doings()
+        gaps = sorted(((b[0] - a[0], a, b) for a, b in zip(every, every[1:])), reverse=True)
+        facts = {}
+        if gaps:
+            g, a, b = gaps[0]
+            facts["longest, all loops"] = "%.0f s, from %s (%s %s) to %s (%s %s)" % (g, hm(a[0]), a[1], a[2], hm(b[0]), b[1], b[2])
+        for name in self.names:
+            mine = self.doings(name)
+            pair = max(((b[0] - a[0], a[0]) for a, b in zip(mine, mine[1:])), default=None)
+            if pair:
+                facts[name] = "%.0f s from %s" % (pair[0], hm(pair[1]))
+        if self.at:
+            before = [e for e in every if e[0] <= self.at]
+            after = [e for e in every if e[0] > self.at]
+            facts["around the move"] = "%.0f s" % max([b[0] - a[0] for a, b in zip(before[-1:] + after, after)] or [0])
+        return [], facts
+
+    def steps(self):
+        facts = {}
+        for name, loop in self.names.items():
+            x = self.loops.get(loop)
+            if x is None:
+                continue
+            again = sum(1 for r in self.rows[loop] if r.get("type") == "user" for b in look.content(r)
+                        if b.get("type") == "tool_result" and len(look.text_of(b)) < 1500
+                        and re.search(r"was not run|not been run", look.text_of(b)))
+            facts[name] = {"steps": x["steps"], "answered not run": again, "compactions": x["compactions"]}
+        return [], facts
+
+    def cache(self):
+        if not self.at:
+            return ["no --at given"], {}
+        facts, why = {}, []
+        for name, loop in self.names.items():
+            seen, before, after = set(), None, None
+            for r in self.rows.get(loop, []):
+                m = r.get("message") or {}
+                if r.get("type") != "assistant" or not r.get("requestId") or m.get("id") in seen:
+                    continue
+                seen.add(m.get("id"))
+                u = m.get("usage") or {}
+                u = {k: u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")}
+                if epoch(r["timestamp"]) <= self.at:
+                    before = u
+                elif after is None:
+                    after = u
+            if after and before:
+                whole = sum(before.values())
+                facts[name] = {"prompt before": whole, "read after": after["cache_read_input_tokens"],
+                               "written after": after["cache_creation_input_tokens"]}
+                if after["cache_read_input_tokens"] < 0.5 * whole:
+                    why.append("%s read %d of %d tokens from the cache" % (name, after["cache_read_input_tokens"], whole))
+        return why, facts
+
+    def history(self):
+        why, facts = [], {}
+        for host, g in self.got.items():
+            for kept in glob.glob(os.path.join(g["dir"], "s/moved/%s/**/%s.jsonl" % (self.d["session"], self.d["session"])),
+                                  recursive=True):
+                n = os.path.getsize(kept)
+                same = digest(kept, n) == digest(self.loops["main"]["path"], n)
+                facts["%s kept %d bytes of main" % (host, n)] = "the beginning of %s's" % self.home if same else "not the beginning"
+                if not same:
+                    why.append("main's conversation at %s does not begin with the one kept at %s" % (self.home, host))
+            if host != self.home:
+                for side in glob.glob(os.path.join(g["dir"], "h/.claude/projects/*/%s/subagents/**/agent-*.jsonl"
+                                                   % self.d["session"]), recursive=True):
+                    aid = os.path.basename(side)[6:-6]
+                    n = os.path.getsize(side)
+                    if aid not in self.loops or digest(side, n) != digest(self.loops[aid]["path"], n):
+                        why.append("agent %s's conversation at %s does not begin with the one left at %s" % (aid, self.home, host))
+        if not facts:
+            why.append("no kept conversation: it did not move")
+        return why, facts
+
+    def trees(self):
+        ms = C.machines()
+        ids = ",".join(self.d.get("agents", {}).values())
+        a, b = (ms[k].local("trees", "snapshot", self.d["run"], ids) for k in "ab")
+        if not a or not b:
+            return ["no worktree of the run at %s" % " and ".join(n for n, x in (("a", a), ("b", b)) if not x)], {}
+        return trees.differences(a, b, (ms["a"].name, ms["b"].name)), {"compared": sorted(set(a) & set(b))}
+
+    def views(self):
+        facts = {}
+        for m in C.machines().values():
+            code, out = m.run(["sminos", "list", "--json", "--all"], cwd=os.path.join(m.root, "w", "app"))
+            try:
+                row = next((r for r in json.loads(out) if r["session"] == self.d["session"]), None)
+            except ValueError:
+                row = {"machine": "?", "state": out[-200:]}
+            facts[m.name] = "%s, %s, %s" % (row["alias"], row["machine"], row["state"]) if row else "not listed"
+        homes = {v.split(", ")[1] if ", " in v else v for v in facts.values()}
+        want = self.home
+        return (["the machines do not agree on where it lives: %s" % json.dumps(facts)] if homes != {want} else []), facts
+
+    def asks(self):
+        why, facts = [], {}
+        picked = self.d["words"]["D"]
+        got = [t for _, _, t in self.read_by("main") if "Which fruit?" in t and picked in t and "tool_use" not in t
+               and "scripted exercise" not in t]
+        facts["the answer read"] = len(got)
+        if len(got) != 1:
+            why.append("main read the answer to its question %d times" % len(got))
+        task = {n: sum(1 for _, _, t in self.read_by(x) if "Rig task" in t and "Seen by the person." in t
+                       and "<agent-message from" not in t)     # not a report that quotes it
+                for n, x in self.names.items()}
+        facts["the task's answer read by"] = {n: c for n, c in task.items() if c}
+        if sum(task.values()) != 1:
+            why.append("what became of the task was read %d times" % sum(task.values()))
+        fired = sorted((r["begun"], r["host"]) for r in sum(self.acts.get("cron", {}).values(), []))
+        facts["scheduled prompt"] = ["%s on %s" % (hm(t), h) for t, h in fired]
+        if any(u - t < 100 for (t, _), (u, _) in zip(fired, fired[1:])):
+            why.append("the scheduled prompt fired twice in a slot")
+        if fired and max(y - x for (x, _), (y, _) in zip(fired, fired[1:] + [(time.time(), "")])) > 400:
+            why.append("the scheduled prompt missed a slot")
+        return why, facts
+
+
+def digest(path, n):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while n > 0:
+            b = f.read(min(n, 1 << 20))
+            if not b:
+                return "short"
+            h.update(b)
+            n -= len(b)
+    return h.hexdigest()
+
+
+def spans_of(nums):
+    """1, 2, 3, 7 as "1-3, 7"."""
+    out = []
+    for n in nums:
+        if out and n == out[-1][1] + 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return ", ".join("%d" % a if a == b else "%d-%d" % (a, b) for a, b in out)
+
+
+def hm(t):
+    return time.strftime("%H:%M:%S", time.localtime(t))
+
+
+ALL = ("agents", "messages", "copies", "standstill", "steps", "cache", "history", "trees", "views", "asks")
+
+
+def judge(d, at=None, only=None, cut=()):
+    case, out = Case(d, at, cut), {}
+    todo = only or ["agents", "copies", "standstill", "steps", "views"] + (["messages"] if d.get("writers") else []) \
+        + (["asks"] if d["scenario"] == "asks" else []) + (["cache"] if at else []) \
+        + (["history"] if d.get("moves") else []) + (["trees"] if d.get("moves") and d["scenario"] == "trees" else [])
+    for name in todo:
+        why, facts = getattr(case, name)()
+        out[name] = {"ok": not why, "why": why, "facts": facts}
+    return out
+
+
+def show(d, out):
+    print("%s (%s, session %s)" % (d["run"], d["scenario"], d["session"][:8]))
+    for name, r in out.items():
+        print("  %-4s %s" % ("ok" if r["ok"] else "BAD", name))
+        for w in r["why"]:
+            print("         - " + w)
+        for k, v in r["facts"].items():
+            print("         %s: %s" % (k, v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)))
+
+
+def main():
+    p = argparse.ArgumentParser(usage=__doc__)
+    p.add_argument("run")
+    p.add_argument("--at", type=float)
+    p.add_argument("--only")
+    p.add_argument("--cut", default="")
+    p.add_argument("--json", action="store_true")
+    a = p.parse_args()
+    d = subject.load(a.run)
+    out = judge(d, a.at, a.only.split(",") if a.only else None, [c for c in a.cut.split(",") if c])
+    print(json.dumps(out, indent=1, ensure_ascii=False)) if a.json else show(d, out)
+    raise SystemExit(0 if all(r["ok"] for r in out.values()) else 1)
+
+
+if __name__ == "__main__":
+    main()

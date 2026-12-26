@@ -36,10 +36,10 @@ bound a Fable 5.2 advisor, which scores 93.5% alone.
   `effort: high`, `autoCompactWindow: 500000`, and a read-only tool set.
   Because the `Agent` tool's `model` enum accepts `opus` (and overrides
   frontmatter) but cannot express `astra`, pinning `model: astra` lets one
-  agent serve both frontier models: omit `model` for Astra (technical and
-  analytic work), or pass `model: "opus"` for taste-heavy, open-ended,
-  creative, or visual work. The override was `fable` until Opus 5.6 overtook
-  Fable 5.2.
+  agent serve both frontier models: omit `model` for Astra (technically
+  complex, analytic work with a well-defined problem), or pass `model: "opus"`
+  for taste-heavy, open-ended, creative, original, or visual work. The override
+  was `fable` until Opus 5.6 overtook Fable 5.2.
 - **Open to all callers.** Fable and Astra loops are not blocked: cross-model
   perspective (Fable consulting Astra or vice versa) and fresh eyes on a stuck
   thread are both useful.

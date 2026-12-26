@@ -77,14 +77,20 @@ in effect, every worktree clean against A's manifest, and the gate holding.
 of the project's log. A gated B with no word for `READY_WAIT` stops its process, keeps the cargo, and goes on
 asking; it never decides by itself. When the word comes after that, it starts the session again and proves it again before it opens it.
 
-[binding] A move belongs to its journal, not to a process. The mover runs detached under a lock; `daemon run` on
-each side takes up a journal whose mover is gone, and each step can be repeated. What the check established about owners, policy, lane and openness is
-established again at the cut.
+[binding] A move belongs to its journal, not to a process. On each side one worker at a time carries it, under a lock and always started by that
+machine's `daemon run`, so that the first start and the recovery are one path. A worker that takes up a journal it did not begin undoes the move
+before `committed` and finishes it from there on. The decision to undo is written into the journal like the commit, and like it is never taken back: a journal
+holds one of the two. Each step, and each step of the way back, can be repeated, the latter also where its step never ran. What the check
+established about owners, policy, lane and openness is established again at the cut.
+
+A does not wait for B before it starts the session again: a B without A's `committed` never opens. B's word that it is `dropped` is owed and fetched later.
 
 ### D2 · The way over, and who starts the session
 
 - Bytes and the mover's control messages go over **ssh** (`sminos` verbs at B, JSON on stdin). The hub's peer RPC
   carries small frames of fixed shapes and would need MAWS changes for no gain; ssh is needed anyway for files.
+- The way in at B is `$SMINOS_HOME/moves/far`, a script `daemon run` writes with its own interpreter, PATH and home: a shell opened by ssh finds
+  neither a new enough Python nor `claude`. A verb there only answers or leaves a word in the journal's folder; B's worker does the work.
 - [binding] The session's process at B is started by B's `sminos daemon run`, never by the shell ssh opened: on
   macOS a Claude daemon first started over ssh runs without the login keychain, so `gh` and `git push` would fail.
 - [binding] B's owner sets what may arrive: a `read_only` machine, or a permission mode above its ceiling, is
@@ -115,12 +121,14 @@ sminos is kept in the move's folder and given after the move.
 [binding] The hold is a lease the mover renews; a hold whose mover is gone lets go by itself. The stop follows only on a fresh answer that every loop is at rest and that each loop's last
 row is on disk, and that answer seals the hold for as long as a stop may take, so that no loop is let go under it.
 
-- The engine's own words for what our stop did are not left standing: the row "[Request interrupted by user]" that the stop writes at the end of a resting
-  subagent's transcript is taken off again (nothing was interrupted), at B and after an undone move at A.
 - A session waiting for its human at an open question or dialog of the engine is not a session at rest: such a call has not begun, so it is answered as
   not run and asked again after the move. Questions on the question sheet are not affected; they travel (D7).
 
-**Background commands** outlive the stop on A (*measured*), and many only wait for a job elsewhere. [binding] They are left to run there, their paths untouched. At B each gets a **stand-in**: a background
+[binding] The stop freezes the engine first (SIGSTOP), compares the last rows once more, has the daemon retire the job, and then ends the process without its own shutdown. An ordinary stop kills the background
+commands of subagents, though not main's (*measured*), and writes interruptions that never were. What that shutdown would have done and is needed is done by the move: helpers that do not end by themselves (monitors, MCP
+servers) are ended by exact process; no hand-over record exists, so A after an undone move uses the same stand-ins as B. A mover that dies between the two signals leaves a frozen session, which its journal names and recovery thaws.
+
+**Background commands** outlive this stop on A, and many only wait for a job elsewhere. [binding] They are left to run there, their paths untouched. At B each gets a **stand-in**: a background
 command of the same agent that follows the one on A over ssh, shows its log, ends when it ends, and then names the files it wrote on A since the copy. So the agent that waits for it goes on waiting, is woken
 by its end, and its parents wait on, all by the engine's own rules. The engine's record of the originals does not travel, or the session at B would be told they had completed. Monitors and workflows
 end with the process; the notice says how to start each again.
@@ -233,17 +241,19 @@ lives elsewhere does nothing and says where to find it: the last defence for a t
 decision (D1), and says that it holds. A process whose bridge does not say so is stopped.
 
 [binding] The gate fails open where the plugin does not load, so a process without it must find nothing to do: what the engine would restart by itself (its hand-over record, and agents at work as it recognises them) is not
-there for it to find, and the mover starts everyone itself. The check proves at B, with a throwaway session in the same folder under the same options, that the gate holds there. The plugin's shell hooks say and write nothing
+there for it to find, and the mover starts everyone itself. For the agents that is their transcripts' age: the engine passes over one untouched for 48 hours (*measured*), so before each start they
+are given a time of 60 hours ago; rows an ungated process wrote are dropped with it, main's transcript being put in place afresh. The check proves at B, with a throwaway session in the same folder under the same options, that the gate holds there. The plugin's shell hooks say and write nothing
 while a session is gated.
 
 [binding] Then every agent that was at work goes on, whatever its depth, and each one's report goes to the agent that is waiting for it. The engine does neither on its own:
-it restarts only main's direct children, only those whose launch is in the conversation it loads, and never continues main (*measured, read*). The mover's list of loops taken at rest
+it restarts only main's direct children, only those whose launch is in the conversation it loads, and never continues main (*measured, read*); under a gate its own restarts are refused, so there is one way. The mover's list of loops taken at rest
 (X3) decides who goes on, not the engine's.
 
 - First the tree, then the mail: agents are live again under their real parents, and stand-ins run (D3), before a message is delivered.
 - From the top down: an agent whose descendant is at work is made live first, by a message from its own parent; its child is messaged *as that parent*, which makes the child's report
   go to it. One that had only been waiting has its turn ended without a model request, and is back where it was, waiting. Then those that worked are let go. (*Measured* to depth 3.
-  A message from main to a grandchild works too, but its report then goes to main and its parent waits for ever.)
+  A message from main to a grandchild works too, but its report then goes to main and its parent waits for ever.) A parent of a custom type that may not send messages cannot do this: its child goes on under main, and the
+  mover hands the report to the parent, which waits on a stand-in command.
 - Main gets one prompt if it was in the middle of a turn, none if it was waiting or idle.
 - A finished agent stays finished; its report that nobody had read is given to its parent (D6).
 - [binding] Whether an agent goes on is told by its transcript, not by any answer of the engine: a model response after the revival for one that worked, a wait on something alive for one that waited. One that shows neither is
@@ -281,13 +291,14 @@ A move that starts has passed the check. What the check could only warn of is in
 1. *Hub:* taken from the machine the session is bound to at the event's place in the upload batch, when `to.ref` is another active machine of the org and `home` is greater than every one
    recorded for the session; the binding becomes `to.ref`, audience and `policyRev` stay. Otherwise it is withheld as a foreign snapshot is (`refused not-reachable`, the position in `have.withheld`),
    and nothing changed: A may write another with the same `home`. Taken is: `have[writer]` has reached it and it is not withheld.
-2. *Endpoint:* the policy cache moves an entry on the same event from the entry's machine, live and on a rebuild; the source's endpoint forgets the session as its own when it signs it. For the rebuild,
+2. *Endpoint:* the policy cache moves an entry on the same event from the entry's machine, live and on a rebuild; the source's endpoint forgets the session as its own once the hub's `have` says the event was taken. For the rebuild,
    `snapshots` pages of a sminos that lists the capability carry every stored `moved` of the project, its own machine's included except withheld ones.
 3. *Capability `moved`:* in sminos's hello; in the endpoint's welcome in answer to it; and `hub_takes_moved: true|false` in the `org` frame while the standing hub connection takes it. The check asks for all of it at
    both ends (B's over ssh). Anything absent is an older side: no move.
-4. *Order at A:* `moved` is uploaded while the session is still among A's member rows; `gone` follows once the hub took it. A rebuild counts only transfers the hub took.
+4. *Order at A:* `moved` is uploaded while the session is still among A's member rows; `gone` follows once the hub took it. The hub sends `have` only in answer to a project's `hello`, so A sends that hello again after the upload, until the `have` covers the event. A rebuild counts only transfers the hub took. B's snapshots go on from A's `policyRev`.
 5. *App and inbox:* a spawner or child shown on exactly one machine is found there whatever machine its origin names; messages the session sent its human before the move stay in the hosted inbox and
-   stay answerable: A's endpoint hands a reply to A's sminos, which passes it on (D7).
+   stay answerable: A's endpoint judges a reply by the owners the session left with and hands it to A's sminos, which asks `press?` there first (B's endpoint cannot judge a press made to A) and passes it on (D7). An answer on the
+   old card of a question sheet is refused at once, naming the machine.
 
 **X2 (M2 owns; M5 consumes).** The home's sminos state as one bundle: `hold`, `export` (after the stop, landings reconciled), `install` (at B, before the
 process), `retake` (at A after an undone move), `transfer` (the `moved` event, the member row, what is set aside), and the marker of D8. Each idempotent by `op`.

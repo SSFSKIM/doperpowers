@@ -548,6 +548,8 @@ def _still_owed(session, key):
 def visit(session, now=None):
     """One look at a session's ledger: (the ids of the projects to deliver again, whether it is still open)."""
     now = time.time() if now is None else now
+    if S.marker_module().silent(session):
+        return set(), False   # its process is gone for good: its move settles what it had not read (sminos_home)
     if S.continued_in(session):
         # What waited here goes to the job it went on in, by the hand-off's own notes.
         with _lock(session, 0.5):
