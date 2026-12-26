@@ -1,0 +1,41 @@
+---
+name: pool
+description: "Running a build, test suite, render, benchmark or GPU program on another machine with `devcloud run`: one queue in front of a pool of build and GPU machines. Use for any command that would load this Mac for more than a few seconds or needs Linux or an NVIDIA card, to see why a job waits, and to work on a pool machine by hand. Not for hosting a Claude Code thread on a cloud VM."
+---
+
+# The pool
+
+`devcloud run -- '<command>'` sends the worktree as it is now, uncommitted
+files included, to the machine where the job finishes soonest, streams its
+output and exits with its status. You say what the job needs, never where.
+
+    devcloud run --cores 8 --gb 16 -- 'cmake --build --preset release && ctest --preset release'
+    devcloud run --gpu --after 412:build/bin -- build/bin/suite     # the bytes job 412 built, on a GPU machine
+    devcloud top                                                     # what runs, what waits, why, until about when
+
+`devcloud run --help` has every flag. If it says no pool is set up on this
+machine, there is none for you to use; run the work as you did before.
+
+- **From the id on, the job doesn't need this Mac or your session.** A dropped
+  connection or a stopped command leaves it running; `devcloud logs -f <id>`
+  comes back to it with its exit status. For a long job use `--detach`, then
+  wait on `logs -f` in the background. Don't poll: one held connection does it.
+- **Later edits don't reach a job already submitted**, and a build and the
+  tests of it are two jobs with nothing in common unless you say so. Put them
+  in one command, or name the build with `--after <id>:<path>`. `--in <id>`
+  goes on in that job's workspace as it left it, without your newer edits.
+- **State true figures.** The end of each run says what the job used. Too high
+  makes it wait longer; memory is a limit, and a job over it is ended. Without
+  figures it takes what the same job (`--name`, else the command) used before.
+- **Waiting is explained** by `devcloud top` and `ps`. A session can't move
+  another aside, and asking one to isn't needed: for a real deadline,
+  `devcloud first 2h --why "<what>"` puts your project's jobs ahead for that
+  time, one window per project, visible to everyone.
+- **A GPU program that has not run clean before** on a card, or that hung one:
+  `--risky`. A card fault ends every job on that card.
+- What a job leaves outside its outputs may be gone: name what you need with
+  `--out <path>` and fetch it with `devcloud get <id>`.
+
+By hand: `devcloud machines` lists the machines you may use and
+`devcloud ssh <name>` opens one, for looking and small things. Heavy work by
+hand takes room the queue can't see, so send it through `run`.

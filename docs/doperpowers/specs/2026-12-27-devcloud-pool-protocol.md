@@ -226,6 +226,11 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
 - `busy_cores` counts all processes but those at nice 19: work that stands aside takes no room. `now.load_cores` (optional) is what work outside the
   pool would use if it could, in processors, and may exceed the machine's.
 
+Each attempt has a directory of its own, short enough for a socket's path, in its environment as `DEVCLOUD_RUNTIME` and `TMPDIR`, removed at its end: a
+daemon that programs find again by a fixed path of the user would otherwise be shared between two jobs and end with the first. A repository points such a path there with
+`[env]` in `devenv/pool.toml`, whose values may use `$DEVCLOUD_RUNTIME`, `$DEVCLOUD_CORES`, `$DEVCLOUD_GB`, `$DEVCLOUD_GPU` and `$HOME`. A workspace holds the bytes of the Mac's
+disk: no conversion of `.gitattributes` applies.
+
 A repository's `devenv/pool.toml` (optional): `wrap` (a command prefix the shell line runs under), `prepare` (a command run in a workspace before the
 job when one of `prepare_on`'s files changed), `outputs` (kept from every job). The job's environment has `DEVCLOUD_JOB`,
 `DEVCLOUD_CORES`, `DEVCLOUD_GB`, and the same number as `CMAKE_BUILD_PARALLEL_LEVEL`, `CARGO_BUILD_JOBS` and `PYTEST_XDIST_AUTO_NUM_WORKERS`,
