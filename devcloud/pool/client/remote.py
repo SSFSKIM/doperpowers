@@ -73,7 +73,27 @@ def configure():
     os.replace(aside, config_path)
 
 
-if order["do"] == "place":
+def remove():
+    """The services, then the directory. Not where another pool's runner has taken this one's place."""
+    config = held()
+    if not os.path.isdir(base):
+        return {"said": "nothing of the pool is there"}
+    if config and (config.get("name"), config.get("coordinator")) != (order["name"], order["coordinator"]):
+        end(f"{base} belongs to {config.get('name')} of {config.get('coordinator')} now")
+    said = program("pool.runner", "uninstall").strip() if config and os.path.isdir(app) else "no runner was installed"
+    for place, names, _ in os.walk(base):       # what a job made read-only
+        for name in names:
+            path = os.path.join(place, name)
+            if not os.path.islink(path):
+                os.chmod(path, 0o700)
+    os.chdir("/")
+    shutil.rmtree(base)
+    return {"said": said}
+
+
+if order["do"] == "remove":
+    answer = remove()
+elif order["do"] == "place":
     answer = place()
 elif order["do"] == "runner":
     configure()

@@ -17,7 +17,7 @@ import tarfile
 import time
 
 from .. import wire
-from .common import REFUSED, UNREACHABLE, ClientError, settings, settings_path
+from .common import REFUSED, UNREACHABLE, ClientError, seconds, settings, settings_path
 from .link import Link
 from .run import say, shell_line
 from .show import listed, one, permissions, projects
@@ -124,6 +124,24 @@ def add(link, args):
     raise ClientError(UNREACHABLE, f"the runner is installed on {args.name}, but no report of it came within {args.wait} s. Look at "
                                    f"it with: devcloud ssh {args.name} -- 'systemctl --user status \"devcloud*\"'. If its token "
                                    "was refused, run the same command with --renew")
+
+
+def remove(link, args):
+    """Nothing of the pool stays on the machine: its results that nobody fetched go too. Its jobs' record stays."""
+    until = time.monotonic() + seconds(args.wait) if args.wait != "0s" else 0
+    machine = one(listed(link), args.machine)
+    if machine.get("state") != "out":
+        link.call("POST", f"/v1/machines/{args.machine}", {"state": "out"})
+    while open_jobs := [*(machine.get("running") or []), *(machine.get("granted") or [])]:
+        if time.monotonic() > until:
+            raise ClientError(REFUSED, f"{args.machine} takes nothing new now, and still has job{'s' * (len(open_jobs) > 1)} "
+                                       f"{', '.join(map(str, open_jobs))}. Run this again when that is over, or with --wait 1h")
+        time.sleep(3)
+        machine = one(listed(link), args.machine)
+    if not machine.get("ssh"):
+        raise ClientError(REFUSED, f"{args.machine} is out, but the pool has no ssh address for it to clear it")
+    say(order(machine["ssh"], {"do": "remove", "dir": RUNNER_DIR, "name": args.machine, "coordinator": link.url}, timeout=600)["said"])
+    print(f"{args.machine} is out of the pool")
 
 
 def coordinator(args):

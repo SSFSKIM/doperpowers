@@ -118,6 +118,9 @@ def parser():
     p.add_argument("--renew", action="store_true", help="give it a new token")
     p.add_argument("--replace", action="store_true", help="put it in the place of the machine of that name, which is gone for good")
     p.add_argument("--wait", type=int, default=60, help="seconds to wait for its first report")
+    p = verb("remove", "take a machine out of the pool and everything of the pool off it")
+    p.add_argument("machine")
+    p.add_argument("--wait", metavar="DURATION", default="0s", help="for what runs there to end")
     p = verb("pool", "set up the coordinator and this Mac to use it, or copy its record here",
              usage="devcloud pool coordinator <ssh-target> [--listen ADDRESS:PORT] | devcloud pool backup [--install]")
     p.add_argument("action", choices=("coordinator", "backup"))
@@ -166,6 +169,9 @@ def serve(link, args, command):
     if args.verb == "add":
         from .install import add
         return add(link, args)
+    if args.verb == "remove":
+        from .install import remove
+        return remove(link, args)
     if args.verb == "ssh":
         from .install import shell
         return shell(link, args.machine, command)

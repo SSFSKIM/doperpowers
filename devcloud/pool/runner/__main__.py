@@ -8,19 +8,19 @@ import signal
 import sys
 
 from . import launch
-from .install import install
+from .install import install, uninstall
 from .loop import Runner
 
 
 def main():
     p = argparse.ArgumentParser(prog="python3 -m pool.runner", description=__doc__.split("\n")[0])
-    p.add_argument("what", nargs="?", choices=["run", "install"], default="run")
+    p.add_argument("what", nargs="?", choices=["run", "install", "uninstall"], default="run")
     p.add_argument("--config", default=str(launch.APP.parent / "config.json"))
     a = p.parse_args()
     if not os.path.exists(a.config):
         sys.exit(f"no config at {a.config}")
-    if a.what == "install":
-        status, said = install(a.config)
+    if a.what != "run":
+        status, said = (install if a.what == "install" else uninstall)(a.config)
         print(said)
         return status
     os.umask(0o022)

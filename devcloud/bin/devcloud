@@ -14,7 +14,7 @@ here="$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)" || exit 1
 # another version and a shim answers by folder: those are always tried.
 started=
 case ${1-} in
-  run | ps | logs | get | cancel | top | machines | ssh | first | add | pool)
+  run | ps | logs | get | cancel | top | machines | ssh | first | add | remove | pool)
     [ -z "${XDG_CACHE_HOME:-}${HOME:-}" ] || started="${XDG_CACHE_HOME:-$HOME/.cache}/devcloud/python" ;;
 esac
 shopt -s execfail

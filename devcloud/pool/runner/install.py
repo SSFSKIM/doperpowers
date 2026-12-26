@@ -99,6 +99,29 @@ def install(config_path):
     return 0, "; ".join([f"the runner of {config.get('name')} runs as {RUNNER}", *notes])
 
 
+def uninstall(config_path):
+    """Takes back what `install` did outside this directory, for a machine that has no job left. Lingering stays on: whether
+    somebody else needs it by now cannot be told."""
+    config_path, notes = pathlib.Path(config_path).resolve(), []
+    if launch.has_systemd():
+        for name in (RUNNER, LOCK):
+            if (WHERE / name).exists():
+                tell(["systemctl", "--user", "disable", "--now", name])
+                (WHERE / name).unlink()
+        tell(["systemctl", "--user", "daemon-reload"])
+        path, text = DELEGATION
+        if pathlib.Path(path).exists() and pathlib.Path(path).read_text() == text and tell(
+                ["sudo", "-n", "sh", "-c", f"rm {path} && systemctl daemon-reload"]).returncode:
+            notes.append(f"{path} is still there: it needs root")
+    stop_plain(config_path)
+    until = time.monotonic() + 20
+    while record.locked(config_path.parent / "store/lock"):
+        if time.monotonic() > until:
+            return 1, "the runner does not end"
+        time.sleep(0.1)
+    return 0, "; ".join(["the runner is gone", *notes])
+
+
 def remove(names, config_path):
     for name in names:
         if name == LOCK and record.locked(config_path.parent / "holding"):

@@ -112,6 +112,28 @@ class InstallTest(ClientBase):
         self.assertEqual(self.client("add", "dev@blue.example", "--name", "blue")[0], 0)
         self.assertEqual(json.loads(config.read_text())["token"], "runner-token")
 
+    def test_a_machine_given_back(self):
+        self.client("add", "dev@blue.example", "--name", "blue", "--projects", "a/b")
+        blue, config = self.pool.machines["blue"], self.base / "config.json"
+        blue["running"] = [7]
+        code, _, err = self.client("remove", "blue")
+        self.assertEqual((code, blue["state"], config.exists()), (240, "out", True))
+        self.assertIn("still has job 7", err)
+        blue["running"] = []
+        mine = config.read_text()
+        config.write_text(json.dumps({**json.loads(mine), "coordinator": "http://elsewhere:1"}))
+        self.assertIn("belongs to blue of http://elsewhere:1", self.client("remove", "blue")[2])
+        config.write_text(mine)
+        (self.base / "ws/a").mkdir(parents=True)
+        (self.base / "ws/a").chmod(0o500)
+        code, out, err = self.client("remove", "blue")
+        self.assertEqual((code, out, self.base.exists()), (0, "blue is out of the pool\n", False), err)
+        self.assertEqual(self.client("remove", "blue")[0], 0)
+        self.assertIn("blue", self.client("machines")[1])
+        blue["heard"] = time.time() - 3600
+        self.assertNotIn("blue", self.client("machines")[1] + self.client("top")[1])
+        self.assertIn("blue", self.client("machines", "blue")[1])
+
     def test_a_name_is_not_taken_over_by_another_machine(self):
         asked = self.pool.machines["blue"] = {"name": "blue", "state": "open", "ssh": "dev@blue.example", "projects": "all",
                                               "heard": time.time() - 3600}
