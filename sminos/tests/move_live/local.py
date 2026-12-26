@@ -108,6 +108,10 @@ def init():
     for d in [os.path.join(ROOT, "w")] + [os.path.join(ROOT, "w", n) for n in ("app", "side")]:
         state.setdefault("projects", {}).setdefault(d, {})["hasTrustDialogAccepted"] = True
     C.write(os.path.join(cfg, ".claude.json"), state)
+    # The config dir is named, so that the engine keeps its hands off the person's keychain item; what looks for the
+    # file where it is without a named one finds it too.
+    if not os.path.lexists(os.path.join(ROOT, "h", ".claude.json")):
+        os.symlink(os.path.join(cfg, ".claude.json"), os.path.join(ROOT, "h", ".claude.json"))
     settings = C.read(os.path.join(cfg, "settings.json"), {})
     settings.update({
         "prependPlugins": ["sminos@doperpowers"], "enableWorkflows": True, "skipWorkflowUsageWarning": True,
