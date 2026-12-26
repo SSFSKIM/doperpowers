@@ -104,8 +104,22 @@ describe("the sheet serves, the call is in today's form", () => {
   test("its row is the sheet's: a line a question, whichever form the stored input has; its result block stands aside", async () => {
     const { h } = await onSheet()
     const drawn = await h.render('ToolUse', row({ questions: [PORT, PARTS] }, 'Added q1, q2.\nThis session…'))
-    expect(linesOf(drawn)).toEqual(['  ⎿  ', 'q1 Port — Which port?', 'q2 Parts — Which parts?'])
+    expect(linesOf(drawn)).toEqual(['⏺ ', 'Asked 2 questions', '  ⎿  ', 'q1 Port — Which port?', 'q2 Parts — Which parts?'])
     expect(linesOf(await h.render('ToolResult', { tool: SHEET_TOOL, tool_use_id: 'toolu_1', output: 'Added q1, q2.', isErrored: false }))).toEqual([])
+  })
+})
+
+describe("a call of today's form refused or cut", () => {
+  test("its row names what it asked, not its raw input, over the engine's own result; ctrl+o is the engine's", async () => {
+    const h = await onToday()
+    const input = { questions: [PORT, PARTS] }
+    const asked = ['  ⎿  ', 'Port — Which port?', 'Parts — Which parts?']
+    const refused = { isErrored: true, output: 'InputValidationError: …' }
+    expect(linesOf(await h.render('ToolUse', { ...row(input, undefined), ...refused }))).toEqual(['⏺ ', 'Claude could not ask', ...asked])
+    expect(linesOf(await h.render('ToolUse', { ...row(input, undefined), isInterrupted: true }))).toEqual(['⏺ ', "Claude's questions, interrupted", ...asked])
+    expect(linesOf(await h.render('ToolUse', { ...row({ questions: [], withdraw: ['q1'] }, undefined), ...refused }))).toEqual(['⏺ ', 'Claude could not ask'])
+    expect(await h.render('ToolUse', { ...row(input, undefined), ...refused, isExpanded: true })).toBe('beneath')
+    expect(await h.render('ToolResult', { tool: SHEET_TOOL, tool_use_id: 'toolu_1', ...refused })).toBe('beneath')
   })
 })
 
@@ -157,6 +171,9 @@ describe("today's tool serves, the call is in the sheet's form", () => {
     for (const named of ['entry 1, it has no options', 'entry 3, it is asked twice', 'entry 4, it has 5 options', 'entry 9, a call asks at most 4 questions here', 'the HTML preview of "A" (entry 2)', 'q3 and q4 stand as they were']) {
       expect(result).toContain(named)
     }
+    // Its row in a process that does not know the ask (a resume's): the questions it asked, none it refused.
+    const drawn = linesOf(await h.render('ToolUse', row({ ask: [{ question: 'In words?' }, { question: 'One?', options: two }], withdraw: ['q4'] }, result, 'toolu_unknown')))
+    expect(drawn).toEqual(['⏺ ', 'Claude asked', '  ⎿  ', 'Question — One?'])
   })
 
   test('a call that only revises or withdraws, or whose questions all cannot be asked, asks nothing and says so', async () => {

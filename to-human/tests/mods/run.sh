@@ -8,7 +8,7 @@
 # file but code): the declaration a client reads against the view's gate, and
 # the table of which run a fold line reads, through labelOf, under its digest;
 # and every envelope of the question sheet's published set, as the view reads
-# a sheet answer.
+# a sheet answer; and what SpawnThread answers, as the report names a thread.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -18,3 +18,4 @@ bun "$root/tests/mods/session-places.ts"
 bun "$root/tests/mods/maws-surface.ts"
 bun "$root/tests/mods/fold-label-cases.ts"
 bun "$root/tests/mods/sheet-envelopes.ts"
+bun "$root/tests/mods/spawn-outcomes.ts"

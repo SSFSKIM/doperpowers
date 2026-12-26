@@ -1,5 +1,6 @@
 import type { ApiContentBlock, EngineInterface, On, PluginRenderInput, PromptOrigin, RenderElement, RenderInput, SessionAppendInput, Timer } from 'claude-code'
 
+import { registerCompacted } from './compacted'
 import { registerEdits } from './edits'
 import { labelOf, registerFolds } from './folds'
 import { BYTES_MAX, blockImages } from './images'
@@ -7,6 +8,7 @@ import { ALL_KEY, CANCEL_KEY, NEXT_KEY, READ_KEY, REPLY_KEY, entryOf, newInbox, 
 import type { Inbox } from './inbox'
 import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED, RELAYED_COMPONENT, REPLY_COMPONENT, blockOf, isMadeUp, readMessage, readRelayed, readReply, relayedRow, rowKey } from './message'
 import type { RelayedData } from './message'
+import { SPAWN_THREAD, registerSpawned } from './spawned'
 
 /**
  * The ask mod's tool, the model's one way to ask the human in an interactive
@@ -988,11 +990,13 @@ function control<E extends RenderInput>(
 export const isSpawn = (tool: string) => tool === 'Agent' || tool === 'Workflow'
 
 /**
- * Questions (the built-in's and the ask mod's), agent spawns and the message
- * tool's messages stay in the report; other messaging (an agent's
- * `SendMessage`) is working record.
+ * Questions (the built-in's and the ask mod's), what the session started (an
+ * agent, a workflow, a thread) and the message tool's messages stay in the
+ * report; other messaging (an agent's `SendMessage`) is working record. A
+ * message or a thread that did not go out is too (`isUnsent`).
  */
-export const isRead = (tool: string) => tool === 'AskUserQuestion' || ASK_TOOLS.includes(tool) || isSpawn(tool) || tool === MESSAGE_TOOL
+export const isRead = (tool: string) =>
+  tool === 'AskUserQuestion' || ASK_TOOLS.includes(tool) || isSpawn(tool) || tool === SPAWN_THREAD || tool === MESSAGE_TOOL
 
 /**
  * Whether an appended row is an API error: one the engine writes in place of
@@ -1009,9 +1013,13 @@ export function isApiError(origin: SessionAppendInput['origin'], message: { cont
   return text !== '' && text !== 'No response requested.'
 }
 
-/** A message tool call that sent nothing: refused, errored, or cut by an abort. */
+/**
+ * A message that was not sent, or a thread that was not started: refused,
+ * errored, or cut by an abort. A thread whose launch fails after its call
+ * returned is told of by sminos' message, which stays in the report (`failureOf`).
+ */
 const isUnsent = (props: { tool: string; isErrored: boolean; isInterrupted?: boolean }) =>
-  props.tool === MESSAGE_TOOL && (props.isErrored || props.isInterrupted === true)
+  (props.tool === MESSAGE_TOOL || props.tool === SPAWN_THREAD) && (props.isErrored || props.isInterrupted === true)
 
 /** A row's `onScreen`: the units of it the window shows, `null` while it is out of the window. */
 type Shown = { first: number; last: number; of: number } | null
@@ -1167,6 +1175,8 @@ export type View = {
    * asks for the button again (`see`).
    */
   endOf: Map<string, string>
+  /** The calls a line for a run of spawns names (spawned.tsx): a row that lands beside one can move where its run ends (`see`). */
+  spawned: Set<string>
 }
 
 export const newView = (isFolding: () => boolean): View => {
@@ -1196,6 +1206,7 @@ export const newView = (isFolding: () => boolean): View => {
     isPastWait: false,
     isFolding,
     endOf: new Map(),
+    spawned: new Set(),
   }
 }
 
@@ -1848,8 +1859,10 @@ function dropRow(view: View, id: string): boolean {
  * its run, can change what that neighbour draws (whether it opens its run and
  * draws `› working record`, whether it ends an unfolded one and draws
  * `‹ fold to report`), and the neighbour's drawing is cached as it was: the
- * rows are asked for again. So is a turn's closing line, which reads the row
- * before it, when a row lands among those already drawn while a run is open.
+ * rows are asked for again. So they are when a row lands beside a spawn
+ * (`View.spawned`), where the run its line names can grow or end; and so is a
+ * turn's closing line, which reads the row before it, when a row lands among
+ * those already drawn while a run is open.
  */
 function see($: EngineInterface, view: View, requestId: string, kind: RowKind) {
   adopt(view, requestId)
@@ -1870,10 +1883,11 @@ function see($: EngineInterface, view: View, requestId: string, kind: RowKind) {
   }
   rowOf.set(requestId, kind)
   const isAmong = known === undefined && at < order.length - 1 && view.unfolded.size > 0
+  const isBesideSpawn = known === undefined && neighbours.some((id) => id !== undefined && view.spawned.has(id))
   const start = inRun(kind) ? runStart(order, rowOf, requestId) : undefined
   const read = start === undefined ? undefined : view.endOf.get(start)
   const isEndMoved = read !== undefined && read !== runEnd(order, rowOf, start as string)
-  if (view.isFolding() && (isAmong || isEndMoved || neighbours.some((id, i) => shapeOf(view, id) !== shapes[i]))) {
+  if (view.isFolding() && (isAmong || isEndMoved || isBesideSpawn || neighbours.some((id, i) => shapeOf(view, id) !== shapes[i]))) {
     $.ui.invalidate('ui.render')
   }
 }
@@ -2693,8 +2707,8 @@ export function registerToHuman(on: On) {
   // The row drawn before each TurnDuration whose place was not yet known.
   const before = new Map<string, string | undefined>()
 
-  // The message tool's calls that sent nothing (refused, errored, cut by an
-  // abort), by their ids: their rows, the call's and its result's, stand in
+  // The message tool's calls that sent nothing, and SpawnThread's that started
+  // nothing (refused, errored, cut by an abort), by their ids: their rows, the call's and its result's, stand in
   // the working record as the engine draws them. The result row cannot say
   // it was cut, so it reads what its call's row said.
   const unsent = new Set<string>()
@@ -3071,7 +3085,7 @@ export function registerToHuman(on: On) {
 
   // A tool call is working record too, and stands in the run it falls in,
   // except a standalone call the person reads: the question dialog's, whose
-  // row is the answer they gave, an agent spawn, and a message sent through
+  // row is the answer they gave, what the session spawned, and a message sent through
   // the tool. Each breaks the run as a marked message does. A standalone call's
   // result is a row of its own beneath it once the call resolves, so until
   // then (no output, and no abort, which leaves one) the call's row is the
@@ -3453,10 +3467,16 @@ export function registerToHuman(on: On) {
   // wherever the view hands a row on to be drawn as the engine would.
   registerEdits(on, view, () => hasSeenMark)
 
+  // The summary lines of the subagents and threads the session started, in the report alone.
+  registerSpawned(on, view)
+
   // The run tracker, which follows the rows as they are kept and publishes
   // what each fold's button reads (`foldLabel`).
   registerFolds(on, view, () => hasSeenMark)
 
   // The inbox: which messages the person has read, and their replies to subagents.
   registerInbox(on, view, inbox, setting)
+
+  // A compaction's one line, in place of what `/compact` prints.
+  registerCompacted(on, () => hasSeenMark)
 }
