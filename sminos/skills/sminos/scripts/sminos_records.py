@@ -477,14 +477,18 @@ def bind(launch, sid):
     return bound_to(launch)
 
 
-def write_pending(launch, prov):
-    """A launch's provenance, waiting for its session to claim it."""
+def write_pending(launch, prov, joins=""):
+    """A launch's provenance, waiting for its session to claim it. `joins`:
+    the project its session is placed in, whatever its folder says (a
+    scratch folder's, spawned from another machine), which the claim writes
+    as its join override."""
     if not LAUNCH_RE.fullmatch(launch):
         raise ValueError("bad launch id: %r" % (launch,))
     checked_owners(prov.get("owners"))
     policy_carried(prov)
     os.makedirs(os.path.dirname(pending_path(launch)), mode=0o700, exist_ok=True)
-    sminos._write_record(pending_path(launch), {**prov, "created": prov.get("created") or sminos.now()})
+    sminos._write_record(pending_path(launch), {**prov, "created": prov.get("created") or sminos.now(),
+                                                    **({"joins": joins} if joins else {})})
 
 
 def drop_pending(launch):
@@ -507,6 +511,13 @@ def claim(launch, sid, deadline=None):
         have = read(sid)
         if have is not None and basis(have) == "launch":
             return None
+        try:
+            with open(pending_path(launch)) as f:
+                joins = json.load(f).get("joins")
+        except (OSError, ValueError, AttributeError):
+            joins = None
+        if isinstance(joins, str) and sminos.valid_name(joins):
+            sminos.write_override(sid, joins)   # before the claim: no hook of its own resolves its project without it
         try:
             os.replace(pending_path(launch), record_path(sid))
         except FileNotFoundError:

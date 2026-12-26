@@ -188,6 +188,7 @@ second one's daemon refuses, naming the claim, until one sets
 ## The machine's policy
 
     sminos daemon policy [--read-only on|off] [--ceiling MODE|settings] [--peer-rpc on|off]
+                         [--auto-trust on|off]
 
 The owner's bound on what reaches this machine from outside it: the
 desk, the hub, other machines. With no flags it prints the policy.
@@ -202,7 +203,15 @@ loosest permission mode a session spawned from outside may run under
 enrolled machines whose owners are a subset of this machine's owners may
 run peer RPCs (`SpawnThread`, `StopThread`, remote `halt`/`retire`) here;
 turning it `off` refuses peer-machine RPCs without blocking human desk
-RPCs. The policy is read at every use, so a change holds from
+RPCs. `--auto-trust on|off` (default `on`) is whether a session spawned
+into a folder Claude Code was not told to trust has sminos tell it so:
+that exact folder, only one of an org project's, and only when it brings
+nothing Claude Code would run or apply without asking (hooks, MCP servers,
+settings, tool grants) that the project's trusted main checkout does not
+have. Each is a line in `daemon.log` and an entry in
+`daemon/auto-trust.json`; the trust itself is Claude Code's
+(`projects[<folder>].hasTrustDialogAccepted` in `~/.claude.json`), and is
+undone there. The policy is read at every use, so a change holds from
 the next delivery. A policy file that cannot be read keeps the machine
-read-only until `daemon policy` writes it again. It is the owner's
+read-only, trusting no folder, until `daemon policy` writes it again. It is the owner's
 setting: report it, and change it only when they ask.

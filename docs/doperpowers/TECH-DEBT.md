@@ -1156,3 +1156,7 @@ Accepted by the charge-name keep wording (`docs/doperpowers/specs/2026-10-20-smi
 Accepted by antigravity 0.8.2's review (Neon in code mode, `antigravity/hooks/mods/main-session.tsx`):
 
 - **A refused final message that the bridge wrote itself is not learned from.** The to-human message synthesized at `turn_done` is not in `dispatchedCalls`, so its "No such tool available" refusal never moves later ones under code mode's REPL. Only where code mode's `keepTools` leaves out the message tool; this owner's names it. T3. Trigger: a Neon reply in code mode missing from the to-human report.
+
+## sminos auto trust (2026-12-26, sminos 1.142.0)
+
+- **T3** — two spawns into one new folder at the same moment, where the one that had the folder trusted then fails to start: its take-back (`sminos_trust.trust`'s `undo`) also removes the trust the other started on. That session runs on; only a restart of it is refused. Left because it fails closed and needs a failed launch beside a good one. **Trigger:** seen once; then the launches of one folder take turns.
