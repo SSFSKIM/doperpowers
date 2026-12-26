@@ -149,7 +149,7 @@ Schema (`inputSchema`, 4 optional fields):
   - `"channels"`: declared channels with leads and rosters.
   - `"subagents"`: caller's own subagents.
   - `"self"`: caller's own identity, `@address`, project, machine, active channels, and commit attribution line.
-  - `"@<tag>"` (single string, e.g. `"@alice"`, `"@project/alias"`, `"@channel/alias"`, `"@short"`): inspects that thread (`who` status/summary/reachability) and, if it runs on this machine, appends its subagents below it.
+  - `"@<tag>"` (single string, e.g. `"@alice"`, `"@project/alias"`, `"@channel/alias"`, `"@short"`): inspects that thread (`who` status/summary/reachability) and, if it runs on this machine, appends its subagents below it. A subagent's own address (`"@<log>/<uuid>.<agentId>"`, as its row prints it) inspects its thread and lists that subagent alone, whatever its state.
   - `"<project-or-channel>"` (string or array): resolves each name/id against projects and declared channels via shared `resolve_scope_names()` (refuses ambiguous project/channel names with `EXIT_UNKNOWN` and refuses mixing projects with channels in one array with `EXIT_USAGE`).
 - `host`: `string | string[]` — filter to machine(s): `"local"` (`--here`, exact local machine) or machine name/prefix(es).
 - `include`: `'stopped' | 'all'` — `"stopped"` adds wakeable stopped threads (`--stopped`); `"all"` includes retired/ended threads, retired channels, or all finished subagents (`--all`).

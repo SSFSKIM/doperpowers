@@ -146,7 +146,8 @@ import sys
 import threading
 import time
 import uuid as uuidlib
-from http.server import BaseHTTPRequestHandler
+
+import sminos_http
 
 PROTOCOL = 1
 SOCKET_ENV = "MAWS_HOLDER_SOCKET"
@@ -712,15 +713,8 @@ class _Lines:
             return None
 
 
-class _Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
+class _Handler(sminos_http.Handler):
     server_version = "sminos-holder/%d" % PROTOCOL
-
-    def log_message(self, *_args):
-        pass
-
-    def address_string(self):
-        return "local"
 
     def _send(self, status, body):
         data = json.dumps(body).encode()
@@ -730,7 +724,6 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
-        self.close_connection = True
 
     def do_GET(self):
         self._send(404, {"ok": False, "error": "this socket serves POST /holder alone"})

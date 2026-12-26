@@ -126,7 +126,7 @@ shared log, optional lead, and machine pool.
     sminos bridge   --session <id>                        # the bridge mod's child (not for a person to run)
     sminos project  init [--name N] [--remote URL] [--hub] | show [DIR] | attach [DIR]
                    # --hub: the project syncs through the desk hub of this machine's org, never git
-    sminos daemon   run [--interval 5] | tick | install | status | owed | policy [--read-only on|off] [--ceiling M] [--peer-rpc on|off]
+    sminos daemon   run [--interval 5] | tick | install | status | owed | policy [--read-only on|off] [--ceiling M] [--peer-rpc on|off] [--auto-trust on|off] [--check-arrival on|off]
     sminos hub      show                                  # this machine's name, hub and org from its endpoint
     sminos rpc-query [--created T] -- <opId>              # diagnostic read of the daemon's RPC ledger
     sminos sync     [<thread>] [--all]                    # reconcile status from the harness
@@ -8967,12 +8967,13 @@ def _owed_kept(events, to, session, record):
 
 
 def delivery_addressees(project, events):
-    """addressees with the local obligations transferred to jobs. The
+    """addressees with the local obligations transferred to jobs, and those a
+    session never received (sminos_arrival), each a carried position. The
     projection selects these by their original offsets (Delivery.owed);
     the CLI uses the original addressee's share of the same merged log."""
     to = addressees(events)
     extra = {}
-    for sid in _lineage_index(events)[0]:
+    for sid in {*_lineage_index(events)[0], *sibling_module("sminos_arrival").sessions()}:
         record = delivered_load(project, sid)
         moved = carried_entries(record)
         if not moved:
@@ -8985,7 +8986,7 @@ def delivery_addressees(project, events):
                 extra[sid] = _owed(log_read(project), sid, record)
             continue
         mine = list(to.get(sid, ()))
-        for source in set(moved.values()):
+        for source in set(moved.values()) - {sid}:   # one owed again under its own address is there already
             mine.extend(e for e in to.get(source, ()) if moved.get((e["writer"], e["seq"])) == source)
         extra[sid] = _owed(sorted(mine, key=lambda e: (e["writer"], e["seq"])), sid, record)
     return collections.ChainMap(extra, to) if extra else to
@@ -9612,7 +9613,10 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
                         else:
                             outcome = holder_push(project, member, session, e, record=record,
                                                   words=gate.words(e) if gate is not None else None,
-                                                  retry=owed is not None, due=due, **_kw(o))
+                                                  retry=owed is not None, due=due, **_kw(o),
+                                                  **({"last": sibling_module("sminos_arrival").none_wakes(
+                                                      session, project.id, queue[i + 1:])}
+                                                     if isinstance(e, CarriedEvent) else {}))
                             if o is not None and outcome == outcomes.REFUSED_REVOKED:
                                 # Its signer found revoked after a wake's launch (wake_member): marked, as the
                                 # check before a push marks it, and nothing handed over.
@@ -9793,7 +9797,7 @@ def retired_for_push(project, session, e):
         last.get("reason") == "moved" and e.get(SPAWN_MARK) and writer_session(e["writer"]) == session)
 
 
-def holder_push(project, member, session, e, *, record, words=None, retry=False, due=False, owing=None):
+def holder_push(project, member, session, e, *, record, words=None, retry=False, due=False, owing=None, last=True):
     """push_event behind the receipt boundary: to a live process recorded
     `gate`, the event goes to its inbox with a receipt prepared first, and
     is HOLDER_AWAITING; a live process with no record is recorded `legacy`
@@ -9806,7 +9810,9 @@ def holder_push(project, member, session, e, *, record, words=None, retry=False,
     `status` written for the push; a wake that does not make it live is
     the wake's outcome. `words` as push_event. `retry`: a held receipt
     holder_owed found due, its policy checked — carried on under its id.
-    `due` as deliver_next's. The caller holds the session's delivery lock.
+    `due` as deliver_next's. A message sent again (sminos_arrival) wakes no
+    thread by itself, only where a new one of its writer's that may
+    follows it (`last` False). The caller holds the session's delivery lock.
     With `owing` (a channel's log) the last check (sminos_channels.
     still_owed) is made first, for this event, again by the wake around
     its launch, and again under the receipts' lock, reading what the check
@@ -9830,6 +9836,9 @@ def holder_push(project, member, session, e, *, record, words=None, retry=False,
     home = project if owing is None else owing.project
     peer = peer_for_session(session)
     locks = None
+    if peer is None and last and isinstance(e, CarriedEvent) and sibling_module("sminos_arrival").waits(
+            session, project.id, e):
+        return "held:the session lost it and runs in no process now; it is sent again when one does"
     if peer is None and not e.get("wake"):
         # A retry wakes too: a receipt whose process is gone is pushed to the one the wake starts (holder_owed).
         got, locks = wake_member(project, member, session, e, words, due, **_kw(owing))
@@ -10313,7 +10322,8 @@ def _first_owed_in(session, writer, log, record, project):
 
 def _verdict_choice(project, member, event, owing, log, locks):
     """A word applies only to the writer's first owed event, unchanged,
-    on the same locked selection as an ordinary delivery."""
+    on the same locked selection as an ordinary delivery. With them, whether
+    nothing after it is one a wake is made for (holder_push's `last`)."""
     got = _delivery_choice(project, member, owing, log, locks)
     if got is None or moving_to(owing.session if owing else member.session):
         return None
@@ -10321,7 +10331,9 @@ def _verdict_choice(project, member, event, owing, log, locks):
     e = next((e for e in chosen if e["writer"] == event["writer"]), None)
     if e is None or e["seq"] != event["seq"] or event_hash(e) != event_hash(event):
         return None
-    return record, e
+    session = owing.session if owing else member.session
+    return record, e, not isinstance(e, CarriedEvent) or sibling_module("sminos_arrival").none_wakes(
+        session, project.id, [x for x in chosen if x["writer"] == e["writer"] and x is not e])
 
 
 def deliver_verdict(project, member, event, verdict, owing=None, word=None, log=None):
@@ -10367,7 +10379,7 @@ def deliver_verdict(project, member, event, verdict, owing=None, word=None, log=
             got = _verdict_choice(project, member, event, o, log, locks)
             if got is None:
                 return None
-            record, e = got
+            record, e, last = got
             outside = policy.outside_origin(e) if o is None else not channels_module().appended_here(project, e)
             noted = _delivery(record, position(e)).get("pushed")
             if o is not None and not channels_module().still_owed(o, e, reach=word is not None):
@@ -10404,7 +10416,7 @@ def deliver_verdict(project, member, event, verdict, owing=None, word=None, log=
                     outcome = "recorded" if e.get("wake") else hold_outcome(hold)
                 else:
                     outcome = holder_push(project, member, session, e, record=record, words=verdict == "words",
-                                          retry=owed is not None, **_kw(o))
+                                          retry=owed is not None, last=last, **_kw(o))
                     if o is not None and outcome == outcomes.REFUSED_REVOKED:
                         holder_module().settled(project.id, session, e, **_th(o))
                         return outcome
@@ -11048,7 +11060,7 @@ def deliver_reach(project, member, event, verdict, reason=None, owing=None, word
             got = _verdict_choice(project, member, event, o, log, locks)
             if got is None:
                 return None
-            record, e = got
+            record, e, last = got
             outside = policy.outside_origin(e) if o is None else not channels_module().appended_here(project, e)
             noted = _delivery(record, position(e)).get("pushed")
             if o is not None and not channels_module().still_owed(o, e, reach=word is not None):
@@ -11087,7 +11099,7 @@ def deliver_reach(project, member, event, verdict, reason=None, owing=None, word
                 else:
                     with reach_permit(project, session, e):
                         outcome = holder_push(project, member, session, e, record=record, words=gate.words(e),
-                                              retry=owed is not None, **_kw(o))
+                                              retry=owed is not None, last=last, **_kw(o))
                     if o is not None and outcome == outcomes.REFUSED_REVOKED:
                         holder_module().settled(project.id, session, e, **_th(o))
                         return outcome
@@ -11151,7 +11163,8 @@ def push_event(project, member, session, e, words=None, owing=None, looked=None)
     verdict = {} if words is None else {"words": words}   # a machine not cut over calls as it always has
     frame = frame_of(project, e, words=words)
     if isinstance(e, CarriedEvent):
-        frame += "\n\n[sminos] Forwarded after a background move; possibly repeated."
+        frame += "\n\n%s" % (sibling_module("sminos_arrival").copy_note(session, project.id, e)
+                             or "[sminos] Forwarded after a background move; possibly repeated.")
     outcome = push_member(member, frame, not e.get("wake"),
                           session=session, event=e, project=project, **verdict, **_th(owing),
                           **({} if looked is None else {"looked": looked}))
@@ -15668,8 +15681,10 @@ DERIVE_WHY_MAX = 200
 NAMING_ASK = ("On a second line, name the session after that work: `name: ` followed by 2 to 4 lowercase "
               "English words joined by hyphens, specific enough that another session reading only the name knows "
               "what this one works on. Leave out the project's name, which is shown beside it.")
-NAMING_KEEP = (" Its current name is `%s`: answer with it unchanged unless it no longer fits the work, as "
-               "for the line. A better wording is no reason: a name that changes is a session others lose track of.")
+NAMING_KEEP = (" Its current name is `%s`: answer with it unchanged in nearly every case, since other sessions and "
+               "your human partner find this session by it. Give a new name only when the work has shifted so far that "
+               "this name would point them to different work. A next phase of the same work, a wider or narrower scope, "
+               "or a better wording is no reason.")
 NAMING_TAKEN = " Taken by other sessions: %s."
 CHARGE_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+){1,3}")
 CHARGE_NAME_MAX = 48
@@ -18103,7 +18118,9 @@ def send_frame(path, text, sender="", reply_to="", project="", reply_agent=""):
     harness delivers it as a
     peer message ("Another Claude session sent a message"), never as its
     user's words. Callers also put identity in the text's first line.
-    Raises SendFailed(phase) — see the class.
+    Raises SendFailed(phase) — see the class. Whether the engine closed the
+    connection within the wait: it has then queued the message or dropped it
+    (sminos_arrival tells which), and says neither here.
     """
     frame = {"type": "user", "message": {"role": "user", "content": peer_envelope(
         text, sender, reply_to, project, reply_agent)}}
@@ -18123,8 +18140,9 @@ def send_frame(path, text, sender="", reply_to="", project="", reply_agent=""):
             # The engine's inbox writes nothing back (tests/inbox_standin.py):
             # this returns at its close, which follows our end, or at the timeout.
             s.recv(4096)
+            return True
         except OSError:
-            pass
+            return False
     finally:
         s.close()
 
@@ -19646,7 +19664,8 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
 
     Prints the frozen `seat spawned: <group>/<alias>  [<short> / <uuid>]  status=...` banner
     (parsed by MAWS deployment scripts and sminos_rpc.py) and returns its dict."""
-    project = seat_project({"cwd": cwd, "group": group})
+    placed_in = (asked or {}).get("project")   # a scratch folder's thread, filed in its spawner's project
+    project = placed_in or seat_project({"cwd": cwd, "group": group})
     if project is None:   # its repository is in a protected folder this process may not read (read_refused)
         die("spawn: the project of %s is not read from here: its repository is in a folder macOS asks the person "
             "about; run sminos spawn from inside that folder" % cwd, EXIT_USAGE)
@@ -19711,13 +19730,19 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
         launch_id = records.new_launch()
         merged = launch_settings(settings, launch_id)
         records.write_pending(launch_id, spawn_provenance(settings, merged, terminal=asked is not None,
-                                                          spawner=(asked or {}).get("by")))
+                                                          spawner=(asked or {}).get("by")),
+                              joins=placed_in.id if placed_in else "")
         if track is not None:
             track["launching"] = True
-        short, banner = run_claude_bg(claude_args(alias, model, merged, effort, engine_worktree,
-                                                  permission_mode, agent=agent) + [task_text], launch_cwd, settings)
+        argv = claude_args(alias, model, merged, effort, engine_worktree, permission_mode, agent=agent) + [task_text]
+        short, banner = run_claude_bg(argv, launch_cwd, settings)
+        untrusted = ""
+        if not short and refused_untrusted(banner):
+            launch_cwd, short, banner, untrusted = trusted_launch(argv, launch_cwd, settings, project,
+                                                                  scratch=placed_in is not None)
         if not short:
-            records.drop_pending(launch_id)
+            if not (isinstance(banner, LaunchOutput) and banner.unanswered()):
+                records.drop_pending(launch_id)   # else a session may be starting, whose claim it still is (sweep_pending)
             if isinstance(banner, NoLaunchDir):
                 die(banner, EXIT_USAGE)
             why = banner.unanswered() if asked is not None and isinstance(banner, LaunchOutput) else ""
@@ -19726,6 +19751,10 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
                 die("spawn: the launcher (claude --bg) was started here and named no job (%s): a session may have "
                     "started all the same; no outcome is reported for it, so the machine that asked says it is not "
                     "known: sminos list here shows whether one runs" % why, 1)
+            if refused_untrusted(banner):
+                die("spawn: no session was started: Claude Code on this machine (%s) has not been told to trust %s, "
+                    "and sminos did not do so itself (%s). Run `claude` in that directory there once and accept its trust prompt, "
+                    "then spawn again" % (host_name(), launch_cwd, untrusted), 1)
             sys.stderr.write("sminos: %s failed — could not parse background id from:\n%s\n" % (verb, banner))
             sys.exit(1)
         if asked is not None:
@@ -19764,6 +19793,8 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
             sys.exit(1)
         uuid, state_val, runcwd = polled
         final_cwd = runcwd or launch_cwd
+        if placed_in is not None:
+            write_override(uuid, placed_in.id)   # its own first hook did (sminos_records.claim), where one ran
         with open(os.path.join(root(), ".metalock"), "a") as _lf:
             fcntl.flock(_lf, fcntl.LOCK_EX)
             try:
@@ -19783,7 +19814,8 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
     finally:
         if wt_cm is not None:
             wt_cm.__exit__(None, None, None)
-    project = seat_project({"cwd": final_cwd, "group": group})
+    placed_seat = {"cwd": final_cwd, "group": group, **({"current": uuid} if placed_in is not None else {})}
+    project = seat_project(placed_seat)
     journaled = project is not None and not guessed(project)
     try:
         if records.bind(launch_id, uuid) == uuid:
@@ -19847,7 +19879,7 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
         if asked and asked.get("on_launch"):
             asked["on_launch"](uuid, rec_id)
         placed, carriage = channels_module().place_spawned(
-            rec_id, uuid, {"cwd": final_cwd, "group": group} if asked is not None else None,
+            rec_id, uuid, placed_seat if asked is not None else None,
             placing["channels"], placing["org"])
     wt = ("  worktree=%s (branch worktree-%s)" % (final_cwd, wt_safe)) if worktree else ""
     placed_warnings = []
@@ -19867,6 +19899,45 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
     return {"verb": verb, "group": group, "alias": alias, "short": short, "seat": rec_id, "session": uuid,
             "status": status, "cwd": final_cwd, "project": project, "channels": placed,
             "carriage": carriage}
+
+
+NOT_TRUSTED = "Workspace not trusted"   # Claude Code's words for a folder it was not told to trust
+
+
+def refused_untrusted(banner):
+    """Whether a launch (run_claude_bg's output) was refused because the
+    folder is not trusted: the launcher's own words and its exit above 0. One
+    stopped at its bound carries its whole command, the task's words too, and
+    may have started a session."""
+    return NOT_TRUSTED in banner and (getattr(banner, "status", None) or 0) > 0
+
+
+def trusted_launch(argv, cwd, settings, project, scratch=False):
+    """The launch `argv` made again in `cwd`, which Claude Code refused as
+    not trusted, once it was told to trust it (sminos_trust.trust: the
+    owner's rule and its limits). (cwd, short, banner, why): the folder's
+    real path, run_claude_bg's answer, and why sminos did not trust it ("":
+    it did). The trust is taken back where no session was started."""
+    trust = sibling_module("sminos_trust")
+    try:
+        real, undo = trust.trust(cwd, project, launch_env(settings), scratch=scratch)
+    except (trust.Refused, OSError, LockBusy) as e:
+        return cwd, "", LaunchOutput(NOT_TRUSTED, status=1), str(e)
+    short, banner = "", LaunchOutput("")
+    try:
+        for pause in (0, 2):   # a process holding the config from before the write reads it again within a second
+            time.sleep(pause)
+            short, banner = run_claude_bg(argv, real, settings)
+            if short or not refused_untrusted(banner):
+                break
+    finally:
+        if not short and not banner.unanswered():   # an unanswered launch may have a session running there
+            try:
+                undo()
+            except (trust.Refused, OSError, LockBusy) as e:
+                warn("Claude Code was told to trust %s, no session was started there, and that trust could not be "
+                     "taken back: %s" % (real, e))
+    return real, short, banner, "it was told to, and Claude Code still did not start there"
 
 
 def spawn_provenance(settings, merged, terminal=False, spawner=None):
@@ -19988,7 +20059,7 @@ def spawn_here(a, asked=None, track=None, thread=None):
                     "or spawn under another alias" % (group, alias, live, addr), EXIT_UNKNOWN)
             die("a retired record for %s/%s still exists (%s) — choose another alias, or run "
                 "`sminos remove %s/%s` first" % (group, alias, live, group, alias), EXIT_UNKNOWN)
-        project = seat_project({"cwd": cwd, "group": group})
+        project = (asked or {}).get("project") or seat_project({"cwd": cwd, "group": group})
         held = next((m for m in (members(project) if project is not None else [])
                      if m.alias == alias and (m.opened == "human" or m.local and opened_by_human(m.session))),
                     None)
@@ -26093,6 +26164,10 @@ def cmd_bridge(a):
     bridge_module().cmd_bridge(a)
 
 
+def cmd_bridge_work(a):
+    bridge_module().cmd_bridge_work(a)
+
+
 def cmd_watch(a):
     bridge_module().cmd_watch(a)
 
@@ -26151,7 +26226,7 @@ def tick(project):
 def cmd_daemon(a):
     if not a.op:
         die("usage: sminos daemon run [--interval N] | tick | install | status | owed | policy [--read-only on|off] "
-            "[--ceiling MODE|settings] [--peer-rpc on|off] | profile [--seconds S] [--of uplink|run]")
+            "[--ceiling MODE|settings] [--peer-rpc on|off] [--auto-trust on|off] [--check-arrival on|off] | profile [--seconds S] [--of uplink|run]")
     daemon_module().cmd_daemon(a)
 
 
@@ -26367,7 +26442,7 @@ def build_parser():
     sub = p.add_subparsers(dest="cmd")
     # Hidden compatibility verb: `send` stays parseable for MAWS's `send --session <uuid>` and `codex:` only,
     # omitted from public subcommand choices, usage, and help.
-    sub.choices = sub._name_parser_map = _PublicChoices(("send", "thread-worker", "thread-ack", "registry", "env", "stop-thread"))
+    sub.choices = sub._name_parser_map = _PublicChoices(("send", "thread-worker", "thread-ack", "registry", "env", "stop-thread", "left-behind"))
 
     sp = sub.add_parser("spawn", add_help=False)
     sp.__class__ = _SpawnParser
@@ -26499,6 +26574,8 @@ def build_parser():
     dp.add_argument("--read-only", dest="read_only", choices=("on", "off"), default=None)
     dp.add_argument("--ceiling", default=None)
     dp.add_argument("--peer-rpc", dest="peer_rpc", choices=("on", "off"), default=None)
+    dp.add_argument("--auto-trust", dest="auto_trust", choices=("on", "off"), default=None)
+    dp.add_argument("--check-arrival", dest="check_arrival", choices=("on", "off"), default=None)
     dm.set_defaults(fn=cmd_daemon)
 
     # `hub` takes its words as `wake` does (no word is an option to argparse,
@@ -26553,6 +26630,9 @@ def build_parser():
     br.add_argument("--lane", default=None)   # the process's lane verdict its module holds (O12 M3)
     br.add_argument("--launch", default=None)   # the process's launch its module minted (O12 M7): `--launch=<id>`
     br.set_defaults(fn=cmd_bridge)
+    bw = sub.add_parser("bridge-work", add_help=False)   # a bridge child's, by the executor (sminos_bridge.work_done)
+    bw.add_argument("--session", default="")
+    bw.set_defaults(fn=cmd_bridge_work)
 
     # The question sheet (sminos_sheet). Given --session, a verb is dispatched ahead of the migration (main): a
     # session's own hooks and surfaces call it, and it reads no registry.
@@ -26797,6 +26877,11 @@ def build_parser():
     rg.add_argument("input")
     rg.set_defaults(fn=lambda a: sibling_module("sminos_registry").cmd_registry(a))
 
+    lb = sub.add_parser("left-behind", add_help=False)
+    lb.add_argument("op", choices=("notice", "link"))
+    lb.add_argument("agent", nargs="?")
+    lb.set_defaults(fn=lambda a: sibling_module("sminos_left_behind").cmd_left_behind(a))
+
     ev = sub.add_parser("env", add_help=False)
     ev.add_argument("--include-retired", dest="include_retired", action="store_true")
     ev.add_argument("--json", action="store_true")
@@ -26881,10 +26966,10 @@ def main(argv=None):
     if a.cmd == "record":
         run_record()
         return
-    if a.cmd == "bridge":
+    if a.cmd in ("bridge", "bridge-work"):
         # A session's own child, started in every session: it reads no
         # registry, so it runs no migration (which takes the registry's lock).
-        cmd_bridge(a)
+        a.fn(a)
         return
     if a.cmd == "sheet" and (getattr(a, "session", "") or getattr(a, "storage", None) is not None
                              or getattr(a, "sheet_op", None) in ("surfaces", "version")):
@@ -26904,6 +26989,10 @@ def main(argv=None):
         # A SessionStart hook's: the record hook beside it migrates, bounded;
         # a session's start never waits here on the registry's lock.
         cmd_guide(a)
+        return
+    if a.cmd == "left-behind":
+        # A SessionStart hook's and MessageAgent's: it reads the engine's files, never the registry's records.
+        a.fn(a)
         return
     if a.cmd in ("registry", "env") or (a.cmd == "find" and getattr(a, "read_only", False)):
         # Read-only discovery never imports or rewrites the registry.

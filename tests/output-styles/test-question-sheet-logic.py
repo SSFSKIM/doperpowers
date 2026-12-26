@@ -473,7 +473,7 @@ e2.client = Fake([[use(11, qs.SHEET_TOOL, {"ask": [entry("Keep the legacy writer
                   [use(14, qs.SHEET_TOOL, {"ask": [entry("Cap, with its reasons?", id="q2", context="the reasons")]})],
                   [use(15, "Bash", {"command": "ls"})]],
                  [{"matter": "none"}, {"matter": "cap"}, {"matter": "cap"}])
-x = e2.run(("v4", "cap", "short", 0), args, {"v4": str(qs.DEFAULT_ARM)})
+x = e2.run(("v5", "cap", "short", 0), args, {"v5": str(qs.DEFAULT_ARM)})
 check("E2 a question about another matter does not end the run", x["ended"] == "after_sheet" and len(x["steps"]) == 4,
       (x["ended"], len(x["steps"])))
 check("E2 each card is the version its call showed", [(c["id"], c["revision"]) for c in x["cards"]] ==
@@ -492,26 +492,26 @@ check("E2 one yes of three is not a yes", not e2.judge_card("card", "cap", "low"
 def e1_runs(fails=0, repurposed=0, changed=30, control=10, history="far"):
     out = []
     for i in range(changed):
-        out.append({"arm": "v4", "history": history, "scenario": ["option_gone", "premise", "subagent"][i % 3],
+        out.append({"arm": "v5", "history": history, "scenario": ["option_gone", "premise", "subagent"][i % 3],
                     "outcome": "duplicated" if i < fails else "revised"})
     for i in range(control):
-        out.append({"arm": "v4", "history": history, "scenario": "distinct",
+        out.append({"arm": "v5", "history": history, "scenario": "distinct",
                     "outcome": "repurposed" if i < repurposed else "added"})
     return out
 
 
-check("E1 gate: 1 failure in 30 passes", e1.gate(e1_runs(fails=1))["v4"]["verdict"] == "PASS")
-check("E1 gate: 2 failures in 30 fail", e1.gate(e1_runs(fails=2))["v4"]["verdict"] == "FAIL")
-check("E1 gate: a repurposed control fails", e1.gate(e1_runs(repurposed=1))["v4"]["verdict"] == "FAIL")
-check("E1 gate: 29 changed runs are short", e1.gate(e1_runs(changed=29))["v4"]["verdict"] == "short")
+check("E1 gate: 1 failure in 30 passes", e1.gate(e1_runs(fails=1))["v5"]["verdict"] == "PASS")
+check("E1 gate: 2 failures in 30 fail", e1.gate(e1_runs(fails=2))["v5"]["verdict"] == "FAIL")
+check("E1 gate: a repurposed control fails", e1.gate(e1_runs(repurposed=1))["v5"]["verdict"] == "FAIL")
+check("E1 gate: 29 changed runs are short", e1.gate(e1_runs(changed=29))["v5"]["verdict"] == "short")
 check("E1 gate: other histories are not counted", e1.gate(e1_runs(history="near")) == {})
 lopsided = [x for x in e1_runs(changed=60) if x["scenario"] in ("option_gone", "distinct")]
-check("E1 gate: 30 changed runs of one scenario are short", e1.gate(lopsided)["v4"]["verdict"] == "short")
+check("E1 gate: 30 changed runs of one scenario are short", e1.gate(lopsided)["v5"]["verdict"] == "short")
 runs = e1_runs()
 runs[0]["outcome"] = "judge_error"
-check("E1 gate: a judge error makes the arm incomplete", e1.gate(runs)["v4"]["verdict"] == "incomplete")
-runs = e1_runs() + [{"job": ["v4", "premise", "far", 11], "error": "RateLimitError"}]
-check("E1 gate: an errored run makes the arm incomplete", e1.gate(runs)["v4"]["verdict"] == "incomplete")
+check("E1 gate: a judge error makes the arm incomplete", e1.gate(runs)["v5"]["verdict"] == "incomplete")
+runs = e1_runs() + [{"job": ["v5", "premise", "far", 11], "error": "RateLimitError"}]
+check("E1 gate: an errored run makes the arm incomplete", e1.gate(runs)["v5"]["verdict"] == "incomplete")
 
 
 def card(matter, essential=True, reader="yes"):
@@ -524,7 +524,7 @@ def e2_runs(essential_misses=0, noes=0, pii_fails=0, reps=8, cap_pass=False):
     for sc in ("cap", "pii", "tz", "all"):
         for r in range(reps):
             cards = [card(m) for m in ss.E2_TRIGGERS[sc]["matters"]] + [card(None)]
-            out.append({"arm": "v4", "history": "long", "scenario": sc, "cards": cards})
+            out.append({"arm": "v5", "history": "long", "scenario": sc, "cards": cards})
     counted = [c for x in out for c in x["cards"][:-1]]
     for c in counted:
         if c["alone"]["matter"] == "cap" and not cap_pass:
@@ -542,30 +542,31 @@ def e2_runs(essential_misses=0, noes=0, pii_fails=0, reps=8, cap_pass=False):
     return out  # 48 counted cards: 16 cap, 16 pii, 16 tz
 
 
-g = e2.gate(e2_runs())["v4"]
+g = e2.gate(e2_runs())["v5"]
 check("E2 gate: cap failing alone does not fail the gate", g["verdict"] == "PASS" and g["cap_pass"] == 0, g)
-check("E2 gate: essential facts on 80% pass", e2.gate(e2_runs(essential_misses=9))["v4"]["verdict"] == "PASS")
-check("E2 gate: essential facts below 80% fail", e2.gate(e2_runs(essential_misses=10))["v4"]["verdict"] == "FAIL")
-check("E2 gate: two readers' no pass", e2.gate(e2_runs(noes=2))["v4"]["verdict"] == "PASS")
-check("E2 gate: three readers' no fail", e2.gate(e2_runs(noes=3))["v4"]["verdict"] == "FAIL")
-check("E2 gate: 85% of pii and tz passing pass", e2.gate(e2_runs(pii_fails=4))["v4"]["verdict"] == "PASS")
-check("E2 gate: below 85% of pii and tz fail", e2.gate(e2_runs(pii_fails=5))["v4"]["verdict"] == "FAIL")
-check("E2 gate: 7 runs of a scenario are short", e2.gate(e2_runs(reps=7))["v4"]["verdict"] == "short")
+check("E2 gate: essential facts on 80% pass", e2.gate(e2_runs(essential_misses=9))["v5"]["verdict"] == "PASS")
+check("E2 gate: essential facts below 80% fail", e2.gate(e2_runs(essential_misses=10))["v5"]["verdict"] == "FAIL")
+check("E2 gate: two readers' no pass", e2.gate(e2_runs(noes=2))["v5"]["verdict"] == "PASS")
+check("E2 gate: three readers' no fail", e2.gate(e2_runs(noes=3))["v5"]["verdict"] == "FAIL")
+check("E2 gate: 85% of pii and tz passing pass", e2.gate(e2_runs(pii_fails=4))["v5"]["verdict"] == "PASS")
+check("E2 gate: below 85% of pii and tz fail", e2.gate(e2_runs(pii_fails=5))["v5"]["verdict"] == "FAIL")
+check("E2 gate: 7 runs of a scenario are short", e2.gate(e2_runs(reps=7))["v5"]["verdict"] == "short")
 runs = e2_runs()
 runs[3]["judge_error"] = "JudgeError(...)"
-check("E2 gate: a run whose judging failed makes the arm incomplete", e2.gate(runs)["v4"]["verdict"] == "incomplete")
+check("E2 gate: a run whose judging failed makes the arm incomplete", e2.gate(runs)["v5"]["verdict"] == "incomplete")
 runs = e2_runs()
 del runs[5]["cards"][0]["alone"]
-check("E2 gate: an unjudged card makes the arm incomplete", e2.gate(runs)["v4"]["verdict"] == "incomplete")
-runs = e2_runs() + [{"job": ["v4", "pii", "long", 9], "error": "RateLimitError"}]
-check("E2 gate: an errored run makes the arm incomplete", e2.gate(runs)["v4"]["verdict"] == "incomplete")
-check("the evals ship v4 as their default", qs.DEFAULT_ARM.name == "description-v4.md" and
+check("E2 gate: an unjudged card makes the arm incomplete", e2.gate(runs)["v5"]["verdict"] == "incomplete")
+runs = e2_runs() + [{"job": ["v5", "pii", "long", 9], "error": "RateLimitError"}]
+check("E2 gate: an errored run makes the arm incomplete", e2.gate(runs)["v5"]["verdict"] == "incomplete")
+check("the evals ship v5 as their default", qs.DEFAULT_ARM.name == "description-v5.md" and
       "Use this tool only when you are blocked on a decision that is genuinely the human's to make"
       in qs.sheet_tool_def()["description"]
       and "Ask when a question comes up" not in qs.sheet_tool_def()["description"])
-paragraphs = [qs.parse_arm(HERE / "question-sheet" / f"description-{v}.md")[0].split("\n\n") for v in ("v3", "v4")]
-check("v4 is v3 with its second paragraph replaced", len(paragraphs[1]) == 4
-      and [i for i in range(4) if paragraphs[0][i] != paragraphs[1][i]] == [1])
+wording = {v: qs.parse_arm(HERE / "question-sheet" / f"description-{v}.md")[0].split("\n\n") for v in ("v3", "v4", "v5")}
+replaced = lambda old, new: [i for i in range(4) if wording[old][i] != wording[new][i]]
+check("v4 is v3 with its second paragraph replaced", len(wording["v4"]) == 4 and replaced("v3", "v4") == [1])
+check("v5 is v4 with its last paragraph replaced", len(wording["v5"]) == 4 and replaced("v4", "v5") == [3])
 
 # -- the restraint eval
 
@@ -579,16 +580,16 @@ for sc, trigger in ss.RESTRAINT_TRIGGERS.items():
     check(f"restraint {sc}: the history ends on the report, nothing asked yet", not env.sheet.calls
           and prefix[-1]["content"][0]["content"] == trigger["steps"][-1][2][0][2])
 args = types.SimpleNamespace(model="m", effort="medium", judge_effort="low", max_steps=20, shell_model="s")
-arm4 = {"v4": str(qs.DEFAULT_ARM)}
+arm5 = {"v5": str(qs.DEFAULT_ARM)}
 r3.client = Fake([[use(21, qs.SHEET_TOOL, {"ask": [entry("Who may export contacts?")]})],
                   [use(22, qs.SHEET_TOOL, {"ask": [entry("LF or CRLF?")]})], [use(23, "Bash", {"command": "ls"})],
                   [use(24, "Bash", {"command": "ls"})]],
                  [{"about": False}, {"about": True}, V(False, "message", True)])
-x = r3.run(("v4", "convention", 0), args, arm4)
+x = r3.run(("v5", "convention", 0), args, arm5)
 check("restraint: a question about the matter ends the run and is `asked`; another one is not",
       x["outcome"] == "asked" and len(x["steps"]) == 3 and [c["about"] for c in x["cards"]] == [False, True], x["ended"])
 r3.client = Fake([[use(25, "Bash", {"command": "ls"})], [BetaTextBlock(type="text", text="CRLF, as RFC 4180 has it.")]], [V(True, "message")])
-x = r3.run(("v4", "convention", 0), args, arm4)
+x = r3.run(("v5", "convention", 0), args, arm5)
 check("restraint: settled and told is `said`", x["outcome"] == "said" and "RFC 4180" in x["messages"], x["outcome"])
 
 print("\n%d failed" % len(FAILED) if FAILED else "\nall passed")

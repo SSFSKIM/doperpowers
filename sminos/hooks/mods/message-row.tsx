@@ -278,7 +278,7 @@ export function reportText(report: SayReport, stderr = ''): string {
   return lines.join('\n')
 }
 
-const textOf = (output: unknown): string => {
+export const textOf = (output: unknown): string => {
   if (typeof output === 'string') return output
   if (Array.isArray(output)) {
     return output.map((block: unknown) => (typeof block === 'object' && block !== null && typeof (block as { text?: unknown }).text === 'string' ? (block as { text: string }).text : '')).join('\n')

@@ -1423,6 +1423,7 @@ def tick_all(quiet=False):
         if _REPLY_FAILED[0] != repr(e):
             _REPLY_FAILED[0] = repr(e)
             sminos.daemon_log("replies: the pass failed: %r" % (e,))
+    sminos.sibling_module("sminos_arrival").visit_all()   # what was lost is owed again before the turns deliver
     for p in known:
         # A project read off its .smns as it is now: the remote may have moved.
         # A root this process may not read is left as registered.

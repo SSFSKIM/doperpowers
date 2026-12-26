@@ -30,6 +30,14 @@ nothing in it.
   on`, `--peer-rpc off`, a `--ceiling` below `auto`). Those settings are
   the owner's: report them to your human partner rather than changing them
   (`references/setup.md`, "The machine's policy").
+- A remote spawn's `cwd` may be a known checkout of any org project, a new
+  folder of your own project, or a folder in no project, whose thread is
+  then filed in yours.
+- A spawn into a folder Claude Code was not told to trust: sminos trusts that
+  folder itself when it is an org project's and brings no hook, MCP server,
+  setting or tool grant that the project's trusted main checkout lacks. A
+  refusal lists what the folder brings; whether to trust it anyway is your
+  human partner's call, since it would run without asking.
 
 ## Reach
 

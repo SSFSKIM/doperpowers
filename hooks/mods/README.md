@@ -223,14 +223,14 @@ that was not interrupted the module calls `$.session.compact` (the
 `/compact` path, trigger `plugin`: one model call over the live conversation
 with the summary request appended, so the model that chose to compact
 writes the summary; the `PreCompact` shell hook's `compact-instructions.md`
-merges in) and then submits `resume` through `$.prompt.submit`. Where the
-compaction was skipped or failed (each is toasted) it submits instead what
-says so, naming why and handing back the `instructions` and `resume` the
-model wrote, so the model compacts again or goes on rather than resuming
-from a summary that does not exist. Either way a session nobody watches
-never stalls on a turn the model ended to be compacted.
+merges in) and then brings the model the outcome: `resume`, or where the
+compaction was skipped or failed (each is toasted) what says so, naming why
+and handing back the `instructions` and `resume` the model wrote, so the
+model compacts again or goes on rather than resuming from a summary that
+does not exist. Either way a session nobody watches never stalls on a turn
+the model ended to be compacted.
 
-A compaction can also be outrun, a race the module cannot rule out: the engine
+A compaction can be outrun, a race the module cannot rule out: the engine
 starts whatever waits in its queue (a peer's message, a task notification, a
 slash command) as a turn ends, often before that turn's `turn.complete`
 hooks run, and `$.session.compact` then finds the next turn begun ("a turn is in flight", 2.1.356). The request then
@@ -241,12 +241,72 @@ row a plugin appends after the turn's last request (the human's words from
 the desk, through the bridge) outruns nothing: the engine holds it through
 the compaction and sends it beside the resume prompt (2.1.356).
 
-An interruption drops the request, as does another conversation in this one's
-place (`session.load`: `/clear`, `/resume`, a rewind); a turn that ends in an
-API error does not. A compact call in the turn that came first replaces it,
-and another compaction of the conversation (the person's `/compact`, the
-harness's own) leaves only its `resume` to submit. The reload mod holds a
-reload while a request is owed, which the reloaded module would not know of.
+**The outcome reaches the model in the first turn after the compaction, once.**
+The same queue is drained as a compaction lands, before the call that made
+it is answered (2.1.358), so a prompt that arrived meanwhile has its turn
+first, and a resume prompt submitted then waits until that turn ends. Through
+7.270.4 it did: in the day after 7.270.0, after 37 of 162 compactions on the
+MacBook, 36 minutes at the median and seven hours at worst, and ten times
+into the *next* compaction, ahead of which it started a turn for work
+already done. So the outcome goes one of two ways, and `delivery` holds
+which. A prompt that enters first carries it, as context beside its text
+(the module's `prompt.submit` hook, `outcomeContext`, which says that the
+work is this turn's to go on with, since no other prompt brings it). Or it
+is a prompt of its own, sent at once where the engine says the session is
+idle, which it no longer says once it has taken a prompt from its queue; and
+where it is busy, after 3 s in which no prompt came (`GRACE_MS`: a background
+agent makes it busy too). That one is sent with `wait: false`, so it enters a
+turn that runs rather than waiting behind it. It is settled when the model
+answers a request over it: a prompt refused beneath the hook hands it back,
+and so does a turn the model never answered (it failed, or interim rested it). One the
+engine refuses (a Stop stands until someone sends input) goes with the next
+prompt, or is sent again a minute later. The wording was tried on haiku with
+a one-word message and a one-word resume prompt: "deal with the message, then
+go on from the resume prompt in this same turn" had it answer the message
+alone, both times; saying that nothing wakes the session again to do that
+work had it do both, both times. On a real task beside a peer's message, a
+notification or a typed question, haiku and Opus did both in all of 6 runs
+each with either.
+
+**The request outlives the module and the process, and not its moment.** The
+module's memory is lost at a reload that replaces the plugin and at a
+restart (a background session is restarted into each new engine version);
+in that same day nine requests went with it, six at a restart and three at a
+reload. So each change
+of it is also a row in the conversation: `doperpowers.compactOwed`, a system
+row with a name and no text, which the engine files at once, puts in no
+request and draws nowhere, holding the request, its stage (`due`, `stood`,
+`failed`, `over`), the session's id and the time. A module that starts on
+the conversation reads the newest one (`restore`): `due`, it compacts;
+`stood` or `failed`, it brings the outcome, unless the model has answered
+since. A compaction leaves earlier rows behind, so the outcome's row is
+written right after one stands; killed in the some 30 ms between, the session
+is left without its resume prompt. What drops a request, in memory and as an
+`over` row:
+
+- an interruption: a turn that ends `aborted`, or a Stop on the compaction
+  itself (`session.stop`), which no `turn.complete` tells;
+- another conversation in this one's place (`session.load`: `/clear`,
+  `/resume`, a rewind), in the rows of the one it was asked in and of the one
+  that comes;
+- in a fork or a branch, which copy the rows, the session's id, which is not
+  theirs;
+- time: a process takes a request up only within 30 minutes (`KEPT_MS`) of
+  when it was last known to stand. A restart takes seconds, a minute or two
+  on a loaded Mac, and a session opened again later than that has a person
+  before it who asked for no compaction. The time is of the row, written
+  again every 5 minutes at the most while a turn that came first runs on, so
+  a long wait inside a live session costs nothing.
+
+A turn that ends in an API error drops none. A compact call in the turn that
+came first replaces it, and another compaction of the conversation (the
+person's `/compact`, the harness's own) leaves only its `resume` to bring.
+The reload mod holds a reload while a request is owed. A reload that comes
+anyway (typed, or queued before the call) may find the old module still
+compacting; it lives on until that is through, so the new one reads the rows
+again before it acts (`catchUp`). `$.state` with `lasts: 'transcript'` would
+keep the request too, but files it only once the turn's `turn.complete`
+hooks are through, and the compaction runs in one (2.1.358).
 
 Through 7.268.1 the model answered once more after the call (8 s at the
 median, 22 s at p90, over the whole context), and an outrun compaction was
@@ -266,7 +326,8 @@ module's `prompt.submit` hook (origin `composer`, carrying the running turn's
 prompt still being screened at the head of the queue keeps the engine from
 draining it, so the compaction runs first and the prompt is answered on the
 compacted conversation; a main turn that ends otherwise, or the next main
-turn's start, lets it go. The wait is the hook's own time, which the engine
+turn's start, lets it go. The answered turn is the first after the
+compaction, so the prompt carries the resume prompt. The wait is the hook's own time, which the engine
 bounds (`HookBudget.ms`, 10 s; past it the hook is gone and its prompt
 passed on anyway), so the hook passes the prompt on itself just short of
 that (`HOLD_SPARE_MS`): a prompt sent longer than that before the turn ends
@@ -400,12 +461,19 @@ Known limits: an outrun compaction runs at the end of the turn that came
 first, whoever began it and whatever it did, unless it is interrupted; a model
 that calls the tool beside another and keeps working is compacted at whatever
 turn end comes, unless it is interrupted; the `resume` prompt enters
-under the plugin's name, as any plugin-submitted prompt does; a line rides
+under the plugin's name, as any plugin-submitted prompt does, or beside a
+prompt that came first, whose turn the model may end without going on with
+it; a turn begun with no prompt gets it at its first tool call after 3 s, or
+after its end; a process killed within some 30 ms of the compaction leaves
+the resume prompt behind; a line rides
 a prompt typed over a running turn with the figure read at Enter; the line
 after a tool step reads the response that called the tools, so it trails
 the results it rides with by one step. Live checks:
+`tests/mods/live-compact-owed-check.py` (thirteen scenarios with real
+sessions against a scripted model, so it spends nothing: prompts that wait,
+a reload, kills and resumes, a stop, `/clear`),
 `tests/mods/live-compact-context-check.py` and
-`tests/mods/live-compact-race-check.py` (spend model calls; run by hand).
+`tests/mods/live-compact-race-check.py` (spend model calls). All run by hand.
 
 ## appeal (`appeal.tsx`, `appeal-judge.tsx`)
 
@@ -1018,8 +1086,23 @@ module the reload started meanwhile would show the ask open still. The ask is
 the sminos plugin's, so the mod reads that from the ask's snapshot
 (`{ plugin: 'sminos', key: 'ask' }`'s `isDialogUp`), seeded at the session
 start and kept by a `state.set` hook on it (nothing written, as where sminos
-is not loaded, reads as no dialog), and follows the main turn itself through
-`turn.start` and `turn.complete`. Open async questions and undelivered
+is not loaded, reads as no dialog). It waits while a main turn runs or is
+starting, too, since the engine queues a command behind a turn, however long,
+and runs it at that turn's end, ahead of a compaction asked for there.
+`turn.start` alone does not tell: it comes once the prompt is ready, after
+the settings hooks on it and the engine's own reading of the workspace, and
+on the MacBook at a load of 300 a turn's first request left 8 to 37 s after
+its prompt was filed, so some 30 of 280 reloads of a day (12-23 → 12-24) were queued behind a turn
+that had just begun, for up to three hours. So a turn counts from its
+prompt's `prompt.submit` (or, for a prompt of this plugin's own from a timer,
+which that hook does not hear, from the prompt's row) until its
+`turn.complete`, and the tick that fires asks the engine last whether it is
+busy with no agent running. That holds the reload for a minute at the most:
+a workflow keeps the session busy for hours, and `$.agent.list` names none
+of its agents. What is left is a prompt that enters in the few
+milliseconds between that answer and the command; its reload waits for the
+turn's end as before, and a compaction asked for there is made by the module
+it loads. Open async questions and undelivered
 answers no longer hold it, since the ask mod keeps them across the reload. An uninstall is not acted on, nor a newly
 installed plugin; a copy run from outside the plugin cache (`--plugin-dir`)
 is not watched, since the engine watches that folder itself.

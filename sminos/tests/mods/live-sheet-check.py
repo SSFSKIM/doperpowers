@@ -117,6 +117,7 @@ import os.path, runpy  # noqa: E401 — the caller's repository kept out first (
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "../git_isolation.py"))
 
 import datetime
+import fcntl
 import glob
 import hashlib
 import importlib.util
@@ -1527,6 +1528,29 @@ class Sheet(LB.Live):
         self.put(sid, [{"v": 1, "key": key, "kind": "dismiss", "id": q, "by": "cli"}])
         return key
 
+    def left_pending(self, sid, q):
+        """A dismissal of `q` as a step of before the set's version 8 left one, pending: it starts no turn, and is the
+        one outcome that waits for the next prompt with nothing else held. The step the last line orders reads it."""
+        key = self.dismiss(sid, q)
+        wait_for("the dismissal applied", 30, lambda: q in self.state(sid)["closed"])
+        path = os.path.join(self.smh, "sheet", sid, "state.json")
+        with open(os.path.join(self.smh, "sheet", sid + ".lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            st = self.state(sid)
+            c = st["closed"][q]
+            st["pending"].append({
+                "key": key, "kind": "dismiss", "id": q, "revision": c["revision"], "by": "cli", "at": c["at"],
+                "acceptedAt": c["at"], "recipient": "main", "taken": False, "acrossStop": False,
+                "question": {"asker": "main", "question": c["question"], "options": [], "multiSelect": False,
+                             "askedAt": c["at"]}})
+            st["seq"] += 1
+            with open(path + ".left", "w") as f:
+                json.dump(st, f)
+            os.replace(path + ".left", path)
+        self.put(sid, [{"v": 1, "key": "live-%s" % uuid.uuid4().hex[:16], "kind": "retract",
+                        "target": "live-never-sent", "by": "cli"}])
+        return key
+
     def landed(self, sid, keys, seconds=120):
         """Waits until no key is pending; whether they all left."""
         try:
@@ -1595,8 +1619,8 @@ class Sheet(LB.Live):
                    "hook_additional_context attachment of hookName tool.call",
                    [k for k, _, _ in rows] == ["tool.call"] and seen and self.landed(sid, keys, 5),
                    "rows %s; debug %s; replies %r" % ([k for k, _, _ in rows], seen[:1], self.replies(sid, since)[-200:]))
-        # The prompt route: a dismissal starts no turn and rides the next prompt that enters.
-        key = self.dismiss(sid, "q3")
+        # The prompt route: a dismissal an earlier version left pending starts no turn and rides the next prompt.
+        key = self.left_pending(sid, "q3")
         time.sleep(4)
         self.say(name, "Reply with only: ok.")
         self.idle(sid)
@@ -1661,18 +1685,28 @@ class Sheet(LB.Live):
         key = self.dismiss(sid, "q11")
         time.sleep(20)
         turned = [r for r in self.rows(sid)[since:] if r.get("type") in ("assistant",) or r.get("origin") == {"kind": "plugin", "name": "sminos"}]
-        self.check("dismiss: a dismissal in an idle session starts no turn within 20 s", not turned and self.carrying(sid, key) == [],
-                   "%d rows of a turn" % len(turned))
+        st = self.state(sid)
+        self.check("dismiss: a dismissal in an idle session closes its question, pends nothing and starts no turn within "
+                   "20 s", not turned and st["closed"].get("q11", {}).get("how") == "dismissed" and st["pending"] == [],
+                   "%d rows of a turn; closed %r; pending %r" % (len(turned), st["closed"].get("q11"), st["pending"]))
         keys = self.put_answers(sid, [("q12", 1, "last-12", None)])
         try:
             wait_for("the answer's turn", 60, lambda: self.carrying(sid, keys[0]))
         except TimeoutError:
             pass
         self.idle(sid)
-        rows = self.carrying(sid, key)
+        rows = self.carrying(sid, keys[0])
+        told = [t for _, _, t, _ in self.envelopes(sid) if "q11" in t]
+        self.check("dismiss: another answer goes alone, and nothing the session was given names the dismissed question",
+                   len(rows) == 1 and rows[0][2] == keys and "Dismissed" not in rows[0][1] and not told
+                   and "q11" not in self.replies(sid, since),
+                   "rows %s; told %r" % ([(k, ks) for k, _, ks in rows], [t[:200] for t in told]))
+        since = len(self.rows(sid))
+        self.say(name, "Call the question tool once with exactly this input and then repeat its result word for word: "
+                       '{"withdraw": ["q11"]}')
+        self.idle(sid)
         said = self.replies(sid, since)
-        self.check("dismiss: after another answer the agent is told of the dismissal with it, and names it",
-                   rows and key in rows[0][2] and keys[0] in rows[0][2] and "q11" in said, "rows %s; replies %r" % ([(k, ks) for k, _, ks in rows], said[-300:]))
+        self.check("dismiss: withdrawing it is what tells the agent", "q11 is not open (dismissed" in said, repr(said[-300:]))
 
     def case_compaction(self, name, sid):
         self.say(name, "/compact")

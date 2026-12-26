@@ -36,34 +36,7 @@
   }
  },
  "nextId": 3,
- "pending": [
-  {
-   "acceptedAt": "2026-11-23T10:00:00.000Z",
-   "acrossStop": true,
-   "at": "2026-11-23T09:58:00.000Z",
-   "by": "desk",
-   "id": "q2",
-   "key": "desk-3101d001",
-   "kind": "dismiss",
-   "press": {
-    "at": "2026-11-23T02:10:00.000Z"
-   },
-   "question": {
-    "askedAt": "2026-11-23T09:02:00.000Z",
-    "asker": "main",
-    "header": "Migration",
-    "multiSelect": false,
-    "options": [
-     "Yes",
-     "No"
-    ],
-    "question": "Ship the migration today?"
-   },
-   "recipient": "main",
-   "revision": 1,
-   "taken": false
-  }
- ],
+ "pending": [],
  "press": {
   "offset": 252,
   "skipped": 0

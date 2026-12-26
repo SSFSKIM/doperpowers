@@ -149,6 +149,16 @@ export function blockNotice(id: string, failed?: string): string {
 }
 
 /**
+ * Whether a denial's text already carries the appeal's notice for one of this
+ * session's blocks: the refusal of a call another tool made (a mod's
+ * `$.agent.call`, a script's), handed on as that tool's own result. Every
+ * notice opens so, on a paragraph of its own after the refusal.
+ */
+export function carriesNotice(ledger: Ledger, text: string): boolean {
+  return [...text.matchAll(/\n\nAuto mode block (b\d+)(?:\.| was )/g)].some(([, id]) => ledger.blocks.has(id!))
+}
+
+/**
  * Whether an appeal of `id` from the loop `agentId`, whose directory is now
  * `cwd`, may go to the judge: the block, or why not, in one line for the
  * model. A block made in another directory is stale: a relative target names

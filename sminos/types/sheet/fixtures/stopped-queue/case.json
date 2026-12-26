@@ -1,5 +1,5 @@
 {
- "covers": "event start: what was queued while the session was stopped (an answer, a dismissal whose question is hidden, an answer retracted) is applied, every pending outcome owed across a stop and given to the main conversation, the unacknowledged calls forgotten",
+ "covers": "event start: what was queued while the session was stopped (an answer, a dismissal whose question is hidden, an answer retracted) is applied, the dismissal leaving nothing pending (version 8), every pending outcome owed across a stop and given to the main conversation, the unacknowledged calls forgotten",
  "event": {
   "acked": [],
   "agents": {

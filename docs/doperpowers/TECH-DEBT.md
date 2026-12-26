@@ -1148,3 +1148,27 @@ Accepted by Phase 2 sminos mod tools (`docs/doperpowers/specs/2026-12-18-sminos-
 
 - **Spawn outcome delivery honors sminos's `DELIVERY_ATTEMPTS` ceiling.** If an async `SpawnThread` outcome fails 60 consecutive delivery attempts (`DELIVERY_ATTEMPTS`), `_conclude` advances the delivery prefix as it does for any other log event and the next recovery sweep treats the settled prefix as `told` rather than looping retries indefinitely until `KEPT` expires. T3. Trigger: an async `SpawnThread` outcome seen dropped after repeated transient inbox failures.
 - **`peer-tell` during `session.end` suppresses the bridge refusal wire reply.** `peerTellAgent` checks `state.isEnding` and refuses immediately without calling `$.session.send`, preventing delivery into a successor session; `bridge-stream.tsx` intentionally drops all post-`session.end` command results (asserted by existing bridge tests), so Python observes a timeout (`sent?`) rather than an explicit refusal fallback when a `peer-tell` races `session.end`. T3. Trigger: a subagent `peer-tell` racing `/clear` seen falling into uncertain `sent?` instead of main-loop fallback in practice.
+
+Accepted by the charge-name keep wording (`docs/doperpowers/specs/2026-10-20-sminos-charge-names-design.md`, amended 2026-12-25):
+
+- **A proposed name another session took before it applied is still shown as the current one.** `charge_naming` passes the latest proposal as `current` whether or not the engine took it up, so the prompt says to keep the name and, right after, that it is taken; a fork that keeps it has it dropped, and the session stays under its generated name until a derive answers another. Older than the wording, rare (a proposal has to lose a race), and costs one missing rename. T3. Trigger: a session seen printing `no name: … is taken by another session` at derive after derive.
+
+Accepted by antigravity 0.8.2's review (Neon in code mode, `antigravity/hooks/mods/main-session.tsx`):
+
+- **A refused final message that the bridge wrote itself is not learned from.** The to-human message synthesized at `turn_done` is not in `dispatchedCalls`, so its "No such tool available" refusal never moves later ones under code mode's REPL. Only where code mode's `keepTools` leaves out the message tool; this owner's names it. T3. Trigger: a Neon reply in code mode missing from the to-human report.
+
+## sminos auto trust (2026-12-26, sminos 1.142.0)
+
+- **T3** — two spawns into one new folder at the same moment, where the one that had the folder trusted then fails to start: its take-back (`sminos_trust.trust`'s `undo`) also removes the trust the other started on. That session runs on; only a restart of it is refused. Left because it fails closed and needs a failed launch beside a good one. **Trigger:** seen once; then the launches of one folder take turns.
+
+## sminos arrival check (2026-12-26, sminos 1.143.0)
+
+- **T3** — a policy or a channel's membership changed in the up to 3 s a hand-over waits on the session's ledger (`sminos_arrival.Handover`) is not read again before the write, so an outside message can still go in just after the machine was set read-only. The process and its session are read again (`bound`). Left because it needs the change inside a contended hand-over, and the message was admitted when the push began. **Trigger:** a push seen after such a change; then the last checks move behind the wait.
+- **T3** — a message dropped by the rate limit in the same second an accepted one was handed over stays undecided until a later message arrives or the process ends (its `maybe` in the ledger): the queue's row could be either's. Never sent twice for it. **Trigger:** such a last message found missing.
+- **T3** — not watched: a person's words (they go through the bridge, whose route can also lose one: #237), messages for a session's subagents, and a push made while no `daemon run` runs. A `/clear` leaves the old session's ledger to its 14 days. **Trigger:** a loss on one of these routes.
+
+## Subagents a move or a restart left behind (sminos 1.144.0, `sminos_left_behind.py`)
+
+- **T3** — one hop back only: a subagent lost at one move and not brought back before the session moves again is found by neither the second move's notice nor a message, since only the folder of the session moved from is read. Trigger: a session seen moved twice with one still wanted.
+- **T3** — not named, though at work: one silent for over a day in a single call; after a restart, one whose old process wrote an interruption as it ended. A message by id brings each back all the same. Trigger: one seen missing from a notice.
+- **T3** — the original session, opened again after a link was made, resumes its own unfinished subagents by itself, the linked one among them: two processes on one transcript, as with every subagent the engine carries. sminos looks before it links and cannot watch after. Trigger: seen, or the engine fencing it.

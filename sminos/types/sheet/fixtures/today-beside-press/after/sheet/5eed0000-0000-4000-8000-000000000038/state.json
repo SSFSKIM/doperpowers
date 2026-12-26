@@ -129,29 +129,6 @@
   {
    "acceptedAt": "2026-11-23T10:00:00.000Z",
    "acrossStop": false,
-   "at": "2026-11-23T09:56:00.000Z",
-   "by": "maws",
-   "id": "q2",
-   "key": "maws-3801d002",
-   "kind": "dismiss",
-   "question": {
-    "askedAt": "2026-11-23T09:02:00.000Z",
-    "asker": "main",
-    "header": "Migration",
-    "multiSelect": false,
-    "options": [
-     "Yes",
-     "No"
-    ],
-    "question": "Ship the migration today?"
-   },
-   "recipient": "main",
-   "revision": 1,
-   "taken": false
-  },
-  {
-   "acceptedAt": "2026-11-23T10:00:00.000Z",
-   "acrossStop": false,
    "at": "2026-11-23T09:57:00.000Z",
    "by": "desk",
    "id": "q3",

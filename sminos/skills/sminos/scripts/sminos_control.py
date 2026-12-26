@@ -256,7 +256,8 @@ def push_live(peer, session, text, event=None, project=None, words=None, marker=
         text = "%s\n\n%s" % (text.rstrip("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"), said)
     uncertain = None
     try:
-        _routes(peer, session, text, event, project, words, marker, **({} if thread is None else {"thread": thread}))
+        _routes(peer, session, text, event, project, words, marker, **({} if thread is None else {"thread": thread}),
+                **({} if carried is None else {"carried": carried}))
     except S.SendFailed as err:
         if err.phase != "after":
             raise
@@ -274,7 +275,7 @@ def push_live(peer, session, text, event=None, project=None, words=None, marker=
         S.wake_line_pushed(line[0], session, line[1])
 
 
-def _routes(peer, session, text, event, project, words, marker, thread=None):
+def _routes(peer, session, text, event, project, words, marker, thread=None, carried=None):
     """push_live's routes, the peer bound: a receipt's marker to the inbox;
     a person's words through the bridge, then the supervisor; else the inbox
     frame. A machine's notice (S.notice_of) is nobody's words: the inbox
@@ -355,16 +356,23 @@ def _routes(peer, session, text, event, project, words, marker, thread=None):
             return
         S.agent_path(event, session, took)
         peer = S.bound_peer(peer, session)
+    # Held back while the session reads nothing (its PushHeld), else noted until it is seen to arrive. A receipt's
+    # delivery is settled by its own admission.
+    handover = S.sibling_module("sminos_arrival").Handover(
+        session, peer, project, [] if marker is not None or event is None else carried or [event], text, thread)
     if member_reply:
         # A channel's message from a member (CH2's M3): answered in the channel, to the sender's thread, whatever
         # session it holds by then; a subagent's message is answered into that subagent (writer UUID + from_agent).
         ev_thread = event.get("thread")
         ev_thread = ev_thread if isinstance(ev_thread, str) and S.UUID_RE.fullmatch(ev_thread) else ""
-        S.send_frame(S.socket_path_of(peer), text, sender, writer if from_agent else ev_thread, project, from_agent)
+        with handover as h:
+            h.ack = S.send_frame(S.socket_path_of(h.bound(peer)), text, sender, writer if from_agent else ev_thread,
+                                 project, from_agent)
         return
     origin = origin or project
-    S.send_frame(S.socket_path_of(peer), text, sender, "" if told else writer,
-                 str(origin or "") if event is not None else "", from_agent)
+    with handover as h:
+        h.ack = S.send_frame(S.socket_path_of(h.bound(peer)), text, sender, "" if told else writer,
+                             str(origin or "") if event is not None else "", from_agent)
 
 
 AGENT_WAIT_MS = COMMAND_WAIT_MS

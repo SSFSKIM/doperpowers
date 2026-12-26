@@ -476,6 +476,8 @@ run_suites_a() {
   echo
   if "$SCRIPT_DIR/test-bridge-order.sh"; then pass "the bridge's row order and snapshot cut (test-bridge-order.sh)"; else
     fail "the bridge's row order and snapshot cut (test-bridge-order.sh)"; fi
+  if python3 -B "$SCRIPT_DIR/test_light_bridge.py"; then pass "the bridge child without sminos.py: what it loads, its work done by the executor or here, once and in order (test_light_bridge.py)"; else
+    fail "the bridge child without sminos.py: what it loads, its work done by the executor or here, once and in order (test_light_bridge.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_bridge_events.py"; then pass "the bridge child on events: no idle wakeups, the dialog's observation bound to its dialog, the pushed status line (test_bridge_events.py)"; else
     fail "the bridge child on events: no idle wakeups, the dialog's observation bound to its dialog, the pushed status line (test_bridge_events.py)"; fi
 }
@@ -608,6 +610,8 @@ run_suites_c() {
   while IFS= read -r line; do
     case "$line" in "ok "*) pass "route fixture: ${line#ok }" ;; *) fail "route fixture: ${line#FAIL }" ;; esac
   done < <(python3 "$SCRIPT_DIR/routes_check.py" "$SCRIPT_DIR"/routes-*.json 2>&1)
+  if python3 -B "$SCRIPT_DIR/test_left_behind.py"; then pass "subagents a background move left behind: the notice, the link (test_left_behind.py)"; else
+    fail "subagents a background move left behind: the notice, the link (test_left_behind.py)"; fi
   if python3 "$SCRIPT_DIR/test_subagents.py"; then
     pass "list --subagents: each agent's lifecycle from the engine or the disk, the tree, --done (test_subagents.py)"
   else fail "list --subagents: each agent's lifecycle from the engine or the disk, the tree, --done (test_subagents.py)"; fi
@@ -636,6 +640,12 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_who_thread.py"; then
     pass "who --thread: the thread a name is, one JSON line for devcloud vm owner (test_who_thread.py)"
   else fail "who --thread: the thread a name is, one JSON line for devcloud vm owner (test_who_thread.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_trust.py"; then
+    pass "a folder trusted for a spawn, its limits, and Claude Code's config file (test_trust.py)"
+  else fail "a folder trusted for a spawn, its limits, and Claude Code's config file (test_trust.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_arrival.py"; then
+    pass "whether a message entered the conversation: a lost one sent again once and in order, held back, the owner told once, off (test_arrival.py)"
+  else fail "whether a message entered the conversation: a lost one sent again once and in order, held back, the owner told once, off (test_arrival.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_peer_rpc.py"; then
     pass "peer-machine RL2 RPC, hub-only ListEnv, composite peer ledger, and remote spawn/halt/retire recovery (test_peer_rpc.py)"
   else fail "peer-machine RL2 RPC, hub-only ListEnv, composite peer ledger, and remote spawn/halt/retire recovery (test_peer_rpc.py)"; fi
@@ -6420,8 +6430,8 @@ assert_equals "$(last_joined_source "$CA")" "user" "a resumed session joins agai
 cn_age "$CA"
 STUB_FORK_RESULT=$'Owns the desk\'s uplink.\nname: desk-uplink-owner' run "$SMINOS" derive desk-uplink-owner
 assert_not_contains "$OUT" "its human named it" "derive does not take the resumed name for its human's"
-assert_contains "$(cat "$FORK_PROMPT")" 'Its current name is `desk-uplink-owner`: answer with it unchanged unless it no longer fits the work, as for the line. A better wording is no reason: a name that changes is a session others lose track of.' \
-  "the fork is told to keep the name it holds unless it no longer fits, a better wording being no reason"
+assert_contains "$(cat "$FORK_PROMPT")" 'Its current name is `desk-uplink-owner`: answer with it unchanged in nearly every case, since other sessions and your human partner find this session by it. Give a new name only when the work has shifted so far that this name would point them to different work. A next phase of the same work, a wider or narrower scope, or a better wording is no reason.' \
+  "the fork is told to keep the name it holds in nearly every case, and what is no reason to change it"
 assert_contains "$(cat "$FORK_PROMPT")" $'\nIts current line is: Owns the desk\'s uplink.\nOther sessions and your human partner follow this session by its line' \
   "and shown its current line, to answer unchanged while it holds"
 assert_contains "$OUT" "desk-uplink-owner: name desk-uplink-owner" "and keeps it"

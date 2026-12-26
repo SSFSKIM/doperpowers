@@ -28,7 +28,7 @@ SET = os.path.join(os.path.dirname(HERE), "types", "sheet")
 HOME = "{HOME}"          # stands for $SMINOS_HOME in an envelope (I7)
 PROJECT = "1c0de000-0000-5000-8000-0000000000aa"    # the project every question's `question` event went to
 FILES = {}               # path in the set -> bytes
-VERSION = 7              # MANIFEST.json's `version`: raised by a ruling of the composite's writer (README.md)
+VERSION = 8              # MANIFEST.json's `version`: raised by a ruling of the composite's writer (README.md)
 
 
 # ------------------------------------------------------------------ serialization
@@ -463,6 +463,7 @@ def answer_out(line, qn, accepted, recipient="main", taken=False, across=False, 
 
 
 def dismiss_out(line, qn, accepted, recipient="main", taken=False, across=False):
+    """A dismissal's outcome, as a step of before version 8 left one pending: a record may hold it, no step makes it."""
     o = {"key": line["key"], "kind": "dismiss", "id": qn["id"], "revision": qn["revision"], "by": line["by"],
          "at": line["at"], "acceptedAt": accepted, "recipient": recipient, "taken": taken, "acrossStop": across,
          "question": snapshot(qn)}
@@ -880,16 +881,16 @@ q1 = question("q1", AUTH, "2026-11-23T09:30:00.000Z", "toolu_01Auth0006", AUTH_O
 q2 = q_ship(2)
 d = L("page-0601d001", "dismiss", "page", "2026-11-23T09:59:58.000Z", id="q1")
 before = {"state.json": record(S, 7, 3, 0, [q1, q2]), "inbox.jsonl": inbox([d])}
-out = dismiss_out(d, q1, NOW)
 vd = V("applied", "dismiss", NOW, id="q1")
 cl = {"q1": closed_other(q1, "dismissed", NOW, d["key"])}
-after = {"state.json": record(S, 8, 3, offset(d), [q2], [out], cl, {d["key"]: vd}, 4,
+after = {"state.json": record(S, 8, 3, offset(d), [q2], [], cl, {d["key"]: vd}, 4,
                               [owed_closed(3, S, q1, "dismissed")]),
          "inbox.jsonl": inbox([d])}
-case("dismiss-applied", "§4.2 row 4: a dismissal of an open question, whatever its revision; hidden while queued",
+case("dismiss-applied", "§4.2 row 4: a dismissal of an open question, whatever its revision; hidden while queued, "
+     "then closed with nothing pending (version 8)",
      6, NOW, drain([d["key"]]), {d["key"]: vd}, before, after,
      show(S, 7, [shown(q2)], [{"id": "q1", "key": d["key"]}], [q_sent(d)]),
-     show(S, 8, [shown(q2)], sent=[v_sent(d["key"], "accepted", vd)], pending=[out], closed=cl))
+     show(S, 8, [shown(q2)], sent=[v_sent(d["key"], "delivered", vd)], closed=cl))
 
 # 7 · retract-queued
 S, NOW = session(7), "2026-11-23T10:00:00.000Z"
@@ -1057,8 +1058,7 @@ a2 = L("page-1401a002", "answer", "page", "2026-11-23T09:59:50.000Z", id="q2", r
 d3 = L("page-1401d003", "dismiss", "page", "2026-11-23T09:59:50.000Z", id="q3", batch=B)
 tail = [a1, a2, d3]
 before = {"state.json": record(S, 4, 4, 0, [q1, q2, q3]), "inbox.jsonl": inbox(tail)}
-outs = [answer_out(a1, q1, NOW), answer_out(a2, q2, NOW, recipient={"agentId": "a1b2c3"}, taken=True),
-        dismiss_out(d3, q3, NOW)]
+outs = [answer_out(a1, q1, NOW), answer_out(a2, q2, NOW, recipient={"agentId": "a1b2c3"}, taken=True)]
 vs = {a1["key"]: V("applied", "answer", NOW, id="q1"), a2["key"]: V("applied", "answer", NOW, id="q2"),
       d3["key"]: V("applied", "dismiss", NOW, id="q3")}
 cl = {"q1": closed_answered(q1, a1, NOW), "q2": closed_answered(q2, a2, NOW),
@@ -1067,11 +1067,12 @@ after = {"state.json": record(S, 5, 4, offset(*tail), [], outs, cl, vs, 7,
                               [owed_answered(4, S, q1, a1), owed_answered(5, S, q2, a2),
                                owed_closed(6, S, q3, "dismissed")]),
          "inbox.jsonl": inbox(tail)}
-case("batch", "one Send of three lines (two answers and a dismissal) applied whole: the main conversation's outcomes "
-     "and a running subagent's, taken", 14, NOW, drain([x["key"] for x in tail], running=["a1b2c3"]), vs,
-     before, after,
+case("batch", "one Send of three lines (two answers and a dismissal) applied whole: the main conversation's outcome "
+     "and a running subagent's, taken; the dismissal pends nothing (version 8)", 14, NOW,
+     drain([x["key"] for x in tail], running=["a1b2c3"]), vs, before, after,
      show(S, 4, [shown(q1, a1), shown(q2, a2)], [{"id": "q3", "key": d3["key"]}], [q_sent(x) for x in tail]),
-     show(S, 5, [], sent=[v_sent(k, "accepted", v) for k, v in vs.items()], pending=outs, closed=cl))
+     show(S, 5, [], sent=[v_sent(k, "delivered" if v["kind"] == "dismiss" else "accepted", v) for k, v in vs.items()],
+          pending=outs, closed=cl))
 
 # 15 · long-text
 S, NOW = session(15), "2026-11-23T10:00:00.000Z"
@@ -1112,8 +1113,7 @@ cl0 = {"q4": closed_answered(q4, k4, T1)}
 before = {"state.json": record(S, 7, 5, offset(k4), [q1, q2, q3], [out4], cl0, {k4["key"]: v4}, 6,
                                calls=[{"callId": "toolu_01Empt0016", "result": "Added q3."}]),
           "inbox.jsonl": inbox([k4] + tail)}
-outs = [dict(out4, recipient="main", taken=False, acrossStop=True), answer_out(a1, q1, NOW, across=True),
-        dismiss_out(d2, q2, NOW, across=True)]
+outs = [dict(out4, recipient="main", taken=False, acrossStop=True), answer_out(a1, q1, NOW, across=True)]
 vs = {a1["key"]: V("applied", "answer", NOW, id="q1"), d2["key"]: V("applied", "dismiss", NOW, id="q2"),
       a3["key"]: V("retracted", "answer", NOW, id="q3"), r3["key"]: V("retracted", "retract", NOW, target=a3["key"])}
 cl1 = {**cl0, "q1": closed_answered(q1, a1, NOW), "q2": closed_other(q2, "dismissed", NOW, d2["key"])}
@@ -1121,13 +1121,14 @@ after = {"state.json": record(S, 8, 5, offset(k4, *tail), [q3], outs, cl1, {k4["
                               [owed_answered(6, S, q1, a1), owed_closed(7, S, q2, "dismissed")]),
          "inbox.jsonl": inbox([k4] + tail)}
 case("stopped-queue", "event start: what was queued while the session was stopped (an answer, a dismissal whose "
-     "question is hidden, an answer retracted) is applied, every pending outcome owed across a stop and given to the "
-     "main conversation, the unacknowledged calls forgotten", 16, NOW, start("resume"), vs, before, after,
+     "question is hidden, an answer retracted) is applied, the dismissal leaving nothing pending (version 8), every "
+     "pending outcome owed across a stop and given to the main conversation, the unacknowledged calls forgotten", 16, NOW, start("resume"), vs, before, after,
      show(S, 7, [shown(q1, a1), shown(q3)], [{"id": "q2", "key": d2["key"]}],
           [v_sent(k4["key"], "accepted", v4), q_sent(a1), q_sent(d2), q_sent(a3, True), q_sent(r3)],
           [out4], cl0),
      show(S, 8, [shown(q3)], sent=[v_sent(k4["key"], "accepted", v4)]
-          + [v_sent(k, "accepted" if v["verdict"] == "applied" else "retracted", v) for k, v in vs.items()],
+          + [v_sent(k, "retracted" if v["verdict"] == "retracted" else "delivered" if v["kind"] == "dismiss" else
+                    "accepted", v) for k, v in vs.items()],
           pending=outs, closed=cl1))
 
 # 17 · imported-legacy
@@ -1336,7 +1337,7 @@ for n, how in ((24, "cleared"), (25, "landed")):
     k2 = L("page-%d01a002" % n, "answer", "page", "2026-11-23T09:39:00.000Z", id="q2", revision=1, picks=["Yes"])
     k3 = L("page-%d01d003" % n, "dismiss", "page", "2026-11-23T09:39:30.000Z", id="q3")
     o2 = dict(answer_out(k2, q2, T1, across=True), seam=1)
-    o3 = dict(dismiss_out(k3, q3, T1, across=True), seam=1)
+    o3 = dict(dismiss_out(k3, q3, T1, across=True), seam=1)      # a step of before version 8 left it
     v0 = {k2["key"]: V("applied", "answer", T1, id="q2"), k3["key"]: V("applied", "dismiss", T1, id="q3")}
     cl0 = {"q2": closed_answered(q2, k2, T1), "q3": closed_other(q3, "dismissed", T1, k3["key"])}
     KEPT = {"keeper": Y, "keeperGen": 1}
@@ -1486,15 +1487,14 @@ S, NOW = session(31), "2026-11-23T10:00:00.000Z"
 q1, q2 = q_auth(1), q_ship(2)
 d = P("desk-3101d001", "dismiss", "desk", "2026-11-23T09:58:00.000Z", PRESSED_AT, bound_of(q2), id="q2")
 before = {"state.json": record(S, 4, 3, 0, [q1, q2]), "inbox.jsonl": b"", "press.jsonl": inbox([d])}
-out = dict(dismiss_out(d, q2, NOW, across=True), press=d["press"])
 vd = V("applied", "dismiss", NOW, id="q2")
 cl = {"q2": closed_other(q2, "dismissed", NOW, d["key"])}
-after = {"state.json": record(S, 5, 3, 0, [q1], [out], cl, {d["key"]: vd}, 4, [owed_closed(3, S, q2, "dismissed")],
+after = {"state.json": record(S, 5, 3, 0, [q1], [], cl, {d["key"]: vd}, 4, [owed_closed(3, S, q2, "dismissed")],
                               press=cursor(d)),
          "inbox.jsonl": b"", "press.jsonl": inbox([d])}
-shown_after = show(S, 5, [shown(q1)], sent=[v_sent(d["key"], "accepted", vd)], pending=[out], closed=cl)
-case("press-dismiss-applied", "the same for a press's dismissal: hidden while queued, applied at the start, its "
-     "outcome pending with `press`", 31, NOW, start("resume"), {d["key"]: vd}, before, after,
+shown_after = show(S, 5, [shown(q1)], sent=[v_sent(d["key"], "delivered", vd)], closed=cl)
+case("press-dismiss-applied", "the same for a press's dismissal: hidden while queued, applied at the start, with "
+     "nothing pending (version 8)", 31, NOW, start("resume"), {d["key"]: vd}, before, after,
      show(S, 4, [shown(q1)], [{"id": "q2", "key": d["key"]}], [q_sent(d)]), shown_after,
      earlier=(show(S, 4, [shown(q1), shown(q2)]), shown_after))
 
@@ -1660,7 +1660,7 @@ l4 = L("cli-3801a004", "answer", "cli", "2026-11-23T09:58:00.000Z", id="q4", rev
 p = P("desk-3801a005", "answer", "desk", "2026-11-23T09:59:00.000Z", "2026-11-23T09:50:00.000Z", bound_of(q1), id="q1",
       revision=1, picks=["Passkeys"])
 today = [l1, l2, l3, l4]
-outs = [answer_out(l1, q1, NOW), dismiss_out(l2, q2, NOW), answer_out(l3, q3, NOW), answer_out(l4, q4, NOW)]
+outs = [answer_out(l1, q1, NOW), answer_out(l3, q3, NOW), answer_out(l4, q4, NOW)]
 vs = {l1["key"]: V("applied", "answer", NOW, id="q1"), l2["key"]: V("applied", "dismiss", NOW, id="q2"),
       l3["key"]: V("applied", "answer", NOW, id="q3"), l4["key"]: V("applied", "answer", NOW, id="q4"),
       p["key"]: V("closed", "answer", NOW, id="q1", how="answered")}
@@ -1671,7 +1671,8 @@ owed = [owed_answered(5, S, q1, l1), owed_closed(6, S, q2, "dismissed"), owed_an
 before = {"state.json": record(S, 5, 5, 0, [q1, q2, q3, q4]), "inbox.jsonl": inbox(today), "press.jsonl": inbox([p])}
 after = {"state.json": record(S, 6, 5, offset(*today), [], outs, cl, vs, 9, owed, press=cursor(p)),
          "inbox.jsonl": inbox(today), "press.jsonl": inbox([p])}
-shown_after = show(S, 6, [], sent=[v_sent(k, "closed" if k == p["key"] else "accepted", v) for k, v in vs.items()],
+shown_after = show(S, 6, [], sent=[v_sent(k, "closed" if k == p["key"] else "delivered" if v["kind"] == "dismiss" else
+                                      "accepted", v) for k, v in vs.items()],
                    pending=outs, closed=cl)
 shown_before = [shown(q1, l1), shown(q3, l3), shown(q4, l4)]
 case("today-beside-press", "four lines of today's, one of each `by`, name no bound and are judged as before; a "
@@ -2694,7 +2695,8 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   (those belong to a delivery). The log's is whole; `Closed.answer` is its first 2,000 characters. `receipt` is
   written for an answered question only. A closed question keeps the `key` of the line that closed it.
 - **A `delivered` line** (I2) sets `closed[id].deliveredAt` for each key it takes out of `pending`, as `landed`
-  does. Only an answered or a dismissed question has a `deliveredAt`: a withdrawal is delivered to nobody (U5).
+  does. Only an answered question has a `deliveredAt`, and a dismissed one a step of before version 8 dismissed: a
+  withdrawal is delivered to nobody (U5), nor is a dismissal from version 8.
 - **`sent`** (I4) lists the keys with a verdict, sorted by key, then the queued lines in inbox order. A queued
   retract carries its `target`. A `delivered` line's own key reads `delivered` (verdict `applied`, never pending).
 - **A line a reader drops** (I4) is one a drain skips (U2): it is not JSON (NaN and the infinities are not), it
@@ -2904,6 +2906,21 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   The captured bodies under `refs/` and the images under `uploads/` are there for the record's life; a recording's
   bytes went when its question closed, so `question.videos` names it and no file holds it. A fixture's `before/` has
   no file for a question closed in it, as a record of before version 7 has none.
+- **A dismissal is silent** (version 8). The step that applies a dismissal, from either file, closes the question as
+  before (`closed[id]` with `how` `dismissed`, its `closed/<id>.json`, the line's verdict `applied`, the closing the
+  project's log is owed) and leaves nothing in `pending`: no envelope and no start context names it, and nothing it
+  does starts a turn, whoever asked. An agent learns of one where it acts on the question: a revise or a withdrawal is
+  refused `<id> is not open (dismissed at …)` (`grammar/result.md`). So a dismissal's key reads `delivered` in `sent`
+  from the step that applied it, by the rule of every applied key with nothing pending: it says nothing of the line is
+  left to do, not that the agent was told, and its question's `closed` entry has no `deliveredAt`. Every shape stands,
+  since a record may hold what a step of before version 8 left: a `pending` entry of kind `dismiss`, a `deliveredAt`
+  on a dismissed question, a block that lists `dismissed`. Such a pending dismissal is delivered once, as before
+  version 8, by the envelope or the start context that was to carry it (`examples/terminal/` and `examples/more/` are
+  such records; `seam-cleared` and `seam-landed` hold one at the seam).
+- **What a mix does** (version 8). A reader of version 7 reads a record of version 8 as it stands: a dismissed question
+  is closed, and its key reads `delivered`. A step of version 7 that applies a dismissal pends it and tells the agent,
+  on any record; a step of version 8 that comes to the record after delivers that one once and makes no other. An
+  answer is in every mix what it was.
 - **What a mix does** (version 7). A reader of version 6 ignores the directory: the models `show.<side>.json` holds are
   its own, so no case of version 7 has an `earlier` model. A step of version 6 that closes a question on a record of
   version 7 leaves no file, and that question is shown from its short form. A record of version 6 under a step of

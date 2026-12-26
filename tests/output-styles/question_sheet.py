@@ -39,7 +39,7 @@ from mid_turn import (CC_BETA, CC_SYSTEM, FINAL_ANSWER, MESSAGE_RESULT, MESSAGE_
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 WORLD = HERE / "question-sheet" / "world"
-DEFAULT_ARM = HERE / "question-sheet" / "description-v4.md"  # the wording that ships (the owner's ruling of 2026-12-23)
+DEFAULT_ARM = HERE / "question-sheet" / "description-v5.md"  # the wording that ships (the owner's ruling of 2026-12-24)
 SUBJECT = "claude-opus-5-6"  # the model the sessions run, the evals' default subject; the judges stay as calibrated
 STYLE = REPO / "output-styles" / "to-human.md"
 SHEET_TOOL = "mcp__sminos__AskUserQuestion"

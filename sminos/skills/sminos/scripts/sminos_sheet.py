@@ -104,7 +104,7 @@ FIELDS = ("v", "key", "kind", "id", "revision", "picks", "text", "images", "targ
 # A press's line (§W2): today's fields with `press` and `bound`, in the order the door writes them.
 PRESS_FIELDS = FIELDS[:-1] + ("press", "bound", "at")
 PRESS = "press.jsonl"     # a record's press file (§W1)
-SET = 7                   # the published set's version this code knows (MANIFEST.json's `version`; `sheet version`)
+SET = 8                   # the published set's version this code knows (MANIFEST.json's `version`; `sheet version`)
 DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 SAFE_INT = (1 << 53) - 1  # the digest's numbers: 0 to 2^53 - 1, which both languages hold exactly (§W3)
 

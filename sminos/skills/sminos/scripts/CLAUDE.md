@@ -11,9 +11,12 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_doors.py` — a keyed door's ledger under `$SMINOS_HOME/doors/<door>/`: each key applied once, its lock and K2's table (FV3), shared by the channel and words doors.
 - `sminos_agent_threads.py` — detached worker for `SpawnThread` (`spawn --thread`, `thread-worker`, two-phase `thread-ack`, `duty()` sweep) and `sminos env` (`ListEnv`).
 - `sminos_registry.py` — read-only `sminos registry -` CLI door (`all`, `threads`, `subagents`, `channels`, `who`) under `sminos.LISTING`.
+- `sminos_arrival.py` — whether a message written to a session's inbox entered its conversation: a ledger a session under `$SMINOS_HOME/arrivals/`, the evidence of a loss, the resend, the hold-back and the owner's notice of a queue nobody empties.
 - `sminos_archive.py` — a hub project's log archived to its git remote by the designated machine.
 - `sminos_audience.py` — which writer stream an event goes under, from the endpoint's audience frames.
-- `sminos_bridge.py` — the bridge mod's child serving a session's endpoint socket, and `sminos watch`.
+- `sminos_bridge.py` — the bridge mod's child serving a session's endpoint socket, and `sminos watch`. The child is one per session for its life, so it runs without sminos.py: `work_done` hands what needs it to the executor, in a form (`WORK_V`) that older children and newer daemons must agree on.
+- `sminos_light.py` — the few functions of sminos.py the child runs on, any other name importing sminos.py; a function changed in one is changed in the other.
+- `sminos_http.py` — the request handler of the child's servers, http.server's interface without its 4 MB of imports.
 - `sminos_channels.py` — declared channels: registry, roster, placement, delivery, the `channel` verbs.
 - `sminos_channel_act.py` — `sminos channel act`, the door of the owner's channel acts from a surface; its docstring states how each act finds its own effect again.
 - `sminos_chart.py` — the project families drawn as boxes, pure.
@@ -39,7 +42,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_thin.py` — the CLI's half of the thin path (the events spec's M6, E7): `say`, `who`, `list`, `registry` and `record` handed to `daemon run`'s executor over `daemon/cli.sock`, today's path when refused; imports nothing of sminos.py.
 - `sminos_executor.py` — the thin path's server: the forkserver `daemon run` keeps (one child per call runs today's `sminos.main` in the caller's context), its `Layer` (the member layer kept read, which a child's listing draws every view from), and `Served` / `Queries`, a served say's resolution and delivery asked of the loop over `daemon/query.sock`. Its docstring states the acceptance boundary (`go`), what a child refuses, and the one intended difference (no reconciliation of its own).
 - `sminos_poke.py` — a writer's hint about its own write (the events spec's poke datagram, E8): its shape, a reader's rules, sending that never blocks.
-- `sminos_policy.py` — the machine's policy (read_only, ceiling) and its known checkouts.
+- `sminos_policy.py` — the machine's policy (read_only, ceiling, auto_trust, check_arrival) and its known checkouts.
 - `sminos_profile.py` — `daemon profile`: a live loop profiles itself on request.
 - `sminos_records.py` — each session's machine-held record: owners, origin, inference, access.
 - `sminos_release.py` — a lane B session MAWS released to save memory: `release`, `owed --lane`, its hold and the listing file MAWS watches.
@@ -55,7 +58,9 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_threads_status.py` — each spawner's threads `daemon run` keeps for the threads mod (`daemon/threads-status/`, the events spec's M10): `list --spawned --json`'s answer from `sminos_spawned.rows`, kept current from facts and the mark's beat, and its producer mark.
 - `sminos_task_files.py` — the Task Board's files: the kinds, the copies beside the store, staging, a file's read and the hourly sweep, every reach beneath directory descriptors; its docstring states which lock each takes.
 - `sminos_task_links.py` — the Task Board's writer's reading: the links to files a text holds, held to `types/tasks/examples/links.json`, and the places and names never copied.
+- `sminos_left_behind.py` — the subagents a session's move to the background, or its process's restart, left behind: the notice at the next start, and the link a message to one asks for (`left-behind notice`, `left-behind link <id>`, private). Its docstring says what the engine carries, how one at work is told, and when a transcript may be linked.
 - `sminos_threads.py` — lane A thread records, the lifecycle stamp, the membership reducer and its journal.
+- `sminos_trust.py` — a folder Claude Code was not told to trust, trusted for a spawn: the owner's limits, what a folder brings against its project's main checkout, and the one key changed in `~/.claude.json`.
 - `sminos_tui.py` — the org chart as a terminal screen.
 - `sminos_uplink.py` — `daemon uplink`: the endpoint connection, its writer lanes, the main-thread pump; on the projection's feed it reacts to facts and owes per scope (its docstring's "On the projection").
 - `sminos_visibility.py` — `access` and `share`: who may reach a session, as its owner sets it.
@@ -74,9 +79,11 @@ Each entry names an area where a plausible change breaks something across module
 - **Older copies on one machine**: they share the store and the log. Read the comment in `record_files` before adding a file at the `$SMINOS_HOME` root, and run `tests/test-older-cli.sh` (it needs the network) after a change of shape.
 - **Whose words an event is**: `words_route`, `WordsGate` and `notice_of`. Read them before adding a deliverer or changing what counts as a person's words. A reply's event (`reply_event`) is no log's and is pushed only under its delivery's mark (the comment above `words_module`, `hand_over`).
 - **Settling an event for a session**: every place that moves a session's settled prefix past an event, or marks it revoked, calls `notice_receipt` right after (the comment above `RECEIPTS_MAX`): a new one that does not leaves a notice of the board's reading as unknown.
+- **What a push's `sent` means**: written to the inbox, no more; a settled event can be owed again (a carried position of the session's own). `sminos_arrival`'s docstring has the evidence a loss needs and why an absence is none; read it before changing `send_frame`, a frame's first line or how a peer's row is read (`_delivered_text`).
 - **Reach and who may push**: `sminos_audience.reach_capable`, `audience_of`, `deliver_reach` and the comment above `_REACH_PERMITS`. Read them before changing a push path.
 - **A session's policy**: `sminos_records.set_policy` and `add_owner` (both move `policyRev`, which the endpoint's audiences are matched by). Read the module docstring before writing a record.
 - **The uplink's consumer thread and channel verdicts**: `Link.on_reach`, `keep_channel_word` and `sminos_channels.carry_words`. A blocked consumer stalls the stream; read them before adding work there.
+- **`~/.claude.json`**: `sminos_trust.change` is its one writer here, under Claude Code's own lock; the module docstring says how that lock was established and when nothing is written. It holds the owner's sign-in, so no test names the real one.
 - **Remote RPCs**: the `sminos_rpc` module docstring (ordered checks, the `opId` ledger). Add an RPC there.
 - **Cutover and enrollment**: the `sminos_rl10` docstring and `sminos_daemon.UplinkSupervisor` (how to undo a cutover). A hub project's git remote is its archive: `sminos_archive`'s docstring.
 - **Thread records**: `sminos_threads`' module docstring, `Fold`, `begin` / `finish`, `set_channels`, and the lock order at `claim_holds` and `claims_held`. Read them before changing membership, a record or a lock.

@@ -29,10 +29,10 @@ cannot derive itself — validated knowledge, interfaces, defaults with their
 reasons — and a kept rule states its reason. A change is tested by its stakes:
 cutting duplicate, derivable, dead or wrong text ships on review alone;
 removing or weakening a rule with an incident or an eval behind it needs a
-control-versus-variant run on today's models first (Fable and Opus, 5 runs
-each), and where that costs more than the change is worth, the rule stays,
-restated with its reason. A new constraint comes with evidence of the failure
-it prevents. `doperpowers:writing-skills` holds the doctrine and ways to test.
+control-versus-variant run on today's Opus first (5 runs each), and where
+that costs more than the change is worth, the rule stays, restated with its
+reason. A new constraint comes with evidence of the failure it prevents.
+`doperpowers:writing-skills` holds the doctrine and ways to test.
 "Your human partner" is the project's voice; keep it.
 
 ## Upstream: cherry-pick, never merge

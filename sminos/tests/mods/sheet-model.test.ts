@@ -78,7 +78,7 @@ describe('the setting', () => {
 })
 
 describe('the tool as the model reads it', () => {
-  test('the description is C1\'s description-v4, four paragraphs; the built-in is withdrawn naming the tool', async () => {
+  test('the description is C1\'s description-v5, four paragraphs; the built-in is withdrawn naming the tool', async () => {
     expect(DESCRIPTION.split('\n\n')).toHaveLength(4)
     expect(DESCRIPTION.startsWith("Put questions for the human on this session's question sheet.")).toBe(true)
     expect(DESCRIPTION).toContain("\n\nUse this tool only when you are blocked on a decision that is genuinely the human's to make: ")

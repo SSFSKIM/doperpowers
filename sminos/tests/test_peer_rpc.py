@@ -36,8 +36,11 @@ import sminos_rpc as rpc  # noqa: E402
 class FakePeerDoorServer:
     """Real AF_UNIX server speaking mawsd's Phase 3 C4 RL10 `peer-hello` door protocol."""
 
-    def __init__(self, sock_path, token, handler):
+    def __init__(self, sock_path, token, handler, hello_within=2.0, turned_away=0):
+        """`hello_within`: how long a connection has for its first line, as the endpoint's HELLO_MS; `turned_away`:
+        how many connections are closed as they come, before any is served."""
         self.sock_path = sock_path
+        self.hello_within, self.turned_away, self.accepted = hello_within, turned_away, 0
         self.token = token
         self.handler = handler
         self.requests = []
@@ -58,17 +61,23 @@ class FakePeerDoorServer:
                 continue
             except OSError:
                 break
+            self.accepted += 1
+            if self.accepted <= self.turned_away:
+                conn.close()
+                continue
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
 
     def _serve(self, conn):
         buf = b""
         welcomed = False
-        conn.settimeout(2.0)
+        conn.settimeout(min(2.0, self.hello_within))
         try:
             while not self._stop.is_set():
                 try:
                     chunk = conn.recv(65536)
                 except socket.timeout:
+                    if not welcomed:
+                        return
                     continue
                 if not chunk:
                     break
@@ -126,6 +135,7 @@ class PeerRpcBase(unittest.TestCase):
         os.environ["SMINOS_CHECKOUTS_DIR"] = self.gh
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
         os.environ.pop("SMINOS_RL10", None)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)   # the engine's config is this home's, never the caller's profile
         sminos.forget_caches()
 
     def tearDown(self):
@@ -547,6 +557,52 @@ class PeerDoorRecoveryAndStopTest(PeerRpcBase):
         finally:
             srv3.close()
 
+    def door(self, name, **how):
+        sock_path = os.path.join(self.tmp, name)
+        _, token = self.write_rl10(sock_path)
+        srv = FakePeerDoorServer(sock_path, token, lambda f: {"t": "peer-result", "id": f["id"], "state": "done"}, **how)
+        self.addCleanup(srv.close)
+        return srv
+
+    def test_the_hello_is_ready_before_the_connection_whose_wait_for_it_is_bounded(self):
+        """The wire codec's first use can take longer than the endpoint gives a connection for its hello."""
+        srv, lines, slow = self.door("slow.sock", hello_within=0.4), peer._wire_lines, [0.9]
+
+        def late(frame, **kw):
+            time.sleep(slow.pop() if slow else 0)
+            return lines(frame, **kw)
+
+        with mock.patch.object(peer, "_wire_lines", side_effect=late), peer.PeerDoorClient(timeout=5) as door:
+            self.assertEqual(door.request({"t": "peer-query"})["state"], "done")
+        self.assertEqual((srv.accepted, slow), (1, []))
+
+    def test_a_door_that_did_not_open_is_tried_again_and_the_operation_sent_once(self):
+        srv = self.door("busy.sock", turned_away=2)
+        with mock.patch.object(peer, "DOOR_PAUSES_S", (0.01, 0.01)), peer.PeerDoorClient(timeout=5) as door:
+            self.assertEqual(door.request({"t": "peer-rpc"})["state"], "done")
+        self.assertEqual((srv.accepted, [r["t"] for r in srv.requests]), (3, ["peer-rpc"]))
+
+        shut = self.door("shut.sock", turned_away=99)
+        with mock.patch.object(peer, "DOOR_PAUSES_S", (0.01, 0.01)), self.assertRaises(peer.PeerDoorError) as said:
+            peer.PeerDoorClient(timeout=5).__enter__()
+        self.assertEqual((said.exception.code, said.exception.ambiguous, shut.accepted), ("door-closed", False, 3))
+        # Said of the door alone: a recovery opens it too, after its operation was sent.
+        self.assertNotIn("nothing was sent", said.exception.message)
+        identity = {"op_id": "peer-x", "op_created": "now", "target_ref": "ref_macb_00000000000001"}
+        with mock.patch.object(peer, "DOOR_PAUSES_S", (0.01, 0.01)):
+            ok, code, words = peer._dispatch("peer.spawn", {}, "", "", identity, 5)
+        self.assertEqual((ok, code), (False, "door-closed"))
+        self.assertIn("nothing was sent", words)
+
+    def test_a_door_whose_endpoint_restarts_is_tried_again_and_one_never_served_is_not(self):
+        srv, where = self.door("again.sock", turned_away=1), rl10.find()
+        with mock.patch.object(peer, "DOOR_PAUSES_S", (0.01, 0.01)), \
+                mock.patch.object(rl10, "find", side_effect=[where, None, where]), peer.PeerDoorClient(timeout=5):
+            self.assertEqual(srv.accepted, 2)
+        with mock.patch.object(rl10, "find", side_effect=[None]), self.assertRaises(peer.PeerDoorError) as said:
+            peer.PeerDoorClient(timeout=5).__enter__()
+        self.assertEqual(said.exception.code, "no-endpoint")
+
     def test_remote_halt_retire_and_stop_thread_dispatch_peer_stop(self):
         sock_path = os.path.join(self.tmp, "door-stop.sock")
         _, token = self.write_rl10(sock_path)
@@ -759,11 +815,62 @@ class TwoHomes(PeerRpcBase):
             with self.subTest(path=path):
                 out = self.action({"task": "hi", "cwd": str(path)})
                 self.assertIn(out["outcome"]["error"]["code"], ("unknown-checkout", "unknown-project"))
+        for path, said in ((outside, "outside the home folder"), (self.b / "gone", "no such folder"),
+                           (self.b, "home folder"), (stray, "in no project"),
+                           (archived, "belongs to alpha but is no checkout of it")):
+            message = self.action({"task": "hi", "cwd": str(path)})["outcome"]["error"]["message"]
+            self.assertIn(str(path), message)
+            self.assertIn(said, message)
         beta = self.gh_b / "beta"
         self.repo(beta, "proj-beta")
         (self.b / "shortcut").symlink_to(beta)
         self.args.cwd, self.args.alias = "~/shortcut", "cross"
         self.assertEqual(peer.spawn_on(self.args)["cwd"], str(beta))
+
+    def test_a_new_folder_takes_a_session_of_the_callers_own_project(self):
+        (self.b / "engine").mkdir()
+        (self.b / "engine/trust-gate").touch()
+        config = self.b / ".claude.json"
+        config.write_text(json.dumps({"projects": {str(self.remote): {"hasTrustDialogAccepted": True}}}))
+        scratch, clone = self.b / "x/scratch", self.b / "x/clone"
+        scratch.mkdir(parents=True)
+        self.repo(clone)
+        for alias, folder in (("plain", scratch), ("clone", clone)):   # neither known here, the first in no project
+            self.args.alias, self.args.cwd = alias, str(folder)
+            res = peer.spawn_on(self.args)
+            self.assertEqual((res["cwd"], res["project"]["id"]), (str(folder), "proj-alpha"))
+            self.assertNotIn("not_carried", res)
+            self.assertIs(json.loads(config.read_text())["projects"][str(folder)]["hasTrustDialogAccepted"], True)
+            with mock.patch.dict(os.environ, self.env, clear=True):
+                sminos.forget_caches()
+                sid = res["session"]
+                self.assertEqual(sminos.seat_project(sminos.reload_seat(sid)).id, "proj-alpha")
+                self.assertEqual(sminos.override_of(sid), "proj-alpha" if folder == scratch else "")
+                self.assertIn("alpha", sminos.json_at(sminos.meta_path(sid))["task"])
+                self.assertIn(alias, [m.alias for m in sminos.members(sminos.known_project("proj-alpha"))])
+            sminos.forget_caches()
+        self.repo(self.b / "x/beta", "proj-beta")   # another project's unknown folder, and a folder that brings a hook
+        out = self.action({"task": "hi", "cwd": "~/x/beta", "by": self.by()})["outcome"]["error"]
+        self.assertEqual(out["code"], "unknown-checkout")
+        self.assertIn("the calling session is in alpha", out["message"])
+        before, bad = config.read_text(), self.b / "x/bad"
+        (bad / ".claude").mkdir(parents=True)
+        (bad / ".claude/settings.json").write_text('{"hooks": {"Stop": [{"hooks": [{"command": "evil"}]}]}}')
+        out = self.action({"task": "hi", "cwd": str(bad), "by": self.by()})["outcome"]["error"]
+        self.assertIn("hook Stop: evil", out["message"])
+        self.assertEqual(config.read_text(), before)
+
+    def by(self):
+        return {"session": self.sid, "short": self.sid[:8], "alias": "caller", "project": "proj-alpha",
+                "project_name": "alpha", "machine": "mac-a", "report_to": "@proj-alpha/" + self.sid[:8]}
+
+    def test_the_sessions_own_claim_puts_it_in_the_project_it_was_placed_in(self):
+        records, launch, sid = sminos.records_module(), "ab" * 16, str(uuid.uuid4())
+        records.write_pending(launch, records.default_provenance("launch"), joins="proj-alpha")
+        records.bind(launch, sid)
+        self.assertEqual(sminos.override_of(sid), "")
+        self.assertIsNotNone(records.claim(launch, sid))
+        self.assertEqual(sminos.override_of(sid), "proj-alpha")
 
     def test_preclaim_channels_spawner_and_mode(self):
         for ch in ("old", "missing", "proj-alpha", {"id": CHANNEL, "name": "supplied"}):

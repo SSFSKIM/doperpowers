@@ -294,7 +294,7 @@ MAWS's proof without a terminal), with the reason in the debug line; a fork
 or a resume whose transcript lies beside another record's keeper's asks the
 probe for a move (`--move`, a fork waiting up to 3 s for the row) and is the
 sheet where adoption is due; a record that holds an
-open question, a pending outcome (an answer or a dismissal) or a queued
+open question, a pending outcome or a queued
 line is the sheet (by whichever probe answered, the one after the setting
 too); under MAWS's proof a resume beside another record's keeper's looks for a move too, once,
 and adopts as a terminal's does (a fork MAWS starts is a copy and looks for none); then
@@ -326,7 +326,7 @@ session is private` or `... no alive remote surface names this session's
 project`). The line above the prompt judges a version-2 registration by
 the facts the latest probe or step gave, kept in the module. Under the sheet the ask yields (`yieldAsk`: no tool, no
 band, nothing held; it still draws its own stored calls), the tool is
-registered under C1's description (`tests/output-styles/question-sheet/description-v4.md`,
+registered under C1's description (`tests/output-styles/question-sheet/description-v5.md`,
 word for word, `DESCRIPTION`) and the published input schema with C1's
 field descriptions, and the built-in is withdrawn (`Withdrawn in this
 session: ask through mcp__sminos__AskUserQuestion, …`). Otherwise the
@@ -457,16 +457,21 @@ The command's side is in `skills/sminos/scripts/sminos_sheet.py`'s docstrings.
 **Delivery** (I9). Each view holds the envelope ready for each recipient:
 `[sheet v1] The human answered questions on your sheet.`, a line an answer
 (its id, the question, the picked labels, the human's text, `[Image source:
-<path>]` for each picture), `Dismissed: …`, and a `<sheet-delivery>` block
+<path>]` for each picture), and a `<sheet-delivery>` block
 the readers read. In a terminal session the main conversation's envelope
 goes by the first route that opens: as this plugin's prompt when no main
 turn runs and it holds a fresh answer (handed to the engine from a
 `$.clock.after(0)` hop, never inside a dispatch; a prompt that enters first
 takes it instead); as context on the result of the model's next main-loop
 call that returned (not a denied or aborted one, nor a plugin's own call);
-or as context on the next prompt that enters (not a slash command). A dismissal, and an
-answer given while the session was stopped (marked with its times), start
-no turn and leave with whatever route opens next. A large Send leaves in
+or as context on the next prompt that enters (not a slash command). An
+answer given while the session was stopped (marked with its times) starts
+no turn and leaves with whatever route opens next. A dismissal goes by none:
+the step closes the question and the agent is not told, so it learns of one
+where it revises or withdraws the question (`q3 is not open (dismissed at
+…)`). One that a sminos before 1.140.0 left pending in a record is still
+delivered, once: `Dismissed: …` after an envelope's answers, or an envelope of
+its own, by a route that opens for something else. A large Send leaves in
 envelopes of at most 60,000 UTF-16 units and 200 keys, a long text carried
 by its head and its file, each but the last saying `More follows.`. A
 running subagent's answer goes to it by `$.session.send`, opening with a
@@ -551,7 +556,7 @@ owed to the main conversation, is later than it (the same millisecond is
 held); that envelope carries everything as ever. The step reads its clock
 once it holds the record's lock, so an answer it accepts after waiting on
 the lock is stamped after a Stop taken in the wait.
-A dismissal, a reroute or a `landed` retry changes no answer's time and
+A reroute or a `landed` retry changes no answer's time and
 opens nothing. A ring orders no step.
 
 **A moved conversation** (MAWS's composite §3, child C8; plan
@@ -1186,7 +1191,7 @@ installed engine lay every plugin's headless in a throwaway HOME, as the
 Their MCP tools are those connected at that load, so a mod's own registered
 tool is known once a session has loaded the plugin.
 
-## tools (`tools.tsx`, `tools-schema.tsx`, `message-row.tsx`)
+## tools (`tools.tsx`, `tools-schema.tsx`, `message-row.tsx`, `spawn-row.tsx`)
 
 Adds six top-level non-MCP tools in `tool.list` (`MessageAgent` and `AgentRegistry`
 eager; `SpawnThread`, `ListEnv`, `SearchThreads`, and `StopThread` deferred,
@@ -1203,6 +1208,20 @@ goes through `run.tsx`'s `runCli`, which starts one again in the session's
 root when the session's directory is gone; the bridge's child, a process kept
 for the session, is started as before.
 
+A message to a subagent the session left behind when it was moved to the
+background (`/bg`, ←) is sent twice at most: the engine answers the first with
+`No transcript found for agent ID`, `sminos left-behind link <id>` links the
+transcript in from the session it was moved from, and the same message goes
+again, so the call reads as an ordinary resume. Whichever loop sends it, the
+main one or the subagent that started the other. Where there is nothing to
+link, or the subagent may be at work in another running session, the engine's
+answer stands (`sminos_left_behind.py`, which also writes the notice such a
+session starts with, and the one of a session whose process was restarted
+under the same id, where the engine finds the transcript itself). Known limits: an agent id alone is looked for, not a
+name; a link is made from the session moved from, not from one further back;
+and the original session, opened again after a link was made, can resume the
+same subagent on its own.
+
 `MessageAgent`'s call draws its own row (`message-row.tsx`): `Message → <who>`
 with what each recipient is (a thread and its project or channel, a
 subagent by its own name and task, a broadcast, a log note in an old row), each one's
@@ -1216,3 +1235,11 @@ knows as it draws. Known limits: such a row leaves out an outcome it cannot
 attribute to one recipient, and names as written a subagent the process does
 not know (after a resume) and `parent`, whose calling loop the row does not
 carry.
+
+`SpawnThread`'s call draws its own row too (`spawn-row.tsx`): `Spawn thread →
+<name>` with the model, the effort and the machine it was given (`default
+model`, `on this machine` where it was given none), what became of the call,
+and the task's first line; its result row draws nothing beside it, and ctrl+o
+draws the call as the engine does. The outcome is read from the result text,
+so a resumed row says the same. Known limit: a launch that outlasted the call
+stays `launching`; its outcome is the message that comes later.

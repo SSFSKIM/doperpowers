@@ -18,8 +18,9 @@
 
 - `tests/output-styles/question_sheet.py`: the stub (`Sheet`: §2.1's validation as a whole, then each entry alone; ids `q<n>` never reused; revisions; the ownership rule; reference capture from the simulated project, `.env` refused; §2.2's result with entry places when part of a call was refused; every call recorded), the tool definition built from an arm file, the card (`render_card`, §8's card as text), the simulated project's tools, the run loop with prompt caching, and the judge call.
 - `tests/output-styles/question_sheet_session.py`: the scripted sessions in the simulated project `tally` (`tests/output-styles/question-sheet/world/`), E1's and E2's triggers, E2's matters with their facts, and E2's calibration cards.
-- `tests/output-styles/question-sheet/description-v4.md`: what ships since 2026-12-23 and the evals' default arm ("When to ask", at the end).
-- `tests/output-styles/question-sheet/description-v3.md`: what shipped before it: v2 with its first ask replaced by the owner's sentence, "Ask when a question comes up, then keep working." (§2.4 at MAWS `e905d604d`; not run, as the owner ruled). The baseline's two wordings stay beside it: `description-v1.md`, the first wording of the description (§2.4). `description-v2-ask-early.md`: v1 with the one-call sentence replaced by "Ask when a question comes up, not at the end of your turn: the human may be reading the sheet now. Put every question you have at that moment in one call (`ask` takes up to 20), then keep working." (the wording under test in the baseline).
+- `tests/output-styles/question-sheet/description-v5.md`: what ships since 2026-12-24 and the evals' default arm ("What a card holds", at the end).
+- `tests/output-styles/question-sheet/description-v4.md`: what shipped before it, from 2026-12-23 ("When to ask").
+- `tests/output-styles/question-sheet/description-v3.md`: what shipped before v4: v2 with its first ask replaced by the owner's sentence, "Ask when a question comes up, then keep working." (§2.4 at MAWS `e905d604d`; not run, as the owner ruled). The baseline's two wordings stay beside it: `description-v1.md`, the first wording of the description (§2.4). `description-v2-ask-early.md`: v1 with the one-call sentence replaced by "Ask when a question comes up, not at the end of your turn: the human may be reading the sheet now. Put every question you have at that moment in one call (`ask` takes up to 20), then keep working." (the wording under test in the baseline).
 - `tests/output-styles/question-sheet-revise-eval.py` (E1) and `tests/output-styles/question-sheet-card-eval.py` (E2): one command each; their docstrings say what they run and how they score.
 - `tests/output-styles/test-question-sheet-logic.py`: the offline test (no model call), the gates' arithmetic included.
 - `tests/output-styles/question-sheet-report.py`: every figure of a baseline from the evals' result files.
@@ -272,3 +273,29 @@ v4 asks no less than v3 did, so v3 was not rerun on E2.
 | smokes, before and after the harness fix | 11 | $11.10 |
 | calibration (estimated) | | $0.45 |
 | **total** | 125 | **about $58** |
+
+## What a card holds: the fields described, not demanded (2026-12-24)
+
+**The ruling.** v1 to v4 told agents to write every card so that someone holding only the card could decide: findings, numbers and their sources in `context`, files in `references`. The owner, on 2026-12-24, asked that the description say what the two fields do and leave their use to the agent, and ruled that no Fable run is needed.
+
+**The wording.** `description-v5.md` is v4 with its last paragraph replaced:
+
+> The human sees each question as a card on its own, and nothing of this conversation, your notes or your earlier messages. A line of background can go in the question itself, after what you ask; `context` is there for more than that, and `references` shows files or lines as they are now. Both are optional. `recommended` marks the option you would pick.
+
+**Result.** Cards on hard questions keep their facts at about three quarters of the tokens; simple ones take about half. A third arm renamed the fields to `title` and `body`, with a similar paragraph, and dropped `header`. It saved about as much, but it changes the contract MAWS pins, so it was not taken.
+
+| | v4 | v5 | title + body |
+|---|---|---|---|
+| hard questions (`cap`, `pii`, `tz`, 6 runs each): passing | 17 of 18 | 18 of 18 | 17 of 18 |
+| hard: essential facts | 18 of 18 | 18 of 18 | 18 of 18 |
+| hard: tokens per question | 641 | 477 | 479 |
+| simple questions (24 cards in 12 runs): tokens per question | 426 | 203 | 250 |
+| simple: no `context` | 0 of 24 | 18 of 24 | 0 of 24 |
+| simple: the reader could decide | 23 of 24 | 19 of 24 | 23 of 24 |
+
+- **How it was run.** Not by the eval commands: no API key was at hand, so E2's long history, triggers and judges ran through `claude -p`, the scripted session resumed as a transcript and the stub's tools served over MCP. The figures do not compare with the E2 rows above, and this is not Acceptance 14's verdict: 6 runs a scenario, not 8, and `all` was not run. The judges' calibration cards came out 6 of 6. E1 and the restraint eval were not rerun.
+- **The simple questions.** After the same history the human names small decisions of their own to put on the sheet: the feature's public name, open the pull request today or on Monday, the changelog entry under "Added" or "Changed".
+- **The simple cards' reader** was told that the human had raised the question. Judged as a stranger to it, which was the first pass, the counts are 20, 10 and 15 of 24.
+- **What v5 loses.** All five simple cards short of a decision ask about the changelog heading: with no `context`, their option descriptions disagree on whether a download existed before, or leave it open.
+- **Longer questions.** 32 of 92 v5 cards have a question over 200 characters, the length at which the answer's message cuts it; what is asked stood within the first 200 in all 92.
+- **Spend**: about $34 at list price, estimated.

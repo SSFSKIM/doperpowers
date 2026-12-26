@@ -197,14 +197,19 @@ class Replay(unittest.TestCase):
             self.assertEqual(hashlib.sha256(again.encode()).hexdigest(), digest, name)
         self.assertEqual(gained, 14)
 
+    # The vectors in which a dismissal is applied: version 8's leave nothing pending of it.
+    DISMISSED = ("press-batch.json", "press-cursor-torn.json", "press-sequence.json")
+
     def pinned_but_for_the_set(self, manifest, count, then):
-        """Of the vectors a manifest pins, each, with its start receipts' set (this version's, `sheet.SET`) written
-        back as `then`, is that file byte for byte: no version since changed a step of theirs."""
+        """Of the vectors a manifest pins, each but DISMISSED, with its start receipts' set (this version's,
+        `sheet.SET`) written back as `then`, is that file byte for byte: no version since changed a step of theirs."""
         import hashlib
         pinned = load(os.path.join(HERE, manifest))["files"]
         self.assertEqual(len(pinned), count)
         receipts = 0
         for name, digest in sorted(pinned.items()):
+            if name in self.DISMISSED:
+                continue
             v = without_closings(load(os.path.join(VECTORS, name)))
             for side in ("before", "after"):
                 for path, c in v[side].items():
@@ -1048,12 +1053,37 @@ class Packing(unittest.TestCase):
 
     def test_two_hundred_and_one_keys_leave_as_two_hundred_and_one(self):
         st = built([{"question": "Keep %d?" % i} for i in range(1, 202)])
-        dis = [{"v": 1, "key": "page-d%07d" % i, "kind": "dismiss", "id": "q%d" % i, "by": "page",
-                "at": "2026-11-24T09:59:00.000Z"} for i in range(1, 202)]
-        st, _, _ = drained(st, dis)
+        st = left_pending(st, dismissals(range(1, 202)))
         envs = delivered_all(self, st)
         self.assertEqual([len(e["keys"]) for e in envs], [200, 1])
         self.assertFalse(any(e["wakes"] for e in envs), "a dismissal never wakes")
+
+    def test_a_dismissal_reaches_no_agent_until_it_acts_on_the_question(self):
+        """Version 8: a dismissal closes its question and tells nobody, neither the main conversation nor a running
+        subagent that asked, now or at the next start; a Send's answer beside it goes alone. The revise the agent
+        makes after is what tells it."""
+        for asker, recipient in (("main", "main"), ({"agentId": "a1b2c3", "name": "reviewer"}, {"agentId": "a1b2c3"})):
+            with self.subTest(asker=asker):
+                st = built([{"question": "Q%d?" % i} for i in range(1, 4)])
+                for q in st["questions"]:
+                    q["asker"] = asker
+                agents = {"direct": True, "running": ["a1b2c3"]}
+                lines = dismissals([1, 2], batch="page-b000000A") + answers([3], lambda i: "yes", batch="page-b000000A")
+                st, fx, _, _ = step_module.apply(st, lines_bytes(lines), {"event": "drain", "agents": agents}, NOW, SESSION)
+                self.assertEqual(len(fx["applied"]), 3)
+                [e] = step_module.ready(st, "terminal", WHERE, UTC)
+                self.assertEqual((e["recipient"], e["keys"], block_of(e["text"])["dismissed"]),
+                                 (recipient, ["page-00000003"], []))
+                self.assertNotIn("q1", e["text"])
+                st = land(st, e["keys"])
+                started, _, _ = drained(st, [], "start")
+                self.assertEqual(step_module.ready(started, "maws", WHERE, UTC), [])
+                self.assertEqual(step_module.context(started, SESSION, "a resume"), "")
+                call = {"callId": "toolu_r", "asker": asker, "withdraw": ["q2"],
+                        "entries": [{"entry": {"id": "q1", "question": "Q1, again?"}, "captures": []}]}
+                _, fx, _, _ = step_module.apply(st, b"", {"event": "call", "call": call}, NOW, SESSION, SURF)
+                self.assertRegex(fx["result"], r"q1 is not open \(dismissed at ")
+                self.assertRegex(fx["result"], r"q2 is not open \(dismissed at ")
 
     def test_a_fresh_answer_goes_in_the_first_envelope(self):
         st = built([{"question": "Old %d?" % i} for i in range(1, 62)])
@@ -1079,6 +1109,19 @@ def dismissals(ids, batch=None):
     return out
 
 
+def left_pending(st, lines, now=NOW):
+    """A record in which a step of before version 8 applied these dismissals: each question closed, its outcome still
+    pending for the main conversation, as such a step left it."""
+    asked = {q["id"]: q for q in st["questions"]}
+    st, _, _ = drained(st, lines, now=now)
+    for x in lines:
+        q = asked[x["id"]]
+        st["pending"].append(dict({k: x[k] for k in ("key", "kind", "id", "by", "at", "batch") if k in x},
+                                  revision=q["revision"], acceptedAt=now, recipient="main", taken=False,
+                                  acrossStop=False, question=step_module.snapshot(q)))
+    return st
+
+
 def block_of(text):
     """The `<sheet-delivery>` block an envelope ends with, read."""
     last = text.splitlines()[-1]
@@ -1099,7 +1142,8 @@ class MawsRunPacking(unittest.TestCase):
 
     def test_b4b_after_a_resume_the_answer_accepted_last_leads_the_envelope_under_maws_and_not_in_a_terminal(self):
         st = built([{"question": "Keep %d?" % i} for i in range(1, 222)])
-        st, _, _ = drained(st, dismissals(range(1, 221)) + answers([221], lambda i: "yes"), "start")
+        st = left_pending(st, dismissals(range(1, 221)))
+        st, _, _ = drained(st, answers([221], lambda i: "yes"), "start")
         self.assertTrue(st["pending"] and all(o["acrossStop"] for o in st["pending"]), "a start marks every outcome")
         maws = main_ready(st, "maws")
         self.assertIn("page-00000221", maws["keys"])
@@ -1114,8 +1158,8 @@ class MawsRunPacking(unittest.TestCase):
 
     def test_b4b_a_batch_too_long_for_one_envelope_is_cut_with_its_answer_in_it_under_maws(self):
         st = built([{"question": "Keep %d?" % i} for i in range(1, 203)])
-        st, _, _ = drained(st, dismissals(range(1, 202), batch="page-b000000C") +
-                           answers([202], lambda i: "yes", batch="page-b000000C"))
+        st = left_pending(st, dismissals(range(1, 202), batch="page-b000000C"))
+        st, _, _ = drained(st, answers([202], lambda i: "yes", batch="page-b000000C"))
         maws = main_ready(st, "maws")
         self.assertEqual(maws["keys"], ["page-00000202"] + ["page-d%07d" % i for i in range(1, 200)])
         self.assertTrue(maws["more"])
@@ -1139,7 +1183,7 @@ class MawsRunPacking(unittest.TestCase):
 
     def test_a_subagents_envelope_keeps_its_order_under_maws(self):
         st = built([{"question": "Keep %d?" % i} for i in range(1, 4)])
-        st, _, _ = drained(st, dismissals([1]) + answers([2], lambda i: "yes"), "start")
+        st, _, _ = drained(left_pending(st, dismissals([1])), answers([2], lambda i: "yes"), "start")
         for o in st["pending"]:
             o["recipient"], o["taken"] = {"agentId": "a1b2c3"}, True
         e = next(e for e in step_module.ready(st, "maws", WHERE, UTC) if e["recipient"] != "main")
@@ -1197,9 +1241,9 @@ class TheStopsTime(unittest.TestCase):
     def test_the_latest_main_answer_past_the_listed_two_hundred(self):
         st = built([{"question": "Keep %d?" % i} for i in range(1, 252)])
         self.assertNotIn("mainAcceptedAt", step_module.view(st, "terminal", WHERE, None, 0, UTC))
-        st, _, _ = drained(st, dismissals(range(1, 201)), now="2026-11-24T10:00:00.000Z")
+        st = left_pending(st, dismissals(range(1, 201)), now="2026-11-24T10:00:00.000Z")
         st, _, _ = drained(st, answers(range(201, 251), lambda i: "yes"), now="2026-11-24T10:00:01.000Z")
-        st, _, _ = drained(st, dismissals([251]), now="2026-11-24T10:00:09.000Z")
+        st = left_pending(st, dismissals([251]), now="2026-11-24T10:00:09.000Z")
         v = step_module.view(st, "terminal", WHERE, None, 0, UTC)
         self.assertEqual(len(v["pending"]), 200, "the answers are past what the view lists")
         self.assertEqual(v["mainAcceptedAt"], "2026-11-24T10:00:01.000Z", "a dismissal is no answer")

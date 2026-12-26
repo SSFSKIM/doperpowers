@@ -66,9 +66,8 @@ export const TO_HUMAN_STYLE = 'doperpowers:to-human'
 export const SENT = 'sent'
 
 /**
- * A subagent's call where its message would reach no one: under MAWS, which
- * draws the main session from its own reading of the transcript and knows no
- * relayed row (`RELAYED`).
+ * A subagent's call where its message would reach no one: under a MAWS that
+ * does not draw it (`isRefusingSubagents`), or where its row could not be kept.
  */
 export const SUBAGENT_REFUSAL =
   'message is for the main conversation; a subagent reaches the human through the session that dispatched it: put this in your report.'
@@ -162,13 +161,21 @@ export async function relayedFrom($: EngineInterface, agentId: string): Promise<
 export const REPLY_LINE = 'Your human partner replied to your message (this is from them, not from your coordinator):'
 
 /**
+ * What every subagent is told as it starts under a MAWS that draws its messages
+ * (`isRefusingSubagents`), which has no reply control: `SUBAGENT_NOTE` without
+ * its promise of one.
+ */
+export const SUBAGENT_NOTE_MAWS =
+  `Though you are a subagent, you can message your human partner directly with mcp__to-human__message: it reaches them in the main session's report, headed by your task's description. The session that dispatched you never sees it, so your report still carries what that session needs. Send one for what they should know or act on before your report would reach them, such as a blocker only they can clear.`
+
+/**
  * What every subagent is told as it starts, where its message would reach the
  * human (the tool registered, no MAWS): its own instructions say its report is
  * all its dispatcher sees, and a subagent reads no style, so without this it
  * takes the tool for the main conversation's (the owner's request, 2026-12-12).
  */
 export const SUBAGENT_NOTE =
-  `Though you are a subagent, you can message your human partner directly with mcp__to-human__message: it reaches them in the main session's report, headed by your task's description. The session that dispatched you never sees it, so your report still carries what that session needs. Send one for what they should know or act on before your report would reach them, such as a blocker only they can clear. They may reply: a reply reaches you as a message opening with "${REPLY_LINE}", and you answer it with the tool again.`
+  `${SUBAGENT_NOTE_MAWS} They may reply: a reply reaches you as a message opening with "${REPLY_LINE}", and you answer it with the tool again.`
 
 /**
  * The row the person's reply to a subagent's message is kept as in the main
@@ -373,6 +380,18 @@ const MAWS_WITHOUT_TOOL = 8
 const mawsVersion = (advertised: string | undefined) =>
   advertised === undefined || advertised.trim() === '' ? NaN : Number(advertised)
 
+/** Whether a MAWS launch, of any version, runs this session: `MAWS_NATIVE_TO_HUMAN` set to anything but empty. */
+const isMaws = (advertised: string | undefined) => advertised !== undefined && advertised !== ''
+
+/**
+ * Whether a subagent's message would reach no one: under a MAWS that does not
+ * draw it. One that does says so with `MAWS_SUBAGENT_MESSAGES`, exactly `1`,
+ * in the launch's environment, and draws it from the subagent's accepted call,
+ * not from the `RELAYED` row, which is kept there all the same.
+ */
+const isRefusingSubagents = (advertised: string | undefined, drawsSubagents: string | undefined) =>
+  isMaws(advertised) && drawsSubagents !== '1'
+
 /**
  * Whether a session starting so gets the tool, under the to-human style
  * (only the style says when to use it). An interactive one does, except
@@ -396,9 +415,10 @@ const getsTool = (isInteractive: boolean, advertised: string | undefined) =>
  * A subagent's call (any depth, a fork's included) is relayed: kept in the
  * main conversation as a `RELAYED` row, which the person reads in the view
  * and no model reads, headed by the subagent's task (`relayedFrom`); it
- * notifies so headed and returns `RELAYED_RESULT`. Under MAWS, whose surface
- * draws no such row, it is refused (`SUBAGENT_REFUSAL`), as one is when the
- * row could not be kept. The notification is raised here, not from the call's
+ * notifies so headed and returns `RELAYED_RESULT`. Under a MAWS that does not
+ * draw it (`isRefusingSubagents`) it is refused (`SUBAGENT_REFUSAL`), as one is
+ * when the row could not be kept, under any MAWS too: MAWS draws accepted
+ * calls alone, so a refused one is shown nowhere and its answer is true. The notification is raised here, not from the call's
  * row, because the row is kept before the call runs and a refused call sends
  * nothing.
  *
@@ -451,9 +471,9 @@ export function registerMessage(on: On) {
   // Each subagent, as it starts, is told the tool reaches the human (`SUBAGENT_NOTE`).
   on('classic.SubagentStart', { agent_type: /^/ }, async ($, e, next) => {
     const result = await next(e)
-    const maws = await $.env.get('MAWS_NATIVE_TO_HUMAN')
-    if (!isRegistered || (maws !== undefined && maws !== '')) return result
-    return { ...result, additionalContext: [...(result.additionalContext ?? []), SUBAGENT_NOTE] }
+    const [maws, drawsSubagents] = await Promise.all([$.env.get('MAWS_NATIVE_TO_HUMAN'), $.env.get('MAWS_SUBAGENT_MESSAGES')])
+    if (!isRegistered || isRefusingSubagents(maws, drawsSubagents)) return result
+    return { ...result, additionalContext: [...(result.additionalContext ?? []), isMaws(maws) ? SUBAGENT_NOTE_MAWS : SUBAGENT_NOTE] }
   })
 
   // A plugin's tool is an MCP tool to the engine, which defers it behind
@@ -461,10 +481,10 @@ export function registerMessage(on: On) {
   on('tool.describe', { tool: MESSAGE_TOOL }, async (_, e, next) => ({ ...(await next(e)), isDeferred: false }))
 
   on('tool.call', { tool: MESSAGE_TOOL }, async ($, e) => {
-    // Both read before a relayed row is kept: from its append to the outer hooks that place it, nothing waits,
+    // All read before a relayed row is kept: from its append to the outer hooks that place it, nothing waits,
     // so no main row the loop keeps meanwhile can take a place before it.
-    const [maws, internal] = await Promise.all([$.env.get('MAWS_NATIVE_TO_HUMAN'), $.env.get('SMNS_INTERNAL')])
-    if (e.agentId !== undefined && maws !== undefined && maws !== '') {
+    const [maws, drawsSubagents, internal] = await Promise.all([$.env.get('MAWS_NATIVE_TO_HUMAN'), $.env.get('MAWS_SUBAGENT_MESSAGES'), $.env.get('SMNS_INTERNAL')])
+    if (e.agentId !== undefined && isRefusingSubagents(maws, drawsSubagents)) {
       return { deny: SUBAGENT_REFUSAL }
     }
     const text = (e as { text?: unknown }).text

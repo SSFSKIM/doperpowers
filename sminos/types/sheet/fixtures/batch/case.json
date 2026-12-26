@@ -1,5 +1,5 @@
 {
- "covers": "one Send of three lines (two answers and a dismissal) applied whole: the main conversation's outcomes and a running subagent's, taken",
+ "covers": "one Send of three lines (two answers and a dismissal) applied whole: the main conversation's outcome and a running subagent's, taken; the dismissal pends nothing (version 8)",
  "event": {
   "acked": [],
   "agents": {

@@ -601,6 +601,8 @@ class Deliveries:
                     o == sminos.HOLDER_AWAITING for _, o in result.get("outcomes", ()))):
                 # A push handed over (a gate's receipt settles later): the start's figure, from the Loop made.
                 loop.stats["firstDeliveryMs"] = round((time.monotonic() - loop.created) * 1000, 1)
+            if result.get("delivered") or result.get("pending"):
+                loop.at(now + sminos.sibling_module("sminos_arrival").LOOK, ("arrivals",))
             if result.get("delivered"):
                 loop.said("%s: delivered %d to %s" % (project.name, result["delivered"], job.member.alias))
             if job.held and after is not None and D.all_held(result, job.owed) and not after[0]:
@@ -653,6 +655,7 @@ class Loop:
         self.members = members_mod.Members(self.logs, forks=lambda: self.inputs.forks)
         self.deliveries = Deliveries(self)
         self.queries = sminos.sibling_module("sminos_executor").Queries(self)   # the thin CLI's asks (M6)
+        self.arrivals = sminos.sibling_module("sminos_arrival").Watch(self)   # what became of each push
         self.query_server = None  # sminos_executor.QueryServer, at install, where `queries` (an executor runs)
         self.serve_queries = queries
         self.barriers = []        # (token, coverage): the waiter's barriers, answered once the batch drained
@@ -984,6 +987,7 @@ class Loop:
                 self.ask_side(("mirror", pid))   # attached on first sight, and what the remote holds integrated
         self.next_pass = time.time() + self.sweep_every
         self.at(self.next_pass, ("pass",))
+        self.arrivals.kick()
         self.started = True
         if self.tasks is not None:
             self.tasks.begin()
@@ -1186,6 +1190,8 @@ class Loop:
                     self.deliveries.done(*item[1:])
                 elif kind == "side-done":
                     self.side_done(*item[1:])
+                elif kind == "arrivals":
+                    self.arrived(item[1], item[2])
                 elif kind == "presence":
                     presence.add(item[1])
                 elif kind == "records":
@@ -1422,6 +1428,18 @@ class Loop:
             if p is not None and p.hub is not None and p.remote:
                 self.ask_side(("archive", p.id))
 
+    def arrived(self, pids, left):
+        """What the watcher's look found (sminos_arrival.Watch): the
+        projects whose lost or held-back messages are to be delivered now,
+        and whether a ledger is still open, looked at again."""
+        for pid in pids:
+            if pid in self.channels:
+                self.ask_side("channels")
+            else:
+                self.dirty(pid, LOG)
+        if left:
+            self.at(time.time() + sminos.sibling_module("sminos_arrival").LOOK, ("arrivals",))
+
     def bridge_kept(self, sid):
         """A bridge child rewrote what it keeps for `sid` (it does at every
         delivery it marks): a log turn of each hub project the session is a
@@ -1491,6 +1509,8 @@ class Loop:
             self.pass_()
         elif what == "duties":
             self.ask_side("duties")
+        elif what == "arrivals":
+            self.arrivals.kick()
         elif what == "channels":
             self.ask_side("channels")
         elif what == "retry":
@@ -1541,6 +1561,7 @@ class Loop:
                 self.ask_side(("archive", pid))   # its due (sminos_archive.due) reads uplink.json alone
         self.threads_owed = None
         self.ask_side("replies", "channels")
+        self.arrivals.kick()   # a sender's own push (no daemon answered it) opens a ledger too
         self.next_pass = time.time() + self.sweep_every
         self.at(self.next_pass, ("pass",))
 

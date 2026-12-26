@@ -202,7 +202,7 @@ class TheFrontsBoundTest(HumanBoardCase):
     """B8's L41: `done` and `reopen` are waited for however long they take, since each may send once applied;
     every other verb stays bounded. The front is run with its bound set to one second."""
 
-    RUN = ("import sys; sys.path.insert(0, sys.argv[1]); import human, sminos_client; sminos_client.TIMEOUT = 1; "
+    RUN = ("import sys; sys.path.insert(0, sys.argv[1]); import human; human.WAIT = 1; "
            "sys.exit(human.run(sys.argv[2], sys.argv[3:]))")
 
     def front(self, verb, *args):
@@ -218,7 +218,9 @@ class TheFrontsBoundTest(HumanBoardCase):
         self.assertEqual(self.front("reopen", "reopen", "t7", "--comment", "y"), (0, "applied\n", ""))
         code, _, err = self.front("revise", "revise", "t7", "--title", "z")
         self.assertEqual(code, 1)
-        self.assertIn("gave no answer within 1 s", err)
+        self.assertIn("gave no answer within 1 s; whether it was applied is not known", err)
+        code, _, err = self.front("list", "list", "--human")
+        self.assertEqual((code, err), (1, "task list: sminos task list gave no answer within 1 s\n"))
 
 
 if __name__ == "__main__":

@@ -224,10 +224,9 @@ function lineFor(tool: string, field: (name: string) => string | undefined, list
       return messageLine(listField('to'))
     case 'SpawnThread': {
       const [name, host, prompt] = [field('name'), field('host'), field('prompt')]
-      if (name !== undefined && host !== undefined) return `Spawn ${name} on ${host}`
-      if (name !== undefined) return `Spawn ${name}`
-      if (host !== undefined) return `Spawn thread on ${host}`
-      return prompt === undefined ? undefined : 'Spawn thread'
+      if (name === undefined && host === undefined && prompt === undefined) return undefined
+      const runs = [field('model'), field('effort')].filter((part) => part !== undefined).join(' · ')
+      return `Spawn ${name ?? 'thread'}${host === undefined ? '' : ` on ${host}`}${runs === '' ? '' : ` (${runs})`}`
     }
     case 'AgentRegistry': {
       const scope = listField('scope')

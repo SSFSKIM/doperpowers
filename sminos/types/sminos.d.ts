@@ -44,8 +44,8 @@ export type AskSnapshot = {
    * A session under the question sheet (hooks/mods/sheet.tsx; the plan
    * docs/doperpowers/plans/2026-11-23-question-sheet-c2-sminos.md, I13): its
    * open questions, each at its revision (`asker` is `main` or the asking
-   * agent's id), and how many accepted answers and dismissals are still owed
-   * to the agent. There, `asks` holds the questions answered last as
+   * agent's id), and how many accepted answers are still owed to the
+   * agent (a dismissal, which it is not told of, is none). There, `asks` holds the questions answered last as
    * answered asks, one each (`id` `sheet:<question id>`, no options), from
    * the sheet's record, `answered` counts every question the human
    * answered, a dismissal not being an answer, and no ask is open,

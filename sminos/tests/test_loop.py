@@ -293,6 +293,7 @@ class Obligations(Daemon):
         b, bproc = self.opened(name="beta", inbox=True)
         c, _ = self.opened(name="gamma", inbox=True)
         _, refused = self.refusing(b, bproc)
+        sminos.sibling_module("sminos_policy").write({"check_arrival": False})   # a flood is held back otherwise
         self.start_daemon()
         writer = sminos.writer_id(a)
         self.append_say(a, b, "big " + BIG)

@@ -84,7 +84,8 @@ unread lines, then the press file's, as one sequence, and adds these rows to §4
                                                                           dismissal's in `laterVerdicts`
     a press's answer        bound holds; a pick no label, or two on a     not valid: skipped, no verdict
                             single-select question
-    a press's answer, dism. bound holds                                   applied as today's; its outcome keeps `press`
+    a press's answer, dism. bound holds                                   applied as today's; an answer's outcome keeps
+                                                                          `press`
 
 A key's verdict is looked up in `laterVerdicts`, then in `verdicts`. `press` ({offset, skipped}) and `laterVerdicts`
 are written only where they hold something, so a record no press touched is what version 3 writes.
@@ -109,6 +110,11 @@ A closed question is kept whole (C11; MAWS's composite, §3). Whatever closes a 
 withdrawal, `fall_back`) closes it through `close`: the short form in the state's `closed`, as before, and among the
 step's writes `closed/<id>.json`, the question as the record held it and, for an answer, the answer. The file is the
 readers' alone: nothing here reads it, and the state says nothing of it, so the state is what version 6 writes.
+
+A dismissal is silent (version 8). `accept` closes the question, gives the line its verdict and owes the project's log
+the closing, and pends nothing: the agent that asked is not told, and learns of it only from the refusal of a revise or
+a withdrawal of the question. A dismissal an earlier version left in `pending` is what the composers below still read:
+it goes once, by the routes it had, and is then done with.
 """
 
 import copy
@@ -434,6 +440,14 @@ def recipient_of(q, event):
 
 
 def accept(st, q, line, event, now, session, fx, writes, answered_now):
+    """The line's act on the open question `q`. An answer's outcome pends for whoever asked; a dismissal closes the
+    question and pends nothing, so no envelope, no context and no wake ever comes of it."""
+    fx["applied"].append(line["key"])
+    st["questions"].remove(q)
+    if line["kind"] == "dismiss":
+        close(st, q, dict(closed_base(q, "dismissed", now), key=line["key"]), writes)
+        owe_closing(st, session, q["id"], "dismissed")
+        return
     snap = snapshot(q)
     recipient, taken = recipient_of(q, event)
     o = {"key": line["key"], "kind": line["kind"], "id": q["id"], "revision": q["revision"], "by": line["by"],
@@ -443,25 +457,19 @@ def accept(st, q, line, event, now, session, fx, writes, answered_now):
         o["batch"] = line["batch"]
     if "press" in line:
         o["press"] = dict(line["press"])
-    st["questions"].remove(q)
-    if line["kind"] == "answer":
-        picks, text = list(line.get("picks") or []), line.get("text") or ""
-        o.update(picks=picks, text=text, images=list(line.get("images") or []))
-        if len(text) > TEXT_FILE_PAST:
-            o["textFile"] = "texts/%s.txt" % sha(text.encode())
-            writes[o["textFile"]] = text.encode()
-        line_after = said(snap, picks, text)
-        c = closed_base(q, "answered", now)
-        c.update(receipt=", ".join(picks) if picks else text[:80], places=places(snap, picks), key=line["key"],
-                 answer=line_after[:2000])
-        close(st, q, c, writes, o)
-        answered_now.append(q["id"])
-        owe(st, {"kind": "answered", "src": src(session, q["id"]), "text": line_after})
-    else:
-        close(st, q, dict(closed_base(q, "dismissed", now), key=line["key"]), writes)
-        owe_closing(st, session, q["id"], "dismissed")
+    picks, text = list(line.get("picks") or []), line.get("text") or ""
+    o.update(picks=picks, text=text, images=list(line.get("images") or []))
+    if len(text) > TEXT_FILE_PAST:
+        o["textFile"] = "texts/%s.txt" % sha(text.encode())
+        writes[o["textFile"]] = text.encode()
+    line_after = said(snap, picks, text)
+    c = closed_base(q, "answered", now)
+    c.update(receipt=", ".join(picks) if picks else text[:80], places=places(snap, picks), key=line["key"],
+             answer=line_after[:2000])
+    close(st, q, c, writes, o)
+    answered_now.append(q["id"])
+    owe(st, {"kind": "answered", "src": src(session, q["id"]), "text": line_after})
     st["pending"].append(o)
-    fx["applied"].append(line["key"])
 
 
 def deliver(st, key, now):

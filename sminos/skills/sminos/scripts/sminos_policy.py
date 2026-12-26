@@ -8,7 +8,8 @@ admits it. The policy is the owner's, kept in `daemon/policy.json` (mode
 every use, so an edit holds from the next delivery on, and the uplink
 publishes it in DX4's `machine` presence.
 
-    {"read_only": <bool>, "ceiling": <permission mode>}
+    {"read_only": <bool>, "ceiling": <permission mode>, "auto_trust": <bool>,
+     "check_arrival": <bool>}
 
 - `read_only`: when set, nothing that came from outside the machine is
   delivered — an event whose writer is another machine's or the hub's
@@ -19,6 +20,13 @@ publishes it in DX4's `machine` presence.
   run under (sminos_rpc). Absent, it is the mode the user's own settings give
   (`permissions.defaultMode` in ~/.claude/settings.json, read and never
   written; the engine's `default` when they name none).
+- `auto_trust`: whether a spawn Claude Code refuses because it was not told
+  to trust the folder has sminos tell it so, within sminos_trust's limits.
+  Absent: yes. It is this machine's alone: no endpoint is told of it, and
+  its word leaves it as it is.
+- `check_arrival`: whether a message a session's engine dropped is sent
+  again, and further ones held back while many wait unread there
+  (sminos_arrival). Absent: yes. This machine's alone, as `auto_trust` is.
 
 No file is the default policy: not read-only, the settings' ceiling. A file
 that cannot be read as a policy is read as read-only — the owner meant
@@ -46,6 +54,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import sminos  # noqa: E402
 
 POLICY_FILE = "policy.json"
+HERE = ("auto_trust", "check_arrival")   # this machine's alone, on where the file says nothing: no endpoint knows them
 MODES = sminos.PERMISSION_MODES  # least permissive first
 FROM_SETTINGS = "settings"
 _SAID = {"bad": None}
@@ -78,7 +87,7 @@ def stored():
         return None
     if not isinstance(d, dict) or not isinstance(d.get("read_only", False), bool) \
             or ("ceiling" in d and d["ceiling"] not in MODES) \
-            or ("allow_peer_rpc" in d and not isinstance(d["allow_peer_rpc"], bool)):
+            or any(k in d and not isinstance(d[k], bool) for k in ("allow_peer_rpc", *HERE)):
         return None
     return d
 
@@ -94,9 +103,10 @@ def load():
             sminos.daemon_log("policy: %s is not a policy the daemon can read; the machine is read-only until "
                               "`sminos daemon policy` writes it again" % policy_path())
         return {"read_only": True, "ceiling": settings_mode(), "ceiling_from": FROM_SETTINGS,
-                "allow_peer_rpc": False, "allow_peer_rpc_set": False, "invalid": True}
+                "allow_peer_rpc": False, "allow_peer_rpc_set": False, **dict.fromkeys(HERE, False), "invalid": True}
     _SAID["bad"] = None
-    extra = {"allow_peer_rpc": d.get("allow_peer_rpc", True), "allow_peer_rpc_set": "allow_peer_rpc" in d}
+    extra = {"allow_peer_rpc": d.get("allow_peer_rpc", True), "allow_peer_rpc_set": "allow_peer_rpc" in d,
+             **{k: d.get(k, True) for k in HERE}}
     if "ceiling" in d:
         return {"read_only": d.get("read_only", False), "ceiling": d["ceiling"], "ceiling_from": "policy", **extra}
     return {"read_only": d.get("read_only", False), "ceiling": settings_mode(), "ceiling_from": FROM_SETTINGS, **extra}
@@ -290,12 +300,28 @@ def endpoint_policy(frame):
     return out
 
 
+def changing():
+    """Held by each reader that then writes the file whole (an `--auto-trust
+    off` beside the endpoint's word would else be written over)."""
+    os.makedirs(os.path.dirname(policy_path()), mode=0o700, exist_ok=True)
+    return sminos.flocked(policy_path() + ".lock")
+
+
 def take_endpoint(p):
     """The endpoint's policy written as the machine's, with its record: a
     ceiling of `settings` is the file naming none."""
+    with changing():
+        _take_endpoint(p)
+
+
+def _take_endpoint(p):
     body = {"read_only": p["read_only"], **({} if p["ceiling"] == FROM_SETTINGS else {"ceiling": p["ceiling"]})}
     if "allow_peer_rpc" in p:
         body["allow_peer_rpc"] = p["allow_peer_rpc"]
+    here = stored()   # the endpoint knows nothing of these; what a file that is no policy said of them is unknown
+    for k in HERE:
+        if here is None or k in here:
+            body[k] = here is not None and here[k]
     body[ENDPOINT] = dict(p)
     write(body)
 
@@ -338,13 +364,26 @@ def peer_base():
     return os.environ.get("SMINOS_CHECKOUTS_DIR") or os.path.join(sminos.home_dir(), "Developer", "GitHub")
 
 
-def safe_peer_path(path):
-    """All sources, including previously known roots, must stay in the home."""
-    if not os.path.isabs(path) or sminos.read_refused(path):
-        return False
+def unsafe_peer_path(path):
+    """Why a spawn another machine asks for may not run in `path`, or "".
+    All sources, including previously known roots, must stay in the home."""
+    if not os.path.isabs(path):
+        return "it is no absolute path (or ~/...)"
+    asks = "macOS asks the person before anyone reads it"
+    if sminos.read_refused(path):
+        return asks
     real, home = os.path.realpath(path), os.path.realpath(sminos.home_dir())
-    return (real == home or real.startswith(home + os.sep)) and not sminos.read_refused(real) \
-        and os.path.isdir(real) and not sminos.git_refused(real)
+    if not (real == home or real.startswith(home + os.sep)):
+        return "it is outside the home folder"
+    if sminos.read_refused(real):
+        return asks
+    if not os.path.isdir(real):
+        return "there is no such folder"
+    return "its repository is in a folder macOS asks the person about" if sminos.git_refused(real) else ""
+
+
+def safe_peer_path(path):
+    return not unsafe_peer_path(path)
 
 
 def peer_checkouts_for(project):
@@ -388,23 +427,43 @@ def describe(p):
     ]
     if p.get("allow_peer_rpc_set"):
         lines.append("peer-rpc: %s" % ("on (set here)" if p.get("allow_peer_rpc", True) else "off — peer-machine RPCs refused"))
+    if not p["auto_trust"]:
+        lines.append("auto-trust: off — a spawn into a folder Claude Code was not told to trust is refused")
+    if not p["check_arrival"]:
+        lines.append("check-arrival: off — a message a session's engine drops is not sent again, and none is held back")
     return "\n".join(lines)
 
 
 def cmd_policy(a):
-    """`sminos daemon policy [--read-only on|off] [--ceiling MODE|settings] [--peer-rpc on|off]`:
-    shows the machine's policy, or changes it and shows the result. A change
+    """`sminos daemon policy [--read-only on|off] [--ceiling MODE|settings] [--peer-rpc on|off]
+    [--auto-trust on|off] [--check-arrival on|off]`: shows the machine's policy, or changes it and shows the result. A change
     nudges the daemon, whose uplink publishes it at once."""
     peer_rpc = getattr(a, "peer_rpc", None)
-    if a.read_only is None and a.ceiling is None and peer_rpc is None:
+    here = {k: getattr(a, k) for k in HERE if getattr(a, k, None) is not None}
+    if a.read_only is None and a.ceiling is None and peer_rpc is None and not here:
         print(describe(load()))
         return
     if a.ceiling is not None and a.ceiling not in MODES + (FROM_SETTINGS,):
         sminos.die("the ceiling is one of %s, or `%s` for your settings' defaultMode" % (
             ", ".join(MODES), FROM_SETTINGS))
+    try:
+        with changing():
+            _change(a, peer_rpc, here)
+    except OSError as e:
+        sminos.die("the policy could not be written to %s: %s" % (policy_path(), e), 1)
+    sminos.nudge_daemon()
+    print(describe(load()))
+    if (a.read_only, a.ceiling, peer_rpc) != (None, None, None) and sminos.sibling_module("sminos_rl10").cut_over():
+        print("This machine's policy is its endpoint's: the daemon's uplink asks the endpoint for this change, and "
+              "the policy settles on its answer.")
+
+
+def _change(a, peer_rpc, here):
     d = stored()
     if d is None:
-        d = {"read_only": True}  # a file that was no policy read as read-only: a change keeps that unless it says
+        # A file that was no policy read as read-only, trusting no folder and checking no arrival: a change keeps
+        # that unless it says.
+        d = {"read_only": True, **dict.fromkeys(HERE, False)}
     if a.read_only is not None:
         d["read_only"] = a.read_only == "on"
     if a.ceiling == FROM_SETTINGS:
@@ -413,13 +472,6 @@ def cmd_policy(a):
         d["ceiling"] = a.ceiling
     if peer_rpc is not None:
         d["allow_peer_rpc"] = peer_rpc == "on"
+    d.update((k, v == "on") for k, v in here.items())
     d.setdefault("read_only", False)
-    try:
-        write(d)
-    except OSError as e:
-        sminos.die("the policy could not be written to %s: %s" % (policy_path(), e), 1)
-    sminos.nudge_daemon()
-    print(describe(load()))
-    if sminos.sibling_module("sminos_rl10").cut_over():
-        print("This machine's policy is its endpoint's: the daemon's uplink asks the endpoint for this change, and "
-              "the policy settles on its answer.")
+    write(d)

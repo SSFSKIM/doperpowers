@@ -68,8 +68,8 @@ const check = (what: string, ok: boolean, got?: unknown) => {
 }
 
 // The tool as registered: C1's description word for word, and the published schema plus C1's descriptions.
-const described = readFileSync('$repo/tests/output-styles/question-sheet/description-v4.md', 'utf8').replace(/\n$/, '')
-check('the description is description-v4.md', DESCRIPTION === described)
+const described = readFileSync('$repo/tests/output-styles/question-sheet/description-v5.md', 'utf8').replace(/\n$/, '')
+check('the description is description-v5.md', DESCRIPTION === described)
 const strip = (value: unknown): unknown =>
   Array.isArray(value) ? value.map(strip)
   : typeof value === 'object' && value !== null
@@ -652,7 +652,7 @@ check('an answer: counted, and listed as an answered ask with the real answer', 
 putR({ key: 'kr000002', kind: 'dismiss', id: 'q2' })
 await sheetForTests.drain(port, sheetForTests.sheet().gen!)
 hops.splice(0)
-check('a dismissal: no answer, not counted', last()?.answered === 1 && last()?.asks.length === 1 && last()?.sheet?.open.length === 0 && last()?.sheet?.owed === 2, last())
+check('a dismissal: no answer, not counted, nothing owed of it', last()?.answered === 1 && last()?.asks.length === 1 && last()?.sheet?.open.length === 0 && last()?.sheet?.owed === 1, last())
 await new Promise((resolve) => setTimeout(resolve, 50))
 const sr = JSON.parse(readFileSync(\`\${HOME}/sheet/\${SR}/state.json\`, 'utf8'))
 check('each step that owed the log ordered its projection; in no project it wrote nothing, and all four are owed', logRuns() >= 2 && sr.log.owed.map((e: { kind: string }) => e.kind).join() === 'question,question,answered,answered', { runs: logRuns(), owed: sr.log.owed })
