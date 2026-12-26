@@ -16,8 +16,10 @@ checks the whole against it:
 - **The whole:** Purpose (generalized for open-ended domains, with prior art
   cited as a conceptual baseline rather than a parity goal, per living-spec),
   Parent-Level Acceptance (for open-ended quality or generality claims, sampled
-  per living-spec with part drawn at Recomposition), and parent link if part of
-  a larger tree.
+  per living-spec with part drawn at Recomposition), explicit scope boundaries
+  (what is out of scope — frontier executors widen scope where the edge is not
+  drawn — and any deferred items that may return, distinguished from permanent
+  exclusions), and parent link if part of a larger tree.
 - **Cross-child commitments:** shared decisions marked
   `[binding — <joint-view reason>]` (unmarked text is advisory, carrying the
   design reasoning the session produced) and contracts with id, owner, and
@@ -67,5 +69,4 @@ checks the whole against it:
   one contract.
 - **Include when relevant:** grounding baseline, conditional children and
   triggers, open unknowns with resolving child/spike, sibling hazards/lessons,
-  deferred vs. out-of-scope items, and contracts marked for promotion to the
-  parent at close.
+  and contracts marked for promotion to the parent at close.
