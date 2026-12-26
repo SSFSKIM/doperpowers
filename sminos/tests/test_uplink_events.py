@@ -666,11 +666,11 @@ class Units(unittest.TestCase):
         link, _ = self.waiting_link()
         key, held = ("p1", "s1", "w"), {"p1": time.time()}
         with mock.patch.object(arrival, "load", lambda sid: {"held": held}):
-            self.assertTrue(link.held_back(key, "p1", "s1"))
-            self.assertFalse(link.held_back(("p2", "s1", "w"), "p2", "s1"))
+            self.assertTrue(link.unread_there(key, "p1", "s1"))
+            self.assertFalse(link.unread_there(("p2", "s1", "w"), "p2", "s1"))
             self.assertLess(link.wait_for(), arrival.LOOK + 0.1)
             held["p1"] -= arrival.LOOK
-            self.assertFalse(link.held_back(key, "p1", "s1"))
+            self.assertFalse(link.unread_there(key, "p1", "s1"))
         self.assertEqual(list(link.ask_retry), [key])
 
     def test_a_write_in_a_channel_this_machine_left_asks_a_scan(self):

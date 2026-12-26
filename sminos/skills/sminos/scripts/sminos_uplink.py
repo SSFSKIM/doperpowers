@@ -2647,7 +2647,7 @@ class Link:
             self.revoked_due = True   # the next react tries again
             raise
 
-    def held_back(self, key, pid, sid):
+    def unread_there(self, key, pid, sid):
         """Whether a push of the project to this session was just held back, its queue of unread messages full
         (sminos_arrival.holding): nothing is asked about one, since its answer would be held alike and asked for
         again at the endpoint's speed; the key is asked about again at the watcher's own interval."""
@@ -2723,7 +2723,7 @@ class Link:
                     key = (pid, sid, e["writer"])
                     if key in self.asked or sminos.hold_for(sid):   # held (M3); queue_asks asks it last, afresh
                         continue
-                    if self.held_back(key, pid, sid):
+                    if self.unread_there(key, pid, sid):
                         continue
                     if isinstance(e.get("verified"), dict) and (revoked is None or rl10.event_revoked(e, revoked)):
                         if revoked is not None:
@@ -2918,7 +2918,7 @@ class Link:
             batch, size = [], 0
             for o, e, kind in due:
                 key = (pid, o.thread, e["writer"])
-                if key in self.asked or self.held_back(key, pid, o.session):
+                if key in self.asked or self.unread_there(key, pid, o.session):
                     continue
                 if isinstance(e.get("verified"), dict) and (revoked is None or rl10.event_revoked(e, revoked)):
                     continue
