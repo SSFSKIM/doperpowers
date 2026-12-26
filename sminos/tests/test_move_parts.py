@@ -157,6 +157,27 @@ class Engine(Wakers):
         self.assertIsNone(theirs.poll())
         self.assertEqual(engine.running(sid)["pid"], theirs.pid)
 
+    def test_a_launcher_left_behind_is_waited_for(self):
+        tid, sid = self.stopped()
+        self.assertTrue(engine.absent(sid))
+        self.assertFalse(engine.starting(sid))
+        J.create(OP, J.SOURCE, session=sid)
+        j = J.Journal.take(OP)
+        self.addCleanup(j.close)
+        w = W.Source(j, parts)
+        left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "--bg", "--resume", sid])
+        self.addCleanup(left.wait)
+        self.addCleanup(left.kill)
+        with mock.patch.dict(W.TIMES, {"launch_wait": 0.1, "launch_limit": 0.6, "poll": 0.05}):
+            self.assertTrue(engine.starting(sid))
+            j.save("launching", launching={"at": time.time()}, launched=None)
+            with self.assertRaisesRegex(J.Refused, "still under way"):
+                w.nobody()
+            left.kill()
+            left.wait()
+            w.nobody()
+        self.assertIsNone(j.rec["launching"])
+
     def test_whose_the_process_is(self):
         tid, sid = self.stopped()
         J.create(OP, J.SOURCE, session=sid)

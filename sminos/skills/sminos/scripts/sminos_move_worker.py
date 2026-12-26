@@ -98,7 +98,8 @@ TIMES = {
     "proof_age": 30.0,       # the oldest proof a commit rests on
     "proof_every": 5.0,      # B's proof looked at again while it waits
     "start_wait": 180.0,     # from the engine's start to the gate's word
-    "launch_wait": 60.0,     # a start cut short with its worker: how long after it began its process may still come up
+    "launch_wait": 30.0,     # a start cut short with its worker: its process may come up this long after it began at least
+    "launch_limit": 360.0,   # and this long at most, while the launcher that worker left behind still runs
     "ready_wait": 600.0,     # B gated without a word
     "ask": 60.0,             # then A is asked, at a pace that doubles up to `ask_max`
     "ask_max": 3600.0,
@@ -264,12 +265,14 @@ class Worker:
         began, pause = time.monotonic(), TIMES["again"]
         rounds = 0
         while True:
-            left, self.seen = 0, J.words(self.op)
+            left, anew, self.seen = 0, False, J.words(self.op)
             for name, fn, settles, needed, *stands in steps:
+                noted = name in self.rec["did"]
                 try:
-                    if name in self.rec["did"] and (not stands or stands[0]()):
+                    if noted and not anew and (not stands or stands[0]()):
                         continue
                     ok = fn()
+                    anew = anew or noted   # what the ones behind it found was of the process before
                 except (Exception, SystemExit) as e:  # noqa: BLE001 — each step's failure is its own
                     self.j.reload()
                     self.why = words_of(e)
@@ -305,8 +308,13 @@ class Worker:
         began = self.rec.get("launching")
         while True:
             now, mine = self.P.engine.running(self.s), self.rec.get("launched")
-            if now is not None or not began or time.time() > began["at"] + TIMES["launch_wait"]:
+            if now is not None or not began:
                 break
+            since = time.time() - began["at"]
+            if since > TIMES["launch_wait"] and not self.P.engine.starting(self.s):
+                break
+            if since > TIMES["launch_limit"]:
+                raise Refused("a start of the session that was cut short is still under way")
             time.sleep(min(TIMES["poll"], 0.5))
         if now is None:
             if began:
@@ -326,6 +334,19 @@ class Worker:
         if ours:
             self.call("engine.end", self.s, now)
 
+    def nobody(self):
+        """Refused while a process has the session here, or while that cannot be told (the engine's records are read whole)."""
+        now, _ = self.here()
+        if now is not None:
+            raise Refused(stranger(now))
+        if not self.P.engine.absent(self.s):
+            raise Refused("whether a process has the session open cannot be told yet")
+
+    def went_on(self):
+        """Whether the session may have gone on behind this move's gate: the gate's own state, not the intent to open it.
+        From then on what lies here is the conversation."""
+        return bool(self.rec.get("opening") and (self.P.gate.revival(self.s, self.op) or {}).get("open"))
+
     def is_open(self):
         """Whether the session is at work here, in whatever process, behind the gate this move opened."""
         return bool(self.rec.get("opening") and self.P.engine.running(self.s)
@@ -336,7 +357,7 @@ class Worker:
     def bring_up(self, plan, launch, options=None):
         """The session up here and gated, and the gate's word for it. One an earlier worker of this move brought up
         is taken as it is."""
-        s, op, opening = self.s, self.op, bool(self.rec.get("opening"))
+        s, op, opening = self.s, self.op, self.went_on()
         now, ours = self.here()
         if now is not None:
             proof = self.P.gate.proof(s, op) or {}
@@ -345,7 +366,7 @@ class Worker:
             if not ours:
                 raise Refused(stranger(now))
             self.end()
-        if not opening:   # once it may have gone on, what it wrote is the conversation
+        if not opening:
             self.call("cargo.fresh", s, op)
             self.before_start(plan, options)
         self.call("engine.prepare", s, options, None if opening else launch.get("wakeup"))
@@ -936,6 +957,8 @@ class Destination(Worker):
                 self.call("home.install", self.s, self.op)
                 self.call("cargo.place", self.op)
                 cargo = self.call("cargo.verify", self.op)   # before the job record is edited or anything runs on it
+                if not cargo["equal"]:
+                    raise Refused("its files differ from what was sent: %s" % ", ".join(cargo["differs"]))
                 self.j.did("placed", cargo=cargo)
                 self.verified = True
             self.prove(self.up())
@@ -1008,7 +1031,10 @@ class Destination(Worker):
             if wrong:
                 self.end()
                 raise Refused("what came up here is not the session as it stopped: %s" % wrong)
+            was = self.rec.get("launched")
             self.call("home.arrived", self.s, self.op, mail=False)
+            if self.here() != (was, True):
+                raise Refused("its process changed as it was about to be opened")
         self.let_go()
 
     def revived(self):
@@ -1032,12 +1058,13 @@ class Destination(Worker):
             self.seen = J.words(self.op)
             try:
                 self.end()
-                now, _ = self.here()
-                if now is not None and self.rec.get("placing"):
-                    raise Refused(stranger(now))
+                if self.rec.get("placing"):
+                    self.nobody()
                 kept = self.call("cargo.take_back", self.op)
                 if kept:
                     self.j.problem(kept)
+                if self.rec.get("placing"):   # one that came up meanwhile is held by what goes next
+                    self.nobody()
                 self.call("home.uninstall", self.s, self.op)
                 self.call("gate.clear", self.s, self.op)
                 break

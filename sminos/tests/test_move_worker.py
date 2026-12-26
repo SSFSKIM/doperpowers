@@ -28,7 +28,7 @@ import unittest
 HERE = os.path.dirname(os.path.realpath(__file__))
 SCRIPTS = os.path.join(HERE, "..", "skills", "sminos", "scripts")
 TIMES = {"poll": 0.02, "renew": 0.08, "ttl": 0.5, "pass_s": 20, "patience": 0.2, "rest_grace": 2, "settle": 0.05, "write_wait": 0.2,
-         "offer_wait": 6, "link_wait": 1.5, "proof_age": 3, "proof_every": 0.3, "start_wait": 2, "launch_wait": 0.8, "ready_wait": 0.6,
+         "offer_wait": 6, "link_wait": 1.5, "proof_age": 3, "proof_every": 0.3, "start_wait": 2, "launch_wait": 0.2, "launch_limit": 4, "ready_wait": 0.6,
          "ask": 0.15, "ask_max": 0.5, "revive_wait": 2, "live_wait": 1, "again": 0.03, "again_max": 0.2,
          "worker_life": 1.0, "later": 0.1, "slow": 0.5, "hub_wait": 3600, "far": 10}
 os.environ.update(SMINOS_MOVE_TIMES=json.dumps(TIMES), SMINOS_MOVE_NO_SYNC="1", PYTHONDONTWRITEBYTECODE="",
@@ -79,6 +79,10 @@ MORE = {
     "B's worker ends in the middle of the start, and it is called off": ({"dies_starting": 1, "cancel": "offered"}, None, None),
     "somebody has the session open at B": ({"stranger": "before"}, None, "undone"),
     "somebody opens the session at B as it lands": ({"stranger": "placed"}, None, "undone"),
+    "somebody opens the session at B as it is taken back": ({"stranger": "taking", "start": True}, None, "undone"),
+    "a record of the engine's is torn as B takes it back": ({"torn": 2, "start": True}, None, "undone"),
+    "B's files differ and its worker ends": ({"differs": True}, None, "undone", "b.call.cargo.verify:kill"),
+    "B's second process is stopped as it opens": ({"later": {"start": 1}}, ("committed", 1.2), "done", "b.write.opening.after:kill"),
     "B does not allow its mode": ({"ceiling": True}, None, "undone"),
     "the session's bridge is dead": ({"mute": True}, None, "undone"),
     "B's session ends as it opens and the worker with it": ({"dies": 1}, None, "done", "b.call.gate.open:kill"),
@@ -181,11 +185,12 @@ class Case:
                 last = time.time()
                 with world.world() as w:
                     world.tick(w)
-                    if self.scenario.get("stranger") == "placed" and w["b"]["proc"] and w["b"]["proc"].get("stranger") \
+                    if self.scenario.get("stranger") in ("placed", "taking") and w["b"]["proc"] and w["b"]["proc"].get("stranger") \
                             and J.read(self.op)["state"] == "undone":   # B can only wait for them to close it
                         self.waited = getattr(self, "waited", 0) + 1
                         if self.waited > 4:
-                            world.sin(w, w["b"]["guard"] and w["b"]["disk"] is not None, "it was let go of under a process")
+                            world.sin(w, w["b"]["guard"] and (w["b"]["disk"] is not None or self.scenario["stranger"] == "taking"),
+                                      "it was let go of under a process")
                             w["b"]["proc"] = None
             self.reap()
             if self.over():

@@ -189,6 +189,9 @@ class cargo:
     def take_back(op):
         with world() as w:
             sin(w, not w["b"]["proc"] or w["b"]["disk"] is None, "taken from under a process of the session")
+            if w["scenario"].get("stranger") == "taking" and w["b"]["guard"] and not w.get("came"):
+                w["came"] = True
+                w["b"]["proc"] = stranger()
             sin(w, w["b"]["guard"] or w["b"]["disk"] is None, "what it starts from is still there, and its guard is gone")
             w["b"]["disk"] = w["b"]["kept"] = None
 
@@ -241,6 +244,7 @@ class home:
     @staticmethod
     def uninstall(session, op):
         with world() as w:
+            sin(w, not w["b"]["guard"] or not w["b"]["proc"], "a process was let go of with the mark")
             w["b"]["records"], w["b"]["settled"], w["b"]["guard"] = False, 0, False
 
     @staticmethod
@@ -371,7 +375,7 @@ class gate:
             runs = bool(p and p["open"])
             if runs:
                 p["looks"] = p.get("looks", 0) + 1     # its own word, not at once, and none of an earlier process's
-            return {"running": runs, "tree": runs and p["looks"] > 1, "done": runs and p["looks"] > 2, "agents": []}
+            return {"open": w[me()]["plan"] == "opened " + op, "running": runs, "tree": runs and p["looks"] > 1, "done": runs and p["looks"] > 2, "agents": []}
 
     @staticmethod
     def clear(session, op):
@@ -394,6 +398,16 @@ class Hold:
 
 class engine:
     @staticmethod
+    def starting(session):
+        with world(False) as w:
+            return bool(w.get("starting"))
+
+    @staticmethod
+    def absent(session):
+        with world() as w:
+            return w[me()]["proc"] is None and not goes_wrong(w, "torn")
+
+    @staticmethod
     def running(session):
         with world(False) as w:
             return w[me()]["proc"]
@@ -415,17 +429,21 @@ class engine:
     @staticmethod
     def prepare(session, options, wakeup):
         assert options == (OPTIONS if me() == "b" else None), options
-        assert wakeup == (None if J.read(op_here()).get("opening") else "soon"), wakeup
+        with world(False) as w:
+            assert wakeup == (None if str(w[me()]["plan"]).startswith("opened") else "soon"), wakeup
 
     @staticmethod
     def start(session, cwd, settings):
         if me() == "b":
             with world() as w:
                 dies = goes_wrong(w, "dies_starting")
-            if dies and not os.fork():   # the engine's launcher outlives the worker that called it
+                w["starting"] = dies
+            if dies and not os.fork():   # the engine's launcher outlives the worker that called it, and holds nothing of it
                 os.setsid()
-                time.sleep(json.loads(os.environ["SMINOS_MOVE_TIMES"])["launch_wait"] / 4)
+                os.closerange(3, 256)
+                time.sleep(json.loads(os.environ["SMINOS_MOVE_TIMES"])["launch_wait"] * 1.5)
                 with world() as w:
+                    w["starting"] = False
                     sin(w, w["b"]["guard"], "a start came up with nothing to hold it back")
                 engine._start(session)
                 os._exit(0)

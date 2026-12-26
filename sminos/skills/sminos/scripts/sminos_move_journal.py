@@ -55,7 +55,7 @@ import sys
 import tempfile
 import time
 
-MOVE_V = 1                 # the journal's and the far verbs' form; both ends of a move speak the same one
+MOVE_V = 2                 # the journal's and the far verbs' form; both ends of a move speak the same one
 SOURCE, DESTINATION = "source", "destination"
 TAG = {SOURCE: "a", DESTINATION: "b"}
 OP_RE = re.compile(r"[0-9a-f]{16}")

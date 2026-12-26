@@ -383,6 +383,17 @@ class engine:
                 "short": str(rec.get("jobId") or session[:8]) if rec.get("kind") == "bg" else ""} if rec else None
 
     @staticmethod
+    def starting(session):
+        """Whether a launcher of the session still runs: one outlives the worker that called it."""
+        table = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True, text=True, errors="replace").stdout
+        return any("--bg --resume " + session in line for line in table.splitlines())
+
+    @staticmethod
+    def absent(session):
+        """Whether it is established now that no process has the session (sminos.absent_now, E2)."""
+        return _S().absent_now(session)
+
+    @staticmethod
     def _row(session):
         row = _S().sibling_module("sminos_wake").row_of(session)
         if not isinstance(row, dict):
