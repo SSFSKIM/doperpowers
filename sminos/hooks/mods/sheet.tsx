@@ -4,6 +4,7 @@ import type { AskSnapshot, SheetKept } from '../../types/sminos'
 import { askChoiceMade, conversationAsks, deferAskToChoice, readTodayAsks, serveAsk, validateQuestions, yieldAsk } from './ask'
 import type { AskInput, HeldMessage } from './ask'
 import { isUnbound } from './bridge-state'
+import { questionRow, rowStateOf } from './question-row'
 import { runCli } from './run'
 import {
   DESCRIPTION,
@@ -26,6 +27,7 @@ import {
   addedDirectoriesOf,
   announcement,
   answerOf,
+  askedLines,
   bandLine,
   binaryRefusalOf,
   capturedOf,
@@ -63,6 +65,7 @@ import {
   readsOwnRefusal,
   resultTextOf,
   ringHasAnswer,
+  rowHead,
   rowLines,
   searchedKeys,
   sentSearchArgs,
@@ -3807,38 +3810,30 @@ export function registerSheet(on: On) {
     return stored
   })
 
-  // A call's row (§8.3; I11): in every session, whatever the choice, a stored
-  // call of the sheet's form, from its input and its result alone, with the
-  // receipts the view or the deliveries give. No head of its own: the
-  // engine's tool row has its head, and ctrl+o (expanded) shows the engine's
-  // whole row. A call still running, refused whole, or cut is the engine's.
+  // A call's row (§8.3; I11): in every session, whatever the choice, a call
+  // of the sheet's form, from its input and its result alone, with the
+  // receipts the view or the deliveries give. The head is the row's own
+  // (`rowHead`), since the engine's is the call's raw JSON, in every state: a
+  // call refused or cut keeps the questions it would have asked, over the
+  // engine's own error block. ctrl+o (expanded) shows the engine's whole row.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     const { tool, input, output, isRunning, isErrored, isInterrupted, isExpanded } = e.props
-    const parsed = tool === SHEET_TOOL && !isRunning && !isErrored && !isInterrupted && isExpanded !== true ? parseResult(resultTextOf(output)) : undefined
-    // A call the sheet answered may be stored in today's form (`askCall`).
-    const call = parsed === undefined ? undefined : isSheetCall(input) ? input : todayOnSheet(input)?.call
-    if (parsed === undefined || call === undefined) {
+    if (tool !== SHEET_TOOL || isExpanded === true) {
       return next(e)
     }
-    const ids = parsed.form === 'sentences' ? [...parsed.added, ...parsed.revised].map((item) => item.id) : []
-    const lines = rowLines(call, parsed, rowFacts(ids))
-    const head = await next(e)
-    const { Box, Text } = $.ui.resolve(e)
-    return (
-      <Box flexDirection="column">
-        {head}
-        <Box flexDirection="row">
-          <Text dimColor>{'  ⎿  '}</Text>
-          <Box flexDirection="column">
-            {lines.map((line, i) => (
-              <Text key={`${i}:${line}`} color="inactive" wrap="truncate-end">
-                {line}
-              </Text>
-            ))}
-          </Box>
-        </Box>
-      </Box>
-    )
+    const isSettled = !isRunning && !isErrored && !isInterrupted
+    const parsed = isSettled ? parseResult(resultTextOf(output)) : undefined
+    // A call the sheet answered may be stored in today's form (`askCall`).
+    const call = isSheetCall(input) ? input : parsed === undefined ? undefined : todayOnSheet(input)?.call
+    // Today's form is the ask's row, and so is a result that is none of the sheet's three.
+    if (call === undefined || (isSettled && parsed === undefined)) {
+      return next(e)
+    }
+    const ids = parsed?.form === 'sentences' ? [...parsed.added, ...parsed.revised].map((item) => item.id) : []
+    const facts = rowFacts(ids)
+    const lines = parsed === undefined ? askedLines(call) : rowLines(call, parsed, facts)
+    const state = rowStateOf(e.props)
+    return questionRow($, e, { state, head: rowHead(call, state === 'running' ? 'running' : parsed, facts), lines })
   })
   // Its result block: the row's lines stand in its place.
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {

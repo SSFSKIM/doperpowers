@@ -1,7 +1,8 @@
 import type { EngineInterface, On, ToolDescribeResult } from 'claude-code'
 
 import type { AskSnapshot } from '../../types/sminos'
-import { fromSheet, isSheetCall, validateCall } from './sheet-model'
+import { questionRow, rowStateOf } from './question-row'
+import { askedLines, fromSheet, isSheetCall, validateCall } from './sheet-model'
 import { runCli } from './run'
 
 // The ask tool, `mcp__sminos__AskUserQuestion` (its manual: README.md, "ask";
@@ -905,7 +906,7 @@ const REFUSAL = "The user doesn't want to proceed with this tool use."
 
 /** What an ask's transcript row draws. */
 export type AskRow =
-  | { kind: 'engine' } // the engine's own drawing of the call
+  | { kind: 'engine' } // the engine's own result, under the call's questions
   | { kind: 'none' } // nothing: a dialog still up, or nothing answered
   | { kind: 'open'; questions: AskQuestion[] } // an async ask waiting for the human
   | { kind: 'answered'; rows: [string, string][]; isDelivered: boolean }
@@ -1991,7 +1992,9 @@ export function registerAsk(on: On) {
     const ask = asks.find((candidate) => candidate.id === e.props.tool_use_id)
     const row = askRow(e.props, ask, !undelivered.has(e.props.tool_use_id))
     if (row.kind === 'engine') {
-      return next(e)
+      // Refused or cut, or an open ask this process does not know; ctrl+o shows the engine's whole row.
+      const head = isErrored ? 'Claude could not ask' : e.props.isInterrupted === true ? "Claude's questions, interrupted" : 'Claude asked'
+      return e.props.isExpanded === true ? next(e) : questionRow($, e, { state: rowStateOf(e.props), head, lines: askedLines(input) })
     }
     const { Box, Text, Button } = $.ui.resolve(e)
     if (row.kind === 'none') {

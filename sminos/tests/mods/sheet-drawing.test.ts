@@ -171,20 +171,30 @@ describe("a call's row (§8.3, I11)", () => {
   }
   const row = (over: Record<string, unknown> = {}) => ({ tool: SHEET_TOOL, tool_use_id: 'toolu_1', input: INPUT, output: 'Added q1, q2.', isRunning: false, isErrored: false, isInterrupted: false, ...over })
 
-  test("the engine's head, then one line a question; after the outcome, its receipt from the view; the result block stands aside", async () => {
+  const HEAD = ['⏺ ', 'Asked 2 questions', '  ⎿  ']
+
+  test("a head of its own, then one line a question; after the outcome, its receipt from the view; the result block stands aside", async () => {
     const h = await startedWith({ open: [{ id: 'q2', revision: 1, asker: 'main', question: 'What?', askedAt: '2026-11-24T10:00:00.000Z' }], closed: { q1: { how: 'answered', revision: 1, header: 'Auth method', receipt: 'Passkeys' } } })
-    const drawn = await h.render('ToolUse', row())
-    expect((drawn as { children: unknown[] }).children[0]).toBe('beneath')
-    expect(linesOf(drawn)).toEqual(['  ⎿  ', 'q1 Auth method → Passkeys', 'q2 — What should the empty state say?'])
+    expect(linesOf(await h.render('ToolUse', row()))).toEqual([...HEAD, 'q1 Auth method → Passkeys', 'q2 — What should the empty state say?'])
     expect(linesOf(await h.render('ToolResult', { tool: SHEET_TOOL, tool_use_id: 'toolu_1', output: 'Added q1, q2.', isErrored: false }))).toEqual([])
     expect(await h.render('ToolResult', { tool: SHEET_TOOL, tool_use_id: 'toolu_1', output: 'Added q1, q2.', isErrored: false })).toMatchObject({ type: 'Box' })
     // The view holds both: no read of the conversation for them.
     expect(h.calls.filter((c) => c.op === 'session.messages')).toEqual([])
   })
 
-  test('a call still running, refused whole, cut, unfolded (ctrl+o), or of another tool is the engine\'s; so is a result of none of the three forms', async () => {
+  test('a call still running, refused whole or cut draws what it asks, never its raw input', async () => {
     const h = await startedWith({})
-    for (const over of [{ isRunning: true, output: undefined }, { isErrored: true, output: 'InputValidationError: …' }, { isInterrupted: true }, { isExpanded: true }, { tool: 'Read' }, { output: 'The question could not be asked: x' }]) {
+    const asked = ['  ⎿  ', 'Auth method — Which auth method should it use?', 'What should the empty state say?']
+    expect(linesOf(await h.render('ToolUse', row({ isRunning: true, output: undefined })))).toEqual(['⏺ ', 'Asking 2 questions…', ...asked])
+    for (const over of [{ isErrored: true, output: 'InputValidationError: …' }, { isInterrupted: true, output: undefined }]) {
+      expect(linesOf(await h.render('ToolUse', row(over)))).toEqual(['⏺ ', 'Question sheet', ...asked])
+    }
+    expect(linesOf(await h.render('ToolUse', row({ input: { withdraw: ['q4'] }, isRunning: true, output: undefined })))).toEqual(['⏺ ', 'Withdrawing q4…'])
+  })
+
+  test('a call unfolded (ctrl+o) or of another tool is the engine\'s, with its error block; so is a result of none of the three forms', async () => {
+    const h = await startedWith({})
+    for (const over of [{ isExpanded: true }, { tool: 'Read' }, { output: 'The question could not be asked: x' }]) {
       expect(await h.render('ToolUse', row(over))).toBe('beneath')
     }
     expect(await h.render('ToolResult', { tool: SHEET_TOOL, tool_use_id: 't', output: 'InputValidationError: x', isErrored: true })).toBe('beneath')
@@ -193,7 +203,7 @@ describe("a call's row (§8.3, I11)", () => {
 
   test('the stored result as content blocks reads the same', async () => {
     const h = await startedWith({})
-    expect(linesOf(await h.render('ToolUse', row({ output: [{ type: 'text', text: 'Nothing done.\nNot done: q3 is not open (withdrawn at 09:12).' }] })))).toEqual(['  ⎿  ', 'Nothing done.'])
+    expect(linesOf(await h.render('ToolUse', row({ output: [{ type: 'text', text: 'Nothing done.\nNot done: q3 is not open (withdrawn at 09:12).' }] })))).toEqual(['⏺ ', 'Question sheet', '  ⎿  ', 'Nothing done.'])
   })
 
   test("with no record (today's tool here), its receipts come from the blocks the conversation holds: one read, made when a row first needs it, then redrawn; a question neither knows is its line bare", async () => {
@@ -210,11 +220,11 @@ describe("a call's row (§8.3, I11)", () => {
       },
     })
     await h.ready('resume')
-    expect(linesOf(await h.render('ToolUse', row()))).toEqual(['  ⎿  ', 'q1 Auth method — Which auth method should it use?', 'q2 — What should the empty state say?'])
+    expect(linesOf(await h.render('ToolUse', row()))).toEqual([...HEAD, 'q1 Auth method — Which auth method should it use?', 'q2 — What should the empty state say?'])
     await h.settle()
     expect(h.calls.filter((c) => c.op === 'session.messages')).toHaveLength(1)
     expect(h.calls.some((c) => c.op === 'ui.invalidate' && c.args === 'ui.render')).toBe(true)
-    expect(linesOf(await h.render('ToolUse', row()))).toEqual(['  ⎿  ', 'q1 Auth method → Passkeys', 'q2 — What should the empty state say?'])
+    expect(linesOf(await h.render('ToolUse', row()))).toEqual([...HEAD, 'q1 Auth method → Passkeys', 'q2 — What should the empty state say?'])
     await h.settle()
     expect(h.calls.filter((c) => c.op === 'session.messages')).toHaveLength(1)
   })
@@ -255,7 +265,7 @@ describe("a call's row (§8.3, I11)", () => {
     const block = `<sheet-delivery>${JSON.stringify({ v: 1, keys: ['k1'], answered: [], dismissed: ['q1'] })}</sheet-delivery>`
     await h.append({ door: 'hook-context', origin: { kind: 'plugin', event: 'tool.call' }, text: `<system-reminder>\ntool.call hook additional context: [sheet v1] The human dismissed questions on your sheet; no answer will come for them.\n${block}\n</system-reminder>` })
     await h.settle()
-    expect(linesOf(await h.render('ToolUse', row()))[1]).toBe('q1 Auth method · Dismissed')
+    expect(linesOf(await h.render('ToolUse', row()))).toContain('q1 Auth method · Dismissed')
   })
 })
 
@@ -409,13 +419,11 @@ describe("a resume's asks of today's tool, imported once (§9; M5)", () => {
 })
 
 describe("a stored call of the sheet's form in a session whose choice is today (K3, I11)", () => {
-  test("the engine's head over the sheet's lines, and its unfolded view (ctrl+o) the engine's whole", async () => {
+  test("drawn as the sheet's row, and its unfolded view (ctrl+o) the engine's whole", async () => {
     const h = harness()
     await h.ready()
     const props = { tool: SHEET_TOOL, tool_use_id: 't', input: { ask: [{ question: 'Which?', header: 'H' }] }, output: 'Added q1.', isRunning: false, isErrored: false, isInterrupted: false }
-    const drawn = await h.render('ToolUse', props)
-    expect((drawn as { children: unknown[] }).children[0]).toBe('beneath')
-    expect(linesOf(drawn)).toEqual(['  ⎿  ', 'q1 H — Which?'])
+    expect(linesOf(await h.render('ToolUse', props))).toEqual(['⏺ ', 'Asked 1 question', '  ⎿  ', 'q1 H — Which?'])
     expect(await h.render('ToolUse', { ...props, isExpanded: true })).toBe('beneath')
     expect(await h.render('ToolResult', { tool: SHEET_TOOL, tool_use_id: 't', output: 'Added q1.', isErrored: false, isExpanded: true })).toBe('beneath')
     expect(await h.render('ToolResult', { tool: SHEET_TOOL, tool_use_id: 't', output: 'Added q1.', isErrored: false })).toMatchObject({ type: 'Box' })
@@ -423,10 +431,10 @@ describe("a stored call of the sheet's form in a session whose choice is today (
 })
 
 describe('the row with no sheet chosen (I11: the sheet draws its form in every session)', () => {
-  test('a session whose choice is none draws the lines too, from the input and the result alone', async () => {
+  test('a session whose choice is none draws the row too, from the input and the result alone', async () => {
     const h = harness({ env: { MAWS_NATIVE_TO_HUMAN: '1' } })
     await h.start()
     const drawn = await h.render('ToolUse', { tool: SHEET_TOOL, tool_use_id: 't', input: { withdraw: ['q4'] }, output: 'Withdrew q4.', isRunning: false, isErrored: false, isInterrupted: false })
-    expect(linesOf(drawn)).toEqual(['  ⎿  ', 'q4 · Withdrawn'])
+    expect(linesOf(drawn)).toEqual(['⏺ ', 'Withdrew q4'])
   })
 })

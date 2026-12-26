@@ -1208,8 +1208,8 @@ class Sheet(LB.Live):
         self.check_band("many", "main", sid, 8)
         pane = self.pane_of("main")
         lines = ["q%d Fruit %d — Question %d: which fruit?" % (i, i, i) for i in range(1, 9)]
-        self.check("many: the call's row lists its eight questions, one line each, under the engine's head",
-                   all(x in pane for x in lines) and "⎿  q1 Fruit 1 — " in pane, self.pane_lines("main", "q"))
+        self.check("many: the call's row lists its eight questions, one line each, under its head",
+                   all(x in pane for x in lines) and "⎿  q1 Fruit 1 — " in pane and "⏺ Asked 8 questions" in pane, self.pane_lines("main", "q"))
 
     def band(self, sid, n):
         return "%d open question%s · %s/s/%s" % (n, "" if n == 1 else "s", SURFACE_URL, sid)
@@ -1257,7 +1257,7 @@ class Sheet(LB.Live):
         opened = [q["id"] for q in (self.show(sid) or {}).get("open", [])]
         self.check("withdraw: the agent withdraws q3; show no longer lists it",
                    result.startswith("Withdrew q3.") and "q3" not in opened, "%r; open %s" % (result, opened))
-        self.check("withdraw: the call's row draws q3 · Withdrawn", "⎿  q3 · Withdrawn" in self.pane_of("main"),
+        self.check("withdraw: the call's row draws Withdrew q3 Fruit 3", "⏺ Withdrew q3 Fruit 3" in self.pane_of("main"),
                    self.pane_lines("main", "q3"))
         self.check_band("withdraw", "main", sid, len(opened))
         inner = call_prompt({"ask": [{"id": "q4", "question": "Changed by a subagent?"}], "withdraw": ["q5"]})

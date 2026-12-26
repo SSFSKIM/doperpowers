@@ -104,8 +104,22 @@ describe("the sheet serves, the call is in today's form", () => {
   test("its row is the sheet's: a line a question, whichever form the stored input has; its result block stands aside", async () => {
     const { h } = await onSheet()
     const drawn = await h.render('ToolUse', row({ questions: [PORT, PARTS] }, 'Added q1, q2.\nThis session…'))
-    expect(linesOf(drawn)).toEqual(['  ⎿  ', 'q1 Port — Which port?', 'q2 Parts — Which parts?'])
+    expect(linesOf(drawn)).toEqual(['⏺ ', 'Asked 2 questions', '  ⎿  ', 'q1 Port — Which port?', 'q2 Parts — Which parts?'])
     expect(linesOf(await h.render('ToolResult', { tool: SHEET_TOOL, tool_use_id: 'toolu_1', output: 'Added q1, q2.', isErrored: false }))).toEqual([])
+  })
+})
+
+describe("a call of today's form refused or cut", () => {
+  test("its row names what it asked, not its raw input, over the engine's own result; ctrl+o is the engine's", async () => {
+    const h = await onToday()
+    const input = { questions: [PORT, PARTS] }
+    const asked = ['  ⎿  ', 'Port — Which port?', 'Parts — Which parts?']
+    const refused = { isErrored: true, output: 'InputValidationError: …' }
+    expect(linesOf(await h.render('ToolUse', { ...row(input, undefined), ...refused }))).toEqual(['⏺ ', 'Claude could not ask', ...asked])
+    expect(linesOf(await h.render('ToolUse', { ...row(input, undefined), isInterrupted: true }))).toEqual(['⏺ ', "Claude's questions, interrupted", ...asked])
+    expect(linesOf(await h.render('ToolUse', { ...row({ questions: [], withdraw: ['q1'] }, undefined), ...refused }))).toEqual(['⏺ ', 'Claude could not ask'])
+    expect(await h.render('ToolUse', { ...row(input, undefined), ...refused, isExpanded: true })).toBe('beneath')
+    expect(await h.render('ToolResult', { tool: SHEET_TOOL, tool_use_id: 'toolu_1', ...refused })).toBe('beneath')
   })
 })
 

@@ -16,6 +16,7 @@ import {
   addedDirectoriesOf,
   announcement,
   answerOf,
+  askedLines,
   bandLine,
   binaryRefusalOf,
   blocksOf,
@@ -49,6 +50,7 @@ import {
   readInput,
   readsOwnRefusal,
   ringHasAnswer,
+  rowHead,
   rowLines,
   searchedKeys,
   sentSearchArgs,
@@ -1067,7 +1069,6 @@ describe("the terminal's drawing (M5, §8.3)", () => {
         'q7 Auth method — Which auth method should it use?',
         'q3 Ship — Ship the migration today?',
         'q8 — What should the empty state say?',
-        'q2 · Withdrawn',
       ])
     })
 
@@ -1077,14 +1078,15 @@ describe("the terminal's drawing (M5, §8.3)", () => {
         closed: {
           q7: { how: 'answered', revision: 1, receipt: 'OAuth, Passkeys' },
           q3: { how: 'dismissed', revision: 2 },
-          q2: { how: 'withdrawn', revision: 1 },
+          q2: { how: 'withdrawn', revision: 1, header: 'Deploy' },
         },
       }
-      expect(rowLines(input, parsed, { view, delivered: new Map() })).toEqual(['q7 Auth method → OAuth, Passkeys', 'q3 Ship · Dismissed', 'q8 — What should the empty state say?', 'q2 · Withdrawn'])
+      expect(rowLines(input, parsed, { view, delivered: new Map() })).toEqual(['q7 Auth method → OAuth, Passkeys', 'q3 Ship · Dismissed', 'q8 — What should the empty state say?'])
+      expect(rowHead(input, parsed, { view, delivered: new Map() })).toBe('Asked 2 questions, revised q3, withdrew q2 Deploy')
       const later = { open: [{ id: 'q8', revision: 2 }], closed: { q7: { how: 'withdrawn', revision: 1 }, q3: { how: 'answered', revision: 3, receipt: 'Yes' } } }
-      expect(rowLines(input, parsed, { view: later, delivered: new Map() })).toEqual(['q7 Auth method · Withdrawn', 'q3 Ship · Revised below', 'q8 · Revised below', 'q2 · Withdrawn'])
+      expect(rowLines(input, parsed, { view: later, delivered: new Map() })).toEqual(['q7 Auth method · Withdrawn', 'q3 Ship · Revised below', 'q8 What should the empty state say? · Revised below'])
       // A text answer's receipt, on one line.
-      expect(rowLines(input, parsed, { view: { open: [], closed: { q8: { how: 'answered', revision: 1, receipt: 'Nothing\nwaiting.' } } }, delivered: new Map() })[2]).toBe('q8 → Nothing waiting.')
+      expect(rowLines(input, parsed, { view: { open: [], closed: { q8: { how: 'answered', revision: 1, receipt: 'Nothing\nwaiting.' } } }, delivered: new Map() })[2]).toBe('q8 What should the empty state say? → Nothing waiting.')
     })
 
     test("with no record, from the blocks the conversation holds: labels by place from the call's own input, the text, a dismissal; a later revision is revised below; a question neither knows is its line bare", async () => {
@@ -1096,12 +1098,17 @@ describe("the terminal's drawing (M5, §8.3)", () => {
       expect(rowLines(input, parsed, { delivered: delivered as never })).toEqual([
         'q7 Auth method → Passkeys',
         'q3 Ship · Revised below',
-        `q8 → ${`Nothing waiting for you. ${'x'.repeat(100)}`.slice(0, 80)}`,
-        'q2 · Withdrawn',
+        `q8 What should the empty state say? → ${`Nothing waiting for you. ${'x'.repeat(100)}`.slice(0, 80)}`,
       ])
       expect(rowLines(input, parsed, { delivered: new Map([['q7', { how: 'dismissed' }]]) as never })[0]).toBe('q7 Auth method · Dismissed')
       // The view does not hold it (older than its 500 closed): the blocks do.
       expect(rowLines(input, parsed, { view: { open: [], closed: {} }, delivered: new Map([['q7', { how: 'answered', revision: 1, picks: [1], text: '' }]]) as never })[0]).toBe('q7 Auth method → OAuth')
+    })
+
+    test('a settled question with no header is named by the start of its line, cut', async () => {
+      const long = { ask: [{ question: `Should ${'the migration '.repeat(8)}run today?` }] }
+      const [line] = rowLines(long, parseResult('Added q8.')!, { delivered: new Map([['q8', { how: 'dismissed' }]]) as never })
+      expect(line).toBe(`q8 ${`Should ${'the migration '.repeat(8)}`.slice(0, 60)}… · Dismissed`)
     })
 
     test('a partly refused call names its entries: each id to its own entry', async () => {
@@ -1112,6 +1119,29 @@ describe("the terminal's drawing (M5, §8.3)", () => {
     test('`Nothing done.` draws that; `Outcome not known yet.` draws "outcome not known" and no id', async () => {
       expect(rowLines(input, { form: 'nothing' }, none)).toEqual(['Nothing done.'])
       expect(rowLines(input, { form: 'unknown' }, none)).toEqual(['outcome not known'])
+    })
+
+    test('the head: what the call did, in one phrase a verb; what it is doing while it runs; else the sheet', async () => {
+      const heads: [string, string][] = [
+        ['Added q7.', 'Asked 1 question'],
+        ['Added q7, q8.', 'Asked 2 questions'],
+        ['Revised q3 (revision 2).', 'Revised q3'],
+        ['Withdrew q2, q4.', 'Withdrew q2, q4'],
+        ['Withdrew q1, q2, q3, q4.', 'Withdrew 4 questions'],
+        ['Added q7, q8. Revised q3 (revision 2). Withdrew q2.', 'Asked 2 questions, revised q3, withdrew q2'],
+        ['Nothing done.', 'Question sheet'],
+        ['Outcome not known yet.', 'Question sheet'],
+      ]
+      for (const [result, head] of heads) expect(rowHead(input, parseResult(result))).toBe(head)
+      expect(rowHead(input, 'running')).toBe('Asking 2 questions, revising q3, withdrawing q2…')
+      expect(rowHead({ withdraw: ['q9'] }, 'running')).toBe('Withdrawing q9…')
+      // An input the schema refuses is still a row.
+      for (const odd of [{ ask: 'x' }, { ask: [null] }, undefined]) {
+        expect(rowHead(odd, 'running')).toBe(odd !== undefined && Array.isArray(odd.ask) ? 'Asking 1 question…' : 'Question sheet…')
+        expect(rowHead(odd, undefined)).toBe('Question sheet')
+        expect(askedLines(odd)).toEqual([])
+      }
+      expect(askedLines(input)).toEqual(['Auth method — Which auth method should it use?', 'q3 Ship — Ship the migration today?', 'What should the empty state say?'])
     })
 
     test("what the terminal is given is one line of text: a control character (ESC, a CSI or OSC 8 sequence's, a C1) goes, a line break (CR, LF, U+0085, U+2028, U+2029) is a space; in a question, a header, a receipt, a label", async () => {

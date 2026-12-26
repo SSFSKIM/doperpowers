@@ -1,5 +1,6 @@
 import type { ApiContentBlock, EngineInterface, On, PluginRenderInput, PromptOrigin, RenderElement, RenderInput, SessionAppendInput, Timer } from 'claude-code'
 
+import { registerCompacted } from './compacted'
 import { registerEdits } from './edits'
 import { labelOf, registerFolds } from './folds'
 import { BYTES_MAX, blockImages } from './images'
@@ -3459,4 +3460,7 @@ export function registerToHuman(on: On) {
 
   // The inbox: which messages the person has read, and their replies to subagents.
   registerInbox(on, view, inbox, setting)
+
+  // A compaction's one line, in place of what `/compact` prints.
+  registerCompacted(on, () => hasSeenMark)
 }

@@ -587,12 +587,14 @@ open questions · <surface url>/s/<session> · 2 answers go with your next
 message`, or `the page is unreachable: sminos sheet show <first 8>` when
 no surface suits. Between steps it refreshes the link from the
 registrations' heartbeats alone (every third tick); a step's view is the
-full rule. A call the sheet answered draws, in every session, the
-engine's head and one line a question it added or revised (`q7 Auth method
-— <the question's first sentence ending in "?", else its first sentence>`)
-and one a withdrawal; each line becomes its receipt once the question left
-the sheet (`→ OAuth`, `· Dismissed`, `· Withdrawn`, `· Revised below`),
-read from the view, else from the delivery blocks the conversation holds.
+full rule. A call of the sheet's form draws, in every session, what it did
+(`Asked 2 questions, withdrew q4`; `Asking 2 questions…` while it runs) in
+place of its raw input, and one line a question it added or revised (`q7
+Auth method — <the question's first sentence ending in "?", else its first
+sentence>`); each line becomes its receipt once the question left the sheet
+(`→ OAuth`, `· Dismissed`, `· Withdrawn`, `· Revised below`), read from the
+view, else from the delivery blocks the conversation holds. ctrl+o shows the
+engine's own row.
 
 **Today's asks, moved.** A resume's open asks of today's tool move onto the
 sheet once, at the first start under the sheet: the start reads them as the
