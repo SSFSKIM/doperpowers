@@ -242,7 +242,8 @@ def shown(rec):
     return {"op": rec["op"], "session": rec["session"], "alias": rec.get("alias"), "from": mine if out else other,
             "to": other if out else mine, "side": rec["side"], "state": rec["state"], "at": rec["at"],
             "why": (rec["undo"] or {}).get("why") if rec["undo"] else rec.get("failure"),
-            "owes": sorted(k for k, v in (rec.get("owed") or {}).items() if v), "problems": rec["problems"]}
+            "owes": sorted(k for k, v in (rec.get("owed") or {}).items() if v), "problems": rec["problems"],
+            "kept": (rec.get("cargo") or {}).get("kept") or rec.get("kept") or []}
 
 
 def cmd_moves(a):

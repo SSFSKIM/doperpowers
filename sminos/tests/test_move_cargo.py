@@ -12,6 +12,7 @@ import random
 import shutil
 import socket
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -169,6 +170,101 @@ class Conversation(Case):
         self.arrive()
         self.assertTrue(os.path.exists(os.path.join(self.B.config, "projects", "-elsewhere", SESSION, "tool-results", "r1.txt")))
 
+    def test_a_small_file_grows_large_while_it_is_read(self):
+        path, walk = self.rig.session(self.A.home), cargo.walk
+
+        def late(unit, root, unread=None):
+            out = walk(unit, root, unread)
+            if unit["kind"] == "transcript" and os.path.getsize(root) < 1 << 20:
+                with open(root, "a") as f:
+                    f.write(self.big(3))
+            return out
+        self.copy()
+        with mock.patch.object(cargo, "walk", late):
+            self.depart()
+        self.arrive()
+        self.assertGreater(os.path.getsize(self.rig.there(path)), 3 << 20)
+
+    def test_a_file_that_never_holds_still(self):
+        self.rig.session(self.A.home)
+        note, really = os.path.join(self.A.config, "jobs", SESSION[:8], "tmp/deep/note"), cargo.read_small
+        probe = os.path.join(self.rig.root, "probe")
+        try:
+            wire.clone(note, probe, whole=True)
+            whole = True
+        except OSError:
+            whole = False
+
+        def torn(path):
+            st, data, _ = really(path)
+            return st, data, path != note
+        self.copy()
+        write(note, "more\n")
+        with mock.patch.object(cargo, "read_small", torn), mock.patch.object(cargo, "ROUNDS", 1):
+            if not whole:   # this filesystem has no way to hold it still
+                with self.assertRaisesRegex(cargo.Refused, "changes faster than it can be read"):
+                    self.depart()
+                return
+            said = self.depart()
+        self.assertIn(note, [n[0] for n in said["notes"]])
+        self.arrive()
+        self.assertEqual(b"more\n", read(self.rig.there(note)))
+
+    def test_same_size_and_time_with_other_bytes(self):
+        self.rig.session(self.A.home)
+        note = os.path.join(self.A.config, "jobs", SESSION[:8], "tmp/deep/note")
+        self.copy()
+        at = os.lstat(note).st_mtime_ns
+        write(note, "krow\n")
+        os.utime(note, ns=(at, at))
+        self.move()
+        self.assertEqual(b"krow\n", read(self.rig.there(note)))
+
+    def test_what_is_built_on_a_file_outside_the_stage_is_read_back(self):
+        """A copy at its place, or behind the fence, that changes after it was offered as a base."""
+        self.rig.session(self.A.home)
+        old = os.urandom(3 << 20)
+        path = write(self.B.at("home/x"), old)
+        unit = {"key": "u", "kind": "transcript", "shape": "file", "path": path, "rule": "own"}
+        with self.B.here():
+            for built, op, session in (("equal", OP, SESSION), ("open", OP2, OLDER)):
+                there = landing.Landing(op, session, create=True)
+                there.units([unit])
+                there.begin({"key": "u"})
+                size, grid, _ = there.ask({"key": "u", "files": [["", len(old), None]]})["has"][0]
+                self.assertEqual(len(old), size)
+                with open(path, "r+b") as f:
+                    f.seek(1 << 20)
+                    f.write(b"changed")
+                head = {"key": "u", "rel": "", "mode": 0o600, "mtime": 5}
+                if built == "equal":
+                    said = there.equal(head)
+                else:
+                    new = old + b"end"
+                    there.open(dict(head, rebuild=False))
+                    there.data({"at": len(old)}, b"end")
+                    said = there.close(dict(head, size=len(new), grid=grid + [wire.block_id(b"end")]))
+                there.end()
+                self.assertEqual({"torn": True}, said)
+                write(path, old)
+
+    def test_a_pasted_text(self):
+        paste = write(os.path.join(self.A.config, "paste-cache/0123456789abcdef.txt"), "a long text\n")
+        write(os.path.join(self.A.config, "paste-cache/1123456789abcdef.txt"), "another session's\n")
+        self.rig.session(self.A.home, extra='{"type":"user","text":"see %s"}\n' % paste)
+        self.move()
+        self.assertEqual(["0123456789abcdef.txt"], os.listdir(os.path.dirname(self.rig.there(paste))))
+
+    def test_a_clone_outside_is_not_a_folder_to_copy(self):
+        folder = os.path.join(self.A.home, ".local/share/mine")
+        call = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"command": "ls ~/.local/share/mine"}}]}}, separators=(",", ":")) + "\n"
+        self.rig.session(self.A.home, extra=call * 4)
+        with self.A.here():
+            git(self.A.root, "init", "-q", folder)
+        for options in ({}, {"with": [folder]}):
+            said = self.plan(options=options)
+            self.assertEqual([(folder, "checkout")], [(i["path"], i["kind"]) for i in said["left"]])
+
     def test_links_into_an_older_session(self):
         self.rig.session(self.A.home, extra='{"x": "%s/projects/old-slug/%s/tool-results/t9.txt"}\n' % (self.A.config, OLDER))
         old = os.path.join(self.A.config, "projects", "old-slug", OLDER)
@@ -240,7 +336,7 @@ class Conversation(Case):
         said = self.plan(options={"folder_limit": 1000})
         self.assertEqual(before, snapshot(self.rig.root))
         self.assertEqual([], said["refused"])
-        self.assertIn("outside:" + os.path.join(self.A.home, ".local/share/mine"), [i["key"] for i in said["items"]])
+        self.assertIn("outside:" + os.path.join(self.A.home, ".local/share/mine/"), [i["key"] for i in said["items"]])
         self.assertEqual([os.path.join(self.A.home, ".local/share/large")], [i["path"] for i in said["left"]])
         self.assertEqual({"buildbox": 4}, said["hosts"])
 
@@ -257,9 +353,12 @@ class Conversation(Case):
 
     def test_a_file_in_the_way_refuses(self):
         path = self.rig.session(self.A.home)
-        write(self.rig.there(path), "another conversation\n")
+        write(self.rig.there(path), read(path)[::-1])   # of the same size
         said = self.plan()
         self.assertEqual(["transcript"], [r["key"] for r in said["refused"]])
+        write(self.rig.there(path), read(path))
+        self.assertEqual([], self.plan()["refused"])
+        write(self.rig.there(path), "another conversation\n")
         with self.assertRaisesRegex(cargo.Refused, "is there with other content"):
             self.copy()
 
@@ -506,6 +605,51 @@ class Worktrees(Case):
             git(self.B.repo, "checkout", "-qb", "b-one")
         self.assertIn("is checked out at", self.plan()["refused"][0]["why"])
 
+    def test_branch_a_rebase_elsewhere_goes_back_to_refuses(self):
+        w = self.rig.worktree("one")
+        self.rig.session(w)
+        write(self.B.at("repo/.git/rebase-merge/head-name"), "refs/heads/b-one\n")
+        self.assertIn("is checked out at", self.plan()["refused"][0]["why"])
+
+    def test_a_tracked_file_that_matches_an_ignore_pattern_is_work(self):
+        w = self.rig.worktree("one")
+        path = write(os.path.join(w, "kept.ign"), "tracked all the same\n")
+        with self.A.here():
+            git(w, "add", "-f", "kept.ign")
+            git(w, "commit", "-qm", "x")
+        self.rig.session(w)
+        self.move()
+        write(path, "changed at A\n")
+        self.assertEqual([self.rig.there(path)], [r["path"] for r in self.plan(back=True)["refused"]])
+
+    def test_agent_written_on_at_the_old_place_refuses(self):
+        self.rig.session(self.A.home)
+        self.move()
+        agent = os.path.join(self.rig.folder, SESSION, "subagents/agent-a1.jsonl")
+        with open(agent, "a") as f:
+            f.write("a row of another life\n")
+        self.assertEqual([self.rig.there(agent)], [r["path"] for r in self.plan(back=True)["refused"]])
+        with self.assertRaisesRegex(cargo.Refused, "agent-a1.jsonl"):
+            self.copy(OP2, back=True)
+
+    def test_settings_of_the_clone_are_given_back(self):
+        w = self.rig.worktree("one")
+        with self.A.here():
+            git(w, "config", "branch.b-one.remote", "origin")
+            git(w, "config", "branch.b-one.merge", "refs/heads/main")
+        with self.B.here():
+            git(self.B.repo, "config", "branch.b-one.remote", "of an older branch")
+        self.rig.session(w)
+        self.copy()
+        self.depart()
+        self.arrive()
+        said = lambda key: git(self.B.repo, "config", "--get", "branch.b-one." + key, check=False)
+        with self.B.here():
+            self.assertEqual(("origin", "refs/heads/main"), (said("remote"), said("merge")))
+            git(self.B.repo, "config", "branch.b-one.merge", "refs/heads/other")
+            cargo.take_back(OP)
+            self.assertEqual(("of an older branch", "refs/heads/other"), (said("remote"), said("merge")))
+
     def test_back_and_again(self):
         w = self.busy()
         path = self.rig.session(w)
@@ -635,7 +779,7 @@ class Worktrees(Case):
         with self.A.here():
             said = cargo.place(OP2)
             self.assertEqual([alone], said["kept"])
-            kept = os.path.join(self.A.state, "moves", OP2, "kept")
+            kept = os.path.join(self.A.state, "moves", OP2, "kept/1")
             self.assertEqual(sorted([p, kept + p] for p in (log, log + ".link", both)), sorted(said["aside"]))
             proof = cargo.verify(OP2)
             self.assertTrue(proof["equal"])
@@ -644,7 +788,7 @@ class Worktrees(Case):
                 self.assertEqual((b"B's\n", b"A's\n"), (read(path), read(kept + path)))
             self.assertEqual("two", os.readlink(kept + log + ".link"))
             self.assertEqual(b"A's alone\n", read(alone))
-            cargo.take_back(OP2)
+            self.assertEqual([], cargo.take_back(OP2)["aside"])
             self.assertFalse(os.path.exists(kept))
         self.assertEqual(before, (snapshot(w), snapshot(os.path.join(self.A.config, "jobs"))))
 
@@ -686,20 +830,19 @@ class Worktrees(Case):
             write(os.path.join(self.rig.there(w), "src/f7.txt"), "B's\n")
         self.copy(OP2, back=True)
         self.depart(OP2, back=True)
-        target, rename = os.path.join(w, "src/f7.txt"), os.rename
+        target, rename = os.path.join(w, "src/f7.txt"), landing.rename_new
 
         def cut(a, b):
             if b == target:
                 raise KeyboardInterrupt
             rename(a, b)
         with self.A.here():
-            with mock.patch.object(os, "rename", cut), self.assertRaises(KeyboardInterrupt):
+            with mock.patch.object(landing, "rename_new", cut), self.assertRaises(KeyboardInterrupt):
                 cargo.place(OP2)
             write(target, "a newcomer\n")
-            cargo.take_back(OP2)
+            said = cargo.take_back(OP2)
             self.assertEqual(b"line 7\n" * 40, read(target))
-            kept = os.path.join(self.A.state, "moves", OP2, "kept") + os.path.dirname(target)
-            self.assertEqual([b"a newcomer\n"], [read(os.path.join(kept, n)) for n in os.listdir(kept)])
+            self.assertEqual([(target, b"a newcomer\n")], [(p, read(kept)) for p, kept in said["aside"]])
 
     def test_changed_since(self):
         w = self.busy()
@@ -869,8 +1012,8 @@ class Failures(Case):
                 if stop % 2:   # taken up and finished, then taken back
                     cargo.place(OP)
                     self.assertEqual([], cargo.verify(OP)["differences"])
-                self.assertEqual({"back": True}, cargo.take_back(OP))
-                self.assertEqual({"back": False}, cargo.take_back(OP))
+                self.assertEqual({"back": True, "aside": []}, cargo.take_back(OP))
+                self.assertEqual({"back": False, "aside": []}, cargo.take_back(OP))
                 self.assertEqual(clean(before), clean(snapshot(self.B.root)))
                 self.assertEqual("", git(self.B.repo, "branch", "--list", "b-one"))
                 self.assertEqual(1, len(git(self.B.repo, "worktree", "list").splitlines()))
@@ -955,7 +1098,7 @@ class Failures(Case):
         self.assertEqual([], self.plan(back=True)["refused"])
         self.assertLess(self.copy(OP2, back=True)["sent"], 120000)
 
-    def test_a_start_that_was_taken_back_leaves_nothing_behind(self):
+    def test_what_a_start_made_is_kept_and_no_part_of_the_next_try(self):
         self.copy()
         self.depart()
         self.arrive()
@@ -964,8 +1107,14 @@ class Failures(Case):
         write(os.path.join(job, "tmp", "deep", "note"), "changed by the start\n")
         with open(self.rig.there(self.path), "a") as f:
             f.write("a row\n")
+        new = write(os.path.join(self.rig.there(self.w), "src/new"), "made by the start\n")
         with self.B.here():
-            cargo.take_back(OP)
+            git(os.path.dirname(new), "add", "a", "../a", check=False)
+            said = dict(cargo.take_back(OP)["aside"])
+        self.assertEqual({new, os.path.join(job, "tmp/deep/note"), self.rig.there(self.path)}, set(said))
+        self.assertEqual(b"made by the start\n", read(said[new]))
+        self.assertTrue(read(said[self.rig.there(self.path)]).endswith(b"a row\n"))
+        self.assertFalse(os.path.exists(self.rig.there(self.w)))
         with self.A.here():
             cargo.unfence(SESSION, OP)
         self.copy(OP2)
@@ -973,6 +1122,93 @@ class Failures(Case):
         self.arrive(OP2)
         self.assertEqual(["state.json", "tmp"], sorted(os.listdir(job)))
         self.assertEqual(b"work\n", read(os.path.join(job, "tmp", "deep", "note")))
+
+    def test_a_start_wrote_on_files_that_stood_there_already(self):
+        """The same conversation lay at B: what the start added to it is off it again."""
+        there, agent = self.rig.there(self.path), os.path.join(self.rig.there(self.rig.folder), SESSION, "subagents/agent-a1.jsonl")
+        write(there, read(self.path))
+        write(agent, read(self.rig.there(agent)))
+        self.copy()
+        self.depart()
+        self.arrive()
+        for path in (there, agent):
+            with open(path, "a") as f:
+                f.write("a row\n")
+        with self.B.here():
+            self.assertEqual({there, agent}, {p for p, _ in cargo.take_back(OP)["aside"]})
+        with self.A.here():
+            cargo.unfence(SESSION, OP)
+        self.assertEqual((read(self.path), read(self.rig.there(agent))), (read(there), read(agent)))
+        self.assertEqual([], self.plan()["refused"])
+
+    def test_a_disk_that_stays_full(self):
+        self.copy()
+        self.depart()
+        before, full, do = snapshot(self.B.root), OSError(28, "No space left on device"), landing.do
+
+        def fails(op):
+            if op[0] == "swap" and op[2].endswith(SESSION + ".jsonl"):
+                patch.start()
+                raise full
+            do(op)
+        patch = mock.patch.object(landing, "write_json", side_effect=full)
+        clean = lambda s: {k: v for k, v in s.items() if not k.startswith("home/.claude/sminos") and "/.git/" not in "/" + k}
+        with self.B.here():
+            with mock.patch.object(landing, "do", fails), self.assertRaisesRegex(cargo.Refused, "not all taken back yet"):
+                cargo.place(OP)
+            patch.stop()
+            self.assertEqual(clean(before), clean(snapshot(self.B.root)))
+            self.assertTrue(cargo.take_back(OP)["back"])
+        self.reseal()
+        self.arrive()
+
+    def test_an_edit_between_the_judging_and_its_step(self):
+        """Same size, and its modification time put back: only the change time tells."""
+        readme = write(os.path.join(self.w, "src/f1.txt"), "A's\n")
+        self.move()
+        with self.B.here():
+            write(self.rig.there(readme), "B's\n")
+        self.copy(OP2, back=True)
+        self.depart(OP2, back=True)
+        judge, once = landing.judge, []
+
+        def late(unit, incoming, here):
+            out = judge(unit, incoming, here)
+            if unit["kind"] == "worktree":
+                once.append(os.lstat(readme).st_mtime_ns)
+                write(readme, "his\n")
+                os.utime(readme, ns=(once[0], once[0]))
+            return out
+        with self.A.here(), mock.patch.object(landing, "judge", late), self.assertRaisesRegex(cargo.Refused, "f1.txt changed while"):
+            cargo.place(OP2)
+        self.assertEqual(b"his\n", read(readme))
+
+    def test_something_went_on_writing_to_a_file_moved_aside(self):
+        note = write(os.path.join(self.A.config, "jobs", SESSION[:8], "tmp/run.log"), "started\n")
+        self.move()
+        write(self.rig.there(note), "B's, longer\n")
+        self.copy(OP2, back=True)
+        self.depart(OP2, back=True)
+        with open(note, "a") as left_behind:
+            self.arrive(OP2, back=True)
+            left_behind.write("ended\n")
+            left_behind.flush()
+            with self.A.here():
+                said = cargo.settle(OP2)
+        self.assertEqual([(note, b"started\nended\n")], [(p, read(kept)) for p, kept in said["aside"]])
+
+    def test_a_pass_cut_short_after_the_first(self):
+        note = os.path.join(self.A.config, "jobs", SESSION[:8], "tmp/deep/note")
+        self.copy()
+        write(note, "for a moment\n")
+        write(os.path.join(self.w, "big"), os.urandom(2 << 20))
+        with self.assertRaises(cargo.LinkLost):
+            self.copy(link=Link(self.B, cut_after=1 << 20))
+        write(note, "work\n")
+        os.unlink(os.path.join(self.w, "big"))
+        self.depart()
+        self.arrive()
+        self.same_tree(self.w, but=[".git"])
 
     def test_clean_leaves_what_was_not_the_moves(self):
         tmp = os.path.join(self.A.config, "jobs", SESSION[:8], "tmp")
@@ -1008,6 +1244,27 @@ class Failures(Case):
 
 
 class Wire(unittest.TestCase):
+    def test_whoever_waits_for_an_answer_waits_for_what_it_does(self):
+        echo = "import sys; sys.path.insert(0, %r); import sminos_move_wire as w\nwhile True:\n" \
+               " got = w.read_frame(sys.stdin.buffer)\n if got is None: break\n" \
+               " w.write_frame(sys.stdout.buffer, {'n': got[0]['n']}); sys.stdout.buffer.flush()" % os.path.dirname(cargo.__file__)
+        far, done = cargo.Far([sys.executable, "-c", echo]), []
+        try:
+            far.post({"do": "x"}, then=lambda _: (time.sleep(0.6), done.append(1)))
+            far.drain()
+            self.assertEqual([1], done)
+        finally:
+            far.close()
+
+    def test_a_rename_that_replaces_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("a", "b"):
+                write(os.path.join(d, name), name)
+            with self.assertRaises(FileExistsError):
+                wire.rename_new(os.path.join(d, "a"), os.path.join(d, "b"))
+            wire.rename_new(os.path.join(d, "a"), os.path.join(d, "c"))
+            self.assertEqual((b"b", b"a"), (read(os.path.join(d, "b")), read(os.path.join(d, "c"))))
+
     def test_paths_that_leave(self):
         for rel in ("/a", "a/../b", "..", "a//b", "a/", "a\0b"):
             self.assertTrue(wire.bad_rel(rel), rel)

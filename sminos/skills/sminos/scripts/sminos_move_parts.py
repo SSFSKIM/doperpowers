@@ -181,8 +181,9 @@ class cargo(metaclass=_Part):
                                % (here.get("changed") or 0, here.get("untracked") or 0, c["path"]))
         items = [{**i, "what": "%s%s" % (KINDS.get(i["kind"], i["kind"]), " " + i["path"] if i["kind"] in SHOWN else "")}
                  for i in got["items"]]
+        large = [f for i in got["items"] for f in i.get("large") or ()]
         return {**got, "items": items, "refusals": refusals, "left": left, "differs": differs,
-                "warnings": [{"code": "cargo", "text": n[0].upper() + n[1:] + "."} for n in got.get("notes") or ()]}
+                "large": sorted(large, key=lambda f: -f[1]), "warnings": [{"code": "cargo", "text": n[0].upper() + n[1:] + "."} for n in got.get("notes") or ()]}
 
     @staticmethod
     def copy(session, op, link, cancelled, folders):
@@ -217,7 +218,8 @@ class cargo(metaclass=_Part):
     @staticmethod
     def verify(op):
         got = _module("sminos_move_cargo").verify(op)
-        return {"equal": bool(got["equal"]), "differs": ["%s %s" % tuple(d) for d in (got.get("differences") or [])[:20]]}
+        return {"equal": bool(got["equal"]), "differs": ["%s %s" % tuple(d) for d in (got.get("differences") or [])[:20]],
+                "kept": ["%s %s" % tuple(n) for n in got.get("notes") or () if " kept at " in n[1]]}
 
     @staticmethod
     def changed_since(op):
@@ -225,9 +227,13 @@ class cargo(metaclass=_Part):
 
     @staticmethod
     def take_back(op):
+        """What the move put down here taken back; a sentence on what had been made or changed there meanwhile, "" for nothing."""
         c = _module("sminos_move_cargo")
-        c.take_back(op)
+        got = c.take_back(op)
         c.clean(op)
+        aside = got.get("aside") or ()
+        return "made or changed here meanwhile, and kept: %s%s" % (
+            "; ".join("%s at %s" % tuple(x) for x in aside[:3]), " and %d more there" % (len(aside) - 3) if len(aside) > 3 else "") if aside else ""
 
     @staticmethod
     def far(argv):
@@ -236,7 +242,7 @@ class cargo(metaclass=_Part):
 
 KINDS = {"transcript": "the conversation", "record": "its job record", "folder": "its agents' conversations and results",
          "job": "its working folder", "tmp": "its output files", "worktree": "worktree", "gitdir": "a worktree's own git folder",
-         "outside": "folder", "tasks": "its tasks", "history": "its file history", "images": "its images",
+         "outside": "folder", "tasks": "its tasks", "history": "its file history", "images": "its images", "pastes": "its pasted texts",
          "env": "its shell environment", "plans": "its plans", "linked": "agents' conversations of an older session it goes on from",
          "alias": "the names its agents go by", "launch": "a file its launch names", "rerere": "a clone's kept conflict answers"}
 SHOWN = ("worktree", "outside", "launch")
@@ -383,11 +389,20 @@ class engine:
 
     @staticmethod
     def end(session):
-        """The session's process here ended: one this move started, which holds no work."""
+        """The session's process here ended, and let go of by the engine's supervisor, which starts a copy under another id
+        while it still counts it: a process this move started, which holds no work."""
         s = _S()
         rec = s.running_now(session)
         if rec is None:
             return
+        engine._end(s, session, rec)
+        rest_, note = _module("sminos_move_rest"), {"short": str(rec.get("jobId") or session[:8]), "config": s.session_config_dir(session)}
+        until = time.monotonic() + 10
+        while rest_._is_listed(note) and time.monotonic() < until:
+            time.sleep(0.1)
+
+    @staticmethod
+    def _end(s, session, rec):
         with engine.at_work(session):
             s.claude_stop(str(rec.get("jobId") or session[:8]))
         until = time.monotonic() + END_WAIT

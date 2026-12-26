@@ -72,7 +72,7 @@ def status(req):
         proof = J.get(J.files(op, "proof.json"))
     return {"state": rec["state"], "failure": rec.get("failure"), "parked": bool(rec.get("parked")),
             "proof": proof, "age": time.time() - proof["at"] if proof else None, "heard": J.decision(op),
-            "revival": rec.get("revival"), "problems": rec["problems"]}
+            "revival": rec.get("revival"), "kept": (rec.get("cargo") or {}).get("kept") or [], "problems": rec["problems"]}
 
 
 def decided(name):

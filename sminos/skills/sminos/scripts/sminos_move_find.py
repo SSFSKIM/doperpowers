@@ -38,6 +38,7 @@ RECORD = ("state.json", ".pending-wakeup", "parent-transcript.jsonl")   # with a
 CALL = re.compile(rb"\.claude/worktrees/([\w.-]+)|\.local/share/([\w.-]+)|(?:(?<=/private)|(?<![\w.~]))/tmp/([\w.-]+)"
                   rb"|\bssh ((?:-\S+ (?:\w+=\S+ )?)*)([a-z][\w.@-]+)")
 MADE = re.compile(rb'worktree add[^;&|"]{0,240}|"name":"EnterWorktree","input":\{[^}]*\}')
+PASTE = re.compile(rb"/paste-cache/([0-9a-f]{16}\.txt)")
 RESULT = re.compile(rb"/projects/[\w.-]+/([0-9a-f-]{36})/(tool-results/[\w.-]+)")
 WORDS = ("worktrees", "share", "tmp", None, "hosts")
 
@@ -52,12 +53,12 @@ class Scan:
         self.names = kept.get("names", {w: {} for w in WORDS if w})
         self.cwds = set(kept.get("cwds", []))
         self.made = kept.get("made", "")
-        self.slugs = set(kept.get("slugs", []))
+        self.slugs, self.pastes = set(kept.get("slugs", [])), set(kept.get("pastes", []))
         self.results = {k: set(v) for k, v in kept.get("results", {}).items()}
 
     def kept(self):
         return {"at": self.at, "names": self.names, "cwds": sorted(self.cwds), "made": self.made,
-                "slugs": sorted(self.slugs), "results": {k: sorted(v) for k, v in self.results.items()}}
+                "slugs": sorted(self.slugs), "pastes": sorted(self.pastes), "results": {k: sorted(v) for k, v in self.results.items()}}
 
     def read(self, path):
         key = os.path.basename(path)
@@ -84,6 +85,8 @@ class Scan:
         i = line.rfind(b'"slug":"')
         if i >= 0:
             self.slugs.add(line[i + 8:line.find(b'"', i + 8)].decode("utf-8", "replace"))
+        if b"/paste-cache/" in line:
+            self.pastes.update(m.decode() for m in PASTE.findall(line))
         if b"/tool-results/" in line:
             for m in RESULT.finditer(line):
                 self.results.setdefault(m.group(1).decode(), set()).add(m.group(2).decode().rstrip("."))
@@ -205,6 +208,10 @@ class Finder:
                  if any(n == s + ".md" or n.startswith(s + "-agent-") for s in self.scan.slugs)]
         if plans:
             add("plans", "plans", "files", os.path.join(self.config, "plans"), only=sorted(plans))
+        d = os.path.join(self.config, "paste-cache")
+        pastes = [n for n in sorted(self.scan.pastes) if os.path.isfile(os.path.join(d, n))]
+        if pastes:
+            add("pastes", "pastes", "files", d, only=pastes)
         self.launch(add, record.get("respawnFlags") or [])
         return units, {"notes": notes, "job": record, "folders": folders}
 
@@ -343,7 +350,7 @@ class Finder:
         out, left, total = [], [], 0
         busy = [u["path"] for u in units] + [w["path"] for w in chosen] + [w["repo"] for w in chosen] + [tmp_root(), state_root()]
         for n, path in sorted(names, key=lambda x: (-x[0], x[1])) + [(0, p) for p in sorted(with_)]:
-            if path in {u["path"] for u in out} or os.path.basename(path).startswith(("claude-", "cc-daemon-")) or any(inside(path, b) or inside(b, path) for b in busy):
+            if path in {u["path"] for u in out + left} or os.path.basename(path).startswith(("claude-", "cc-daemon-")) or any(inside(path, b) or inside(b, path) for b in busy):
                 continue
             try:
                 st = os.lstat(path)
@@ -358,13 +365,16 @@ class Finder:
             if os.path.isfile(os.path.join(path, ".git")):
                 left.append({"path": path, "kind": "folder", "why": "a worktree the session did not work in"})
                 continue
+            if os.path.isdir(os.path.join(path, ".git")):
+                left.append({"path": path, "kind": "checkout", "why": "a clone of its own: make one there, or fetch from this one"})
+                continue
             limit = 1 << 62 if path in with_ else min(one, all_ - total)
             size, files, whole = measure(path, limit, 1 << 40 if path in with_ else FOLDER_FILES)
             if not whole:
                 left.append({"path": path, "kind": "folder", "bytes": size, "more": True, "why": "larger than a folder that comes unasked"})
                 continue
             total += size
-            out.append({"key": "outside:" + path, "kind": "outside", "shape": "tree" if kind == stat.S_IFDIR else "file",
+            out.append({"key": "outside:" + path + ("/" if kind == stat.S_IFDIR else ""), "kind": "outside", "shape": "tree" if kind == stat.S_IFDIR else "file",
                         "path": path, "rule": "own", "why": "the session's calls name it %d times" % n if n else "asked for"})
         return out, left
 
@@ -373,7 +383,7 @@ class Finder:
         now = time.time()
         units, facts = self.own()
         self.read_calls(facts["folders"], now)
-        if self.scan.slugs or self.scan.results:
+        if self.scan.slugs or self.scan.results or self.scan.pastes:
             units, facts = self.own()   # what the calls add to the session's own
         chosen, left, checkouts = self.worktrees(facts, units)
         folders, more = self.folders(units, chosen)

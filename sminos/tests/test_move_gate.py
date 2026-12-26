@@ -106,7 +106,11 @@ class Compose(Home):
                                         monitors=[{"task": "m1", "loop": "d", "description": "tail", "command": "tail -f x"}])
         self.assertNotIn("w", agents)
         self.assertIn("wf1", gate["main"]["text"])
+        self.assertTrue(gate["main"]["go"], "nothing else would wake a main that waited for it")
+        self.assertIn("start again now", gate["main"]["text"])
         self.assertIn("tail -f x", agents["d"]["text"])
+        gate, _, _ = self.composed([MAIN, loop("d")], monitors=[{"task": "m1", "loop": "d", "description": "tail", "command": ""}])
+        self.assertFalse(gate["main"]["go"], "an agent's own monitor is the agent's to start")
 
 
 class Files(Home):

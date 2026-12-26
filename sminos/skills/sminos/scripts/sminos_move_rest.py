@@ -454,7 +454,7 @@ def stop(session, op):
         rec = _record(session)
         if rec is None:
             raise Refused("the session's process is gone, and this move did not stop it")
-        short, path, _ = _job(session, rec)
+        short, _, _ = _job(session, rec)
         if not short:
             raise Refused("the session is open in a terminal: send it to the background first")
         rest = state(session, op, seal_s=SEAL_S)
@@ -465,7 +465,7 @@ def stop(session, op):
         engine = {"pid": rec["pid"], "start": started(rec["pid"])}
         table = _table()
         tree = [{"pid": p, "parent": table[p][0], "start": started(p), "command": _name(table[p][1])} for p in _under(table, rec["pid"])]
-        note = {"session": session, "engine": engine, "short": short, "job": path, "config": S.session_config_dir(session),
+        note = {"session": session, "engine": engine, "short": short, "config": S.session_config_dir(session),
                 "record": os.path.join(S.session_config_dir(session), "sessions", "%d.json" % rec["pid"]), "tree": tree,
                 "rest": rest, "at": time.time()}
         _keep(op, note)
@@ -475,36 +475,45 @@ def stop(session, op):
         if not _until(lambda: _stat(engine["pid"])[:1] == "T" or not runs(engine), 5):
             _thaw(op, note)
             raise Refused("the session's process could not be frozen")
-        if not _job_stopped(note):
+        if not note.get("told"):
             wrote = _moved_since(note["rest"])
             if wrote:
                 _thaw(op, note)
                 raise Refused("loop %s wrote after it was at rest" % wrote)
-            _claude_stop(note)
-            if not _job_stopped(note):
+            # Told, the engine has its order to shut down and may not run again: from here on the stop is finished.
+            _keep(op, {**note, "telling": True})
+            if not _claude_stop(note):
                 _thaw(op, note)
                 raise Refused("the engine's supervisor did not stop the job")
+            note["told"] = True
+            _keep(op, note)
         note["rest"]["caught"] = _caught(op, note["rest"]["caught"])
         _signal(engine, signal.SIGKILL)
         if not _until(lambda: not runs(engine), 10):
             raise Refused("the session's process did not end")
+    # While the supervisor still counts the process, starting the session starts a copy of it under another id.
+    _until(lambda: not _is_listed(note), 10, 0.1)
     done = {"stopped": True, **_after(note), "rest": note["rest"]}
     _keep(op, {**note, "done": done})
     return done
 
 
-def _job_stopped(note):
+def _is_listed(note):
+    """Whether the engine's supervisor has the session's process among those it runs."""
     try:
-        return S.json_at(note["job"]).get("state") in ("stopped", "done", "failed")
-    except (OSError, ValueError):
+        return note["short"] in (S.json_at(os.path.join(note["config"], "daemon", "roster.json")).get("workers") or {})
+    except (OSError, ValueError, AttributeError):
         return False
 
 
 def _claude_stop(note):
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        subprocess.run(["claude", "stop", note["short"]], capture_output=True, timeout=STOP_S,
-                       env={**os.environ, "CLAUDE_CONFIG_DIR": note["config"]})
-    _until(lambda: _job_stopped(note), 3)
+    """The supervisor told to end the job, by the command's own answer: the job's state says nothing of it, an idle
+    session's being `done` while its process runs on."""
+    try:
+        return subprocess.run(["claude", "stop", note["short"]], capture_output=True, timeout=STOP_S,
+                              env={**os.environ, "CLAUDE_CONFIG_DIR": note["config"]}).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def _thaw(op, note):
@@ -515,15 +524,19 @@ def _thaw(op, note):
 
 def thaw(session, op):
     """After a mover that died in stop(): {process: "running"} where the session goes on here (thawed, still held until its
-    seal ends or release()), {process: "gone"} where the stop was already told to the supervisor, and is finished now."""
+    seal ends or release()), {process: "gone"} where the supervisor had been told, or was being told, and the stop is finished now."""
     note = _note(session, op)
     if not note or note.get("done") or not runs(note["engine"]):
         return {"process": "gone" if note.get("done") or note and not runs(note["engine"]) or _record(session) is None else "running"}
-    if _job_stopped(note):
+    if not note.get("telling"):
+        _thaw(op, note)
+        return {"process": "running"}
+    try:
         stop(session, op)
-        return {"process": "gone"}
-    _thaw(op, note)
-    return {"process": "running"}
+    except Refused:
+        if runs(note["engine"]):
+            return {"process": "running"}
+    return {"process": "gone"}
 
 
 def _after(note):
