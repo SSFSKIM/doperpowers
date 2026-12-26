@@ -16,6 +16,9 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_audience.py` — which writer stream an event goes under, from the endpoint's audience frames.
 - `sminos_bridge.py` — the bridge mod's child serving a session's endpoint socket, and `sminos watch`. The child is one per session for its life, so it runs without sminos.py: `work_done` hands what needs it to the executor, in a form (`WORK_V`) that older children and newer daemons must agree on.
 - `sminos_light.py` — the few functions of sminos.py the child runs on, any other name importing sminos.py; a function changed in one is changed in the other.
+- `sminos_home.py` — a session's move, contract X2: what sminos keeps of the session taken out at one machine and put in place at the other, step by step, and who asks after one that left. The one writer of its marker.
+- `sminos_marker.py` — that marker (`$SMINOS_HOME/moved/<session>.json`): where the session lives, read by anything, hooks included, with the standard library alone.
+- `sminos_landing.py` — which of the messages handed to a session its conversations hold, and its delivery record made to say so.
 - `sminos_http.py` — the request handler of the child's servers, http.server's interface without its 4 MB of imports.
 - `sminos_channels.py` — declared channels: registry, roster, placement, delivery, the `channel` verbs.
 - `sminos_channel_act.py` — `sminos channel act`, the door of the owner's channel acts from a surface; its docstring states how each act finds its own effect again.
@@ -93,6 +96,7 @@ Each entry names an area where a plausible change breaks something across module
 - **Remote RPCs**: the `sminos_rpc` module docstring (ordered checks, the `opId` ledger). Add an RPC there.
 - **Cutover and enrollment**: the `sminos_rl10` docstring and `sminos_daemon.UplinkSupervisor` (how to undo a cutover). A hub project's git remote is its archive: `sminos_archive`'s docstring.
 - **Thread records**: `sminos_threads`' module docstring, `Fold`, `begin` / `finish`, `set_channels`, and the lock order at `claim_holds` and `claims_held`. Read them before changing membership, a record or a lock.
+- **A session that moves**: it is one machine's at a time, and `sminos_marker`'s docstring says which and what each state forbids. A new path that hands something to a session, starts, ends or sweeps it, or writes a record of it asks `held`, `moving` or `silent` there (`sminos.under_move`, `sminos.frozen`; the move's own work passes inside `sminos_home.at_work`); a new file kept under a session's or thread's id is named in `sminos_home._records` (it travels) or `_here_only` (it does not). Membership goes by the number of the home before anything else (`sminos_threads.Fold`).
 - **Waking a session**: `sminos.wake`, which `tests/test_wake_seat.py` holds to its `--resume` call.
 - **Channels**: the `sminos_channels` module docstring, `known_projects`, `speak`, `record_in_pools`, and `sminos_holder_deliveries.key_hash` (a receipt's key includes the session; a channel's debt is the thread's, `sminos_channels.owed`). `tests/channel_wire.py` and `test_channels_say.py`'s `SameAsBase` hold the wire and the project path.
 - **Engine files**: the comment block on the engine's config dirs in `sminos.py`, `session_config_dir`, `speaks_for`, `engine_spare`.

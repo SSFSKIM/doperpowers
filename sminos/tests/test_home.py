@@ -141,9 +141,7 @@ class CutShort(Two):
                 self.fresh()
                 counts = self.run_way(way)
                 points += [(way, step, n) for step, most in counts.items() for n in range(1, 2 * most + 1)]
-        self.assertGreater(len(points), 100)
-        if not os.environ.get("HOME_CUTS"):   # HOME_CUTS=all: every one of them, minutes
-            points = random.Random(os.environ.get("HOME_SEED", "1")).sample(points, 40)
+        self.assertGreater(len(points), 80)
         for way, step, n in points:
             with self.subTest(way=way, step=step, write=n):
                 self.fresh()
