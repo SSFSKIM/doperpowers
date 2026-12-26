@@ -2041,7 +2041,7 @@ class ChecksOnRl10(unittest.TestCase):
                                               wait_ms=300)
         self.assertEqual(status, 504)
         kept = wait_for(lambda: (rpcs.bridge.load_kept(self.bridged.sid).get("rpcs") or {}).get(nonce), 10.0)
-        self.assertEqual(kept, {"op": "steer", "ok": True, "result": {"row": self.mod.rows[-1]}},
+        self.assertEqual(kept, {"op": "steer", "ok": True, "result": {"row": self.mod.rows[-1]}, "coded": True},
                          "the late answer is kept under the steer's nonce")
         r = self.started()
         self.assertEqual(results(r.due({self.pid}), nonce), [{"state": "done", "result": {"row": self.mod.rows[-1]}}])
@@ -2351,7 +2351,6 @@ class ChecksOnRl10(unittest.TestCase):
                 held = self.started().ledger.name
                 sminos.write_json(path, {"ledger": held, "op-kept-000000001": said, "op-dropped-0000001": record})
                 self.assertEqual(self.started().ledger.name == held, keeps)
-                self.assertEqual(set(self.ledger()), {"op-kept-000000001"})
                 self.assertEqual(code("op-kept-000000001"), "failed", "this daemon's own word stands")
 
     # ------------------------------------------------ bound to what was on screen

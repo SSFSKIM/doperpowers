@@ -62,7 +62,7 @@ export function settle(r: Request, outcome: Outcome, by: string) {
     return
   }
   state.requests.delete(r.id)
-  const settled = { request: r.id, winner: winnerOf(by), outcome, by }
+  const settled = { request: r.id, winner: winnerOf(by), outcome, by, appearance: r.appearance }
   state.settled.push({ ...settled, t: Date.now() })
   if (state.settled.length > SETTLED_KEPT) {
     state.settled.shift()

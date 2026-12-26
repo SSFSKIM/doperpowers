@@ -214,6 +214,7 @@ QUESTION_TOOLS = ("AskUserQuestion",)
 RESERVED_BY = ("terminal", "bridge")
 CHILD_LINES = ("hello", "lane", "holder")   # what only the child says to the mod: never a client's command
 LANE_MARK = "MAWS_LANE"        # MAWS's lane B marker, beside SMNS_MEMBER (sminos.MEMBER_MARK)
+INTERRUPT_TURN = "interrupt.turn"   # the mod's control: an interrupt that names its turn aborts that one alone
 LANE_B = "lane-b"              # an observer's refusal's code
 LAUNCH = "launch"              # a command or decision sealed for another launch of the session: its refusal's code
 APPEARANCE = "appearance"      # a decision for another raise of its request: its refusal's code
@@ -293,7 +294,7 @@ def load_kept(session):
     """What a child kept for the session: {"override": {model, effort} | None,
     "delivered": {mark: seq}}, a mark as _mark gives it, and, once a command
     sent for a desk RPC was answered, "rpcs": {nonce: the answer's op, ok,
-    result, error, code, and, for a command, its run's end once it came};
+    result, error, code, coded (_coded), and, for a command, its run's end once it came};
     once the engine dropped a delivery the mod had submitted,
     "refused": [{"key": {project?, writer, seq}, "reason", "code"?}], oldest first, the
     last REFUSED_KEPT, which the daemon reports
@@ -1279,8 +1280,9 @@ class Bridge:
                 m["settled"].add(e["index"])
         elif kind == "raised":
             rid = e.get("request")
-            if isinstance(rid, str) and rid not in self.settled:
+            if isinstance(rid, str) and not self._is_settled(rid, e):
                 old = self._held(rid, e)
+                self.settled.pop(rid, None)   # an earlier raise's: this one is open
                 self.pending[rid] = {**self._fresh_request(), **old,
                                      "raised": {k: v for k, v in e.items() if k not in ("type", "n")}}
                 self.changed.notify_all()
@@ -1355,8 +1357,12 @@ class Bridge:
                     if isinstance(rid, str) and rid not in pending and rid in self.pending:
                         pending[rid] = self.pending[rid]
                 self.pending = pending
+                for rid, p in pending.items():
+                    if rid in self.settled and not self._is_settled(rid, p["raised"]):
+                        del self.settled[rid]
             for s in e.get("settled") or []:
-                if isinstance(s, dict) and isinstance(s.get("request"), str) and s["request"] not in self.settled:
+                if isinstance(s, dict) and isinstance(s.get("request"), str) \
+                        and not self._is_settled(s["request"], s) and not self._is_raised_since(s):
                     self._remember(s["request"], {k: v for k, v in s.items() if k not in ("type", "n")})
             self.changed.notify_all()
             kept = dict(self.kept)
@@ -1431,7 +1437,8 @@ class Bridge:
                 # Kept by the RPC's nonce, written with this batch: the trace
                 # a daemon that stopped before it read the answer finds.
                 answers = {n: a for n, a in (self.kept.get("rpcs") or {}).items() if n != rpc}
-                answers[rpc] = {k: e[k] for k in ("op", "ok", "result", "error", "code", "successor") if k in e}
+                answers[rpc] = {**{k: e[k] for k in ("op", "ok", "result", "error", "code", "successor") if k in e},
+                                **self._coded()}
                 self._keep({**self.kept, "rpcs": dict(list(answers.items())[-RPCS_KEPT:])})
             w = self.waiters.get(e.get("id"))
             if w is not None:
@@ -1461,6 +1468,17 @@ class Bridge:
         raised again: nothing decided of the raise before is this one's)."""
         old = self.pending.get(rid) or {}
         return old if (old.get("raised") or {}).get("appearance") == raised.get("appearance") else {}
+
+    def _is_settled(self, rid, raised):
+        """Whether the settlement held for the request is of this raise of it (one call may be asked again under
+        its id; a mod from before `appearance` names neither)."""
+        s = self.settled.get(rid)
+        return s is not None and s.get("appearance") == raised.get("appearance")
+
+    def _is_raised_since(self, settlement):
+        """Whether the request pends again, by another raise than the one settled."""
+        p = self.pending.get(settlement["request"])
+        return p is not None and p["raised"].get("appearance") != settlement.get("appearance")
 
     def _export(self, e):
         """Rows the mod hands over for the project's log (DC2 G4): queued for
@@ -1663,12 +1681,14 @@ class Bridge:
         once), 410 once the request is settled or the terminal answered it,
         204 when the hold runs out. A request not raised yet (its `raised`
         still on its way) is waited for, and so is the raise the poll names
-        (`appearance`; none from a mod older than it)."""
+        (`appearance`; none from a mod older than it), which another raise's
+        settlement does not answer."""
         deadline = time.monotonic() + max(0, min(ms, POLL_HOLD_MAX)) / 1000.0
         with self.lock:
             while True:
                 p = self.pending.get(rid)
-                if p is None and rid in self.settled:
+                if p is None and rid in self.settled and (appearance is None or self._is_settled(
+                        rid, {"appearance": appearance})):
                     return 410, {"reason": "settled", "settled": self.settled[rid]}
                 if p is not None and appearance in (None, p["raised"].get("appearance")):
                     if p["decided"] is not None and not p["handed"]:
@@ -1780,6 +1800,12 @@ class Bridge:
         with self.lock:
             self.subscribers.discard(q)
 
+    def _coded(self):
+        """`coded` on an answer of a mod that gives a call that broke once made its code (UNCONFIRMED), so that a
+        failure of its without one certainly did not run: every mod that offers INTERRUPT_TURN, which came with it."""
+        controls = (self.capabilities or {}).get("controls")
+        return {"coded": True} if isinstance(controls, dict) and INTERRUPT_TURN in controls else {}
+
     def status(self):
         with self.lock:
             return {"session": self.session, "pid": os.getpid(), "protocol": PROTOCOL, "socket": self.socket,
@@ -1843,7 +1869,8 @@ class Bridge:
             if not w[0].wait(wait_ms / 1000.0):
                 return 504, {"id": cid, "error": "the session did not answer within %d ms" % wait_ms}
             r = w[1]
-            out = {"id": cid, "ok": bool(r.get("ok"))}
+            with self.lock:
+                out = {"id": cid, "ok": bool(r.get("ok")), **self._coded()}
             for k in ("result", "error", "code", "successor"):
                 if k in r:
                     out[k] = r[k]

@@ -1505,8 +1505,9 @@ async function appendDelivery($: EngineInterface, delivery: DeliveryKey, text: s
     stored = await $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] } })
   } catch (error) {
     settled(false)
-    // Gone from this process (bridge-moved.tsx): the row has nowhere to go, said as the move.
-    if (state.moved !== undefined || (isUnbound(error) && state.wasBound)) {
+    // Gone from this process (bridge-moved.tsx): the row has nowhere to go, said as the move. Any other failure, the
+    // move seen or not, may have written it: said as the move, it would go to the successor as well.
+    if (isUnbound(error) && state.wasBound) {
       noteMoved($)
       refuseDelivery($, delivery, movedReason(), 'moved')
       return

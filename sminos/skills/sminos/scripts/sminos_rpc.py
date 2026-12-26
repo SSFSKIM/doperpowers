@@ -251,7 +251,7 @@ LANE_B = bridge.LANE_B    # a MAWS lane B session's refusal: its controller is M
 LAUNCH = bridge.LAUNCH    # a remote RPC sealed for another launch of its session (O12 M7)
 UNCONFIRMED = bridge.UNCONFIRMED   # it may have run, and nobody here can say
 TURN_ENDED = "turn-ended"          # an interrupt whose turn is not the one running: nothing was aborted
-INTERRUPT_TURN = "interrupt.turn"  # the bridge's control (capabilities): its mod checks an interrupt's `turn`
+INTERRUPT_TURN = bridge.INTERRUPT_TURN   # the bridge's control (capabilities): its mod checks an interrupt's `turn`
 ID_MAX = 128                       # a turn's id, a raise's `appearance`: characters
 LEDGER_NAME = "ledger"             # the ledger file's key for its own name, which no op is (OP_ID_RE: 16 or more)
 PROOF_ENV = sminos.DESK_PROOF_ENV   # a desk spawn's proof, handed to its verb (O12 M7)
@@ -301,6 +301,8 @@ WORKTREE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 CREATED_RE = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]{1,9})?Z")
 SEAT_RE = re.compile(r"\[[0-9a-f]+ / ([0-9a-f-]{36})\]")
 IDLE = "no turn is running"   # the mod's steer refusal (DX5): "no turn is running to steer: send it instead"
+# How the mod's refusals before its call into the engine, or the engine's refusal by a hook, begin (vouched).
+UNTRIED = (IDLE, "unknown op: ", "the row was refused: ", "TaskStop was refused: ")
 # A verb runs on the daemon's own Python, as its derivation and its uplink do:
 # the launcher would take the first python3 on the service's PATH, which the
 # install did not pin (sminos_daemon.interpreter).
@@ -518,8 +520,8 @@ def ledger_view(entry, flying, op_created, now):
 
 def read_whole(path):
     """(The ledger file's name, None for one an older daemon wrote or none;
-    its entries, {} when there is none.) Raises OSError or ValueError when it
-    exists and cannot be read."""
+    its entries, {} when there is none, with a record that is no entry as
+    None.) Raises OSError or ValueError when it exists and cannot be read."""
     try:
         with open(path) as f:
             d = json.load(f)
@@ -529,12 +531,31 @@ def read_whole(path):
         raise ValueError("not an object")
     name = d.get(LEDGER_NAME)
     return (name if codes.b64url_bytes(name, codes.NONCE_BYTES) is not None else None,
-            {n: e for n, e in d.items() if isinstance(e, dict)})
+            {n: e if isinstance(e, dict) else None for n, e in d.items() if n != LEDGER_NAME})
 
 
 def read_ledger(path):
     """The ledger file's entries alone (read_whole)."""
-    return read_whole(path)[1]
+    return {n: e for n, e in read_whole(path)[1].items() if e is not None}
+
+
+def is_dated(e):
+    """Whether an entry carries a time it can be kept or expired by."""
+    at = e.get("at")
+    return isinstance(at, (int, float)) and at == at   # json reads NaN
+
+
+def unvouched(e):
+    """A nameless ledger's entry as its first name may stand for it. The
+    older daemon that wrote it kept what ran out of time as `failed`, which
+    under a name says that nothing ran: `unconfirmed`, unless the outcome
+    was a refusal at admission, or a peer's op, whose `unknown` that daemon
+    told apart."""
+    o = e.get("outcome")
+    error = o.get("error") if isinstance(o, dict) else None
+    if e.get("refused") or e.get("rpc") in PEER_RPCS or not isinstance(error, dict) or error.get("code") != "failed":
+        return e
+    return {**e, "outcome": {**o, "error": {**error, "code": UNCONFIRMED}}}
 
 
 class Ledger:
@@ -561,8 +582,10 @@ class Ledger:
     entries say nothing of what an earlier one held, is another ledger to the
     endpoint that asked the first. An older daemon passes it over and writes
     the file without it: a later one names what it finds, having no proof
-    that nothing was lost between. `name` is None until it is on disk, and
-    for a ledger that cannot be read; every write is durable, since an op the
+    that nothing was lost between (`unvouched` is what it makes of the
+    entries), and one that holds a record load cannot keep, other than one
+    past its day, takes a new name for what it lost. `name` is None until it
+    is on disk, and for a ledger that cannot be read; every write is durable, since an op the
     named ledger does not hold is told as one that never came."""
 
     def __init__(self, clock):
@@ -587,7 +610,13 @@ class Ledger:
         if self.broken is not None:
             log("the ledger %s can be read again" % self.path)
         self.broken = None
-        self.name, self.entries = name, d
+        self.entries = {n: e for n, e in d.items() if e is not None and is_dated(e)}
+        if len(self.entries) < len(d):
+            log("the ledger %s held %d records that cannot be read: what is left takes a new name" % (
+                self.path, len(d) - len(self.entries)))
+        self.name = name if len(self.entries) == len(d) else None
+        if name is None:
+            self.entries = {n: unvouched(e) for n, e in self.entries.items()}
         self.christen()
 
     def christen(self):
@@ -619,7 +648,7 @@ class Ledger:
         cutoff = self.clock() - KEPT_S
         before = self.entries
         self.entries = {n: e for n, e in before.items()
-                        if isinstance(e.get("at"), (int, float)) and e["at"] >= cutoff}
+                        if is_dated(e) and e["at"] >= cutoff}
         os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
         name = self.name or self.minted
         if name is None:
@@ -2243,7 +2272,7 @@ def scoped_rule(suggestions, scope):
     scope's index in the list the bridge holds now, never one the browser
     sent, under the scope's destination. The browser's hash is of the
     suggestion as it drew it: a list that changed under the card (another
-    suggestion there, or none) is `not-pending`. Only a rule or a directory
+    suggestion there, or none) is `digest-mismatch`. Only a rule or a directory
     the engine suggested is taken, and `localSettings` only where the
     suggestion itself names it; `session` may replace any destination."""
     i = scope["suggestion"]
@@ -2253,7 +2282,7 @@ def scoped_rule(suggestions, scope):
     except (codes.NotCanonical, RecursionError):
         held = None
     if held is None or held != scope["sha256"]:
-        raise Refused("not-pending", "the suggestions changed: the request no longer offers the one shown")
+        raise Refused("digest-mismatch", "the suggestions changed: the request no longer offers the one shown")
     if s.get("type") not in SCOPED_TYPES:
         raise Refused("bad-shape", "decide: a scope takes a rule or a directory the engine suggested "
                                    "(addRules, addDirectories), not %s" % s.get("type"))
@@ -2322,6 +2351,18 @@ def refusal(out):
     return str(out.get("error") or "the session refused it")
 
 
+def vouched(out):
+    """The mod's answer to a command that acts (a steer, a tell, a
+    stop-agent), a failure of a mod that does not tell a call that broke once
+    made from one refused (no `coded`: the child's word, live and in what it
+    kept) read as `unconfirmed`. A failure with a code of its own, or of the
+    mod's checks before it acts (UNTRIED), stays the refusal it is."""
+    if out.get("ok") or out.get("code") is not None or out.get("coded") is True \
+            or str(out.get("error") or "").startswith(UNTRIED):
+        return out
+    return {**out, "code": UNCONFIRMED}
+
+
 def steer(path, text, op, launch=None):
     """The steer as a bridge command carrying the RPC's op, under which the
     bridge's child keeps the mod's answer: the trace a restart finds it by."""
@@ -2333,6 +2374,7 @@ def steered(out):
     """A steer's outcome from the mod's answer to its command."""
     if out.get("ok"):
         return done({"row": (out.get("result") or {}).get("row")})
+    out = vouched(out)
     if out.get("code") in (LANE_B, UNCONFIRMED):
         return refused_op(out)
     if IDLE in str(out.get("error") or ""):
@@ -2363,14 +2405,17 @@ def send(path, sid, text, op, seq, launch, turn):
     if e is not None and e.get("outcome") == "entered":
         return done({"entered": True, "uuid": e.get("uuid")})
     if e is not None:
-        return delivery_refused(e)
+        return delivery_refused(e, out)
     return delivery_answered(out, sid, seq)
 
 
-def delivery_refused(e):
+def delivery_refused(e, out):
     """A send the session reported refused: it did not enter, unless the
-    mod's own call broke (`unconfirmed`), when its row may be in."""
-    return failed(UNCONFIRMED if e.get("code") == UNCONFIRMED else "refused-delivery",
+    mod's own call broke (`unconfirmed`), when its row may be in. A mod that
+    does not say which (`out`, its answer to the deliver, is not `coded`) may
+    mean either by a refusal without a code."""
+    code = e.get("code") if e.get("code") is not None or out.get("coded") is True else UNCONFIRMED
+    return failed(UNCONFIRMED if code == UNCONFIRMED else "refused-delivery",
                   str(e.get("reason") or "the session did not take it"))
 
 
@@ -2400,7 +2445,7 @@ def delivery_answered(out, sid, seq):
         return taken
     for r in bridge.load_kept(sid).get("refused") or []:
         if r["key"] == {"writer": SEND_WRITER, "seq": seq}:
-            return delivery_refused(r)
+            return delivery_refused(r, out)
     return done({"submitted": True})
 
 
@@ -2555,7 +2600,7 @@ def agent_stopped(out):
     asked, the id a name resolved to, and why the parent's note was not
     kept if it was not; or the bridge's refusal."""
     if not out.get("ok"):
-        return refused_op(out)
+        return refused_op(vouched(out))
     r = out.get("result") or {}
     extra = {k: r[k] for k in ("resolvedAgentId", "noteError") if isinstance(r.get(k), str) and r[k]}
     return done({"agentId": r.get("agentId"), "accepted": True, **extra})
@@ -2573,7 +2618,7 @@ def tell(path, ref, agent, text, op, launch=None):
 def told(out):
     """A tell's outcome from the bridge's answer (DX6): sent, once the
     message is in the agent's queue; or the bridge's refusal."""
-    return done({"sent": True}) if out.get("ok") else refused_op(out)
+    return done({"sent": True}) if out.get("ok") else refused_op(vouched(out))
 
 
 def media_held(out, claim):

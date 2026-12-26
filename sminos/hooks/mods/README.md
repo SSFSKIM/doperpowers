@@ -831,7 +831,7 @@ rows read from the transcript, and the export to the host).
   it was open before (a resumed session's, which the ask mod reads back while
   the session is still starting; a reloaded module's), and answered through
   the ask mod's external path (`answerAsync`), or dismissed through it
-  (`dismissAsync`, below). Each ends with one `settled` naming
+  (`dismissAsync`, below). Each ends with one `settled` naming its raise and
   the side whose answer the engine used, read from the engine's
   `tool_decision` record of the call (raised to the mod through
   `telemetry.log`), else the transcript's mark of a hook's decision.
