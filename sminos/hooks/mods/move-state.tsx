@@ -67,6 +67,8 @@ export type Rest = {
   sealedUntil: number
   since: number
   caught: Caught[]
+  /** The file of what was caught before a reload of the module could not be read: it is not written over. */
+  isUnfiled?: boolean
 }
 
 /** What reached the engine for the session while it was being moved: kept, and given once it goes on. */
@@ -162,9 +164,9 @@ export async function writeList($: EngineInterface, path: string, list: readonly
   } while (list.length !== n)
 }
 
-/** A list writeList kept; empty where there is none, or none that can be read. */
+/** A list writeList kept; empty where there is none. One that is there and cannot be read throws: it is not to be written over. */
 export async function readList<T>($: EngineInterface, path: string): Promise<T[]> {
-  const kept = await $.fs.read(path).then((t) => JSON.parse(t) as unknown, () => undefined)
+  const kept = (await $.fs.exists(path)) ? (JSON.parse(await $.fs.read(path)) as unknown) : []
   return Array.isArray(kept) ? (kept as T[]) : []
 }
 

@@ -50,6 +50,12 @@ def _read(session, name):
         return None
 
 
+def _owners(session):
+    """The moves whose gate this is: the plan's, and the one that closed it, whose plan may not be written yet."""
+    gate, by = _read(session, "gate.json"), _read(session, "closed")
+    return {x for x in ((gate or {}).get("op"), by) if isinstance(x, str)}
+
+
 def is_closed(session):
     return os.path.exists(os.path.join(folder(session), "closed"))
 
@@ -169,18 +175,16 @@ def write(session, op, plan):
     if held and held.get("op") == op and not is_closed(session):
         return {"written": False, "dir": d}
     os.makedirs(d, mode=0o700, exist_ok=True)
-    with io.open(os.path.join(d, "closed"), "w"):   # first: what follows is not whole until the plan is
-        pass
-    # The old plan stands until the new one takes its place, and whose the words caught behind the gate are is said beside it: a
-    # writing of this that was cut short is taken up without losing them.
-    kept = {"closed", "gate.json", "op"}
-    if op in (held and held.get("op"), _read(session, "op")):
-        kept.add("caught.json")
+    if op not in _owners(session):
+        with contextlib.suppress(FileNotFoundError):   # an earlier move's words, given
+            os.unlink(os.path.join(d, "caught.json"))
+    # First, and whose it is said in it: what follows is not whole until the plan is, and a writing of this cut short is taken up
+    # without losing what was caught behind it. The old plan stands until the new one takes its place.
+    S.write_json(os.path.join(d, "closed"), op)
     for name in os.listdir(d):
-        if name not in kept:
+        if name not in ("closed", "gate.json", "caught.json"):
             path = os.path.join(d, name)
             shutil.rmtree(path, ignore_errors=True) if os.path.isdir(path) else os.unlink(path)
-    S.write_json(os.path.join(d, "op"), op)
     gate, orders = compose(session, op, plan, d)
     for sub in ("commands", "ends", "reports"):
         os.makedirs(os.path.join(d, sub), mode=0o700)
@@ -284,8 +288,8 @@ def revival(session, op):
 
 def clear(session, op):
     """The gate of this move removed, for a session that is not to run here."""
-    gate = _read(session, "gate.json")
-    if gate and op not in (gate.get("op"), _read(session, "op")):
+    owners = _owners(session)
+    if owners and op not in owners:
         return {"cleared": False}
     shutil.rmtree(folder(session), ignore_errors=True)
     return {"cleared": True}

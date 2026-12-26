@@ -126,6 +126,9 @@ describe('coming to rest', () => {
     expect(await owed()).toEqual(['yes', 'yes', 'and then?'])
     await h.append('prompt', 'yes')
     expect(await owed()).toEqual(['yes', 'and then?'])
+    await h.submit('')
+    await h.submit('  a picture of it\n  and this ')
+    await h.append('prompt', '  a picture of it\n  and this ')
     await h.append('tool-result', 'and then?')
     await h.append('attachment', '<system-reminder>\nas they said: and then?</system-reminder>')
     expect(await owed()).toEqual(['yes', 'and then?'])
@@ -140,12 +143,37 @@ describe('coming to rest', () => {
     const long = await h.call('Bash', { input: { command: 'make' } })
     const asked = await h.op('move-rest', { ...REST, leaseMs: 600_000, limitMs: 3_600_000 })
     expect(asked.result?.limitAt).toBe(h.now() + 3_600_000)
-    await h.pass(240_000)
+    await h.pass(240_000, 1_000)
     expect(long.outcome.result).toBeUndefined()
     await h.turn(A, 'work')
     expect((await h.op('move-state')).result?.limitAt).toBe(h.now() + 180_000)
-    await h.pass(182_000)
+    await h.pass(182_000, 1_000)
     expect(long.outcome.result).toEqual({ deny: ended('bee') })
+  })
+
+  test('a report is read where it is carried, not where its agent is listed', async () => {
+    const h = moveHarness()
+    await h.start()
+    await h.raise('agent.report', { agentId: A, status: 'completed' }, () => ({ text: '\nall is done\nand so on' }))
+    const owed = async () => ((await h.op('move-rest', { ...REST, limitMs: 0 })).result?.unread as { text: string }[]).length
+    const result = (text: string) => h.raise('session.append', { door: 'tool-result', message: { type: 'user', content: [{ type: 'tool_result', content: [{ type: 'text', text }] }] }, uuid: 'r', origin: { kind: 'engine' } }, () => ({ uuid: 'r' }))
+    await result(`agents: ${A} running`)
+    expect(await owed()).toBe(1)
+    await result(`all is done\nand so on\nagentId: ${A}`)
+    expect(await owed()).toBe(0)
+  })
+
+  test('a hold that begins while what was caught is being given takes over what is left, and no more', async () => {
+    const h = moveHarness({ drops: ['two'] })
+    await h.start()
+    await h.op('move-rest', REST)
+    await h.submit('one', 'remote')
+    await h.submit('two', 'remote')
+    await h.op('move-release')
+    await h.pass(500)
+    await h.op('move-rest', { ...REST, limitMs: 0 })
+    expect(((await h.op('move-state')).result?.caught as { text: string }[]).map((c) => c.text)).toEqual(['two'])
+    expect(h.files.get(`${HOME}/moves/${OP}/rest/caught.json`)).not.toContain('one')
   })
 
   test('where no process can be started to wait on, the hold is let go rather than outlasted', async () => {
@@ -281,7 +309,7 @@ describe('behind the gate', () => {
     expect((await h.resume(A, '', undefined)).deny).toBeDefined()
     expect((await h.call('Bash')).outcome.result?.deny).toContain('was not run')
     expect(movingRefusal('sheet')).toMatchObject({ code: 'moving' })
-    await h.pass(30_000)
+    await h.pass(30_000, 1_000)
     expect(h.requests).toEqual([])
     moving.effort = 'low'
     const who = await h.op('move-who')
@@ -430,7 +458,7 @@ describe('behind the gate', () => {
     await open(h)
     await h.pass(6_000)
     expect(revivalOf(h)).toMatchObject({ main: 'failed', done: false })
-    await h.pass(62_000)
+    await h.pass(62_000, 1_000)
     expect(revivalOf(h)).toMatchObject({ main: 'prompted', done: true })
   })
 
@@ -508,7 +536,7 @@ describe('what this machine says of the session', () => {
     expect(h.requests).toEqual([])
     expect(h.rows.at(-1)?.text).toContain('lives on bee now')
     expect((await h.resume(A, '', undefined)).deny).toContain('lives on bee now')
-    await h.pass(30_000)
+    await h.pass(30_000, 1_000)
     expect(h.spawned.every((s) => s.denied !== undefined)).toBe(true)
   })
 
@@ -566,12 +594,59 @@ describe('what this machine says of the session', () => {
     const h = moveHarness({ files: gated(plan({ agents: [], commands: [] })), failing: [gateFile('closed')] })
     await h.start()
     await h.turn(undefined, 'go')
-    await h.pass(30_000)
+    await h.pass(30_000, 1_000)
     expect(h.requests).toEqual([])
     expect((await h.op('move-who')).result?.gate).toMatchObject({ phase: 'closed', why: expect.stringContaining('cannot be read') as unknown as string })
     h.failing.clear()
     await h.pass(6_000)
     expect((await h.op('move-who')).result?.gate).toEqual({ kind: 'gated', phase: 'closed', op: OP, isHolding: true })
+  })
+
+  test('a marker that cannot be looked up opens no gate that is closed', async () => {
+    const h = moveHarness({ files: gated(plan({ agents: [], commands: [] })), failing: [markerFile] })
+    await h.start()
+    await h.turn(undefined, 'go')
+    await h.pass(30_000, 1_000)
+    expect(h.requests).toEqual([])
+  })
+
+  test('a gate long open whose reading failed gives what came meanwhile once it is read', async () => {
+    const one = moveHarness({ files: gated(plan({ agents: [], commands: [] })) })
+    await one.start()
+    await open(one)
+    await one.pass(2_000)
+    const h = moveHarness({ files: Object.fromEntries(one.files), failing: [gateFile('revival.json')] })
+    await h.start()
+    await h.submit('from the phone', 'remote')
+    expect(h.calls.filter((c) => c.op === 'submit')).toEqual([])
+    h.failing.clear()
+    await h.pass(6_000)
+    expect(h.calls.filter((c) => c.op === 'submit').map((c) => (c.args as { text: string }).text)).toEqual(['from the phone'])
+  })
+
+  test('a session taken up in the middle of a revival is given nothing of the last one', async () => {
+    const caught = [{ text: 'for the first', origin: 'remote' }]
+    const h = moveHarness({ files: gated(plan({ agents: [], commands: [], caught })), drops: Array(9).fill('main: moved') as string[] })
+    await h.start()
+    await open(h)
+    const before = h.calls.filter((c) => c.op === 'submit').length
+    await h.switchTo('5b000002-0000-4000-8000-00000000005b')
+    await h.pass(40_000, 1_000)
+    expect(before).toBeGreaterThan(0)
+    expect(h.calls.filter((c) => c.op === 'submit').length).toBe(before)
+  })
+
+  test('a gate being read when the process goes to another session is not that one\'s', async () => {
+    const other = '5b000002-0000-4000-8000-00000000005b'
+    const h = moveHarness({ files: { [`${HOME}/moved/${other}.json`]: JSON.stringify({ state: 'away' }) } })
+    void h.start()
+    for (let i = 0; i < 3; i++) {
+      await Promise.resolve()
+    }
+    await h.switchTo(other)
+    await h.turn(undefined, 'go')
+    expect(h.requests).toEqual([])
+    expect((await h.op('move-who')).result?.gate).toEqual({ kind: 'away' })
   })
 
   test("the engine's restart of an agent waits for a gate not read yet, and goes where there is none", async () => {

@@ -4,9 +4,9 @@ import type { MoveKept } from '../../types/sminos'
 import { PLUGIN } from './ask'
 import { state } from './bridge-state'
 import type { Answer, Command } from './bridge-state'
-import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, readList, textOf, waitForWord, wakeAll, writeList } from './move-state'
+import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, readList, textOf, waitForWord, wakeAll } from './move-state'
 import type { Caught, MoveCall } from './move-state'
-import { NOT_REPORTED, STALL_MS, firstHeld, hold, inTurn, isHand, letGo, limitOf, mustRead, notRun, owe, rowShows, viewLoops } from './move-rest'
+import { NOT_REPORTED, STALL_MS, fileCaught, firstHeld, hold, inTurn, isHand, letGo, limitOf, mustRead, notRun, owe, rowShows, viewLoops } from './move-rest'
 import { gateNow, gateStand, giveLeft, gating, isHeld, isShut, isWaitWord, keepCaught, knowGate, lookAtGate, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished } from './move-gate'
 
 /**
@@ -51,7 +51,10 @@ async function known($: EngineInterface) {
         const now = await $.clock.now()
         const rest = hold($, now, { op: kept.op, to: kept.to, leaseMs: kept.leaseMs, limitMs: Math.max(0, kept.limitAt - now), stallMs: await stallOf($) })
         rest.sealedUntil = kept.sealedUntil
-        rest.caught.unshift(...(await readList<Caught>($, caughtFile(await homeOf($), kept.op))))
+        await readList<Caught>($, caughtFile(await homeOf($), kept.op)).then(
+          (before) => rest.caught.unshift(...before),
+          () => (rest.isUnfiled = true),
+        )
       }
     }
   }
@@ -237,7 +240,7 @@ async function caught($: EngineInterface, to: string, text: string, origin: stri
   const rest = moving.rest
   if (rest !== undefined) {
     rest.caught.push({ to, text, origin, at })
-    await writeList($, caughtFile(await homeOf($), rest.op), rest.caught).catch((error: unknown) =>
+    await fileCaught($, rest).catch((error: unknown) =>
       $.ui.log(`move: what came during the hold is kept in memory alone: ${errorText(error)}`, { to: 'debug' }),
     )
   }
