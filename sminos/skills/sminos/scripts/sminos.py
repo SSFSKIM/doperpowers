@@ -26440,7 +26440,7 @@ def build_parser():
     sub = p.add_subparsers(dest="cmd")
     # Hidden compatibility verb: `send` stays parseable for MAWS's `send --session <uuid>` and `codex:` only,
     # omitted from public subcommand choices, usage, and help.
-    sub.choices = sub._name_parser_map = _PublicChoices(("send", "thread-worker", "thread-ack", "registry", "env", "stop-thread"))
+    sub.choices = sub._name_parser_map = _PublicChoices(("send", "thread-worker", "thread-ack", "registry", "env", "stop-thread", "left-behind"))
 
     sp = sub.add_parser("spawn", add_help=False)
     sp.__class__ = _SpawnParser
@@ -26875,6 +26875,11 @@ def build_parser():
     rg.add_argument("input")
     rg.set_defaults(fn=lambda a: sibling_module("sminos_registry").cmd_registry(a))
 
+    lb = sub.add_parser("left-behind", add_help=False)
+    lb.add_argument("op", choices=("notice", "link"))
+    lb.add_argument("agent", nargs="?")
+    lb.set_defaults(fn=lambda a: sibling_module("sminos_left_behind").cmd_left_behind(a))
+
     ev = sub.add_parser("env", add_help=False)
     ev.add_argument("--include-retired", dest="include_retired", action="store_true")
     ev.add_argument("--json", action="store_true")
@@ -26982,6 +26987,10 @@ def main(argv=None):
         # A SessionStart hook's: the record hook beside it migrates, bounded;
         # a session's start never waits here on the registry's lock.
         cmd_guide(a)
+        return
+    if a.cmd == "left-behind":
+        # A SessionStart hook's and MessageAgent's: it reads the engine's files, never the registry's records.
+        a.fn(a)
         return
     if a.cmd in ("registry", "env") or (a.cmd == "find" and getattr(a, "read_only", False)):
         # Read-only discovery never imports or rewrites the registry.

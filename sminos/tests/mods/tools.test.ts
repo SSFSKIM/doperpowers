@@ -407,6 +407,55 @@ describe('MessageAgent', () => {
     expect(okOf(await runMessageAgent(mixed.$, { to: ['lead', '@peer'], message: 'hi' }))).toBe('peer: sent\nfailed: lead: Agent "lead" was not resumed: the session was stopped and nobody has sent input since.')
   })
 
+  describe('a subagent left behind by a background move', () => {
+    const LOST = 'a3da128d52fa3bd6a'
+    const said = `Agent "${LOST}" could not be resumed: No transcript found for agent ID: ${LOST}. If you read this id in a message …`
+    const lost = { text: JSON.stringify({ success: false, message: said }) }
+    const resumed = { text: '{"success":true,"message":"Resuming agent"}' }
+    const linked = (answer: object) => ({ exitCode: 0, stdout: `${JSON.stringify(answer)}\n` })
+
+    test('is linked and sent the same message once more, whichever loop sends it', async () => {
+      for (const agentId of [undefined, 'ae5abd98d9e549d75']) {
+        const eng = mockEngine({ agentCall: [lost, resumed], proc: [linked({ linked: true, why: '' })] })
+        expect(okOf(await runMessageAgent(eng.$, { to: LOST, message: 'go on', agentId }))).toBe(resumed.text)
+        expect(eng.runs.map((r) => [r.argv.slice(1), r.env])).toEqual([[['left-behind', 'link', LOST], { CLAUDE_CODE_SESSION_ID: SESSION }]])
+        expect(eng.calls.length).toBe(2)
+        expect(eng.calls[1]).toEqual(eng.calls[0])
+      }
+    })
+
+    test('the engine reports it as an error or a denial too', async () => {
+      for (const answer of [{ isError: true, text: said }, { deny: said }]) {
+        const eng = mockEngine({ agentCall: [answer, resumed], proc: [linked({ linked: true, why: '' })] })
+        expect(okOf(await runMessageAgent(eng.$, { to: LOST, message: 'go on' }))).toBe(resumed.text)
+      }
+    })
+
+    test('with nothing to link the engine\'s own answer stands, and a reason sminos has is added', async () => {
+      for (const proc of [linked({ linked: false, why: '' }), { exitCode: 1, stdout: '', stderr: 'no' }, new Error('timed out')]) {
+        const eng = mockEngine({ agentCall: [lost], proc: [proc] })
+        expect(denyOf(await runMessageAgent(eng.$, { to: LOST, message: 'go on' }))).toBe(`${LOST}: ${said}`)
+        expect(eng.calls.length).toBe(1)
+      }
+      const busy = mockEngine({ agentCall: [lost], proc: [linked({ linked: false, why: 'it runs elsewhere' })] })
+      expect(denyOf(await runMessageAgent(busy.$, { to: LOST, message: 'go on' }))).toBe(`${LOST}: ${said} (sminos: it runs elsewhere)`)
+    })
+
+    test('it is sent again once at most, and the second answer is the one told', async () => {
+      const eng = mockEngine({ agentCall: [lost, lost], proc: [linked({ linked: true, why: '' })] })
+      expect(denyOf(await runMessageAgent(eng.$, { to: LOST, message: 'go on' }))).toBe(`${LOST}: ${said}`)
+      expect([eng.calls.length, eng.runs.length]).toEqual([2, 1])
+    })
+
+    test('another failure, or another name, links nothing', async () => {
+      const stopped = mockEngine({ agentCall: [{ text: '{"success":false,"message":"was not resumed"}' }] })
+      await runMessageAgent(stopped.$, { to: LOST, message: 'go on' })
+      const named = mockEngine({ agentCall: [lost] })
+      await runMessageAgent(named.$, { to: '../agent-x', message: 'go on' })
+      expect([stopped.runs.length, named.runs.length]).toEqual([0, 0])
+    })
+  })
+
   test('the call\'s row names a local subagent by its own name and task, as the call resolved it', async () => {
     type Hook = { event: string; matcher?: Record<string, unknown>; fn: (...args: unknown[]) => unknown }
     const hooks: Hook[] = []

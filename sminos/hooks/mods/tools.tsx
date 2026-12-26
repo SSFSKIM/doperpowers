@@ -53,6 +53,11 @@ const REGISTRY_TIMEOUT_MS = 120_000
 const ENV_TIMEOUT_MS = 90_000
 const SEARCH_TIMEOUT_MS = 150_000
 const STOP_TIMEOUT_MS = 120_000
+const LINK_TIMEOUT_MS = 30_000
+
+/** The engine's words for a subagent it has no transcript of, and an id of the form it gives one. */
+const NO_TRANSCRIPT = /No transcript found for agent ID/
+const LEFT_BEHIND_ID = /^a[0-9a-f]{16}$/
 
 const engineMode = atom({ plugin: 'engine', key: 'mode' } as const, 'default')
 
@@ -441,6 +446,52 @@ function explainBareName(msg: string, raw: string): string {
   return `"${raw}" is not a local agent name. Give a session or channel with @ (to: "@<alias>" or "@<project>/<short>"), and several recipients as an array, not a string.`
 }
 
+type LocalSend = { to: string; message: string; agentId?: string }
+
+/** One local delivery through the engine's SendMessage: its answer, and `failure`, what it said when nothing was delivered. */
+async function sendLocal($: EngineInterface, { to, message, agentId }: LocalSend): Promise<{ text: string; failure?: string }> {
+  const call = await $.agent.call({
+    tool: SEND_MESSAGE_AGENT_TOOL,
+    input: { to, message },
+    ...(agentId !== undefined ? { agentId } : {}),
+  })
+  if (call.deny !== undefined) return { text: '', failure: call.deny }
+  if (call.isError) {
+    const said = call.text ?? (typeof call.result === 'string' ? call.result : JSON.stringify(call.result))
+    return { text: '', failure: said || 'SendMessage failed' }
+  }
+  const text = call.text ?? (typeof call.result === 'string' ? call.result : `Sent to ${to}`)
+  // The engine answers without an error when it could not deliver (a stopped session's agent not resumed).
+  const failure = refusedAnswer(text)
+  return failure === undefined ? { text } : { text, failure }
+}
+
+/**
+ * sendLocal, and once more for a subagent this session left behind when it was moved to the background: the engine
+ * finds no transcript for one it did not carry over, and `sminos left-behind link` puts the transcript within reach
+ * where the session it was moved from holds it and nothing runs it (sminos_left_behind.py). Any loop's message
+ * does so: the subagent that started it is the likeliest to call it back. With nothing to link, the engine's answer
+ * stands, with the reason where sminos has one.
+ */
+async function sendLocalCarrying($: EngineInterface, session: string, send: LocalSend, agent: string | null) {
+  const first = await sendLocal($, send)
+  if (first.failure === undefined || agent === null || !session || !LEFT_BEHIND_ID.test(agent) || !NO_TRANSCRIPT.test(first.failure)) {
+    return first
+  }
+  let answer: { linked?: unknown; why?: unknown }
+  try {
+    const r = await runCli($, [cli($), 'left-behind', 'link', agent], {
+      env: { CLAUDE_CODE_SESSION_ID: session },
+      timeoutMs: LINK_TIMEOUT_MS,
+    })
+    answer = JSON.parse(r.stdout) as typeof answer
+  } catch {
+    return first
+  }
+  if (answer.linked === true) return sendLocal($, send)
+  return typeof answer.why === 'string' && answer.why !== '' ? { ...first, failure: `${first.failure} (sminos: ${answer.why})` } : first
+}
+
 export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) {
   if (typeof e.message !== 'string' || e.message.trim() === '') {
     return { deny: 'MessageAgent requires a non-empty message body.' }
@@ -573,14 +624,9 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
   let sminosOutcomes: Recipient[] = []
 
   for (const item of localPlan) {
-    const input: Record<string, unknown> = { to: item.to, message: body }
-    let call
+    let sent
     try {
-      call = await $.agent.call({
-        tool: SEND_MESSAGE_AGENT_TOOL,
-        input,
-        ...(e.agentId !== undefined ? { agentId: e.agentId } : {}),
-      })
+      sent = await sendLocalCarrying($, session, { to: item.to, message: body, agentId: e.agentId }, item.agentId)
     } catch (err) {
       uncertain = true
       const msg = err instanceof Error ? err.message : String(err)
@@ -588,33 +634,17 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
       localOutcomes.set(item.agentId, { status: cut(`outcome uncertain: ${msg}`), isFailed: true })
       continue
     }
-    if (call.deny !== undefined) {
-      let msg = explainBareName(call.deny, item.raw)
-      if (item.raw !== 'parent' && item.raw !== 'main' && /No agent named/i.test(msg)) {
-        msg += await sminosHintForBareName($, session, item.raw)
-      }
-      errLines.push(`${item.raw}: ${msg}`)
-      localOutcomes.set(item.agentId, { status: cut(msg), isFailed: true })
-    } else if (call.isError) {
-      const rawErr = call.text ?? (typeof call.result === 'string' ? call.result : JSON.stringify(call.result))
-      let msg = explainBareName(rawErr || 'SendMessage failed', item.raw)
-      if (item.raw !== 'parent' && item.raw !== 'main' && /No agent named/i.test(msg)) {
-        msg += await sminosHintForBareName($, session, item.raw)
-      }
-      errLines.push(`${item.raw}: ${msg}`)
-      localOutcomes.set(item.agentId, { status: cut(msg), isFailed: true })
-    } else {
-      const text = call.text ?? (typeof call.result === 'string' ? call.result : `Sent to ${item.raw}`)
-      // The engine answers without an error when it could not deliver (a stopped session's agent not resumed).
-      const refused = refusedAnswer(text)
-      if (refused !== undefined) {
-        errLines.push(`${item.raw}: ${refused}`)
-        localOutcomes.set(item.agentId, { status: cut(refused), isFailed: true })
-      } else {
-        okLines.push(text)
-        localOutcomes.set(item.agentId, localOutcome(text))
-      }
+    if (sent.failure === undefined) {
+      okLines.push(sent.text)
+      localOutcomes.set(item.agentId, localOutcome(sent.text))
+      continue
     }
+    let msg = explainBareName(sent.failure, item.raw)
+    if (item.raw !== 'parent' && item.raw !== 'main' && /No agent named/i.test(msg)) {
+      msg += await sminosHintForBareName($, session, item.raw)
+    }
+    errLines.push(`${item.raw}: ${msg}`)
+    localOutcomes.set(item.agentId, { status: cut(msg), isFailed: true })
   }
 
   if (sminosTargets.length > 0) {
