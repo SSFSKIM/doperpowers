@@ -1897,6 +1897,8 @@ def _who(a):
 def state_words(target):
     if target["runner"] == "maws":
         return "run by MAWS"
+    if target["state"] == "running" and target["why"]:
+        return "running, %s" % target["why"]   # on another machine, since its move (reader_target)
     if target["state"] == "stopped":
         return "stopped, to be woken" if target["wake"] != "held" else "stopped, held: %s" % (target["why"] or "?")
     return target["state"]

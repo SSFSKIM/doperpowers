@@ -824,6 +824,13 @@ run_suites_d() {
   if python3 -B "$SCRIPT_DIR/test_move_parts.py"; then
     pass "a session's move at the engine, the telling, move and moves, the daemon's part (test_move_parts.py)"
   else fail "a session's move at the engine, the telling, move and moves, the daemon's part (test_move_parts.py)"; fi
+  # M2: where the session lives, and what sminos keeps of it and owes it.
+  if python3 -B "$SCRIPT_DIR/test_home.py"; then
+    pass "a session's home: the fold by home, each step cut at any write, messages read once and in order while it moves (test_home.py)"
+  else fail "a session's home: the fold by home, each step cut at any write, messages read once and in order while it moves (test_home.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_home_paths.py"; then
+    pass "every way to a session that moved: channels, subagents, the hub's verdict, the uplink, tasks, replies, an older sminos, the check (test_home_paths.py)"
+  else fail "every way to a session that moved: channels, subagents, the hub's verdict, the uplink, tasks, replies, an older sminos, the check (test_home_paths.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; run_suites_d; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a

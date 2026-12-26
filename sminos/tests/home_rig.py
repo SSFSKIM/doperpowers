@@ -127,6 +127,9 @@ class Two(Rig):
                 with open(path, "a") as f:
                     for e in held[have:][:most]:
                         f.write(json.dumps(dict(e, verified={"signer": {"kind": "machine", "keyId": "k"}})) + "\n")
+            for sid, m in H.awaiting():   # as the uplink does (Link.hear_moves)
+                if H.heard(S.known_project(m["project"]), sid, m):
+                    H.moved_seen(sid, m["op"])
 
     def sync(self):
         for name in self.env:

@@ -143,7 +143,8 @@ def resolve(sid):
         project = sminos.known_project_strictly(there["project"])
         if project is None:
             return NO_PROJECT % _label(sid)
-        return project, None, _alias(project, sid)
+        joined = sminos.home_module()._joined_args(project, sid)
+        return project, None, joined["alias"] if joined else ""
     if sminos.marker_module().moving(sid) in ("gated", "unknown"):
         raise sminos.PositionsUnread(sminos.marker_module().silent(sid))   # no answer until its move is done
     rec = records.read_strictly(sid)
