@@ -1,0 +1,145 @@
+"""Disposable sessions for the rig (README.md):
+
+    subject.py start <scenario> --on <a|b> [--scale S] [--model M] [--wait SECONDS]
+    subject.py look <run>        the session as the files show it now
+    subject.py stop <run>        its process ended
+    subject.py resume <run>      started again, on the machine it is on
+
+A run is live/runs/<run>.json on the controlling machine: the session, its scenario, codewords and agents' ids."""
+import argparse
+import json
+import os
+import re
+import secrets
+import sys
+import time
+
+import common as C
+import scenarios
+
+RUNS = os.path.join(C.LIVE, "runs")
+
+
+def load(run):
+    d = C.read(os.path.join(RUNS, run + ".json"))
+    if d is None:
+        sys.exit("no run %s" % run)
+    return d
+
+
+def save(d):
+    C.write(os.path.join(RUNS, d["run"] + ".json"), d)
+
+
+def launch(m, args, cwd, env=None):
+    argv = ["claude", *args]
+    if env:
+        argv = ["/usr/bin/env"] + ["%s=%s" % kv for kv in env.items()] + argv
+    code, out = m.run(argv, cwd=cwd, timeout=300)
+    got = re.search(r"backgrounded · ([0-9a-f]{8})", re.sub(r"\x1b\[[0-9;]*m", "", out))
+    if code or not got:
+        raise RuntimeError("claude did not start (%s): %s" % (code, out[-800:]))
+    return got.group(1)
+
+
+def session_of(m, short):
+    def ask():
+        for s in m.local("status")["sessions"]:
+            if (s["sessionId"] or "").startswith(short):
+                return s["sessionId"]
+    sid = C.until(ask, 120, 1)
+    if not sid:
+        raise RuntimeError("job %s has no session" % short)
+    return sid
+
+
+def start(kind, on, scale=1.0, model="haiku", wait=300, say=print):
+    m = C.machines()[on]
+    sc = scenarios.make(kind, scale)
+    run = "%s-%s" % (kind, secrets.token_hex(3))
+    cwd = os.path.join(m.root, "w", "app")
+    if sc.get("trees"):
+        got = m.local("trees", "make", run)
+        cwd = got["one"]
+    at = time.time()
+    short = launch(m, ["--bg", "--name", "rig-" + run, "--model", model, "--effort", "low", sc["prompt"]], cwd,
+                   sc.get("env"))
+    sid = session_of(m, short)
+    d = {"run": run, "scenario": kind, "scale": scale, "on": on, "session": sid, "words": sc["words"], "model": model,
+         "loops": sc["loops"], "acts": sc["acts"], "cwd": cwd, "started": at, "steps": []}
+    save(d)
+    say("%s: session %s on %s" % (run, sid[:8], m.name))
+    for what, arg in sc.get("then", []):
+        if what == "until":
+            reach(m, sid, arg, wait)
+        elif what == "compact":
+            code, out = m.run(["sminos", "compact", sid], timeout=240)
+            if code:
+                raise RuntimeError("compact: %s" % out[-400:])
+        elif what == "say":
+            code, out = m.run(["sminos", "steer", sid, arg], timeout=60)
+            if code:
+                raise RuntimeError("steer: %s" % out[-400:])
+    got = reach(m, sid, sc["ready"], wait)
+    d.update(agents={x["name"]: a for a, x in got["loops"].items() if a != "main"}, ready=time.time(), launched=short,
+             flags=(got["job"] or {}).get("respawnFlags"))
+    save(d)
+    say("%s: ready after %.0f s: %s" % (run, d["ready"] - at, ", ".join(sorted(d["agents"])) or "main alone"))
+    return d
+
+
+def reach(m, sid, pred, wait):
+    last = {}
+
+    def ask():
+        last.update(m.local("look", sid, timeout=120))
+        return last if last["loops"] and pred(last) else None
+    got = C.until(ask, wait, 1 if not m.host else 2)
+    if not got:
+        raise RuntimeError("not in the wanted state after %d s: %s" % (wait, json.dumps(brief(last))))
+    return got
+
+
+def brief(d):
+    return {"pid": d.get("pid"), "status": d.get("status"),
+            "loops": {x["name"]: "%s %s, %d steps%s" % (x["last"], x["end"], x["steps"], ", open: " + ", ".join(
+                c["tool"] + " " + c["input"][:60] for c in x["open"].values()) if x["open"] else "")
+                for x in d.get("loops", {}).values()},
+            "acts": {k: "%d/%d" % (sum(1 for s in v.values() if any(r["ended"] for r in s)), len(v))
+                     for k, v in d.get("acts", {}).items()}}
+
+
+def stop(d, on=None):
+    m = C.machines()[on or d["on"]]
+    code, out = m.run(["claude", "stop", d["session"][:8]], timeout=60)
+    gone = C.until(lambda: m.local("look", d["session"])["pid"] is None, 30, 0.5)
+    return {"code": code, "said": out.strip()[-200:], "gone": bool(gone)}
+
+
+def resume(d, on=None):
+    m = C.machines()[on or d["on"]]
+    code, out = m.run(["claude", "--bg", "--resume", d["session"]], cwd=d["cwd"], timeout=300)
+    return {"code": code, "said": re.sub(r"\x1b\[[0-9;]*m", "", out).strip()[-300:]}
+
+
+def main():
+    p = argparse.ArgumentParser(usage=__doc__)
+    p.add_argument("verb", choices=("start", "look", "stop", "resume"))
+    p.add_argument("what")
+    p.add_argument("--on", default="a")
+    p.add_argument("--scale", type=float, default=1.0)
+    p.add_argument("--model", default="haiku")
+    p.add_argument("--wait", type=float, default=300)
+    a = p.parse_args()
+    if a.verb == "start":
+        start(a.what, a.on, a.scale, a.model, a.wait)
+        return
+    d = load(a.what)
+    if a.verb == "look":
+        print(json.dumps(brief(C.machines()[d["on"]].local("look", d["session"])), indent=1, ensure_ascii=False))
+    else:
+        print(json.dumps((stop if a.verb == "stop" else resume)(d)))
+
+
+if __name__ == "__main__":
+    main()
