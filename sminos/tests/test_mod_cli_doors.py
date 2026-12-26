@@ -1002,6 +1002,17 @@ class ModCliDoorsTest(unittest.TestCase):
         self.assertEqual((rc, err), (0, ""), out)
         self.assertIn("(no member matches every word of ", out)
         self.assertIn("@" + self.caller_alias, out)
+        rc, out, err = ask(scope="alpha", filter=self.caller_alias + " some-other-thread")
+        self.assertEqual((rc, err), (0, ""), out)
+        self.assertIn("(no member matches every word of ", out)
+        self.assertIn("@" + self.caller_alias, out)
+        # A thread's name several answer to is refused with their addresses, whatever else has that name.
+        for sid in ("beef0001-0000-4000-8000-00000000000%d" % i for i in (1, 2)):
+            sminos.lifecycle(self.proj, sid, "joined",
+                             **sminos.joined_fields("ops", "session", self.proj_dir, "", "", "", "", "human", session=sid))
+        rc, out, err = ask(scope="@ops")
+        self.assertEqual(rc, sminos.EXIT_UNKNOWN, out)
+        self.assertIn("ambiguous @ops", err)
         rc, out, _ = ask(filter="zzq-one zzq-two")
         self.assertIn('(no member matches "zzq-one zzq-two")', out)
 

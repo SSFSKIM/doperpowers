@@ -11714,12 +11714,17 @@ def no_member(raw, name, short, scope, elsewhere=(), at="@", ids=(), shared=Fals
     die("no member %s in %s" % (raw, where), EXIT_UNKNOWN)
 
 
+class Ambiguous(SystemExit):
+    """A tag that several members answer to, its refusal said: no miss, so nothing else is looked up by the name."""
+
+
 def one_member(raw, found, qualify):
     """The one (project, member) of `found`; exit 4 naming each when several."""
     if len(found) > 1 and _UNWORDED:
         sys.exit(EXIT_UNKNOWN)
     if len(found) > 1:
-        die("ambiguous %s matches: %s" % (raw, candidate_labels(found, qualify, "@")), EXIT_UNKNOWN)
+        sys.stderr.write("sminos: ambiguous %s matches: %s\n" % (raw, candidate_labels(found, qualify, "@")))
+        raise Ambiguous(EXIT_UNKNOWN)
     return found[0]
 
 
@@ -12672,7 +12677,7 @@ class SayBound:
     def __init__(self, tags, track, by):
         self.tags, self.track, self.by = tags, track, by
         self.gate, self.closed = threading.Lock(), False
-        self.appending, self.recorded, self.refs = [], set(), []
+        self.appending, self.recorded, self.refs, self.fenced = [], set(), [], set()
         threading.Thread(target=self._wait, name="say-bound", daemon=True).start()
 
     @contextlib.contextmanager
@@ -12688,6 +12693,20 @@ class SayBound:
         finally:
             self.appending = []
             self.gate.release()
+
+    @contextlib.contextmanager
+    def handing(self, project, session, agent):
+        """Around a subagent's delivery from its fence to its bridge's answer (sminos_control.deliver_agent): cut off
+        there, no later pass sends it again, so its report cannot promise that."""
+        key = say_key(project, {"session": session, "agent": agent})
+        self.gate.acquire()
+        if self.closed:
+            self.gate.release()
+            threading.Event().wait()
+        self.fenced.add(key)
+        self.gate.release()
+        yield
+        self.fenced.discard(key)
 
     def end(self):
         """The verb is done: its own report is the one printed. Does not return where the bound's has begun."""
@@ -12724,6 +12743,9 @@ class SayBound:
         done = list(self.track.tags)
         why = ("sminos did not get to it in the time a send has, so nothing was recorded for it and nothing will be: "
                "send it again")
+        for key in set(self.fenced) - set(said):
+            said[key] = [("not known: recorded and handed to its session's bridge, which has not said whether the "
+                          "subagent took it; ask it, or send it again knowing it may arrive twice", True, False)]
         for key in self.recorded - set(said):
             said[key] = [("pending: recorded, and its delivery goes on without this call; do not send it again",
                           False, False)]
@@ -24331,6 +24353,7 @@ def cmd_list(a):
     # The rows the rosters of the channels named hold (one a session, none ended): a row filter like the others.
     in_chosen = {(p.id, m.session) for c in chosen for p, m in channels_module().roster(c)}
     sections, out, hidden, members_known = [], [], 0, set()
+    a.matched = 0   # rows the filters kept, folded ones too: sminos_registry.run_listing's
     folded = [word for word in HIDDEN if not (a.stopped and word == "stopped")]
     ended = a.all or "retired" in a.state
     for p in projects:
@@ -24339,6 +24362,7 @@ def cmd_list(a):
         rows = [m for m in every if row_matches(m, p, a, words)]
         if chosen:
             rows = [m for m in rows if (p.id, m.session) in in_chosen]
+        a.matched += len(rows)
         if a.json:
             out += [member_json(m, p, private=not a.org) for m in rows]
             continue
@@ -24355,6 +24379,7 @@ def cmd_list(a):
             if p.id not in {q.id for q in projects}:
                 members_known |= {m.session for m in project_rows(p) if m.session}
         loose = [m for m in unprojected_rows(members_known) if row_matches(m, None, a, words)]
+        a.matched += len(loose)
     others = []
     if a.here and not picked and not words and not a.state and not a.machine and not chosen:
         others = other_live_sessions(members_known | {m.session for m in loose})
@@ -24401,6 +24426,7 @@ def cmd_list(a):
     me = self_identity()
     for c, rows in ([] if chosen else channel_sections(a, projects, words, me)):
         print("# %s" % c.name)
+        a.matched += len(rows)
         channels_module().section(rows)
     for n in notes:
         print("note: " + n)

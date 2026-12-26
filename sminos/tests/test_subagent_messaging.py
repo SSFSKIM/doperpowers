@@ -410,8 +410,8 @@ class SubagentMessagingTests(unittest.TestCase):
         report = json.loads(r.stdout)
         one, two = report["recipients"]
         self.assertEqual((report["nothing_sent"], len(report["recorded"])), (False, 1))
-        self.assertEqual((one["failed"], two["failed"], two["status"]), (False, True, None), report)
-        self.assertIn("recorded, and its delivery goes on", one["status"])
+        self.assertEqual((one["failed"], two["failed"], two["status"]), (True, True, None), report)
+        self.assertIn("not known: recorded and handed to its session's bridge", one["status"])
         self.assertIn("send it again", two["reason"])
         sminos.forget_caches()
         self.assertEqual([e["to"][0]["agent"] for e in sminos.log_read(self.proj) if e["kind"] == "say"], ["a_one"])

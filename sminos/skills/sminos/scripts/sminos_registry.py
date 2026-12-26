@@ -182,13 +182,13 @@ def run_listing(argv, words):
     names two or three threads in one filter."""
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        run(argv)
+        listed = run(argv)
     text = out.getvalue()
-    if len(words) > 1 and text.startswith("(no member matches "):
+    if len(words) > 1 and listed.matched == 0:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            run(argv, any_word=True)
-        if not out.getvalue().startswith("(no member "):
+            listed = run(argv, any_word=True)
+        if listed.matched:
             text = "(no member matches every word of \"%s\"; these match one or more)\n%s" % (
                 " ".join(words), out.getvalue())
     sys.stdout.write(text)
@@ -203,6 +203,7 @@ def run(argv, words=(), footer=True, any_word=False):
     a.any_word = any_word
     a.footer = footer   # False: the subagent view follows, opening with the self line list would end with
     a.fn(a)
+    return a
 
 
 def channel_name(cid):
@@ -359,9 +360,9 @@ def answer(view, got, sid):
         try:
             with contextlib.redirect_stderr(said):
                 inspect_thread(target, include_all=include_all, words=got.get("words", ()))
-        except SystemExit:
+        except SystemExit as ex:
             # A thread's name is read first; what reaches none may be a channel or a project written as an address.
-            name = named_by(target)
+            name = "" if isinstance(ex, sminos.Ambiguous) else named_by(target)
             if not name:
                 sys.stderr.write(said.getvalue())
                 raise

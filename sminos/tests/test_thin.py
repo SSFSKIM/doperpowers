@@ -997,6 +997,7 @@ class SeatNames(test_threads.Machine):
         sminos.seat_project(seat)   # the loop's kept resolution, made before the edit
         loop, q = self.queries([seat])
         self.assertIn("design", [p.name for p in q._names()])
+        self.assertEqual([p.name for p in q._names("DESIGN")], ["design"], "a name in any letter case")
         smns = os.path.join(root, ".smns")
         with open(smns) as f:
             d = json.load(f)

@@ -1218,7 +1218,7 @@ class Queries:
         the loop's (drop_resolutions: its seats' and sessions' evidence
         owed again at its next batch), never a resolution of this side's
         that the loop would not know of. `q`: only the logs whose id or name
-        is `q`, or the name of a `<name>#<short>` it spells, in the same
+        is `q` in any letter case, or the name of a `<name>#<short>` it spells, in the same
         order — all sminos._name_tiers reads of them for `q` — taken from
         an index of the registrations, so an ask costs the seats' check and
         nothing a project (M7 of the events spec). `link`: the asking call's
@@ -1231,7 +1231,7 @@ class Queries:
             index = ({}, {})
             for half, logs in zip(index, (projects.values(), channels.values())):
                 for i, p in enumerate(logs):
-                    for k in {p.id, p.name}:
+                    for k in {p.id.casefold(), p.name.casefold()}:
                         half.setdefault(k, []).append(i)
             self.names = (projects, list(projects.values()), list(channels.values()), index)
         projects, plist, clist, index = self.names
@@ -1282,11 +1282,11 @@ class Queries:
             link.seats_checked = (gen, time.monotonic())   # whole: every seat checked and its project drawn
         if q is None:
             return plist + list(extra.values()) + clist
-        keys = {q, q.rpartition("#")[0]} if "#" in q else {q}
+        keys = {k.casefold() for k in ((q, q.rpartition("#")[0]) if "#" in q else (q,))}
 
         def named(half, logs):
             return [logs[i] for i in sorted({i for k in keys for i in index[half].get(k, ())})]
-        return named(0, plist) + [p for p in extra.values() if p.id in keys or p.name in keys] + named(1, clist)
+        return named(0, plist) + [p for p in extra.values() if p.id.casefold() in keys or p.name.casefold() in keys] + named(1, clist)
 
     def channel(self, ask, link=None):
         import sminos

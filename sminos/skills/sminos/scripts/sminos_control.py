@@ -22,6 +22,7 @@ puts the owner's event in as a row and wakes the session through its inbox
 with a frame of its own, so the owner's words never go as a peer message.
 """
 
+import contextlib
 import hashlib
 import http.client
 import json
@@ -405,6 +406,13 @@ def deliver_agent(session, agent, text, project=None, event=None, thread=None):
     writer, seq = event["writer"], event["seq"]
     rec_key = thread or session
     dkey = "%s:%s:%d:%s:%s" % (project.id, writer, seq, session, agent)
+    bound = S.SAY_TO["bound"]   # a say this process runs that has a moment to answer by
+    with bound.handing(project, session, agent) if bound is not None else contextlib.nullcontext():
+        return _hand_over(sock, project, rec_key, writer, seq, session, agent, text, dkey)
+
+
+def _hand_over(sock, project, rec_key, writer, seq, session, agent, text, dkey):
+    """deliver_agent's fence, post and answer."""
     try:
         S.delivered_handoff(project, rec_key, writer, seq, "sent?")
     except (S.PositionsUnread, S.DeliveryUnreadable):
