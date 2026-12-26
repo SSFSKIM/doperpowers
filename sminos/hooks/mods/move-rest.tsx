@@ -24,6 +24,8 @@ const WAITERS: ReadonlySet<string> = new Set(['TaskOutput'])
 export const EXTRA_STEPS = 2
 /** What the engine says for an agent that waits for its own work: no report, and never owed (2.1.358). */
 export const NOT_REPORTED = 'This agent has not reported yet'
+/** What it says for one whose turn ended with nothing handed over and nothing alive to wait for (2.1.358). */
+export const NO_REPORT = 'The subagent ended without delivering a report'
 /** How long the engine lets a background subagent stand still, unless its variable says otherwise (2.1.358). */
 export const STALL_MS = 600_000
 /** How long before that a held subagent must be free again, at least: what the last calls, the stop and a doubt take. */

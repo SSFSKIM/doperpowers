@@ -373,7 +373,7 @@ export function registerMove(on: On) {
     if (isWaitWord(e.agentId, result.text)) {
       return { consumed: 'that agent waits, as before the move' }
     }
-    if (await takeReport($, e.agentId, e.status, result.text).catch(() => false)) {
+    if (await takeReport($, e.agentId, e.parentAgentId, e.status, result.text).catch(() => false)) {
       return { consumed: 'given to the agent that waits for it' }
     }
     if (!result.text.startsWith(NOT_REPORTED)) {

@@ -296,11 +296,26 @@ describe('behind the gate', () => {
     await h.start()
     await open(h)
     expect(h.calls.filter((c) => c.op === 'send').map((c) => (c.args as { to: { agentId: string } }).to.agentId)).toEqual([A, D, C])
-    expect(h.shells.map((s) => [s.loop, s.command])).toEqual([[D, 'follow b1'], [B, 'follow report-C']])
+    // B then waits on a command alone, which the engine counts as nothing alive for A: A waits on one of its own.
+    expect(h.shells.map((s) => [s.loop, s.command])).toEqual([[D, 'follow b1'], [A, 'follow report-B'], [B, 'follow report-C']])
     expect(await h.raise('agent.report', { agentId: C, status: 'completed' }, () => ({ text: 'C is done' }))).toEqual({ consumed: 'given to the agent that waits for it' })
     expect(JSON.parse(h.files.get(gateFile(`reports/${C}.json`)) as string)).toMatchObject({ task: C, status: 'completed', result: 'C is done' })
+    expect(await h.raise('agent.report', { agentId: B, parentAgentId: A, status: 'completed' }, () => ({ text: 'B is done' }))).toEqual({ consumed: 'given to the agent that waits for it' })
+    expect(h.files.has(gateFile(`reports/${B}.json`))).toBe(true)
     // Its next report is its caller's.
     expect(await h.raise('agent.report', { agentId: C, status: 'completed' }, () => ({ text: 'again' }))).toEqual({ text: 'again' })
+  })
+
+  test('a report the engine would bring to main, though another waited for it, goes to that one, once', async () => {
+    const h = moveHarness({ files: gated() })
+    await h.start()
+    await open(h)
+    const sent = () => h.calls.filter((c) => c.op === 'send').map((c) => c.args as { to: { agentId: string }; text: string })
+    const before = sent().length
+    expect(await h.raise('agent.report', { agentId: B, status: 'completed' }, () => ({ text: 'B is done' }))).toEqual({ consumed: 'given to the agent that waits for it' })
+    expect(sent().slice(before)).toMatchObject([{ to: { agentId: A }, text: expect.stringContaining('B is done') }])
+    expect(await h.raise('agent.report', { agentId: B, status: 'completed' }, () => ({ text: 'again' }))).toEqual({ text: 'again' })
+    expect(await h.raise('agent.report', { agentId: C, parentAgentId: B, status: 'completed' }, () => ({ text: 'C is done' }))).toEqual({ text: 'C is done' })
   })
 
   test('a child whose parent had finished has its report sent to it', async () => {
