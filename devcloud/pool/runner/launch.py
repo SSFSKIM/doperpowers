@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from . import procs, record
+from . import machine, procs, record
 
 APP = pathlib.Path(__file__).resolve().parents[2]       # what holds the package `pool`
 SLICE = "devcloudpool.slice"          # beside the runner and the person's own services, sharing with them as equals
@@ -64,22 +64,25 @@ def start(at, unit_name, plan, background):
 
 
 def leave_nothing(at, plan):
-    """Ends what an attempt's supervisor did not live to end. False when something is still there."""
-    if (at / "clean").exists() or not plan:
+    """Ends what an attempt's supervisor did not live to end. False when something is still there, or may be."""
+    if (at / "clean").exists() or not plan or plan.get("boot", machine.boot_id()) != machine.boot_id():
         return True
     group = (record.read(at / "box.json") or {}).get("group")
+    said = None
     if group:      # systemd ends what is left of a unit whose main process is gone
         group = pathlib.Path(group)
         begun = time.monotonic()
         while time.monotonic() - begun < 30:
             try:
-                if not (group / "cgroup.procs").read_text():
+                if not procs.populated(group):
                     return True
-                if time.monotonic() - begun > 5:
-                    (group / "cgroup.kill").write_text("1")
-            except OSError:
-                return True        # the group is gone
+            except OSError as error:
+                if str(error) != said:
+                    print(f"{group}: {error}", file=sys.stderr, flush=True)
+                said = str(error)
+            if time.monotonic() - begun > 5:
+                procs.kill_group(group)
             time.sleep(0.05)
         return False
     began = record.read(at / "began")
-    return procs.Family(plan["mark"], plan["root"], began["at"]).end() if began else True
+    return procs.Family(plan["mark"], began["at"], firsts=record.started(at)).end() if began else True

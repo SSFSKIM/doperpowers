@@ -41,6 +41,7 @@ class Coordinator(http.server.ThreadingHTTPServer):
         self.source_waits, self.away = None, False
         self.states = {}           # (job, attempt): every state it was reported in, in order
         self.sources = []
+        self.strangers = []        # entries that say only what an attempt no longer known there has not kept
         super().__init__(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server_address[1]}"
         threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
@@ -153,6 +154,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 c.facts, c.now, c.spaces = r["facts"], r["now"], r["workspaces"]
                 for a in r["attempts"]:
                     key = (a["job"], a["attempt"])
+                    if "state" not in a:
+                        c.strangers.append(a)
+                        continue
                     c.attempts[key] = a
                     c.states.setdefault(key, []).append(a["state"])
                     c.grants.pop(key, None)
@@ -160,7 +164,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         c.stops.remove([*key])
             c.changed.notify_all()
             acked, gaps = [], []
-            for a in r["attempts"]:
+            for a in (a for a in r["attempts"] if "state" in a):
                 if a["state"] == "refused" or a["state"] == "ended" and c.whole(a):
                     acked.append([a["job"], a["attempt"]])
                 elif a["state"] == "ended":
@@ -231,6 +235,8 @@ class Machine:
         for at in begun:
             with record.when_over(at):
                 pass
+        for said in map(record.read, self.attempts.glob("*/runtime.json")):
+            shutil.rmtree(said["path"], ignore_errors=True)
 
     def said(self):
         return (self.home / "runner.log").read_text()

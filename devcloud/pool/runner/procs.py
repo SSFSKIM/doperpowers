@@ -3,6 +3,7 @@ running is found here where no control group holds it."""
 
 import ctypes
 import dataclasses
+import errno
 import functools
 import os
 import pathlib
@@ -13,6 +14,7 @@ import time
 
 LINUX = sys.platform.startswith("linux")
 GB = 1024 ** 3
+RECENT_S = 60         # how long after its end a process's number still counts as its own: others get it later
 
 
 @dataclasses.dataclass(frozen=True)
@@ -20,7 +22,8 @@ class Process:
     pid: int
     parent: int
     group: int
-    start: float     # Unix seconds; with the pid, one process and no later one of the same number
+    birth: str       # as the system counts it; with the pid, one process and no later one of the same number
+    start: float     # the same in Unix seconds, as far as the clock was not set since
     nice: int
     uid: int
     name: str
@@ -46,19 +49,21 @@ def _stat(pid):
     return name, rest.split()
 
 
+def _linux_look(pid, zombies=True):
+    name, f = _stat(pid)
+    if f[0] in "ZX" and not zombies:
+        raise ProcessLookupError(pid)
+    return Process(int(pid), int(f[1]), int(f[2]), f[19], _booted() + int(f[19]) / TICK, int(f[16]), os.stat(f"/proc/{pid}").st_uid, name)
+
+
 def _linux_snapshot():
     found = {}
     for entry in os.scandir("/proc"):
-        if not entry.name.isdigit():
-            continue
-        try:
-            name, f = _stat(entry.name)
-            uid = entry.stat().st_uid
-        except (OSError, IndexError):
-            continue
-        if f[0] not in "ZX":
-            pid = int(entry.name)
-            found[pid] = Process(pid, int(f[1]), int(f[2]), _booted() + int(f[19]) / TICK, int(f[16]), uid, name)
+        if entry.name.isdigit():
+            try:
+                found[int(entry.name)] = _linux_look(entry.name, zombies=False)
+            except (OSError, IndexError):
+                pass
     return found
 
 
@@ -86,10 +91,6 @@ def _linux_environ(pid):
     return pathlib.Path(f"/proc/{pid}/environ").read_bytes()
 
 
-def _linux_cwd(pid):
-    return os.readlink(f"/proc/{pid}/cwd")
-
-
 # --- macOS ------------------------------------------------------------------
 
 BSD = struct.Struct("=12I16s32s5IiQQ")       # struct proc_bsdinfo
@@ -114,6 +115,14 @@ def _pidinfo(pid, flavor, size):
     return data.raw
 
 
+def _mac_look(pid):
+    f = BSD.unpack(_pidinfo(pid, 3, BSD.size))
+    if f[1] == 5:     # a zombie
+        raise ProcessLookupError(pid)
+    name = (f[13].split(b"\0")[0] or f[12].split(b"\0")[0]).decode(errors="replace")
+    return Process(pid, f[4], f[15], f"{f[20]}.{f[21]:06}", f[20] + f[21] / 1e6, f[19], f[5], name)
+
+
 def _mac_snapshot():
     room = 16384
     pids = (ctypes.c_int * room)()
@@ -121,12 +130,9 @@ def _mac_snapshot():
     found = {}
     for pid in pids[:max(count, 0)]:
         try:
-            f = BSD.unpack(_pidinfo(pid, 3, BSD.size))
+            found[pid] = _mac_look(pid)
         except ProcessLookupError:
-            continue
-        if f[1] != 5:     # a zombie
-            name = (f[13].split(b"\0")[0] or f[12].split(b"\0")[0]).decode(errors="replace")
-            found[pid] = Process(pid, f[4], f[15], f[20] + f[21] / 1e6, f[19], f[5], name)
+            pass
     return found
 
 
@@ -159,13 +165,9 @@ def _mac_environ(pid):
     return b"\0".join(words[count:])       # the arguments come first, and may quote anything
 
 
-def _mac_cwd(pid):
-    return _pidinfo(pid, 9, 2352)[152:152 + 1024].split(b"\0")[0].decode(errors="replace")
-
-
-snapshot, cpu_seconds, gb, exact_gb, environ, cwd = (
-    (_linux_snapshot, _linux_cpu, _linux_gb, _linux_exact_gb, _linux_environ, _linux_cwd) if LINUX else
-    (_mac_snapshot, _mac_cpu, _mac_gb, _mac_gb, _mac_environ, _mac_cwd))
+snapshot, look, cpu_seconds, gb, exact_gb, environ = (
+    (_linux_snapshot, _linux_look, _linux_cpu, _linux_gb, _linux_exact_gb, _linux_environ) if LINUX else
+    (_mac_snapshot, _mac_look, _mac_cpu, _mac_gb, _mac_gb, _mac_environ))
 
 
 def each(measure, pids):
@@ -179,30 +181,91 @@ def each(measure, pids):
     return values
 
 
-class Family:
-    """The processes of one job without a control group: the first one's descendants and process groups, and those that
-    left both but carry the job's mark in their environment, or were orphaned with the job's workspace as their
-    directory. On Linux nothing gets away while the supervisor lives, since orphans become its children."""
+# --- control groups ----------------------------------------------------------
 
-    def __init__(self, mark, root, since, adopter=None):
-        self.mark, self.root, self.since = mark.encode(), os.path.realpath(root) + "/", since
+def populated(group):
+    """Whether a process is in the control group or one below it. OSError when that cannot be told."""
+    try:
+        return "populated 1" in (group / "cgroup.events").read_text()
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENODEV):       # the group is gone
+            return False
+        raise
+
+
+def group_pids(group):
+    found = []
+    for at in group.rglob("cgroup.procs"):
+        try:
+            found += map(int, at.read_text().split())
+        except OSError:
+            pass
+    return found
+
+
+def kill_group(group):
+    try:
+        (group / "cgroup.kill").write_text("1")
+    except OSError:       # a kernel before 5.14
+        for pid in group_pids(group):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
+# --- without them ---------------------------------------------------------------
+
+def _session(pid):
+    try:
+        return os.getsid(pid)
+    except OSError:
+        return None
+
+
+class Family:
+    """The processes of one job without a control group. A process is the job's on proof alone: it descends from one that is,
+    is in a process group of theirs, carries the job's mark in its environment, or came to the supervisor as an orphan. On
+    Linux nothing gets away while the supervisor lives, since orphans become its children. On macOS one does that leaves its
+    group and its parent between two looks and is a program of the system's, whose environment is not shown: it runs on, and
+    may as well be somebody else's.
+
+    `firsts`, [(pid, birth)…]: the commands that a supervisor which is gone had started, each the leader of its session."""
+
+    def __init__(self, mark, since, adopter=None, firsts=()):
+        self.mark, self.since = mark.encode(), since
         self.adopter = adopter        # the process that orphans come to, when it takes only this job's
-        self.known, self.looked = {}, set()
+        self.known, self.groups = dict(firsts), dict(firsts)        # pid: birth, and group: its leader's birth, None when gone
+        self.sessions = set(self.known)
+        self.looked = set()
 
     def add(self, pid):
-        self.known[pid] = None
+        """A command just started by this process, which has not waited for it yet."""
+        try:
+            self.known[pid] = look(pid).birth
+        except OSError:
+            self.known[pid] = None
+        self.groups[pid] = self.known[pid]
 
     def scan(self, again=False):
         """{pid: Process} of the job now. `again` looks once more at processes that were not the job's."""
-        there = snapshot()
-        family = {}
-        for pid, was in self.known.items():
-            now = there.get(pid)
-            if now and (was is None or abs(was.start - now.start) < 1):
-                family[pid] = now
+        there, me = snapshot(), os.getpid()
+        family = {pid: there[pid] for pid, birth in self.known.items() if pid in there and there[pid].birth == birth}
+        members = {}
+        for p in there.values():
+            if p.group in self.groups and p.pid != me:
+                members.setdefault(p.group, []).append(p)
+        for group, birth in list(self.groups.items()):
+            # the system gives no process the number of a group that is there, so a leader of another birth means that the
+            # group had come to its end and its number was used again
+            leader = there.get(group)
+            if group not in members or leader and leader.birth != birth:
+                del self.groups[group]
+            else:
+                family.update((p.pid, p) for p in members[group] if group not in self.sessions or leader or _session(p.pid) == group)
+        self.sessions &= set(self.groups)
         if again:
             self.looked.clear()
-        me = os.getpid()
         for p in there.values():
             if p.pid not in family and p.pid != me and p.start >= self.since - 1 and (p.parent == self.adopter or self.marked(p)):
                 family[p.pid] = p
@@ -213,19 +276,19 @@ class Family:
             if not more:
                 break
             family.update(more)
-        self.known = dict(family)
+        self.known = {pid: p.birth for pid, p in family.items()}
+        for p in family.values():
+            self.groups[p.group] = there[p.group].birth if p.group in there else None
         return family
 
     def marked(self, p):
-        key = (p.pid, p.start, p.parent == 1)
+        key = (p.pid, p.birth)
         if key in self.looked or p.uid != os.getuid():
             return False
         self.looked.add(key)
         try:
-            if b"\0" + self.mark in b"\0" + environ(p.pid):
-                return True
-            return p.parent == 1 and (cwd(p.pid) + "/").startswith(self.root)
-        except (OSError, IndexError):
+            return b"\0" + self.mark in b"\0" + environ(p.pid)
+        except (OSError, IndexError, ValueError):
             return False
 
     def signal(self, number):

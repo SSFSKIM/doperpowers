@@ -249,7 +249,8 @@ class Jobs(standin.Case):
         c.incarnation()
         self.assertEqual(c.facts["gpus"], [{"index": 0, "name": "Card", "gb": 24.0}])
         commit = c.state({"a": "1"})
-        c.grant(1, f"echo $CUDA_VISIBLE_DEVICES; echo $$ >> {tools}/pids; sleep 60", commit, gpu=0, needs={"gpu": True, "gpu_gb": 6})
+        c.grant(1, f"echo $CUDA_VISIBLE_DEVICES $CUDA_DEVICE_ORDER $MINE; echo $$ >> {tools}/pids; sleep 60", commit, gpu=0,
+                needs={"gpu": True, "gpu_gb": 6}, env={"CUDA_VISIBLE_DEVICES": "3", "CUDA_DEVICE_ORDER": "FASTEST_FIRST", "MINE": "yes"})
         use = c.until(lambda: (a := c.attempts.get((1, 1))) and a["use"] and a["use"]["gpu_gb"] and a["use"], "the card's use")
         self.assertEqual((use["gpu"], use["gpu_gb"], c.now["gpus"]), (0.4, 5.0, [{"index": 0, "use": 0.4, "used_gb": 6.0, "pool_gb": 5.0}]))
         refused = self.run_job(2, "true", commit, gpu=0, needs={"gpu": True, "gpu_gb": 18})
@@ -257,9 +258,10 @@ class Jobs(standin.Case):
         c.grant(3, "sleep 1; echo fine", commit, gpu=0, needs={"gpu": True, "gpu_gb": 6})
         c.reached(3, "running")
         with open(tools / "kernel", "a") as f:
-            f.write(f"NVRM: Xid (PCI:0000:00:04): 31, pid={(tools / 'pids').read_text().strip()}, name=sh, Ch 00000008, MMU Fault\n")
+            f.write(f"NVRM: Xid (PCI:0000:00:03): 109, pid={(tools / 'pids').read_text().strip()}, name=exe, channel 0x00000021, "
+                    "errorString CTX SWITCH TIMEOUT, Info 0x1bc01f\n")
         end = c.over(1)["end"]
-        self.assertEqual((end["why"], end["gpu_gb"], c.log(1)), ("gpu-fault", 5.0, "0\n"))
+        self.assertEqual((end["why"], end["gpu_gb"], c.log(1)), ("gpu-fault", 5.0, "0 PCI_BUS_ID yes\n"))
         self.assertEqual((c.over(3)["end"]["why"], c.log(3)), ("exit", "fine\n"))
 
     def test_nothing_is_left(self):
@@ -303,7 +305,7 @@ class Jobs(standin.Case):
         m = self.machine(awake=[f"echo on >> {hooks}", f"echo off >> {hooks}"], lock=str(lock))
         commit = c.state({"a": "1"})
         if self.systemd:      # there a unit holds it (install.py)
-            holder = standin.subprocess.Popen([standin.sys.executable, "-m", "pool.runner.hold", str(lock), str(m.home)], cwd=launch.APP)
+            holder = standin.subprocess.Popen([standin.sys.executable, "-m", "pool.runner.hold", str(m.home)], cwd=launch.APP)
             self.addCleanup(holder.wait)
             self.addCleanup(holder.kill)
         else:
@@ -316,9 +318,222 @@ class Jobs(standin.Case):
         self.assertTrue(record.locked(lock), "the lock was let go while the runner restarts")
         c.until(lambda: hooks.read_text().endswith("on\noff\n") or m.process.poll() is not None, "the hooks")
 
+    def test_another_lock_for_the_older_queue(self):
+        """A changed `lock` is taken when nothing runs here, and until then nothing starts."""
+        c, one, two = self.c, self.base / "one.lock", self.base / "two.lock"
+        m = self.machine(lock=str(one))
+        config = json.loads(m.config.read_text())
+        self.addCleanup(self.end_holder, m)
+
+        def holds():
+            if self.systemd and not record.locked(m.home / "holder"):
+                holder = standin.subprocess.Popen([standin.sys.executable, "-m", "pool.runner.hold", str(m.home)], cwd=launch.APP)
+                self.addCleanup(holder.wait)
+                self.addCleanup(holder.kill)
+        holds()
+        commit = c.state({"a": "1"})
+        c.until(lambda: c.now and c.now["open"], "the machine to open")
+        c.grant(1, f"while [ ! -e {self.base}/go ]; do sleep 0.05; done", commit)
+        c.reached(1, "running")
+
+        def change(**more):
+            m.kill()
+            m.config.write_text(json.dumps({k: v for k, v in {**config, **more}.items() if v}))
+            c.now = {}
+            m.start()
+        change(lock=str(two))
+        c.until(lambda: c.now and "another one now" in c.now["why"], "the reason")
+        self.assertFalse(c.now["open"])
+        self.assertIn("another one now", self.run_job(2, "true", commit)["why"])
+        self.assertEqual((record.locked(one), record.locked(two)), (True, False))
+        (self.base / "go").touch()
+        c.over(1)
+        c.until(lambda: c.now["open"], "the machine to open again")
+        self.assertEqual((record.locked(one), record.locked(two)), (False, True))
+        self.assertEqual(self.run_job(3, "true", commit)["state"], "ended")
+        two.unlink()             # another file at the same path is another lock
+        two.touch()
+        c.until(lambda: record.locked(two) and c.now["open"], "the lock that is there now")
+        change(lock=None)
+        c.until(lambda: c.now.get("open"), "the machine to open without a lock")
+        self.assertEqual((record.locked(two), record.locked(m.home / "holder")), (False, False))
+
+    def test_the_machine_is_kept_awake_by_a_file(self):
+        c, file = self.c, self.base / "watched/dir/pool"
+        m = self.machine(awake=str(file))
+        c.incarnation()
+        self.assertFalse(self.held(file))
+        commit = c.state({"a": "1"})
+        c.source_waits = threading.Event()
+        c.grant(1, f"while [ ! -e {self.base}/go ]; do sleep 0.05; done", commit)
+        c.until(lambda: self.held(file), "the file to be held from the grant on")
+        c.source_waits.set()
+        c.source_waits = None
+        c.reached(1, "running")
+        m.kill()
+        self.assertTrue(self.held(file), "a job runs and nothing keeps the machine awake")
+        file.unlink()
+        m.start()
+        c.until(lambda: self.held(file), "the file that is there now")
+        (self.base / "go").touch()
+        c.over(1)
+        c.until(lambda: not self.held(file), "the file to be let go")
+
+    def held(self, path):
+        import fcntl
+        if not path.exists():
+            return False
+        with open(path) as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return False
+            except BlockingIOError:
+                return True
+
+    def test_a_session_in_the_checkout_is_nobodys_job(self):
+        """A process that somebody left there by hand while the job ran, whose parent is gone, goes on."""
+        c, m = self.c, self.machine()
+        c.grant(1, f"while [ ! -e {self.base}/go ]; do sleep 0.05; done", c.state({"a": "1"}))
+        c.reached(1, "running")
+        said = standin.subprocess.run([standin.sys.executable, "-c", "import os, sys, time\n"
+                                       "if os.fork(): os._exit(0)\n"
+                                       "os.setsid()\nprint(os.getpid(), flush=True)\nos.closerange(0, 3)\ntime.sleep(300)"],
+                                      cwd=m.home / "ws/ws1/project", capture_output=True, text=True)
+        pid = int(said.stdout)
+        self.addCleanup(lambda: self.alive(pid) and os.kill(pid, 9))
+        time.sleep(0.6)
+        (self.base / "go").touch()
+        c.over(1)
+        self.assertTrue(self.alive(pid), "somebody else's process was ended with the job")
+
+    def test_links_out_of_a_checkout_and_out_of_the_outputs(self):
+        c, m, shared = self.c, self.machine(), self.base / "shared"
+        (shared / "bin").mkdir(parents=True)
+        (shared / "bin/theirs").write_text("theirs")
+        (shared / "x").write_text("x")
+        before = (shared / "x").stat().st_ino
+        commit = c.state({".gitignore": "build\nd\n"})
+        made = self.run_job(1, f"mkdir -p build/bin d; echo mine > build/bin/mine; ln -s {shared} d/link", commit,
+                            out=["build/bin", "d", "d/link/x"])
+        self.assertEqual((made["outputs"], list(made["not_kept"]), (shared / "x").stat().st_ino), (["build/bin", "d"], ["d/link/x"], before))
+        self.run_job(2, f"rm -rf build; ln -s {shared} build", commit, workspace="ws1")
+        url = f"{c.facts['serve']}/out/1-1/build/bin"
+        key = wire.digest(c.token)
+        for job, source in ((3, 1), (4, 9)):          # copied from here, and fetched from its worker as anybody's
+            refused = self.run_job(job, "true", commit, workspace="ws1", inputs=[
+                {"job": source, "attempt": 1, "path": "build/bin", "url": url, "ticket": wire.ticket(key, "1-1/build/bin", int(time.time()) + 60)}])
+            self.assertEqual((refused["state"], refused["job_fault"], sorted(p.name for p in (shared / "bin").iterdir())),
+                             ("refused", True, ["theirs"]), refused)
+            self.assertIn("leads out", refused["why"])
+        self.assertEqual(sorted(p.name for p in shared.iterdir()), ["bin", "x"])
+        self.run_job(5, f"cd ..; rm -rf project; ln -s {shared} project", commit, workspace="ws1")     # the checkout itself
+        self.assertEqual(self.run_job(6, "ls -A", commit, workspace="ws1")["state"], "ended")
+        self.assertEqual((sorted(p.name for p in shared.iterdir()), c.log(6)), (["bin", "x"], ".git\n.gitignore\n"))
+
+    def test_any_name_is_an_output_s_or_a_file_s(self):
+        c = self.c
+        self.machine()
+        commit = c.state({".gitignore": "out\n", ".new-tool": "tracked", ".old-dir/x": "tracked"})
+        made = self.run_job(1, "mkdir -p out/ro/sub; for i in .new-tool tool .new-out; do echo $i > out/$i; done; echo f > out/ro/sub/f; "
+                            "chmod 555 out/ro/sub out/ro; echo a > tool; mkdir dir; echo b > dir/b", commit,
+                            out=["out/.new-tool", "out/tool", "out/ro", "out/.new-out", "out", "tool", "dir"])
+        self.assertEqual((made["outputs"], made["not_kept"]), (sorted(["out/.new-tool", "out/tool", "out/ro", "out/.new-out", "out", "tool", "dir"]), {}))
+        self.assertEqual(self.run_job(2, "cat .new-tool .old-dir/x tool dir/b out/.new-tool out/tool out/ro/sub/f; ls -ld out/ro | cut -c1-10; chmod -R u+w out/ro",
+                                      commit, workspace="ws1", inputs=[{"job": 1, "attempt": 1, "path": p, "url": "", "ticket": ""}
+                                                                       for p in ("tool", "dir", "out/ro", "out/tool", "out/.new-tool")])["end"]["exit"], 0)
+        self.assertEqual(c.log(2), "trackedtrackeda\nb\n.new-tool\ntool\nf\ndr-xr-xr-x\n")
+
+    def test_a_continuation_takes_no_copies(self):
+        c = self.c
+        self.machine()
+        commit = c.state({"a": "1"})
+        self.run_job(1, "echo other > x", commit, out=["x"])
+        c.reserved = ["ws2"]
+        c.grant(2, "echo mine > x; sleep 1", commit, worktree="v")
+        c.over(2)
+        two = self.c.attempts[(2, 1)]["workspace"]["id"]
+        for job, more in ((3, {"inputs": [{"job": 1, "attempt": 1, "path": "x", "url": "", "ticket": ""}]}), (4, {"after": [{"job": 1, "path": "x"}]})):
+            refused = self.run_job(job, "true", commit, **{"in": 2}, workspace=two, **more)
+            self.assertEqual((refused["state"], refused["job_fault"]), ("refused", True))
+        self.run_job(5, "cat x", commit, **{"in": 2}, workspace=two, after=[{"job": 1, "path": None}])
+        self.assertEqual(c.log(5), "mine\n")
+
+    def test_an_output_of_a_forgotten_job(self):
+        c = self.c
+        self.machine()
+        c.incarnation()
+        c.keeps = [{"job": 77, "attempt": 2, "path": "x"}, {"job": 77, "attempt": 2, "path": "y"}]
+        c.change()
+        said = c.until(lambda: c.strangers, "an answer")[0]
+        self.assertEqual((said["job"], said["attempt"], sorted(said["not_kept"]), len(said)), (77, 2, ["x", "y"], 3))
+        self.assertIn("7 days", said["not_kept"]["x"])
+        time.sleep(0.5)
+        c.change()
+        time.sleep(0.5)
+        self.assertEqual(len(c.strangers), 1, "said again although nothing else was asked")
+
+    def test_a_repository_with_long_names(self):
+        c = self.c
+        self.machine()
+        standin.shutil.rmtree(c.repo / ".git")
+        c.git("init", "-q", "--object-format=sha256")
+        one = c.state({"a": "1", "b/c": "2"})
+        self.assertEqual(len(one), 64)
+        self.assertEqual(self.run_job(1, "cat a; git status --short; git rev-parse HEAD; git log --oneline | wc -l", one).get("why"), "")
+        self.assertEqual(c.log(1).split(), ["1" + one, "1"])
+        two = c.state({"a": "3"}, base=one)
+        self.run_job(2, "cat a; ls; git status --short", two, base=one)
+        self.assertEqual(c.log(2), "3a\nM  a\nD  b/c\n")
+
+    def test_files_arrive_as_they_were(self):
+        """A source state holds the bytes of the disk it was taken from; the repository's attributes are not applied again."""
+        c = self.c
+        self.machine()
+        (c.repo / ".git/info").mkdir(exist_ok=True)
+        (c.repo / ".git/info/attributes").write_text("* !filter !text !eol !crlf !ident !working-tree-encoding\n")
+        commit = c.state({".gitattributes": "*.bat eol=crlf\n*.id ident\n*.wide working-tree-encoding=UTF-16\n*.lfs filter=nothing\n",
+                          "a.bat": "one\n", "b.id": "$Id$\n", "c.wide": "\u00e9", "d.lfs": "x", "e.bat": "two\r\n"})
+        self.assertEqual(self.run_job(1, "cat a.bat b.id c.wide d.lfs e.bat | od -An -tx1 | tr -d ' \\n'; touch *; git status --short", commit)["state"], "ended")
+        self.assertEqual(c.log(1), "one\n$Id$\n\u00e9xtwo\r\n".encode().hex())
+
+    def test_the_address_is_free_only_later(self):
+        c = self.c
+        with standin_port() as taken:
+            self.machine(serve=f"127.0.0.1:{taken.getsockname()[1]}")
+            c.incarnation()
+            self.assertIsNone(c.facts["serve"])
+            port = taken.getsockname()[1]
+        self.assertEqual(c.until(lambda: c.facts["serve"], "outputs to be served"), f"http://127.0.0.1:{port}")
+        self.assertGreater(c.now["disk_wanted_gb"], 0)
+
+    def test_a_directory_of_its_own(self):
+        c, m, job = self.c, self.machine(), 900000 + int.from_bytes(os.urandom(3), "big")
+        theirs = self.base / "theirs"
+        theirs.mkdir()
+        pathlib.Path(f"/tmp/dcp-{job + 1}-1").symlink_to(theirs)
+        self.addCleanup(pathlib.Path(f"/tmp/dcp-{job + 1}-1").unlink)
+        commit = c.state({"devenv/pool.toml": '[env]\nWHERE = "$DEVCLOUD_RUNTIME/s:$DEVCLOUD_CORES:$DEVCLOUD_GB:$DEVCLOUD_GPU:$PATH:$HOMES"\nHOME2 = "$HOME"\n'
+                                              'OVER = "repository"\nDEVCLOUD_CORES = "99"\n'})
+        self.assertEqual(self.run_job(job, "echo $DEVCLOUD_RUNTIME; echo $TMPDIR; ls -ld $TMPDIR | cut -c1-10; touch $TMPDIR/x; "
+                                      "mkdir -m 500 $TMPDIR/y; echo $WHERE; [ \"$HOME2\" = \"$HOME\" ] && echo $OVER",
+                                      commit, env={"OVER": "submission", "DEVCLOUD_RUNTIME": "/"}, needs={"cores": 2})["end"]["exit"], 0)
+        path = f"/tmp/dcp-{job}-1"
+        self.assertEqual(c.log(job), f"{path}\n{path}\ndrwx------\n{path}/s:2:0.3::$PATH:$HOMES\nsubmission\n")
+        self.assertFalse(os.path.lexists(path))
+        self.run_job(job + 1, "echo $TMPDIR; touch $TMPDIR/x", commit)
+        self.assertRegex(c.log(job + 1), f"^/tmp/dcp-{job + 1}-1-.+")
+        self.assertEqual((list(theirs.iterdir()), os.path.exists(c.log(job + 1).strip())), ([], False))
+        refused = self.run_job(job + 2, "true", commit, needs={"gb": 9999})
+        self.assertEqual((refused["state"], os.path.lexists(f"/tmp/dcp-{job + 2}-1")), ("refused", False))
+
     def end_holder(self, m):
         with contextlib.suppress(OSError, ValueError):
             os.kill(int((m.home / "holder").read_text()), 9)
+
+
+def standin_port():
+    import socket
+    return socket.create_server(("127.0.0.1", 0))
 
 
 def standin_fcntl(f):
@@ -460,15 +675,202 @@ class Store(unittest.TestCase):
         spaces[3].holder = "1-1"                         # the least recently used is busy, the next is waited for
         r.wanting({"reserved": ["ws3"], "keep": [{"job": 2, "attempt": 1, "path": "x"}]})
         with mock.patch.object(machine, "disk_wanted", lambda _: 100.0):
-            with mock.patch.object(machine, "disk_free", side_effect=[50, 50, 50, 50, 100]):
+            with mock.patch.object(machine, "disk_free", lambda _: 50 if "ws2" in r.spaces.all else 100):
                 r.make_room()
             self.assertEqual([(a.at / "out/x").exists() for a in r.attempts.values()], [False, True, True])
-            self.assertIn("retention", r.attempts["1-1"].not_kept["x"])
+            self.assertIn("kept until 20", r.attempts["1-1"].not_kept["x"])
             self.assertEqual(sorted(r.spaces.all), ["ws1", "ws3", "ws4"])
             with mock.patch.object(machine, "disk_free", lambda _: 0):
                 r.make_room()
         self.assertEqual((sorted(r.spaces.all), sorted(p.name for p in (self.base / "ws").glob("ws*"))), (["ws3", "ws4"],) * 2)
         self.assertEqual(r.spaces.make(self.grant(r, 9), None, now).id, "ws5")
+
+    def ended(self, r, job, outputs=(), log=b""):
+        r.take(self.grant(r, job))
+        a = r.attempts[f"{job}-1"]
+        begin(a.at, 1).close()
+        for path in outputs:
+            (a.at / "out").mkdir(exist_ok=True)
+            (a.at / "out" / path).write_text(path)
+        (a.at / "log").write_bytes(log)
+        wire.write_durably(a.at / "end.json", {"exit": 0, "why": "exit", "began": 1, "ended": time.time(), "log_bytes": len(log)})
+        wire.write_durably(a.at / "kept.json", {"outputs": list(outputs), "not_kept": {}})
+        a.state, a.end, a.outputs, a.told = "ended", record.read(a.at / "end.json"), list(outputs), a.version
+        return a
+
+    def again(self, r):
+        r.alone.close()
+        r = self.runner()
+        r.load_attempts()
+        return r
+
+    def later(self, days):
+        now = time.time() + days * 86400
+        return mock.patch.object(loop.time, "time", lambda: now)
+
+    def test_a_record_goes_as_a_whole(self):
+        """The runner dies while it deletes the record of a job long over: what is left must not look like one to start."""
+        r = self.runner()
+        a = self.ended(r, 1)
+        r.settle({"acked": [[1, 1]]})
+
+        def dies(at):
+            for name in ("began", "kept.json", "end.json", "launch.json"):
+                (at / name).unlink(missing_ok=True)
+            raise KeyboardInterrupt
+        with self.later(8), mock.patch.object(loop.outputs, "delete", dies), self.assertRaises(KeyboardInterrupt):
+            r.forget()
+        r = self.again(r)
+        self.assertEqual(r.attempts, {})
+        self.assertFalse(a.at.exists())
+
+    def test_the_end_of_outputs_is_told(self):
+        r = self.runner()
+        a = self.ended(r, 1, ["x"])
+        r.settle({"acked": [[1, 1]]})
+        with self.later(8):
+            r.forget()
+            self.assertEqual((a.outputs, list(a.not_kept), a.not_kept["x"][:12]), ([], ["x"], "kept until 2"))
+            r.forget()
+            self.assertIn("1-1", r.attempts, "forgotten before it was told")
+            self.assertEqual(r.report(False)[0]["attempts"][0]["not_kept"], a.not_kept)
+            a.told = a.version
+            r.forget()
+        self.assertEqual(r.attempts, {})
+
+    def test_an_acknowledgement_is_one_generation_s(self):
+        r = self.runner()
+        self.ended(r, 1, log=b"log")
+        self.ended(r, 2, log=b"log")
+        r.settle({"acked": [[1, 1], [2, 1]]})
+        r = self.again(r)
+        self.assertEqual([a.acked for a in r.attempts.values()], [True, True])
+        r.settle({"gaps": [{"job": 1, "attempt": 1, "at": 0}]})
+        r = self.again(r)
+        self.assertEqual([r.attempts[k].acked for k in ("1-1", "2-1")], [False, True])
+        r.learn(7)
+        r = self.again(r)
+        self.assertEqual([a.acked for a in r.attempts.values()], [False, False])
+        for a in r.attempts.values():
+            a.told = a.version
+        with self.later(8):
+            r.forget()
+            self.assertEqual(len(r.attempts), 2, "the only log there is was deleted")
+            r.settle({"acked": [[1, 1]]})
+            r.forget()
+        self.assertEqual(len(r.attempts), 2, "its days count from the acknowledgement that holds")
+
+    def test_many_logs_are_sent_again_a_few_at_a_time(self):
+        r = self.runner()
+        for job in range(1, 31):
+            self.ended(r, job, log=b"log of %d" % job)
+        r.thread.reset_mock()
+        for _ in range(2):
+            r.settle({"gaps": [{"job": job, "attempt": 1, "at": 0} for job in range(1, 31)]})
+        self.assertLessEqual(r.thread.call_count, 2)
+        sent, away = {}, [True, True]
+
+        def call(url, token, method, path, data, timeout):
+            if away:
+                away.pop()
+                raise wire.Unreachable("away")
+            sent[path.split("job=")[1].split("&")[0]] = data
+            return {"at": len(data)}
+        with mock.patch.object(wire, "call", call), mock.patch.object(loop.time, "sleep"):
+            while not r.due.empty():
+                r.replaying()
+        self.assertEqual(sent, {str(job): b"log of %d" % job for job in range(1, 31)})
+        self.assertEqual(r.replays, set())
+
+    def test_nobody_gets_a_workspace_while_its_job_runs_on(self):
+        r = self.runner()
+        r.take(self.grant(r, 1))
+        a, w = r.attempts["1-1"], r.spaces.make(self.grant(r, 1), "1-1", 1)
+        begin(a.at, 1).close()
+        a.workspace, looks = w, []
+
+        def leave_nothing(at, plan):
+            looks.append((a.state, a.placed, w.holder, a.end))
+            return len(looks) == 3
+        with mock.patch.object(launch, "leave_nothing", leave_nothing), mock.patch.object(loop.time, "sleep"):
+            r.live(a)
+        self.assertEqual(looks, [("running", True, "1-1", None)] * 3)
+        self.assertEqual((a.state, w.holder), ("ended", None))
+
+    def test_a_control_group_that_cannot_be_read_is_not_gone(self):
+        at, clock = self.base / "1-1", iter(range(1000))
+        (at / "group/cgroup.procs").mkdir(parents=True)
+        (at / "group/cgroup.events").mkdir()
+        record.replace(at / "box.json", {"group": str(at / "group")})
+        with mock.patch.object(launch, "time", mock.Mock(monotonic=lambda: next(clock))):
+            self.assertFalse(launch.leave_nothing(at, {"mark": "x"}))
+            standin.shutil.rmtree(at / "group")
+            self.assertTrue(launch.leave_nothing(at, {"mark": "x"}))
+
+    def test_a_continuation_that_never_starts_leaves_the_workspace_to_the_next_try(self):
+        r = self.runner()
+        w = r.spaces.make(self.grant(r, 1), None, 1)
+        w.tree.mkdir()
+        w.save(job=1, attempt=1, commit="c", origin=None)
+        r.take(self.grant(r, 2, workspace=w.id, submission={"in": 1, "commit": "c", "needs": {"cores": 1, "gb": 0.01}}))
+        with mock.patch.object(launch, "start", lambda *_: "no systemd today"), mock.patch.object(r, "check"):
+            r.live(r.attempts["2-1"])
+        self.assertEqual((r.attempts["2-1"].state, w.state["job"], w.holder), ("refused", 1, None))
+
+    def test_sources_do_not_pile_up(self):
+        c = standin.Coordinator(self.base)
+        self.addCleanup(c.server_close)
+        self.addCleanup(c.shutdown)
+        r, stopped, noise = self.runner(), threading.Event(), [os.urandom(100000).hex() for _ in range(3)]
+        commits = [c.state({"a": text, "b": "same"}) for text in noise]
+
+        def fetch(commit):
+            return lambda have: c.git("pack-objects", "--stdout", "--revs", "--thin", "-q", data="".join(
+                f"{line}\n" for line in (commit, *(f"^{h}" for h in have))).encode())
+        for commit in commits:
+            repo = r.repos.ensure("a/b", commit, fetch(commit), stopped)
+        w = r.spaces.make(self.grant(r, 1), "x", 1)
+        w.save(commit=commits[0])
+        r.take(self.grant(r, 2, submission={"commit": commits[1]}))
+
+        def there(commit):
+            return standin.subprocess.run(["git", "--git-dir", str(repo), "rev-list", "--objects", commit], capture_output=True).returncode == 0
+
+        def size():
+            return sum(p.stat().st_size for p in repo.rglob("*") if p.is_file())
+        before = size()
+        with mock.patch.object(machine, "disk_free", lambda _: 0), mock.patch.object(machine, "disk_wanted", lambda _: 1):
+            r.make_room()
+            self.assertEqual([there(commit) for commit in commits], [True, True, False])
+            self.assertLess(size(), before * 0.8)
+            r.repos.ensure("a/b", commits[2], fetch(commits[2]), stopped)
+            self.assertTrue(there(commits[2]))
+            w.save(commit=None)
+            r.attempts["2-1"].state = "refused"
+            r.make_room()
+        self.assertFalse(repo.exists())
+        r.repos.ensure("a/b", commits[2], fetch(commits[2]), stopped)
+        with self.later(8):
+            r.repos.tidy(stopped, r.sources_in_use)
+        self.assertFalse(repo.exists(), "a source that nothing asked for in days")
+
+    def test_a_number_of_a_process_is_not_the_process(self):
+        r = self.runner()
+        r.take(self.grant(r, 1, gpu=0))
+        at = r.attempts["1-1"].at
+        other = standin.subprocess.Popen([standin.sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(lambda: (other.kill(), other.wait()))
+        time.sleep(0.2)
+        (at / "pids").write_text(f"{other.pid}\n")
+        record.replace(at / "programs.json", {other.pid: ["another birth", time.time()]})
+        self.assertIsNone(r.owner(other.pid), "somebody else's process counts as the job's")
+        record.replace(at / "programs.json", {other.pid: [procs.look(other.pid).birth, time.time()]})
+        self.assertEqual(r.owner(other.pid), "1-1")
+        other.kill()
+        other.wait()
+        self.assertEqual(r.owner(other.pid), "1-1")
+        with self.later(1):
+            self.assertIsNone(r.owner(other.pid), "a number whose process is long gone")
 
     def test_a_card_fault_ends_the_job_it_names(self):
         r = self.runner()
@@ -476,7 +878,7 @@ class Store(unittest.TestCase):
             r.take(self.grant(r, job, gpu=0))
             r.attempts[f"{job}-1"].state = "running"
             begin(r.attempts_at / f"{job}-1", 1).close()
-        (r.attempts_at / "2-1/pids").write_text("4000001\n4000002\n")
+        record.replace(r.attempts_at / "2-1/programs.json", {4000001: ["1", time.time()], 4000002: ["1", time.time()]})
         with mock.patch.object(loop.time, "sleep"):
             r.fault(13, 4000009, "nobody's")
             r.fault(45, 4000002, "a victim's")
@@ -505,6 +907,8 @@ class Cards(unittest.TestCase):
         self.assertEqual(gpu.fault("[  9.1] NVRM: Xid (PCI:0000:00:04): 31, pid=4242, name=x, Ch 00000008, intr 00000000. MMU Fault")[:2], (31, 4242))
         self.assertEqual(gpu.fault("NVRM: Xid (PCI:0000:00:04): 13, pid='4242', name=x, Graphics Exception")[:2], (13, 4242))
         self.assertEqual(gpu.fault("NVRM: Xid (PCI:0000:01:00): 79, pid='<unknown>', name=<unknown>, GPU has fallen off the bus.")[:2], (79, None))
+        self.assertEqual(gpu.fault("NVRM: Xid (PCI:0000:00:03): 109, pid=1819157, name=exe, channel 0x00000021, errorString CTX SWITCH TIMEOUT, "
+                                   "Info 0x1bc01f")[:2], (109, 1819157))
         self.assertIsNone(gpu.fault("NVRM: loading"))
 
 
@@ -515,11 +919,29 @@ class Processes(unittest.TestCase):
         marked = standin.subprocess.Popen([standin.sys.executable, "-c", script], start_new_session=True,
                                           env={**os.environ, "DEVCLOUD_ATTEMPT": "test/1-1/"})
         self.addCleanup(lambda: [(p.kill(), p.wait()) for p in (quoting, marked)])
-        family = procs.Family(mark, "/nowhere", time.time())
+        family = procs.Family(mark, time.time())
         end = time.monotonic() + 10
         while marked.pid not in (found := family.scan(again=True)) and time.monotonic() < end:
             time.sleep(0.05)
         self.assertEqual(list(found), [marked.pid])
+
+
+    def test_a_group_s_number_used_again(self):
+        def process(pid, parent=1, group=5, birth="old"):
+            return procs.Process(pid, parent, group, birth, 0.0, 0, os.getuid(), "x")
+        there = {}
+        with mock.patch.object(procs, "snapshot", lambda: dict(there)), mock.patch.object(procs, "environ", lambda _: b""), \
+                mock.patch.object(procs, "_session", lambda pid: 5):
+            family = procs.Family("mark", 0, firsts=[(5, "old")])
+            there.update({5: process(5), 6: process(6)})
+            self.assertEqual(sorted(family.scan()), [5, 6])
+            del there[5]            # the command is over, what it left in its group is not
+            there[7] = process(7, birth="new")
+            self.assertEqual(sorted(family.scan()), [6, 7])
+            there.clear()
+            there.update({5: process(5, birth="new"), 8: process(8, 5)})
+            self.assertEqual(family.scan(), {})
+            self.assertEqual(procs.Family("mark", 0, firsts=[(5, "old")]).scan(), {})
 
 
 class Commands(unittest.TestCase):
@@ -537,11 +959,13 @@ class Commands(unittest.TestCase):
 
 class Toml(unittest.TestCase):
     def test_the_part_that_python_3_10_reads(self):
-        text = '# c\nwrap = "tools/env --x" # more\nprepare = \'npm "ci"\'\nprepare_on = [ "a\\tb", # x\n  \'b/*.json\',\n]\noutputs = []\n'
-        want = {"wrap": "tools/env --x", "prepare": 'npm "ci"', "prepare_on": ["a\tb", "b/*.json"], "outputs": []}
+        text = ('# c\nwrap = "tools/env --x" # more\nprepare = \'npm "ci"\'\nprepare_on = [ "a\\tb", # x\n  \'b/*.json\',\n]\noutputs = []\n'
+                '[env] # y\nA = "$HOME/a"\n B="[b]"\n')
+        want = {"wrap": "tools/env --x", "prepare": 'npm "ci"', "prepare_on": ["a\tb", "b/*.json"], "outputs": [],
+                "env": {"A": "$HOME/a", "B": "[b]"}}
         with mock.patch.dict("sys.modules", tomllib=None):
             self.assertEqual(workspace.parse_toml(text), want)
-            for bad in ("x = 3", '[t]\na = "b"', 'a "b"', 'a = "x', 'a = ["b" "c"]'):
+            for bad in ("x = 3", '[t\na = "b"', '[[t]]\na = "b"', 't = "x"\n[t]\na = "b"', 'a "b"', 'a = "x', 'a = ["b" "c"]'):
                 with self.assertRaises(ValueError):
                     workspace.parse_toml(bad)
 

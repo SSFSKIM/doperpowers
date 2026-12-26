@@ -3,9 +3,10 @@
 link to each runner that can be cut or lose answers, and jobs that each write one line when they start. Programs are killed and
 links are cut at random moments; at the end every job must have run exactly once, with its exit status and its whole log.
 
-    pool_faults.py [--seconds 45] [--seed N] [--jobs 40] [--runners 3] [--restore] [--keep]
+    pool_faults.py [--seconds 45] [--seed N] [--jobs 40] [--runners 3] [--restore] [--units] [--keep]
 
-`--restore` also replaces the coordinator's record by an older copy on the way. Prints one line per fault with --verbose, and
+`--restore` also replaces the coordinator's record by an older copy on the way. `--units`: every attempt in a unit of the user's
+systemd. Prints one line per fault with --verbose, and
 the seed, with which the same schedule of faults comes again (not the same interleaving)."""
 
 import argparse
@@ -101,7 +102,7 @@ class Program:
 
 
 class Pool:
-    def __init__(self, base, runners):
+    def __init__(self, base, runners, units):
         self.base, self.port = base, free_port()
         self.state = base / "coord"
         self.state.mkdir()
@@ -119,7 +120,7 @@ class Pool:
             made = self.call("POST", "/v1/machines", {"name": f"m{i}", "ssh": "none", "projects": "all", "owner": "faults",
                                                       "permissions": {"start": False, "stop": False, "delete": False}})
             (home / "config.json").write_text(json.dumps({"coordinator": f"http://127.0.0.1:{link.port}", "name": f"m{i}",
-                                                          "token": made["token"], "serve": "127.0.0.1", "systemd": False}))
+                                                          "token": made["token"], "serve": "127.0.0.1", "systemd": units}))
             os.chmod(home / "config.json", 0o600)
             runner = Program(f"m{i}", [sys.executable, "-m", "pool.runner", "--config", str(home / "config.json")],
                              base / f"m{i}.log")
@@ -169,6 +170,7 @@ def main():
     p.add_argument("--runners", type=int, default=3)
     p.add_argument("--seed", type=int, default=None)
     p.add_argument("--restore", action="store_true")
+    p.add_argument("--units", action="store_true")
     p.add_argument("--keep", action="store_true")
     p.add_argument("--verbose", action="store_true")
     a = p.parse_args()
@@ -176,7 +178,7 @@ def main():
     rng = random.Random(seed)
     base = pathlib.Path(tempfile.mkdtemp(prefix="pool-faults-")).resolve()
     print(f"seed {seed}, {base}", flush=True)
-    pool = Pool(base, a.runners)
+    pool = Pool(base, a.runners, a.units)
     commit, pack = repository(base)
     counts = base / "counts"
     counts.mkdir()

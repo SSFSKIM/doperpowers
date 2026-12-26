@@ -10,9 +10,9 @@ import subprocess
 import sys
 import time
 
-from . import gpu, launch, record
+from . import gpu, hold, launch, record
 
-RUNNER, LOCK = "devcloud-pool-runner.service", "devcloud-pool-lock.service"
+RUNNER, LOCK = "devcloud-pool-runner.service", hold.UNIT
 WHERE = pathlib.Path.home() / ".config/systemd/user"
 DELEGATION = ("/etc/systemd/system/user@.service.d/devcloud-pool.conf",
               "# lets a user's services share the processors by weight\n[Service]\nDelegate=cpu cpuset io memory pids\n")
@@ -46,8 +46,9 @@ StartLimitIntervalSec=0
 
 [Service]
 WorkingDirectory={app}
-ExecStart={python} -m pool.runner.hold {json.dumps(str(pathlib.Path(config["lock"]).expanduser()))} {config_path.parent}
-Restart=always
+# which lock, it reads in a file there that the runner writes, so that another one is taken only when nothing runs
+ExecStart={python} -m pool.runner.hold {config_path.parent}
+Restart=on-failure
 RestartSec=1
 
 [Install]
@@ -81,7 +82,7 @@ def install(config_path):
     WHERE.mkdir(parents=True, exist_ok=True)
     for name in wanted:
         (WHERE / name).write_text(wanted[name])
-    remove({RUNNER, LOCK} - set(wanted))
+    remove({RUNNER, LOCK} - set(wanted), config_path)
     # a manager that was running when it was given the processors learns it only by starting over, which its units outlive
     tell(["systemctl", "--user", "daemon-reload" if "cpu" in controllers("subtree_control") else "daemon-reexec"])
     if LOCK in wanted:
@@ -98,8 +99,10 @@ def install(config_path):
     return 0, "; ".join([f"the runner of {config.get('name')} runs as {RUNNER}", *notes])
 
 
-def remove(names):
+def remove(names, config_path):
     for name in names:
+        if name == LOCK and record.locked(config_path.parent / "holding"):
+            continue        # it ends by itself when the runner has given the lock back, which it does when nothing runs
         if (WHERE / name).exists():
             tell(["systemctl", "--user", "disable", "--now", name])
             (WHERE / name).unlink()
@@ -125,7 +128,7 @@ def stop_plain(config_path):
 
 def plain(config_path):
     """Without the user's systemd: a process of its own, which the next boot does not bring back."""
-    remove({RUNNER, LOCK})         # of a time when it was to use systemd
+    remove({RUNNER, LOCK}, config_path)         # of a time when it was to use systemd
     stop_plain(config_path)
     with open(config_path.parent / "runner.log", "ab") as log:
         runner = subprocess.Popen([sys.executable, "-m", "pool.runner", "--config", str(config_path)], cwd=launch.APP,

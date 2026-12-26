@@ -1,14 +1,18 @@
-"""The runner's loop. Threads: one holds `wait` open, one reports, one measures, one keeps house, and two per attempt (its life,
-its log). Whatever it holds in memory it can read again from the store, so it may be killed at any moment and ends itself by exiting."""
+"""The runner's loop. Threads: one holds `wait` open, one reports, one measures, one keeps house, a few send logs again, and
+two per attempt (its life, its log). Whatever it holds in memory it can read again from the store, so it may be killed at any
+moment and ends itself by exiting."""
 
+import contextlib
 import errno
 import fcntl
 import http.client
 import json
 import os
 import pathlib
+import queue
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -16,15 +20,17 @@ import time
 import traceback
 
 from .. import wire
-from . import gpu, launch, machine, outputs, procs, record, supervise
+from . import gpu, hold, launch, machine, outputs, procs, record, supervise
 from .workspace import (Refused, Repos, Stopped, Workspaces, below, bring, held_open, job_environment, login_environment,
                         pool_toml, preparation)
 
 COME_UP_S = 10         # how long a supervisor may take to begin before another is started
+FORGOTTEN = f"what is left of a job is kept for {wire.KEEP_ENDED_S // 86400} days after its end"
 INPUT_S = 120          # how long another worker may be out of reach before an input counts as not to be had
 SEQ_ROOM = 1 << 20
 LEAST_DISK_GB = 2.0    # with less than this nothing is started
 BALLAST = 64 << 20     # let go when the disk is full, so that ends can be written and the room be made that a job took
+REPLAYS = 2            # logs of ended jobs that are sent at once; those of jobs that run come beside them
 NOT_THE_PROGRAMS = {45, 48, 63, 64, 74, 79, 92, 94, 95}     # faults of the hardware, or told to those another's fault took down
 
 
@@ -45,7 +51,7 @@ class Attempt:
         self.workspace = self.origin = self.end = None
         self.outputs, self.not_kept, self.kept_at = [], {}, threading.Lock()
         self.gpu_use, self.gpu_gb, self.gpu_peak = 0.0, 0.0, 0.0
-        self.acked = (at / "acked").exists()
+        self.acked, self.acked_at = False, 0.0       # by the present generation of the coordinator, and when
         self.version, self.told = 1, 0
         self.shipper = None
         refused = record.read(at / "refused.json")
@@ -72,7 +78,7 @@ class Attempt:
 
     def entry(self, full):
         said = {"job": self.job, "attempt": self.attempt, "state": self.state, "doing": self.doing, "began": None, "use": None,
-                "why": self.why, "job_fault": self.job_fault, "end": self.end, "outputs": self.outputs, "not_kept": self.not_kept,
+                "why": self.why, "job_fault": self.job_fault, "end": self.end, "outputs": self.outputs, "not_kept": dict(self.not_kept),
                 "log_bytes": 0, "workspace": self.origin}
         if self.state in ("running", "ended"):
             said["began"] = (record.read(self.at / "began") or {}).get("at")
@@ -92,12 +98,16 @@ class Runner:
     def __init__(self, config_path):
         self.config = json.loads(pathlib.Path(config_path).read_bytes())
         self.base = pathlib.Path(config_path).resolve().parent
-        self.store, self.attempts_at = self.base / "store", self.base / "store/attempts"
-        self.attempts_at.mkdir(parents=True, exist_ok=True)
+        self.store, self.attempts_at, self.retired_at = self.base / "store", self.base / "store/attempts", self.base / "store/retired"
+        for at in (self.attempts_at, self.retired_at):
+            at.mkdir(parents=True, exist_ok=True)
         self.alone = self.take_store()
         self.lock = threading.RLock()       # the attempts' states, the workspaces' holders, the generation
         self.news = threading.Event()       # something to report
         self.room_lock, self.awake_lock, self.awake_on = threading.Lock(), threading.Lock(), None
+        self.replays, self.due = set(), queue.SimpleQueue()       # attempts whose logs wait to be sent again, or are being sent
+        self.strangers, self.strangers_told = {}, True            # outputs asked for of attempts that are forgotten here
+        self.server, self.holder, self.sleepy = None, None, ""
         self.id = self.once(self.store / "id", lambda: secrets.token_hex(8))
         self.incarnation = f"{machine.boot_id()}/{self.id}"
         self.generation = int(self.once(self.store / "generation", lambda: "0"))
@@ -106,7 +116,7 @@ class Runner:
         self.systemd = self.config.get("systemd") is not False and launch.has_systemd()
         self.repos, self.spaces = Repos(self.base / "repos"), Workspaces(self.base / "ws")
         self.wanting(record.read(self.store / "wants.json") or {"reserved": [], "keep": []})     # as last heard
-        self.facts = machine.facts(self.base, self.config.get("reserve_gb"))
+        self.facts = {**machine.facts(self.base, self.config.get("reserve_gb")), "serve": None}
         self.load, self.crowd = machine.Load(), machine.Crowd() if procs.LINUX else None
         self.cards, self.cards_why, self.owners = [], "", {}
         self.now = {"open": True, "why": "", "busy_cores": 0.0, "people": 0}
@@ -149,13 +159,20 @@ class Runner:
                 shutil.rmtree(at, ignore_errors=True)       # died before the record: nothing was taken
                 continue
             a = self.attempts[at.name] = Attempt(at)
+            outputs.clear_scratch(at)
+            acked = record.read(at / "acked")
+            if isinstance(acked, dict) and acked["generation"] == self.generation:
+                a.acked, a.acked_at = True, acked["at"]
             kept = record.read(at / "kept.json")
             plan = record.read(at / "launch.json") or {}
             a.origin = plan.get("origin")
             if kept:
                 a.end, a.outputs, a.not_kept, a.state = record.read(at / "end.json"), kept["outputs"], kept["not_kept"], "ended"
                 self.ship(a)
-            elif a.state != "refused":
+            elif a.state == "refused":
+                self.give_back(a)
+                self.clear_runtime(a)
+            else:
                 w = self.spaces.all.get(plan.get("workspace"))
                 if w:         # begun there, or about to be by a supervisor on its way
                     a.workspace, w.holder = w, a.key
@@ -206,6 +223,10 @@ class Runner:
         with self.lock:
             late = [a for a in (self.attempts.get(key) for key in self.keeping)
                     if a and a.state == "ended" and self.wanted(a)]
+            strangers = {key: sorted(paths) for key, paths in self.keeping.items() if key not in self.attempts}
+            if strangers != self.strangers:
+                self.strangers, self.strangers_told = strangers, not strangers
+                self.news.set()
         for a in late:
             self.thread(self.keep_late, a)
 
@@ -246,6 +267,7 @@ class Runner:
         if not record.refuse(a.at, why, job_fault, time.time()):
             return False
         with self.lock:
+            self.give_back(a)
             refused = record.read(a.at / "refused.json")
             a.state, a.doing, a.why, a.job_fault = "refused", "", refused["why"], refused["job_fault"]
             a.stopped.set()
@@ -277,6 +299,7 @@ class Runner:
                     machines = (errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.EMFILE, errno.ENOMEM, errno.EAGAIN)
                     self.surely(self.refuse, a, f"{a.doing or 'preparing'}: {text}", getattr(error, "errno", None) not in machines)
                 if not a.begun:
+                    self.clear_runtime(a)
                     return
             self.surely(self.watch, a)
         finally:
@@ -310,11 +333,15 @@ class Runner:
                 a.workspace.holder = a.workspace = None
         self.awake(True)
         grant, asked = a.grant, a.asked
+        if asked.get("in") is not None and any(d.get("path") is not None for d in [*(grant.get("inputs") or []), *(asked.get("after") or [])]):
+            raise Refused("it goes on in an earlier job's workspace, which stays as that job left it: no other job's output can be "
+                          "copied there", job_fault=True)
         self.changed(a, "fetching the source")
         repo = None
         if asked.get("in") is None:
             repo = self.repos.ensure(asked["project"], asked["commit"], lambda have: self.source(a, have), a.stopped)
         w = self.workspace(a)
+        outputs.clear_scratch(w.at)
         if (w.state["job"], w.state["attempt"]) == (a.job, a.attempt):
             a.origin = w.state["origin"]
         else:
@@ -322,7 +349,7 @@ class Runner:
         mine = {"job": a.job, "attempt": a.attempt, "worktree": asked["worktree"], "used": time.time(), "origin": a.origin}
         if repo:
             self.changed(a, "checking out the source")
-            w.save(**mine, commit=None)
+            w.save(**mine, commit=None, left=None)
             state = repo, asked["commit"], asked.get("base") or asked["commit"], a.stopped
             try:
                 bring(w, *state)
@@ -339,9 +366,50 @@ class Runner:
         self.changed(a, "")
         plan = self.plan(a)
         self.check(a)
-        if not repo:
-            w.save(**mine)          # only now: a refusal leaves it as its job left it, for the next try
+        with self.lock:
+            if a.stopped.is_set():
+                raise Stopped()
+            if not repo and w.state["job"] != a.job:          # only now: a refusal leaves it as its job left it, for the next try
+                w.save(**mine, left={k: w.state.get(k) for k in ("job", "attempt", "worktree", "used", "origin")})
         wire.write_durably(a.at / "launch.json", plan)
+
+    def give_back(self, a):
+        """A continuation whose command never starts: the workspace is again what the job before left, for its next try."""
+        for w in list(self.spaces.all.values()):
+            if (w.state["job"], w.state["attempt"]) == (a.job, a.attempt) and w.state.get("left"):
+                w.save(**w.state["left"], left=None)
+
+    def runtime(self, a):
+        """The attempt's own directory for sockets and temporary files, its path short enough for a socket's. A name in /tmp is
+        anybody's, so it is known again by its inode; the name is written down before, so that none is left behind."""
+        while not self.owned_runtime(a):
+            path = f"/tmp/dcp-{a.key}"
+            if os.path.lexists(path):       # another pool's, or put there
+                path += f"-{secrets.token_hex(3)}"
+            wire.write_durably(a.at / "runtime.json", {"path": path, "file": None})
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(path, 0o700)
+                there = os.lstat(path)
+                wire.write_durably(a.at / "runtime.json", {"path": path, "file": [there.st_dev, there.st_ino]})
+        return self.owned_runtime(a)
+
+    @staticmethod
+    def owned_runtime(a):
+        said = record.read(a.at / "runtime.json")
+        try:
+            there = os.lstat(said["path"]) if said else None
+            if there and stat.S_ISDIR(there.st_mode) and there.st_uid == os.getuid() and (
+                    said["file"] == [there.st_dev, there.st_ino] or not said["file"] and not os.listdir(said["path"])):
+                return said["path"]
+        except FileNotFoundError:
+            pass
+        return None
+
+    def clear_runtime(self, a):
+        path = self.owned_runtime(a)
+        if path:
+            outputs.delete(pathlib.Path(path))
+        (a.at / "runtime.json").unlink(missing_ok=True)
 
     def source(self, a, have):
         """A pack of what is missing. The coordinator may be away for as long as it likes."""
@@ -377,16 +445,16 @@ class Runner:
         path = below(given["path"])
         if path in (None, "."):
             raise Refused(f"the input {given['path']!r} is not a path below the checkout", job_fault=True)
-        name, to = f"{given['path']} of job {given['job']}", a.workspace.tree / path
+        name, tree = f"{given['path']} of job {given['job']}", a.workspace.tree
         self.changed(a, f"copying {given['path']}")
         here = self.attempts.get(f"{given['job']}-{given['attempt']}")
         if here and (here.at / "out" / path).exists():
-            outputs.copy(here.at / "out" / path, to, a.stopped)
+            outputs.copy(here.at / "out" / path, tree, path, a.stopped)
             return
         begun = time.monotonic()
         while True:
             try:
-                outputs.fetch(given["url"], given["ticket"], to, a.stopped)
+                outputs.fetch(given["url"], given["ticket"], tree, path, a.stopped)
                 return
             except Refused as error:
                 raise Refused(f"the input {name} cannot be had: {error.why}", error.job_fault) from None
@@ -413,9 +481,10 @@ class Runner:
                            "digest": digest}
         needs = asked["needs"]
         return {"argv": [*said["wrap"], "bash", "-c", asked["command"]], "prepare": prepare, "cwd": str(tree / cwd), "root": str(tree),
-                "env": job_environment(a.grant, mark), "mark": mark, "cores": needs["cores"], "gb": needs["gb"],
+                "env": job_environment(a.grant, mark, self.runtime(a), said["env"]), "mark": mark, "cores": needs["cores"], "gb": needs["gb"],
                 "limit_s": asked.get("limit_s"), "nice": 19 if asked.get("background") else 0, "gpu": a.grant.get("gpu") is not None,
-                "unit": self.systemd, "workspace": a.workspace.id, "origin": a.origin, "outputs": said["outputs"]}
+                "unit": self.systemd, "boot": machine.boot_id(), "awake": self.awake_path(),
+                "workspace": a.workspace.id, "origin": a.origin, "outputs": said["outputs"]}
 
     def check(self, a):
         """The last word on whether it starts here now."""
@@ -485,8 +554,12 @@ class Runner:
         self.ship(a)
         plan = record.read(a.at / "launch.json")
         with record.when_over(a.at):
-            if not launch.leave_nothing(a.at, plan):
-                say(f"{a.key}: something of it runs on and cannot be ended")
+            while not launch.leave_nothing(a.at, plan):       # it may still write: nobody gets its workspace, and it is not over
+                if not a.doing:
+                    say(f"{a.key}: something of it runs on and cannot be ended")
+                    self.changed(a, "waiting for processes of it that cannot be ended")
+                time.sleep(2)
+            self.clear_runtime(a)
             if not (a.at / "end.json").exists():
                 supervise.interrupted(a.at, time.time())
         a.end = record.read(a.at / "end.json")
@@ -516,10 +589,10 @@ class Runner:
             else:
                 self.changed(a, f"keeping {path}")
                 try:
-                    outputs.copy(source, a.at / "out" / clean, threading.Event(), durably=True)
+                    outputs.copy(source, a.at / "out", clean, threading.Event(), durably=True)
                     a.not_kept.pop(path, None)
                     a.outputs = sorted({*a.outputs, path})
-                except (OSError, subprocess.CalledProcessError) as error:
+                except (OSError, subprocess.CalledProcessError, Refused) as error:
                     a.not_kept[path] = f"it could not be copied: {outputs.why_failed(error)}"
         wire.write_durably(a.at / "kept.json", {"outputs": a.outputs, "not_kept": a.not_kept})
 
@@ -535,7 +608,7 @@ class Runner:
                           and w.holder is None), None)
                 if w and paths:
                     w.holder, a.workspace = a.key, w
-            if not paths:
+            if not paths or self.attempts.get(a.key) is not a:
                 return
             if w:
                 try:
@@ -552,44 +625,80 @@ class Runner:
 
     def ship(self, a, at=0):
         with self.lock:
-            if not a.acked and a.state in ("running", "ended") and not (a.shipper and a.shipper.is_alive()):
+            if a.acked or a.state not in ("running", "ended") or a.key in self.replays or a.shipper and a.shipper.is_alive():
+                return
+            if a.end:         # there may be thousands: a coordinator that restored a copy of its record has no log
+                self.replays.add(a.key)
+                self.due.put((a, at))
+            else:
                 a.shipper = self.thread(self.shipping, a, at)
 
+    def piece(self, a, at):
+        """Sends a piece of the log, from `at` on: where the next begins, or None when there is no more now. What the
+        coordinator has already it says itself."""
+        end = a.end          # looked at before the file: once the job has ended the whole log is there
+        size = min(1 << 20, end["log_bytes"] - at) if end else 1 << 20
+        data = b""
+        if size > 0:
+            try:
+                with open(a.at / "log", "rb") as f:
+                    f.seek(at)
+                    data = f.read(size)
+            except FileNotFoundError:
+                pass
+        if not data:
+            return None
+        try:
+            return wire.call(self.config["coordinator"], self.config["token"], "POST",
+                             f"/v1/runner/log?job={a.job}&attempt={a.attempt}&at={at}", data, timeout=60)["at"]
+        except wire.WireError as error:
+            if error.code == "gap" and error.body.get("at", at) != at:
+                return error.body["at"]
+            raise
+
     def shipping(self, a, at):
-        """Sends the log from `at` on as it grows. What the coordinator has already it says itself."""
+        """Sends the log of a job that runs as it grows, to its end."""
         pause = 0.1
         while True:
-            end = a.end          # looked at before the file: once the job has ended the whole log is there
-            size = min(1 << 20, end["log_bytes"] - at) if end else 1 << 20
-            data = b""
-            if size > 0:
-                try:
-                    with open(a.at / "log", "rb") as f:
-                        f.seek(at)
-                        data = f.read(size)
-                except FileNotFoundError:
-                    pass
-            if not data:
-                if end:
-                    self.news.set()       # the coordinator lets go of the attempt when it is told next
-                    return
-                time.sleep(0.05)
-                continue
+            end = a.end
             try:
-                at = wire.call(self.config["coordinator"], self.config["token"], "POST",
-                               f"/v1/runner/log?job={a.job}&attempt={a.attempt}&at={at}", data, timeout=60)["at"]
+                further = self.piece(a, at)
                 pause = 0.1
+            except (wire.WireError, wire.Unreachable):        # away, or it does not know the attempt until a full report told it
+                if a.acked:
+                    return
+                if end:
+                    with self.lock:
+                        a.shipper = None
+                        self.ship(a, at)
+                    return
+                time.sleep(pause)
+                pause = min(5, pause * 2)
                 continue
-            except wire.WireError as error:
-                if error.code == "gap" and error.body.get("at", at) != at:
-                    at = error.body["at"]
-                    continue
-            except wire.Unreachable:
-                pass
-            if a.acked:
+            if further is not None:
+                at = further
+            elif end:
+                self.news.set()       # the coordinator lets go of the attempt when it is told next
                 return
-            time.sleep(pause)       # away, or it does not know the attempt until a full report has told it
-            pause = min(5, pause * 2)
+            else:
+                time.sleep(0.05)
+
+    def replaying(self):
+        """Sends the log of an ended job, one after the other."""
+        a, at = self.due.get()
+        try:
+            while not a.acked and (further := self.piece(a, at)) is not None:
+                at = further
+        except (wire.WireError, wire.Unreachable):
+            self.due.put((a, at))         # behind the others: it may be this one that is not taken
+            time.sleep(1)
+            return
+        except BaseException:
+            self.replays.discard(a.key)       # the next report brings it again
+            raise
+        self.replays.discard(a.key)
+        if self.due.empty():
+            self.news.set()
 
     # --- reporting ------------------------------------------------------------------------------
 
@@ -598,6 +707,10 @@ class Runner:
             told = [(a, a.version) for a in sorted(self.attempts.values(), key=lambda a: (a.job, a.attempt))
                     if full or not a.acked or a.told != a.version]
             entries = [a.entry(full) for a, _ in told]
+            if full or not self.strangers_told:
+                for key, paths in self.strangers.items():
+                    job, attempt = map(int, key.split("-"))
+                    entries.append({"job": job, "attempt": attempt, "not_kept": dict.fromkeys(paths, FORGOTTEN)})
             pool_cores = sum(a.use["cores"] for a in self.attempts.values()
                              if a.state == "running" and not a.asked.get("background"))
             cards = [{"index": c["index"], "use": round(c["use"], 2), "used_gb": c["used_gb"],
@@ -606,7 +719,8 @@ class Runner:
             facts = {**self.facts, "gpus": [{k: c[k] for k in ("index", "name", "gb")} for c in self.cards]}
             return {"incarnation": self.incarnation, "seq": self.next_seq(), "full": full, "generation": self.generation, "facts": facts,
                     "now": {**self.now, "pool_cores": round(pool_cores, 2), "free_gb": round(machine.free_gb(), 1),
-                            "disk_free_gb": round(machine.disk_free(self.base)), "gpus": cards},
+                            "disk_free_gb": round(machine.disk_free(self.base), 1),
+                            "disk_wanted_gb": round(machine.disk_wanted(self.base), 1), "gpus": cards},
                     "workspaces": self.spaces.listing(), "attempts": entries}, told
 
     def reporting(self):
@@ -615,7 +729,7 @@ class Runner:
             self.news.wait(wire.REPORT_S)
             self.news.clear()
             with self.lock:
-                full, generation = self.full, self.generation
+                full, generation, strangers = self.full, self.generation, self.strangers
                 body, told = self.report(full)
             try:
                 answer = wire.call(self.config["coordinator"], self.config["token"], "POST", "/v1/runner/report", body, timeout=20)
@@ -627,9 +741,12 @@ class Runner:
                 pause = min(5, pause * 2)
                 self.news.set()
                 continue
+            if down or not self.server:       # there is a way to the coordinator now, and it may be another than before
+                self.serve()
             pause, down = 0.2, False
             with self.lock:
                 if self.learn(answer["generation"]):
+                    self.strangers_told = self.strangers_told or strangers is self.strangers
                     if full and self.generation == generation:
                         self.full = False
                     for a, version in told:
@@ -640,12 +757,15 @@ class Runner:
         for job, attempt in answer.get("acked", []):
             a = self.attempts.get(f"{job}-{attempt}")
             if a and not a.active and not a.acked:
-                a.acked = True
-                if not (a.at / "acked").exists():
-                    wire.write_durably(a.at / "acked", str(time.time()))
+                now = time.time()
+                wire.write_durably(a.at / "acked", {"generation": self.generation, "at": now})
+                a.acked, a.acked_at = True, now
         for gap in answer.get("gaps", []):
             a = self.attempts.get(f"{gap['job']}-{gap['attempt']}")
             if a:
+                if a.acked:
+                    (a.at / "acked").unlink(missing_ok=True)
+                    wire.sync_dir(a.at)
                 a.acked = False
                 self.ship(a, gap["at"])
 
@@ -669,7 +789,12 @@ class Runner:
 
     def closed(self):
         """Why nothing starts here now, by the machine's own word, or None."""
-        if self.config.get("lock") and not record.locked(self.base / "holding"):
+        lock = self.queue_lock()
+        if not lock and record.locked(self.base / "holding"):
+            return "the lock of the queue this machine had before the pool is given back when nothing runs here"
+        if lock and hold.held(self.base) != lock:
+            if record.locked(self.base / "holding"):
+                return "the lock of the queue this machine had before the pool is another one now, which is taken when nothing runs here"
             return "the lock of the queue this machine had before the pool is not held yet"
         if self.config.get("rule"):
             try:
@@ -681,8 +806,57 @@ class Runner:
                 return f"the machine's own rule gave no answer: {error}"
         return None
 
+    def queue_lock(self):
+        """The path of the lock that is to be held here, "" for none."""
+        lock = self.config.get("lock")
+        return os.path.abspath(os.path.expanduser(lock)) if lock else ""
+
+    def hand_over(self):
+        """Tells the holder which lock to hold. Another one than before only while nothing runs here or is granted: until
+        then each side's queue would start work beside the other's."""
+        lock = self.queue_lock()
+        if (hold.wanted(self.base) or "") != lock:
+            with self.lock:
+                if any(a.active for a in self.attempts.values()):
+                    return
+                wire.write_durably(self.base / "hold", lock)
+        if not lock or self.holder and self.holder.poll() is None or record.locked(self.base / "holder"):
+            return
+        if self.systemd:          # it ended when there was nothing to hold
+            subprocess.run(["systemctl", "--user", "start", hold.UNIT], env=launch.user_bus(), capture_output=True)
+        else:
+            nothing = subprocess.DEVNULL
+            self.holder = subprocess.Popen([sys.executable, "-m", "pool.runner.hold", str(self.base)], cwd=launch.APP, stdin=nothing,
+                                           stdout=nothing, stderr=nothing, start_new_session=True)
+
+    def awake_path(self):
+        path = self.config.get("awake")
+        return os.path.abspath(os.path.expanduser(path)) if path and isinstance(path, str) else None
+
+    def stay_awake(self):
+        """Where the machine stays on while somebody holds a file: held from the first grant to the last end."""
+        path = self.awake_path()
+        with self.awake_lock:
+            with self.lock:
+                busy = any(a.active for a in self.attempts.values())
+            if busy and not (self.awake_on and record.same(self.awake_on, path)):
+                try:
+                    held, self.awake_on = self.awake_on, record.shared(path)
+                    self.sleepy = ""
+                    if held:
+                        held.close()
+                except OSError as error:
+                    if self.sleepy != str(error):
+                        say(f"awake: {path}: {error}")
+                    self.sleepy = str(error)
+            elif not busy and self.awake_on:
+                self.awake_on.close()
+                self.awake_on = None
+
     def awake(self, on):
         """Runs what keeps the machine from switching itself off while jobs run here."""
+        if self.awake_path():
+            return self.stay_awake()
         lines = self.config.get("awake")
         with self.awake_lock:
             if not lines or on == self.awake_on:
@@ -705,6 +879,9 @@ class Runner:
         while True:
             if self.crowd:
                 self.count_crowd()
+            self.hand_over()
+            if self.awake_path():
+                self.stay_awake()
             if looks % 3 == 0:
                 why = self.closed() or ("the disk is full" if machine.disk_free(self.base) < LEAST_DISK_GB else None)
                 now = {"open": why is None, "why": why or "", "busy_cores": round(self.load.busy(), 1), "people": machine.people()}
@@ -748,6 +925,7 @@ class Runner:
             cards, self.cards_why = [], str(error)
         shares = gpu.shares() if any(c["programs"] for c in cards) else {}
         with self.lock:
+            self.owners = {pid: o for pid, o in self.owners.items() if o[2] > time.time() - procs.RECENT_S}
             on = [a for a in self.attempts.values() if a.placed and a.grant.get("gpu") is not None]
             for a in on:
                 card = next((c for c in cards if c["index"] == a.grant["gpu"]), None)
@@ -765,20 +943,31 @@ class Runner:
             self.cards = cards
 
     def owner(self, pid):
-        """The attempt a process belongs to, the last known one when the process is gone."""
-        mark = f"DEVCLOUD_ATTEMPT={self.id}/".encode()
+        """The attempt a process belongs to: by the job's mark in its environment, or since the job's supervisor saw this very
+        process in it. Of one that is gone only its number is left, which others get later: the last that had it counts,
+        for a moment."""
+        mark, now = f"DEVCLOUD_ATTEMPT={self.id}/".encode(), time.time()
         try:
-            said = procs.environ(pid)
-            if mark in said:
-                self.owners[pid] = said.partition(mark)[2].partition(b"/")[0].decode()
-                return self.owners[pid]
-            self.owners.pop(pid, None)
+            birth = procs.look(pid).birth
         except (OSError, IndexError):
-            pass
-        for a in list(self.attempts.values()):       # it is gone, or shows no environment: the supervisor may have seen it
-            if a.active and (a.at / "pids").exists() and str(pid) in (a.at / "pids").read_text().split():
-                self.owners[pid] = a.key
-        return self.owners.get(pid)
+            birth = None
+        if birth is not None:
+            try:
+                said = procs.environ(pid)
+                if mark in said:
+                    key = said.partition(mark)[2].partition(b"/")[0].decode()
+                    self.owners[pid] = key, birth, now
+                    return key
+            except (OSError, IndexError, ValueError):
+                pass
+        seen = [self.owners[pid]] if pid in self.owners else []
+        for a in list(self.attempts.values()):
+            if a.active and (there := (record.read(a.at / "programs.json") or {}).get(str(pid))):
+                seen.append((a.key, *there))
+        if birth is not None:
+            return next((key for key, born, _ in seen if born == birth), None)
+        key, _, last = max(seen, key=lambda s: s[2], default=(None, None, 0))
+        return key if last > now - procs.RECENT_S else None
 
     def fault(self, number, pid, text):
         """The card's driver names the process whose work failed."""
@@ -793,56 +982,83 @@ class Runner:
 
     # --- keeping house -------------------------------------------------------------------------------
 
+    @contextlib.contextmanager
+    def sources_in_use(self):
+        """The commits that attempts here and workspaces need; no attempt is taken meanwhile."""
+        with self.lock:
+            yield {a.asked["commit"] for a in self.attempts.values() if a.active} | {
+                w.state["commit"] for w in self.spaces.all.values() if w.state["commit"]}
+
     def make_room(self):
         with self.room_lock:
             for a in sorted(list(self.attempts.values()), key=lambda a: (a.job, a.attempt)):
-                if machine.disk_free(self.base) >= machine.disk_wanted(self.base):
+                if self.roomy():
                     return
-                if a.state == "ended" and a.outputs and time.time() - (a.end["ended"] or 0) > wire.KEEP_OUTPUT_S and a.key not in self.keeping:
-                    with a.kept_at:
-                        a.not_kept.update(dict.fromkeys(a.outputs, "past its retention, and the disk was needed"))
-                        a.outputs = []
-                        wire.write_durably(a.at / "kept.json", {"outputs": [], "not_kept": a.not_kept})
-                        outputs.delete(a.at / "out")
-                    self.changed(a)
-            while machine.disk_free(self.base) < machine.disk_wanted(self.base):
-                with self.lock:
-                    idle = self.spaces.idle()
-                    if not idle:
-                        return
-                    gone = self.spaces.drop(idle[0])
-                say(f"{gone.name[6:]} is deleted to make room")
-                outputs.delete(gone)
+                if a.state == "ended" and time.time() - (a.end["ended"] or 0) > wire.KEEP_OUTPUT_S:
+                    self.expire(a)
+            for spaces_too in (True, False):
+                if self.roomy():
+                    return
+                self.repos.tidy(threading.Event(), self.sources_in_use, short=True)
+                while spaces_too and not self.roomy():
+                    with self.lock:
+                        idle = self.spaces.idle()
+                        if not idle:
+                            break
+                        gone = self.spaces.drop(idle[0])
+                    say(f"{gone.name[6:]} is deleted to make room")
+                    outputs.delete(gone)
+
+    def roomy(self):
+        return machine.disk_free(self.base) >= machine.disk_wanted(self.base)
+
+    def expire(self, a):
+        """The attempt's outputs go, and whoever asks for one is told so."""
+        with a.kept_at:
+            if not a.outputs or a.key in self.keeping:
+                return
+            until = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+            a.not_kept = {**a.not_kept, **dict.fromkeys(a.outputs, f"kept until {until}")}
+            a.outputs = []
+            wire.write_durably(a.at / "kept.json", {"outputs": [], "not_kept": a.not_kept})
+            outputs.delete(a.at / "out")
+        self.changed(a)
 
     def housekeeping(self):
-        for gone in (self.base / "ws").glob(".gone-*"):
+        for gone in [*self.retired_at.iterdir(), *(self.base / "ws").glob(".gone-*"), *(self.base / "repos").glob("*/.gone-*")]:
             outputs.delete(gone)
         while True:
-            try:
-                login_environment()
-                self.forget()
-                self.make_room()
-                self.repos.tidy(threading.Event())
-            except Exception:
-                say(traceback.format_exc())
+            for work in (login_environment, self.forget, self.make_room, lambda: self.repos.tidy(threading.Event(), self.sources_in_use)):
+                try:
+                    work()
+                except Exception:
+                    say(traceback.format_exc())
             for _ in range(12):
                 time.sleep(5)
-                if machine.disk_free(self.base) < machine.disk_wanted(self.base):
+                if not self.roomy():
                     break
 
-    def forget(self):
-        for a in list(self.attempts.values()):
-            at = a.at / "acked"
-            if a.acked and a.key not in self.keeping and at.exists() and time.time() - float(at.read_text()) > wire.KEEP_ENDED_S:
-                with self.lock:
-                    del self.attempts[a.key]
-                outputs.delete(a.at)
+    def past(self, a):
+        return a.acked and not a.active and a.key not in self.keeping and time.time() - a.acked_at > wire.KEEP_ENDED_S
 
-    def hold(self):
-        """Where no unit holds the older queue's lock, a process of its own does."""
-        if self.config.get("lock") and not self.systemd and not record.locked(self.base / "holder"):
-            subprocess.Popen([sys.executable, "-m", "pool.runner.hold", self.config["lock"], str(self.base)], cwd=launch.APP,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    def forget(self):
+        """An attempt that the coordinator has had for long goes: first its outputs, and when that was told all of it at once,
+        out of the attempts' directory. Deleted there piece by piece it would for a moment look like one still to be started."""
+        for a in list(self.attempts.values()):
+            if self.past(a) and a.outputs:
+                self.expire(a)
+            elif self.past(a) and a.told == a.version and a.kept_at.acquire(blocking=False):
+                gone = self.retired_at / f"{a.key}-{secrets.token_hex(4)}"
+                try:
+                    with self.lock:
+                        if not self.past(a) or a.told != a.version:
+                            continue
+                        os.rename(a.at, gone)
+                        del self.attempts[a.key]
+                        wire.sync_dir(self.attempts_at)
+                finally:
+                    a.kept_at.release()
+                outputs.delete(gone)
 
     def always(self, work):
         """A thread that does `work` again and again: what fails once is said, and no thread is lost for it."""
@@ -860,22 +1076,37 @@ class Runner:
         t.start()
         return t
 
+    def serve(self):
+        """Serves outputs on this machine's address towards the coordinator, as soon as there is one and where it is now."""
+        host = outputs.where(self.config)
+        if not host or self.server and self.server.host == host:
+            return
+        server = outputs.serve(host, self.config, self.attempts_at)
+        if server:
+            before, self.server = self.server, server
+            with self.lock:
+                self.facts["serve"] = server.url
+                self.news.set()
+            if before:
+                before.shutdown()
+                before.server_close()
+
     def run(self):
-        self.hold()
         self.look_at_cards()
-        self.facts["serve"] = outputs.serve(self.config, self.attempts_at)
+        self.serve()
+        self.load_attempts()
+        self.hand_over()
         self.now["why"] = self.closed() or ""
         self.now["open"] = not self.now["why"]
-        self.load_attempts()
-        if not any(a.active for a in self.attempts.values()):
+        if self.awake_path() or not any(a.active for a in self.attempts.values()):
             self.awake(False)
         say(f"runner {self.config.get('name')} {self.incarnation}, generation {self.generation}, "
-            f"{'systemd' if self.systemd else 'plain'} supervisors, outputs at {self.facts['serve']}")
+            f"{'systemd' if self.systemd else 'plain'} supervisors, outputs at {self.facts.get('serve')}")
         if self.cards or self.cards_why:
             self.always(self.watching_cards)
             if not gpu.follow_faults(self.fault):
                 say(gpu.BLIND)
-        for work in (self.measuring, self.reporting, self.housekeeping):
+        for work in (self.measuring, self.reporting, self.housekeeping, *[self.replaying] * REPLAYS):
             self.always(work)
         self.news.set()
         self.waiting()

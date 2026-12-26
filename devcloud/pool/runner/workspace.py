@@ -9,9 +9,11 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -20,6 +22,10 @@ from .. import wire
 from . import record
 
 FRESH_ENOUGH_S = 1800    # a free workspace of another worktree is left to it this long before it is taken over
+KEEP_SOURCE_S = 7 * 86400     # how long a source state that nothing uses is kept, so that the next one is a small pack
+AS_IT_IS = "* !filter !text !eol !crlf !ident !working-tree-encoding\n"      # over a repository's .gitattributes: a source state
+#                       holds the very bytes that were on the disk it was taken from
+REPACK_S = 600           # between two times that a repository's objects are written anew
 GIT_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {
     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
 
@@ -72,13 +78,37 @@ def below(path):
     return None if clean.startswith(("/", "..")) else clean
 
 
+def open_up(at):
+    """Makes every directory at and below `at` writable for its owner. Directories alone: a file may be one that somebody
+    else has too, by a hard link."""
+    def own(path):
+        try:
+            os.chmod(path, os.lstat(path).st_mode & 0o7777 | 0o700)
+        except OSError:
+            pass
+    own(at)
+    for place, names, _ in os.walk(at):
+        for name in names:
+            path = os.path.join(place, name)
+            if not os.path.islink(path):
+                own(path)
+
+
 # --- source -------------------------------------------------------------------
 
+def init(at, commit, stopped):
+    """A bare repository whose objects are named as `commit` is."""
+    run(["git", "init", "-q", "--bare", "--template=", f"--object-format={'sha256' if len(commit) == 64 else 'sha1'}", str(at)],
+        stopped, env=GIT_ENV)
+
+
 class Repos:
-    """One bare repository per project. `refs/pool/<commit>` stands for a commit whose every object is there."""
+    """One bare repository per project. `refs/pool/<commit>` stands for a commit whose every object is there; `used.json` says
+    when each was last asked for, and `unpacked` that objects may be there which no commit needs any more."""
 
     def __init__(self, base):
         self.base, self.locks, self.guard = base, {}, threading.Lock()
+        self.packed = {}
 
     def path(self, project):
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", project) or ".." in project:
@@ -102,13 +132,15 @@ class Repos:
             raise Refused(f"{commit!r} is no commit", job_fault=True)
         repo = self.path(project)
         if (repo / "HEAD").exists() and self.has(repo, commit, stopped):
+            self.mark_used(repo, commit)
             return repo           # without the lock, which may be held for as long as the coordinator is away
         with self.lock(project):
             if not (repo / "HEAD").exists():
                 shutil.rmtree(repo, ignore_errors=True)
                 repo.parent.mkdir(parents=True, exist_ok=True)
-                run(["git", "init", "-q", "--bare", "--template=", str(repo)], stopped, env=GIT_ENV)
+                init(repo, commit, stopped)
             if self.has(repo, commit, stopped):
+                self.mark_used(repo, commit)
                 return repo
             have = git(repo, "for-each-ref", "--sort=-committerdate", "--count=100", "--format=%(objectname)", "refs/pool",
                        stopped=stopped).decode().split()
@@ -117,14 +149,59 @@ class Repos:
                 git(repo, "index-pack", "--stdin", "--fix-thin", stopped=stopped, data=pack)
             git(repo, "rev-list", "--objects", "--quiet", commit, "--not", "--all", stopped=stopped)
             git(repo, "update-ref", f"refs/pool/{commit}", commit, stopped=stopped)
+            self.mark_used(repo, commit)
         return repo
 
-    def tidy(self, stopped):
-        for repo in self.base.glob("*/*.git"):
-            if len(list(repo.glob("objects/pack/*.pack"))) > 40:
-                with self.lock(f"{repo.parent.name}/{repo.name[:-4]}"):
-                    git(repo, "repack", "-d", "-q", "--geometric=2", stopped=stopped)
-                    git(repo, "pack-refs", "--all", stopped=stopped)
+    def mark_used(self, repo, commit):
+        with self.guard:
+            try:
+                record.replace(repo / "used.json", {**(record.read(repo / "used.json") or {}), commit: time.time()})
+            except OSError:
+                pass
+
+    def tidy(self, stopped, in_use, short=False):
+        """Lets go of the source states that nothing has asked for in a while, all of the unused ones when room is `short`.
+        `in_use()` is a context, inside which no attempt begins to look for its source: the commits in use."""
+        for repo in sorted(self.base.glob("*/*.git")):
+            lock = self.lock(f"{repo.parent.name}/{repo.name[:-4]}")
+            if lock.acquire(blocking=False):       # else it is being fetched to, and the coordinator may be away
+                try:
+                    self.tidy_one(repo, stopped, in_use, short)
+                except (OSError, subprocess.CalledProcessError) as error:       # with no room to pack in, workspaces can go still
+                    print(f"{repo.name}: {getattr(error, 'stderr', None) or error}", file=sys.stderr, flush=True)
+                finally:
+                    lock.release()
+
+    def tidy_one(self, repo, stopped, in_use, short):
+        now, todo = time.time(), repo / "unpacked"
+        with in_use() as used:
+            with self.guard:
+                times = record.read(repo / "used.json") or {}
+            there = git(repo, "for-each-ref", "--format=%(objectname)", "refs/pool", stopped=stopped).decode().split()
+            gone = [c for c in there if c not in used and (short or now - times.get(c, now) > KEEP_SOURCE_S)]
+            empty = len(gone) == len(there)
+            if empty and (gone or short):
+                aside = repo.with_name(f".gone-{secrets.token_hex(6)}")
+                os.rename(repo, aside)
+            elif gone:
+                todo.touch()
+                git(repo, "update-ref", "--stdin", stopped=stopped, data="".join(f"delete refs/pool/{c}\n" for c in gone).encode())
+        if empty and (gone or short):
+            shutil.rmtree(aside, ignore_errors=True)
+            return
+        with self.guard:
+            times = record.read(repo / "used.json") or {}
+            if set(times) != set(there) - set(gone):
+                record.replace(repo / "used.json", {c: times.get(c, now) for c in there if c not in gone})
+        if todo.exists():
+            if now - self.packed.get(repo, 0) > REPACK_S:
+                self.packed[repo] = now
+                git(repo, "-c", "pack.threads=1", "repack", "-a", "-d", "-q", stopped=stopped)
+                git(repo, "prune", "--expire=now", stopped=stopped)
+                todo.unlink()
+        elif len(list(repo.glob("objects/pack/*.pack"))) > 40:
+            git(repo, "repack", "-d", "-q", "--geometric=2", stopped=stopped)
+            git(repo, "pack-refs", "--all", stopped=stopped)
 
 
 # --- workspaces ----------------------------------------------------------------
@@ -147,8 +224,11 @@ class Workspace:
 
     def empty(self):
         for path in (self.tree, self.at / ".index", self.at / ".prepared"):
-            subprocess.run(["chmod", "-R", "u+rwX", str(path)], capture_output=True)
-            shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
+            if path.is_dir() and not path.is_symlink():
+                open_up(path)
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
 
 
 class Workspaces:
@@ -221,18 +301,22 @@ class Workspaces:
 def bring(w, repo, commit, base, stopped):
     """The workspace's tracked and untracked files become exactly `commit`'s."""
     index = w.at / ".index"
+    if w.tree.is_symlink():         # a job put it there; what it leads to is not the workspace
+        w.tree.unlink()
     w.tree.mkdir(exist_ok=True)
     if not (index / "HEAD").exists():
         shutil.rmtree(index, ignore_errors=True)
-        run(["git", "init", "-q", "--bare", "--template=", str(index)], stopped, env=GIT_ENV)
+        init(index, commit, stopped)
     (index / "objects/info").mkdir(exist_ok=True)
     (index / "objects/info/alternates").write_text(f"{repo}/objects\n")
+    (index / "info").mkdir(exist_ok=True)
+    (index / "info/attributes").write_text(AS_IT_IS)
     (index / "index.lock").unlink(missing_ok=True)
     git(index, "read-tree", "--reset", "-u", commit, stopped=stopped, tree=w.tree)
     try:
         git(index, "clean", "-ffdq", stopped=stopped, tree=w.tree)
     except subprocess.CalledProcessError:         # directories a job made read-only
-        run(["chmod", "-R", "u+rwX", str(w.tree)], stopped)
+        open_up(w.tree)
         git(index, "clean", "-ffdq", stopped=stopped, tree=w.tree)
     own_git(w.tree / ".git", repo, index / "index", commit, base, stopped)
 
@@ -246,7 +330,10 @@ def own_git(at, repo, index, commit, base, stopped):
     for name in ("objects/info", "objects/pack", "refs/heads", "refs/tags", "info"):
         (at / name).mkdir(parents=True)
     (at / "objects/info/alternates").write_text(f"{repo}/objects\n")
-    (at / "config").write_text("[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n")
+    (at / "info/attributes").write_text(AS_IT_IS)          # else git would see changes in what it was given
+    long = len(commit) == 64
+    (at / "config").write_text(f"[core]\n\trepositoryformatversion = {int(long)}\n\tfilemode = true\n\tbare = false\n"
+                               + "[extensions]\n\tobjectformat = sha256\n" * long)
     if base != commit:
         try:
             git(repo, "cat-file", "-e", f"{base}^{{commit}}", stopped=stopped)
@@ -259,7 +346,8 @@ def own_git(at, repo, index, commit, base, stopped):
 # --- what a repository says for itself ------------------------------------------
 
 def parse_toml(text):
-    """TOML, or before Python 3.11 the part of it that pool.toml needs: names with a string or an array of strings."""
+    """TOML, or before Python 3.11 the part of it that pool.toml needs: names with a string or an array of strings, and
+    tables of them."""
     try:
         import tomllib
         return tomllib.loads(text)
@@ -279,14 +367,20 @@ def parse_toml(text):
     def value(token):
         return json.loads(token) if token[0] == '"' else token[1:-1]
     found, i = {}, 0
+    into = found
     kinds = [k for k, _ in tokens] + ["end"] * 3
     words = [t for _, t in tokens] + [""] * 3
     while i < len(tokens):
+        if words[i] == "[" and kinds[i + 1] == "name" and words[i + 2] == "]":
+            if not isinstance(into := found.setdefault(words[i + 1], {}), dict):
+                raise ValueError(f"{words[i + 1]} is there twice")
+            i += 3
+            continue
         if kinds[i] != "name" or words[i + 1] != "=":
             raise ValueError(f"not understood: {words[i]!r}")
         name, i = words[i], i + 2
         if kinds[i] == "text":
-            found[name], i = value(words[i]), i + 1
+            into[name], i = value(words[i]), i + 1
         elif words[i] == "[":
             items, i = [], i + 1
             while kinds[i] == "text":
@@ -297,7 +391,7 @@ def parse_toml(text):
                 i += 1
             if words[i] != "]":
                 raise ValueError(f"{name}: not an array of strings")
-            found[name], i = items, i + 1
+            into[name], i = items, i + 1
         else:
             raise ValueError(f"{name}: neither a string nor an array of strings")
     return found
@@ -306,11 +400,11 @@ def parse_toml(text):
 def pool_toml(tree):
     path = tree / "devenv/pool.toml"
     if not path.is_file():
-        return {"wrap": [], "prepare": None, "prepare_on": [], "outputs": []}
+        return {"wrap": [], "prepare": None, "prepare_on": [], "outputs": [], "env": {}}
     try:
         said = parse_toml(path.read_text())
         found = {"wrap": said.get("wrap", []), "prepare": said.get("prepare"), "prepare_on": said.get("prepare_on", []),
-                 "outputs": said.get("outputs", [])}
+                 "outputs": said.get("outputs", []), "env": said.get("env", {})}
         if isinstance(found["wrap"], str):
             found["wrap"] = shlex.split(found["wrap"])
         for name in ("wrap", "prepare_on", "outputs"):
@@ -318,6 +412,11 @@ def pool_toml(tree):
                 raise ValueError(f"{name} is not an array of strings")
         if not isinstance(found["prepare"], (str, type(None))):
             raise ValueError("prepare is not a string")
+        if not isinstance(found["env"], dict) or not all(isinstance(x, str) for x in found["env"].values()):
+            raise ValueError("env is not a table of strings")
+        for name in found["env"]:
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                raise ValueError(f"env: {name!r} is no variable's name")
     except ValueError as error:
         raise Refused(f"devenv/pool.toml: {error}", job_fault=True) from None
     if found["wrap"] and "/" in found["wrap"][0] and (tree / found["wrap"][0]).exists():
@@ -363,16 +462,25 @@ def login_environment():
     return dict(_login["env"])
 
 
-def job_environment(grant, mark):
+EXPANDED = ("DEVCLOUD_RUNTIME", "DEVCLOUD_CORES", "DEVCLOUD_GB", "DEVCLOUD_GPU", "HOME")
+
+
+def job_environment(grant, mark, runtime, repository=None):
+    """The login's, over it what tells tools their share, then what the repository says in pool.toml's [env], then what was
+    submitted. What says which part of the machine the job was given is the runner's alone and stands over all."""
     asked = grant["submission"]
     needs = asked["needs"]
     cores = str(max(1, int(needs["cores"])))
     env = login_environment()
-    env.update({"DEVCLOUD_JOB": str(grant["job"]), "DEVCLOUD_CORES": cores, "DEVCLOUD_GB": f"{needs['gb']:g}",
-                **dict.fromkeys(("CMAKE_BUILD_PARALLEL_LEVEL", "CARGO_BUILD_JOBS", "PYTEST_XDIST_AUTO_NUM_WORKERS"), cores)})
+    given = {"DEVCLOUD_JOB": str(grant["job"]), "DEVCLOUD_CORES": cores, "DEVCLOUD_GB": f"{needs['gb']:g}", "DEVCLOUD_RUNTIME": runtime}
     if grant.get("gpu") is not None:
-        env.update({"DEVCLOUD_GPU": str(grant["gpu"]), "CUDA_VISIBLE_DEVICES": str(grant["gpu"]), "CUDA_DEVICE_ORDER": "PCI_BUS_ID"})
+        given.update({"DEVCLOUD_GPU": str(grant["gpu"]), "CUDA_VISIBLE_DEVICES": str(grant["gpu"]), "CUDA_DEVICE_ORDER": "PCI_BUS_ID"})
+    env.update({**dict.fromkeys(("CMAKE_BUILD_PARALLEL_LEVEL", "CARGO_BUILD_JOBS", "PYTEST_XDIST_AUTO_NUM_WORKERS"), cores), "TMPDIR": runtime})
+    known = {"HOME": env.get("HOME", ""), "DEVCLOUD_GPU": "", **given}
+    for name, value in (repository or {}).items():
+        env[name] = re.sub(r"\$(\w+)", lambda m: known[m[1]] if m[1] in EXPANDED else m[0], value)
     env.update(asked.get("env") or {})
+    env.update(given)
     name, _, value = mark.partition("=")
     env[name] = value
     return env

@@ -55,7 +55,7 @@ class Group:
         pass
 
     def pids(self):
-        return [int(p) for p in (self.at / "cgroup.procs").read_text().split()]
+        return procs.group_pids(self.at)
 
     def cpu_s(self):
         return self.table("cpu.stat")["usage_usec"] / 1e6
@@ -76,23 +76,16 @@ class Group:
                 pass
 
     def kill(self):
-        try:
-            self.set("cgroup.kill", 1)
-        except OSError:       # a kernel before 5.14
-            for pid in self.pids():
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
+        procs.kill_group(self.at)
 
     def end(self):
-        if not self.pids():
+        if not procs.populated(self.at):
             return True
         self.terminate()
         begun = time.monotonic()
         while time.monotonic() - begun < 10:
             time.sleep(0.02)
-            if not self.pids():
+            if not procs.populated(self.at):
                 return True
             if time.monotonic() - begun > 2:
                 self.kill()
@@ -104,16 +97,20 @@ class Watched:
 
     sample_s = 0.5
 
-    def __init__(self, mark, root, since):
+    def __init__(self, mark, at, since):
         adopter = None
         if procs.LINUX:
             adopter = os.getpid() if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0 else None    # PR_SET_CHILD_SUBREAPER
-        self.family = procs.Family(mark, root, since, adopter)
+        self.at, self.family = at, procs.Family(mark, since, adopter)
+        procs.look(os.getpid())       # loads what a new process, which has only this thread, may not load any more
         self.add, self.end = self.family.add, self.family.end
         self.gone_cpu, self.last_cpu, self.size = 0.0, {}, 0.0
 
     def enter(self):
-        pass
+        try:
+            record.starting(self.at, os.getpid(), procs.look(os.getpid()).birth)
+        except OSError:
+            pass        # a full disk is no reason not to start
 
     def pids(self):
         return list(self.family.scan())
@@ -160,10 +157,16 @@ class Supervisor:
                 self.box = Group(plan["gb"])
             except OSError as error:
                 print(f"no control group for the job, so it is watched: {error}", file=sys.stderr, flush=True)
-        self.box = self.box or Watched(plan["mark"], plan["root"], self.start)
+        self.box = self.box or Watched(plan["mark"], at, self.start)
         record.replace(at / "box.json", {"group": str(self.box.at) if isinstance(self.box, Group) else None})
         self.log = open(at / "log", "ab", buffering=0)
-        self.seen = set()
+        self.seen = {}
+        self.awake = None
+        if plan.get("awake"):         # the runner holds it too, and may be away for a moment
+            try:
+                self.awake = record.shared(plan["awake"])
+            except OSError as error:
+                print(f"{plan['awake']}: {error}", file=sys.stderr, flush=True)
 
     def on_term(self, *_):
         self.terminated = True
@@ -258,11 +261,10 @@ class Supervisor:
         record.replace(self.at / "use.json", {"cores": round(cores, 2), "gb": round(gb, 3), "peak_gb": round(self.peak, 3),
                                               "cpu_s": round(self.cpu, 2)})
         if self.plan["gpu"]:           # a fault of the card names a process that may be gone by then
-            new = set(self.box.pids()) - self.seen
-            self.seen |= new
-            if new:
-                with open(self.at / "pids", "a") as f:
-                    f.write("".join(f"{pid}\n" for pid in new))
+            births = procs.each(lambda pid: procs.look(pid).birth, self.box.pids())
+            at = time.time()
+            self.seen = {pid: s for pid, s in self.seen.items() if s[1] > at - procs.RECENT_S} | {pid: [b, at] for pid, b in births.items()}
+            record.replace(self.at / "programs.json", self.seen)
 
     def main(self):
         status, prepare = 0, self.plan["prepare"]

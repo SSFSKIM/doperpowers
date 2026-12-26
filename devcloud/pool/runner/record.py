@@ -71,6 +71,21 @@ def begin(at, now):
         return f, plan
 
 
+def starting(at, pid, birth):
+    """Said by a command's process before it becomes the command: where no control group holds the job, whoever has to end
+    what a supervisor left goes by it."""
+    with open(pathlib.Path(at) / "started", "a") as f:
+        f.write(f"{pid} {birth}\n")
+
+
+def started(at):
+    try:
+        lines = (pathlib.Path(at) / "started").read_text().splitlines()
+    except FileNotFoundError:
+        return []
+    return [(int(pid), birth) for pid, _, birth in (line.partition(" ") for line in lines) if birth]
+
+
 @contextlib.contextmanager
 def when_over(at):
     """Waits until the supervisor of a begun attempt is gone, and keeps its lock meanwhile."""
@@ -89,6 +104,30 @@ def locked(path):
         return False
     except BlockingIOError:
         return True
+
+
+def same(f, path):
+    """Whether the open file `f` is what is at `path` now."""
+    try:
+        return os.path.samestat(os.fstat(f.fileno()), os.stat(path))
+    except OSError:
+        return False
+
+
+def shared(path):
+    """The file `path`, made if missing, open with a shared lock on it. OSError when that cannot be had now."""
+    path = pathlib.Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        f = open(path, "a")
+    except PermissionError:
+        f = open(path)
+    try:
+        fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        raise
+    return f
 
 
 def stop(at, why):
