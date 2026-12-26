@@ -3,7 +3,7 @@ at and says (D10 of docs/doperpowers/specs/2026-12-26-session-move-design.md).
 
     run(session, to, link, parts, say=None, limit=60)  the whole look, from the source; a report
     words(report)                                      the report as the verb prints it
-    again(session, op, link, parts)                    what must still hold at the cut: refusals alone, in seconds
+    again(session, op, link, parts)                    what must still hold at the cut: refusals alone
     there(req)                                         the destination's answer (the far verb `facts`)
 
 Nothing here changes either end. The report is JSON: `refusals` and
@@ -54,7 +54,7 @@ import sminos  # noqa: E402
 LIMIT = 60.0             # the whole check
 SCAN_S = 15.0            # reading the session's own calls
 SCAN_BYTES = 4 << 30     # and at most this much of them
-AGAIN_S = 3.0
+AGAIN_S = 30.0           # at the cut: as long as a busy machine may take to answer, since no answer calls the move off
 SKEW_WARN, SKEW_REFUSE = 5.0, 60.0
 GB = 10 ** 9
 DISK_LEFT = 5 * GB       # what stays free there after the cargo, or a tenth of a disk smaller than 50 GB
