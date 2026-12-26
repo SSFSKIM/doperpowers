@@ -5,6 +5,7 @@ start and asked back at its end, in the open.
 A scenario: {"prompt", "then": [what the rig does once the session runs], "ready": predicate over look.look's answer,
 "loops": {name: parent}, "acts": {who: steps}, "bash": …}. `S` scales every wait, so a run can be short or long."""
 import random
+import time
 
 WORDS = ("PLUM PEAR FIG LIME MANGO GRAPE LEMON PEACH CHERRY MELON APPLE OLIVE QUINCE GUAVA PAPAYA WALNUT CASHEW ALMOND "
          "PECAN BASIL THYME SAGE CUMIN GINGER SAFFRON CLOVE NUTMEG FENNEL SORREL TARRAGON").split()
@@ -175,6 +176,22 @@ def s_asks(w, S):
                                  w["main"], agent_call("A", a), w["D"], w["E"]),
             "ready": lambda x: begun(x, "B", 2) and waits(x, "main") and waits(x, "A"),
             "loops": {"A": "main", "B": "A"}, "acts": {"B": max(4, int(20 * S))}}
+
+
+def s_due(w, S):
+    """A prompt scheduled once, for some minutes from now: with `--fault fault:a.write.offered.after:pause=200` it falls
+    due while no process of the session exists. Not on the hour or half hour, which the engine runs early."""
+    at = time.localtime((time.time() // 60 + 4) * 60)
+    if at.tm_min % 30 == 0:
+        at = time.localtime(time.mktime(at) + 60)
+    n = max(4, int(24 * S))
+    return {"prompt": HEAD + "You are the main agent. Your codeword is %s: say it in your first message. Make these "
+                             "calls:\n(1) %s\n(2) CronCreate, not recurring, cron %d %d %d %d *, prompt: Run `act once 1 "
+                             "1` and reply: done once.\nThen end your turn with: set. When D has reported, reply: "
+                             "main-finished, your codeword and its report." % (
+                                 w["main"], agent_call("D", worker("D", w["D"], n, 10)), at.tm_min, at.tm_hour, at.tm_mday, at.tm_mon),
+            "ready": lambda x: begun(x, "D", 2) and waits(x, "main"),
+            "loops": {"D": "main"}, "acts": {"D": n, "once": 1}}
 
 
 def s_dialog(w, S):
