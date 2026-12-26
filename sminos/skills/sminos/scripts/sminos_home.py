@@ -50,6 +50,8 @@ LOCK_WAIT = 20.0          # s a step waits for a delivery in flight, or for anot
 FRONTIER_WAIT = 30 * 60.0 # s B waits for its log to hold what A's held at the cut, before it delivers all the same
 KEPT = ("awaits", "late", "left", "instances", "tasks")   # what of one stay's marker the next one's still says
 RELEASED = "released"     # moves/<op>/released: the session was let go of here
+HAVE_ASKED = ".have"      # moved/.have/<project>: the hub's word of what it holds is wanted (_ask_have)
+HAVE_WAIT = 6.0           # s a check waits for that word
 CARRY = ".carry"          # moved/.carry/<session>: it may hold carried positions of its own (carrying)
 
 
@@ -444,10 +446,8 @@ def check(session, to=None, op=None):
         refuse.append("it is a member of no project")
     elif not project.hub:
         refuse.append("its project %s has no hub, so its messages are on this machine alone" % project.name)
-    elif not refuse and not op and not m.get("awaits"):
-        last = [e for k in ("joined", "state") for e in [_last_own(project, session, k)] if e is not None]
-        if not all(map(S.daemon_module()._admitted(project), last)):
-            refuse.append("the hub has not taken its latest state yet: try again in a minute")
+    elif not refuse and not op and not _bound(project, session, m.get("home", 0)):
+        refuse.append("the hub does not say yet that it knows the session as this machine's: try again in a minute")
     refuse += _unfinished(session)
     if thread is not None and project is not None:
         owners = None
@@ -464,8 +464,47 @@ def check(session, to=None, op=None):
     return {"refuse": refuse, "warn": warn, "facts": facts}
 
 
-def _last_own(project, session, kind):
-    return next((e for e in reversed(S._own_events(project, session)) if e["kind"] == kind), None)
+def _bound(project, session, home):
+    """Whether the hub holds the session as this machine's: of what it said here at this home, the last thing the hub
+    has judged was taken. Its word is fetched, since it gives it only when it is asked."""
+    said = [e for e in S._own_events(project, session) if e["kind"] in ("joined", "state")
+            and S.threads_module().home_of(e) == home]
+
+    def taken():
+        return _judged(project, [e for e in said if _judged(project, [e]) != "waiting"][-1:]) == "taken"
+    until = time.monotonic() + HAVE_WAIT
+    asked = None
+    while not taken():
+        now = time.monotonic()
+        if now >= until or not said:
+            return False
+        if asked is None or now - asked > HAVE_WAIT / 3:
+            _ask_have(project)
+            asked = now
+        time.sleep(0.1)
+        S.forget_caches()
+    return True
+
+
+def _ask_have(project):
+    """This machine's uplink asked to have the hub say what it holds of the project (Link.confirm_moves)."""
+    d = os.path.join(marker.folder(), HAVE_ASKED)
+    with contextlib.suppress(OSError):
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        with open(os.path.join(d, project.id), "w"):
+            pass
+        S.nudge_daemon(project.id)
+
+
+def have_asked():
+    """The projects a check waits to have the hub's word of, each given once."""
+    d = os.path.join(marker.folder(), HAVE_ASKED)
+    out = []
+    for pid in _listed(d):
+        with contextlib.suppress(OSError):
+            os.unlink(os.path.join(d, pid))
+            out.append(pid)
+    return out
 
 
 def _unfinished(session):

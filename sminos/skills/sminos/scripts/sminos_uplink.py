@@ -2488,8 +2488,11 @@ class Link:
             self.members_whole = True
 
     def confirm_moves(self, mono):
-        """The hub's `have` asked for (a project's `hello`) where a session's `moved` went up and is not confirmed:
-        it is sent in answer to nothing else (X1). After MOVE_ASK, then twice as long each time, up to a minute."""
+        """The hub's `have` asked for (a project's `hello`), which is sent in answer to nothing else (X1): where a
+        session's move is being checked, and where its `moved` went up and is not confirmed. That after MOVE_ASK, then twice as long each time, up to a minute."""
+        for pid in sminos.home_module().have_asked():
+            if pid in self.opened:
+                self.log_lane.send([self.logs[pid].hello(self.follows.get(pid, False))])
         left = {}
         for sid, x, _ in sminos.home_module().untaken():
             hl = self.logs.get(x["project"]) if x["project"] in self.opened else None

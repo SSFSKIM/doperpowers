@@ -897,6 +897,21 @@ class Checked(Two):
         self.at("mb")
         self.assertEqual(H.check_there(json.loads(json.dumps(got["facts"])))["refuse"], [])
 
+    def test_the_hubs_word_is_fetched_and_a_state_a_moment_old_is_no_reason(self):
+        S.lifecycle(self.p, self.sid, "state", state="busy", machine="ma")
+        self.assertEqual(self.checked()["refuse"], [], "the hub took what came before it")
+        path = os.path.join(self.p.home, S.UPLINK_STATE)
+        os.unlink(path)
+        with mock.patch.object(H, "HAVE_WAIT", 0.3):
+            self.assertEqual(["does not say yet" in x for x in self.checked()["refuse"]], [True])
+            self.assertEqual((H.have_asked(), H.have_asked()), ([self.p.id], []))
+
+        def answers(_):
+            self.assertEqual(H.have_asked(), [self.p.id])
+            self.up("ma")
+        with mock.patch.object(H.time, "sleep", answers):
+            self.assertEqual(self.checked()["refuse"], [])
+
     def test_what_refuses(self):
         def says(want, kw={}):
             got = self.checked(**kw)["refuse"]
