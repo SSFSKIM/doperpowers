@@ -106,6 +106,43 @@ describe('the spawn line', () => {
     expect(await lineOf(second.use)).toBe('∷ Spawned 1 subagent: Check the links ›')
   })
 
+  test('spawns drawn again after a resume stand on their line, though nothing of them changed', async ($, on) => {
+    // The transcript the resume reads the rows' places from (`listing` in to-human.test.ts tells its steps).
+    const list = ['a1', 'a2'].map((id) => `"type":"tool_use","id":"${id}"`).join('\n')
+    on('process.run', (_, e) => {
+      const script = e.argv[2] ?? ''
+      const stdout = script.startsWith('mktemp') ? '/tmp/places\n' : script.startsWith('tail -c') ? list.slice(Number(e.argv[5]) - 1) : ''
+      return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    on('classic.SessionStart', () => ({}))
+    await setUp($, on)
+    for (const id of ['a1', 'a2']) {
+      const row = await rows($, agent(id, `Task ${id}`))
+      await row.use.unmount()
+      await row.result.unmount()
+    }
+    await $.classic.SessionStart({ source: 'resume', transcript_path: '/t.jsonl' })
+
+    // The window draws the first alone, then the second under it.
+    const first = await rows($, agent('a1', 'Task a1'))
+    await rows($, agent('a2', 'Task a2'))
+    expect(await lineOf(first.use)).toBe('∷ Spawned 2 subagents: Task a1, Task a2 ›')
+  })
+
+  test('a row drawn late between two spawns already drawn parts their line', async ($, on) => {
+    await setUp($, on)
+    const kept = (uuid: string, block: object) =>
+      $.session.append({ door: 'response', uuid, origin: { kind: 'model', model: 'opus' }, message: { type: 'assistant', role: 'assistant', content: [block] } } as never)
+    const use = (id: string) => ({ type: 'tool_use', id, name: 'Agent', input: {} })
+    await kept('r1', use('a1'))
+    await kept('m2', { type: 'text', text: '<message>Hello.</message>' })
+    await kept('r2', use('a2'))
+    const [first, second] = [await rows($, agent('a1', 'Count the words')), await rows($, agent('a2', 'Check the links'))]
+    await message($, 'm2')
+    expect(await lineOf(first.use)).toBe('∷ Spawned 1 subagent: Count the words ›')
+    expect(await lineOf(second.use)).toBe('∷ Spawned 1 subagent: Check the links ›')
+  })
+
   test('a call still running or failed keeps the row beneath, and one the engine took into its own group takes no line with it', async ($, on) => {
     await setUp($, on)
     // Two calls of one response: rows while it streams, then the engine's group, which no hook sees.

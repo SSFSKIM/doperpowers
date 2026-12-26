@@ -1175,6 +1175,8 @@ export type View = {
    * asks for the button again (`see`).
    */
   endOf: Map<string, string>
+  /** The calls a line for a run of spawns names (spawned.tsx): a row that lands beside one can move where its run ends (`see`). */
+  spawned: Set<string>
 }
 
 export const newView = (isFolding: () => boolean): View => {
@@ -1204,6 +1206,7 @@ export const newView = (isFolding: () => boolean): View => {
     isPastWait: false,
     isFolding,
     endOf: new Map(),
+    spawned: new Set(),
   }
 }
 
@@ -1856,8 +1859,10 @@ function dropRow(view: View, id: string): boolean {
  * its run, can change what that neighbour draws (whether it opens its run and
  * draws `› working record`, whether it ends an unfolded one and draws
  * `‹ fold to report`), and the neighbour's drawing is cached as it was: the
- * rows are asked for again. So is a turn's closing line, which reads the row
- * before it, when a row lands among those already drawn while a run is open.
+ * rows are asked for again. So they are when a row lands beside a spawn
+ * (`View.spawned`), where the run its line names can grow or end; and so is a
+ * turn's closing line, which reads the row before it, when a row lands among
+ * those already drawn while a run is open.
  */
 function see($: EngineInterface, view: View, requestId: string, kind: RowKind) {
   adopt(view, requestId)
@@ -1878,10 +1883,11 @@ function see($: EngineInterface, view: View, requestId: string, kind: RowKind) {
   }
   rowOf.set(requestId, kind)
   const isAmong = known === undefined && at < order.length - 1 && view.unfolded.size > 0
+  const isBesideSpawn = known === undefined && neighbours.some((id) => id !== undefined && view.spawned.has(id))
   const start = inRun(kind) ? runStart(order, rowOf, requestId) : undefined
   const read = start === undefined ? undefined : view.endOf.get(start)
   const isEndMoved = read !== undefined && read !== runEnd(order, rowOf, start as string)
-  if (view.isFolding() && (isAmong || isEndMoved || neighbours.some((id, i) => shapeOf(view, id) !== shapes[i]))) {
+  if (view.isFolding() && (isAmong || isEndMoved || isBesideSpawn || neighbours.some((id, i) => shapeOf(view, id) !== shapes[i]))) {
     $.ui.invalidate('ui.render')
   }
 }

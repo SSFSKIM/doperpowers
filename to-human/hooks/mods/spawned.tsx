@@ -83,7 +83,8 @@ const CARD = 'userMessageBackgroundHover'
 export function registerSpawned(on: On, view: View) {
   const spawns = { subagent: new Map<string, Spawn>(), thread: new Map<string, Spawn>() }
   const known = (id: string) => spawns.subagent.get(id) ?? spawns.thread.get(id)
-  // What each call's line last read of it, so one that joins, changes or leaves a run asks its rows again.
+  // What each call's line last read of it, so one that settles beside another asks its run's rows again;
+  // a row that lands beside one does so as the view places it (`see`).
   const seen = new Map<string, string>()
   // The runs unfolded by a press, by their first call.
   const shown = new Set<string>()
@@ -98,8 +99,13 @@ export function registerSpawned(on: On, view: View) {
     if ((seen.get(id) ?? '') !== signature) {
       const kind = (spawn ?? known(id))!.kind
       seen.set(id, signature)
-      if (spawn === undefined) spawns[kind].delete(id)
-      else spawns[kind].set(id, spawn)
+      if (spawn === undefined) {
+        spawns[kind].delete(id)
+        view.spawned.delete(id)
+      } else {
+        spawns[kind].set(id, spawn)
+        view.spawned.add(id)
+      }
       const at = view.order.indexOf(id)
       const besideOne = at >= 0 && [view.order[at - 1], view.order[at + 1]].some((other) => other !== undefined && spawns[kind].has(other))
       if ((besideOne || early.has(id)) && view.isFolding()) $.ui.invalidate('ui.render')
