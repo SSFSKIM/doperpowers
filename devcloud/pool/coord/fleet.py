@@ -13,6 +13,7 @@ import urllib.parse
 
 from .. import wire
 from .grow import Option, grow
+from .plan import eligible
 from .plan_api import Machine
 
 SCHEMA = """
@@ -177,6 +178,17 @@ class Fleet:
             k = r["spec"]
             yield Machine(k["name"], self._kind_facts(k), {}, ["*"] if k["projects"] == "all" else k["projects"], kind=k["name"])
 
+    def _to_come(self, submission, now):
+        """Why a job waits that no machine there is can take, but one of a kind could."""
+        could = {m.name for m in eligible(submission, None, self._kind_places())[0]}
+        kinds = [r for r in self._run("SELECT * FROM kinds ORDER BY paused") if r["name"] in could]
+        if not kinds:
+            return None
+        if kinds[0]["paused"] > now:
+            return dict(kind="starting", machine=None, holders=[], until=kinds[0]["paused"],
+                        text=f"no machine can take it, and no {kinds[0]['name']} was to be had: {kinds[0]['error'][:200]}. Tried again")
+        return dict(kind="starting", machine=None, holders=[], until=None, text=f"no machine is there that can take it; a {kinds[0]['name']} is about to be made")
+
     def _options(self, now):
         found = []
         for r in self._run("SELECT * FROM kinds WHERE paused<=?", now):
@@ -321,7 +333,7 @@ class Fleet:
         self._power(self._machine(m["name"]), "gone")
 
     def look(self, account):
-        """The machines of an account that the cloud should be asked about now: [(name, place)]."""
+        """The machines of an account that the cloud should be asked about now: [(name, its name there, place)]."""
         with self._tx(False):
             now, found = self.clock(), []
             for m in self._run("SELECT * FROM machines WHERE json_extract(config,'$.cloud.account')=?", account):
@@ -332,7 +344,7 @@ class Fleet:
                     continue
                 every = AGAIN_S if change or what == "on" and not power.get("quiet") else 300
                 if now - power.get("looked", 0) >= every - 1:
-                    found.append((m["name"], m["config"]["cloud"]["place"]))
+                    found.append((m["name"], m["config"]["cloud"]["name"], m["config"]["cloud"]["place"]))
             return found
 
     def seen(self, name, seen, place=None):
@@ -354,8 +366,8 @@ class Fleet:
         sure = now - since >= AGAIN_S - 1
         self._power(m, looked=now, said=word, said_since=since, quiet=not down and what == "on" and not heard)
         m = self._machine(m["name"])
-        if seen and seen["power"] == "on" and seen["place"] != m["config"]["cloud"]["place"]:
-            self._config(m, place=seen["place"], spot=seen["spot"])
+        if seen and (seen["type"], seen["spot"]) != (m["config"]["cloud"].get("type"), m["config"]["cloud"].get("spot")):
+            self._config(m, type=seen["type"], spot=seen["spot"])
             m = self._machine(m["name"])
         if what in ("stopping", "deleting"):
             if down and sure and (seen is None or what == "stopping"):
@@ -408,7 +420,7 @@ class Fleet:
                 self._begin(m["name"], "stop", "it never came up", step=dict(yes=True, was="on"))
 
     def _made_here(self, m):
-        return m["name"].startswith("dcp-")
+        return m["config"]["cloud"]["name"].startswith("dcp-")
 
     def _confirmed_down(self, m, to):
         """The cloud's word that the machine is off or gone: what ran there runs no more."""
@@ -660,10 +672,10 @@ class Fleet:
             m = self._machine(name)
             c = m["config"]["cloud"]
             known = price["on"] is not None
+            if known:       # the line begun before the price was known is of that price too
+                self._run("UPDATE power_spans SET price=? WHERE machine=? AND json_extract(price,'$.on') IS NULL", encode(price), name)
             self._power(m, price=price, ask_price=self.clock() + 3600, **(
                 dict(priced=[c.get("type"), c["place"], c.get("spot")]) if known else {}))
-            if known:       # the line begun before the price was known is of that price too
-                self._run("UPDATE power_spans SET price=? WHERE machine=? AND coalesce(json_extract(price,'$.on'),'')=''", encode(price), name)
 
     def kept_path(self, job, attempt, path):
         return self.kept / f"{job}-{attempt}" / urllib.parse.quote(path, safe="")

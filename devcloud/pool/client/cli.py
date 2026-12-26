@@ -6,7 +6,7 @@ import sys
 from .common import LEFT, NO_STATUS, REFUSED, UNREACHABLE, ClientError, Left, project_of
 
 HOST_MARKER = "/etc/devcloud/boot.env"
-VERBS = ("run", "ps", "logs", "get", "cancel", "top", "machines", "ssh", "first", "add", "pool")
+VERBS = ("run", "ps", "logs", "get", "cancel", "top", "machines", "ssh", "first", "add", "remove", "up", "down", "report", "pool")
 EXITS = f"""Exit: the job's own status, and of the tool's own
   {REFUSED}  refused: nothing was submitted or changed
   {UNREACHABLE}  the coordinator did not answer
@@ -116,6 +116,7 @@ def parser():
     p.add_argument("--projects", metavar="OWNER/REPO,…|all", help="whose jobs may go there; needed the first time")
     p.add_argument("--may", metavar="start,stop,delete|nothing")
     p.add_argument("--kind", metavar="TEXT", help="what `run --on` can call machines like this one")
+    p.add_argument("--cloud", metavar="ACCOUNT:PLACE/NAME", help="where the pool can switch it, as --may allows")
     p.add_argument("--owner", metavar="TEXT")
     p.add_argument("--renew", action="store_true", help="give it a new token")
     p.add_argument("--replace", action="store_true", help="put it in the place of the machine of that name, which is gone for good")
@@ -123,13 +124,23 @@ def parser():
     p = verb("remove", "take a machine out of the pool and everything of the pool off it")
     p.add_argument("machine")
     p.add_argument("--wait", metavar="DURATION", help="for what runs there, or needs its outputs, to end")
-    p = verb("pool", "set up the coordinator and this Mac to use it, copy its record here, or say how a project's jobs run",
-             usage="devcloud pool coordinator <ssh-target> [--listen ADDRESS:PORT] | devcloud pool backup [--install]"
-                   " | devcloud pool project <owner/repo> --toml FILE|none")
-    p.add_argument("action", choices=("coordinator", "backup", "project"))
+    p = verb("up", "switch a machine on, or make one more of a kind, before work asks for it")
+    p.add_argument("machine", nargs="?")
+    p.add_argument("--kind", metavar="KIND")
+    p.add_argument("--wait", metavar="DURATION", help="until it is up")
+    shows(p)
+    p = verb("down", "switch a machine off that nothing uses, without waiting until it has been idle for long")
+    p.add_argument("machine")
+    p.add_argument("--delete", action="store_true", help="for good, with its disk; outputs of its jobs are kept elsewhere first")
+    p = verb("pool", "set up the coordinator and this Mac to use it, say which machines it may make, copy its record here, look for "
+                     "machines the record doesn't know, or say how a project's jobs run",
+             usage="devcloud pool coordinator <ssh-target> [--listen ADDRESS:PORT] | devcloud pool profile [--file FILE]"
+                   " | devcloud pool backup|sweep [--install] | devcloud pool project <owner/repo> --toml FILE|none")
+    p.add_argument("action", choices=("coordinator", "profile", "backup", "sweep", "project"))
     p.add_argument("target", metavar="ssh-target|owner/repo", nargs="?")
     p.add_argument("--toml", metavar="FILE|none", help="project: what stands in for devenv/pool.toml in checkouts without one")
-    p.add_argument("--install", action="store_true", help="backup: from now on every minute, on a Mac that is always on")
+    p.add_argument("--install", action="store_true", help="from now on by itself, on a Mac that is always on: backup every minute, sweep every ten")
+    p.add_argument("--file", help="profile, sweep: another file than pool.toml in the private profile")
     p.add_argument("--listen", metavar="ADDRESS:PORT", help="else its tailnet address, port 8733")
     return top
 
@@ -179,10 +190,14 @@ def serve(link, args, command):
         link.call("POST", "/v1/projects", {"project": args.target, "pool_toml": text})
         print(f"{args.target}: checkouts without devenv/pool.toml " + ("get nothing in its place" if text is None else "get this one"))
         return None
+    if args.verb in ("up", "down") or args.verb == "pool" and args.action == "profile":
+        from . import machines
+        return {"up": machines.up, "down": machines.down, "pool": machines.profile}[args.verb](link, args)
     if args.verb == "pool":
         from .backup import backup, install
-        backup(link)
-        return install() if args.install else None
+        from .machines import sweep
+        done = {"backup": backup, "sweep": sweep}[args.action](*([link] if args.action == "backup" else [link, args]))
+        return install(args.action) if args.install else done
     if args.verb == "add":
         from .install import add
         return add(link, args)

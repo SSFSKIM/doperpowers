@@ -13,8 +13,8 @@ import sys
 from .. import wire
 from .common import REFUSED, UNREACHABLE, ClientError, settings_path
 
-LABEL = "com.doperpowers.devcloud-pool-backup"
-INTERVAL = 60
+LABEL = "com.doperpowers.devcloud-pool-"
+INTERVAL = {"backup": 60, "sweep": 600}
 DAYS = 7
 CLONE = ".claude/plugins/marketplaces/doperpowers/devcloud"
 
@@ -63,20 +63,21 @@ def _program():
     return os.environ.get("DEVCLOUD_BIN") or str(pathlib.Path(__file__).resolve().parents[2] / "bin/devcloud")
 
 
-def install(run=subprocess.run):
+def install(what="backup", run=subprocess.run):
     if sys.platform != "darwin":
-        raise ClientError(REFUSED, "--install writes a launchd agent, for a Mac. Elsewhere run `devcloud pool backup` every minute")
-    log = str(place() / "log")
+        raise ClientError(REFUSED, f"--install writes a launchd agent, for a Mac. Elsewhere run `devcloud pool {what}` every {INTERVAL[what]} s")
+    log, label = str(place() / ("log" if what == "backup" else f"{what}.log")), LABEL + what
     agents = pathlib.Path.home() / "Library/LaunchAgents"
     agents.mkdir(parents=True, exist_ok=True)
-    path = agents / f"{LABEL}.plist"
+    path = agents / f"{label}.plist"
     path.write_bytes(plistlib.dumps({
-        "Label": LABEL, "ProgramArguments": [_program(), "pool", "backup"], "StartInterval": INTERVAL, "RunAtLoad": True,
+        "Label": label, "ProgramArguments": [_program(), "pool", what], "StartInterval": INTERVAL[what], "RunAtLoad": True,
         "EnvironmentVariables": {**{name: os.environ[name] for name in ("PATH", "HOME", "XDG_DATA_HOME") if os.environ.get(name)},
                                  "DEVCLOUD_POOL_FILE": str(settings_path())},
         "StandardOutPath": "/dev/null", "StandardErrorPath": log}))
     domain = f"gui/{os.getuid()}"
-    run(["launchctl", "bootout", f"{domain}/{LABEL}"], capture_output=True)
+    run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True)
     if run(["launchctl", "bootstrap", domain, str(path)], capture_output=True).returncode:
         raise ClientError(REFUSED, f"launchctl did not load {path}")
-    print(f"the record is copied to {place()} every minute; what fails is in {log}")
+    print(f"the record is copied to {place()} every minute; what fails is in {log}" if what == "backup" else
+          f"machines the record does not know are looked for every ten minutes; what is found is in {log}")

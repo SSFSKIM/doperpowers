@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS first_windows(project TEXT, until REAL, why TEXT, by 
 CREATE TABLE IF NOT EXISTS use_history(
  job INTEGER PRIMARY KEY, project TEXT, name TEXT, seconds REAL, machine TEXT, cores REAL, gb REAL, gpu REAL, gpu_gb REAL);
 CREATE TABLE IF NOT EXISTS decisions(made REAL, job INTEGER, decision JSON);
+CREATE INDEX IF NOT EXISTS decided ON decisions(job);
 CREATE TABLE IF NOT EXISTS samples(machine TEXT, minute INTEGER, sample JSON, PRIMARY KEY(machine, minute));
 """
 
@@ -290,6 +291,8 @@ class Store(fleet.Fleet):
             for key in ("state", "projects", "permissions", "ssh", "owner", "kind", "cloud"):
                 if key in fields:
                     cfg[key] = fields[key]
+            if cfg.get("cloud") and not all(isinstance(cfg["cloud"].get(k), str) for k in ("account", "place", "name")):
+                raise ValueError("a machine's cloud is its account, its place and its name there")
             if cfg["state"] not in ("open", "draining", *AWAY):
                 raise ValueError("invalid machine state")
             if cfg["state"] == "gone" and current and (current["waiting"] or self._one(
@@ -740,7 +743,9 @@ class Store(fleet.Fleet):
             self._run("UPDATE machines SET incarnation=?,seq=?,heard=?,facts=?,load=?,workspaces=?,waiting=0 "
                       "WHERE name=?", inc, seq, now, encode(body["facts"]), encode(body["now"]),
                       encode(body["workspaces"]), machine)
-            self._run("INSERT OR REPLACE INTO samples VALUES(?,?,?)", machine, int(now // 60), encode(body["now"]))
+            self._run("INSERT OR REPLACE INTO samples VALUES(?,?,?)", machine, int(now // 60), encode(dict(
+                body["now"], pool_gb=round(sum((a.get("use") or {}).get("gb") or 0 for a in body["attempts"] if a.get("state") == "running"), 1),
+                state=m["config"]["state"] if self._is(m) == "on" else self._is(m))))
             seen = set()
             for item in body["attempts"]:
                 job, n = item["job"], item["attempt"]
@@ -1017,6 +1022,8 @@ class Store(fleet.Fleet):
                 continue
             self._run("UPDATE jobs SET priority=? WHERE id=?", rank, j.id)
             why = d.reason
+            if why and why["kind"] in ("none-fits", "project"):
+                d.reason = why = self._to_come(row["submission"], now) or why
             if d.machine is not None:
                 m = self._one("SELECT * FROM machines WHERE name=?", d.machine)
                 why = self._block(row, j, d, m, held, now)

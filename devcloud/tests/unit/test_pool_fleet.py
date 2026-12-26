@@ -1,0 +1,388 @@
+"""A machine that comes and goes, step by step. What a lying cloud does to it is tests/pool_growth.py's."""
+
+import http.client
+import json
+import sqlite3
+import threading
+import unittest
+import urllib.parse
+
+import _path  # noqa: F401
+from pool import wire
+from pool.coord import boot
+from pool.coord.cloud import No, Seen
+from pool.coord.clouds import Clouds
+from pool.coord.server import Server
+from pool.coord.store import Store
+from test_pool_coord import Pool, attempt, ended
+
+KIND = dict(name="big", account="a", type="t", places=["here", "there"], spot=True, cores=8, gb=16, projects=["test"], idle=600, delete_after=7200)
+UP = dict(os="linux", arch="arm64", cores=8, gb=16, reserve_gb=2, disk_gb=100, serve="http://10.0.0.9:8791", gpus=[], leaves=True)
+
+
+class Cloud:
+    STOPS, BILLED_HOURLY = True, False
+
+    def __init__(self, clock):
+        self.clock, self.machines, self.asked, self.no = clock, {}, [], set()
+
+    def create(self, name, place, type, spot, disk_gb, image, labels, user_data, metadata):
+        self.asked.append(("create", place, spot))
+        if (place, spot) in self.no:
+            raise No("unavailable", f"no room in {place}")
+        self.script = user_data
+        return self.machines.setdefault(name, Seen(name, place, "on", labels, self.clock(), self.clock(), spot, type, None))
+
+    def get(self, name, place):
+        return self.machines.get(name)
+
+    def list(self, label, value):
+        return [m for m in self.machines.values() if m.labels.get(label) == value]
+
+    def start(self, name, place, metadata):
+        self.asked.append(("start", name))
+        self.machines[name].power, self.machines[name].started = "on", self.clock()
+
+    def stop(self, name, place):
+        self.asked.append(("stop", name))
+        self.machines[name].power = "off"
+
+    def delete(self, name, place):
+        self.asked.append(("delete", name))
+        self.machines.pop(name, None)
+
+    def price(self, type, place, spot, disk_gb):
+        return dict(on=.5 if spot else 1.5, off=.05, currency="USD")
+
+
+class Fleet(Pool):
+    def setUp(self):
+        super().setUp()
+        self.store.machine(dict(state="gone"), "one")
+        self.cloud = Cloud(lambda: self.now)
+        self.manage()
+
+    def open(self, name, backup=None):
+        super().open(name, backup)
+        self.store.planner = None
+        from pool.coord.plan import plan
+        self.store.planner = plan
+        self.store.url = "http://coordinator:8733"
+
+    def manage(self, **kind):
+        self.clouds = Clouds(self.store, lambda *a: self.cloud, lambda secret: "tskey-once", clock=lambda: self.now)
+        self.clouds.set(dict(ssh_keys=["ssh-ed25519 KEY"], tailnet="s", accounts=[dict(name="a", provider="p", secret="hidden")], kinds=[KIND | kind]))
+
+    def go(self, seconds=5, *attempts, **fields):
+        """Time passes in steps of five seconds; the machine there is reports, unless it is off."""
+        for _ in range(int(seconds // 5)):
+            self.now += 5
+            self.store.tick()
+            self.clouds.step("a")
+            for m in self.cloud.machines.values():
+                if m.power == "on" and self.now - m.started >= 60 and fields.get("up", True):
+                    self.report(*attempts, machine=m.name, **dict(facts=UP) | {k: v for k, v in fields.items() if k != "up"})
+            self.store.shape()
+
+    def machine(self):
+        [m] = [m for m in self.store.machines() if m["state"] != "gone"]
+        return m
+
+    def brought_up(self):
+        job = self.submit(needs=dict(cores=8, gb=8), on=None)
+        self.go(80)
+        m = self.machine()
+        self.assertEqual((m["power"]["is"], self.states(job)), ("on", ["granted"]))
+        [g] = self.wait(m["name"])["grants"]
+        return m["name"], g
+
+
+class Life(Fleet):
+    def test_a_machine_is_made_for_a_job_that_nothing_there_can_take(self):
+        job = self.submit(needs=dict(cores=8, gb=8), on=None)
+        self.assertEqual(self.store.job(job)["reason"]["kind"], "starting")
+        self.go(10)
+        m = self.machine()
+        self.assertRegex(m["name"], r"^dcp-big-\d+$")
+        self.assertEqual(self.store.job(job)["reason"]["machine"], m["name"])
+        [there] = self.cloud.machines.values()
+        self.assertEqual((there.labels["devcloud-role"], there.labels["devcloud-kind"], "devcloud" in there.labels), ("worker", "big", False))
+        self.go(30)
+        self.assertEqual(len(self.cloud.asked), 1)      # found, so it isn't asked for again
+        self.go(60)
+        self.assertEqual(self.states(job), ["granted"])
+        self.assertEqual(self.machine()["ssh"], "dev@10.0.0.9")
+
+    def test_offers_in_order_and_a_pause_when_none_is_to_be_had(self):
+        self.cloud.no = {("here", True), ("there", True)}
+        job = self.submit(needs=dict(cores=8, gb=8), on=None)
+        self.go(20)
+        self.assertEqual(self.cloud.asked, [("create", "here", True), ("create", "there", True), ("create", "here", False)])
+        self.assertEqual(self.machine()["cloud"]["spot"], False)
+        self.cloud.machines.clear()
+        self.store.cancel(job)
+        self.now += 5000
+        self.cloud.asked, self.cloud.no = [], {(p, s) for p in KIND["places"] for s in (True, False)}
+        self.go(60)
+        other = self.submit(needs=dict(cores=8, gb=8), on=None)
+        self.go(50)
+        self.assertEqual(len([a for a in self.cloud.asked if a[0] == "create"]) % 4, 0)
+        top = self.store.top()
+        self.assertIn("no room", top["kinds"][0]["error"])
+        self.assertIn("no room", self.store.job(other)["reason"]["text"])
+        asked = len(self.cloud.asked)
+        self.go(20)
+        self.assertEqual(len(self.cloud.asked), asked)
+        self.cloud.no = set()
+        self.go(600)
+        self.assertEqual(self.states(other), ["granted"])
+
+    def test_idle_asks_stops_starts_again_and_is_deleted_after_a_day_unused(self):
+        name, g = self.brought_up()
+        self.go(10, ended(g))
+        self.go(620)
+        leave = self.wait(name)["leave"]
+        self.assertEqual((leave["how"], self.machine()["power"]["is"]), ("stop", "leaving"))
+        self.go(30)
+        self.assertNotIn(("stop", name), self.cloud.asked)      # not before its runner's yes
+        self.go(5, leaving=dict(change=leave["change"], ok=True, kept_until=None))
+        self.go(40)
+        self.assertEqual((self.machine()["power"]["is"], self.cloud.machines[name].power), ("off", "off"))
+        again = self.submit(needs=dict(cores=8, gb=8), on=None)
+        self.go(100, incarnation="boot2/store")
+        self.assertIn(("start", name), self.cloud.asked)
+        self.assertEqual(self.states(again), ["granted"])
+        self.store.cancel(again)
+        self.assertEqual(self.wait(name, "boot2/store")["stop"], [[again, 1]])
+        self.go(10, dict(job=again, attempt=1, state="refused", why="stopped", log_bytes=0), incarnation="boot2/store")
+        self.go(620, incarnation="boot2/store")
+        leave = self.wait(name, "boot2/store")["leave"]
+        self.go(5, incarnation="boot2/store", leaving=dict(change=leave["change"], ok=True, kept_until=self.now + 9000))
+        self.go(8000)
+        self.assertEqual(self.machine()["power"]["is"], "off")
+        self.go(1200)
+        self.assertEqual((self.cloud.machines, [m["state"] for m in self.store.machines()]), ({}, ["gone", "gone"]))
+
+    def test_somebody_connected_or_work_from_outside_keeps_it(self):
+        name, g = self.brought_up()
+        self.go(10, ended(g))
+        load = dict(open=True, why="", busy_cores=0, pool_cores=0, free_gb=12, disk_free_gb=80, gpus=[], people=1)
+        self.go(1200, now=load)
+        self.assertEqual(self.machine()["power"]["is"], "on")
+        self.go(1200, now=load | dict(people=0, busy_cores=3))
+        self.assertEqual(self.machine()["power"]["is"], "on")
+        self.go(700, now=load | dict(people=0))
+        self.assertEqual(self.machine()["power"]["is"], "leaving")
+        leave = self.wait(name)["leave"]
+        self.go(5, leaving=dict(change=leave["change"], ok=False, why="somebody is connected"))
+        self.assertEqual(self.machine()["power"]["is"], "on")
+        self.assertNotIn("leave", self.wait(name))
+
+    def test_work_that_comes_while_it_is_asked_to_go_keeps_it(self):
+        name, g = self.brought_up()
+        self.go(10, ended(g))
+        self.go(620)
+        self.assertEqual(self.machine()["power"]["is"], "leaving")
+        job = self.submit(needs=dict(cores=8, gb=8), on=None)
+        self.go(10)
+        self.assertEqual((self.states(job), len(self.cloud.machines)), (["granted"], 1))
+        self.assertNotIn("leave", self.wait(name))
+
+    def test_a_spot_machine_taken_away_gives_its_job_to_another(self):
+        name, g = self.brought_up()
+        self.go(30, attempt(g))
+        self.cloud.machines[name].power = "off"
+        self.go(40)
+        self.assertEqual(self.store.job(g["job"])["state"], "running")      # not heard is no loss
+        self.go(40)
+        job = self.store.job(g["job"])
+        self.assertEqual((job["rerun_of_unknown_end"], job["state"]), (True, "queued"))
+        self.assertEqual(self.machine()["power"]["is"], "starting")
+        # It had finished just before: what its disk says is the job's end, and nothing runs again.
+        self.go(70, ended(g), incarnation="boot2/store")
+        job = self.store.job(g["job"])
+        self.assertEqual((job["state"], job["attempt"], job["end"]["exit"]), ("finished", 1, 0))
+
+    def test_once_and_a_continuation_are_not_run_again(self):
+        name, g = self.brought_up()
+        ws = dict(id="w1", project="test", worktree="work", commit=self.sha, job=g["job"], attempt=1, busy=False)
+        self.go(5, ended(g, workspace=dict(id="w1", fresh=True, **{"from": None})), workspaces=[ws])
+        again = self.submit(**{"in": g["job"]}, needs=dict(cores=1, gb=1), on=None)
+        [h] = self.wait(name)["grants"]
+        self.assertEqual(h["job"], again)
+        self.go(5, attempt(h), workspaces=[ws])
+        self.cloud.machines[name].power = "off"
+        self.go(80, up=False)
+        self.assertEqual(self.states(again), ["lost"])
+
+    def test_one_that_never_reports_is_deleted_and_counts_against_its_kind(self):
+        job = self.submit(needs=dict(cores=8, gb=8), on=None)
+        self.go(100, up=False)
+        name = self.machine()["name"]
+        self.store.trouble(name, "apt: no such package")
+        self.go(830, up=False)
+        self.assertIn(("delete", name), self.cloud.asked)
+        self.assertIn("no such package", self.store.top()["kinds"][0]["error"])
+        self.assertEqual(self.states(job), ["queued"])
+
+    def test_a_cloud_that_bills_by_the_hour_keeps_what_is_paid_and_deletes(self):
+        self.cloud.STOPS, self.cloud.BILLED_HOURLY = False, True
+        name, g = self.brought_up()
+        self.go(10, ended(g))
+        self.go(2400)
+        self.assertEqual(self.machine()["power"]["is"], "on")
+        self.go(900)
+        self.assertEqual(self.wait(name)["leave"]["how"], "delete")
+
+    def test_by_hand(self):
+        m = self.store.by_hand("kind", "big", dict(by="me"))
+        self.assertEqual(m["power"]["is"], "starting")
+        self.go(80)
+        with self.assertRaisesRegex(wire.WireError, "is on"):
+            self.store.by_hand("up", m["name"], {})
+        self.store.by_hand("down", m["name"], dict(how="delete"))
+        leave = self.wait(m["name"])["leave"]
+        self.go(5, leaving=dict(change=leave["change"], ok=True))
+        self.go(40)
+        self.assertEqual(self.cloud.machines, {})
+        with self.assertRaisesRegex(wire.WireError, "knows no cloud account"):
+            self.store.by_hand("down", "one", {})
+
+    def test_cost_lines(self):
+        name, g = self.brought_up()
+        self.go(10, ended(g))
+        self.go(620)
+        leave = self.wait(name)["leave"]
+        self.go(5, leaving=dict(change=leave["change"], ok=True, kept_until=None))
+        self.go(60)
+        lines = [tuple(r) for r in self.store.db.execute('SELECT "is", price, until-since FROM power_spans')]
+        self.assertEqual([(what, price["on"], price["off"]) for what, price, _ in lines], [("on", .5, .05), ("off", .5, .05)])
+        self.assertGreater(lines[0][2], 700)
+
+
+class Restored(Fleet):
+    def restore(self, copy, name="restored"):
+        profile = (self.root / "state/clouds.json").read_text()
+        self.open(name, copy)
+        (self.root / name / "clouds.json").write_text(profile)
+        self.clouds = Clouds(self.store, lambda *a: self.cloud, lambda secret: "k", clock=lambda: self.now)
+
+    def test_a_machine_made_after_the_copy_is_known_by_its_label_and_token(self):
+        copy = self.store.backup()
+        name, g = self.brought_up()
+        token = self.store.runner_token(name)
+        self.now += 10
+        self.restore(copy)
+        self.assertTrue(self.store.top()["recover"])
+        self.clouds.step("a")
+        self.assertEqual(self.store.top()["recover"], {"waiting_for": [name]})
+        self.assertEqual(self.store.authenticate(token, "runner"), name)
+        self.report(attempt(g), machine=name, facts=UP)
+        self.assertEqual((self.store.top()["recover"], self.states(g["job"])), (None, ["running"]))
+
+    def test_nothing_is_stopped_on_a_yes_from_before_the_copy(self):
+        name, g = self.brought_up()
+        self.go(10, ended(g))
+        self.go(620)
+        leave = self.wait(name)["leave"]
+        self.report(machine=name, facts=UP, leaving=dict(change=leave["change"], ok=True))
+        copy = self.store.backup()
+        self.restore(copy)
+        self.clouds.step("a")
+        self.report(machine=name, facts=UP)
+        self.clouds.step("a")
+        self.assertEqual((self.machine()["power"]["is"], [a for a in self.cloud.asked if a[0] != "create"]), ("on", []))
+
+    def test_a_record_of_the_first_release_opens(self):
+        old = self.root / "old"
+        old.mkdir()
+        with sqlite3.connect(old / "record.sqlite") as db:
+            db.execute("CREATE TABLE machines(name TEXT PRIMARY KEY, config JSON, incarnation TEXT, seq INTEGER, heard REAL, facts JSON, load JSON, "
+                       "workspaces JSON, waiting INTEGER DEFAULT 0)")
+            db.execute("CREATE TABLE jobs(id INTEGER PRIMARY KEY, key TEXT UNIQUE, submission JSON, submitted REAL, state TEXT, attempt INTEGER DEFAULT 0,"
+                       "cancelled INTEGER DEFAULT 0, ended REAL, why TEXT DEFAULT '', reason JSON, estimate JSON, missing INTEGER DEFAULT 0, "
+                       "priority INTEGER DEFAULT 0)")
+            db.execute("INSERT INTO machines(name,config) VALUES('m',?)", (json.dumps(dict(
+                name="m", state="open", projects="all", permissions={}, ssh=None, owner=None, kind=None)),))
+        store = Store(old, clock=lambda: self.now)
+        self.addCleanup(store.close)
+        self.assertEqual([m["name"] for m in store.top()["machines"]], ["m"])
+
+
+class Outputs(Fleet):
+    def setUp(self):
+        super().setUp()
+        self.server = Server(("127.0.0.1", 0), self.store, self.clouds)
+        self.store.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, kwargs=dict(poll_interval=.01), daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def ask(self, method, path, body=None, token="", **headers):
+        c = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
+        self.addCleanup(c.close)
+        c.request(method, path, body, {"Authorization": f"Bearer {token}", "X-Devcloud-Wire": "1", **headers})
+        answer = c.getresponse()
+        return answer.status, answer.headers, answer.read()
+
+    def sent(self):
+        name, g = self.brought_up()
+        end = ended(g, outputs=["build/a b", "tree"])
+        self.go(10, end)
+        token = self.store.runner_token(name)
+        put = f"/v1/runner/output?job={g['job']}&attempt=1&path={{}}&mode=755&tar={{}}&until={self.now + 9000}"
+        self.assertEqual(self.ask("POST", put.format("build/a%20b", 0), b"x" * 3_000_000, token)[0], 200)
+        return name, g, token, end
+
+    def off(self, name, end):
+        self.cloud.machines[name].power = "off"
+        self.go(80, end)
+        self.assertEqual(self.machine()["power"]["is"], "off")
+
+    def test_an_output_of_a_machine_that_is_off_comes_from_the_coordinator(self):
+        name, g, token, end = self.sent()
+        self.assertTrue(self.store.ticket(g["job"], "build/a b")["url"].startswith("http://10.0.0.9"))
+        self.off(name, end)
+        ticket = self.store.ticket(g["job"], "build/a b")
+        parts = urllib.parse.urlsplit(ticket["url"])
+        status, headers, data = self.ask("GET", parts.path, **{"X-Ticket": ticket["ticket"]})
+        self.assertEqual((status, headers["X-Mode"], len(data)), (200, "755", 3_000_000))
+        self.assertEqual(self.ask("GET", parts.path, **{"X-Ticket": "1.2"})[0], 403)
+        self.assertEqual(self.ask("GET", parts.path.replace("a%20b", "..%2F..%2Frecord.sqlite"), **{"X-Ticket": ticket["ticket"]})[0], 403)
+        # a consumer takes it from there too, so it waits for no machine but its own
+        later = self.submit(after=[dict(job=g["job"], path="build/a b")], needs=dict(cores=1, gb=1), on=None)
+        self.assertNotEqual(self.store.job(later)["reason"]["kind"], "input")
+
+    def test_one_that_only_the_stopped_machine_has_starts_it(self):
+        name, g, token, end = self.sent()
+        self.off(name, end)
+        self.assertEqual(self.store.ticket(g["job"], "tree"), "starting")
+        self.go(80, end, incarnation="boot2/store")
+        self.assertEqual(self.store.ticket(g["job"], "tree")["machine"], name)
+
+    def test_what_the_profile_holds_back(self):
+        client = self.store.token("client", "mac")
+        status, _, data = self.ask("GET", "/v1/top", token=client)
+        self.assertEqual((status, b"hidden" in data), (200, False))
+        self.assertNotIn(b"hidden", self.store.backup())
+        self.assertEqual((self.root / "state/clouds.json").stat().st_mode & 0o777, 0o600)
+
+    def test_a_new_machine_gets_its_program(self):
+        name, *_ = self.sent()
+        status, _, data = self.ask("GET", "/v1/runner/app", token=self.store.runner_token(name))
+        self.assertEqual((status, data[:2]), (200, b"\x1f\x8b"))
+
+
+class Boot(unittest.TestCase):
+    def test_the_script_is_a_shell_script_that_keeps_its_secrets_out_of_its_log(self):
+        import subprocess
+        text = boot.script("dcp-big-7", "http://c:1", "TOKEN'x", ["ssh-ed25519 K"], dict(setup="#!/bin/sh\necho hi\n"), "tskey-1")
+        self.assertEqual(subprocess.run(["bash", "-n"], input=text, text=True, capture_output=True).stderr, "")
+        loud = False
+        for line in text.splitlines():
+            loud = {"set -x": True, "set +x": False, "set -xeuo pipefail": True, "  set +x": loud}.get(line, loud)
+            self.assertFalse(loud and ("TOKEN" in line or "tskey-1" in line), line)
+
+
+if __name__ == "__main__":
+    unittest.main()

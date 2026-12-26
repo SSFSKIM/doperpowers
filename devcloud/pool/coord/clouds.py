@@ -44,6 +44,7 @@ class Clouds:
         for a in body["accounts"]:
             self.open(a["provider"], a["secret"], a.get("vars") or {}, self.store.path / "clouds" / a["name"])
         wire.write_durably(self.path, {k: body[k] for k in ("ssh_keys", "tailnet", "accounts")})
+        self.path.chmod(0o600)
         self.store.profile(body["kinds"])
         self.load()
         self.wake.set()
@@ -56,9 +57,9 @@ class Clouds:
         cloud = self.open_accounts[account]
         for change, m in self.store.due(account):
             self.carry_out(cloud, change, m)
-        for name, place in self.store.look(account):
+        for name, there, place in self.store.look(account):
             try:
-                seen = cloud.get(name, place)
+                seen = cloud.get(there, place)
             except Exception as error:
                 self.unclear(account, f"asked about {name}", error)
                 continue
@@ -83,7 +84,8 @@ class Clouds:
         return dict(found or dict(on=None, off=None, currency=None), stops=cloud.STOPS, hourly=cloud.BILLED_HOURLY)
 
     def carry_out(self, cloud, change, m):
-        c, name = m["config"]["cloud"], m["name"]
+        c = m["config"]["cloud"]
+        name = c["name"]
         what = change["what"]
         try:
             if what in ("stop", "delete"):
@@ -108,7 +110,7 @@ class Clouds:
             if not spec:
                 return self.store.answered(change, refused="the profile no longer has this kind")
             labels = {POOL: self.store.pool, "devcloud-role": "worker", KIND: c["kind"], CHANGE: str(change["id"])}
-            script = boot.script(name, self.store.url, self.store.runner_token(name), self.profile.get("ssh_keys") or [], spec, join["devcloud-join"])
+            script = boot.script(name, self.store.url, self.store.runner_token(m["name"]), self.profile.get("ssh_keys") or [], spec, join["devcloud-join"])
             seen = cloud.create(name, place, spec["type"], spot, spec.get("disk_gb"), spec.get("image"), labels, script, join)
             self.store.answered(change, dataclasses.asdict(seen))
         except No as error:
