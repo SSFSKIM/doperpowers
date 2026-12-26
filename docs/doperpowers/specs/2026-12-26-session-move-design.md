@@ -208,7 +208,7 @@ in the writer stream its `state` events go to; the endpoint adds audience, `poli
   Should it refuse all the same, the session stays at B and works; A keeps its member row and its right to try again, and the owner is told that other machines show the old place.
 
 [binding] What sminos keeps of the session (thread or seat record, session record, sheet, names, bridge marks, channel positions,
-join override) lives at its home alone: it leaves A in the step that fences it and is in place at B before the process starts.
+join override) lives at its home alone: from the stop A holds it still, it is in place at B before the process starts there, and it is set aside at A with the commit.
 
 [binding] The human's tasks stay on the board where they were assigned, which is that machine's store, and that board follows its asker: a response given during or after a move is owed until it has reached the
 session, or the subagent that asked, at its home, through the log; the task keeps the thread from expiring as before. The notice names the open tasks and how to read them.
@@ -290,7 +290,7 @@ A move that starts has passed the check. What the check could only warn of is in
    stay answerable: A's endpoint hands a reply to A's sminos, which passes it on (D7).
 
 **X2 (M2 owns; M5 consumes).** The home's sminos state as one bundle: `hold`, `export` (after the stop, landings reconciled), `install` (at B, before the
-process), `retake` (at A after a failed move), `fence`. Each idempotent by `op`.
+process), `retake` (at A after an undone move), `transfer` (the `moved` event, the member row, what is set aside), and the marker of D8. Each idempotent by `op`.
 
 **X3 (M4 owns; M5 consumes).** Bridge operations on a running session: come to rest (answers at once, is polled, a lease), let go, and the list of its loops with id, parent, type, depth, state, what each
 waits for, last row, calls held or cut, commands and monitors each owns. A file the plugin reads before anything can run: the gate for this session, the list to revive, each loop's notice. Operations on a gated
