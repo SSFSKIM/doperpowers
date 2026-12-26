@@ -68,6 +68,9 @@ MORE = {
     "something stays unread": ({"unread": True}, None, "undone"),
     "its last row reaches the disk only once it goes on": ({"unwritten": 1}, None, "done"),
     "its last row never reaches the disk": ({"unwritten": 9}, None, "undone"),
+    "it moves once more before the stop": ({"moves_on": 1}, None, "done"),
+    "it moves whenever it is to be stopped": ({"moves_on": True}, None, "undone"),
+    "the stop is refused twice": ({"stop": 1, "seal_over": 1}, None, "done"),
     "the word is late and the log brings it": ({}, ("committed", 1.6), "done"),
     "B fails once after the commit": ({"later": {"start": 1}}, ("committed", 1.2), "done"),
     # B gives the process up at 0.6 s without a word, and what it opens at last is another one.
