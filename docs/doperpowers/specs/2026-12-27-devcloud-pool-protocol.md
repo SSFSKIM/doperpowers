@@ -266,7 +266,7 @@ The coordinator keeps accounts with their secrets in `clouds.json` (0600, beside
     projects = ["owner/repo"] | "all"; idle = "15m"; delete_after = "1d"; most = <optional number>; price = <optional, per hour>
 
 `POST /v1/profile {"ssh_keys", "tailnet": <secret>, "accounts": [{"name", "provider", "secret", "vars"}], "kinds": [Kind]}` replaces the whole. A machine whose
-kind is no longer there works on and goes when idle.
+kind is no longer there works on and goes when idle. An account with machines left can't be dropped.
 
 ## A cloud, as the coordinator uses it
 
@@ -278,7 +278,7 @@ kind is no longer there works on and goes when idle.
     cloud.price(type, place, spot, disk_gb) -> {"on", "off", "currency"} per hour | None      off: what it costs while stopped
     cloud.STOPS, cloud.BILLED_HOURLY      whether a stopped machine costs less; whether a started hour is paid in full
 
-    Seen {"name", "place", "power": "starting"|"on"|"stopping"|"off", "labels", "made": <unix>, "started": <unix or None>, "spot", "type", "address"}
+    Seen {"name", "place", "power": "starting"|"on"|"stopping"|"off"|"suspended", "labels", "made": <unix>, "started": <unix or None>, "spot", "type", "address"}
 
 - `No(kind, text)`, with kind `quota`, `unavailable`, `limit` or `invalid`, says that the cloud has refused and nothing of the request will happen. Every other
   exception, `NotKnown` above all, means *not known*, a refusal to read included. A create is `No` only when the cloud says it failed.
@@ -309,7 +309,7 @@ is committed before the first request, a machine has at most one open, and it st
   (place, Spot or not) are tried in order, the next only after a `No`. Anything unclear repeats the *same* request. While it is open its capacity is in the plan as
   a machine that is ready at `made` plus the time the kind took before.
 - **Never up.** A machine that has not reported 15 minutes after it was made, or three times the usual time if that is more, has failed: it never had a grant, so it is deleted (one the pool made)
-  or left alone, and the kind counts a failure.
+  or left alone, and the kind counts a failure. Such a change is marked `unheard` and is dropped if a report arrives before the cloud is asked.
 - **Failures.** After the n-th in a row a kind, or a stopped machine, is not tried for 2^n minutes, an hour at most. A success clears it.
 - **Leaving.** `wait` carries `"leave": {"change": <id>, "how": "stop"|"delete"}` to a runner whose facts say `"leaves": true`. The runner answers in its reports with
   `"leaving": {"change": <id>, "ok": true, "kept_until": <unix or null>}` or `{"change", "ok": false, "why"}`; null while it is busy with it. It says yes only when it has no attempt that is not over, nothing the
@@ -318,15 +318,21 @@ is committed before the first request, a machine has at most one open, and it st
 - **Idle.** On, open or draining, heard, no job open there, no queued job that needs its workspace or an output there, nobody connected, less than half a
   processor used from outside the pool, for the kind's `idle` since the last time one of these was not so. Where the cloud bills by the started hour, a machine goes only in the last five minutes of
   one, since it costs nothing until then. A cloud where a stopped machine costs the same deletes instead of stopping.
-- An `off` machine is deleted after `delete_after`, if the pool may, and `kept_until` has passed.
+- **Deleting a disk.** A disk may hold what nobody else has: an end not told, an output still in its days. So it is deleted only on its runner's word, the yes to a
+  `leave`, kept as `power.consent {kept_until}` until the machine is on again or the record is restored. An `off` machine unused for `delete_after`, counted from its last work (`power.worked`), is deleted if
+  the pool may, it has that consent and `kept_until` has passed. One that went off without it is started "to hand over what is on its disk" (which counts as no work) and asked. By hand,
+  `down --delete --force` skips the consent.
 
-**A confirmed loss**: the machine has not been heard for 45 s and the cloud has said twice, 15 s apart, that it is off or not there; or a full report with another boot id does not carry the attempt on. Each
-open attempt there gets state `lost`, and the job goes back to `queued` with `reruns` one higher and `rerun_of_unknown_end` true, or is over, as `cancelled` or `lost`, with `--once`, after a cancel, with `in`, or after three reruns.
+**A confirmed loss**: the machine has not been heard for 45 s and the cloud has said twice, 15 s apart, that it is off or not there; or a full report with another boot id does not carry the attempt on. A suspended machine is
+not off: its jobs may go on. Each open attempt there gets state `lost`, and the job goes back to `queued` with `reruns` one higher and `rerun_of_unknown_end` true, or is over, as `cancelled` or `lost`, with `--once`, after a cancel, with `in`, or after three reruns.
 If the machine comes back while the job still waits and reports a real end, that is the job's end. If it reports a running attempt whose job has moved on, `wait` stops it by name.
 `interrupted` under the same boot id is no loss of the machine: the job ends as `lost`.
+A job that ran twice has one log: `jobs.before` lists `[attempt, bytes, why it ended]`, what those printed comes first, and `X-End.log_bytes` is the total.
 
 **Recovery** also waits until every account has listed its machines once. A machine with this pool's labels that the record lacks is entered from its labels and has to report. One that is off, and was started since
 the copy or may have been, counts as a missing report.
+Until it is over nothing about a machine is decided by time, only by its report or by the cloud's word, twice, that it is down. Open stops and deletes of before the copy are dropped with every consent. A machine
+the record calls `gone` and a listing shows is deleted again only if it had agreed to go; otherwise it is taken up.
 
 ## Outputs that outlive their machine
 
@@ -350,7 +356,7 @@ A unit at every boot joins the tailnet again when the node is forgotten, with th
 |---|---|
 | `POST /v1/machines/<name>/up` | starts a stopped machine that may be started: the `Machine` |
 | `POST /v1/kinds/<name>/up` | one more of that kind, whatever waits: the `Machine` |
-| `POST /v1/machines/<name>/down` `{"how": "stop"\|"delete"}` | lets it go when it can, without waiting for `idle` |
+| `POST /v1/machines/<name>/down` `{"how": "stop"\|"delete"}` | lets it go when it can, without waiting for `idle`; `"force": true` deletes one that is off with what is on its disk |
 | `GET /v1/report?from=<unix>&to=<unix>` | below |
 
 `Machine` gains `cloud`, `power` and `price`; `top` gains `kinds`: `[{"name", "projects", "paused_until", "error"}]` and `changes`: the open ones and the last ten.
