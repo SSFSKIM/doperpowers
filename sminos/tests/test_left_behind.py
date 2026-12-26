@@ -248,6 +248,14 @@ class Restarted(Moved):
         self.assertNotIn(going, text)
         self.assertNotIn(told, text)
 
+    def test_what_was_told_of_it_before_the_restart_hides_nothing(self):
+        parent = self.agent(1, [Rows.reply(self.at - 200)], finished=True)
+        again = self.working(2, parentAgentId=parent)
+        self.main(self.old, [{"type": "queue-operation", "operation": "enqueue", "timestamp": ts(self.at - 900),
+                              "content": "<task-notification>\n<task-id>%s</task-id>" % again}])
+        self.restart()
+        self.assertIn(again, self.said())
+
     def test_it_is_said_at_one_restart_and_not_the_next(self):
         parent = self.agent(1, [Rows.reply(self.at - 200)], finished=True)
         self.working(2, parentAgentId=parent)
@@ -343,6 +351,20 @@ class Link(Moved):
         linked, why = self.link(a)
         self.assertFalse(linked)
         self.assertIn(twin[:8], why)
+
+    def test_nothing_is_linked_while_a_sessions_record_cannot_be_read(self):
+        a = self.working(1)
+        self.move()
+        torn = os.path.join(os.environ["HOME"], ".claude", "sessions", "999999.json")
+        os.makedirs(os.path.dirname(torn), exist_ok=True)
+        with open(torn, "w") as f:
+            f.write('{"pid": 1, "sess')
+        linked, why = self.link(a)
+        self.assertFalse(linked)
+        self.assertIn("send the message again", why)
+        self.assertIn(a, self.notice(), "it is still told of")
+        os.unlink(torn)
+        self.assertTrue(self.link(a)[0])
 
     def test_two_sessions_moved_from_one_never_both_keep_a_link(self):
         a, twin = self.agent(1, [Rows.call(self.at - 90, "t1", "Bash"), Rows.prompt(self.at - 1, "[Request interrupted by user]")]), \

@@ -160,11 +160,6 @@ def _finished(meta):
     return meta.get("finished") is True and not meta.get("revivedAt")
 
 
-def _stopped(loop, agent, since, until):
-    """Whether the loop whose transcript is `loop` stopped the subagent (TaskStop) in that time."""
-    return any(at is not None and since <= at <= until for at in A.LoopStops(loop).reach(since).stops.get(agent, ()))
-
-
 def _interrupted(row, msg):
     content = msg.get("content")
     texts = [content] if isinstance(content, str) else \
@@ -172,40 +167,57 @@ def _interrupted(row, msg):
     return row.get("type") == "user" and any(isinstance(t, str) and t.startswith(INTERRUPTED) for t in texts)
 
 
-def _process_since(transcript, end, since, until):
-    """Whether another process took the session up between `since` and `until`, by the rows before the offset `end`."""
-    mm = A._open_map(transcript)
-    if mm is None:
-        return False
-    try:
-        start = A.offset_since(mm, since - A.EVIDENCE_MARGIN)
-        for span in A._lines_holding(mm, SESSION_START, start, end):
-            row = A._row(mm, span) or {}
-            hook = row.get("attachment") if isinstance(row.get("attachment"), dict) else {}
-            at = A._epoch(row.get("timestamp"))
-            if hook.get("hookEvent") == "SessionStart" and hook.get("hookName") != "SessionStart:compact" \
-                    and at is not None and since < at < until:
-                return True
-        for s, _ in A._lines_holding(mm, ENDED_PROCESS, start, end):
-            if mm[s:s + len(ENDED_PROCESS)] == ENDED_PROCESS:
+class Before:
+    """What the loops' transcripts of a session say up to a move or a restart at `moved`, each read once for every
+    subagent asked about: `offset` is where the main one's rows from before it end."""
+
+    def __init__(self, transcript, moved, offset):
+        self.transcript, self.moved, self.offset = transcript, moved, offset
+        self._stops, self._processes = {}, None
+
+    def stopped(self, loop, agent, since):
+        """Whether the loop whose transcript is `loop` stopped the subagent (TaskStop) after `since`."""
+        stops = self._stops.setdefault(loop, A.LoopStops(loop)).reach(since).stops
+        return any(at is not None and since <= at <= self.moved for at in stops.get(agent, ()))
+
+    def process_since(self, since, until):
+        """Whether another process took the session up between the two times (no further back than SILENT_SECONDS)."""
+        if self._processes is None:
+            self._processes = list(self._read_processes())
+        return any(since < at < until for at in self._processes)
+
+    def _read_processes(self):
+        mm = A._open_map(self.transcript)
+        if mm is None:
+            return
+        try:
+            start = A.offset_since(mm, self.moved - SILENT_SECONDS - A.EVIDENCE_MARGIN)
+            for span in A._lines_holding(mm, SESSION_START, start, self.offset):
+                row = A._row(mm, span) or {}
+                hook = row.get("attachment") if isinstance(row.get("attachment"), dict) else {}
+                at = A._epoch(row.get("timestamp"))
+                if hook.get("hookEvent") == "SessionStart" and hook.get("hookName") != "SessionStart:compact" \
+                        and at is not None:
+                    yield at
+            for s, _ in A._lines_holding(mm, ENDED_PROCESS, start, self.offset):
+                if mm[s:s + len(ENDED_PROCESS)] != ENDED_PROCESS:
+                    continue
                 at, nxt = None, mm.find(b"\n", s) + 1      # it was written before the first row after it with a time
-                while at is None and 0 < nxt < end:
+                while at is None and 0 < nxt < self.offset:
                     eol = mm.find(b"\n", nxt)
                     at = A._epoch((S._record(mm[nxt:eol]) or {}).get("timestamp"))
                     nxt = eol + 1
-                if at is not None and since < at < until:
-                    return True
-        return False
-    finally:
-        mm.close()
+                if at is not None:
+                    yield at
+        finally:
+            mm.close()
 
 
-def at_work(transcript, move, agent, restart=False):
-    """The meta of a subagent that was at work when the session of `transcript` moved, else None. With `restart`,
-    `move` is when the process that runs it now took it up (and the offset its transcript is read to): an
-    interruption is then no sign of work, since how long before that the old process ended is not known."""
-    moved, offset = move
-    folder = _folder(transcript)
+def at_work(before, agent, restart=False):
+    """The meta of a subagent that was at work when the session moved, else None. With `restart`, the time is when
+    the process that runs it now took it up: an interruption is then no sign of work, since how long before that the
+    old process ended is not known."""
+    moved, folder = before.moved, _folder(before.transcript)
     meta = _meta(folder, agent)
     if meta is None or _finished(meta) or meta.get("stoppedByUser") is True:
         return None
@@ -217,9 +229,10 @@ def at_work(transcript, move, agent, restart=False):
     cut = _interrupted(row, msg)
     if A._closes(row, msg) or at < moved - SILENT_SECONDS or cut and (restart or at < moved - MOVE_SECONDS):
         return None
-    if _stopped(_loop(transcript, meta), agent, at - (STOP_SECONDS if cut else 0), moved):
+    if before.stopped(_loop(before.transcript, meta), agent, at - (STOP_SECONDS if cut else 0)) \
+            or before.process_since(at, moved - grace):
         return None
-    return None if _process_since(transcript, offset, at, moved - grace) else meta
+    return meta
 
 
 def _parent(meta):
@@ -242,35 +255,59 @@ def _agents(folder):
 def cut_off(transcript, since):
     """[(agent id, meta)] of the subagents the process that took the session of `transcript` up at `since` neither
     started again nor told of."""
-    folder = _folder(transcript)
-    move = since, os.path.getsize(transcript)
-    working = {a: m for a in _agents(folder) if (m := at_work(transcript, move, a, restart=True)) is not None}
-    lost = {a: m for a, m in working.items() if _parent(m) and _parent(m) not in working}
-    while more := {a: m for a, m in working.items() if a not in lost and _parent(m) in lost}:
-        lost.update(more)
-    mm = A._open_map(transcript) if lost else None
+    folder, before = _folder(transcript), Before(transcript, since, os.path.getsize(transcript))
+    working = {}
+
+    def left(agent, seen=()):
+        """Its meta where it was at work and the engine speaks for no loop above it: its parent was not at work, or is
+        itself left."""
+        if agent not in working:
+            working[agent] = at_work(before, agent, restart=True)
+        meta = working[agent]
+        parent = _parent(meta) if meta else ""
+        if not parent or agent in seen:
+            return None
+        if parent not in working:
+            working[parent] = at_work(before, parent, restart=True)
+        return meta if working[parent] is None or left(parent, (*seen, agent)) else None
+    # Only a subagent's own subagents can be left: none other's transcript is opened, but as such a one's parent.
+    lost = [(a, m) for a in _agents(folder) if _parent(_meta(folder, a) or {}) and (m := left(a))]
+    return [(a, m) for a, m in lost if (_last_row(_file(folder, a)) or (0, 0, 0))[2] <= since
+            and not _told(transcript, a, since)]
+
+
+def _told(transcript, agent, since):
+    """Whether the engine queued a notification of the subagent since then."""
+    mm = A._open_map(transcript)
     if mm is None:
-        return []
+        return False
     try:
-        start = A.offset_since(mm, since)
-        return [(a, m) for a, m in sorted(lost.items()) if mm.find(b"<task-id>%s</task-id>" % a.encode(), start) < 0
-                and (_last_row(_file(folder, a)) or (0, 0, 0))[2] <= since]
+        for span in A._lines_holding(mm, b"<task-id>%s</task-id>" % agent.encode(), A.offset_since(mm, since)):
+            row = S._record(mm[span[0]:span[1]]) or {}
+            if A.jobs.queued_notice(row) is not None and (A._epoch(row.get("timestamp")) or 0) >= since:
+                return True
+        return False
     finally:
         mm.close()
 
 
 def left_behind(session, own, transcript, move):
     """[(agent id, meta)] of the subagents at work at the move that `own`, the moved session's folder, does not hold."""
-    folder = _folder(transcript)
+    folder, before = _folder(transcript), Before(transcript, *move)
     return [(agent, meta) for agent in _agents(folder) if not os.path.lexists(_file(own, agent))
-            and (meta := at_work(transcript, move, agent)) is not None
-            and not busy(session, os.path.realpath(_file(folder, agent)), agent)]
+            and (meta := at_work(before, agent)) is not None
+            and busy(session, os.path.realpath(_file(folder, agent)), agent) in ("", UNREAD)]
+
+
+UNREAD = "?"
 
 
 def busy(session, source, agent):
-    """The id of another running session where the subagent whose transcript is `source` may be at work, or "". A
-    session whose conversation left it runs none, unless it wrote the transcript since."""
+    """The id of another running session where the subagent whose transcript is `source` may be at work, or "";
+    UNREAD where a session's record could not be read, so that it may be one. A session whose conversation left it
+    runs none, unless it wrote the transcript since."""
     with S.fresh_records():
+        unread = S._PEERS_UNREAD       # the read just made's: a record being replaced, mostly
         for rec in S.peer_records():
             sid = rec.get("sessionId")
             if not isinstance(sid, str) or sid == session or not S.UUID_RE.fullmatch(sid) or not S.peer_running(rec):
@@ -289,7 +326,7 @@ def busy(session, source, agent):
                                 or last and (A._closes(*last[:2]) or _interrupted(*last[:2]))):
                 continue
             return sid
-    return ""
+    return UNREAD if unread else ""
 
 
 def _source(session, agent):
@@ -336,6 +373,8 @@ def link(session, agent):
             return True, ""
         for path in (here, details) if made else (here,):
             os.unlink(path)
+    if other == UNREAD:
+        return False, "whether another running session has it at work could not be read just now: send the message again"
     return False, "its transcript is in session %s, which is running and may have it at work" % other[:8]
 
 
@@ -400,9 +439,11 @@ def notice(payload):
     move = _move(old, session) if old else None
     if move is None:
         return ""
-    end = time.monotonic() + SETTLE_SECONDS
-    while (lost := left_behind(session, _folder(transcript), old, move)) and time.monotonic() < end:
+    own, end = _folder(transcript), time.monotonic() + SETTLE_SECONDS
+    lost = left_behind(session, own, old, move)
+    while lost and time.monotonic() < end:
         time.sleep(0.5)
+        lost = [(a, m) for a, m in lost if not os.path.lexists(_file(own, a))]
     return notice_text(" was moved to the background from %s" % os.path.basename(old)[:8], "carried over",
                        _folder(old), lost) if lost else ""
 
