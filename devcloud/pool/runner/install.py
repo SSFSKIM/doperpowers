@@ -79,7 +79,11 @@ def install(config_path):
         if done.returncode:
             notes.append(f"processors are not shared by weight here, which needs root to write {path}")
     wanted = units(config_path)
-    WHERE.mkdir(parents=True, exist_ok=True)
+    try:
+        WHERE.mkdir(parents=True, exist_ok=True)
+    except PermissionError:           # a ~/.config that whoever set the machine up made as root
+        if tell(["sudo", "-n", "install", "-d", "-o", user, str(WHERE.parent), str(WHERE)]).returncode:
+            return 1, f"{WHERE} cannot be made, since a directory above it is not {user}'s: change its owner there"
     for name in wanted:
         (WHERE / name).write_text(wanted[name])
     remove({RUNNER, LOCK} - set(wanted), config_path)
