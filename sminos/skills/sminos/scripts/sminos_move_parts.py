@@ -125,9 +125,32 @@ class gate(metaclass=_Part):
 
     @staticmethod
     def write(session, op, plan):
-        plan = {**plan, "rest": gate._not_sminos(plan["rest"])}
+        plan = {**plan, "rest": gate._not_sminos(plan["rest"]), "main": [*(plan.get("main") or ()), *gate._unanswered(session)]}
         reach = plan.get("reach") or (["/bin/bash", "-c"] if plan.get("undone") else None)
         return _module("sminos_move_gate").write(session, op, {**plan, "undone": bool(plan.get("undone")), "reach": reach})
+
+    @staticmethod
+    def _unanswered(session):
+        """What main is told where the last thing in its conversation is a message it had only begun to read: the engine,
+        loading that, answers it in the model's name ("No response requested."), and "go on" alone would let it lie."""
+        A, _response = _module("sminos_subagents"), _module("sminos_move_gate")._response
+        mm = A._open_map(_S().transcript_now(session) or "")
+        if mm is None:
+            return []
+        with contextlib.closing(mm):
+            for row, _ in A._rows_back(mm):
+                if _response(row):
+                    return []
+                said = (A._message(row) or {}).get("content") if row.get("type") == "user" and not row.get("isMeta") else None
+                if isinstance(said, list):
+                    if any(b.get("type") == "tool_result" for b in said if isinstance(b, dict)):
+                        return []
+                    said = " ".join(b.get("text") or "" for b in said if isinstance(b, dict))
+                if said:
+                    return ["The last message above (\u201c%s\u201d) came as the session was being moved, and you have not acted "
+                            "on it yet: a \u201cNo response requested.\u201d under it is the engine's word, not yours. Do so now."
+                            % (" ".join(said.split())[:120])]
+        return []
 
     @staticmethod
     def _not_sminos(rest):

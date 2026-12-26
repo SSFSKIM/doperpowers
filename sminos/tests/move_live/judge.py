@@ -109,6 +109,8 @@ class Case:
                 key = "%s:%d" % (who, i)
                 if not r:
                     never.append(i)
+                elif key in self.cut and [bool(x["ended"]) for x in sorted(r, key=lambda x: x["begun"])] == [False, True]:
+                    whole.append(max(r, key=lambda x: x["begun"]))      # told that it was cut, and made again: its own choice
                 elif len(r) > 1:
                     why.append("%s ran %d times (%s)" % (key, len(r), ", ".join(x["host"] + ("" if x["ended"] else ", cut")
                                                                               for x in sorted(r, key=lambda x: x["begun"]))))
@@ -130,6 +132,8 @@ class Case:
             if name == "main" and self.d["scenario"] in ("asks", "dialog"):
                 mark = "answered"
             said = [t for t in self.said_by(loop) if mark in t]
+            if not said and parent is None and word:     # the last thing it said, in other words than its script's
+                said = [t for t in self.said_by(loop)[-1:] if word in t]
             if not said:
                 why.append("%s never said it finished" % name)
             elif mark != "answered" and word not in " ".join(said):

@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -179,6 +180,26 @@ class Unread(unittest.TestCase):
                                        "loops": [{"id": "a", "unread": [{"text": frame}, {"text": "a report"}]}, {"id": "main"}]})
         self.assertEqual([c["text"] for c in rest["caught"]], [typed, quoted])
         self.assertEqual((rest["unread"], [x["unread"] for x in rest["loops"]]), ([], [[{"text": "a report"}], []]))
+
+
+    def test_a_message_the_move_caught_unanswered_is_named(self):
+        def user(text, **more):
+            return {"type": "user", "uuid": "u", "message": {"role": "user", "content": text}, **more}
+
+        def model(name="haiku"):
+            return {"type": "assistant", "uuid": "a", "message": {"role": "assistant", "model": name, "content": []}}
+        result = user([{"type": "tool_result", "tool_use_id": "t", "content": "done"}])
+        with tempfile.NamedTemporaryFile("w+", suffix=".jsonl") as f, \
+                mock.patch.object(sminos, "transcript_now", lambda sid: f.name):
+            for rows, told in (([model(), user("Paint it\nred")], "Paint it red"), ([model(), user("Paint it red"), model()], None),
+                               ([user("Paint it red"), model(), result], None),
+                               ([user([{"type": "text", "text": "Paint it red"}]), user("a note", isMeta=True), model("<synthetic>")], "Paint it red")):
+                f.seek(0)
+                f.truncate()
+                f.write("".join(json.dumps(r) + "\n" for r in rows))
+                f.flush()
+                said = " ".join(parts.gate._unanswered("s"))
+                self.assertEqual("\u201c%s\u201d" % told in said if told else said == "", True, (rows, said))
 
 
 class Changed(Machine):
