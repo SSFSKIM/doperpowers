@@ -461,10 +461,6 @@ function explainBareName(msg: string, raw: string): string {
 
 type LocalSend = { to: string; message: string; agentId?: string }
 
-/** MessageAgent's own SendMessage calls under way, which the hook on that tool tells from a model's. */
-const ownSends = new Set<string>()
-const sendKey = ({ to, message, agentId }: LocalSend) => JSON.stringify([agentId ?? null, to, message])
-
 /** Whether a SendMessage's local recipient is at work: a message to it wakes nothing. */
 async function isAtWork($: EngineInterface, to: string): Promise<boolean> {
   const base = to.replace(/\s+\[[a-z0-9]+\]$/i, '').trim()
@@ -475,15 +471,11 @@ async function isAtWork($: EngineInterface, to: string): Promise<boolean> {
 
 /** One local delivery through the engine's SendMessage: its answer, and `failure`, what it said when nothing was delivered. */
 async function sendLocal($: EngineInterface, { to, message, agentId }: LocalSend): Promise<{ text: string; failure?: string }> {
-  const key = sendKey({ to, message, ...(agentId !== undefined && { agentId }) })
-  ownSends.add(key)
-  const call = await $.agent
-    .call({
-      tool: SEND_MESSAGE_AGENT_TOOL,
-      input: { to, message },
-      ...(agentId !== undefined ? { agentId } : {}),
-    })
-    .finally(() => ownSends.delete(key))
+  const call = await $.agent.call({
+    tool: SEND_MESSAGE_AGENT_TOOL,
+    input: { to, message },
+    ...(agentId !== undefined ? { agentId } : {}),
+  })
   if (call.deny !== undefined) return { text: '', failure: call.deny }
   if (call.isError) {
     const said = call.text ?? (typeof call.result === 'string' ? call.result : JSON.stringify(call.result))
@@ -1013,7 +1005,6 @@ export function agentDescription(text: string): string {
 }
 
 export function registerTools(on: On) {
-  registerStopped(on)
   // Tell smns-guide.sh -> `sminos guide` that these mod tools are active.
   on('classic.SessionStart', { session_id: /^/ }, (_$, e, next) => next({ ...e, [TOOLS_MARK]: true } as typeof e))
 
@@ -1035,11 +1026,11 @@ export function registerTools(on: On) {
   // name goes on to the engine, MessageAgent's own local delivery included; but while the person's Stop holds, a model's
   // own send wakes nothing (stopped.tsx): the engine would let it.
   on('tool.call', { tool: SEND_MESSAGE_AGENT_TOOL }, async ($, e, next) => {
-    const { to, message, agentId } = e as unknown as MessageAgentInput
+    const { to } = e as unknown as MessageAgentInput
     if (peerBound(to)) return { deny: sendMessageRefusal(to) }
-    if (typeof to === 'string' && (await isHeldByStop($))) {
-      const isOwn = ownSends.has(sendKey({ to, message: String(message), ...(agentId !== undefined && { agentId }) }))
-      if (!isOwn && !(await isAtWork($, to))) return { deny: `${to}: ${STILL_STOPPED}` }
+    // A plugin's call, MessageAgent's among them, is the engine's to refuse.
+    if (typeof to === 'string' && next.origin.plugin === 'engine' && (await isHeldByStop($)) && !(await isAtWork($, to))) {
+      return { deny: `${to}: ${STILL_STOPPED}` }
     }
     return next(e)
   })
@@ -1107,4 +1098,6 @@ export function registerTools(on: On) {
   on('tool.run', { tool: new RegExp(`^${STOP_THREAD_TOOL}$`) }, ($, e) => runStopThread($, e as StopThreadInput)).catch((_$, _e, next) =>
     failClosedResult(STOP_THREAD_TOOL, next.error),
   )
+
+  registerStopped(on)
 }

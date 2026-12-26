@@ -17,7 +17,7 @@ import { runCli } from './run'
  * the engine would let through then too, is refused in tools.tsx.
  */
 
-/** Whether the person has written since their last Stop, kept for a module reload; never written: no Stop seen. */
+/** Whether the person has written since their last Stop, kept for a module reload; null or never written: neither seen in this conversation. */
 const WRITTEN = { plugin: 'sminos', key: 'writtenSinceStop' } as const
 
 /** The origins the engine stamps on the person's own words: typed, by Remote Control, or an SDK host's turn. */
@@ -28,20 +28,20 @@ const REFUSAL = /the session was stopped and nobody has sent input since/
 
 export const isStopRefusal = (said: string) => REFUSAL.test(said)
 
-let isWritten: boolean | undefined
+let isWritten: boolean | null | undefined
 
 /** Forgets what this process knows (the tests' own start). */
 export function resetStopped() {
   isWritten = undefined
 }
 
-async function note($: EngineInterface, value: boolean): Promise<void> {
+async function note($: EngineInterface, value: boolean | null): Promise<void> {
   if (isWritten === value) return
   isWritten = value
   await $.state.set(WRITTEN, value).catch((error: unknown) => $.ui.log(`stopped: not kept for a reload: ${String(error)}`, { to: 'debug' }))
 }
 
-async function known($: EngineInterface): Promise<boolean | undefined> {
+async function known($: EngineInterface): Promise<boolean | null | undefined> {
   if (isWritten === undefined) {
     const kept = await $.state.get(WRITTEN).then(
       (read) => read.value,
@@ -69,6 +69,11 @@ export function registerStopped(on: On) {
   }).catch((_$, e, next) => next(e))
   on('prompt.submit', { text: /^/ }, ($, e, next) => {
     if (PERSON.has(e.origin.kind)) void note($, true)
+    return next(e)
+  }).catch((_$, e, next) => next(e))
+  // Another conversation in the same process (/clear, /resume, /branch) was not the one stopped.
+  on('classic.SessionStart', { session_id: /^/ }, ($, e, next) => {
+    if (isWritten !== undefined && e.source !== 'startup' && e.source !== 'compact') void note($, null)
     return next(e)
   }).catch((_$, e, next) => next(e))
 }

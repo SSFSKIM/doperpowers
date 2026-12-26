@@ -244,11 +244,11 @@ export type StoppedReceipt = { session: string; id: string; attempt: number; bod
  */
 /**
  * `writtenSinceStop` (hooks/mods/stopped.tsx): whether the person has written
- * since they last stopped the session; absent while neither was seen. Kept for
- * a module reload. Only sminos writes or reads it.
+ * since they last stopped the session; absent, or null after the process took up
+ * another conversation, while neither was seen. Kept for a module reload. Only sminos writes or reads it.
  */
 declare module 'claude-code' {
   interface PluginState {
-    sminos: { ask: AskSnapshot; btw: string[]; bridgeAsk: BridgeAskKept; media: MediaSnapshot; lane: LaneVerdictKept; launch: LaunchKept; mode: ModeKept; holder: HolderKept; bridgeSeat: Tier; sheet: SheetKept; writtenSinceStop: boolean }
+    sminos: { ask: AskSnapshot; btw: string[]; bridgeAsk: BridgeAskKept; media: MediaSnapshot; lane: LaneVerdictKept; launch: LaunchKept; mode: ModeKept; holder: HolderKept; bridgeSeat: Tier; sheet: SheetKept; writtenSinceStop: boolean | null }
   }
 }

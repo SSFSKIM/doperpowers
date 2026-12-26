@@ -19,7 +19,7 @@ import {
 } from '../../hooks/mods/tools-schema'
 import { registerTools, runAgentRegistry, runListEnv, runMessageAgent, runSearchThreads, runSpawnThread, runStopThread, sendMessageRefusal } from '../../hooks/mods/tools'
 import { messageView } from '../../hooks/mods/message-row'
-import { STILL_STOPPED, registerStopped, resetStopped } from '../../hooks/mods/stopped'
+import { STILL_STOPPED, isHeldByStop, registerStopped, resetStopped } from '../../hooks/mods/stopped'
 
 tier('user')
 
@@ -494,26 +494,16 @@ describe('MessageAgent', () => {
 
     test("a model's own SendMessage wakes nothing while the Stop holds; MessageAgent's delivery, a live subagent and a session never stopped pass", async () => {
       const own = hooksOf(registerTools, SEND_MESSAGE_AGENT_TOOL).get('tool.call')!
-      const call = async (written: boolean | undefined, to: string) => {
+      const call = async (written: boolean | undefined, to: string, plugin = 'engine') => {
         resetStopped()
         const { $ } = mockEngine({ agents: [makeAgent('a1', { status: 'completed' }), makeAgent('live')], ...(written !== undefined && { written }) })
-        return (await own($, { tool: SEND_MESSAGE_AGENT_TOOL, to, message: 'go on' }, async () => ({ text: 'passed' }))) as { deny?: string; text?: string }
+        return (await own($, { tool: SEND_MESSAGE_AGENT_TOOL, to, message: 'go on' }, Object.assign(async () => ({ text: 'passed' }), { origin: { plugin } }))) as { deny?: string; text?: string }
       }
       for (const to of ['a1', 'a1 [246073]', 'main', 'unknown']) expect((await call(false, to)).deny).toBe(`${to}: ${STILL_STOPPED}`)
       expect((await call(false, 'live')).text).toBe('passed')
       expect((await call(true, 'a1')).text).toBe('passed')
       expect((await call(undefined, 'a1')).text).toBe('passed')
-      resetStopped()
-      const passed: string[] = []
-      const eng = mockEngine({ agents, written: false, agentCall: () => ({ text: 'x' }) })
-      const inner = eng.$.agent.call
-      ;(eng.$.agent as { call: unknown }).call = async (args: { tool: string; input: Record<string, unknown>; agentId?: string }) => {
-        const r = (await own(eng.$, { tool: args.tool, ...args.input, agentId: args.agentId }, async () => ({}))) as { deny?: string }
-        passed.push(r.deny ?? 'passed')
-        return inner(args as never)
-      }
-      await runMessageAgent(eng.$, { to: 'a1', message: 'go on', agentId: 'a2' })
-      expect(passed).toEqual(['passed'])
+      expect((await call(false, 'a1', 'sminos')).text).toBe('passed')
       resetStopped()
     })
 
@@ -543,6 +533,12 @@ describe('MessageAgent', () => {
       expect(await answer()).toContain(STILL_STOPPED)
       await submit({ kind: 'bridge' })
       expect(await answer()).toContain('Your own SendMessage is not refused')
+      // Another conversation in the process was never stopped, and nothing was written in it.
+      await hooks.get('session.stop')!($, { isTurnRunning: true, source: 'user' }, next)
+      for (const [source, held] of [['compact', true], ['resume', false]] as const) {
+        await hooks.get('classic.SessionStart')!($, { session_id: SESSION, source }, next)
+        expect(await isHeldByStop($)).toBe(held)
+      }
       resetStopped()
     })
   })
@@ -927,7 +923,7 @@ describe('a recipient list or address in the wrong spelling', () => {
     registerTools(on)
     expect(hook).toBeDefined()
     const passed: unknown[] = []
-    const next = async (e: unknown) => (passed.push(e), { result: { success: true, message: 'engine' } })
+    const next = Object.assign(async (e: unknown) => (passed.push(e), { result: { success: true, message: 'engine' } }), { origin: { plugin: 'engine' } })
     const { $, runs, calls } = mockEngine()
     const call = async (to: unknown) => (await hook!($, { tool: SEND_MESSAGE_AGENT_TOOL, to, message: 'hi' }, next)) as { deny?: string }
 

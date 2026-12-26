@@ -1223,7 +1223,9 @@ its own SendMessage, which the engine does not refuse; until they have written,
 running is reached as ever. Known limits: a conversation whose tool list was made while
 SendMessage was withheld from it finds none until it compacts or starts again
 (the text then says that a message sent while the session is idle lifts the
-refusal); a Stop from before the module loaded reads as not written since; the
+refusal); a Stop from before the module loaded reads as not written since; while a
+Stop holds, the main model's own send to the old id of an agent `/resume-agent`
+cloned is refused though the clone runs; the
 owner's words sent through the bridge are not counted; an inbox message is not
 sent again if the engine's full queue drops it, so its sender is told that its
 arrival is not confirmed. Live check:
