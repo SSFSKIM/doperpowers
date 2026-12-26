@@ -9524,8 +9524,7 @@ def _delivery_choice(project, member, o, log, locks):
         locks.enter_context(flocked(project_path(project, "delivered", reader_key(key) + ".lock")))
         if o is None:
             record = delivered_load_strict(project, session)
-            got = log.owed(session, record) if log is not None and not home_module().caught_lately(
-                project, session) else None   # the log it was moved with may have been completed after `log` was drawn
+            got = log.owed(session, record) if log is not None else None
             chosen = _owed(got if got is not None else log_read(project), session, record)
         else:
             got = _channel_choice(o)
@@ -9652,6 +9651,7 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
         result["gated"] = []
     with contextlib.ExitStack() as locks:
         late = home_module().behind(project, session)   # before the log is read that is chosen from
+        log = None if home_module().caught_lately(project, session) else log
         try:
             picked = _delivery_choice(project, member, o, log, locks)
         except (PositionsUnread, DeliveryUnreadable) as err:
@@ -10447,6 +10447,7 @@ def _verdict_choice(project, member, event, owing, log, locks):
     nothing after it is one a wake is made for (holder_push's `last`)."""
     whom = owing.session if owing else member.session
     late = home_module().behind(project, whom)   # before the log is read that is chosen from
+    log = None if home_module().caught_lately(project, whom) else log
     got = _delivery_choice(project, member, owing, log, locks)
     if got is None or moving_to(whom) or marker_module().held(whom) or late:
         return None
@@ -10725,7 +10726,10 @@ def reply_end(r):
         if there is None:
             return ""
         project = known_project(r["project"]) if there["project"] == r["project"] else None
-        return "" if project is not None and home_module().member_there(project, session) else "ended"
+        try:
+            return "" if project is not None and home_module().member_there(project, session) else "ended"
+        except PositionsUnread:
+            return None
     if moving_to(session):
         return "ended"   # the press proof binds this session alone, not its successor (H6 G7)
     try:

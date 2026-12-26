@@ -504,6 +504,12 @@ class Check(Stands):
             verb, body, *a, **kw)
         self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, link, self.parts)], ["home_there"])
         self.assertEqual(asked, [{"owners": "now", "op": "0" * 16}], "the facts of the cut, not the check's")
+        J = check.sminos.sibling_module("sminos_move_journal")
+        with mock.patch.object(J, "read", return_value={"peer": {"machine": "s", "ref": "other"}}):
+            self.assertIn("its enrollment changed", check.again(self.sid, "0" * 16, link, self.parts)[0]["text"])
+        link.call = lambda verb, body, *a, **kw: {"takes": {"missing": "home"}} if "takes" in body else real(
+            verb, body, *a, **kw)
+        self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, link, self.parts)], ["part"])
         self.parts.home.check = lambda s, to, op: time.sleep(9)
         with mock.patch.object(check, "AGAIN_S", 0.5):
             self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)][0], "home")

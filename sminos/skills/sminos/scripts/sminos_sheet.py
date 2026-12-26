@@ -142,7 +142,7 @@ class Lock:
 
     def __enter__(self):
         self._have()
-        if not self.kind and _taken(self.session):
+        if not self.kind and self.session not in _log_held() and _taken(self.session):
             self.__exit__()
             raise Busy()
         return self
@@ -172,13 +172,13 @@ class Lock:
 
 def _taken(storage):
     """Whether the record at `storage` is with its keeper's move (sminos.frozen), whichever session's directory it is
-    in and whichever address it was asked for by."""
+    in and whichever address it was asked for by. A projection that began before the move took it is waited for
+    (sminos_home, under its lock), and takes off what it wrote."""
     if not S.marker_module().any_here():
         return False
     try:
-        state = _read_json(os.path.join(record_dir(storage), "state.json"))
-        keeper = keeper_of(state)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        keeper = keeper_of(_state_of(storage))
+    except (Unreadable, KeyError, TypeError, AttributeError):
         keeper = storage   # no record, or none that reads: its own address's
     return S.frozen(keeper)
 
@@ -2997,11 +2997,15 @@ def _log_problem(rec):
 _LOG_HELD = threading.local()
 
 
+def _log_held():
+    return _LOG_HELD.__dict__.setdefault("storages", set())
+
+
 @contextlib.contextmanager
 def _log_lock(storage):
     """The projection's own lock for the record (N17), taken once per thread: a projection a removal makes inside
     another's append (the same thread, the same record) goes on under the lock it holds."""
-    held = _LOG_HELD.__dict__.setdefault("storages", set())
+    held = _log_held()
     if storage in held:
         yield
         return
@@ -3182,6 +3186,8 @@ def project_log(session, here=None, closing=False, rec=None):
     # written off `log.owed`: two projections of the record (an earlier keeper's and the new one's, around an
     # adoption) never both append what one snapshot owed.
     with _log_lock(session):
+        if not detached and _taken(session):
+            raise Busy()   # what it owes goes with its keeper's move, and is written where that ends
         for _ in range(PROJECT_TRIES):
             done = _project_once(session, rec, detached, here_of, closing)
             if done is not _MOVED:

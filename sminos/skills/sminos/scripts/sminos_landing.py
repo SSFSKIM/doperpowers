@@ -77,7 +77,7 @@ def frames(path, text_of):
                 continue
             row = S._record(line)
             text = text_of(row) if row else ""
-            if not text.startswith("[sminos "):
+            if not FRAME_RE.match(text):
                 continue
             row = [("id=%s" % m.group(3) if m.group(3) else m.group(2), m.group(1) or "", m.group(0).strip("\n"),
                     _same(text[m.end():])) for m in FRAME_RE.finditer(text)]
@@ -122,7 +122,8 @@ class Conversations:
 
 def _matched(rows, events):
     """The indexes of the events the rows deliver. A row opens with a frame, and another follows where one ends: what
-    stands in the text of the message before it is that message's quote, not a delivery."""
+    stands in the text of the message before it is that message's quote, not a delivery. Where that message is none
+    known here, what follows is its quote too, but for another of the same sender's: one push holds no other."""
     named = {}
     for i, name, e, agent in events:
         text = str(e.get("text") or "")
@@ -131,8 +132,9 @@ def _matched(rows, events):
     got = set()
     for row in rows:
         before = ()   # the texts the frame before may hold; None where it is no message known here
-        for key, name, head, body in row:
-            if before and any(head in t for t in before):
+        for at, (key, name, head, body) in enumerate(row):
+            if before and any(head in t for t in before) \
+                    or before is None and _sender(key) != _sender(row[at - 1][0]):
                 continue
             mine = named.get(key, ())
             bounded, before = before is not None, [t for _, _, texts in mine for t in texts] or None
@@ -148,6 +150,10 @@ def _matched(rows, events):
             fits = [i for i, log in fits if log == name] or [i for i, _ in fits]
             got.add(next((i for i in fits if i not in got), fits[0]))
     return got
+
+
+def _sender(key):
+    return "id=" if key.startswith("id=") else key.rpartition(":")[0]
 
 
 def _opens(body, text):

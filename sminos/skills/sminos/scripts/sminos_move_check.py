@@ -1365,6 +1365,11 @@ def again(session, op, link, parts):
         got = link.call("facts", {"only": [], "takes": facts}, looks.left()) if facts else {"takes": {}}
         if not isinstance(got.get("takes"), dict):
             raise RuntimeError((got.get("unread") or {}).get("takes") or "no answer")
+        if got["takes"].get("missing"):
+            raise Missing("%s at %s" % (got["takes"]["missing"], to))
+        ref = (rec.get("peer") or {}).get("ref")
+        if facts and ref and (facts.get("to") or {}).get("ref") != ref:
+            raise RuntimeError("it is not the machine this move began with: its enrollment changed")
         return got["takes"]
     looks.start("home_there", home_there)
     looks.start("there", lambda: link.call("facts", {"only": ["policy", "disk", "daemon"]}, looks.left()))

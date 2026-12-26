@@ -217,6 +217,8 @@ class Records(Two):
             sheet.append(first, [], exact=True)
         with self.assertRaises(sheet.Busy):
             sheet.project_log(first)
+        with sheet._log_lock(first), sheet.Lock(first):   # one that began before takes off what it wrote
+            pass
         with H.at_work(self.sid), sheet.Lock(first):
             pass
 
@@ -606,6 +608,11 @@ class Judged(Two):
             f.write(json.dumps({"type": "attachment", "sessionId": self.sid, "attachment": {
                 "type": "queued_command", "prompt": "x", "origin": {
                     "kind": "peer", "body": "What came of this?\n\n" + frame(self.p, e)}}}) + "\n")
+            press = "[sminos chat work ma/press:4 from human → @you]\n"
+            for before in ("[sminos example]", press + "see this"):
+                f.write(json.dumps({"type": "attachment", "sessionId": self.sid, "attachment": {
+                    "type": "queued_command", "prompt": "x", "origin": {
+                        "kind": "peer", "body": before + "\n\n" + frame(self.p, e)}}}) + "\n")
         self.assertEqual(self.owed(), [1])
 
     def test_a_persons_reply_is_given_by_the_gate_since_no_log_holds_it(self):
@@ -643,7 +650,13 @@ class Judged(Two):
         H.retake(self.sid, OP)
         with open(path) as f:
             self.assertEqual(json.load(f), {"override": None, "delivered": left})
-        self.assertEqual(H._again(mock.Mock(p=self.p, session=self.sid), {w: S._entry(1)},
+        in_channel = mock.Mock(p=self.p, session=self.sid, thread={"thread": self.tid}, key=self.tid)
+        asked = []
+        with mock.patch.object(control, "post_command", lambda _s, body, *_: asked.append(body["key"]) or None):
+            control.deliver("s", pid, {"writer": w, "seq": 2}, "t", thread=self.tid)
+        self.assertEqual(list(H._again(in_channel, {w: S._entry(1)}, [{"writer": w, "seq": 2}])),
+                         ["%s/%s" % (asked[0]["project"], asked[0]["writer"])], "the bridge's own name for it")
+        self.assertEqual(H._again(mock.Mock(p=self.p, session=self.sid, thread=None), {w: S._entry(1)},
                                   [{"writer": w, "seq": 3}, {"writer": w, "seq": 2}]), {pid + "/" + w: 2})
         S.write_json(path, marks())
         H._unhand(path, {pid + "/" + w: 2})
@@ -1205,6 +1218,26 @@ class Board(Two):
         self.assertEqual(tasks.resolve_due(older=-1), [])
         self.assertEqual((send()["state"], len(notices())), ("sent", 1), "the one the log holds")
 
+    def test_a_notice_waits_for_the_session_its_asker_goes_on_in_there(self):
+        self.begin()
+        tid = self.asked()
+        self.sync()
+        self.move()
+        self.sync()
+        self.sync()
+        with self.on("mb"):
+            S.lifecycle(self.p, self.sid, "retired", reason="continued", to=str(uuid.uuid4()), thread=self.tid)
+        self.sync()
+        self.at("ma")
+        self.ok("done", tid)
+
+        def send():
+            return tasks.read_state()["tasks"][tid]["outcomes"][0]["send"]
+        self.assertEqual(send()["state"], "due")
+        with mock.patch.object(tasks, "clock", return_value=time.time() + 2 * 86400):
+            tasks.resolve_due(older=-1)
+        self.assertEqual((send()["state"], send()["why"]), ("none", "not-addressable"))
+
     def test_a_task_asked_before_a_hand_off_goes_to_the_session_its_thread_left_in(self):
         self.begin()
         tid = self.asked()
@@ -1310,6 +1343,31 @@ class Words(Two):
         S.deliver_reply(key, "words")
         self.assertEqual(words.read(key)["settled"]["outcome"], "ended")
         self.assertEqual([e for e in S.log_read(self.p) if e.get(H.PASSED)], [])
+        self.assertEqual(tasks._link({"session": self.sid, "thread": self.tid}), (after, self.tid, True))
+        with self.on("mb"):
+            S.lifecycle(self.p, after, "retired", reason="ended", thread=self.tid)
+        self.sync()
+        self.assertEqual(tasks._link({"session": self.sid, "thread": self.tid})[2], False, "nobody lives there now")
+
+    def test_a_reply_waits_while_the_log_cannot_be_read(self):
+        self.begin()
+        self.sync()
+        self.move()
+        self.at("ma")
+        key = str(uuid.uuid4())
+        with doors.Door("words").held():
+            words.publish(self.p, self.sid, key, "m-0", {"at": "2026-12-27T00:00:00.000Z", "proof": "A"}, "alpha", None)
+        path = S.writer_path(self.p, "ma/" + self.sid)
+        os.chmod(path, 0)
+        S.forget_caches()
+        with self.assertRaises(S.PositionsUnread):
+            words_act.resolve(self.sid)
+        S.deliver_reply(key, "words")
+        self.assertIsNone(words.read(key).get("settled"))
+        os.chmod(path, 0o600)
+        S.forget_caches()
+        S.deliver_reply(key, "words")
+        self.assertEqual(words.read(key)["settled"]["outcome"], "sent")
 
     def test_one_that_waits_while_it_is_moved_is_passed_on_after(self):
         self.begin()

@@ -630,7 +630,7 @@ def _link(pair):
         rec = th.get(tid)
         there = sminos.home_module().now_at(s, tid) if rec is None else None
         if there is not None:
-            return there, tid, True
+            return there, tid, _lives(there)
         if rec is None:
             # A record that cannot be read is not known to be gone: alive, and its target `unknown`, never sent to.
             return s, tid, th.unreadable(tid)
@@ -639,6 +639,16 @@ def _link(pair):
         return s, None, False
     p = sminos.last_project(s)
     return s, None, not (p is not None and sminos.retired_in_log(p, s))
+
+
+def _lives(session):
+    """Whether a session that left this machine is a member where it lives, or that cannot be told now."""
+    home = sminos.home_module()
+    project = sminos.known_project((home.left_for(session) or {}).get("project") or "")
+    try:
+        return project is None or home.member_there(project, session)
+    except sminos.PositionsUnread:
+        return True
 
 
 def _describe(session, tid, via):
@@ -1558,7 +1568,7 @@ def _notice(task, o, target):
         how, answer, event = sminos.board_notice_event(target["session"], target["project"], text, live_only,
                                                        **({"agent": to_agent, "task": mark} if lives else {}))
     if how != "sent":
-        if lives and answer == "log-refused":
+        if lives and (answer == "log-refused" or answer == "not-addressable" and _fresh(o)):
             return None   # its next start reads another board, so this is all that reaches it: tried again (resolve_due)
         return {"state": "none", "at": stamp(clock()), "why": answer}
     sent = {"state": "sent", "how": "notice", "at": stamp(clock()), "session": target["session"], "agent": None,
@@ -1566,6 +1576,13 @@ def _notice(task, o, target):
     if event is not None:
         sent["event"] = event   # B10's T1: the event of the log the notice is, which its receipt is found by
     return sent
+
+
+def _fresh(o):
+    """Whether the outcome came less than a day ago. Until then an asker that is no member where it lives may be on
+    its way to another session there, whose own word has not come yet."""
+    at = epoch(o.get("at"))
+    return at is not None and clock() - at < 86400
 
 
 def _noticed(project, mark):

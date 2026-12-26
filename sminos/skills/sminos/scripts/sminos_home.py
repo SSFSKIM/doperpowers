@@ -417,7 +417,7 @@ def check(session, to=None, op=None):
         m = marked(session)
     except Refused as e:
         return {"refuse": [str(e)], "warn": [], "facts": {}}
-    to = dict(to or {})
+    to = dict(to or {})   # the machine meant, not only its name: one enrolled again under it is another
     to["ref"] = to.get("ref") or (_in_org("name", to.get("machine")) or {}).get("ref")
     if op and _of(m, op, "moving"):
         pass
@@ -749,11 +749,11 @@ def _bundled(session, op, m, thread, transcripts):
 def _again(log, record, owed):
     """{the bridge's mark: the first seq owed again under it} (bridge.tsx, `delivered`: the last one of each writer it
     took from sminos, by which it drops a second copy)."""
-    out = {}
+    out, scope = {}, "%s#%s" % (log.p.id, log.key) if log.thread else log.p.id   # as sminos_control.deliver names it
     for e in owed:
         at = S.position(e) if isinstance(e, S.CarriedEvent) or e["seq"] > S._delivery(record, e["writer"])["settled"] \
             else S.carry_slot(log.session, e)
-        mark = "%s/%s" % (log.p.id, at)
+        mark = "%s/%s" % (scope, at)
         out[mark] = min(out.get(mark, e["seq"]), e["seq"])
     return out
 
@@ -1086,7 +1086,7 @@ def _unmet(log, m):
 
 
 _CAUGHT = {}   # (session, op, project) → when (monotonic) its log was found to hold what the source's held at the cut
-CAUGHT_LATELY = 60.0   # s after that in which a log read before may still be in some deliverer's hand
+CAUGHT_LATELY = 600.0  # s after that in which a log read before may still be in some deliverer's hand
 
 
 def behind(project, session):
@@ -1205,13 +1205,13 @@ def older_end(project, session, joined):
         m = marker.read(session)
     except marker.Unreadable:
         return []
-    if m.get("state") != "here" or m.get("project") != project.id or threads.home_of(joined) != m["home"]:
+    if m.get("state") != "here" or threads.home_of(joined) != m["home"]:
         return []
 
     def unheard(own):
         last = own[-1] if own else None
         there = [e for e in own if e["kind"] == "joined" and threads.home_of(e) == m["home"]]
-        return last if there and last["kind"] == "retired" and threads.home_of(last) < m["home"] \
+        return last if there and last["kind"] == "retired" and "home" not in last \
             and not threads.passed_by(last, there[-1]) else None
     e = unheard(_lifecycle(project, session))
     if e is None:
@@ -1444,8 +1444,14 @@ def pass_on(project, r, word):
 
 def member_there(project, session):
     """Whether a session that left this machine is a member still where it lives, by the project's log here: not once
-    it was retired there, or its thread went on in another session."""
-    e = S._memberships(S.log_read(project))[2].get(session)
+    it was retired there, or its thread went on in another session. S.PositionsUnread where a file of the log that is
+    there cannot be read: what it holds may be the answer."""
+    unread, channels = [], S.channels_module()
+    events = channels._events_of(channels._log_bytes(project, unread))
+    if unread:
+        raise S.PositionsUnread("where session %s lives cannot be told: %s cannot be read"
+                                % (session[:8], ", ".join(os.path.basename(u) for u in unread)))
+    e = S._memberships(events)[2].get(session)
     return e is not None and e["kind"] == "joined"
 
 
