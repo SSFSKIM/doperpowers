@@ -195,7 +195,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """An output of a machine that is about to go, onto this disk."""
         store = self.server.store
         target = store.kept_path(number(query["job"]), number(query["attempt"]), query["path"])
-        aside = target.with_name(target.name[:200] + ".part")
+        aside = target.with_name(target.name + ".part")
         until, tar, mode = float(query["until"]), int(query["tar"]), int(query["mode"], 8)
         if shutil.disk_usage(store.kept).free - size < ROOM_GB * 1e9:
             self.close_connection = True

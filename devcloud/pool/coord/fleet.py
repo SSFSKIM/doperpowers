@@ -9,7 +9,6 @@ import functools
 import hmac
 import json
 import re
-import urllib.parse
 
 from .. import wire
 from .grow import Option, grow
@@ -283,10 +282,17 @@ class Fleet:
             now = self._one("SELECT * FROM changes WHERE id=? AND state='open'", change["id"])
             if not now or self._waiting():
                 return False
+            m = self._machine(now["machine"])
+            if now["what"] in ("stop", "delete") and now["step"].get("was") == "on" and self._is(m) == "leaving":
+                if why := self._needed(m, self._holds(), self.clock()):       # since the runner's yes
+                    self._over(now, "dropped", why)
+                    self._power(m, "on", idle=None)
+                    self._plan()
+                    return False
             if not now["step"].get("sent"):
                 self._step(now, now["next"], now["error"], sent=self.clock())
                 if now["what"] in ("stop", "delete"):
-                    self._power(self._machine(now["machine"]), "stopping" if now["what"] == "stop" else "deleting")
+                    self._power(m, "stopping" if now["what"] == "stop" else "deleting")
             return True
 
     def answered(self, change, seen=None, price=None, refused=None, unclear=None):
@@ -534,7 +540,7 @@ class Fleet:
                 if now - power["since"] >= (spec.get("delete_after") or DELETE_S) and now >= (power.get("kept_until") or 0):
                     self._begin(m["name"], "delete", "unused", step=dict(yes=True, was="off"))
                 continue
-            if what == "leaving" and change and not change["step"].get("yes") and now - change["made"] > ANSWER_S:
+            if what == "leaving" and change and not change["step"].get("yes") and now - max(change["made"], power.get("busy", 0)) > ANSWER_S:
                 self._over(change, "dropped", "its runner did not answer")
                 self._power(m, "on", idle=None)
                 continue
@@ -564,6 +570,8 @@ class Fleet:
     def _leaving(self, m, said):
         """The runner's answer. It has refused every grant since its yes."""
         change = self._change(m["name"])
+        if not said and self._is(m) == "leaving" and self.clock() - (m["power"].get("busy") or 0) > 60:
+            self._power(m, busy=self.clock())           # it is still at it: sending outputs may take long
         if not change or not said or said.get("change") != change["id"] or change["step"].get("yes") or self._is(m) != "leaving":
             return
         if said["ok"]:
@@ -678,7 +686,7 @@ class Fleet:
                 dict(priced=[c.get("type"), c["place"], c.get("spot")]) if known else {}))
 
     def kept_path(self, job, attempt, path):
-        return self.kept / f"{job}-{attempt}" / urllib.parse.quote(path, safe="")
+        return self.kept / f"{job}-{attempt}" / wire.digest(path)[:32]
 
     # --- outputs that outlive their machine ------------------------------------------------
 
@@ -706,6 +714,9 @@ class Fleet:
 
     def expired(self):
         with self._tx():
+            for r in list(self._run("SELECT submission FROM jobs WHERE state='queued'")):       # not while a job waits for it
+                for dep in r["submission"].get("after") or []:
+                    self._run("UPDATE kept SET until=max(until,?) WHERE job=? AND path=?", self.clock() + 3600, dep["job"], dep.get("path"))
             old = [tuple(r) for r in self._run("SELECT job,attempt,path FROM kept WHERE until<=?", self.clock())]
             self._run("DELETE FROM kept WHERE until<=?", self.clock())
         return old

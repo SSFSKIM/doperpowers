@@ -212,7 +212,7 @@ class Leaves(Case):
 class SwitchesItselfOff(Case):
     def machine(self, start=True):
         self.off = self.base / "off"
-        m = super().machine(start=False, self_stop=2, power_off=f"echo off >> {self.off}")
+        m = super().machine(start=False, self_stop=2, outside_cores=99, power_off=f"echo off >> {self.off}")
         m.env["REPORT_S"] = "0.5"
         return self.up(m) if start else m
 
@@ -244,13 +244,21 @@ class SwitchesItselfOff(Case):
         c = self.c
         c.away = True
         m = self.machine(start=False)
-        m.config.write_text(json.dumps({**json.loads(m.config.read_text()), "self_stop": 5}))
+        m.config.write_text(json.dumps({**json.loads(m.config.read_text()), "self_stop": 5, "outside_cores": 99}))
         for _ in range(3):
             self.up(m)
             self.stays(3.5)
             m.kill()
         self.up(m)
         c.until(self.off.exists, "the machine to be switched off", 20)
+
+    def test_work_from_outside_the_pool(self):
+        self.c.away = True
+        m = self.machine(start=False)
+        m.config.write_text(json.dumps({**json.loads(m.config.read_text()), "outside_cores": -1}))
+        self.up(m)
+        self.stays(5)
+        self.assertIn("something outside the pool works here", m.said())
 
     def test_an_end_nobody_has_heard_of_and_a_job(self):
         c = self.c
@@ -370,6 +378,16 @@ class Store(unittest.TestCase):
         self.assertIsNone(r.leaving.answer, "the answer to another question")
         r.leaving.attend()
         self.assertEqual(r.leaving.answer, {"change": 2, "ok": True, "kept_until": None})
+
+    def test_a_large_output_stays_on_a_disk_that_stays(self):
+        r = self.runner()
+        self.ended(r, 1, "large")
+        with mock.patch.object(leave, "LARGE", 4):
+            said = self.ask(r, how="stop")
+            self.assertAlmostEqual(said["kept_until"], time.time() + 3 * DAY, delta=5)
+            self.assertEqual((said["ok"], self.paths()), (True, []))
+            self.assertTrue(self.ask(r, 2, "delete")["ok"])
+        self.assertEqual(self.paths(), ["large"])
 
     def test_an_output_that_does_not_get_there(self):
         r = self.runner()

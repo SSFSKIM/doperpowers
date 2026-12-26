@@ -16,8 +16,10 @@ from .workspace import Stopped, below
 
 DELIVER_S = 120        # how long the coordinator may take to get what it lacks before the answer is no
 FAILING_S = 120        # and an output may fail to arrive
+LARGE = 256 << 20      # an output beyond this stays on a disk that stays: sending it costs time and the cloud's price for traffic
 SENT_S = 300           # how long the coordinator may take to bring a sent output to its disk
 NAMED_S = 86400        # an output past its days that a waiting job names is sent to be kept this long
+OUTSIDE = 0.5          # processors in use by what is not the pool's: somebody's work, connected or not
 GOING_DOWN_S = 300     # how long a machine told to switch off may take before that counts as failed
 POWER_OFF = "sudo -n systemctl poweroff"
 
@@ -178,6 +180,8 @@ class Leaving:
         while at := outputs.held(r.attempts_at, a.key, path):       # one that is not is no loss: nobody could have it from here
             try:
                 tar, mode, length, pieces = outputs.packed(at)
+                if asked["how"] == "stop" and length > LARGE:
+                    return "it is large, and the machine's disk stays"
                 wire.request(r.config["coordinator"], r.config["token"], "POST",
                              f"/v1/runner/output?job={a.job}&attempt={a.attempt}&path={outputs.quoted(path)}&mode={mode}&tar={int(tar)}"
                              f"&until={until}", self.while_asked(asked, pieces), timeout=SENT_S, headers={"Content-Length": str(length)})
@@ -216,10 +220,12 @@ class Leaving:
         time.sleep(min(wire.REPORT_S, limit / 4))
         if time.monotonic() - self.heard_at < limit:
             return
-        people = machine.people()
+        people, load = machine.people(), self.runner.now
         with self.lock:
             untold = [a.key for a in self.runner.attempts.values() if a.state == "ended" and not a.acked]
             why = self.in_use(people) or untold and f"nobody has heard yet how {', '.join(untold[:5])} ended"
+            if not why and load["busy_cores"] > self.runner.config.get("outside_cores", OUTSIDE):       # no job runs here
+                why = "something outside the pool works here"
             if not why and time.monotonic() - self.heard_at < limit:
                 return
             self.going = not why

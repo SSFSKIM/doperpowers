@@ -769,7 +769,8 @@ class Store(fleet.Fleet):
                 elif a["state"] in ("ended", "refused"):
                     reply["acked"].append([job, n])
             self._arrived(self._machine(machine))
-            self._leaving(self._machine(machine), body.get("leaving"))
+            if "leaving" in body:
+                self._leaving(self._machine(machine), body["leaving"])
             if changed:
                 for row in list(self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine)):
                     if (row["id"], row["attempt"]) not in seen:
