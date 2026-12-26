@@ -23,15 +23,28 @@ import type { Delivery, Recipient, SayReport, SayVerdict } from './message-row'
 import { addressed, cut, localOutcome, messageRow, messageView, plain, reportOutcomes, reportText, sayOutcomes, sayReport } from './message-row'
 import { runCli } from './run'
 import { spawnRow, spawnView } from './spawn-row'
+import {
+  RELAY_SAID,
+  STILL_STOPPED,
+  TO_MAIN_SAID,
+  hasWrittenSinceStop,
+  isHeldByStop,
+  isStopRefusal,
+  registerStopped,
+  relayText,
+  sendToOwnInbox,
+  toMainText,
+  useOwnSend,
+} from './stopped'
 
 /**
  * Dedicated sminos mod tools (docs/doperpowers/specs/2026-12-18-sminos-mod-tools-design.md):
- *   Eager:    MessageAgent (native SendMessage in no loop's list via tool.offer), AgentRegistry (replaces ListAgents)
+ *   Eager:    MessageAgent (native SendMessage in no subagent's list via tool.offer), AgentRegistry (replaces ListAgents)
  *   Deferred: SpawnThread, ListEnv, SearchThreads, StopThread
  *
  * Registration & engine-verified behaviors (Claude Code 2.1.352):
  * - One `tool.list` hook atomically removes `ListAgents` and adds all six tools.
- * - `tool.offer` lists `SendMessage` in no loop (a model's call of it still runs) while preserving internal
+ * - `tool.offer` lists `SendMessage` to the main conversation alone (a model's call of it still runs) while preserving internal
  *   `$.agent.call({ tool: 'SendMessage', input, agentId })` for local delivery
  *   (keeping exact `<agent-message from="...">` attribution, ended-subagent revival,
  *   and `resume-agent.ts` alias handling).
@@ -400,7 +413,7 @@ function sayResult(r: { exitCode: number; stdout: string; stderr: string }): { k
 }
 
 const SEND_MESSAGE_NOTE =
-  'For sminos @ addresses (a thread, a channel, a `[sminos chat …]` frame\'s reply tag) and broadcasts, use MessageAgent: SendMessage refuses them.'
+  'Use MessageAgent instead, for subagents too; this one is for the case where MessageAgent says a stopped subagent needs your own SendMessage. It refuses sminos @ addresses (a thread, a channel, a `[sminos chat …]` frame\'s reply tag) and broadcasts.'
 /**
  * The refusal of a model's SendMessage to sminos recipients, naming the MessageAgent call to make instead: the engine's
  * SendMessage takes one local name. The recipients are given as MessageAgent takes them (a list as an array). A former log
@@ -449,6 +462,14 @@ function explainBareName(msg: string, raw: string): string {
 }
 
 type LocalSend = { to: string; message: string; agentId?: string }
+
+/** Whether a SendMessage's local recipient is at work: a message to it wakes nothing. */
+async function isAtWork($: EngineInterface, to: string): Promise<boolean> {
+  const base = to.replace(/\s+\[[a-z0-9]+\]$/i, '').trim()
+  return (await $.agent.list()).some(
+    (a) => [a.id, a.teammateId, a.name].some((n) => n === to || n === base) && ['running', 'pending', 'waiting'].includes(a.status),
+  )
+}
 
 /** One local delivery through the engine's SendMessage: its answer, and `failure`, what it said when nothing was delivered. */
 async function sendLocal($: EngineInterface, { to, message, agentId }: LocalSend): Promise<{ text: string; failure?: string }> {
@@ -624,6 +645,8 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
   // by sminos' line for each and its run's verdict.
   const localOutcomes = new Map<string | null, Pick<Recipient, 'status' | 'isFailed'>>()
   let sminosOutcomes: Recipient[] = []
+  // The local recipients the engine refused because the person stopped the session (stopped.tsx).
+  const stopped: typeof localPlan = []
 
   for (const item of localPlan) {
     let sent
@@ -641,12 +664,57 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
       localOutcomes.set(item.agentId, localOutcome(sent.text))
       continue
     }
+    if (isStopRefusal(sent.failure)) {
+      stopped.push(item)
+      continue
+    }
     let msg = explainBareName(sent.failure, item.raw)
     if (item.raw !== 'parent' && item.raw !== 'main' && /No agent named/i.test(msg)) {
       msg += await sminosHintForBareName($, session, item.raw)
     }
     errLines.push(`${item.raw}: ${msg}`)
     localOutcomes.set(item.agentId, { status: cut(msg), isFailed: true })
+  }
+
+  if (stopped.length > 0) {
+    const failed = (items: typeof stopped, msg: string, status: string) => {
+      if (items.length === 0) return
+      errLines.push(`${items.map((item) => item.raw).join(', ')}: ${msg}`)
+      for (const item of items) localOutcomes.set(item.agentId, { status, isFailed: true })
+    }
+    const toMain = stopped.filter((item) => item.agentId === null)
+    const toAgents = stopped.filter((item) => item.agentId !== null)
+    const ids = toAgents.map((item) => item.agentId ?? item.to)
+    if (!(await hasWrittenSinceStop($))) {
+      failed(stopped, STILL_STOPPED, 'not sent: the session was stopped')
+    } else if (e.agentId === undefined) {
+      failed(toAgents, useOwnSend(ids), 'not sent: needs SendMessage after the stop')
+    } else {
+      const description = agents.find((a) => a.id === e.agentId)?.description
+      const from = { id: e.agentId, ...(description !== undefined && { description }) }
+      const inbox = async (items: typeof stopped, text: string, said: string, status: string) => {
+        if (items.length === 0) return
+        // Asked again before each: the person may have stopped the session while the one before was sent.
+        if (!(await hasWrittenSinceStop($))) return failed(items, STILL_STOPPED, 'not sent: the session was stopped')
+        try {
+          const why = await sendToOwnInbox($, cli($), session, text)
+          if (why !== undefined) return failed(items, `not sent: ${why}`, cut(`not sent: ${why}`))
+          okLines.push(`${items.map((item) => item.raw).join(', ')}: ${said}`)
+          for (const item of items) localOutcomes.set(item.agentId, { status })
+        } catch (err) {
+          uncertain = true
+          const msg = err instanceof Error ? err.message : String(err)
+          failed(items, msg, cut(`outcome uncertain: ${msg}`))
+        }
+      }
+      await inbox(toMain, toMainText(from, body), TO_MAIN_SAID, 'put in its inbox (arrival not confirmed)')
+      await inbox(
+        toAgents,
+        relayText(from, ids, body),
+        RELAY_SAID,
+        'put in the main session\'s inbox to send on (arrival not confirmed)',
+      )
+    }
   }
 
   if (sminosTargets.length > 0) {
@@ -948,17 +1016,26 @@ export function registerTools(on: On) {
     return listed.value === undefined ? listed : { value: withSminosTools(listed.value) }
   })
 
-  // Native SendMessage is in no loop's list (MessageAgent delivers through it, $.agent.call), but a model that calls it
+  // Native SendMessage is in no subagent's list (MessageAgent delivers through it, $.agent.call), but a model that calls it
   // still runs it: a loop whose list predates that still lists it, the engine's own text names it, and refusing the
-  // call left such a loop with no way to send (a nested subagent's search found SendMessage, never MessageAgent).
-  on('tool.offer', { tool: SEND_MESSAGE_AGENT_TOOL }, (_$, e) => ({ isOffered: e.for === 'call' }))
+  // call left such a loop with no way to send (a nested subagent's search found SendMessage, never MessageAgent). The
+  // main conversation's list keeps it, a deferred name ToolSearch loads: after a person's Stop its own SendMessage alone
+  // wakes a subagent (stopped.tsx), and a tool withheld from a loop's list can be neither found nor called there.
+  on('tool.offer', { tool: SEND_MESSAGE_AGENT_TOOL }, (_$, e) => ({ isOffered: e.for === 'call' || e.agentId === undefined }))
 
   // A SendMessage to an @ address, or to several, is refused with the MessageAgent call to make: the engine's SendMessage
   // takes one local name, and Claude Code's own frame around a peer's message says to reply with SendMessage. A bare
-  // name goes on to the engine, MessageAgent's own local delivery included.
-  on('tool.call', { tool: SEND_MESSAGE_AGENT_TOOL }, (_$, e, next) =>
-    peerBound((e as unknown as MessageAgentInput).to) ? { deny: sendMessageRefusal((e as unknown as MessageAgentInput).to) } : next(e),
-  )
+  // name goes on to the engine, MessageAgent's own local delivery included; but while the person's Stop holds, a model's
+  // own send wakes nothing (stopped.tsx): the engine would let it.
+  on('tool.call', { tool: SEND_MESSAGE_AGENT_TOOL }, async ($, e, next) => {
+    const { to } = e as unknown as MessageAgentInput
+    if (peerBound(to)) return { deny: sendMessageRefusal(to) }
+    // A plugin's call, MessageAgent's among them, is the engine's to refuse.
+    if (typeof to === 'string' && next.origin.plugin === 'engine' && (await isHeldByStop($)) && !(await isAtWork($, to))) {
+      return { deny: `${to}: ${STILL_STOPPED}` }
+    }
+    return next(e)
+  })
 
   // Hide SpawnThread and StopThread from built-in read-only Explore / Plan loops.
   on('tool.offer', { tool: new RegExp(`^(?:${SPAWN_THREAD_TOOL}|${STOP_THREAD_TOOL})$`) }, (_$, e, next) =>
@@ -1023,4 +1100,6 @@ export function registerTools(on: On) {
   on('tool.run', { tool: new RegExp(`^${STOP_THREAD_TOOL}$`) }, ($, e) => runStopThread($, e as StopThreadInput)).catch((_$, _e, next) =>
     failClosedResult(STOP_THREAD_TOOL, next.error),
   )
+
+  registerStopped(on)
 }
