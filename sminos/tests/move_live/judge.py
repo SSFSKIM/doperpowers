@@ -10,7 +10,7 @@ rightly ended by the limit.
     agents      every loop went on: each logged step ran once, whole, somewhere, in order; each said its codeword at its
                 end; each report stands once in the conversation of the agent that launched it, and in no other
     messages    every message is in the conversation of the loop it was sent to, once, and each writer's in order
-    copies      no two processes held the session at once, or one of the two did nothing at all (acts, model steps)
+    copies      no two processes held the session at once, or only one of them did anything (commands, model steps)
     standstill  the longest time in which no loop did anything, and each loop's own
     steps       model steps a loop, calls answered as not run, compactions
     cache       what the first request after `--at` read from the cache, loop by loop
@@ -214,20 +214,18 @@ class Case:
             spans += list(open_.values())
         spans.sort(key=lambda x: x[2])
         facts["processes"] = ["%s pid %d, %s to %s" % (h, p, hm(x), hm(y)) for h, p, x, y in spans]
-        steps = [r for rows in self.rows.values() for r in rows if r.get("type") == "assistant" and r.get("requestId")]
         for i, x in enumerate(spans):
             for y in spans[i + 1:]:
-                lo, hi = max(x[2], y[2]), min(x[3], y[3])
+                lo, hi = max(x[2], y[2]) + 1, min(x[3], y[3]) - 1
                 if lo >= hi:
                     continue
-                # Which process made a step is not in its row, so any step within the overlap counts as the later
-                # copy's; a command of either names its host.
-                at = [epoch(r["timestamp"]) for r in steps if lo + 1 < epoch(r["timestamp"]) < hi - 1]
-                ran = [r for st in self.acts.values() for rs in st.values() for r in rs if lo + 1 < r["begun"] < hi - 1]
-                facts["overlap"] = round(hi - lo, 1)
-                if at or ran:
-                    why.append("%s pid %d and %s pid %d both held it for %.0f s, and %d step(s) and %d command(s) were "
-                               "begun meanwhile" % (x[0], x[1], y[0], y[1], hi - lo, len(at), len(ran)))
+                did = {h: self.done_at(h, lo, hi) for h in {x[0], y[0]}}
+                facts.setdefault("two at once", []).append("%s pid %d and %s pid %d for %.0f s: %s" % (
+                    x[0], x[1], y[0], y[1], hi - lo, ", ".join("%d on %s" % (n, h) for h, n in sorted(did.items()))))
+                # A gated copy beside the one that works is the design; two that work, or two on one machine, are not.
+                if all(did.values()):
+                    why.append("%s pid %d and %s pid %d both held it from %s to %s and worked" % (
+                        x[0], x[1], y[0], y[1], hm(lo), hm(hi)))
         hosts = [(r["begun"], r["host"]) for st in self.acts.values() for rs in st.values() for r in rs]
         turns = [h for _, h in sorted(hosts)]
         changes = sum(1 for p, q in zip(turns, turns[1:]) if p != q)
@@ -237,6 +235,17 @@ class Case:
         if not spans:
             why.append("no sample shows a process of it: was the sampler on?")
         return why, facts
+
+    def done_at(self, host, lo, hi):
+        """Model steps and commands begun on that machine between two times: a machine's own files are written by the
+        process there alone, and what a move copied is older than the copy's process."""
+        g = self.got[host]
+        steps = 0
+        for x in look.loops_of(g["transcript"]).values() if g["transcript"] else ():
+            steps += sum(1 for r in C.lines(x["path"]) if r.get("type") == "assistant" and r.get("requestId")
+                         and lo < epoch(r["timestamp"]) < hi)
+        return steps + sum(1 for st in self.acts.values() for rs in st.values() for r in rs
+                           if r["host"] == host and lo < r["begun"] < hi)
 
     def standstill(self):
         every = self.doings()

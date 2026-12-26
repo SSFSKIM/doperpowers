@@ -160,7 +160,7 @@ def start():
         fields = {"identity": {"org": C.ORG, "hub": "http://127.0.0.1:9", "name": me["name"], "former": [],
                                "ref": "ref-%s" % me["name"], "enrolled": "2026-11-05T00:00:00.000Z"},
                   "verdict": "words", "reach_verdict": "deliver", "ask_legacy": False,
-                  "capabilities": ["channels", "reach"], "org": me["org"], **(me.get("endpoint") or {})}
+                  "capabilities": ["channels", "reach", "moved"], "org": me["org"], **(me.get("endpoint") or {})}
         C.spawn(ROOT, "endpoint", [py, "-B", os.path.join(SMINOS, "tests", "endpoint_standin.py"), "serve", EP,
                                    json.dumps(fields)], env)
         if not C.until(lambda: os.path.exists(os.path.join(EP, "ctl.sock")), 60, 0.1):
@@ -204,14 +204,15 @@ def stop():
             said[f[:-4]] = C.stop(ROOT, f[:-4])
     for pid, start_ in left_over():
         C.end(pid, start_, 3)
-    said["left"] = [table().get(p, ("", "", ""))[2][:120] for p, _ in left_over()]
+    t = table()
+    said["left"] = [t[p][2][:120] for p, _ in left_over() if p in t]
     return said
 
 
 def table():
     """{pid: (ppid, start, command)}"""
     out = {}
-    for ln in call(["/bin/ps", "-axo", "pid=,ppid=,lstart=,command="]).splitlines():
+    for ln in call(["/bin/ps", "-axo", "pid=,ppid=,lstart=,command="], env=C.PLAIN).splitlines():
         w = ln.split(None, 7)
         if len(w) == 8:
             out[int(w[0])] = (int(w[1]), " ".join(w[2:7]), w[7])
@@ -230,13 +231,14 @@ def descendants(pids):
 
 
 def left_over():
-    """This user's processes whose command names the rig's root and that are not this command's own line: a session's
-    background commands and MCP children, which outlive it."""
+    """This user's processes whose command names the rig's root: a session's background commands and MCP children, which
+    outlive it. Not this command's own line, nor the controlling machine's calls to the other machines, whose roots have
+    the same name."""
     t, mine, p = table(), set(), os.getpid()
     while p in t and p > 1:
         mine.add(p)
         p = t[p][0]
-    named = {q for q, (_, _, cmd) in t.items() if ROOT + "/" in cmd and q not in mine and "/sbin/sshd" not in cmd}
+    named = {q for q, (_, _, cmd) in t.items() if ROOT + "/" in cmd and q not in mine and "/rig/local.py" not in cmd}
     kids = {q for q, _ in descendants(list(named))} - mine
     return [(q, t[q][1]) for q in sorted(named | kids) if q in t]
 
