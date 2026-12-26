@@ -211,8 +211,9 @@ def closed_sessions(view, held=True):
     out = set()
     for sid, r in view.info.items():
         latest, joined = (r or {}).get("latest"), (r or {}).get("joined") or {}
-        if not (latest and joined and sminos.is_self(str(joined.get("machine") or ""), sid)):
-            continue
+        if not (latest and joined and sminos.is_self(str(joined.get("machine") or ""), sid)) \
+                or sminos.marker_module().held(sid):
+            continue   # another machine's; or one that is being moved, whose mail waits and is no closed session's
         if latest["kind"] == "retired" and latest.get("reason") == "ended" \
                 or held and latest["kind"] == "joined" and sminos.hold_for(sid):
             out.add(sid)

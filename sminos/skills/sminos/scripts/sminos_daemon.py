@@ -1706,8 +1706,8 @@ def sweep_threads(running=None, only=None, grace=None, absent=None, ending_ok=Tr
         tid, cur = t["thread"], t["current"]
         if only is not None and tid not in only and not ending_pass:
             continue
-        if not cur or t.get("pending") or threads.record_ended(t):
-            continue
+        if not cur or t.get("pending") or threads.record_ended(t) or sminos.under_move(cur):
+            continue   # nothing sweeps, marks or ends a thread under move (sminos_marker)
         try:
             if cur in running:
                 if set(threads.LIVE_CLEARS) & set(threads.waking(t, cur)):

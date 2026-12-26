@@ -310,6 +310,15 @@ def _record(sid, prov, created=None, have=None):
     return rec
 
 
+def _write(sid, rec):
+    """The one write of a session's record, under the records' lock. OSError, nothing written, once the session's
+    move has taken the record, or for a session that lives elsewhere (sminos.frozen): what is written here then is
+    nobody's."""
+    if sminos.frozen(sid):
+        raise OSError("the record of session %s is not written: %s" % (sid[:8], sminos.moving_words(sid)))
+    sminos._write_record(record_path(sid), rec)
+
+
 def establish(sid, prov, deadline=None):
     """(record, changed): the session's record, written from `prov` (a
     provenance: PROVENANCE's fields, `source`, `basis`, maybe `former`) when
@@ -323,7 +332,7 @@ def establish(sid, prov, deadline=None):
         if not stronger(prov, have):
             return have, False
         rec = _record(sid, prov, have=have)
-        sminos._write_record(record_path(sid), rec)
+        _write(sid, rec)
         return rec, True
 
 
@@ -348,10 +357,10 @@ def set_controller(sid, lane, since=None):
         raise ValueError("lane is A or B: %r" % (lane,))
     with _locked():
         rec = read(sid)
-        if rec is None:
+        if rec is None or sminos.frozen(sid):
             return False
         rec["controller"] = {"lane": lane, "since": since or sminos.now()}
-        sminos._write_record(record_path(sid), rec)
+        _write(sid, rec)
         return True
 
 
@@ -381,7 +390,7 @@ def set_released(sid, release, at=None, deadline=None, expect=None):
             del rec["released"]
         else:
             return rec
-        sminos._write_record(record_path(sid), rec)
+        _write(sid, rec)
         return rec
 
 
@@ -404,7 +413,7 @@ def set_policy(sid, mutate, deadline=None):
         if new == checked_policy(access, shares):
             return rec, False
         rec["access"], rec["shares"], rec["policyRev"] = new[0], new[1], rev + 1
-        sminos._write_record(record_path(sid), rec)
+        _write(sid, rec)
         return rec, True
 
 
@@ -425,7 +434,7 @@ def add_owner(sid, member, proof, deadline=None):
         rec["owners"] = checked_owners(list(rec["owners"]) + [member])
         rec["ownersProof"] = (list(rec["ownersProof"]) if isinstance(rec.get("ownersProof"), list) else []) + [proof]
         rec["policyRev"] = sminos_audience.policy_of(rec)[2] + 1
-        sminos._write_record(record_path(sid), rec)
+        _write(sid, rec)
         return rec, True
 
 
@@ -537,7 +546,7 @@ def claim(launch, sid, deadline=None):
             # (its spawner may have been private): the narrowest, as for a spawner whose record cannot be read.
             prov = {**default_provenance(), "access": "private", "shares": []}
         rec = _record(sid, {**prov, "basis": "launch"}, have=have)
-        sminos._write_record(record_path(sid), rec)
+        _write(sid, rec)
         return rec
 
 
