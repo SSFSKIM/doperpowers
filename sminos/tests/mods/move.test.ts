@@ -1,0 +1,342 @@
+import { describe, expect, test, tier } from 'claude-code/testing'
+
+import { movingRefusal } from '../../hooks/mods/move'
+import { PARKED } from '../../hooks/mods/move-gate'
+import type { Plan, Revival } from '../../hooks/mods/move-gate'
+import { NOT_REPORTED, ended, notRun } from '../../hooks/mods/move-rest'
+import { HOME, OP, SID, gateFile, markerFile, moveHarness } from './move-harness'
+
+tier('user')
+
+const REST = { to: 'bee', leaseMs: 60_000, limitMs: 30_000 }
+const A = 'a000000000000000a'
+const B = 'a000000000000000b'
+const C = 'a000000000000000c'
+const D = 'a000000000000000d'
+
+describe('coming to rest', () => {
+  test('a call not begun is answered as not run, one that runs goes on until the limit, a hand-over passes', async () => {
+    const h = moveHarness()
+    await h.start()
+    await h.turn(undefined, 'go')
+    const running = await h.call('Bash', { input: { command: 'sleep 60' } })
+    const asked = await h.call('Bash', { begins: false })
+    await h.op('move-rest', REST)
+    expect(asked.outcome.result).toEqual({ deny: notRun('bee') })
+    expect(running.outcome.result).toBeUndefined()
+    expect((await h.call('Read')).outcome.result).toEqual({ deny: notRun('bee') })
+    const hand = await h.call('SubagentHandback', { agentId: A })
+    expect(hand.isRunning()).toBe(true)
+    await hand.end()
+    await h.pass(20_000)
+    await h.op('move-state')
+    expect(running.outcome.result).toBeUndefined()
+    await h.pass(12_000)
+    expect(running.outcome.result).toEqual({ deny: ended('bee') })
+  })
+
+  test('each loop holds before its next request, and every one of them is what rest means', async () => {
+    const h = moveHarness()
+    await h.start()
+    const first = await h.op('move-rest', REST)
+    expect(first.result?.isAtRest).toBe(true)
+    await h.op('move-release')
+    await h.turn(A, 'work')
+    expect(h.requests).toEqual([A])
+    const busy = await h.op('move-rest', REST)
+    expect(busy.result?.isAtRest).toBe(false)
+    expect(busy.result?.waitsFor).toMatchObject([{ id: A, state: 'request' }])
+    h.answers.set(A, 'done')
+    await h.pass(200)
+    await h.turn(A, 'more')
+    await h.turn(undefined, 'go')
+    expect(h.requests).toEqual([A])
+    const rest = await h.op('move-state')
+    expect(rest.result?.isAtRest).toBe(true)
+    expect((rest.result?.loops as { id: string; state: string }[]).map((l) => [l.id, l.state])).toEqual([['main', 'held'], [A, 'held']])
+    await h.op('move-release')
+    await h.settle()
+    expect(h.requests.sort()).toEqual([A, A, 'main'].sort())
+  })
+
+  test('a hold nobody renews lets go, a sealed one stands', async () => {
+    const h = moveHarness()
+    await h.start()
+    await h.op('move-rest', { ...REST, leaseMs: 5_000 })
+    await h.turn(undefined, 'go')
+    await h.pass(4_000)
+    await h.op('move-state')
+    await h.pass(4_000)
+    expect(h.requests).toEqual([])
+    const sealed = await h.op('move-state', { sealMs: 30_000 })
+    expect(sealed.result?.sealedUntil).toBe(h.now() + 30_000)
+    await h.pass(20_000)
+    expect(h.requests).toEqual([])
+    await h.pass(12_000)
+    expect(h.requests).toEqual(['main'])
+    expect((await h.op('move-state')).code).toBe('not-held')
+  })
+
+  test('a loop given something it has not read takes one more step, and is held again', async () => {
+    const h = moveHarness()
+    await h.start()
+    await h.op('move-rest', REST)
+    await h.turn(A, 'work')
+    expect(h.requests).toEqual([])
+    await h.raise('agent.report', { agentId: B, parentAgentId: A, status: 'completed' }, () => ({ text: 'B is done' }))
+    await h.settle()
+    expect(h.requests).toEqual([A])
+    const unread = await h.op('move-state')
+    expect(unread.result?.unread).toMatchObject([{ loop: A, kind: 'report', text: 'B is done', from: B }])
+    await h.append('delivery', `<agent-message from="${B}">B is done</agent-message>`, A)
+    expect((await h.op('move-state')).result?.unread).toEqual([])
+    h.answers.set(A, 'ok')
+    await h.pass(200)
+    await h.turn(A, 'more')
+    expect(h.requests).toEqual([A])
+  })
+
+  test('what reaches the engine is dropped, kept on disk, and given once the session goes on', async () => {
+    const h = moveHarness()
+    await h.start()
+    await h.op('move-rest', REST)
+    expect((await h.submit('from the phone', 'remote')).drop).toContain('bee')
+    expect((await h.submit('typed here')).drop).toContain('bee')
+    expect((await h.submit('<task-notification>x', 'task-notification')).drop).toBeUndefined()
+    expect(await h.raise('session.receive', { text: 'a peer writes', origin: { kind: 'peer' } }, () => ({}))).toEqual({ consumed: 'the session is being moved' })
+    const kept = JSON.parse(h.files.get(`${HOME}/moves/${OP}/rest/caught.json`) as string) as { text: string }[]
+    expect(kept.map((c) => c.text)).toEqual(['from the phone', 'a peer writes'])
+    expect(((await h.op('move-state')).result?.caught as { text: string }[]).map((c) => c.text)).toEqual(['from the phone', 'a peer writes'])
+    await h.op('move-release')
+    expect(h.calls.filter((c) => c.op === 'submit').map((c) => (c.args as { text: string }).text)).toEqual(['from the phone', 'a peer writes'])
+    expect(h.files.has(`${HOME}/moves/${OP}/rest/caught.json`)).toBe(false)
+  })
+
+  test('no compaction, no new agent and no reload of the plugins begins; a compaction under way is waited for', async () => {
+    const h = moveHarness()
+    await h.start()
+    let finish: (r: Record<string, unknown>) => void = () => undefined
+    void h.raise('session.compact', { trigger: 'auto' }, () => new Promise((resolve) => (finish = resolve)))
+    await h.settle()
+    expect((await h.op('move-rest', REST)).result?.waitsFor).toMatchObject([{ id: 'main', state: 'compacting' }])
+    finish({ messages: [] })
+    await h.settle()
+    expect((await h.op('move-state')).result?.isAtRest).toBe(true)
+    expect((await h.raise('session.compact', { trigger: 'auto' }, () => ({ messages: [] }))).skip).toContain('bee')
+    expect((await h.raise('agent.spawn', { prompt: 'x', description: 'new', subagentType: 'general-purpose' }, () => ({ agentId: B }))).deny).toBe(notRun('bee'))
+    expect((await h.raise('command.run', { command: 'reload-plugins' }, () => ({ text: 'reloaded' }))).text).toContain('not reloaded')
+  })
+
+  test('a module loaded again holds on, and the bridge refuses all but what only looks', async () => {
+    const one = moveHarness()
+    await one.start()
+    expect(movingRefusal('deliver')).toBeUndefined()
+    await one.op('move-rest', REST)
+    const two = moveHarness({ state: one.state })
+    await two.turn(undefined, 'go')
+    expect(two.requests).toEqual([])
+    expect(movingRefusal('deliver')).toMatchObject({ ok: false, code: 'moving' })
+    expect(movingRefusal('ping')).toBeUndefined()
+    expect(movingRefusal('sheet')).toBeUndefined()
+    expect((await two.op('move-rest', { ...REST, move: 'another' })).code).toBe('moving')
+    await two.op('move-release')
+    expect(two.requests).toEqual(['main'])
+    expect(two.state.get('move')).toBeNull()
+  })
+})
+
+const plan = (over: Partial<Plan> = {}): Plan => ({
+  v: 1,
+  op: OP,
+  session: SID,
+  main: { go: true, text: 'main: moved' },
+  agents: [
+    { id: A, parent: null, depth: 1, role: 'wait', text: 'A: moved', reportWait: 'follow report-A' },
+    { id: C, parent: B, depth: 3, role: 'work', text: 'C: moved', reportWait: 'follow report-C' },
+    { id: B, parent: A, depth: 2, role: 'wait', text: 'B: moved', reportWait: 'follow report-B' },
+    { id: D, parent: null, depth: 1, role: 'wait', text: 'D: moved', reportWait: 'follow report-D' },
+  ],
+  commands: [{ task: 'b1', loop: D, description: 'build', run: 'follow b1' }],
+  finished: { ids: [], text: '' },
+  caught: [],
+  ...over,
+})
+const gated = (p: Plan = plan(), over: Record<string, string> = {}) => ({ [gateFile('closed')]: '', [gateFile('gate.json')]: JSON.stringify(p), [markerFile]: JSON.stringify({ v: 1, state: 'here' }), ...over })
+const revivalOf = (h: ReturnType<typeof moveHarness>) => JSON.parse(h.files.get(gateFile('revival.json')) as string) as Revival
+const open = async (h: ReturnType<typeof moveHarness>) => {
+  h.files.delete(gateFile('closed'))
+  await h.op('move-open')
+  await h.pass(2_000)
+}
+
+describe('behind the gate', () => {
+  test('nothing goes, and the engine starts nobody again, until it is opened; it says so', async () => {
+    const h = moveHarness({ files: gated() })
+    await h.start()
+    expect((await h.submit('hello', 'remote')).drop).toContain('held until the move is decided')
+    await h.turn(undefined, 'from the engine')
+    expect((await h.resume(A, '', undefined)).deny).toBeDefined()
+    expect((await h.call('Bash')).outcome.result?.deny).toContain('was not run')
+    expect(movingRefusal('sheet')).toMatchObject({ code: 'moving' })
+    await h.pass(30_000)
+    expect(h.requests).toEqual([])
+    const who = await h.op('move-who')
+    expect(who.result).toMatchObject({ session: SID, gate: { kind: 'gated', phase: 'closed', op: OP, isHolding: true }, held: ['main'] })
+  })
+
+  test('opened: from the top down each by its parent, stand-ins next, the waiting put back to waiting, then those that worked, main last', async () => {
+    const h = moveHarness({ files: gated() })
+    await h.start()
+    await open(h)
+    const sent = h.calls.filter((c) => c.op === 'send' || c.op === 'agent.SendMessage').map((c) => (c.op === 'send' ? ['main', (c.args as { to: { agentId: string } }).to.agentId] : [(c.args as { agentId: string }).agentId, (c.args as { input: { to: string } }).input.to]))
+    expect(sent).toEqual([['main', A], ['main', D], [A, B], [B, C]])
+    expect(h.shells).toEqual([{ loop: D, command: 'follow b1', id: 'bg1' }])
+    // No model request but C's and main's; A, B and D wait as before.
+    expect(h.requests).toEqual([C, 'main'].sort((a, b) => (a === 'main' ? 1 : b === 'main' ? -1 : 0)))
+    expect(h.rows.filter((r) => r.text === PARKED).map((r) => r.agentId)).toEqual([A, D, B])
+    expect([A, B, D].map((id) => h.listed.get(id)?.status)).toEqual(['waiting', 'waiting', 'waiting'])
+    expect(h.files.has(gateFile('live'))).toBe(true)
+    const before = revivalOf(h)
+    expect(before.tree).toBe(true)
+    expect(before.done).toBe(false)
+    expect(before.agents[C]?.state).toBe('released')
+    await h.append('response', 'C goes on', C)
+    await h.pass(2_000)
+    const after = revivalOf(h)
+    expect(after.done).toBe(true)
+    expect(Object.fromEntries(Object.entries(after.agents).map(([id, a]) => [id, a.state]))).toEqual({ [A]: 'waiting', [B]: 'waiting', [C]: 'on', [D]: 'waiting' })
+    expect(movingRefusal('deliver')).toBeUndefined()
+  })
+
+  test('the word an agent says when its turn is ended for it starts nobody; a later one goes through', async () => {
+    const h = moveHarness({ files: gated(plan({ commands: [{ task: 'b1', loop: B, description: 'build', run: 'follow b1' }] })) })
+    await h.start()
+    await open(h)
+    expect(h.reports).toEqual([{ id: B, isConsumed: true }])
+    expect(h.requests).toEqual([D, C, 'main'])
+    h.answers.set(C, 'done')
+    await h.pass(200)
+    expect(await h.raise('agent.report', { agentId: B, status: 'completed' }, () => ({ text: `${NOT_REPORTED}: it is waiting` }))).toEqual({ text: `${NOT_REPORTED}: it is waiting` })
+  })
+
+  test('under a parent that cannot send, a child goes on under main and its report reaches the parent by a stand-in', async () => {
+    const h = moveHarness({ files: gated(), noSend: [B] })
+    await h.start()
+    await open(h)
+    expect(h.calls.filter((c) => c.op === 'send').map((c) => (c.args as { to: { agentId: string } }).to.agentId)).toEqual([A, D, C])
+    expect(h.shells.map((s) => [s.loop, s.command])).toEqual([[D, 'follow b1'], [B, 'follow report-C']])
+    expect(await h.raise('agent.report', { agentId: C, status: 'completed' }, () => ({ text: 'C is done' }))).toEqual({ consumed: 'given to the agent that waits for it' })
+    expect(JSON.parse(h.files.get(gateFile(`reports/${C}.json`)) as string)).toMatchObject({ task: C, status: 'completed', result: 'C is done' })
+    // Its next report is its caller's.
+    expect(await h.raise('agent.report', { agentId: C, status: 'completed' }, () => ({ text: 'again' }))).toEqual({ text: 'again' })
+  })
+
+  test('a child whose parent had finished has its report sent to it', async () => {
+    const h = moveHarness({ files: gated(plan({ agents: [{ id: C, parent: B, depth: 2, role: 'work', text: 'C: moved', reportWait: '' }], commands: [], finished: { ids: [B], text: 'B: moved' } })) })
+    await h.start()
+    await open(h)
+    await h.raise('agent.report', { agentId: C, status: 'completed' }, () => ({ text: 'C is done' }))
+    expect(h.calls.filter((c) => c.op === 'send').map((c) => (c.args as { to: { agentId: string } }).to.agentId)).toEqual([C, B])
+    // B reads of the move once, before its own first request.
+    expect(h.rows.filter((r) => r.agentId === B && r.text === 'B: moved')).toHaveLength(1)
+    h.answers.set(B, 'ok')
+    await h.pass(200)
+    await h.turn(B, 'again')
+    expect(h.rows.filter((r) => r.agentId === B && r.text === 'B: moved')).toHaveLength(1)
+  })
+
+  test('one that does not start is tried again, then named to the loop that waits for it', async () => {
+    const h = moveHarness({ files: gated() })
+    h.gone.add(C)
+    await h.start()
+    await open(h)
+    await h.pass(70_000)
+    // B then has nothing alive to wait on: it goes on as one that worked, and is told.
+    const r = revivalOf(h)
+    expect(r.agents[C]).toMatchObject({ state: 'missing', tries: 2 })
+    await h.append('response', 'B goes on', B)
+    await h.pass(2_000)
+    expect(revivalOf(h).done).toBe(true)
+    const told = h.calls.filter((c) => c.op === 'send').map((c) => c.args as { to: { agentId: string }; text: string }).filter((c) => c.text.includes('did not go on'))
+    expect(told.map((t) => [t.to.agentId, t.text.includes(C)])).toEqual([[B, true]])
+  })
+
+  test('what came meanwhile, at the old place or behind the gate, is given after main goes on; the start hooks speak then', async () => {
+    const h = moveHarness({ files: gated(plan({ agents: [], commands: [], caught: [{ text: 'from the phone', origin: 'remote' }] }), { [gateFile('start.json')]: '{"session_id":"x"}' }) })
+    await h.start()
+    await h.submit('behind the gate', 'remote')
+    await open(h)
+    const texts = h.calls.filter((c) => c.op === 'submit').map((c) => (c.args as { text: string }).text)
+    expect(texts).toEqual(['main: moved\n\nthe guide', 'from the phone', 'behind the gate'])
+    expect(h.calls.filter((c) => c.op === 'run').map((c) => (c.args as { argv: string[] }).argv[0])).toEqual(['/plug/hooks/smns-record.sh', '/plug/hooks/smns-guide.sh', '/plug/hooks/smns-tasks.sh'])
+    expect(h.files.has(gateFile('start.json'))).toBe(false)
+  })
+
+  test('main that was idle is only told, and makes no request', async () => {
+    const h = moveHarness({ files: gated(plan({ main: { go: false, text: 'main: moved' }, agents: [], commands: [] })) })
+    await h.start()
+    await open(h)
+    expect(h.requests).toEqual([])
+    expect(h.rows.filter((r) => r.door === 'note').map((r) => r.text)).toEqual(['main: moved'])
+    expect(revivalOf(h)).toMatchObject({ done: true, main: 'noted' })
+  })
+
+  test('taken up by a second process, those that did not show they go on are started again, with the loops above them', async () => {
+    const half: Partial<Revival> = { op: OP, tree: true, done: false, main: 'prompted', told: [], commands: {}, agents: { [A]: { state: 'waiting', tries: 1 }, [B]: { state: 'waiting', tries: 1 }, [C]: { state: 'released', tries: 1 }, [D]: { state: 'on', tries: 1 } } }
+    const files = gated(plan({ commands: [] }), { [gateFile('revival.json')]: JSON.stringify(half) })
+    delete (files as Record<string, string>)[gateFile('closed')]
+    const h = moveHarness({ files })
+    await h.start()
+    await h.pass(2_000)
+    expect(h.spawned.map((s) => s.id)).toEqual([A, B, C])
+    expect(h.calls.filter((c) => c.op === 'submit')).toEqual([])
+  })
+
+  test("the engine's words about agents and stand-ins are put right in the row", async () => {
+    const h = moveHarness({ files: gated() })
+    await h.start()
+    await h.append('prompt', `<task-notification>\n<task-id>${A}</task-id>\n<status>failed</status>\n<summary>Agent didn't finish before the previous session ended</summary>\n</task-notification>`)
+    expect(h.rows.at(-1)?.text).toContain('goes on with its work')
+    await open(h)
+    h.files.set(gateFile('ends/b1.json'), JSON.stringify({ task: 'b1', status: 'completed', summary: 'Background command "build" ended on ay', result: 'The end of its output:\nok' }))
+    await h.append('prompt', '<task-notification>\n<task-id>bg1</task-id>\n<status>completed</status>\n<summary>Background command "follow" completed (exit code 0)</summary>\n</task-notification>', D)
+    expect(h.rows.at(-1)?.text).toBe('<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command "build" ended on ay</summary>\n<result>\nThe end of its output:\nok\n</result>\n</task-notification>')
+  })
+})
+
+describe('what this machine says of the session', () => {
+  test('one that lives elsewhere does nothing here and says where', async () => {
+    const h = moveHarness({ files: { ...gated(), [markerFile]: JSON.stringify({ v: 1, state: 'away', machine: { name: 'bee' }, at: 'today' }) } })
+    await h.start()
+    expect(h.toasts[0]).toContain('lives on bee now')
+    expect((await h.submit('hello')).drop).toContain('lives on bee now')
+    await h.turn(undefined, 'anyway')
+    expect(h.requests).toEqual([])
+    expect(h.rows.at(-1)?.text).toContain('lives on bee now')
+    expect((await h.resume(A, '', undefined)).deny).toContain('lives on bee now')
+    await h.pass(30_000)
+    expect(h.spawned.every((s) => s.denied !== undefined)).toBe(true)
+  })
+
+  test('with no gate folder, only a move that cut it or has not decided yet holds it', async () => {
+    for (const [marker, acts] of [[{ state: 'moving' }, true], [{ state: 'moving', cut: 1 }, false], [{ state: 'gated' }, false], [{ state: 'here' }, true]] as const) {
+      const h = moveHarness({ files: { [markerFile]: JSON.stringify(marker) } })
+      await h.start()
+      await h.turn(undefined, 'go')
+      expect(h.requests).toEqual(acts ? ['main'] : [])
+    }
+  })
+
+  test('a session no move touched passes everything on', async () => {
+    const h = moveHarness()
+    await h.start()
+    expect(await h.submit('hello')).toEqual({ text: 'hello' })
+    await h.turn(undefined, 'hello')
+    const call = await h.call('Bash')
+    await call.end({ text: 'ok' })
+    expect(call.outcome.result).toEqual({ text: 'ok' })
+    expect(h.requests).toEqual(['main'])
+    expect(h.calls).toEqual([])
+    expect(h.rows.map((r) => r.text)).toEqual(['hello'])
+  })
+})

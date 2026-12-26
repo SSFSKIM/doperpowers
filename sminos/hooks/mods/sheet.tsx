@@ -4,6 +4,7 @@ import type { AskSnapshot, SheetKept } from '../../types/sminos'
 import { askChoiceMade, conversationAsks, deferAskToChoice, readTodayAsks, serveAsk, validateQuestions, yieldAsk } from './ask'
 import type { AskInput, HeldMessage } from './ask'
 import { isUnbound } from './bridge-state'
+import { shutReason } from './move-gate'
 import { questionRow, rowStateOf } from './question-row'
 import { runCli } from './run'
 import {
@@ -1001,7 +1002,8 @@ async function runDrain(port: Port, gen: Gen, keys: string[], context?: 'compact
 function startStep(port: Port, gen: Gen): Promise<Started> | undefined {
   const owed = sheet.kept?.starting ?? sheet.kept?.preparing
   // A spare nobody has used yet starts nothing: its start is ordered at its use (doperpowers#710).
-  if (owed === undefined || gen !== current() || sheet.kept?.spare === true) {
+  // Nor does a session gated for its move, whose record is not this machine's yet: a check orders it once the gate is open.
+  if (owed === undefined || gen !== current() || sheet.kept?.spare === true || shutReason() !== undefined) {
     return undefined
   }
   if (gen.starting !== undefined && gen.starting.nonce === owed.nonce) {
