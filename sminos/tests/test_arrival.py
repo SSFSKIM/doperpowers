@@ -383,6 +383,23 @@ class Arrival(DaemonRun, Rig):
         self.assertEqual(len(self.texts()), 5)
         self.assertEqual(self.ledger()["sent"], [])
 
+    def test_a_row_the_engine_writes_seconds_late_is_the_messages_own(self):
+        """An engine far behind (1.4 s seen under load), another's notice standing at the time."""
+        self.queue.mode = "late"
+        self.event("queued")
+        self.deliver()
+        self.queue.row(type="system", subtype="informational", content=FULL, timestamp=stamp())
+        self.queue.op("dequeue", at=time.time() + 1.2)
+        with mock.patch.object(A, "MARGIN", 5.0):
+            A.visit(self.sid, now=time.time() + 10)
+            self.queue.op("enqueue", at=time.time() + 1.4)
+            self.queue.op("dequeue", at=time.time() + 60)
+            for _ in range(2):
+                A.visit(self.sid, now=time.time() + 60)
+                self.tick()
+        self.assertEqual(self.texts(), ["queued"])
+        self.assertTrue(self.ledger()["sent"][0]["in"])
+
     def test_a_notice_after_the_hand_over_is_no_evidence_while_the_queue_stands_still(self):
         self.queue.mode = "late"
         self.event("queued")
