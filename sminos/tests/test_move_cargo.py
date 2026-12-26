@@ -606,6 +606,48 @@ class Worktrees(Case):
             git(self.B.repo, "checkout", "-qb", "b-one")
         self.assertIn("is checked out at", self.plan()["refused"][0]["why"])
 
+    def test_what_came_with_the_session_goes_on_with_it(self):
+        """Brought by `with` the first time, and named by nothing: it comes back, with what was done to it there."""
+        w, two = self.rig.worktree("one"), self.rig.worktree("two")
+        self.rig.session(w)
+        mine = os.path.join(self.A.home, ".local/share/mine")
+        write(os.path.join(mine, "data"), "d" * 100)
+        self.copy(options={"with": [two, mine]})
+        self.depart()
+        self.arrive()
+        self.settle()
+        with self.B.here():
+            write(os.path.join(self.rig.there(two), "src/f1.txt"), "done at B\n")
+            git(self.rig.there(two), "commit", "-qam", "at B")
+        write(os.path.join(self.rig.there(mine), "more"), "made at B\n")
+        said = self.plan(back=True, options={"folder_limit": 10})
+        self.assertEqual("it came with the session", {t["path"]: t["why"] for t in said["worktrees"]}[self.rig.there(two)])
+        self.assertEqual("it came with the session", {i["path"]: i.get("why") for i in said["items"]}[self.rig.there(mine)])
+        without = {"without": [self.rig.there(two), self.rig.there(mine)]}
+        said = self.plan(back=True, options=without)
+        self.assertEqual(set(without["without"]), {i["path"] for i in said["left"] if i["why"] == "left out as asked"})
+        self.move(OP2, back=True)
+        self.same_tree(two, but=[".git"])
+        self.assertEqual(self.git_state(two), self.git_state(self.rig.there(two)))
+        self.assertEqual(b"made at B\n", read(os.path.join(mine, "more")))
+        self.assertEqual({w, two}, {t["path"] for t in self.plan()["worktrees"]})
+
+    def test_worktrees_below_a_folder_and_named_from_beside(self):
+        one, two, three, four = [self.rig.worktree(n, n.replace("/", "-")) for n in ("team/one", "team/two", "team/three", "team/four")]
+        plain = self.rig.worktree("plain")
+
+        def call(name, **given):
+            return json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name, "input": given}]},
+                               "cwd": one}, separators=(",", ":")) + "\n"
+        self.rig.session(one, extra=call("Bash", command="ls %s/src" % two) * 12 + call("Bash", command="cat ../two/README") * 12
+                         + call("Bash", command="date >> ../three/src/x") + call("Read", file_path=four + "/README") * 2
+                         + call("Edit", file_path=plain + "/README", old_string="a", new_string="b"))
+        said = self.plan()
+        self.assertEqual({one: "the session worked in it", two: "the session's calls name it 24 times"},
+                         {t["path"]: t["why"] for t in said["worktrees"]})
+        self.assertEqual({three, plain}, {i["path"] for i in said["left"]})
+        self.assertIn("written to or entered", said["left"][0]["why"])
+
     def test_branch_a_rebase_elsewhere_goes_back_to_refuses(self):
         w = self.rig.worktree("one")
         self.rig.session(w)
@@ -1302,6 +1344,47 @@ class Failures(Case):
         with self.A.here():
             said = cargo.settle(OP2)["aside"]
         self.assertEqual([(note, b"started\nended\n")], [(p, read(kept)) for p, kept in said])
+
+    def test_a_file_the_other_machine_still_writes_is_let_be(self):
+        """A command of the first stay goes on at A: its output is neither replaced, taken away nor compared."""
+        self.rig.session(self.w)
+        tasks = self.A.at("tmp/claude-%d" % os.getuid(), self.rig.slug, SESSION, "tasks")
+        paths = [write(os.path.join(tasks, n), "started\n") for n in ("changed.output", "gone.output", "same.output", "made.output")]
+        os.unlink(paths[3])
+        other = write(os.path.join(tasks, "other.output"), "started\n")
+        self.move()
+        write(self.rig.there(paths[0]), "B's copy, longer\n")
+        os.unlink(self.rig.there(paths[1]))
+        write(self.rig.there(paths[3]), "B's\n")
+        write(self.rig.there(other), "B's\n")
+        writers = [open(p, "a") for p in paths]
+        nodes = [os.stat(p).st_ino for p in paths]
+
+        def wrote(what):
+            for f in writers:
+                f.write(what)
+                f.flush()
+        self.copy(OP2, back=True)
+        wrote("before the stop\n")
+        there = [self.rig.there(p) for p in paths]
+        with self.B.here():
+            cargo.fence(SESSION, OP2)
+            cargo.final(SESSION, OP2, Link(self.A), leave=there)
+        wrote("after the last pass\n")
+        with self.A.here():
+            self.assertEqual(([], []), (cargo.place(OP2)["aside"], cargo.verify(OP2)["differences"]))
+            wrote("after the placing\n")
+            self.assertTrue(cargo.verify(OP2)["equal"])
+        self.settle(OP2, back=True)
+        wrote("after the commit\n")
+        for f in writers:
+            f.close()
+        self.assertEqual(nodes, [os.stat(p).st_ino for p in paths])
+        self.assertTrue(all(read(p).endswith(b"before the stop\nafter the last pass\nafter the placing\nafter the commit\n") for p in paths))
+        self.assertEqual(b"B's\n", read(other))
+        self.assertEqual([], self.plan()["refused"])
+        self.move(OP3)   # and away again: what A has of them comes
+        self.assertEqual([read(p) for p in paths], [read(p) for p in there])
 
     def test_a_file_torn_and_gone(self):
         """Written to while it was read, and gone before it could be read again: no half of it stands for it."""

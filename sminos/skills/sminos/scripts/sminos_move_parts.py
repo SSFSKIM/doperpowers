@@ -203,8 +203,8 @@ class cargo(metaclass=_Part):
         return {**got, "bytes": got.get("sent") or 0}
 
     @staticmethod
-    def final(session, op, link, cancelled):
-        return _module("sminos_move_cargo").final(session, op, link, cancelled=cancelled)
+    def final(session, op, link, cancelled, leave=()):
+        return _module("sminos_move_cargo").final(session, op, link, cancelled=cancelled, leave=leave)
 
     @staticmethod
     def fence(session, op):
