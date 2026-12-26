@@ -389,11 +389,20 @@ class engine:
 
     @staticmethod
     def end(session):
-        """The session's process here ended: one this move started, which holds no work."""
+        """The session's process here ended, and let go of by the engine's supervisor, which starts a copy under another id
+        while it still counts it: a process this move started, which holds no work."""
         s = _S()
         rec = s.running_now(session)
         if rec is None:
             return
+        engine._end(s, session, rec)
+        rest_, note = _module("sminos_move_rest"), {"short": str(rec.get("jobId") or session[:8]), "config": s.session_config_dir(session)}
+        until = time.monotonic() + 10
+        while rest_._is_listed(note) and time.monotonic() < until:
+            time.sleep(0.1)
+
+    @staticmethod
+    def _end(s, session, rec):
         with engine.at_work(session):
             s.claude_stop(str(rec.get("jobId") or session[:8]))
         until = time.monotonic() + END_WAIT
