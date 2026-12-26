@@ -286,11 +286,11 @@ def _as_on_disk(repo, store, index, before):
     asked = [entry[0] in always and kept.name(entry[0]) or entry[3] for entry in rest]
     sizes, count = _sizes(repo, store, index, asked), len(alike)
     lines, new = [], []
-    for (path, mode, size, name, own), there in zip(rest, asked):
+    for (path, mode, here, name, own), there in zip(rest, asked):
         if path in always and kept.name(path) and there in sizes:
             if there != name:
                 lines.append((mode, there, path))
-        elif path in always or there not in sizes or sizes[there] & 0xFFFFFFFF != size:
+        elif path in always or there not in sizes or sizes[there] & 0xFFFFFFFF != here:
             new.append((mode, name, path))
         else:
             alike.add(own[36:36 + width])
