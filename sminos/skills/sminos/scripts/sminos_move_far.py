@@ -12,7 +12,9 @@ At B: `hello` (who this is), `facts` (the check's), `back` (which name
 reaches the other end from here), `open` (the journal of a move that begins),
 `put` (a folder of the move: sminos_move_link.send), `place`, `status`,
 `committed`, `undone`, `let-up` (the hub refused the change of home). At A:
-`ask` (what was decided). `cargo ...` hands both streams to the copying part.
+`ask` (what was decided), `changed <op>` (the files that changed here since the
+last pass read them, one a line, for a stand-in's last words). `cargo` hands
+both streams to the copying part.
 """
 import contextlib
 import json
@@ -112,6 +114,8 @@ def main(argv):
     verb = argv[0] if argv else ""
     if verb == "cargo":
         return W.load_parts().cargo.far(argv[1:])
+    if verb == "changed" and len(argv) == 2:
+        return print("\n".join(W.load_parts().cargo.changed_since(argv[1])))
     try:
         if verb == "put" and len(argv) == 5:
             L.take_in(argv[1], argv[2], int(argv[3]), argv[4], sys.stdin.buffer)

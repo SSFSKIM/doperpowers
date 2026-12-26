@@ -65,6 +65,7 @@ MORE = {
     "something stays unread": ({"unread": True}, None, "undone"),
     "the word is late and the log brings it": ({}, ("committed", 1.6), "done"),
     "B fails once after the commit": ({"start_later": 1}, ("committed", 1.2), "done"),
+    "B's session ends as it opens and the worker with it": ({"dies": 1}, None, "done", "b.call.gate.open:kill"),
     **{"called off at %s" % s: ({"cancel": s}, None, None) for s in J.NEXT[J.SOURCE]},
     **{"the link cut at %s for %ss" % (s, t): ({}, (s, t), None) for s in J.NEXT[J.SOURCE] for t in (0.15, 2.0)},
 }
@@ -137,7 +138,7 @@ class Case:
         self.pids, cut, until, last = set(), None, time.time() + LIMIT * self.scale, 0
         while time.time() < until:
             state = J.read(self.op)["state"]
-            if self.link and cut is None and state == self.link[0]:
+            if self.link and cut is None and (state == self.link[0] or os.path.exists(self.cut)):
                 open(self.cut, "w").close()
                 cut = time.time() + self.link[1] * self.scale
             if cut and time.time() > cut:

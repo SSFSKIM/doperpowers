@@ -48,7 +48,7 @@ def world(write=True):
 def new(scenario):
     machine = {"proc": None, "disk": None, "fence": None, "records": False, "settled": 0, "mail": False, "hold": None,
                "held": None, "plan": None, "kept": None}
-    w = {"a": {**machine, "proc": {"id": 1, "gated": False, "open": True}, "disk": [], "records": True, "mail": True},
+    w = {"a": {**machine, "proc": {"pid": 1, "start": "", "gated": False, "open": True}, "disk": [], "records": True, "mail": True},
          "b": dict(machine), "cargo": None, "bundles": {}, "sent": 0, "away": False, "events": [[0, "a", "open"]],
          "told": [], "scenario": scenario, "ids": 1, "looks": 0, "calls": {}}
     with open(os.path.join(root(), "world.json"), "w") as f:
@@ -99,11 +99,31 @@ class check:
 
 class cargo:
     @staticmethod
-    def copy(session, op, link):
+    def copy(session, op, link, cancelled):
         link_up()
         with world() as w:
             w["cargo"] = {"disk": list(w["a"]["disk"]), "whole": False}
+        if cancelled():
+            raise Refused("stopped in the middle of a pass")
         return {"bytes": 1, "seconds": 0}
+
+    @staticmethod
+    def settle(op, remote):
+        assert remote["name"] and remote["host"], remote
+
+    @staticmethod
+    def changed_since(op):
+        return []
+
+    @staticmethod
+    def fresh(session, op):
+        with world() as w:
+            x = w[me()]
+            if x["proc"]:
+                raise Refused("a process of the session runs on what would be replaced")
+            if x["kept"] is None:
+                x["kept"] = list(x["disk"])
+            x["disk"] = list(x["kept"])
 
     @staticmethod
     def fence(session, op):
@@ -213,11 +233,15 @@ class home:
 
 class rest:
     @staticmethod
-    def facts(session):
-        return {"calls": []}
+    def longest(session):
+        return 0
 
     @staticmethod
-    def hold(session, op, limit_s, ttl_s):
+    def options(session):
+        return OPTIONS
+
+    @staticmethod
+    def hold(session, op, to, limit_s, ttl_s):
         with world() as w:
             if not w["a"]["proc"]:
                 raise Refused("no process to hold")
@@ -230,8 +254,7 @@ class rest:
             hold = w["a"]["hold"]
             if goes_wrong(w, "unread"):
                 return {"cannot": "a message was not read"}
-            return {"at_rest": bool(hold) and hold["until"] > time.time() and w["looks"] > 1, "options": OPTIONS,
-                    "last": len(w["a"]["disk"]), "loops": [{"id": "main", "commands": ["one"]}]}
+            return {"at_rest": bool(hold) and hold["until"] > time.time() and w["looks"] > 1, "commands": [{"task": "one"}]}
 
     @staticmethod
     def release(session, op):
@@ -241,28 +264,34 @@ class rest:
             w["a"]["hold"] = None
 
     @staticmethod
-    def stop(session, op, process, seal):
+    def stop(session, op):
         with world() as w:
             a = w["a"]
-            if goes_wrong(w, "stop") or not a["proc"] or a["proc"]["id"] != process["id"]:
+            if w.get("stopped"):
+                return w["stopped"]
+            if goes_wrong(w, "stop") or not a["proc"]:
                 raise Refused("the session would not stop")
-            if not a["hold"] or a["hold"]["until"] < time.time() or seal["last"] != len(a["disk"]):
+            if not a["hold"] or a["hold"]["until"] < time.time():
                 raise Refused("the session went on again")
             a["proc"] = a["hold"] = None
             event(w, "a", "closed")
-        return {"commands": []}
+            w["stopped"] = {"last": len(a["disk"]), "rest": {"loops": ["main"], "commands": [{"task": "one"}]}}
+            return w["stopped"]
 
     @staticmethod
-    def thaw(process):
-        pass
+    def thaw(session, op):
+        with world() as w:
+            return "running" if w["a"]["proc"] else "gone"
 
 
 class gate:
     @staticmethod
     def write(session, op, plan):
-        assert plan["loops"], plan
+        assert plan["rest"]["loops"] and plan["at"] and bool(plan["undone"]) == (me() == "a"), plan
+        assert me() == "a" or plan["reach"] and plan["changed"]["one"] and plan["files"], plan
         with world() as w:
-            w[me()]["plan"] = op
+            if w[me()]["plan"] != "opened " + op:
+                w[me()]["plan"] = op
 
     @staticmethod
     def age(session):
@@ -286,18 +315,28 @@ class gate:
                 raise Refused("no process to open")
             if me() == "b" and J.decision(op) != "committed":
                 raise Refused("opened without A's word")
+            w[me()]["plan"] = "opened " + op
             if not p["open"]:
                 p["gated"], p["open"] = False, True
                 event(w, me(), "open")
+            if goes_wrong(w, "dies"):
+                w[me()]["mail"] = True
+                tick(w)
+                w[me()]["proc"] = None
+                event(w, me(), "closed")
 
     @staticmethod
     def revival(session, op):
-        return {"done": True, "agents": []}
+        return {"tree": True, "done": True, "agents": []}
 
     @staticmethod
     def clear(session, op):
         with world() as w:
             w[me()]["plan"] = None
+
+
+def op_here():
+    return J.ops()[0]
 
 
 class Hold:
@@ -315,20 +354,11 @@ class engine:
             return w[me()]["proc"]
 
     @staticmethod
-    def process(session):
-        return engine.running(session)
-
-    @staticmethod
-    def alive(process):
-        now = engine.running("")
-        return bool(now) and now["id"] == process["id"]
-
-    @staticmethod
     def launch(session):
         return {"cwd": "/", "settings": ""}
 
     @staticmethod
-    def hold_wake(thread):
+    def hold_wake(thread, session):
         f = open(os.path.join(os.environ["SMINOS_HOME"], thread + ".resume.lock"), "a")
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -338,20 +368,8 @@ class engine:
         return Hold(f)
 
     @staticmethod
-    def keep(session, op):
-        with world() as w:
-            x = w[me()]
-            if x["kept"] is None:
-                x["kept"] = list(x["disk"])
-
-    @staticmethod
-    def fresh(session, op):
-        with world() as w:
-            w[me()]["disk"] = list(w[me()]["kept"])
-
-    @staticmethod
     def options(session, options):
-        assert options == OPTIONS, options
+        assert options == (OPTIONS if me() == "b" else None), options
 
     @staticmethod
     def start(session, cwd, settings):
@@ -365,8 +383,9 @@ class engine:
                 return {"session": "another", "short": "another"}
             w["ids"] += 1
             gated = bool(x["plan"]) and not (me() == "b" and goes_wrong(w, "no_plugin"))
-            x["proc"] = {"id": w["ids"], "gated": gated, "open": False}
-            event(w, me(), "up")
+            x["proc"] = {"pid": w["ids"], "start": "", "gated": gated and x["plan"] != "opened " + op_here(),
+                         "open": x["plan"] == "opened " + op_here()}
+            event(w, me(), "open" if x["proc"]["open"] else "up")
         return {"session": session, "short": session[:8]}
 
     @staticmethod

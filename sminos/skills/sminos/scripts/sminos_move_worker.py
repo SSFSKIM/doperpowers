@@ -26,7 +26,8 @@ off.
   the hub says of it can come later and stays owed.
 - The way back from `stopping` looks for the process first: alive, it is
   thawed and let go, and must then still be there; gone, the session is
-  started again, gated, as at B.
+  started again, gated, as at B. What waited for it is given once its agents
+  are up.
 
 **The lease.** The session's hold is renewed by a thread (`Lease`). It is lost
 when a renewal began later than the hold's life after the last one, by either
@@ -45,9 +46,9 @@ session is started and proven again before it opens. After `committed` nothing
 is undone here: a start that fails is tried until it works.
 
 **Bringing a session up** (`bring_up`), at B and at A after an undone move,
-has one order: main's transcript as it was at the stop, the agents' files
-aged so that the engine starts none by itself, the gate's plan written, the
-engine started with the session's id and no other option, and the gate's own
+has one order: main's transcript and the job record as they were at the stop,
+the options in effect written into that record, the gate's plan written, the
+agents' files aged so that the engine starts none by itself, the engine started with the session's id and no other option, and the gate's own
 word that it holds; anything else is stopped again.
 
 Times are in TIMES, in seconds; `SMINOS_MOVE_TIMES` (JSON) replaces some
@@ -102,23 +103,22 @@ PASS_BYTES = 64 << 20
 PASSES = 6
 STUCK_AT = 5                 # the failed rounds of a way back after which its asker is told
 LOCK_FD = 3                  # the journal's lock as `duty` hands it over
-OPTIONS = ("model", "effort", "permission_mode")
 
 # ------------------------------------------------------------ the parts
 
 SOURCE_CALLS = (
-    "check.again", "link.open", "cargo.copy", "home.hold", "rest.hold", "rest.state", "engine.process",
-    "engine.launch", "engine.hold_wake", "rest.stop", "cargo.fence", "home.export", "cargo.final", "link.send",
-    "link.place", "link.committed", "home.transfer", "home.transferred", "rest.thaw", "rest.release", "home.release",
+    "check.again", "link.open", "cargo.copy", "home.hold", "rest.hold", "rest.state", "rest.options", "engine.launch",
+    "engine.hold_wake", "rest.stop", "cargo.fence", "home.export", "cargo.final", "link.send", "link.place",
+    "link.committed", "home.transfer", "home.transferred", "cargo.settle", "rest.thaw", "rest.release", "home.release",
     "cargo.unfence", "home.retake", "tell", "link.undone")
-BRING_UP_CALLS = ("engine.keep", "engine.fresh", "gate.write", "gate.age", "engine.start", "gate.open")
-DESTINATION_CALLS = ("cargo.place", "home.install", "engine.options", "cargo.verify", "home.arrived", "engine.end",
+BRING_UP_CALLS = ("cargo.fresh", "engine.options", "gate.write", "gate.age", "engine.start", "gate.open")
+DESTINATION_CALLS = ("cargo.place", "cargo.verify", "home.install", "home.arrived", "cargo.settle", "engine.end",
                      "gate.clear", "home.uninstall", "cargo.take_back")
 J.declare(*("a.call.%s" % c for c in SOURCE_CALLS + BRING_UP_CALLS),
           *("b.call.%s" % c for c in DESTINATION_CALLS + BRING_UP_CALLS))
-J.declare_writes(J.SOURCE, "opening", "did-back", "did-opened", "did-tell", "did-peer", "did-word", "did-transfer",
-                 "did-live", "did-hub", "park")
-J.declare_writes(J.DESTINATION, "did-placed", "did-opened", "did-revived", "parked", "failure", "park")
+J.declare_writes(J.SOURCE, "asking", "opening", "did-back", "did-opened", "did-revived", "did-tell", "did-peer", "did-word",
+                 "did-transfer", "did-live", "did-hub", "park")
+J.declare_writes(J.DESTINATION, "did-placed", "opening", "did-opened", "did-revived", "parked", "failure", "park")
 
 
 def load_parts():
@@ -240,17 +240,21 @@ class Worker:
     def failing(self, rounds):
         pass
 
-    def bring_up(self, plan, launch):
+    def bring_up(self, plan, launch, options):
         """The session up here and gated, and the gate's word for it. One an earlier worker of this move brought up
         is taken as it is."""
         s, op = self.s, self.op
+
+        def good(proof):
+            return proof.get("holds") or self.rec.get("opening") and proof.get("open")
         if self.P.engine.running(s):
             proof = self.P.gate.proof(s, op) or {}
-            if proof.get("holds") or proof.get("open"):
+            if good(proof):
                 return proof
             self.P.engine.end(s)
-        self.call("engine.keep", s, op)
-        self.call("engine.fresh", s, op)
+        if not self.rec.get("opening"):   # once it may have gone on, what it wrote is the conversation
+            self.call("cargo.fresh", s, op)
+        self.call("engine.options", s, options)   # in the job record, which has just come fresh
         self.call("gate.write", s, op, plan)
         self.call("gate.age", s)
         got = self.call("engine.start", s, launch.get("cwd") or "", launch.get("settings") or "")
@@ -260,21 +264,35 @@ class Worker:
         until = time.monotonic() + TIMES["start_wait"]
         while True:
             proof = self.P.gate.proof(s, op) or {}
-            if proof.get("holds"):
+            if good(proof):
                 return proof
             if time.monotonic() > until or not self.P.engine.running(s):
                 self.P.engine.end(s)
                 raise Refused(proof.get("why") or "the session came up and was not held back until the move is decided")
             time.sleep(min(TIMES["poll"], 0.5))
 
-    def revive(self):
-        """Wait for the agents to go on; what became of them."""
+    def let_go(self):
+        self.j.save("opening", opening=True)
+        self.call("gate.open", self.s, self.op)
+
+    def revival(self, far):
+        """What became of the agents, once that is `tree` (each is started under its parent, so that a message finds
+        it) or `done` (each shows that it goes on, or is named missing), or once the time for it is over."""
         until = time.monotonic() + TIMES["revive_wait"]
         while True:
             got = self.P.gate.revival(self.s, self.op) or {}
-            if got.get("done") or time.monotonic() > until:
+            if got.get(far) or got.get("done") or time.monotonic() > until:
                 return got
             time.sleep(TIMES["poll"])
+
+    def settled(self, remote):
+        """What the move put or left here written down for a later one. Its failure costs that one a refusal, and holds
+        nothing up."""
+        try:
+            self.call("cargo.settle", self.op, remote)
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            self.j.reload()
+            self.j.problem("the record for a move back: %s" % words_of(e))
 
 
 # ------------------------------------------------------------ A
@@ -303,7 +321,8 @@ class Source(Worker):
                 self.lease.end()
             j.reload()
             if j.state != "committed":
-                j.undo(words_of(e), "cancel" if isinstance(e, Cancelled) else "failure")
+                off = J.word(self.op, "cancel") is not None
+                j.undo("it was called off" if off else words_of(e), "cancel" if off else "failure")
                 return self.undo()
         return self.finish()
 
@@ -315,12 +334,31 @@ class Source(Worker):
         link.machine = self.rec["peer"]["machine"]
         return link
 
-    def far(self, verb, obj=None, timeout=None, tries=3):
-        return self.link.call(verb, {"op": self.op, **(obj or {})}, timeout or TIMES["far"], tries)
+    def far(self, verb, obj=None, timeout=None):
+        return self.link.call(verb, {"op": self.op, **(obj or {})}, timeout or TIMES["far"], 1)
+
+    def over(self, name, fn, *a, **k):
+        """Something that goes over the link, made again while the link is lost, for `link_wait` at most: each such step
+        can be, and the session may be standing still for it. `name` is its fault point."""
+        until = time.monotonic() + TIMES["link_wait"]
+        while True:
+            try:
+                got = fn(*a, **k)
+                break
+            except Exception as e:  # noqa: BLE001 — a lost link by either name; anything else goes on up
+                if not isinstance(e, L.NoRoute) and type(e).__name__ != "LinkLost" or time.monotonic() > until:
+                    raise
+            self.cancelled()
+            time.sleep(TIMES["poll"])
+        J.fault("a.call.%s" % name)
+        return got
+
+    def called_off(self):
+        return J.word(self.op, "cancel") is not None
 
     def cancelled(self):
-        if J.word(self.op, "cancel") is not None:
-            raise Cancelled("it was called off")
+        if self.called_off():
+            raise Refused("it was called off")
 
     def again(self):
         refusals = self.call("check.again", self.s, self.op, self.link, self.P)
@@ -331,36 +369,32 @@ class Source(Worker):
         j, s, op = self.j, self.s, self.op
         self.cancelled()
         self.again()
-        j.save("opening", owed={**j.rec["owed"], "peer": True})
-        self.far("open", {"v": J.MOVE_V, "session": s, "thread": j.rec["thread"], "alias": j.rec["alias"],
+        j.save("asking", owed={**j.rec["owed"], "peer": True})
+        self.over("link.open", self.far, "open", {"v": J.MOVE_V, "session": s, "thread": j.rec["thread"], "alias": j.rec["alias"],
                           "project": j.rec["project"], "peer": {**j.rec["self"], "ssh": j.rec["peer"].get("back") or ""}})
-        J.fault("a.call.link.open")
         j.to("copying")
         self.ahead()
         j.to("resting")
         self.rest()
         self.again()
         self.cancelled()
-        process = self.call("engine.process", s)
-        launch = self.call("engine.launch", s)
-        self.wake = self.call("engine.hold_wake", j.rec["thread"])
-        seal = self.at_rest()
+        launch, options = self.call("engine.launch", s), self.call("rest.options", s)
+        self.wake = self.call("engine.hold_wake", j.rec["thread"], s)
+        J.put(J.files(op, "rest.json"), self.at_rest())
+        j.to("stopping", process=self.P.engine.running(s), launch=launch, options=options)
         self.lease.check()
-        j.to("stopping", process=process, launch=launch, seal=seal)
-        self.lease.check()
-        report = self.call("rest.stop", s, op, process, seal)
+        self.call("rest.stop", s, op)
         self.lease.end()
-        j.to("stopped", stop=report)
+        self.stopped()
+        j.to("stopped")
         moved = self.call("cargo.fence", s, op)
         if self.P.engine.running(s):
             raise Refused("something started the session again while it was being moved")
         self.call("home.export", s, op, transcripts=moved)
-        self.call("cargo.final", s, op, self.link)
-        self.link.send(op, "home", J.files(op, "home"))
-        J.fault("a.call.link.send")
+        self.over("cargo.final", self.P.cargo.final, s, op, self.link)
+        self.over("link.send", self.link.send, op, "home", J.files(op, "home"), tries=1)
         j.to("offered")
-        self.far("place", {"plan": self.plan(), "launch": launch, "options": options_of(seal)})
-        J.fault("a.call.link.place")
+        self.over("link.place", self.far, "place", {"plan": self.plan(), "launch": launch, "options": options})
         self.proof = self.await_proof()
         j.to("committed", check=self.fresh, proof=self.proof["proof"],
              owed={**j.rec["owed"], "peer": True, "asker": True, "hub": True})
@@ -369,7 +403,7 @@ class Source(Worker):
         """The copy made while the session works: passes until one was short, then a moment with no long call."""
         def one():
             self.cancelled()
-            got = self.call("cargo.copy", self.s, self.op, self.link) or {}
+            got = self.over("cargo.copy", self.P.cargo.copy, self.s, self.op, self.link, cancelled=self.called_off) or {}
             return got.get("seconds") or 0, got.get("bytes") or 0
         for _ in range(PASSES):
             seconds, sent = one()
@@ -377,8 +411,7 @@ class Source(Worker):
                 break
         until, last = time.monotonic() + TIMES["patience"], time.monotonic()
         while time.monotonic() < until:
-            calls = (self.P.rest.facts(self.s) or {}).get("calls") or []
-            if not any((c.get("seconds") or 0) > TIMES["quiet_s"] for c in calls):
+            if self.P.rest.longest(self.s) < TIMES["quiet_s"]:
                 break
             self.cancelled()
             time.sleep(TIMES["poll"])
@@ -388,8 +421,9 @@ class Source(Worker):
     def rest(self):
         j, s, op, limit = self.j, self.s, self.op, self.rec["limit"]
         self.call("home.hold", s, op, to={"machine": j.rec["peer"]["machine"], "ref": j.rec["peer"]["ref"]})
-        lease = Lease(lambda: self.P.rest.hold(s, op, limit, TIMES["ttl"]))
-        self.call("rest.hold", s, op, limit, TIMES["ttl"])
+        there = j.rec["peer"]["machine"]
+        lease = Lease(lambda: self.P.rest.hold(s, op, there, limit, TIMES["ttl"]))
+        self.call("rest.hold", s, op, there, limit, TIMES["ttl"])
         self.lease = lease
         lease.start()
         until = time.time() + limit + TIMES["rest_grace"]
@@ -401,7 +435,7 @@ class Source(Worker):
             if time.time() > until:
                 raise Refused("the session did not come to rest in %d minutes" % ((limit + TIMES["rest_grace"]) // 60))
             time.sleep(TIMES["poll"])
-        standing = got.get("commands") or [c for lo in got.get("loops") or () for c in lo.get("commands") or ()]
+        standing = got.get("commands") or []
         if standing and not j.rec["peer"].get("back"):
             raise Refused("%d background command%s would go on running here, and %s cannot reach this machine by ssh to "
                           "follow %s" % (len(standing), "" if len(standing) == 1 else "s", j.rec["peer"]["machine"],
@@ -419,14 +453,29 @@ class Source(Worker):
             raise Refused("the session went on again before it could be stopped")
         return got
 
+    def stopped(self):
+        """What the stop found and left: how each loop stood, the commands still running, main's last row. The part
+        keeps it from before its first signal, so a worker that died in between has it too; a process that ended by
+        itself stands as it was last seen at rest."""
+        p = J.files(self.op, "stopped.json")
+        got = J.get(p)
+        if got is None:
+            try:
+                got = self.P.rest.stop(self.s, self.op)
+            except Refused:
+                got = {"rest": J.get(J.files(self.op, "rest.json"))}
+            J.put(p, got)
+        return got
+
     def plan(self, undone=""):
-        """What the gate reads before the session can do anything (gate.write): every loop as it stood at rest, what
-        became of its commands, and the facts of the notice."""
+        """What goes on behind the gate (gate.write): how every loop stood at the stop, and the facts of the notice.
+        The machine it is written on adds how the other one is reached."""
         rec = self.rec
-        return {"loops": rec["seal"].get("loops") or [], "stop": rec.get("stop") or {},
-                "facts": {"from": rec["self"]["machine"], "to": rec["peer"]["machine"],
-                          "at": rec["at"].get("resting"), "ssh": rec["peer"].get("back") or "", "undone": undone,
-                          "differs": rec.get("differs") or []}}
+        return {"rest": self.stopped()["rest"],
+                "from": rec["self"]["machine"], "to": rec["peer"]["machine"], "undone": undone,
+                "at": time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(rec["at"].get("stopping") or time.time())),
+                "differs": [] if undone else rec.get("differs") or [],
+                "main": ["Why it was given up: %s." % undone.rstrip(".")] if undone else []}
 
     def await_proof(self):
         """B's word that the session is up there and held, and that it is the one that stopped here."""
@@ -435,7 +484,7 @@ class Source(Worker):
             self.cancelled()
             asked = time.time(), time.monotonic()
             try:
-                got = self.far("status", timeout=min(TIMES["far"], TIMES["link_wait"]), tries=1)
+                got = self.far("status", timeout=min(TIMES["far"], TIMES["link_wait"]))
                 heard = time.monotonic()
             except L.NoRoute as e:
                 if time.monotonic() - heard > TIMES["link_wait"]:
@@ -460,14 +509,13 @@ class Source(Worker):
 
     def judge(self, proof):
         """What is wrong with B's proof, against what A stopped at; "" when nothing is."""
-        seal = self.rec["seal"]
         if proof.get("session") != self.s:
             return "another session"
         if not proof.get("holds"):
             return "it is not held back"
-        if proof.get("last") != seal.get("last"):
+        if proof.get("last") != self.stopped().get("last"):
             return "its conversation ends elsewhere"
-        for k, want in options_of(seal).items():
+        for k, want in self.rec["options"].items():
             if (proof.get("options") or {}).get(k) != want:
                 return "%s is %s there and was %s here" % (k.replace("_", " "), (proof.get("options") or {}).get(k), want)
         return "" if (proof.get("cargo") or {}).get("equal") else \
@@ -496,26 +544,26 @@ class Source(Worker):
         self.call("home.transfer", self.s, self.op)
 
     def word(self):
-        self.far("committed", tries=1)
+        self.far("committed")
         J.fault("a.call.link.committed")
 
     def live(self):
         until = time.monotonic() + TIMES["live_wait"]
         while time.monotonic() < until:
-            got = self.far("status", tries=1)
+            got = self.far("status")
             if got.get("state") == "live":
                 self.j.rec["revival"] = got.get("revival") or {}
+                self.settled({"name": self.rec["peer"]["machine"], "host": self.rec["peer"]["ssh"]})
                 return True
             time.sleep(TIMES["poll"])
         raise Refused((got.get("problems") or ["%s is still bringing it up" % self.rec["peer"]["machine"]])[-1])
 
     def tell_done(self):
         rec = self.rec
-        missing = [str(a.get("name") or a.get("id")) for a in (rec.get("revival") or {}).get("agents") or ()
-                   if a.get("state") == "missing"]
+        missing = missing_of(rec.get("revival"))
         text = "%s goes on on %s." % (rec["alias"], rec["peer"]["machine"])
         if missing:
-            text += " Not every agent of it went on: %s." % ", ".join(missing)
+            text += " Not every agent of it went on: %s." % missing
         return self.told("done" if not missing else "attention", text)
 
     def told(self, kind, text):
@@ -536,7 +584,7 @@ class Source(Worker):
 
     def peer(self):
         try:
-            self.far("undone", tries=1)
+            self.far("undone")
             J.fault("a.call.link.undone")
         except L.NoRoute:
             if time.time() - self.rec["at"]["undone"] > TIMES["give_up"]:
@@ -564,7 +612,7 @@ class Source(Worker):
     # -------------------------------------------- the way back
 
     def undo(self):
-        if self.steps([("back", self.back, (), True), ("tell", self.tell_undone, ("asker",), True)]):
+        if self.steps([("back", self.back, (), True), ("revived", self.revived, (), True), ("tell", self.tell_undone, ("asker",), True)]):
             self.let_wake_go()
             self.j.to("undone")
             self.settle()
@@ -594,39 +642,38 @@ class Source(Worker):
     def still_here(self):
         """Whether the process the stop was meant for goes on: thawed and let go, and there still a moment later (a
         stop that had already reached the engine takes it then)."""
-        process = self.rec["process"]
-        if not self.P.engine.alive(process):
+        if self.call("rest.thaw", self.s, self.op) == "gone":
             return False
-        try:
-            self.call("rest.thaw", process)
-            self.call("rest.release", self.s, self.op)
-        except Refused:
-            if self.P.engine.alive(process):
-                raise
-            return False
+        self.call("rest.release", self.s, self.op)
         time.sleep(TIMES["settle"])
-        return self.P.engine.alive(process)
+        now, was = self.P.engine.running(self.s), self.rec["process"]
+        return bool(now) and (now.get("pid"), now.get("start")) == (was.get("pid"), was.get("start"))
 
     def start_again(self):
         s, op, j = self.s, self.op, self.j
         if self.wake is None:
-            self.wake = self.call("engine.hold_wake", j.rec["thread"])
+            self.wake = self.call("engine.hold_wake", j.rec["thread"], s)
         self.call("cargo.unfence", s, op)
         self.call("home.retake", s, op)
         if "opened" not in j.rec["did"]:
-            self.bring_up(self.plan(undone=j.rec["undo"]["why"]), j.rec["launch"])
-        self.call("gate.open", s, op)
+            self.bring_up(self.plan(undone=j.rec["undo"]["why"]), j.rec["launch"], None)
+            self.let_go()
         j.did("opened")
-        revival = self.revive()
-        missing = [a for a in revival.get("agents") or () if a.get("state") == "missing"]
-        if missing:
-            j.problem("agents that did not go on: %s" % ", ".join(str(a.get("name") or a.get("id")) for a in missing))
+        self.revival("tree")
+
+    def revived(self):
+        if "opened" in self.rec["did"]:
+            missing = missing_of(self.revival("done"))
+            if missing:
+                self.j.problem("agents that did not go on: %s" % missing)
 
     def tell_undone(self):
         rec = self.rec
         text = "%s was not moved to %s: %s. %s" % (
             rec["alias"], rec["peer"]["machine"], rec["undo"]["why"].rstrip("."),
             "It goes on here." if "resting" in rec["at"] else "Nothing was changed.")
+        text += " " + rec["problems"][-1][0].upper() + rec["problems"][-1][1:] + "." if "opened" in rec["did"] and \
+            rec["problems"] and rec["problems"][-1].startswith("agents that") else ""
         return self.told("undone", text)
 
     def let_wake_go(self):
@@ -636,17 +683,15 @@ class Source(Worker):
             self.wake = None
 
 
-class Cancelled(Refused):
-    """Called off by the person."""
+def missing_of(revival):
+    """The agents that show no sign of going on, as a person reads them; "" for none."""
+    return ", ".join("%s (%s)" % (a.get("description") or a["id"], a.get("why") or "no sign of it")
+                     for a in (revival or {}).get("agents") or () if a.get("state") == "missing")
 
 
 # What a move's state is called where a sentence needs it.
 DOING = {"checking": "being checked", "copying": "being copied", "resting": "coming to rest", "stopping": "being stopped",
          "stopped": "stopped", "offered": "being started at the other machine"}
-
-
-def options_of(seal):
-    return {k: v for k, v in (seal.get("options") or {}).items() if k in OPTIONS and v}
 
 
 # ------------------------------------------------------------ B
@@ -667,20 +712,27 @@ class Destination(Worker):
             else:
                 self.guard()
 
-    def place(self):
-        return J.word(self.op, "place")
+    def up(self):
+        place = J.word(self.op, "place")
+        plan = {**place["plan"], "reach": None, "changed": None}
+        host = self.rec["peer"].get("ssh")
+        if host:
+            plan["reach"] = L.Link(host).argv("")[:-1]
+            changed = plan["reach"] + ["%s changed %s" % (L.FAR, self.op)]
+            plan["changed"] = {c["task"]: changed for c in (plan["rest"].get("commands") or ()) if c.get("task")}
+            plan["files"] = "What stayed on %s is read with `ssh %s` (`scp`, `rsync` likewise), while that machine is awake." % (
+                self.rec["peer"]["machine"], host)
+        return self.bring_up(plan, place["launch"], place["options"])
 
     def receive(self):
         """What came put in place, the session started and proven: `ready`, or a failure for A to read."""
         with self.failure():
-            place = self.place()
             if "placed" not in self.rec["did"]:
                 self.call("cargo.place", self.op)
+                cargo = self.call("cargo.verify", self.op)   # before anything runs on it
                 self.call("home.install", self.s, self.op)
-                self.call("engine.options", self.s, place["options"])
-                self.j.did("placed")
-            cargo = self.call("cargo.verify", self.op)
-            self.prove(self.bring_up(place["plan"], place["launch"]), cargo)
+                self.j.did("placed", cargo=cargo)
+            self.prove(self.up())
             self.j.to("ready")
 
     def guard(self):
@@ -690,7 +742,7 @@ class Destination(Worker):
             due = 0.0
             while time.time() < until:
                 if time.monotonic() >= due:
-                    self.prove(self.bring_up(self.place()["plan"], self.place()["launch"]))
+                    self.prove(self.up())
                     due = time.monotonic() + TIMES["proof_every"]
                 time.sleep(min(TIMES["poll"], 0.25))
                 if J.decision(self.op):
@@ -710,11 +762,9 @@ class Destination(Worker):
                 self.P.engine.end(self.s)
             self.j.save("failure", failure=words_of(e))
 
-    def prove(self, proof, cargo=None):
+    def prove(self, proof):
         """The proof as the far verb `status` reads it."""
-        p = J.files(self.op, "proof.json")
-        cargo = cargo or (J.get(p) or {}).get("cargo")
-        J.put(p, {**proof, "cargo": cargo, "at": time.time()}, durable=False)
+        J.put(J.files(self.op, "proof.json"), {**proof, "cargo": self.rec["cargo"], "at": time.time()}, durable=False)
 
     def ask(self):
         """A's decision fetched: over the way back, else from this machine's own copy of the project's log."""
@@ -745,17 +795,16 @@ class Destination(Worker):
             self.j.to("live")
 
     def let_open(self):
-        place = self.place()
-        proof = self.bring_up(place["plan"], place["launch"])
-        if proof.get("session") != self.s:
-            raise Refused("another session came up")
-        self.call("home.arrived", self.s, self.op, mail=False)
-        self.call("gate.open", self.s, self.op)
+        if not self.up().get("open"):
+            self.call("home.arrived", self.s, self.op, mail=False)
+        self.let_go()
 
     def revived(self):
         """The tree first, then the mail (D9)."""
-        self.j.rec["revival"] = self.revive()
+        self.revival("tree")
         self.call("home.arrived", self.s, self.op)
+        self.j.rec["revival"] = self.revival("done")
+        self.settled({"name": self.rec["peer"]["machine"], "host": self.rec["peer"].get("ssh") or ""})
 
     def drop(self):
         """A undid the move: nothing of it stays here."""
