@@ -9,7 +9,7 @@ Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `
 | Skill | What it does |
 |---|---|
 | [`brainstorming`](../skills/brainstorming/SKILL.md) | Before any creative work: explores what the work should be, grills you in batched rounds until nothing is silently assumed, presents the design, and routes it: built here, or handed to `execspec` |
-| [`execspec`](../skills/execspec/SKILL.md) | Turns an approved design into a concise Architecture & Acceptance Spec, reviews it at architectural altitude, and runs it — directly in the session for coupled/empirical work, or through `plan-executor` for settled tracks |
+| [`execspec`](../skills/execspec/SKILL.md) | Sets down the root objective and roadmap of long-horizon work; or turns an approved design into a concise Architecture & Acceptance Spec, reviews it at architectural altitude, and runs it — directly in the session for coupled/empirical work, or through `plan-executor` for settled tracks |
 | [`decomposing`](../skills/decomposing/SKILL.md) | Splits a goal too big for one agent into child goals (by structural seams and optional reversibility phasing), dispatches children directly by default, and tends the tree as children land |
 | [`organizing-sprints`](../skills/organizing-sprints/SKILL.md) | *Manual* (`/organizing-sprints`). Turns a pile of raw observations (an idea dump, a walkthrough, a meeting transcript) into the next sprint, checked against the code |
 | [`transcribing-meeting-recordings`](../skills/transcribing-meeting-recordings/SKILL.md) | *Manual* (`/transcribing-meeting-recordings`). Turns meeting or screen recordings into a diarized, visually grounded transcript, the input of `organizing-sprints` |
