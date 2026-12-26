@@ -410,10 +410,10 @@ held_mark() {   # <delivered record> <writer> <seq>: "<attempts> <whether seq is
 # `suites-a` to `suites-d`, one CI gate each (a, b and c about 8 min each on
 # 2026-11-21, when the one list took 24; c, grown to its 20-minute timeout, cut
 # again at the question sheet on 2026-12-16); a new file goes at the end of d,
-# and moving a cut line rebalances them.
+# and moving a cut line rebalances them. `suites-move` holds a session's move.
 SMINOS_PART="${SMINOS_PART:-all}"
-case "$SMINOS_PART" in all | core | suites | suites-a | suites-b | suites-c | suites-d | channels) ;; *)
-  echo "SMINOS_PART is all, core, suites, suites-a, suites-b, suites-c, suites-d or channels" >&2; exit 2 ;; esac
+case "$SMINOS_PART" in all | core | suites | suites-a | suites-b | suites-c | suites-d | suites-move | channels) ;; *)
+  echo "SMINOS_PART is all, core, suites, suites-a, suites-b, suites-c, suites-d, suites-move or channels" >&2; exit 2 ;; esac
 run_suites_a() {
   if (cd "$SCRIPT_DIR/rw2" && python3 -B -m unittest test_contract test_terminal test_pace test_cleanup); then
     pass "RW2: test_contract test_terminal test_pace test_cleanup"
@@ -810,7 +810,10 @@ run_suites_d() {
   if python3 -B "$SCRIPT_DIR/test_derive_pause.py"; then
     pass "derive's stalled forks: a timeout's reason from the engine's stream, three in a row pause derive --all, one probe an hour, an answer or a reset ends it (test_derive_pause.py)"
   else fail "derive's stalled forks: a timeout's reason from the engine's stream, three in a row pause derive --all, one probe an hour, an answer or a reset ends it (test_derive_pause.py)"; fi
-  # A session's move (docs/doperpowers/specs/2026-12-26-session-move-design.md), M3: its cargo and worktrees.
+}
+# The suites of a session's move (docs/doperpowers/specs/2026-12-26-session-move-design.md), a gate of their own.
+run_suites_move() {
+  # M3: its cargo and worktrees.
   if python3 -B "$SCRIPT_DIR/test_move_cargo.py"; then
     pass "a session's cargo: passes, the fence, worktrees, conflicts, the way back, cuts at every step (test_move_cargo.py)"
   else fail "a session's cargo: passes, the fence, worktrees, conflicts, the way back, cuts at every step (test_move_cargo.py)"; fi
@@ -841,7 +844,7 @@ run_suites_d() {
     pass "every way to a session that moved: channels, subagents, the hub's verdict, the uplink, tasks, replies, an older sminos, the check (test_home_paths.py)"
   else fail "every way to a session that moved: channels, subagents, the hub's verdict, the uplink, tasks, replies, an older sminos, the check (test_home_paths.py)"; fi
 }
-run_suites() { run_suites_a; run_suites_b; run_suites_c; run_suites_d; }
+run_suites() { run_suites_a; run_suites_b; run_suites_c; run_suites_d; run_suites_move; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a
 # gate of their own (sminos-channels).
 run_channels() {
@@ -930,6 +933,7 @@ case "$SMINOS_PART" in
   suites-b) run_suites_b; summary ;;
   suites-c) run_suites_c; summary ;;
   suites-d) run_suites_d; summary ;;
+  suites-move) run_suites_move; summary ;;
   channels) run_channels; summary ;;
 esac
 

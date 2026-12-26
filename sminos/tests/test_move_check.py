@@ -410,13 +410,23 @@ class Check(Stands):
         seen = []
         parts = types.SimpleNamespace(gate=types.SimpleNamespace(
             prove=lambda cwd, options: seen.append((cwd, options)) or {"holds": True}), home=types.SimpleNamespace())
-        with mock.patch.object(check, "parts_here", lambda: parts):
+        journal, started = check.sminos.sibling_module("sminos_move_journal"), []
+
+        def start(argv, **_):   # the process daemon run starts for it
+            started.append(argv[2])
+            check.main(argv[2:])
+        with mock.patch.object(check, "parts_here", lambda: parts), mock.patch.object(journal, "nudge", check.trials_due), \
+                mock.patch.object(check.subprocess, "Popen", start):
             got = check.there({"only": [], "prove": {"cwds": ["/not/there", self.root], "options": {"a": 1}}})
             self.assertEqual((got["prove"], seen), ({"holds": True}, [(self.root, {"a": 1})]))
             self.assertIsNone(check.there({"only": [], "prove": {"cwds": []}})["prove"]["holds"])
             self.assertEqual(check.there({"only": [], "takes": {"a": 1}})["takes"], {"missing": "home.check_there"})
             del parts.gate.prove
             self.assertEqual(check.there({"only": [], "prove": {"cwds": []}})["prove"], {"missing": "gate.prove"})
+        self.assertEqual((started, os.listdir(check.trials())), (["trial"] * 2, []))
+        parts.gate.prove = None
+        with mock.patch.object(check, "part_of", lambda *a: None), mock.patch.object(check, "TRIAL_TAKEN", 0.2):
+            self.assertFalse(check.there({"only": [], "prove": {"cwds": [self.root]}})["prove"]["holds"])   # no daemon there
 
     def test_clock(self):
         self.assertEqual(check.skew_of(100, 110, [103, 104]), 0)        # within what the way took

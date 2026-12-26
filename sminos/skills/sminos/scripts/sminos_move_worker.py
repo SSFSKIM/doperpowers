@@ -554,7 +554,7 @@ class Source(Worker):
         while time.monotonic() < until:
             got = self.far("status")
             if got.get("state") == "live":
-                self.j.rec["revival"] = got.get("revival") or {}
+                self.j.rec["revival"], self.j.rec["kept"] = got.get("revival") or {}, got.get("kept") or []
                 self.settled({"name": self.rec["peer"]["machine"], "host": self.rec["peer"]["ssh"]})
                 return True
             time.sleep(TIMES["poll"])
@@ -566,6 +566,9 @@ class Source(Worker):
         text = "%s goes on on %s." % (rec["alias"], rec["peer"]["machine"])
         if missing:
             text += " Not every agent of it went on: %s." % missing
+        if rec.get("kept"):
+            text += " Changed at both ends since the last move: %s." % "; ".join(rec["kept"][:5]) + (
+                " %d more: `sminos moves --json` there." % (len(rec["kept"]) - 5) if len(rec["kept"]) > 5 else "")
         return self.told("done" if not missing else "attention", text)
 
     def told(self, kind, text):
@@ -825,7 +828,9 @@ class Destination(Worker):
                 self.call("engine.end", self.s)
                 self.call("gate.clear", self.s, self.op)
                 self.call("home.uninstall", self.s, self.op)
-                self.call("cargo.take_back", self.op)
+                kept = self.call("cargo.take_back", self.op)
+                if kept:
+                    self.j.problem(kept)
                 break
             except (Exception, SystemExit) as e:  # noqa: BLE001
                 traceback.print_exc()

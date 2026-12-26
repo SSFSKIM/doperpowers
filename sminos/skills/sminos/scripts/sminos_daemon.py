@@ -2654,13 +2654,16 @@ def spawn_duty():
 
 def move_starts():
     """Each move of a session to or from this machine that has something to do now gets the process that carries it
-    (sminos_move_worker.duty). One listing where there is none; waits for nothing."""
+    (sminos_move_worker.duty), and each trial start a move's check asked for (sminos_move_check.trials_due). One listing
+    where there is none; waits for nothing."""
     try:
-        if not any(len(n) == 21 and n.endswith(".json") for n in os.listdir(os.path.join(sminos.root(), "moves"))):
-            return
+        names = os.listdir(os.path.join(sminos.root(), "moves"))
     except OSError:
         return
-    sminos.sibling_module("sminos_move_worker").duty(sminos.daemon_log)
+    if "trials" in names and os.listdir(os.path.join(sminos.root(), "moves", "trials")):
+        sminos.sibling_module("sminos_move_check").trials_due(sminos.daemon_log)
+    if any(len(n) == 21 and n.endswith(".json") for n in names):
+        sminos.sibling_module("sminos_move_worker").duty(sminos.daemon_log)
 
 
 def move_duty():
