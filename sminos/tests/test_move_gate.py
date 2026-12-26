@@ -121,8 +121,10 @@ class Files(Home):
         self.assertTrue(G.is_closed(self.session))
         self.assertEqual(sorted(os.listdir(os.path.join(d, "commands"))), ["b1.json", "report-d.json"])
         S.write_json(os.path.join(d, "revival.json"), {"tree": True})
+        S.write_json(os.path.join(d, "caught.json"), [{"text": "a word"}])
         G.write(self.session, "op1", plan)
         self.assertFalse(os.path.exists(os.path.join(d, "revival.json")), "while closed it is written anew")
+        self.assertTrue(os.path.exists(os.path.join(d, "caught.json")), "what was given behind it stays")
         with self.assertRaisesRegex(G.Refused, "no gate of this move"):
             G.open(self.session, "op2")
         with mock.patch.object(R, "ask", side_effect=R.Refused("no bridge")):
@@ -131,6 +133,7 @@ class Files(Home):
         self.assertFalse(G.write(self.session, "op1", plan)["written"], "never closed again once opened")
         self.assertFalse(G.is_closed(self.session))
         self.assertTrue(G.write(self.session, "op2", plan)["written"], "the next move closes it")
+        self.assertFalse(os.path.exists(os.path.join(d, "caught.json")))
         self.assertFalse(G.clear(self.session, "op1")["cleared"])
         self.assertTrue(G.clear(self.session, "op2")["cleared"])
         self.assertFalse(os.path.exists(d))
@@ -171,6 +174,9 @@ class Files(Home):
         self.assertLess(max(os.stat(f).st_mtime for f in files), time.time() - G.YOUNG)
         self.assertGreater(os.stat(other).st_mtime, time.time() - 60, "another session's transcript is not touched")
         self.assertEqual(G.age_transcripts(path), {"aged": 0})
+        os.utime(files[0])
+        with mock.patch.object(os, "utime", side_effect=PermissionError("no")), self.assertRaisesRegex(G.Refused, "started by the engine"):
+            G.age_transcripts(path)
 
     def test_proof(self):
         last = {"type": "assistant", "uuid": "row-main", "message": {"model": "claude", "content": []}}
@@ -287,6 +293,13 @@ class Follow(Home):
         self.assertIn("out.txt", end["result"])
         with open(self.copy) as f:
             self.assertEqual(f.read(), "made\n")
+
+    def test_a_command_whose_output_went_elsewhere(self):
+        _, order = self.command("sleep 1")
+        open(os.path.join(self.gate, "live"), "w").close()
+        out, _ = self.run_order({**order, "output": "", "copy": None}).communicate(timeout=20)
+        self.assertIn("It ended on ay", out)
+        self.assertIn("a place of its own", S.json_at(os.path.join(self.gate, "ends", "b1.json"))["result"])
 
     def test_a_report_is_waited_for(self):
         open(os.path.join(self.gate, "live"), "w").close()

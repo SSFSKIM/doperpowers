@@ -25,6 +25,8 @@ ENGINE = """
 import subprocess, sys, time
 subprocess.Popen(["/bin/bash", "-c", "sleep 60 & wait"], stdout=open(sys.argv[1], "w"), start_new_session=True)
 subprocess.Popen(["sleep", "61"], stdin=subprocess.PIPE)
+for extra in sys.argv[2:]:
+    subprocess.Popen(["/bin/bash", "-c", extra], start_new_session=True)
 print("up", flush=True)
 time.sleep(60)
 """
@@ -34,7 +36,10 @@ def row(kind, text="x"):
     return {"type": kind, "uuid": str(uuid.uuid4()), "message": {"role": kind, "content": [{"type": "text", "text": text}]}}
 
 
-class Stop(unittest.TestCase):
+class Rig(unittest.TestCase):
+    extra = ()
+    seal_ms = 90_000
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -57,7 +62,7 @@ class Stop(unittest.TestCase):
             self.write(path, r)
         self.output = os.path.join(self.dir, "tasks", "b1.output")
         os.makedirs(os.path.dirname(self.output))
-        self.engine = subprocess.Popen([sys.executable, "-c", ENGINE, self.output], stdout=subprocess.PIPE, text=True)
+        self.engine = subprocess.Popen([sys.executable, "-c", ENGINE, self.output, *self.extra], stdout=subprocess.PIPE, text=True)
         self.engine.stdout.readline()
         self.addCleanup(self.end)
         self.tree = [p for p in R._under(R._table(), self.engine.pid)]
@@ -90,7 +95,7 @@ class Stop(unittest.TestCase):
         loops = [{"id": "main", "state": "idle", "lastRow": self.rows[self.transcript]["uuid"]},
                  {"id": "a1", "parent": None, "state": "held", "lastRow": self.rows[self.agent]["uuid"]}]
         return {"isAtRest": self.rest_is, "loops": loops, "waitsFor": [] if self.rest_is else [{"id": "a1", "state": "calls", "calls": []}],
-                "caught": [], "unread": []}
+                "caught": [], "unread": [], "now": 1000, "sealedUntil": 1000 + self.seal_ms}
 
     def supervisor(self):
         self.write(self.job, {"sessionId": self.session, "state": "stopped"})
@@ -111,8 +116,8 @@ class Stop(unittest.TestCase):
     def alive(self):
         return {R._table().get(p, (0, ""))[1].split()[-1] for p in self.tree if R.runs({"pid": p, "start": R.started(p)})}
 
-    # ----
 
+class Stop(Rig):
     def test_the_command_runs_on_and_the_helper_ends(self):
         got = R.stop(self.session, self.op)
         self.assertTrue(got["stopped"])
@@ -211,11 +216,64 @@ class Stop(unittest.TestCase):
         with self.assertRaisesRegex(R.Refused, "another session's"):
             R.stop(str(uuid.uuid4()), self.op)
 
+    def test_a_mover_that_died_after_the_supervisor_had_answered(self):
+        keep = R._keep
+
+        def cut(op, note):
+            keep(op, note)
+            if note.get("told"):
+                raise KeyboardInterrupt
+        with mock.patch.object(R, "_keep", cut), self.assertRaises(KeyboardInterrupt):
+            R.stop(self.session, self.op)
+        self.assertEqual(R._stat(self.engine.pid)[:1], "T")
+        self.assertEqual(R.thaw(self.session, self.op), {"process": "gone"}, "it has its order to shut down: it never runs again")
+
+    def test_a_stop_that_comes_after_the_seal(self):
+        self.seal_ms = -1000
+        with self.assertRaisesRegex(R.Refused, "while its hold was sealed"):
+            R.stop(self.session, self.op)
+        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+        self.assertFalse(os.path.exists(R._note_path(self.op)))
+
+    def test_a_process_that_cannot_be_looked_at_is_not_a_stopped_one(self):
+        with mock.patch.object(R, "started", lambda pid: ""), self.assertRaisesRegex(R.Refused, "could not be looked at"):
+            R.stop(self.session, self.op)
+        self.assertTrue(os.path.exists(self.record_path))
+
+    def test_a_queued_end_the_session_named_itself_is_named_once(self):
+        ledger = mock.Mock(jobs_body=lambda _: [{"taskId": "b9", "kind": "shell", "status": "running", "description": "x", "command": "y"}])
+        said = {"loop": "a1", "kind": "notice", "from": "b9", "text": "ended"}
+        ask = self.ask
+        with mock.patch.object(R.A, "LoopLedger", lambda path: mock.Mock(read=lambda: ledger if path == self.agent else None)), \
+                mock.patch.object(R, "_ended_unread", lambda t, task: "ended"):
+            self.assertEqual([(u["loop"], u["from"]) for u in R.state(self.session, self.op)["unread"]], [("a1", "b9")])
+            with mock.patch.object(R, "ask", lambda *a, **k: {**ask(*a, **k), "unread": [said]}):
+                self.assertEqual(R.state(self.session, self.op)["unread"], [said])
+
     def test_a_supervisor_that_could_not_be_told_twice(self):
         self.frozen("_claude_stop")
         self.during_stop = lambda: 1
         self.assertEqual(R.thaw(self.session, self.op), {"process": "running"})
         self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+
+
+class Quiet(Rig):
+    """Commands that sent their output elsewhere: known by the shell the engine starts them in, and never ended."""
+    extra = ("true shell-snapshots/snapshot-x && eval 'exec >/dev/null 2>&1; sleep 62; echo \"done\"'",
+             "true shell-snapshots/snapshot-x && eval 'exec >/dev/null 2>&1; sleep 63; true'",
+             "true shell-snapshots/snapshot-x && eval 'exec >/dev/null 2>&1; sleep 64; true'")
+
+    def test_they_run_on(self):
+        jobs = [{"taskId": "b2", "kind": "shell", "status": "running", "description": "quiet", "command": 'exec >/dev/null 2>&1; sleep 62; echo "done"'},
+                {"taskId": "m1", "kind": "monitor", "status": "running", "description": "watch", "command": "exec >/dev/null 2>&1; sleep 63; true"}]
+        ledger = mock.Mock(jobs_body=lambda _: jobs)
+        with mock.patch.object(R.A, "LoopLedger", lambda path: mock.Mock(read=lambda: ledger if path == self.agent else None)):
+            got = R.stop(self.session, self.op)
+        named = {c["task"]: (c["loop"], c["output"]) for c in got["commands"]}
+        self.assertEqual({k: named.pop(k) for k in ("b1", "b2")}, {"b1": ("main", self.output), "b2": ("a1", "")})
+        self.assertEqual([v for k, v in named.items() if k.startswith("pid-")], [("main", "")])
+        self.assertTrue({"60", "62", "64"} <= self.alive(), self.alive())
+        self.assertFalse({"61", "63"} & self.alive(), self.alive())
 
 
 REAL_RUN, UNTIL = subprocess.run, R._until

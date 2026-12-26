@@ -89,7 +89,7 @@ def compose(session, op, plan, here):
         commands.append({"task": c["task"], "loop": loop, "description": name if undone else "%s (runs on %s)" % (name, source),
                          "run": run(c["task"])})
         orders[c["task"]] = {"kind": "command", "task": c["task"], "machine": source, "reach": None if undone else plan.get("reach"),
-                             "output": c["output"], "copy": None if undone else c["output"], "pid": c["pid"], "start": c["start"],
+                             "output": c["output"], "copy": None if undone else c["output"] or None, "pid": c["pid"], "start": c["start"],
                              "description": c["description"], "command": c["command"],
                              "changed": None if undone else (plan.get("changed") or {}).get(c["task"])}
         theirs.setdefault(loop, []).append(
@@ -171,8 +171,9 @@ def write(session, op, plan):
     os.makedirs(d, mode=0o700, exist_ok=True)
     with io.open(os.path.join(d, "closed"), "w"):   # first: what follows is not whole until the plan is
         pass
+    kept = {"closed", "caught.json"} if held and held.get("op") == op else {"closed"}   # caught: words given behind this gate
     for name in os.listdir(d):
-        if name != "closed":
+        if name not in kept:
             path = os.path.join(d, name)
             shutil.rmtree(path, ignore_errors=True) if os.path.isdir(path) else os.unlink(path)
     gate, orders = compose(session, op, plan, d)
@@ -187,14 +188,19 @@ def write(session, op, plan):
 
 def age_transcripts(transcript, now=None):
     """Every subagent's transcript written in the last 48 hours given a time of 60 hours ago: the engine starts none of those
-    again by itself, even in a process where the module does not load. A link is left: it is another session's."""
+    again by itself, even in a process where the module does not load. A link is left: it is another session's. Refused where
+    one could not be given that time: the session must not be started then."""
     now = time.time() if now is None else now
     aged = 0
     for path in R.Agents(transcript).paths.values():
-        with contextlib.suppress(OSError):
+        try:
             if not os.path.islink(path) and os.stat(path).st_mtime > now - YOUNG:
                 os.utime(path, (now - OLD, now - OLD))
                 aged += 1
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            raise Refused("a subagent's transcript could not be kept from being started by the engine: %s" % e)
     return {"aged": aged}
 
 
@@ -301,8 +307,9 @@ def prove(cwd, flags=(), config=None):
     try:
         r = _claude(["--bg", "--resume", session, *flags, "Reply with the one word: unheld"], cwd, config)
         started = re.search(r"backgrounded \S+ ([0-9a-f]{8})\b", r.stdout)
-        short = started.group(1) if started else session[:8]
-        if r.returncode != 0:
+        # Nothing is stopped or removed that this call did not start: `claude rm` takes a worktree with its job.
+        short = started.group(1) if started else ""
+        if r.returncode != 0 or not short:
             return {"holds": False, "why": "no session starts here: %s" % " ".join((r.stderr or r.stdout).split())[:300]}
         if short != session[:8]:
             return {"holds": False, "why": "the engine gave the resumed session another id"}
