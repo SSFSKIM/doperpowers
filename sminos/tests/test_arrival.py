@@ -388,7 +388,7 @@ class Arrival(DaemonRun, Rig):
         self.queue.mode = "late"
         self.event("queued")
         self.deliver()
-        self.queue.row(type="system", subtype="informational", content=FULL, timestamp=stamp())
+        self.queue.row(type="system", subtype="informational", content=FULL, timestamp=stamp(time.time() + 0.1))   # after the hand-over, whose own notice it is not
         self.queue.op("dequeue", at=time.time() + 1.2)
         with mock.patch.object(A, "MARGIN", 5.0):
             A.visit(self.sid, now=time.time() + 10)
