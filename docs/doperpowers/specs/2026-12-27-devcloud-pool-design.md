@@ -30,8 +30,9 @@ until when" is one command. The primitive built is general: any repository's job
 ## Progress
 
 - [x] (2026-12-26) Design approved by the person, including one queue for the whole pool.
-- [ ] Spec review folded.
-- [ ] Phase 0: trials, each verdict written where its question stands.
+- [x] (2026-12-27) Architectural review folded.
+- [x] (2026-12-27) Phase 0, U1 and U2: source travels as git objects over the tailnet; HTCondor is not the core.
+- [ ] Phase 0, U3 (access rules, waits for the person's yes) and U4 (a pod without root).
 - [ ] Phase 1: first release.
 - [ ] Phase 2: growth, shrinking, reruns, cost, `report`.
 - [ ] Phase 3: all of Palladion's machines, exclusive and timed runs.
@@ -49,6 +50,7 @@ until when" is one command. The primitive built is general: any repository's job
 - **Source state**: the files of a worktree (tracked, and untracked but not ignored) at the moment of submission, named by
   their content.
 - **Grant**: the coordinator's durable decision that attempt *n* of a job runs on one machine.
+- **Incarnation**: one life of a runner: its machine's boot and the store its runner keeps.
 - **Foreground / background**: work someone waits for, and work that takes what is left.
 
 ## Design
@@ -63,7 +65,8 @@ The **machine layer** knows machines: registry, cloud providers, create, start, 
   installed ones included, selects its resources by the presence of the key `devcloud`, deletes what outlived a lease, and
   asks GCE to *delete* a reclaimed Spot machine. A worker must be invisible to all of that: it is stopped when reclaimed and
   its disk is kept.
-- An agent host is never Spot and never a place for pool jobs. A worker never receives the host's seed, configuration or
+- An agent host is never a place for pool jobs, and never Spot (`devcloud vm up --spot` and a repository's `spot` go on until
+  phase 5, where the agent role refuses both). A worker never receives the host's seed, configuration or
   credentials.
 - ci-kit's runner pool and the secrets guard are untouched. MAWS's CI on the mini keeps its present precedence.
 
@@ -85,8 +88,14 @@ against yesterday's program. So a job is exactly one of:
 - A workspace belongs to one job at a time. A second job of the same worktree gets another directory. Workspaces are reused
   for their build trees; moving between them is cheap once the compiler cache is warm (a second checkout: 14 s, against 250 s
   cold on 48 processors).
+- **What a job depends on cannot change under it.** Named outputs are kept apart from the workspace, unchanging, under the
+  attempt that made them, so a later job in that workspace cannot replace them. A continuation names the workspace *as its
+  job left it*: it is reserved while the continuation waits, and if another job has used it since, the continuation ends with
+  that reason. What cannot be had (a machine that may not start, a retention that ran out) is said, never waited for without
+  end and never replaced by something else.
 - **Accepted means durable.** `run` reports a job id only once the coordinator holds the job and its source state on disk.
-  From then on the job depends on nothing on the submitting Mac.
+  From then on the job depends on nothing on the submitting Mac. The submission carries a key chosen before it is sent, and
+  the same key returns the same job, so an answer lost on the way does not make two jobs.
 - Without figures a job takes what the same job (project and name, or command) used before, plus a margin; with no history, a
   stated default. After every run the tool says what it used beside what it asked. Observed: limits declared five times too
   high are the main reason lines look longer than they are.
@@ -107,42 +116,53 @@ one exclusive job, and leaves nobody to decide on starting machines.
 - When it is away, running jobs go on and keep their results; new starts stop until it is back.
 - A runner that doesn't answer is **unknown**, never dead.
 
-**The states of a job.** Every implementation of the core, bought or built, must map onto these; the names are what `ps`,
-`--json` and the report show.
+**The states of a job.** The names are what `ps`, `--json` and the report show.
 
 | State | Entered when | Leaves to |
 |---|---|---|
 | `queued` | the coordinator has committed the job and its source state | `granted`, `cancelled` |
-| `granted` | the coordinator has committed (job, attempt, machine) before telling the machine | `running`; back to `queued` when the runner declines or never took it |
+| `granted` | the coordinator has committed (job, attempt, machine, incarnation), before telling the machine | `running`; `queued` once the grant is fenced (rule 1); `unknown` |
 | `running` | the runner has committed the attempt on its own disk, before the command's first process | `finished`, `cancelled`, `unknown` |
-| `unknown` | the runner stopped answering while `granted` or `running` | whatever the runner reports when it returns; `lost` when the loss is confirmed |
-| `finished` | the runner has committed the exit status, limits hit and use, then the coordinator | final |
-| `cancelled` | before a start: at once; after: when the runner confirms the processes are gone | final |
-| `lost` | the loss is confirmed and the job is not to be rerun | final |
+| `unknown` | the runner stopped answering while `granted` or `running` | whatever the runner reports when it returns; `queued` or `lost` once the loss is confirmed (rule 3) |
+| `finished` | the job's end is committed on the worker, then at the coordinator | final |
+| `cancelled` | before a grant: at once; after: when the grant is fenced or the processes are gone | final |
+| `lost` | the loss is confirmed and the job is not to be run again | final, but a result that turns up later is attached |
 
 Rules that keep a job from running twice or losing its result:
 
-1. A runner starts an attempt only from a grant naming it, records the start before the first process, and refuses an attempt
-   it has a record of. A repeated or late grant is therefore harmless.
-2. A new attempt exists only after the old one is known to be over: the runner says so, or the cloud says the machine is
-   stopped, deleted or has booted anew since the grant. Silence, however long, is not such evidence.
-3. A grant withdrawn while its machine is unreachable stays `unknown` until rule 2 settles it. A cancel in that state is
-   remembered and delivered.
-4. After a confirmed loss (a reclaim, a crash) a job is run again by itself, unless it was submitted with `--once` or its
-   workspace was the thing lost, in which case it ends as `lost` with that reason. A rerun is shown as one.
-5. A result is kept on the worker until the coordinator has it. The exit status, use and log go to the coordinator; outputs
-   stay on the worker. A machine is not deleted while an output it holds is named by a waiting job or is within its
-   retention **[P: 3 days]**, unless that output was copied elsewhere first.
-6. A job whose command ended on its own is never rerun, whatever its exit status.
+1. **A grant is fenced before it is given away.** It is good for one incarnation of one runner, which starts an attempt only from
+   it and starts it once. The coordinator gives the job to another machine, or calls a cancel done, only when that runner has
+   durably refused the attempt, or when its incarnation is over. "I have no record of it", a timer and silence are no fence: the
+   grant may still be on its way.
+2. **The job's end does not hang on the runner's life.** The command runs under a supervisor of its own that outlives the
+   runner and commits exit status, limits hit and use on disk itself. A runner that comes back finds each attempt either never
+   launched, which it may then launch, or launched, which it takes up.
+3. **A loss is confirmed** when the cloud says the machine is stopped, deleted or has booted anew since the grant. That proves
+   the attempt no longer runs, not that it failed: its result may lie on the disk. After a confirmed loss a job is run again by
+   itself, and the record says so and that the first end is not known. With `--once`, after a cancel, or when its workspace was
+   the thing lost, it is not run again: it ends as `cancelled` or `lost`. Until phase 2 nothing is rerun: it ends as `lost`.
+4. A job whose end the coordinator knows is never rerun, whatever its exit status.
+5. A result is kept on the worker until the coordinator has it, and for 7 days after **[P]**. The exit status, use and log go to the
+   coordinator; outputs stay on the worker. A machine is not deleted while it holds a result not delivered, or an output that
+   a waiting job names or that is within its retention **[P: 3 days]**, unless that output was copied elsewhere first.
+
+**The record survives the coordinator's machine.** It is copied elsewhere all the time **[P]**. A coordinator that starts from
+anything but its own intact disk begins a new generation (runners refuse a lower one, so there is one writer) and first
+*recovers*: it grants, creates, stops and deletes nothing until every runner the record or the clouds show has reported its
+attempts and results, or is confirmed lost. A job accepted after the last copy is gone and its id is answered with "not known",
+never with a guess.
 
 ### 4. Placement
 
 - **The aim is the earliest useful result, not the earliest start.** Waiting 20 s for a machine that has the build beats a
   four-minute rebuild elsewhere.
 - Placement and the runner's final check count the load a machine really has, whoever makes it: other projects' work, a
-  session's ssh, a gate run. Declared figures bound what a job may take; they are not taken for what it uses once it runs
-  **[P]** (half of Palladion's GPU jobs last under half a minute and the card is a quarter busy; a predecessor that went from
+  session's ssh, a gate run. Declared figures bound what a job may take; for processors and a GPU's time
+  they are not taken for what it uses once it runs **[P]** (half of Palladion's GPU jobs last under half a minute and the card is a quarter busy; a predecessor that went from
   declared to measured use put ten jobs on a card that held three).
+- **Memory is not shared out twice.** The limits of the jobs on a machine add up to no more than its memory less a reserve for the
+  system, whatever they use now: two jobs within their limits can peak together, and a machine out of memory loses everybody.
+  Limits come from what the job used before, so little is wasted by this.
 - **Order.** Foreground in order of arrival, with these exceptions **[P]**: a job that needs little does not take the only
   machine that can serve another waiting job; an old large request gains priority until it cannot be starved; short jobs go
   first within a bounded share; one machine is emptied for an exclusive job, and jobs short enough to end before it is empty
@@ -159,9 +179,11 @@ Rules that keep a job from running twice or losing its result:
 - A GPU fault ends everybody's work on that card and cannot be contained. So a program not yet seen to run clean on a card is
   the case to be careful with, not a list of names: a job may say it is `--risky` and then runs alone on its GPU; a job whose own process a
   fault names is ended, and that program runs alone until it has run clean.
+- **A machine has one queue.** While it belongs to the pool, the runner holds the predecessor's whole-machine lock there, so an
+  older checkout waits instead of running beside it. The machine changes hands in either direction only when nothing of the
+  side that gives it up runs or is granted.
 - **Local rules hold where they exist.** A runner asks its machine's own rule before a start (the mini's queue, a merge check,
-  a timed run under another project's lock) and waits when told to. No second queue beside the pool's decides anything on a
-  machine once that machine has moved over.
+  a timed run under another project's lock) and waits when told to.
 - **Every waiting job has one reason and one estimate at all times**, in the terms of the person asking: which resource, on
   which machine, held by which job, expected free when. A reason that the tool cannot give is a defect of the tool.
 
@@ -172,25 +194,30 @@ No money limit and no approval. In their place, rules that stop runaway, each bi
 - A new machine must answer waiting foreground work that neither the running nor the starting machines can take in time.
   Background work, a continuation, and a request no machine kind could satisfy never start one; the last is refused at
   submission.
-- The intent to create is committed before the request is sent, and the machine carries the intent's id as a label. An unclear
-  answer is resolved by looking for that label before another request is made.
+- The intent to create is committed before the request is sent, and the machine's name and label carry the intent's id. An
+  unclear answer is not a failure, and a listing without the machine is not either: until the cloud has said that the request
+  failed or the machine is found, its capacity counts as starting, and only a request that cannot make a second machine (the
+  same name in the same place) may be repeated.
 - A kind of machine that fails to come up several times is paused, with one try now and then.
-- A separate check removes managed machines the record doesn't know, also while the coordinator is away. It runs elsewhere
-  than the coordinator. Not knowing is not proof: a machine it cannot show to be unknown is stopped, not deleted.
-- A worker that has neither work nor a coordinator for a stated time stops itself, where it may be stopped.
+- A separate check removes managed machines the record doesn't know, also while the coordinator is away. It runs elsewhere, from
+  the last copy of the record, and acts only on proof: the machine carries the pool's labels, may be deleted, and was made before
+  that copy, which does not have it. A copy too old to tell is a reason to leave the machine alone.
+- A worker without a coordinator for a stated time stops itself if it may be stopped, and only when its own runner
+  knows of no job, undelivered result, hold or connection.
 - Per machine: may it be started, stopped, deleted. Some machines cannot start again at present; the default for a machine
   the tool did not create is no to all three.
 - A machine with someone connected or a hold on it is not stopped.
 
-A stopped machine is started first, then Spot in several zones, then on-demand **[P]**. Machines stop after some idle minutes;
-extra ones are deleted after an unused day, subject to rule 5 of §3. Growth draws only on the machine kinds the profile lists.
-An agent can also ask by hand: `devcloud up --kind …`, or `devcloud add <ssh address>` for a machine that exists. The cloud's
+A stopped machine is started first, then Spot in several zones, then on-demand. Machines stop after some idle minutes; extra ones
+are deleted after an unused day, subject to rule 5 of §3. Where a stopped machine is billed in full (Hetzner), idle means
+deleted, after its outputs in retention were copied away. Growth draws only on the machine kinds the profile lists for the
+project whose job waits, and so does a request by hand. An agent can also ask by hand: `devcloud up --kind …`, or `devcloud add <ssh address>` for a machine that exists. The cloud's
 quotas remain a ceiling. Prepaid services stop at their credit; buying credit and opening accounts stay the person's.
 
 ### 6. Registry: private profile, public mechanism
 
-- The person's private profile names accounts, machine kinds and machines, and per machine who may use it (all projects, named
-  ones, none) and the three permissions above. This repository names none of them: no address, project id, account or machine
+- The person's private profile names accounts, the machine kinds each project may grow into, and machines: per machine
+  its owner, who may use it (all projects, named ones, none) and the three permissions above. This repository names none of them: no address, project id, account or machine
   alias in code, tests, docs, commits or pull requests.
 - A repository's `devenv/` says how to prepare a machine for it, what to cache and which outputs come back. It never names a
   machine or a kind, so that a repository's file cannot steer spending or pick a machine. (`devenv/host.toml`, which does name
@@ -206,9 +233,13 @@ quotas remain a ceiling. Prepaid services stop at their credit; buying credit an
 - Workers join the tailnet under a tag of their own that may not open connections to the Macs or to agent hosts. This needs a
   change of the tailnet's access rules, which is the person's yes. Until it is made no worker joins.
 - The coordinator is not reachable from the open internet without authentication, and accepts submissions only from the
-  person's machines.
+  person's machines. Which project a job belongs to is what the submitting session says: among the person's own sessions the
+  project rules keep order, they are not a wall.
+- The mini is a worker and a submitter at once. A job there can do what a session there can do today, no more is claimed, and
+  so only the person's own projects run there.
+- The worker tag is not `tag:devcloud`, whose nodes the present driver removes by name.
 - A machine that can't join the tailnet keeps a route of its own and is still a worker when it can call out.
-- Machine-to-machine copies of outputs are read-only for the taker and limited to the outputs directory.
+- A machine-to-machine copy reads one named output of one job, for the job that names it, by the coordinator's leave.
 
 ### 8. Working on a machine by hand
 
@@ -224,8 +255,8 @@ name, and `devcloud machines` tells it which there are, with size, load, GPU and
 - `top`: machines with size, Spot or not, load, memory, GPU, what runs; what waits, why, and until when.
 - `report`: cost per machine, project and session; hours on without foreground work; time jobs waited although a machine had
   room, with that machine named; asked against used; failed starts; disks and addresses of stopped machines. The waste
-  figures come from the record of decisions and real load, not from the scheduler's opinion of itself, so that a placement
-  mistake shows.
+  figures compare each job's real end with what the other machines, by their recorded load, transfers and build trees, would
+  have given, so that a placement mistake shows and a warm machine worth waiting for does not count as one.
 - An agent whose job causes waste is told in the output of that job. A short weekly summary goes to the person.
 - Everything has `--json` with stable keys; a page is later work (MAWS #1293) and reads that.
 
@@ -244,68 +275,68 @@ Flag names other than those in the approved design's examples are **[P]**. The v
 
 ### Design reasoning, advisory
 
-- Source as git objects: a snapshot commit made through a temporary index holds tracked and untracked files without touching
-  the worktree, is named by content, sends only what the coordinator lacks, and checks out into an existing workspace changing
-  only the files that differ, so build tools rebuild little. Palladion has 7,000 files and 614 MB of history; the coordinator
-  needs the history once.
+- The runner asks the coordinator for work over a held request, so nothing connects to a worker, and a start costs one round trip.
+  Half of the recorded GPU jobs take under 30 s, so this delay is worth keeping under a second.
+- Linux: one transient systemd unit per attempt gives the limits, the measurement and the supervisor in one. macOS: a small
+  supervisor process per attempt.
+- The coordinator is one Python process over SQLite. The placement decision is a pure function of the record and the machines'
+  last reports, so that it can be replayed against recorded days.
 - Tailnet identity (`tailscale whois`) can authenticate submissions without a token on the Macs.
 - One connection per command from a loaded MacBook is the cost to design against (2.7 to 14 s per ssh at a load above 100). A
   waiting `run` holds one connection; no loop of looks.
-- Of Palladion's 3,800 recorded GPU jobs, half take under 30 s, so seconds of scheduling delay are a large share of a job.
 - New Linux workers want TCP BBR (0.07 against 3.7 MB/s to the Mac on a lossy path) and a cap on user memory below the
   machine's (a machine lost its network after the kernel ran out).
 - A build tree is about 10.6 GB, 9.6 of it linked executables; nobody deletes them. Outputs named by the consumer are a few of
   them. Trees go when a disk fills, least recently used first, never one in use.
 - A compiler cache shared between machines only if measurements ask for it: it needs a credential on every worker.
-- The coordinator's record is small. Moving it is copying a file, so where it runs is not a lasting decision.
+- The record is small, so where the coordinator runs is not a lasting decision.
+- Some networks the Macs use block outgoing port 22; workers' sshd also listens on 443 until they are in the tailnet.
 
 ### Empirical unknowns
 
-**U1. How the source state travels, and whether submission from the loaded MacBook over the tailnet is quick.** Measure on the
-MacBook as it is, with a load above 100: git objects against the predecessor's content sync, each for an unchanged tree, a
-one-file edit and a worktree never sent; the submission itself over one HTTP request against one ssh; whether the path is
-direct or relayed, and its throughput. Pass: acceptance of a small edit within 5 s at the 95th percentile. The faster one is
-taken; within 20% of each other, git objects, because they name the state. If the tailnet itself is what fails the bar,
-submission goes over authenticated TLS instead.
+**U1. How the source state travels: git objects, over the tailnet.** Measured on the MacBook at a load of 250 to 280, against a
+coordinator on another continent (direct path, 136 to 250 ms), with Palladion's 7,000 files: from an edit to the source state on
+the coordinator's disk, 0.9 s at the median and 2.2 s at the 95th percentile of 15; an unchanged tree 1.2 and 1.6 s. The bar was
+5 s. The predecessor's content sync took 16 s at the median for an unchanged tree over an ssh connection
+already open; opening one takes 4.2 s. The snapshot is a commit
+made through an index of the tool's own, so the worktree and its git state are not touched; it holds tracked and untracked files,
+is named by content, and only what the coordinator lacks is sent, in the same request as the job (the worktree furthest
+from the main branch, 1,669 commits, is 12.6 MB, once; the path carries about 2 MB/s).
 
-**U2. HTCondor as the matching core.** It is the one candidate that covers Linux and macOS, divides machines by request and has
-a durable queue. Two facts to weigh: its project publishes no macOS build for Apple silicon (conda-forge does, one series
-behind), and its matching runs in cycles. The trial runs real daemons on Linux machines of our own and on the mini. It is
-adopted only if **all** of these hold with HTCondor making the decision, that is, with no code of ours that chooses a machine
-or keeps its own account of what is free:
+**U2. HTCondor is not the core.** Tried at 26.0.3 on three Linux machines, its cycles set to a second. It prefers a machine with the
+build for a bounded time and then goes elsewhere, and it honours a machine's own rule. It fails on three of the eight points that
+were set, each needed:
 
-| | Must show |
-|---|---|
-| a | workspaces: prefers the machine with the build for a bounded time, then goes elsewhere; one job at a time in one |
-| b | exclusive: one machine is emptied, short jobs fill it meanwhile, and a steady stream of small jobs does not starve it |
-| c | sharing: more jobs on a GPU and on processors as measured use shows room, and load it did not start is counted |
-| d | local rules: a start waits for the machine's own rule and the job may go elsewhere meanwhile |
-| e | §3's rules: coordinator killed and network cut in every state, no second start without confirmed loss, no lost result |
-| f | the reason and estimate of a wait, in §4's terms, from its own data |
-| g | from submission to start within 3 s at the median on a pool with room |
-| h | on macOS without Rosetta, as a plain user |
+- *An exclusive job.* With a stream of small jobs it never got a machine (its priority does not reserve one). With HTCondor's
+  draining turned on it ran, but draining follows a fixed policy and not the waiting job: it emptied the second machine too when
+  nobody needed one, and evicted running jobs 45 times. Doing it right takes a program of ours that chooses the machine, which is
+  the second decider the trial was to rule out.
+- *Apple silicon.* There is no build of its daemons: the project publishes x86-64 only, which needs Rosetta, and conda-forge's
+  native package leaves the daemons out.
+- *Time to start.* 4.9 s at the median on an idle pool, against 3 s.
 
-Not adopted if any fails: the core is then ours, starting from the predecessor's queue rules, with the states of §3. A partial
-pass is not a compromise to build around, since two systems that both think they decide are the thing to avoid.
+The core is therefore ours, with the states of §3 and the predecessor's queue rules as its starting point.
 
 **U3. Tailnet isolation of workers.** With the changed access rules: from a worker, no port of either Mac or of an agent host
 opens; from a Mac, ssh to the worker works. Needs the person's yes for the rules.
 
-**U4. A worker without root and without inbound connections** (a rented GPU pod of some hours): can the runner hold jobs there,
-with measurement standing in for enforced limits? Decides whether such a machine is in phase 1 or later.
+**U4. A worker without root and without inbound connections** (a rented GPU pod of some hours). It joins phase 1 only if its
+runner reaches the coordinator by itself, outputs reach it from a build machine, a job over its memory figure is ended before
+its neighbours suffer, and the pod's end is confirmed from outside, so that its jobs end as `lost` and not `unknown`. Else it
+waits for a later phase.
 
 ## Phases
 
 ### Phase 0 — Trials
-Ends U1 to U4. The product is the verdicts, written here; code is kept only where phase 1 takes it. Trial machines are made on
-the devcloud accounts, labeled, and deleted the same day.
+U3 and U4 are left. The product is the verdicts, written here; code is kept only where phase 1 takes it. Trial machines are
+labeled and deleted the same day.
 
 ### Phase 1 — First release
 Untimed GPU jobs over the suitable GPU machines and self-contained builds on two processor machines, with `run`, `ps`, `logs`,
 `get`, `cancel`, `machines`, `ssh` and `top` with the reason for each wait. Machines are added by hand; nothing is created,
 started, stopped or deleted. It binds the record's schema, the runner protocol and §3's states, so it gets its own
-`review-code` checkpoint before real jobs go through it. A machine moves over when its present line is empty, and goes back by
-stopping the runner.
+`review-code` checkpoint before real jobs go through it. A machine moves over, and back,
+as §4 says.
 
 ### Phase 2 — Growth, shrinking, reruns, cost
 §5 and `report`. The first phase that spends money by itself, so the runaway rules are tested against a provider that lies,
@@ -343,18 +374,26 @@ The first release:
 
 6. In a MacBook worktree with an uncommitted edit, `devcloud run --cores 8 --gb 16 -- '<build and test>'` prints an id, streams
    the output and exits with the command's status. A file changed right after the id appears is not in what ran.
-7. The Mac's network is cut after the id appears; the job ends as it would have, and `devcloud logs <id>` later shows all of it.
+7. The Mac's network is cut before the answer to a submission arrives: run again with the same key, there is one job. It is cut
+   after the id appears; the job ends as it would have, and `devcloud logs <id>` later shows all of it.
 8. `devcloud run --gpu --after <id>:<path> -- <path> …` runs the very bytes the build made, on another machine.
 9. With two GPU machines and more GPU jobs than one holds, no job waits while the other has room. `top` names, for each that
    waits, the resource, its holder and a time; checked against cases set up to have a known reason (no GPU free, no memory,
    a local rule, an unreachable machine, a workspace in use, load from outside the pool).
 10. A job that writes a line to a file at its start leaves exactly one line in each of these: coordinator killed and restarted,
-    runner killed and restarted, worker cut off for ten minutes, in each of `granted` and `running`; the exit status and the
-    whole log arrive in every case. A fault test drives these at random points, not only at chosen ones.
-11. A job that takes more memory than it asked for ends alone, says so, and its neighbours finish.
+    runner killed and restarted, worker cut off for ten minutes, in each of `granted` and `running`, and at the two narrow
+    points (start recorded but nothing launched; command ended but its end not yet reported); a late grant after a refusal; the
+    coordinator restored from an older copy. The exit status and the whole log arrive in every case. A fault test drives these
+    at random points too.
+11. A job that takes more memory than it asked for ends alone, says so, and its neighbours finish. Jobs that all peak at their
+    limits together all finish.
 12. The current driver's `ls`, reaper and `down`, run against the account, neither list nor touch a worker.
 13. Two days of Palladion's untimed GPU work and builds go through it by the sessions' own choice; what they still do by hand,
     and why, is written in Outcomes.
+
+Growth (phase 2): work beyond what the live machines hold brings a machine up, runs on it, and that machine stops costing
+within 30 minutes of the last job, on the bill. Against a provider that lies, times out and answers late, no demand ever has two
+machines made for it, and no machine with work is stopped.
 
 For generality, one repository that is not Palladion runs its own suite through the pool from its `devenv/` in phase 4, picked
 once phase 3 is done, by which demands differ most from Palladion's (language, length of jobs, no GPU).
