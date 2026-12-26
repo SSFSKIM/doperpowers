@@ -280,6 +280,9 @@ def walk(unit, root, unread=None):
                     out[rel] = ("f", st)
                 elif stat.S_ISDIR(st.st_mode):
                     out[rel] = ("d", stat.S_IMODE(st.st_mode))
+            except PermissionError:
+                if unread is not None:
+                    unread.append(rel)
             except OSError:
                 pass
         return out

@@ -69,8 +69,8 @@ def known_file(unit):
 
 def known_of(unit, session=None):
     """The record of `unit`'s root. With `session`, only what gives a move of that session the right to replace and
-    remove what is there: what a move put down is its session's alone, and nobody's once two sessions brought it. A
-    worktree that sessions left behind anyone may bring up to date, since git's own words stand beside it."""
+    remove what is there: what one session put down or left is its alone, and nobody's once two had a part in it. A
+    worktree that was left behind anyone may bring up to date, since git's own words stand beside it."""
     rec = read_json(known_file(unit))
     if not rec or rec.get("path") != unit["path"]:
         return None
@@ -78,8 +78,7 @@ def known_of(unit, session=None):
         return rec
     if unit["shape"] == "files":
         return dict(rec, entries={r: e for r, e in rec["entries"].items() if owner_of(rec, r) == session})
-    who, left = sessions_of(rec), rec["side"] == "left"
-    return rec if who == [session] or left and (session in who or unit.get("rule") == "strict") else None
+    return rec if sessions_of(rec) == [session] or rec["side"] == "left" and unit.get("rule") == "strict" else None
 
 
 def sessions_of(rec):
@@ -100,6 +99,8 @@ def keep_known(unit, entries, side, op, session, git=None):
     rec = {"path": unit["path"], "kind": unit["kind"], "side": side, "op": op, "session": session, "when": time.time(),
            "sessions": [session], "entries": entries}
     old = known_of(unit)
+    if unit.get("mode"):
+        rec["mode"] = unit["mode"]
     if git:
         rec["git"] = git
     if unit["shape"] == "files":   # a root whose files several sessions name one by one
@@ -224,6 +225,16 @@ def judge(unit, incoming, here):
         return [], [["", "is there already, and no move put or left it there"]], [], []
     drift = here.drift() if here.rec else {rel: "new" for rel in here.found}
 
+    def chmod(rel, base, now, new):
+        """A folder's permissions: changed only where they are what the last move left."""
+        if (now ^ new) & 0o777:
+            if theirs or base is None or (base ^ now) & 0o777:
+                kept.append(rel)
+            else:
+                times.append(["chmod", rel, now, new])
+
+    if unit["shape"] == "tree" and unit.get("mode"):
+        chmod("", (here.rec or {}).get("mode"), stat.S_IMODE(os.stat(unit["path"]).st_mode), unit["mode"])
     for rel, (entry, where) in incoming.items():
         found = here.found.get(rel)
         if found is None:
@@ -237,12 +248,7 @@ def judge(unit, incoming, here):
                 put.append(rel)
             continue
         if entry[0] == "d" and found[0] == "d":
-            if (entry[1] ^ found[1]) & 0o777:
-                base = here.known.get(rel)
-                if theirs or base is None or same(base, entry):
-                    kept.append(rel)
-                else:
-                    times.append(["chmod", rel, found[1], entry[1]])
+            chmod(rel, here.known.get(rel, [None, None])[1], found[1], entry[1])
             continue
         if theirs:   # whatever stands there stays as it is
             if not same(here.entry(rel), entry):
@@ -296,7 +302,7 @@ def judge(unit, incoming, here):
         if rel in incoming:
             conflicts.append([rel, "is a folder here with files of its own in it"])
     # What stands where a folder must be, and is let be, is in the way of all beneath it.
-    blocked = {rel for rel in kept if incoming[rel][0][0] == "d" and here.found[rel][0] != "d"}
+    blocked = {rel for rel in kept if rel in incoming and incoming[rel][0][0] == "d" and here.found[rel][0] != "d"}
     if blocked:
         conflicts += [[rel, "is a file here and a folder there"] for rel in blocked]
     depth = lambda rel: rel.count("/")
@@ -978,6 +984,14 @@ class Landing:
                     path = os.path.dirname(path)
                 ops.extend(["dir", p, private] for p in reversed(todo))
 
+            # A folder closed to its owner is opened for what changes in it, and has its own permissions again after.
+            modes = {s[1]: s[3] for s in steps if s[0] == "chmod"}
+            busy = {up for s in steps if s[1] and s[0] != "chmod" for up in ups(s[1])}
+            for rel in sorted(busy, key=len):
+                stood = found.get(rel)
+                if stood and stood[0] == "d" and stood[1] & 0o700 != 0o700:
+                    ops.append(["chmod", at(unit["path"], rel), stood[1], stood[1] | 0o700])
+                    late.append(["chmod", at(unit["path"], rel), stood[1] | 0o700, modes.pop(rel, stood[1])])
             for step in steps:
                 rel = step[1]
                 final = at(unit["path"], rel)
@@ -995,9 +1009,10 @@ class Landing:
                     if mode & 0o700 != 0o700:
                         late.append(["mode", final, mode])
                 elif step[0] == "rmdir":
-                    ops.append(["rmdir", final, found[rel][1]])
+                    ops.append(["rmdir", final, found[rel][1] | (0o700 if rel in busy else 0)])
                 elif step[0] == "chmod":
-                    late.append(["chmod", final, step[2], step[3]])
+                    if rel in modes:
+                        late.append(["chmod", final, step[2], step[3]])
                 elif step[0] == "time":
                     ops.append(["time", final, step[2], step[3]])
                 elif step[0] == "drop":
@@ -1034,8 +1049,10 @@ class Landing:
     def keeping(self, named, to):
         """Written down before it is there: `to` is what was at `named`."""
         os.makedirs(os.path.dirname(to), mode=0o700, exist_ok=True)
-        with open(os.path.join(kept_root(self.op), "list"), "a", encoding="utf-8") as f:
-            f.write(json.dumps([named, to]) + "\n")
+        names = os.path.join(kept_root(self.op), "list")
+        cut = os.path.exists(names) and os.path.getsize(names) and not tail_is_whole(names)
+        with open(names, "a", encoding="utf-8") as f:
+            f.write(("\n" if cut else "") + json.dumps([named, to]) + "\n")
         return to
 
     def set_aside(self, named, path):
@@ -1074,11 +1091,13 @@ class Landing:
                 self.note(key, rel, None)
             if key in was:
                 self.cut_back(unit, idx, set(was[key]))
+            if unit["kind"] == "gitdir" and lexists(unit["stage"] + "-index"):
+                self.staged_since(unit)
         self.end()
 
     def beside(self, unit, idx):
         """Everything in the stage of a folder that the copy did not bring, what a copy would pass over included: a
-        worktree made in it, a log. Not kept: the mover's own links, and what only names a process or holds nothing."""
+        worktree made in it, a log. Not kept: the mover's own links, and a process's file or lock."""
         top = self.staged(unit, "")
         own = {"worktree": (".git",), "gitdir": ("gitdir", "commondir")}.get(unit["kind"], ())
         for base, dirs, files in os.walk(top):
@@ -1089,11 +1108,22 @@ class Landing:
                     continue
                 if found[0] == "d":
                     dirs.remove(name)
-                    if any(inside for _, _, inside in os.walk(path)):
+                    if holds_any(path):
                         self.set_aside(at(unit["path"], rel), path)
-                elif found[0] == "l" or stat.S_ISREG(found[1].st_mode) and found[1].st_size and not names_pid(path) \
-                        and not (unit["kind"] == "job" and name.startswith("adopt.json")):
+                elif found[0] == "l" or stat.S_ISREG(found[1].st_mode) and not (
+                        name.endswith(".pid") and names_pid(path) or name.endswith(".lock") and not found[1].st_size
+                        or unit["kind"] == "job" and base == top and name.startswith("adopt.json")):
                     self.set_aside(at(unit["path"], rel), path)
+
+    def staged_since(self, unit):
+        """The index that was in place, kept where it says other than what came: it may name what no file holds."""
+        path = unit["stage"] + "-index"
+        said = [w["index"] for w in read_json(os.path.join(self.dir, "expect.json"))["worktrees"] if "git:" + w["key"] == unit["key"]]
+        with contextlib.suppress(Refused):
+            env = {"GIT_DIR": unit["repo"], "GIT_WORK_TREE": unit["repo"], "GIT_INDEX_FILE": path}
+            if gitside.index_digest(unit["repo"], env=env) in said:
+                return
+        self.set_aside(at(unit["path"], "index"), path)
 
     def cut_back(self, unit, idx, was):
         """The conversation's files that stood here already, equal to what came, and that a start wrote on or added to. One
@@ -1116,6 +1146,17 @@ class Landing:
         for log in self.logs.values():
             log.close()
         self.logs = {}
+
+
+def ups(rel):
+    """The folders above a path under a unit's root."""
+    while "/" in rel:
+        rel = rel.rsplit("/", 1)[0]
+        yield rel
+
+
+def holds_any(path):
+    return any(files or any(os.path.islink(os.path.join(base, d)) for d in dirs) for base, dirs, files in os.walk(path))
 
 
 def kept_root(op):
@@ -1194,10 +1235,10 @@ def git_steps(w, now, by, places):
         if name in now or said.get("remote", ".") not in remotes | {"."}:
             continue
         for key, value in said.items():
-            ops.append(["config", repo, "branch.%s.%s" % (name[len("refs/heads/"):], key), value])
+            ops.append(["config", repo, "branch.%s.%s" % (name[len("refs/heads/"):], key), value, name])
     if w.get("own_settings"):
-        ops.append(["config", repo, "extensions.worktreeConfig", "true"])
-    return [op + [gitside.setting(repo, op[2])] if op[0] == "config" else op for op in ops
+        ops.append(["config", repo, "extensions.worktreeConfig", "true", None])
+    return [op[:4] + [gitside.setting(repo, op[2]), op[4], places] if op[0] == "config" else op for op in ops
             if op[0] != "config" or gitside.setting(repo, op[2]) != op[3]]
 
 
@@ -1251,8 +1292,9 @@ def do(op):
         if gitside.refs(repo, name).get(name) != new:
             gitside.git(repo, "update-ref", "--create-reflog", "-m", by, name, new, old or "0" * len(new))
     elif kind == "chmod":
-        if stat.S_IMODE(os.lstat(op[1]).st_mode) == op[2]:
-            os.chmod(op[1], op[3])
+        with contextlib.suppress(FileNotFoundError):
+            if stat.S_IMODE(os.lstat(op[1]).st_mode) == op[2]:
+                os.chmod(op[1], op[3])
     elif kind == "config":
         if gitside.setting(op[1], op[2]) == op[4]:
             gitside.git(op[1], "config", "--local", op[2], op[3])
@@ -1299,7 +1341,8 @@ def undo(op, aside):
             if stat.S_IMODE(os.lstat(op[1]).st_mode) == op[3]:
                 os.chmod(op[1], op[2])
     elif kind == "config":
-        if gitside.setting(op[1], op[2]) == op[3]:
+        # A branch another checkout is on by now keeps what was set of it.
+        if gitside.setting(op[1], op[2]) == op[3] and (op[5] is None or gitside.occupied(op[1]).get(op[5], op[6][0]) in op[6]):
             if op[4] is None:
                 gitside.git(op[1], "config", "--local", "--unset", op[2], ok=(0, 5))
             else:
@@ -1427,7 +1470,8 @@ def unplace(l):
             # Written down before anything leaves the stage: a step is told undone by what lies there.
             write_json(os.path.join(l.dir, "place.json"), dict(steps, undone=True))
             l.salvage(steps["was"])
-            if not l.all_kept():
+            if not any(os.path.join(base, n) != os.path.join(kept_root(l.op), "list")
+                       for base, dirs, files in os.walk(kept_root(l.op)) for n in files + dirs if n in files or os.path.islink(os.path.join(base, n))):
                 remove(kept_root(l.op))
             l.save("back")
     except OSError as e:
@@ -1475,6 +1519,7 @@ def verify(op):
             wrong.append([unit["path"], "the record of what came is not the source's"])
         for rel, (e, _) in idx.items():
             if rel in held_here and e[0] == "d":
+                notes.append([at(unit["path"], rel), "keeps the permissions it has here"])
                 continue
             if rel in held_here:
                 notes.append([at(unit["path"], rel), "is this machine's own, newer than what came"])
@@ -1498,6 +1543,9 @@ def verify(op):
             else:
                 known[rel] = entry_of(now[1], e[4], e[5])
         write_json(os.path.join(l.dir, "known", "%d.json" % unit["n"]), known)
+        root = look_at(unit["path"]) if unit["shape"] == "tree" and unit.get("mode") and "" not in held_here else None
+        if root and root[0] == "d" and (root[1] ^ unit["mode"]) & 0o777:
+            wrong.append([unit["path"], "has other permissions"])
         if unit["rule"] == "strict":
             more = {rel for rel, now in found.items() if now[0] != "d" and rel not in idx} - set(steps["stays"].get(key, ()))
             more -= set(gitside.IDLE) if unit["kind"] == "gitdir" else gitside.ignored(unit["path"], sorted(more))

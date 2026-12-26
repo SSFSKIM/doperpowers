@@ -1534,7 +1534,50 @@ class Shared(Case):
             cargo.clean(OP, kept=True)
             self.assertFalse(os.path.lexists(said[wt]))
 
+    def test_a_folder_two_sessions_left_is_nobodys_to_empty(self):
+        shared = os.path.join(self.A.home, ".local/share/shared")
+        write(os.path.join(shared, "one"), "one")
+        self.copy(options={"with": [shared]})
+        self.depart()
+        self.arrive()
+        self.settle()
+        write(os.path.join(shared, "two"), "two")
+        other = self.other()
+        with self.A.here():
+            cargo.copy(other, OP2, Link(self.B), options={"with": [shared]})
+            cargo.fence(other, OP2)
+            cargo.final(other, OP2, Link(self.B))
+        self.arrive(OP2)
+        self.settle(OP2)
+        os.unlink(self.rig.there(os.path.join(shared, "two")))
+        self.move(OP3, back=True)
+        self.assertEqual(b"two", read(os.path.join(shared, "two")))
+
+    def test_whatever_a_start_wrote_is_kept(self):
+        self.copy()
+        self.depart()
+        self.arrive()
+        job = self.rig.there(self.job)
+        made = {write(os.path.join(job, rel), text): text.encode() for rel, text in (
+            ("count.txt", "123\n"), ("tmp/deep/answer", "0"), ("tmp/deep/adopt.json-results", "text"), ("tmp/marker", ""))}
+        links = os.path.join(job, "tmp/links")
+        os.makedirs(links)
+        os.symlink("/usr", os.path.join(links, "usr"))
+        with self.B.here():
+            w = self.rig.there(self.w)
+            write(os.path.join(w, "README"), "only ever staged\n")
+            git(w, "add", "README")
+            git(w, "restore", "--source=HEAD", "--worktree", "README")
+            cut = os.path.join(landing.kept_root(OP), "list")
+            write(cut, '["half a')   # of a try that was cut
+            said = dict(cargo.take_back(OP)["aside"])
+        self.assertEqual(made, {p: read(to) for p, to in said.items() if p in made})
+        self.assertEqual("/usr", os.readlink(os.path.join(said[links], "usr")))
+        self.assertIn(self.rig.there(self.A.at("repo/.git/worktrees/one/index")), said)
+
     def test_a_branch_somebody_made_meanwhile_is_theirs(self):
+        with self.A.here():
+            git(self.w, "config", "branch.b-one.merge", "refs/heads/main")
         self.copy()
         self.depart()
         do = landing.do
@@ -1558,6 +1601,7 @@ class Shared(Case):
             git(self.B.repo, "checkout", "-q", "b-one")
             cargo.take_back(OP)
             self.assertEqual("b-one", git(self.B.repo, "rev-parse", "--abbrev-ref", "HEAD"))
+            self.assertEqual("refs/heads/main", git(self.B.repo, "config", "branch.b-one.merge"))
 
     def test_a_left_copy_that_leads_elsewhere_is_not_followed(self):
         self.move()
@@ -1572,9 +1616,11 @@ class Shared(Case):
 
     def test_what_may_not_be_read_refuses(self):
         shut = write(os.path.join(self.job, "tmp/shut"), "x")
+        write(self.rig.there(shut), "y")   # and what is there cannot be held against it
         os.chmod(shut, 0)
         self.assertEqual([[shut, "may not be read"]], [[r["path"], r["why"]] for r in self.plan()["refused"]])
         os.chmod(shut, 0o600)
+        os.unlink(self.rig.there(shut))
         self.copy()
         for path, mode in ((shut, 0o600), (os.path.dirname(shut), 0o700)):
             os.chmod(path, 0)
@@ -1626,6 +1672,17 @@ class Shared(Case):
             said = cargo.clean(OP)
         self.assertEqual([[fenced, "was written to after the last pass read it"]], said["stays"])
         self.assertTrue(read(fenced).endswith(b"a last row\n"))
+
+    def test_a_fence_that_cannot_be_looked_through_stays(self):
+        self.move()
+        shut = os.path.join(self.A.state, "moved", SESSION, OP, "shut")
+        write(os.path.join(shut, "x"), "whose?\n")
+        os.chmod(shut, 0)
+        with self.A.here():
+            said = cargo.clean(OP)
+        os.chmod(shut, 0o700)
+        self.assertEqual([[shut, "could not be looked through"]], said["stays"])
+        self.assertTrue(os.path.exists(os.path.join(shut, "x")))
 
     def test_a_workflows_link_into_the_left_copy_keeps_it(self):
         self.move()
@@ -1686,6 +1743,58 @@ class Shared(Case):
         with self.A.here():
             cargo.take_back(OP2)
         self.assertEqual(0o775, mode(deep))
+        with self.B.here():
+            cargo.unfence(SESSION, OP2)
+        os.chmod(self.job, 0o755)
+        os.chmod(deep, 0o711)   # and changed at both ends: it stays as it is here
+        self.copy(OP3, back=True)
+        self.depart(OP3, back=True)
+        self.arrive(OP3, back=True)
+        self.assertEqual(0o711, mode(deep))
+
+    def test_permissions_of_the_folder_itself(self):
+        mode = lambda path: os.stat(path).st_mode & 0o777
+        os.chmod(self.job, 0o755)
+        self.move()
+        os.chmod(self.rig.there(self.job), 0o700)
+        self.move(OP2, back=True)
+        self.assertEqual(0o700, mode(self.job))
+        self.copy(OP3)
+        self.depart(OP3)
+        with self.B.here():
+            cargo.place(OP3)
+            os.chmod(self.rig.there(self.job), 0o750)
+            self.assertEqual([[self.rig.there(self.job), "has other permissions"]], cargo.verify(OP3)["differences"])
+
+    def test_a_folder_closed_to_writing_is_updated(self):
+        deep, mode = os.path.join(self.job, "tmp/deep"), lambda path: os.stat(path).st_mode & 0o777
+        for name in ("gone", "note"):
+            write(os.path.join(deep, name), "work\n")
+        os.chmod(deep, 0o500)
+        self.move()
+        os.chmod(self.rig.there(deep), 0o700)
+        write(self.rig.there(os.path.join(deep, "note")), "B's\n")
+        os.unlink(self.rig.there(os.path.join(deep, "gone")))
+        self.copy(OP2, back=True)
+        self.depart(OP2, back=True)
+        for back in (True, False):
+            self.arrive(OP2, back=True)
+            self.assertEqual((0o700, ["note"], b"B's\n"), (mode(deep), os.listdir(deep), read(os.path.join(deep, "note"))))
+            if back:
+                with self.A.here():
+                    cargo.take_back(OP2)
+                self.assertEqual((0o500, ["gone", "note"]), (mode(deep), sorted(os.listdir(deep))))
+                with self.B.here():
+                    cargo.final(SESSION, OP2, Link(self.A))
+
+    def test_a_linked_transcript_out_of_reach_refuses(self):
+        old = write(os.path.join(self.A.config, "projects", "-old", OLDER, "subagents", "agent-o.jsonl"), "older\n")
+        os.symlink(old, os.path.join(self.rig.folder, SESSION, "subagents", "agent-o.jsonl"))
+        self.copy()
+        os.chmod(os.path.dirname(old), 0)
+        with self.assertRaisesRegex(cargo.Refused, "agent-o.jsonl may not be read"):
+            self.depart()
+        os.chmod(os.path.dirname(old), 0o700)
 
     def test_the_older_name_of_the_state_root(self):
         with self.B.here(), mock.patch.dict(os.environ, {"DAEMON_HOME": self.B.at("state")}):

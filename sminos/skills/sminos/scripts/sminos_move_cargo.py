@@ -883,7 +883,8 @@ def weigh(source, found, said, only=None):
     for u in found["units"]:
         if only is not None and u["key"] not in only:
             continue
-        there, bad = said["units"][u["key"]], [(p, "may not be read") for p in unreadable(u, listed(found, u))]
+        there, shut = said["units"][u["key"]], unreadable(u, listed(found, u))
+        bad = [(p, "may not be read") for p in shut]
         if not there["writable"] and not there["there"]:
             bad.append((u["path"], "cannot be made there: its folder is not writable"))
         if there["there"]:
@@ -892,6 +893,8 @@ def weigh(source, found, said, only=None):
                             if there["others"] else "is there already, and no move put or left it there"))
             for rel, (what, base, now) in (there.get("drift") or {}).items():
                 path = at(u["path"], rel)
+                if path in shut:
+                    continue
                 if u["rule"] == "strict":
                     bad.append((path, {"new": "was made there since the last move", "gone": "was deleted there since the last move"}
                                 .get(what, "changed there since the last move")))
@@ -1295,8 +1298,9 @@ def written_since(source, fenced):
         if unit["kind"] in ("transcript", "record"):
             known.update({at(unit["path"], rel): e for rel, e in source.entries(unit["key"]).items()})
     known = {dst: known.get(src) for src, dst in read_json(fenced)["moves"]}
-    for base, _, names in os.walk(os.path.dirname(fenced)):
-        for path in (os.path.join(base, n) for n in names):
+    closed = lambda e: out.append([e.filename, "could not be looked through"])
+    for base, dirs, names in os.walk(os.path.dirname(fenced), onerror=closed):
+        for path in (os.path.join(base, n) for n in names + [d for d in dirs if os.path.islink(os.path.join(base, d))]):
             if path == fenced or os.path.basename(path).startswith("adopt.json"):
                 continue
             e, now = known.get(path), look_at(path)
