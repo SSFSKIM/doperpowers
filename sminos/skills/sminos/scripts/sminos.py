@@ -26592,7 +26592,7 @@ def build_parser():
     # Hidden compatibility verb: `send` stays parseable for MAWS's `send --session <uuid>` and `codex:` only,
     # omitted from public subcommand choices, usage, and help.
     sub.choices = sub._name_parser_map = _PublicChoices(("send", "thread-worker", "thread-ack", "registry", "env", "stop-thread", "left-behind",
-                                                               "move", "moves", "move-worker", "move-far"))
+                                                               "move", "moves", "move-far"))
 
     sp = sub.add_parser("spawn", add_help=False)
     sp.__class__ = _SpawnParser
@@ -27052,10 +27052,6 @@ def build_parser():
     ms.add_argument("--json", action="store_true")
     ms.set_defaults(fn=lambda a: sibling_module("sminos_move").cmd_moves(a))
 
-    mw = sub.add_parser("move-worker", add_help=False)
-    mw.add_argument("op")
-    mw.set_defaults(fn=lambda a: sibling_module("sminos_move").cmd_worker(a))
-
     mf = sub.add_parser("move-far", add_help=False)
     mf.add_argument("verb")
     mf.add_argument("args", nargs="*")
@@ -27178,8 +27174,8 @@ def main(argv=None):
         # Read-only discovery never imports or rewrites the registry.
         a.fn(a)
         return
-    if a.cmd in ("moves", "move-worker", "move-far"):
-        # The move's journals and its process's: nothing of the registry's records is read or migrated.
+    if a.cmd in ("moves", "move-far"):
+        # The move's journals: nothing of the registry's records is read or migrated.
         a.fn(a)
         return
     if a.cmd == "thread-ack":

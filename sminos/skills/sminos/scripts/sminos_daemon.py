@@ -1458,7 +1458,8 @@ def tick_all(quiet=False):
     bridge_duty()
     override_duty()
     spawn_duty()
-    move_duty()
+    if os.path.isdir(os.path.join(sminos.root(), "moves")):   # only `daemon run`, in the login session, starts what carries a move
+        sminos.nudge_daemon()
     sminos.rotate_daemon_log()
     mark_tick()
 

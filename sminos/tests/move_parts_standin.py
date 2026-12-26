@@ -2,9 +2,10 @@
 SMINOS_MOVE_PARTS): a small world in one file, `$MODEL_WORLD/world.json`, that both machines' processes change under
 one lock. The machine is the name of SMINOS_HOME, `a` or `b`.
 
-What the world knows of each machine: its process of the session (gated, open or neither), the conversation on its
-disk (the numbers of the messages read), what sminos holds of the session there and how far it settled, the hold and
-the fence. `events` has every moment one of them changed, `told` what the asker heard. `scenario` is what goes wrong.
+What the world knows of each machine: its process of the session (gated, open or neither; `stranger` one that no move
+started), the conversation on its disk (the numbers of the messages read), what sminos holds of the session there and
+how far it settled, the home's mark that guards it, the hold and the fence. `events` has every moment one of them
+changed, `told` what the asker heard, `sins` what no part may ever be asked. `scenario` is what goes wrong.
 """
 import contextlib
 import fcntl
@@ -47,12 +48,24 @@ def world(write=True):
 
 def new(scenario):
     machine = {"proc": None, "disk": None, "fence": None, "records": False, "settled": 0, "mail": False, "hold": None,
-               "held": None, "plan": None, "kept": None}
-    w = {"a": {**machine, "proc": {"pid": 1, "start": "", "gated": False, "open": True}, "disk": [], "records": True, "mail": True},
+               "held": None, "plan": None, "kept": None, "guard": False}
+    w = {"sins": [], "a": {**machine, "proc": {"pid": 1, "start": "", "gated": False, "open": True}, "disk": [], "records": True, "mail": True},
          "b": dict(machine), "cargo": None, "bundles": {}, "sent": 0, "away": False, "events": [[0, "a", "open"]],
          "told": [], "scenario": scenario, "ids": 1, "looks": 0, "calls": {}}
+    if scenario.get("stranger") == "before":
+        w["b"]["proc"] = stranger()
     with open(os.path.join(root(), "world.json"), "w") as f:
         json.dump(w, f)
+
+
+def stranger():
+    """A process that somebody has the session open in, in a terminal."""
+    return {"pid": 999, "start": "", "at": time.time(), "short": "", "gated": True, "open": False, "stranger": True}
+
+
+def sin(w, ok, what):
+    if not ok:
+        w["sins"].append(what)
 
 
 def event(w, m, what):
@@ -95,6 +108,12 @@ class check:
     def again(session, op, link, parts):
         with world() as w:
             return [{"code": "x", "text": "the check says no"}] if goes_wrong(w, "check") else []
+
+    @staticmethod
+    def may_run(options):
+        assert options == OPTIONS, options
+        with world() as w:
+            return ["b allows at most default mode"] if goes_wrong(w, "ceiling") else []
 
 
 class cargo:
@@ -153,18 +172,24 @@ class cargo:
                 raise OSError(28, "No space left on device")
             if not w["cargo"]["whole"]:
                 raise Refused("the cargo is not whole")
+            sin(w, w["b"]["guard"], "placed with no mark that holds back what is started on it")
+            sin(w, not w["b"]["proc"], "placed under a process of the session")
             w["b"]["disk"] = list(w["cargo"]["disk"])
+            if w["scenario"].get("stranger") == "placed":
+                w["b"]["proc"] = stranger()
 
     @staticmethod
-    def verify(op):
+    def verify(op, again=False):
         with world() as w:
-            return {"equal": False, "differs": ["one"]} if goes_wrong(w, "differs") else {"equal": True, "differs": []}
+            sin(w, not w["b"]["proc"] or w["b"]["proc"].get("stranger"), "compared under the process it was started in")
+            return {"equal": False, "differs": ["one"]} if goes_wrong(w, "differs_again" if again else "differs") else \
+                {"equal": True, "differs": []}
 
     @staticmethod
     def take_back(op):
         with world() as w:
-            if w["b"]["proc"]:
-                raise Refused("a process of the session still runs here")
+            sin(w, not w["b"]["proc"] or w["b"]["disk"] is None, "taken from under a process of the session")
+            sin(w, w["b"]["guard"] or w["b"]["disk"] is None, "what it starts from is still there, and its guard is gone")
             w["b"]["disk"] = w["b"]["kept"] = None
 
 
@@ -210,13 +235,13 @@ class home:
     @staticmethod
     def install(session, op):
         with world() as w:
-            w["b"]["records"] = True
+            w["b"]["records"] = w["b"]["guard"] = True
             w["b"]["settled"] = J.get(J.files(op, "home", "bundle.json"))["settled"]
 
     @staticmethod
     def uninstall(session, op):
         with world() as w:
-            w["b"]["records"], w["b"]["settled"] = False, 0
+            w["b"]["records"], w["b"]["settled"], w["b"]["guard"] = False, 0, False
 
     @staticmethod
     def arrived(session, op, mail=True):
@@ -243,6 +268,8 @@ class rest:
     @staticmethod
     def hold(session, op, to, limit_s, ttl_s):
         with world() as w:
+            if w["scenario"].get("mute"):
+                raise Refused("the session's bridge gave no answer")
             if not w["a"]["proc"]:
                 raise Refused("no process to hold")
             w["a"]["hold"] = {"op": op, "until": time.time() + ttl_s}
@@ -266,6 +293,8 @@ class rest:
         with world() as w:
             if not w["a"]["proc"]:
                 raise Refused("no process to let go")
+            if w["scenario"].get("mute"):
+                raise Refused("the session's bridge gave no answer")
             if (w["a"]["hold"] or {}).get("late"):
                 w["scenario"]["unwritten"] -= 1
             w["a"]["hold"] = None
@@ -312,7 +341,7 @@ class gate:
                 return {}
             last = -1 if goes_wrong(w, "bad_proof") else len(x["disk"])
             return {"session": session, "holds": x["proc"]["gated"], "open": x["proc"]["open"], "last": last,
-                    "options": OPTIONS}
+                    "options": {**OPTIONS, **x["proc"].get("odd", {})}}
 
     @staticmethod
     def open(session, op):
@@ -334,11 +363,20 @@ class gate:
 
     @staticmethod
     def revival(session, op):
-        return {"tree": True, "done": True, "agents": []}
+        with world() as w:
+            p = w[me()]["proc"]
+            if p and goes_wrong(w, "dies_reviving"):   # the process, and no worker with it
+                p = w[me()]["proc"] = None
+                event(w, me(), "closed")
+            runs = bool(p and p["open"])
+            if runs:
+                p["looks"] = p.get("looks", 0) + 1     # its own word, not at once, and none of an earlier process's
+            return {"running": runs, "tree": runs and p["looks"] > 1, "done": runs and p["looks"] > 2, "agents": []}
 
     @staticmethod
     def clear(session, op):
         with world() as w:
+            sin(w, w["b"]["disk"] is None, "the gate went before what it holds back")
             w[me()]["plan"] = None
 
 
@@ -381,6 +419,22 @@ class engine:
 
     @staticmethod
     def start(session, cwd, settings):
+        if me() == "b":
+            with world() as w:
+                dies = goes_wrong(w, "dies_starting")
+            if dies and not os.fork():   # the engine's launcher outlives the worker that called it
+                os.setsid()
+                time.sleep(json.loads(os.environ["SMINOS_MOVE_TIMES"])["launch_wait"] / 4)
+                with world() as w:
+                    sin(w, w["b"]["guard"], "a start came up with nothing to hold it back")
+                engine._start(session)
+                os._exit(0)
+            if dies:
+                os.kill(os.getpid(), 9)
+        return engine._start(session)
+
+    @staticmethod
+    def _start(session):
         with world() as w:
             x = w[me()]
             if x["proc"] or x["disk"] is None or not x["records"]:
@@ -391,15 +445,20 @@ class engine:
                 return {"session": "another", "short": "another"}
             w["ids"] += 1
             gated = bool(x["plan"]) and not (me() == "b" and goes_wrong(w, "no_plugin"))
-            x["proc"] = {"pid": w["ids"], "start": "", "gated": gated and x["plan"] != "opened " + op_here(),
+            x["proc"] = {"pid": w["ids"], "start": "", "at": time.time(), "short": session[:8], "gated": gated and x["plan"] != "opened " + op_here(),
                          "open": x["plan"] == "opened " + op_here()}
+            if me() == "b" and goes_wrong(w, "odd_options"):
+                x["proc"]["odd"] = {"model": "haiku"}
             event(w, me(), "open" if x["proc"]["open"] else "up")
         return {"session": session, "short": session[:8]}
 
     @staticmethod
-    def end(session):
+    def end(session, process):
         with world() as w:
             p = w[me()]["proc"]
+            sin(w, not process.get("stranger"), "a process no move started was ended")
+            if not p or p["pid"] != process["pid"]:
+                return
             if p and p["open"]:
                 event(w, me(), "closed")
             w[me()]["proc"] = None

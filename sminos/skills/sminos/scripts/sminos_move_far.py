@@ -57,7 +57,7 @@ def open_(req):
 
 
 def place(req):
-    J.say_word(req["op"], "place", {k: req.get(k) for k in ("plan", "launch", "options", "account")})
+    J.say_word(req["op"], "place", {k: req.get(k) for k in ("plan", "launch", "options", "last", "tasks", "account")})
     J.nudge()
     return status(req)
 
@@ -70,9 +70,11 @@ def status(req):
     proof = None
     with contextlib.suppress(Refused):
         proof = J.get(J.files(op, "proof.json"))
+    cargo = rec.get("cargo") or {}
     return {"state": rec["state"], "failure": rec.get("failure"), "parked": bool(rec.get("parked")),
             "proof": proof, "age": time.time() - proof["at"] if proof else None, "heard": J.decision(op),
-            "revival": rec.get("revival"), "kept": (rec.get("cargo") or {}).get("kept") or [], "problems": rec["problems"]}
+            "revival": rec.get("revival"), "kept": cargo.get("kept") or [],
+            "changed": [] if cargo.get("equal", True) else cargo["differs"], "problems": rec["problems"]}
 
 
 def decided(name):

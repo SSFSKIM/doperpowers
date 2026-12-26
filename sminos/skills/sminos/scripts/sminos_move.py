@@ -17,7 +17,7 @@ is what a call under way may still take once the session comes to rest;
 
 The verbs answer only where `SMINOS_MOVE_PREVIEW=1` is set, until moving
 sessions is ready for everybody; elsewhere they are verbs sminos does not
-have. `move-worker` and `move-far` are the daemon's and the other machine's.
+have. `move-far` is the other machine's.
 
 **Telling** (`tell`, for the worker). Whoever asked for the move hears its
 end: a session by a message in its project's log, once whatever crashed in
@@ -204,9 +204,11 @@ def begin(op):
             return
         time.sleep(0.1)
     fd = J.lock(op)
-    if fd is None or (J.read(op) or {}).get("begun"):
+    if fd is None:
         return   # it came at the last moment
     try:
+        if (J.read(op) or {}).get("begun"):
+            return
         J.forget(op)
     finally:
         os.close(fd)
@@ -322,7 +324,7 @@ def account(rec):
 
 def tell(rec, kind, text):
     """Tell who asked for the move (the module docstring): True once it is told, or lies where it will be; False to be
-    asked again. kind: done | undone | attention | stuck."""
+    asked again. kind: done | undone | attention | hub | stuck; each is told once a move."""
     who = rec.get("asker")
     if who and who["session"] == rec["session"] and (kind == "done" or kind == "undone" and "opened" in rec["did"]):
         return True   # its own notice said it
@@ -340,9 +342,10 @@ def tell(rec, kind, text):
         return True   # nobody waits for good news on the board
     s = S()
     title = {"undone": "%s was not moved", "attention": "%s moved, with something to know",
-             "stuck": "%s does not run since its move"}[kind] % rec["alias"][:60]
+             "hub": "%s moved, and other machines do not show it yet", "stuck": "%s does not run since its move"}[kind] % rec["alias"][:60]
     try:
-        tid = s.sibling_module("sminos_tasks").assign_for(rec["session"], "needed", title, text)
+        tid = s.sibling_module("sminos_tasks").assign_for(rec["session"], "needed", title, text,
+                                                            key="%s:%s" % (rec["op"], kind))
     except (Exception, SystemExit) as e:  # noqa: BLE001 — the board full, or its lock not had
         print("the board: %r" % e, file=sys.stderr, flush=True)
         return False
@@ -378,10 +381,6 @@ def to_session(rec, kind, text, who, note, held):
 
 
 # ------------------------------------------------------------ private
-
-
-def cmd_worker(a):
-    W.main([a.op])
 
 
 def cmd_far(a):

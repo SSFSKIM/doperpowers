@@ -327,7 +327,9 @@ def create(op, side, **fields):
     fd = lock(op, wait=5)
     if fd is None:
         raise Refused("move %s is in hand here already" % op)
+    admits = os.open(os.path.join(folder(), ".admit.lock"), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     try:
+        fcntl.flock(admits, fcntl.LOCK_EX)   # two moves of one session begun at once: the second sees the first's journal
         if read(op) is not None:
             raise Refused("move %s is known here already" % op)
         other = active_for(fields["session"])
@@ -341,6 +343,7 @@ def create(op, side, **fields):
         j.save("create")
         return j.rec
     finally:
+        os.close(admits)
         os.close(fd)
 
 
@@ -435,9 +438,10 @@ class Journal:
         if text not in self.rec["problems"] and text not in self._said:
             self._said.append(text)
 
-    def park(self, seconds):
-        """Leave the move to a later worker: at that time, or once a word this one has not seen lies there."""
-        self.save("park", wait_until=time.time() + seconds, words_seen=words(self.op))
+    def park(self, seconds, seen):
+        """Leave the move to a later worker: at that time, or once a word lies there that is not among `seen`, the ones
+        there were when the worker last looked what to do. One that came since is not seen, though it lies there now."""
+        self.save("park", wait_until=time.time() + seconds, words_seen=seen)
 
 
 def declare_writes(side, *names):
