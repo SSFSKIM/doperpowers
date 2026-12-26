@@ -33,6 +33,9 @@ IFS= read -r -d '' input
 # Stop to the project each question was written in, wherever the session is
 # now (`record`'s projection).
 home=${SMINOS_HOME:-${DAEMON_HOME:-$HOME/.claude/sminos}}
+# shellcheck source=smns-move-gate.sh
+. "$(dirname "${BASH_SOURCE[0]}")/smns-move-gate.sh"
+smns_held "$home" "$input" && exit 0   # a session being moved, or living elsewhere
 enrolled=
 [[ -e $home/daemon/identity.json ]] && enrolled=1
 in_project() { # dir — whether a .smns or .git lies above it (a dir it cannot judge: yes)

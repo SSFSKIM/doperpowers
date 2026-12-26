@@ -182,13 +182,14 @@ async function caught($: EngineInterface, to: string, text: string, origin: stri
   moving.rest?.caught.push({ to, text, origin, at: await $.clock.now() })
 }
 
-/** The origins whose words the engine or the person's box keeps by itself, so they are not caught. */
+/** The origins whose words the engine or the person's box keeps by itself, so they are not caught; nor is a plugin's, which reads the drop. */
 const KEPT_BY_SENDER: ReadonlySet<string> = new Set(['composer', 'task-notification'])
 
 export function registerMove(on: On) {
   on('session.start', { surface: /^/ }, async ($, e, next) => {
-    const started = await next(e)
+    // Before what is beneath starts: the sheet's start and the bridge's go by it.
     await known($)
+    const started = await next(e)
     const gate = gateNow()
     if (gate?.kind === 'away') {
       $.ui.log(gate.words)
@@ -210,12 +211,13 @@ export function registerMove(on: On) {
     return started
   })
 
-  on('classic.SessionStart', { hook_event_name: 'SessionStart' }, (_, e, next) => {
+  on('classic.SessionStart', { hook_event_name: 'SessionStart' }, async ($, e, next) => {
     if (e.agent_id === undefined && typeof e.session_id === 'string') {
       sessionIs(e.session_id)
+      await known($)
     }
     return next(e)
-  })
+  }).catch((_, e, next) => next(e))
 
   on('agent.spawn', { description: /^/ }, async ($, e, next) => {
     await known($)
@@ -295,13 +297,16 @@ export function registerMove(on: On) {
       return isWaitWord(e.text) ? { drop: 'that agent waits, as before the move' } : next(e)
     }
     if (moving.rest !== undefined) {
-      if (!KEPT_BY_SENDER.has(origin) && e.command === undefined && !(e.origin.kind === 'plugin' && e.origin.name === PLUGIN)) {
+      if (!KEPT_BY_SENDER.has(origin) && origin !== 'plugin' && e.command === undefined) {
         await caught($, MAIN, e.text, origin)
       }
       return { drop: `This session is being moved to ${moving.rest.to}. What you sent did not reach it here.` }
     }
     const why = shutReason()
     if (why !== undefined) {
+      if (gateNow()?.kind === 'gated' && !KEPT_BY_SENDER.has(origin) && origin !== 'plugin' && e.command === undefined) {
+        gating.caught.push({ text: e.text, origin })
+      }
       return { drop: why }
     }
     // A prompt that waits its turn is owed to main until its row is in.
@@ -324,7 +329,11 @@ export function registerMove(on: On) {
     if (e.agentId !== undefined || !isHeld()) {
       return next(e)
     }
-    await caught($, MAIN, e.text, e.origin.kind)
+    if (moving.rest !== undefined) {
+      await caught($, MAIN, e.text, e.origin.kind)
+    } else if (gateNow()?.kind === 'gated') {
+      gating.caught.push({ text: e.text, origin: e.origin.kind })
+    }
     return { consumed: 'the session is being moved' }
   }).catch((_, e, next) => next(e))
 

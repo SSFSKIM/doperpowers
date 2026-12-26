@@ -1,7 +1,8 @@
 import type { EngineInterface, On } from 'claude-code'
 
 import { isAskDialogUp } from './ask'
-import { isHeld } from './move-gate'
+import { shutReason } from './move-gate'
+import { moving } from './move-state'
 import { runCli } from './run'
 
 /**
@@ -192,7 +193,7 @@ export async function startNaming($: EngineInterface, isDialogUp: () => boolean 
     log: (line) => $.ui.log(line, { to: 'debug' }),
   })
   // A session held for its move takes no name now: /rename writes to the transcript.
-  $.clock.every(POLL_MS, () => void (isHeld() ? undefined : namer.tick()))
+  $.clock.every(POLL_MS, () => void (moving.rest !== undefined || shutReason() !== undefined ? undefined : namer.tick()))
 }
 
 export function registerName(on: On) {

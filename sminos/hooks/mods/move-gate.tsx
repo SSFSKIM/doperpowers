@@ -50,6 +50,8 @@ export type Plan = {
   commands: PlanCommand[]
   /** The agents that were finished before the move: told of it once, when somebody starts one again. */
   finished: { ids: string[]; text: string }
+  /** What was meant for the session and reached the engine at the old place while it was held: given once main goes on. */
+  caught: { text: string; origin: string }[]
 }
 
 export type AgentFate = { state: 'starting' | 'held' | 'parked' | 'released' | 'on' | 'waiting' | 'missing'; tries: number; why?: string; detour?: string }
@@ -64,6 +66,8 @@ export type Revival = {
   commands: Record<string, { loop: string; id?: string; why?: string }>
   main: 'held' | 'prompted' | 'noted' | 'failed'
   told: string[]
+  /** What was caught is given. */
+  isCaughtGiven?: boolean
 }
 
 type Gate =
@@ -85,8 +89,10 @@ type GateState = {
   /** Agents whose report goes to a parent the engine cannot name: by id, the parent. */
   detours: Map<string, string>
   isReviving: boolean
+  /** What reached the engine while the gate was closed. */
+  caught: { text: string; origin: string }[]
 }
-const fresh = (): GateState => ({ parked: new Set(), waking: new Set(), own: new Set(), standIns: new Map(), detours: new Map(), isReviving: false })
+const fresh = (): GateState => ({ parked: new Set(), waking: new Set(), own: new Set(), standIns: new Map(), detours: new Map(), isReviving: false, caught: [] })
 export let gating: GateState = fresh()
 export function resetGate() {
   gating = fresh()
@@ -258,6 +264,10 @@ async function start($: EngineInterface, gate: Gated, agent: PlanAgent): Promise
         fate.why = `its parent could not send to it (${String(r.deny ?? (r as { text?: string }).text)})`
         gating.detours.set(agent.id, parent)
       }
+    } else if (agent.parent !== null) {
+      // Its parent had finished, or is missing: the report is sent to it when it comes, as the engine would have.
+      fate.detour = agent.parent
+      gating.detours.set(agent.id, agent.parent)
     }
     if (!isSent) {
       const r = await $.session.send({ to: { agentId: agent.id }, text: agent.text }).catch((error: unknown) => ({ isDelivered: false as const, reason: errorText(error) }))
@@ -351,6 +361,7 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
   await startWords($, gate)
   await goMain($, plan, revival)
   wakeAll()
+  giveCaught($, plan, revival)
   await keep($, gate)
   void watch($, gate, agents)
 }
@@ -401,6 +412,15 @@ async function goMain($: EngineInterface, plan: Plan, revival: Revival) {
   } catch (error) {
     revival.main = 'failed'
     $.ui.log(`move: main was not told of the move: ${errorText(error)}`, { to: 'debug' })
+  }
+}
+
+/** What was meant for the session while it could not take it in, each as a prompt of its own, after main's word to go on. */
+function giveCaught($: EngineInterface, plan: Plan, revival: Revival) {
+  const due = [...(revival.isCaughtGiven === true ? [] : (plan.caught ?? [])), ...gating.caught.splice(0)]
+  revival.isCaughtGiven = true
+  for (const c of due) {
+    void $.prompt.submit({ text: c.text }).catch((error: unknown) => $.ui.log(`move: what came during the move was not given: ${errorText(error)}`, { to: 'debug' }))
   }
 }
 
