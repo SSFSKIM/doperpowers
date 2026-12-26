@@ -9,7 +9,8 @@ and the same request may be sent again. One call takes at most about a minute.
 Beside the contract's methods an account has three flags:
     STOPS           a stopped machine costs less than a running one
     BILLED_HOURLY   a started hour is billed whole
-    METADATA        `create` and `start` can give the machine metadata pairs"""
+    METADATA        a machine can read the `metadata` pairs; where it can't, `create` takes and drops them, and what the machine needs
+                    at its first boot has to be in `user_data` as well"""
 
 import dataclasses
 import datetime

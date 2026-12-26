@@ -127,8 +127,6 @@ class Hetzner:
     def create(self, name, place, type, spot, disk_gb, image, labels, user_data, metadata):
         if spot:
             raise No("unavailable", "Hetzner has no Spot servers")
-        if metadata:
-            raise No("invalid", "a Hetzner server has no metadata beside its user_data")
         clock, outcome = Clock(self.call_s), None
         while True:
             there = self.find(clock, name)

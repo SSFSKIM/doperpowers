@@ -8,8 +8,9 @@ first for an operation that an earlier call, or an earlier life of the coordinat
 What keeps a repeated create from making a second machine is the name, unique in its zone: a second insert answers 409. A
 `requestId` goes with it for the one case the name leaves open, an insert that was lost on its way and arrives after a later one
 has failed. Google answers a known id with the operation it began before, so an id made of the name alone would answer a create
-repeated on purpose with the failure of the last one, for good. The id is therefore made of the request and of the last insert
-of that name that has ended: it stays the same while the outcome is unclear, and is new once the cloud has said that it failed."""
+repeated on purpose with the failure of the last one, for good. The id is therefore made of what is asked for (not of `user_data`
+and `metadata`, whose one-time keys a caller may make anew) and of the last insert of that name that has ended: it stays the same
+while the outcome is unclear, and is new once the cloud has said that it failed."""
 
 import base64
 import json
@@ -146,7 +147,7 @@ class Gce:
         codes, message = codes_of([error, *details]), str(error.get("message") or "")
         text = words(f"Google: {message or 'no reason given'} ({status})", self._token)
         kind = refusal(codes, message)
-        if kind is None and (not error or status in (401, 408, 409, 412, 429) or status >= 500 or status < 400
+        if kind is None and (not error or status in (401, 408, 409, 429) or status >= 500 or status < 400
                              or any("RATE" in code.split("_") or "NOT_READY" in code for code in codes)
                              or message.startswith("Quota exceeded for quota metric")):
             return NotKnown(text)
@@ -255,6 +256,9 @@ class Gce:
 
     def create(self, name, place, type, spot, disk_gb, image, labels, user_data, metadata):
         clock, outcome = Clock(self.call_s), None
+        for word in (name, place, type):
+            if not re.fullmatch(r"[a-z0-9-]+", word):
+                raise No("invalid", f"{word!r} can't be the name of a machine, a zone or a type at Google")
         while True:
             inserts = [o for o in self.operations(clock, place, name) if last_word(o) == "insert"]
             if inserts and inserts[-1]["status"] != "DONE":
@@ -272,7 +276,7 @@ class Gce:
             except No as e:
                 outcome = e
                 continue
-            once = json.dumps([self.project, place, body, inserts[-1]["id"] if inserts else None], sort_keys=True)
+            once = json.dumps([self.project, place, name, type, spot, disk_gb, image, inserts[-1]["id"] if inserts else None])
             status, answer = self.ask(clock, "POST", f"zones/{place}/instances", body, requestId=uuid.uuid5(uuid.NAMESPACE_URL, once))
             if status == 200:
                 outcome = self.wait(clock, place, answer) or NotKnown(f"Google made {name}, and now it isn't there")
@@ -341,18 +345,14 @@ class Gce:
 
     def start(self, name, place, metadata=None):
         clock = Clock(self.call_s)
-        there = self.look(clock, place, name)
-        if there is None:
-            raise No("invalid", f"there is no {name} to start")
-        self.set_metadata(clock, there, place, name, metadata or {})
         failed = None
         while True:
-            there = self.machine(clock, place, name)
+            there = self.look(clock, place, name)
             if there is None:
                 raise No("invalid", f"there is no {name} to start")
             power = self.seen(there).power
             if power == "on":
-                return
+                return self.set_metadata(clock, there, place, name, metadata or {})
             going = [o for o in self.operations(clock, place, name) if o["status"] != "DONE" and last_word(o) in ("start", "resume", "insert")]
             if going:
                 failed = self.wait(clock, place, going[-1])
@@ -368,6 +368,7 @@ class Gce:
             if power == "stopping":
                 clock.sleep(self.step_s * 3, f"{name}'s stop")
                 continue
+            self.set_metadata(clock, there, place, name, metadata or {})
             status, answer = self.ask(clock, "POST", f"zones/{place}/instances/{name}/{'resume' if there['status'] == 'SUSPENDED' else 'start'}")
             if status == 200:
                 failed = self.wait(clock, place, answer)
@@ -441,7 +442,7 @@ class Gce:
             try:
                 self.types[name, place] = dict(
                     cores=answer["guestCpus"], gb=answer["memoryMb"] / 1024,
-                    cards=[(a["guestAcceleratorType"], a["guestAcceleratorCount"]) for a in answer.get("accelerators") or []],
+                    cards=[(last(a["guestAcceleratorType"]), a["guestAcceleratorCount"]) for a in answer.get("accelerators") or []],
                     ssds=int((answer.get("bundledLocalSsds") or {}).get("partitionCount") or 0),
                     architecture=answer["architecture"] if answer.get("architecture") in UBUNTU else "ARM64" if series in ARM else "X86_64",
                     # From the fourth generation on, and for A3 Ultra, there is no Persistent Disk.
@@ -457,7 +458,7 @@ class Gce:
             region = place.rpartition("-")[0]
             on, off = priced(rates, region, type, kind, spot, disk_gb)
             return dict(on=round(on, 6), off=round(off, 6), currency="USD")
-        except (No, NotKnown, LookupError, TypeError, ValueError):
+        except Exception:       # a type without a rate, an API that isn't enabled: the price can't be known
             return None
 
     def read_prices(self, clock):
@@ -526,7 +527,8 @@ def priced(rates, region, type, kind, spot, disk_gb):
     def rate(key, model="spot" if spot else "on"):
         return rates[f"{model}/{key}"][region]
 
-    disk = (disk_gb or 10) * rate(kind["disk"], "on")
+    disk_gb = disk_gb or 10
+    disk = disk_gb * rate(kind["disk"], "on")
     if kind["disk"] == "hyperdisk-balanced" and disk_gb > 6:
         # What Google gives a disk that asks for no figures, beyond the 3,000 IOPS and 140 MiB/s that cost nothing.
         disk += (min(160_000, 6 * disk_gb + 3000) - 3000) * rate("iops", "on")
