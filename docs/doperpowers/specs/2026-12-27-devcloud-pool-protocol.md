@@ -276,11 +276,12 @@ kind is no longer there works on and goes when idle.
     cloud.list(label, value) -> [Seen]             all of them or an exception
     cloud.start(name, place, metadata); cloud.stop(name, place); cloud.delete(name, place)
     cloud.price(type, place, spot, disk_gb) -> {"on", "off", "currency"} per hour | None      off: what it costs while stopped
+    cloud.STOPS, cloud.BILLED_HOURLY      whether a stopped machine costs less; whether a started hour is paid in full
 
     Seen {"name", "place", "power": "starting"|"on"|"stopping"|"off", "labels", "made": <unix>, "started": <unix or None>, "spot", "type", "address"}
 
 - `No(kind, text)`, with kind `quota`, `unavailable`, `limit` or `invalid`, says that the cloud has refused and nothing of the request will happen. Every other
-  exception means *not known*. A create is `No` only when the cloud says it failed.
+  exception, `NotKnown` above all, means *not known*, a refusal to read included. A create is `No` only when the cloud says it failed.
 - `create` may be repeated with the same name and place, whatever became of the earlier ones: it answers the machine there is. If that machine has
   another `devcloud-change` label it is `No("invalid")`.
 - A name is `dcp-<kind>-<change id>` and never used twice. Labels: `devcloud-pool=<pool>`, `devcloud-role=worker`, `devcloud-kind`, `devcloud-change`; never `devcloud`.
@@ -312,7 +313,7 @@ is committed before the first request, a machine has at most one open, and it st
 - **Failures.** After the n-th in a row a kind, or a stopped machine, is not tried for 2^n minutes, an hour at most. A success clears it.
 - **Leaving.** `wait` carries `"leave": {"change": <id>, "how": "stop"|"delete"}` to a runner whose facts say `"leaves": true`. The runner answers in its reports with
   `"leaving": {"change": <id>, "ok": true, "kept_until": <unix or null>}` or `{"change", "ok": false, "why"}`; null while it is busy with it. It says yes only when it has no attempt that is not over, nothing the
-  coordinator lacks, nobody connected, and has sent its kept outputs away (below); from then on it refuses grants until a `wait` without `leave`. For `delete`, an output that could not be sent makes it a no. For `stop`,
+  coordinator lacks, nobody connected, and has sent its kept outputs away (below); that yes is on its disk first, and from then on it refuses grants until a `wait` without `leave` or the next boot. Before the cloud is asked, the coordinator looks once more whether anything needs the machine. For `delete`, an output that could not be sent makes it a no. For `stop`, one over 256 MB stays, and
   `kept_until` is when the last of those left behind runs out, and the machine is not deleted before.
 - **Idle.** On, open or draining, heard, no job open there, no queued job that needs its workspace or an output there, nobody connected, less than half a
   processor used from outside the pool, for the kind's `idle` since the last time one of these was not so. Where the cloud bills by the started hour, a machine goes only in the last five minutes of
@@ -341,7 +342,7 @@ otherwise. When only a stopped machine has it, `ticket` answers `202 {"code": "s
 BBR on, bounds the user's memory below the machine's, runs the kind's `setup`, then as `dev` fetches `GET /v1/runner/app` (a tar.gz of `pool/`, with the runner's token), writes `config.json` and runs
 `pool.runner install`. A failure is told with `POST /v1/runner/trouble {"text"}` (the end of its log), kept with the change and shown.
 A unit at every boot joins the tailnet again when the node is forgotten, with the key in the instance's metadata `devcloud-join`, which `start` sets anew.
-`config.json` of such a machine has `"self_stop": 3600`: with no answer of the coordinator for that long, and by the rules of leaving otherwise, it powers itself off.
+`config.json` of such a machine has `"self_stop": 3600` (and may have `power_off`, a command, and `outside_cores`, how much work from outside the pool counts as none): with no answer of the coordinator for that long, and by the rules of leaving otherwise, it powers itself off.
 
 ## Asking by hand
 
@@ -356,13 +357,23 @@ A unit at every boot joins the tailnet again when the node is forgotten, with th
 
 ## The report
 
-`{"from", "to", "currency", "machines": [{"name", "kind", "on_h", "off_h", "idle_h", "cost", "idle_cost"}], "projects": [{"name", "cost", "jobs"}], "sessions": [same],
-"unpriced": [<machine>…], "waste": [{"job", "name", "by", "project", "machine", "better", "lost_s", "why"}…], "asked": [{"project", "name", "runs", "cores": [asked, used], "gb": [asked, used]}…], "failed_starts": [{"kind"|"machine", "at", "error"}…]}`
+    from, to
+    cost          {"USD": {total, jobs, idle, off}}
+    machines      [{name, kind, on_h, jobs_h, background_h, idle_h, off_h, unpriced_h, cost, idle_cost, off_cost, cores: [used while it had jobs, has]}]
+    unpriced      [machine]
+    projects      [{name, jobs, h, unpriced_h, cost}];  sessions: the same and `project`
+    waits         {jobs, waited, s, starting_s, wasted, wasted_s}      foreground, over 60 s
+    waste         [{job, name, by, project, machine, better, at, lost_s, waited_s, cause, why}]
+    idle          [{machine, h, cost, why|null}];  asked: [{project, name, runs, cores|gb|gpu_gb: [asked, used]}]
+    starts        [{what: create|start, name, times, took_s, jobs, waited_s}];  failed_starts: [{what, name, at, error}]
+    cut_short     [{job, name, project, machine, h, cost}];  first: [{project, until, why, by}]
 
-- **Cost** comes from `power_spans(machine, since, until, is, price)`, one row per stretch at one price. The cost of a time with jobs is divided among the machine's jobs in proportion to
-  the largest share of cores, memory or GPU each had by its figures; the rest of the time is idle. Overhead is idle cost of its machine and belongs to no project.
-- **Waste** replays each foreground job that waited: what the other machines, by their recorded load and grants at that time and the jobs' real lengths, with a cold or warm start and the copies, would have
-  given. More than 60 s sooner than its real end is waste, and `better` names the machine.
+- A cost is an object of currency to amount, `{}` where no price is known; currencies are not converted. `h` is hours of a machine's time, divided among the jobs that ran.
+- **Cost** comes from `power_spans(machine, since, until, is, price)`, one row per stretch at one price, a price being `{"on", "off", "currency", "stops", "hourly"}`. The cost of a time with jobs is divided among the
+  machine's jobs, each counted from its grant, in proportion to the largest share of cores, memory or GPU it had by its figures; the rest of the time is idle and belongs to no project.
+- **Waste** moves each foreground job that waited over 60 s, alone and in hindsight, into room nobody used: with the machines' recorded load and grants, the jobs' real lengths, a cold or warm start and the copies. All other jobs stay where
+  they were, and room given to one is gone for the next, so the seconds are a lower bound and may be summed. More than 60 s sooner is waste. `cause` is `forecast` where a length came out differently than expected.
+- `samples` therefore also hold `pool_gb` and the machine's `state` at that minute.
 
 ## From outside the coordinator
 
