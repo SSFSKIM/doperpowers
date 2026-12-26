@@ -1,0 +1,1388 @@
+#!/usr/bin/env python3
+"""sminos_move_landing — the destination's end of a session's cargo
+(docs/doperpowers/specs/2026-12-26-session-move-design.md, D4, D5, X4). Runs on Python 3.9, imports nothing of sminos.py.
+
+`serve` answers the source over the connection; `place`, `verify`, `fresh`, `take_back`, `settle` and `clean` are the
+destination's own steps (sminos_move_cargo offers them to the mover).
+
+Where things are: `$SMINOS_HOME/moves/<op>/cargo/`
+
+    meta.json      the units, each with its number, and how far this is: receiving, sealed, placing, placed, back, settled
+    index/<n>      what arrived of a unit, a line an entry, the last one holds
+    stage/<n>/x    its content, beside its place and visible to nothing (on the unit's own filesystem)
+    before/<n>/    what stood in its place
+    expect.json    what the source said its end is: the manifest's digests and each worktree's git state
+    place.json     the steps of the placing, written before the first of them
+
+**What may be replaced.** A file that is there is replaced only where it is known: `$SMINOS_HOME/moves/known/` holds,
+for each root a move put down here or left behind here, what each path was then. Unchanged since, it is the mover's to
+update; anything else is a refusal. Two things that are no overwriting are let be: a file of the session's own folders
+that only this end changed stays as it is here (a command left behind wrote its log on), and so does one that git
+ignores in a worktree.
+
+**All or nothing.** `place` judges everything again, writes its steps, then renames. Each step can be told done or not
+done from the disk, so the same list taken up after a crash completes, and read backwards takes it back.
+
+**Trust.** An entry is recorded once its bytes were read back against the hash the source gave, and holds as long as
+inode, size and time are what they were then. So neither the last pass nor `verify` reads gigabytes again.
+"""
+
+import contextlib
+import hashlib
+import json
+import os
+import secrets
+import shutil
+import stat
+import sys
+import threading
+import time
+import zlib
+
+import sminos_move_git as gitside
+from sminos_move_wire import (BLOCK, V, FarError, Lock, Refused, LinkLost, anchors_of, at, bad_rel, blob_id, block_id,
+                              cargo_dir, clone, digest, entry_of, file_id, grid_id, lexists, mapped, nearest, read_frame,
+                              read_json, remove, same, state_root, tells, walk, write_frame, write_json)
+
+OPEN = ("receiving", "sealed", "back")   # nothing of it is in place
+FREE_KEEP = 2 << 30   # what a disk keeps free whatever a move needs
+
+
+# -------------------------------------------------------------------- known
+
+def known_file(path):
+    return os.path.join(state_root(), "moves", "known", hashlib.sha1(os.fsencode(path)).hexdigest()[:20] + ".json")
+
+
+def known_of(path):
+    rec = read_json(known_file(path))
+    return rec if rec and rec.get("path") == path else None
+
+
+def keep_known(unit, entries, side, op, session, git=None):
+    """What a move leaves at `unit`'s root: put down here (`put`) or left behind here (`left`). A root whose files
+    several sessions name one by one keeps what other moves said of its others."""
+    rec = {"path": unit["path"], "kind": unit["kind"], "side": side, "op": op, "session": session, "when": time.time(),
+           "entries": entries}
+    if git:
+        rec["git"] = git
+    if unit["shape"] == "files":
+        old = known_of(unit["path"])
+        if old:
+            rec["entries"] = dict(old["entries"], **entries)
+    write_json(known_file(unit["path"]), rec)
+
+
+def fenced(session):
+    """{path: where it is behind a fence} for the session here, the latest fence last."""
+    root, out = os.path.join(state_root(), "moved", session), {}
+    recs = []
+    with contextlib.suppress(OSError):
+        for op in os.listdir(root):
+            rec = read_json(os.path.join(root, op, "fence.json"))
+            if rec:
+                recs.append(rec)
+    for rec in sorted(recs, key=lambda r: r.get("when", 0)):
+        for src, dst in rec["moves"]:
+            if lexists(dst):
+                out[src] = dst
+    return out
+
+
+# ------------------------------------------------------- one end's own files
+
+class Here:
+    """What stands at a unit's place on this machine, and what is known of it."""
+
+    def __init__(self, unit):
+        self.unit = unit
+        self.rec = known_of(unit["path"])
+        self.known = (self.rec or {}).get("entries") or {}
+        self.there = lexists(unit["path"]) if unit["shape"] != "files" else True
+        self.found = walk(unit, unit["path"]) if self.there else {}
+        self.ids = {}
+        self._ignored = None
+
+    def entry(self, rel):
+        """The entry of what stands at `rel`, its content read only where the known record cannot tell."""
+        if rel in self.ids:
+            return self.ids[rel]
+        found = self.found.get(rel)
+        if found is None:
+            e = None
+        elif found[0] != "f":
+            e = [found[0], found[1]]
+        elif tells(found, self.known.get(rel)):
+            e = self.known[rel]
+        else:
+            path = at(self.unit["path"], rel)
+            ident, grid = file_id(path)
+            e = entry_of(os.lstat(path), ident, grid)
+        self.ids[rel] = e
+        return e
+
+    def drifted(self, rel):
+        """None where `rel` is as the last move left it; else new, changed or gone."""
+        found, k = self.found.get(rel), self.known.get(rel)
+        if found is None:
+            return "gone" if k and k[0] != "d" else None   # a folder alone is nobody's work
+        if k is None:
+            return "new" if found[0] != "d" else None
+        if found[0] == "d" and k[0] == "d" or tells(found, k):
+            return None
+        if found[0] == "f" and k[0] == "f" and found[1].st_size != k[2]:
+            return "changed"
+        return None if same(self.entry(rel), k) else "changed"
+
+    def drift(self):
+        """{rel: what} of all that changed here since the last move, what is nobody's work left out: files git ignores
+        in a worktree, and what a git command that changes nothing rewrites."""
+        out = {}
+        for rel in set(self.found) | set(self.known):
+            what = self.drifted(rel)
+            if what:
+                out[rel] = what
+        if self.unit["kind"] == "gitdir":
+            for rel in gitside.IDLE:
+                out.pop(rel, None)
+            git = (self.rec or {}).get("git") or {}
+            if git.get("index") and self.there and lexists(os.path.join(self.unit["path"], "index")):
+                top = self.unit["top"]
+                if gitside.locate(top) and gitside.index_digest(top) != git["index"]:
+                    out["index"] = "changed"
+        elif self.unit["kind"] == "worktree":
+            for rel in self.ignored(out):
+                del out[rel]
+        return out
+
+    def ignored(self, rels):
+        if self.unit["kind"] != "worktree" or not rels or not lexists(at(self.unit["path"], ".git")):
+            return set()
+        return gitside.changed_in(self.unit["path"], sorted(rels)) & set(rels)
+
+
+def judge(unit, incoming, here):
+    """(steps, conflicts, kept) of putting `incoming`, {rel: [entry, where]}, over what stands here. A step is
+    ["put", rel], ["drop", rel], ["mkdir", rel], ["rmdir", rel] or ["time", rel, old, new]."""
+    put, drop, mkdir, rmdir, times, conflicts, kept = [], [], [], [], [], [], []
+    strict, theirs = unit["rule"] == "strict", unit["rule"] == "theirs"
+    if strict and here.there and unit["shape"] == "tree" and here.found and here.rec is None:
+        return [], [["", "is there already, and no move put or left it there"]], []
+    drift = here.drift() if here.rec else {rel: "new" for rel in here.found}
+
+    def clash(rel, why, ours_unchanged):
+        # `ours_unchanged`: what comes is what the last move left, so only this end changed it.
+        if theirs or not strict and ours_unchanged:
+            kept.append(rel)
+        else:
+            conflicts.append([rel, why])
+
+    for rel, (entry, where) in incoming.items():
+        found = here.found.get(rel)
+        if found is None:
+            if where == "p":
+                conflicts.append([rel, "went away while the session was being copied"])
+            elif strict and rel in drift and here.there:
+                conflicts.append([rel, "was deleted here since the last move"])
+            elif entry[0] == "d":
+                mkdir.append(rel)
+            else:
+                put.append(rel)
+            continue
+        if entry[0] == "d" and found[0] == "d":
+            continue
+        if where == "p" and entry[0] == "f" and found[0] == "f" and tells(found, entry):
+            continue
+        now = here.entry(rel)
+        if same(now, entry):
+            if entry[0] == "f" and now[3] != entry[3] and not unit.get("clamp"):
+                times.append(["time", rel, now[3], entry[3]])
+            continue
+        if rel not in drift or unit["kind"] == "gitdir" and rel in gitside.IDLE:
+            if entry[0] == "d":
+                drop.append(rel)
+                mkdir.append(rel)
+            elif found[0] == "d":
+                rmdir.append(rel)
+                put.append(rel)
+            else:
+                put.append(rel)
+            continue
+        base = here.known.get(rel)
+        clash(rel, "is there with other content" if base is None else "changed here since the last move", base is not None and same(base, entry))
+    if unit["shape"] == "tree":
+        for rel, found in here.found.items():
+            if rel in incoming:
+                continue
+            if rel in drift:
+                if strict:
+                    conflicts.append([rel, "was made here since the last move" if drift[rel] == "new" else "changed here since the last move"])
+            elif rel in here.known:
+                (rmdir if found[0] == "d" else drop).append(rel)
+    holds = {rel for rel in here.found if rel not in incoming and rel not in drop and rel not in rmdir}
+    stays = set()
+    for rel in holds:   # a folder with something of this end's own in it stays
+        while "/" in rel:
+            rel = rel.rsplit("/", 1)[0]
+            stays.add(rel)
+    for rel in [r for r in rmdir if r in stays]:
+        rmdir.remove(rel)
+        if rel in incoming:
+            conflicts.append([rel, "is a folder here with files of its own in it"])
+    # What stands where a folder must be, and is let be, is in the way of all beneath it.
+    blocked = {rel for rel in kept if incoming[rel][0][0] == "d"}
+    if blocked:
+        conflicts += [[rel, "is a file here and a folder there"] for rel in blocked]
+    depth = lambda rel: rel.count("/")
+    steps = ([["drop", r] for r in sorted(drop)] + [["rmdir", r] for r in sorted(rmdir, key=depth, reverse=True)]
+             + [["mkdir", r] for r in sorted(mkdir, key=depth)] + [["put", r] for r in sorted(put)] + times)
+    return steps, conflicts, kept
+
+
+# ----------------------------------------------------------------- the stage
+
+class Landing:
+    def __init__(self, op, session=None, create=False):
+        self.op, self.dir = op, cargo_dir(op)
+        self.meta = read_json(os.path.join(self.dir, "meta.json"))
+        if self.meta is None:
+            if not create:
+                raise Refused("this machine holds no cargo of the move %s" % op)
+            self.adopt(session)
+        self.idx, self.logs, self.here, self.seen, self.base = {}, {}, {}, {}, {}
+        self.cur = self.packing = None
+        self._fenced = None
+
+    def adopt(self, session):
+        """An earlier try of the same session's move left its cargo here: this one goes on from it."""
+        root = os.path.join(state_root(), "moves")
+        for other in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+            d = os.path.join(root, other, "cargo")
+            meta = read_json(os.path.join(d, "meta.json"))
+            if not meta or meta.get("session") != session or meta["state"] not in OPEN or other == self.op:
+                continue
+            try:
+                with Lock(os.path.join(d, "lock"), wait=0):
+                    write_json(os.path.join(d, "meta.json"), dict(meta, op=self.op, state="receiving"))
+                    # The lock file goes along; the connection holds the new folder's own.
+                    for name in os.listdir(d):
+                        if name != "lock":
+                            os.makedirs(self.dir, mode=0o700, exist_ok=True)
+                            os.rename(os.path.join(d, name), os.path.join(self.dir, name))
+            except Refused:
+                continue
+            self.meta = read_json(os.path.join(self.dir, "meta.json"))
+            for u in self.meta["units"].values():
+                if u["stage"].startswith(d + "/"):
+                    u["stage"] = self.dir + u["stage"][len(d):]
+            self.meta["gen"] = secrets.token_hex(8)
+            for name in ("expect.json", "place.json"):
+                remove(os.path.join(self.dir, name))
+            self.save()
+            return
+        self.meta = {"v": V, "op": self.op, "session": session, "state": "receiving", "units": {}, "next": 0, "gen": secrets.token_hex(8)}
+        self.save()
+
+    def save(self, state=None):
+        if state:
+            self.meta["state"] = state
+        write_json(os.path.join(self.dir, "meta.json"), self.meta)
+
+    # units
+
+    def units(self, wanted):
+        """The units the source names, taken over under the numbers they have; what it no longer names is dropped."""
+        self.need_open()
+        have, new = self.meta["units"], {}
+        for u in wanted:
+            u = dict(u, path=mapped(u["path"]))
+            for k in ("repo", "top"):
+                if u.get(k):
+                    u[k] = mapped(u[k])
+            if any(bad_rel(r) for r in u.get("only", ())):
+                raise FarError("a path that leaves its folder: %r" % (u["key"],))
+            old = have.get(u["key"])
+            if u["kind"] in ("worktree", "gitdir"):
+                fit_worktree(u)
+            if old:
+                u["n"], u["stage"] = old["n"], old["stage"]
+                if old["path"] != u["path"]:   # its place changed: what counted as already in place no longer does
+                    self.load(u["key"])
+                    for rel in [r for r, (_, w) in self.idx[u["key"]].items() if w == "p"]:
+                        self.note(u["key"], rel, None)
+            else:
+                u["n"] = self.meta["next"]
+                self.meta["next"] += 1
+                u["stage"] = self.stage_root(u)
+            new[u["key"]] = u
+        for key in [k for k in have if k not in new]:
+            remove(have[key]["stage"])
+            remove(os.path.join(self.dir, "index", str(have[key]["n"])))
+            self.idx.pop(key, None)
+        self.meta["units"] = new
+        self.here = {}
+        self.save("receiving")
+        return {"gen": self.meta["gen"]}
+
+    def stage_root(self, unit):
+        """Beside the state root, or on the unit's own filesystem where that is another one: placing is a rename."""
+        near = nearest(unit["path"])
+        if os.stat(near).st_dev == os.stat(self.dir).st_dev:
+            return os.path.join(self.dir, "stage", str(unit["n"]))
+        return os.path.join(near, ".sminos-move-%s" % self.op, str(unit["n"]))
+
+    def staged(self, unit, rel):
+        return at(unit["stage"] + "/x", rel)
+
+    def aside(self, unit, rel):
+        return at(unit["stage"] + "-before", rel or "x")
+
+    def need_open(self):
+        if self.meta["state"] not in OPEN:
+            raise FarError("the cargo of this move is %s already" % self.meta["state"])
+
+    # index
+
+    def load(self, key):
+        if key in self.idx:
+            return self.idx[key]
+        out = {}
+        with contextlib.suppress(FileNotFoundError):
+            with open(self.log_path(key), encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:   # a line cut by a crash
+                        continue
+                    if len(row) == 1:
+                        out.pop(row[0], None)
+                    else:
+                        out[row[0]] = row[1:]
+        self.idx[key] = out
+        return out
+
+    def log_path(self, key):
+        return os.path.join(self.dir, "index", str(self.meta["units"][key]["n"]))
+
+    def note(self, key, rel, entry, where=None):
+        idx = self.load(key)
+        if entry is None:
+            idx.pop(rel, None)
+            row = [rel]
+        else:
+            idx[rel] = [entry, where]
+            row = [rel, entry, where]
+            if key in self.seen:
+                self.seen[key].add(rel)
+        log = self.logs.get(key)
+        if log is None:
+            path = self.log_path(key)
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            whole = not os.path.exists(path) or not os.path.getsize(path) or tail_is_whole(path)
+            log = self.logs[key] = open(path, "a", encoding="utf-8")
+            if not whole:
+                log.write("\n")
+        log.write(json.dumps(row, separators=(",", ":")) + "\n")
+
+    def flush(self):
+        for log in self.logs.values():
+            log.flush()
+
+    def local(self, unit):
+        if unit["key"] not in self.here:
+            self.here[unit["key"]] = Here(unit)
+        return self.here[unit["key"]]
+
+    def seed(self, unit, rel):
+        """Where else on this machine the content may lie: behind the fence of an earlier move away from here."""
+        if self._fenced is None:
+            self._fenced = fenced(self.meta["session"])
+        path = self._fenced.get(at(unit["path"], rel))
+        return path if path and os.path.isfile(path) and not os.path.islink(path) else None
+
+    # writing
+
+    def room(self, unit, rel):
+        """The staged path, its folder made, nothing in its way."""
+        path = self.staged(unit, rel)
+        try:
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        except (FileExistsError, NotADirectoryError):
+            up = os.path.dirname(path)
+            while up != unit["stage"]:
+                if lexists(up) and (os.path.islink(up) or not os.path.isdir(up)):
+                    os.unlink(up)
+                up = os.path.dirname(up)
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        return path
+
+    def clear(self, unit, rel):
+        path = self.room(unit, rel)
+        if os.path.isdir(path) and not os.path.islink(path):
+            idx = self.load(unit["key"])
+            for r in [r for r in idx if r.startswith(rel + "/")]:
+                self.note(unit["key"], r, None)
+        remove(path)
+        return path
+
+    def dress(self, path, mode, mtime):
+        os.chmod(path, mode)
+        os.utime(path, ns=(time.time_ns(), mtime))
+        return os.lstat(path)
+
+    def settle_file(self, unit, rel, mode, mtime, ident, grid):
+        path = self.staged(unit, rel)
+        self.note(unit["key"], rel, entry_of(self.dress(path, mode, mtime), ident, grid), "s")
+
+    def holds(self, unit, rel):
+        """The valid entry of what is staged at `rel`, or None."""
+        got = self.load(unit["key"]).get(rel)
+        if not got or got[1] != "s" or got[0][0] != "f":
+            return None
+        try:
+            st = os.lstat(self.staged(unit, rel))
+        except OSError:
+            return None
+        return got[0] if stat.S_ISREG(st.st_mode) and tells(("f", st), got[0]) else None
+
+    def in_place(self, unit, rel, mode, size, mtime, ident):
+        """The file that stands at its place already, where it is that very file."""
+        if not unit.get("into", True):
+            return False
+        here = self.local(unit)
+        found = here.found.get(rel)
+        if not found or found[0] != "f" or found[1].st_size != size or stat.S_IMODE(found[1].st_mode) != mode:
+            return False
+        e = here.entry(rel)
+        if e[4] != ident:
+            return False
+        if self.load(unit["key"]).get(rel, [None, "p"])[1] == "s":
+            remove(self.staged(unit, rel))
+        self.note_in_place(unit, rel, e, mtime)
+        return True
+
+    def note_in_place(self, unit, rel, e, mtime):
+        """`e` stands at its place; where its time is to change, no stat can vouch for it until then."""
+        timed = e[3] == mtime or unit.get("clamp")
+        self.note(unit["key"], rel, e if timed else e[:3] + [mtime, e[4], e[5], 0, 0], "p")
+
+    # requests
+
+    def offer(self, head):
+        unit = self.meta["units"][head["key"]]
+        want, ask = [], []
+        for i, (rel, mode, size, mtime, ident) in enumerate(head["files"]):
+            if bad_rel(rel):
+                raise FarError("a path that leaves its folder: %r" % rel)
+            e = self.holds(unit, rel)
+            if e and e[4] == ident:
+                if e[1] != mode or e[3] != mtime:
+                    self.settle_file(unit, rel, mode, mtime, ident, None)
+                elif unit["key"] in self.seen:
+                    self.seen[unit["key"]].add(rel)
+                continue
+            if self.in_place(unit, rel, mode, size, mtime, ident):
+                continue
+            src = self.seed(unit, rel)
+            if src and os.path.getsize(src) == size and file_id(src)[0] == ident:
+                path = self.clear(unit, rel)
+                clone(src, path)
+                self.settle_file(unit, rel, mode, mtime, ident, None)
+                continue
+            (ask if unit.get("repo") and unit["kind"] == "worktree" else want).append(i)
+        if ask:
+            blobs = self.blobs(unit["repo"])
+            sizes = blobs.sizes([head["files"][i][4] for i in ask])
+            for i in ask:
+                rel, mode, size, mtime, ident = head["files"][i]
+                data = blobs.read(ident) if sizes.get(ident) == size else None
+                if data is None:
+                    want.append(i)
+                    continue
+                with open(self.clear(unit, rel), "xb") as f:
+                    f.write(data)
+                self.settle_file(unit, rel, mode, mtime, ident, None)
+        return {"want": sorted(want)}
+
+    def blobs(self, repo):
+        if not hasattr(self, "_blobs"):
+            self._blobs = {}
+        if repo not in self._blobs:
+            self._blobs[repo] = gitside.Blobs(repo)
+        return self._blobs[repo]
+
+    def put(self, head, payload):
+        unit, pos = self.meta["units"][head["key"]], 0
+        for rel, mode, size, mtime, ident in head["files"]:
+            data = payload[pos:pos + size]
+            pos += size
+            if blob_id(data) != ident:
+                raise FarError("%s arrived with other bytes than were sent" % rel)
+            with open(self.clear(unit, rel), "xb") as f:
+                f.write(data)
+            self.settle_file(unit, rel, mode, mtime, ident, None)
+        return {}
+
+    def tree(self, head):
+        unit = self.meta["units"][head["key"]]
+        for rel in head.get("gone", ()):
+            self.forget(unit, rel)
+        idx = self.load(unit["key"])
+        for rel, mode in head["dirs"]:
+            if bad_rel(rel):
+                raise FarError("a path that leaves its folder: %r" % rel)
+            path = self.staged(unit, rel)
+            if not os.path.isdir(path) or os.path.islink(path):
+                self.clear(unit, rel)
+                os.mkdir(path, mode | 0o700)
+            if idx.get(rel, [None])[0] != ["d", mode]:
+                self.note(unit["key"], rel, ["d", mode], "s")
+            elif unit["key"] in self.seen:
+                self.seen[unit["key"]].add(rel)
+        for rel, target in head["links"]:
+            if bad_rel(rel):
+                raise FarError("a path that leaves its folder: %r" % rel)
+            path = self.staged(unit, rel)
+            if not os.path.islink(path) or os.readlink(path) != target:
+                os.symlink(target, self.clear(unit, rel))
+            self.note(unit["key"], rel, ["l", target], "s")
+        return {}
+
+    def forget(self, unit, rel):
+        got = self.load(unit["key"]).get(rel)
+        if got is None:
+            return
+        self.note(unit["key"], rel, None)
+        path = self.staged(unit, rel)
+        if got[0][0] == "d":
+            with contextlib.suppress(OSError):
+                os.rmdir(path)
+        elif got[1] == "s":
+            remove(path)
+
+    def begin(self, head):
+        unit = self.meta["units"][head["key"]]
+        self.here.pop(unit["key"], None)
+        if unit["shape"] == "tree":
+            os.makedirs(self.staged(unit, ""), mode=0o700, exist_ok=True)
+        if head.get("full"):
+            self.seen[unit["key"]] = set()
+        return {}
+
+    def sweep(self, head):
+        """The source has named everything the unit holds: what it did not name is of an earlier pass."""
+        unit = self.meta["units"][head["key"]]
+        seen = self.seen.pop(unit["key"], None)
+        if seen is not None:
+            for rel in sorted((r for r in self.load(unit["key"]) if r not in seen), key=lambda r: -r.count("/")):
+                self.forget(unit, rel)
+        return {}
+
+    def ask(self, head):
+        """For each large file, the best this machine already has: [size, grid, anchors]."""
+        unit, out = self.meta["units"][head["key"]], []
+        for rel, size, oid in head["files"]:
+            if bad_rel(rel):
+                raise FarError("a path that leaves its folder: %r" % rel)
+            base = self.best(unit, rel, size, oid)
+            self.base[unit["key"], rel] = base
+            out.append(base and [base[1][2], base[1][5], anchors_of(base[0], base[1][2])])
+        return {"has": out}
+
+    def best(self, unit, rel, size, oid):
+        path = self.staged(unit, rel)
+        e = self.holds(unit, rel)
+        if e and e[5]:
+            return path, e, "s"
+        if os.path.isfile(path) and not os.path.islink(path) and os.path.getsize(path) > BLOCK:   # cut in the middle
+            ident, grid = file_id(path)
+            return path, entry_of(os.lstat(path), ident, grid), "s"
+        here = self.local(unit)
+        found = here.found.get(rel)
+        if found and found[0] == "f" and found[1].st_size > BLOCK:
+            e = here.entry(rel)
+            if e[5]:
+                return at(unit["path"], rel), e, "p"
+        src = self.seed(unit, rel)
+        if src and os.path.getsize(src) > BLOCK:
+            k = here.known.get(rel)
+            st = os.lstat(src)
+            if not (k and k[0] == "f" and tells(("f", st), k)):
+                ident, grid = file_id(src)
+                k = entry_of(st, ident, grid)
+            return src, k, "x"
+        if oid and unit.get("repo"):
+            blobs = self.blobs(unit["repo"])
+            if blobs.sizes([oid]).get(oid, 0) > BLOCK:
+                path = self.clear(unit, rel)
+                with open(path, "xb") as f:
+                    f.write(blobs.read(oid))
+                ident, grid = file_id(path)
+                return path, entry_of(os.lstat(path), ident, grid), "s"
+        return None
+
+    def equal(self, head):
+        """The source read a large file and it is what this machine has."""
+        unit, rel = self.meta["units"][head["key"]], head["rel"]
+        path, e, where = self.base.pop((unit["key"], rel))
+        if where == "p":
+            if stat.S_IMODE(os.lstat(path).st_mode) == head["mode"]:
+                remove(self.staged(unit, rel))
+                self.note_in_place(unit, rel, e, head["mtime"])
+                return {}
+        if where != "s":
+            clone(path, self.clear(unit, rel))
+        self.settle_file(unit, rel, head["mode"], head["mtime"], e[4], e[5])
+        return {}
+
+    def open(self, head):
+        unit, rel = self.meta["units"][head["key"]], head["rel"]
+        base = self.base.pop((unit["key"], rel), None)
+        path = self.staged(unit, rel)
+        cur = {"unit": unit, "rel": rel, "path": path, "touched": set(), "old": None}
+        if head["rebuild"]:
+            cur["path"] = os.path.join(unit["stage"], "rebuild")
+            os.makedirs(unit["stage"], mode=0o700, exist_ok=True)
+            remove(cur["path"])
+            cur["old"] = open(base[0], "rb")
+            cur["f"] = open(cur["path"], "x+b")
+        else:
+            if base is None or base[2] != "s":
+                self.clear(unit, rel)
+                if base:
+                    clone(base[0], path)
+                    os.chmod(path, 0o600)
+                else:
+                    os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            else:
+                os.chmod(path, 0o600)
+            cur["f"] = open(path, "r+b")
+        self.cur = cur
+        return None
+
+    def data(self, head, payload):
+        cur, pos = self.cur, head["at"]
+        cur["f"].seek(pos)
+        cur["f"].write(payload)
+        cur["touched"].update(range(pos // BLOCK, (pos + len(payload) - 1) // BLOCK + 1))
+        return None
+
+    def keep(self, head):
+        cur, pos, n = self.cur, head["at"], head["n"]
+        cur["old"].seek(head["from"])
+        cur["f"].seek(pos)
+        cur["touched"].update(range(pos // BLOCK, (pos + n - 1) // BLOCK + 1))
+        while n:
+            data = cur["old"].read(min(n, 4 << 20))
+            if not data:
+                raise FarError("%s: the older copy ended early" % cur["rel"])
+            cur["f"].write(data)
+            n -= len(data)
+        return None
+
+    def close(self, head):
+        cur, self.cur = self.cur, None
+        f, grid = cur["f"], head["grid"]
+        f.truncate(head["size"])
+        f.flush()
+        for i in sorted(cur["touched"]):
+            if i < len(grid):
+                f.seek(i * BLOCK)
+                if block_id(f.read(BLOCK)) != grid[i]:   # written to while the source read it: to be sent again
+                    f.close()
+                    if cur["old"]:
+                        cur["old"].close()
+                    return {"torn": True}
+        f.close()
+        if cur["old"]:
+            cur["old"].close()
+            os.replace(cur["path"], self.clear(cur["unit"], cur["rel"]))
+        self.settle_file(cur["unit"], cur["rel"], head["mode"], head["mtime"], grid_id(grid, head["size"]), grid)
+        return {}
+
+    # git
+
+    def tips(self, head):
+        return {"tips": gitside.tips(mapped(head["repo"]))}
+
+    def pack(self, head, payload):
+        if self.packing is None:
+            self.packing = gitside.take_pack(mapped(head["repo"]), self.op)
+        if payload:
+            try:
+                self.packing.stdin.write(payload)
+            except BrokenPipeError:
+                pass   # its last words are read at the end
+        if not head.get("end"):
+            return None
+        p, self.packing = self.packing, None
+        with contextlib.suppress(BrokenPipeError):
+            p.stdin.close()
+        p.stdin = None
+        _, err = p.communicate()
+        if p.returncode:
+            raise FarError("git could not take the commits: %s" % (err.decode("utf-8", "replace").strip().splitlines() or ["?"])[-1])
+        return {}
+
+    # the end of the last pass
+
+    def seal(self, head):
+        """Everything is here: held against the source's digests, made ready to be put in place, and judged."""
+        units, wrong = self.meta["units"], []
+        for key, (n, want) in head["digests"].items():
+            idx = self.load(key)
+            for rel, (e, where) in idx.items():
+                if where == "s" and e[0] == "f" and self.holds(units[key], rel) is None:
+                    wrong.append("%s: the copy of %s was touched" % (key, rel))
+            if digest({r: e for r, (e, _) in idx.items()}) != want:
+                wrong.append("%s: %d entries there, %d here, or not the same" % (key, n, len(idx)))
+        if wrong:
+            raise FarError("the copy is not what was sent: " + "; ".join(wrong[:5]))
+        expect = {"digests": head["digests"], "worktrees": []}
+        for w in head["worktrees"]:
+            w = dict(w, path=mapped(w["path"]), repo=mapped(w["repo"]))
+            expect["worktrees"].append(w)
+            self.ready(w)
+        self.flush()
+        write_json(os.path.join(self.dir, "expect.json"), expect)
+        self.save("sealed")
+        self.here = {}
+        steps, conflicts, _ = self.judged(expect)
+        return {"conflicts": conflicts, "steps": sum(len(s) for _, s in steps)}
+
+    def ready(self, w):
+        """A worktree's git side, before it is in place: its objects all here, git's links between it and the clone
+        written, and its index told of the files as they lie on this disk."""
+        tree, own = self.meta["units"]["wt:" + w["key"]], self.meta["units"]["git:" + w["key"]]
+        if not gitside.whole(w["repo"], w["wants"]):
+            raise FarError("commits of %s did not all arrive" % w["path"])
+        prep = os.path.join(self.dir, "prep", str(own["n"]))
+        remove(prep)
+        os.makedirs(prep, mode=0o700)
+        for rel, (e, where) in self.load(own["key"]).items():
+            if e[0] == "f" and ("/" not in rel or rel.startswith("info/")):
+                os.makedirs(os.path.dirname(at(prep, rel)), exist_ok=True)
+                shutil.copyfile(self.staged(own, rel) if where == "s" else at(own["path"], rel), at(prep, rel))
+        for name, said in (("commondir", w["repo"]), ("gitdir", os.path.join(tree["path"], ".git"))):
+            with open(at(prep, name), "w") as f:
+                f.write(said + "\n")
+        whole_tree = not lexists(tree["path"])
+        top = self.staged(tree, "") if whole_tree else tree["path"]
+        env = {"GIT_DIR": prep, "GIT_WORK_TREE": top}
+        if gitside.index_digest(top, env=env) != w["index"]:
+            raise FarError("the index of %s is not what was sent" % w["path"])
+        gitside.refresh(top, gitdir=prep)
+        if whole_tree:
+            write_text(self.staged(tree, ".git"), "gitdir: %s\n" % own["path"])
+        if not lexists(own["path"]):
+            os.makedirs(self.staged(own, ""), exist_ok=True)
+            write_text(self.staged(own, "gitdir"), os.path.join(tree["path"], ".git") + "\n")
+            write_text(self.staged(own, "commondir"), "../..\n")
+
+    # judging and placing
+
+    def judged(self, expect):
+        """([(unit key, steps)], conflicts, {key: kept}) of placing everything now."""
+        out, conflicts, kept = [], [], {}
+        for unit in self.order():
+            incoming = self.load(unit["key"])
+            if unit["shape"] != "files" and not lexists(unit["path"]):
+                lost = [rel for rel, (_, where) in incoming.items() if where == "p"]
+                if lost:
+                    conflicts.append([unit["key"], unit["path"], "went away while the session was being copied"])
+                elif incoming or unit["shape"] == "tree":
+                    out.append((unit["key"], [["whole", ""]]))
+                continue
+            here = self.here[unit["key"]] = Here(unit)
+            steps, bad, held = judge(unit, incoming, here)
+            for rel, why in bad:
+                conflicts.append([unit["key"], at(unit["path"], rel), why])
+            if held:
+                kept[unit["key"]] = held
+            out.append((unit["key"], steps))
+        for w in expect["worktrees"]:
+            for name, why in branch_conflicts(w):
+                conflicts.append(["wt:" + w["key"], name, why])
+        return out, conflicts, kept
+
+    def order(self):
+        """Clone side first, what makes the session startable last, and a folder before what lies inside it."""
+        rank = {"gitdir": 0, "worktree": 1, "job": 8, "record": 9, "transcript": 9}
+        units = sorted(self.meta["units"].values(), key=lambda u: (rank.get(u["kind"], 5), u["path"].count("/"), u["n"]))
+        out, done_ = [], set()
+
+        def take(u):
+            if u["key"] in done_:
+                return
+            done_.add(u["key"])
+            for o in units:
+                if o["shape"] == "tree" and (u["path"].startswith(o["path"] + "/") or o["path"] == u["path"]):
+                    take(o)
+            out.append(u)
+        for u in units:
+            take(u)
+        return out
+
+    def plan_steps(self, expect):
+        judged, conflicts, kept = self.judged(expect)
+        if conflicts:
+            key, path, why = conflicts[0]
+            more = " (and %d more like it)" % (len(conflicts) - 1) if len(conflicts) > 1 else ""
+            raise Refused("%s %s%s" % (path, why, more))
+        ops, units = [], self.meta["units"]
+        for w in expect["worktrees"]:
+            ops += git_steps(w)
+        for key, steps in judged:
+            unit = units[key]
+            made = set()
+
+            def folder(path):
+                todo = []
+                while not os.path.isdir(path) and path not in made:
+                    todo.append(path)
+                    made.add(path)
+                    path = os.path.dirname(path)
+                ops.extend(["dir", p] for p in reversed(todo))
+
+            for step in steps:
+                rel = step[1]
+                final = at(unit["path"], rel)
+                if step[0] == "whole":
+                    folder(os.path.dirname(final))
+                    ops.append(["swap", self.staged(unit, ""), final, None])
+                    ops += [["mode", at(final, r), e[1]] for r, (e, _) in self.load(key).items()
+                            if e[0] == "d" and not e[1] & 0o200]
+                elif step[0] == "mkdir":
+                    made.add(final)
+                    ops.append(["dir", final])
+                elif step[0] == "rmdir":
+                    ops.append(["rmdir", final])
+                elif step[0] == "time":
+                    ops.append(["time", final, step[2], step[3]])
+                elif step[0] == "drop":
+                    ops.append(["swap", None, final, self.aside(unit, rel)])
+                else:
+                    src = self.staged(unit, rel)
+                    if unit["kind"] == "gitdir" and rel == "index":
+                        src = os.path.join(self.dir, "prep", str(unit["n"]), "index")
+                    folder(os.path.dirname(final))
+                    ops.append(["swap", src, final, self.aside(unit, rel) if lexists(final) else None])
+            if unit["kind"] == "gitdir" and steps == [["whole", ""]]:
+                ops.append(["swap", os.path.join(self.dir, "prep", str(unit["n"]), "index"), unit["path"] + "/index",
+                            self.aside(unit, "index")])
+        return ops, kept
+
+    def end(self):
+        for b in getattr(self, "_blobs", {}).values():
+            b.close()
+        for log in self.logs.values():
+            log.close()
+        self.logs = {}
+
+
+def tail_is_whole(path):
+    with open(path, "rb") as f:
+        f.seek(-1, 2)
+        return f.read(1) == b"\n"
+
+
+def write_text(path, said):
+    with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(said)
+
+
+# --------------------------------------------------------- worktrees at this end
+
+def fit_worktree(unit):
+    """What this machine's clone adds to a worktree's units: the folder that stands for it there, and the worktrees of
+    others that lie inside it."""
+    common, top = unit["repo"], unit["top"]
+    if not os.path.isdir(common):
+        return
+    if unit["kind"] == "gitdir":
+        name = gitside.admin_of(common, top)
+        if name is None:
+            base = name = os.path.basename(unit["path"])
+            n = 0
+            while lexists(os.path.join(common, "worktrees", name)):
+                n += 1
+                name = "%s%d" % (base, n)
+        unit["path"] = os.path.join(common, "worktrees", name)
+    elif os.path.isdir(top):
+        inside = [os.path.relpath(w["path"], top) for w in gitside.worktrees(common) if w["path"].startswith(top + "/")]
+        unit["except"] = sorted(set(unit.get("except", [])) | set(inside))
+
+
+def known_git(w):
+    return ((known_of(w["path"]) or {}).get("git")) or {}
+
+
+def branch_conflicts(w):
+    """Branches of the worktree this clone has elsewhere: [(name, why)]. One that is where a move left it is not one."""
+    out, now, known = [], gitside.refs(w["repo"], *w["branches"]), known_git(w).get("branches") or {}
+    for name, oid in w["branches"].items():
+        have = now.get(name)
+        if have and have != oid and have != known.get(name):
+            out.append([name, "is at %s in this clone and at %s in the other" % (have[:9], oid[:9])])
+    used = {t["branch"]: t["path"] for t in gitside.worktrees(w["repo"]) if t["branch"]}
+    main = gitside.slurp(os.path.join(w["repo"], "HEAD")) or ""
+    if main.startswith("ref: "):
+        used.setdefault(main[5:].strip(), gitside.checkout_of(w["repo"]))
+    if w["head"].startswith("ref: "):
+        there = used.get(w["head"][5:].strip())
+        if there and os.path.realpath(there) != os.path.realpath(w["path"]):
+            out.append([w["head"][5:].strip(), "is checked out at %s" % there])
+    return out
+
+
+def git_steps(w):
+    """The steps on the clone itself: branches, what it says of their upstreams, and what it knows of the remote."""
+    ops, repo = [], w["repo"]
+    remotes = set(gitside.text(repo, "remote").splitlines())
+    now = gitside.refs(repo, *w["branches"], *w["side"], *w["remote_refs"])
+    for name, oid in w["branches"].items():
+        if now.get(name) != oid:
+            ops.append(["ref", repo, name, oid, now.get(name)])
+    for name, oid in w["side"].items():
+        if name not in now:
+            ops.append(["ref", repo, name, oid, None])
+    for name, oid in w["remote_refs"].items():
+        have = now.get(name)
+        if name.split("/")[2] in remotes and have != oid and (have is None or gitside.is_ancestor(repo, have, oid)):
+            ops.append(["ref", repo, name, oid, have])
+    for name, said in w["upstream"].items():
+        if name in now or said.get("remote", ".") not in remotes | {"."}:
+            continue
+        for key, value in said.items():
+            ops.append(["config", repo, "branch.%s.%s" % (name[len("refs/heads/"):], key), value, None])
+    if w.get("own_settings") and gitside.setting(repo, "extensions.worktreeConfig") != "true":
+        ops.append(["config", repo, "extensions.worktreeConfig", "true", gitside.setting(repo, "extensions.worktreeConfig")])
+    return ops
+
+
+# ------------------------------------------------------------------ the steps
+
+def do(op):
+    kind = op[0]
+    if kind == "swap":
+        _, src, final, before = op
+        if src is not None and not lexists(src):
+            return   # done before a crash
+        if before and lexists(final) and not lexists(before):
+            os.makedirs(os.path.dirname(before), mode=0o700, exist_ok=True)
+            os.rename(final, before)
+        if src is not None:
+            if lexists(final):
+                raise Refused("%s appeared while the session was being put in place" % final)
+            os.rename(src, final)
+    elif kind == "dir":
+        os.makedirs(op[1], exist_ok=True)
+    elif kind == "rmdir":
+        with contextlib.suppress(OSError):
+            os.rmdir(op[1])
+    elif kind == "time":
+        os.utime(op[1], ns=(time.time_ns(), op[3]))
+    elif kind == "mode":
+        os.chmod(op[1], op[2])
+    elif kind == "ref":
+        _, repo, name, new, old = op
+        if gitside.refs(repo, name).get(name) != new:
+            gitside.git(repo, "update-ref", "--create-reflog", "-m", "sminos move", name, new, old or "0" * len(new))
+    elif kind == "config":
+        gitside.git(op[1], "config", "--local", op[2], op[3])
+
+
+def undo(op):
+    kind = op[0]
+    if kind == "swap":
+        _, src, final, before = op
+        if src is not None and lexists(final) and not lexists(src):
+            os.makedirs(os.path.dirname(src), mode=0o700, exist_ok=True)
+            os.rename(final, src)
+        if before and lexists(before):
+            os.makedirs(os.path.dirname(final), exist_ok=True)
+            os.rename(before, final)
+    elif kind == "dir":
+        with contextlib.suppress(OSError):
+            os.rmdir(op[1])
+    elif kind == "rmdir":
+        os.makedirs(op[1], exist_ok=True)
+    elif kind == "time":
+        with contextlib.suppress(FileNotFoundError):
+            os.utime(op[1], ns=(time.time_ns(), op[2]))
+    elif kind == "mode":
+        with contextlib.suppress(FileNotFoundError):
+            os.chmod(op[1], op[2] | 0o700)
+    elif kind == "ref":
+        _, repo, name, new, old = op
+        if gitside.refs(repo, name).get(name) == new:
+            if old:
+                gitside.git(repo, "update-ref", "-m", "sminos move undone", name, old, new)
+            else:
+                gitside.git(repo, "update-ref", "-d", name, new)
+    elif kind == "config":
+        if op[4] is None:
+            gitside.git(op[1], "config", "--local", "--unset", op[2], ok=(0, 5))
+        else:
+            gitside.git(op[1], "config", "--local", op[2], op[4])
+
+
+def held(op):
+    return Lock(os.path.join(cargo_dir(op), "lock"))
+
+
+def place(op):
+    """Everything of the move put where it belongs, or nothing. Repeatable; Refused, with nothing changed, where what
+    stands there is not the mover's to replace."""
+    with held(op):
+        l = Landing(op)
+        state, path = l.meta["state"], os.path.join(l.dir, "place.json")
+        if state == "placed":
+            return done(l)
+        if state not in ("sealed", "placing"):
+            raise Refused("the cargo of this move is not complete here (%s)" % state)
+        if state == "sealed":
+            expect = read_json(os.path.join(l.dir, "expect.json"))
+            ops, kept = l.plan_steps(expect)
+            keep_fresh(l)
+            write_json(path, {"ops": ops, "kept": kept})
+            l.save("placing")
+        steps = read_json(path)
+        try:
+            for step in steps["ops"]:
+                do(step)
+        except (OSError, Refused) as e:
+            unplace(l, steps["ops"])
+            raise Refused("the session could not be put in place here, and nothing was changed: %s" % e)
+        for w in read_json(os.path.join(l.dir, "expect.json"))["worktrees"]:
+            gitside.refresh(w["path"])
+        os.sync()
+        l.save("placed")
+        return done(l)
+
+
+def done(l):
+    steps = read_json(os.path.join(l.dir, "place.json"))
+    return {"placed": True, "steps": len(steps["ops"]),
+            "kept": [at(l.meta["units"][k]["path"], r) for k, rels in steps["kept"].items() for r in rels]}
+
+
+def keep_fresh(l):
+    """The conversation and the job record as they came, for a start that has to be made a second time."""
+    for unit in l.meta["units"].values():
+        if unit["kind"] in ("transcript", "record"):
+            for rel, (e, where) in l.load(unit["key"]).items():
+                if e[0] != "f":
+                    continue
+                dst = os.path.join(l.dir, "fresh", str(unit["n"]), rel or "x")
+                os.makedirs(os.path.dirname(dst), mode=0o700, exist_ok=True)
+                remove(dst)
+                clone(l.staged(unit, rel) if where == "s" else at(unit["path"], rel), dst)
+                l.dress(dst, e[1], e[3])
+
+
+def fresh(op):
+    """The conversation and the job record put in place again as they came, whatever a start made of them."""
+    with held(op):
+        l, out = Landing(op), []
+        if l.meta["state"] != "placed":
+            raise Refused("the session is not in place here (%s)" % l.meta["state"])
+        for unit in l.meta["units"].values():
+            if unit["kind"] in ("transcript", "record"):
+                for rel, (e, _) in l.load(unit["key"]).items():
+                    src, final = os.path.join(l.dir, "fresh", str(unit["n"]), rel or "x"), at(unit["path"], rel)
+                    if e[0] == "f":
+                        tmp = os.path.join(unit["stage"], "again")
+                        os.makedirs(unit["stage"], mode=0o700, exist_ok=True)
+                        remove(tmp)
+                        clone(src, tmp)
+                        l.dress(tmp, e[1], e[3])
+                        os.replace(tmp, final)
+                        out.append(final)
+        return {"fresh": out}
+
+
+def unplace(l, ops):
+    l.save("placing")
+    for step in reversed(ops):
+        undo(step)
+    remove(os.path.join(l.dir, "place.json"))
+    remove(os.path.join(l.dir, "fresh"))
+    l.save("back")
+
+
+def take_back(op):
+    """Whatever `place` put down is off its place again and what stood there is back. Repeatable, and nothing to do
+    where the placing never began. The cargo stays, for the next try."""
+    if read_json(os.path.join(cargo_dir(op), "meta.json")) is None:
+        return {"back": False}
+    with held(op):
+        l = Landing(op)
+        if l.meta["state"] == "settled":
+            raise Refused("the session lives here since that move")
+        steps = read_json(os.path.join(l.dir, "place.json"))
+        did = l.meta["state"] in ("placing", "placed") and steps is not None
+        if did:
+            unplace(l, steps["ops"])
+        elif l.meta["state"] != "back":
+            l.save("back")
+        for repo in {u["repo"] for u in l.meta["units"].values() if u.get("repo")}:
+            gitside.drop_keeps(repo, op)
+        return {"back": did}
+
+
+def verify(op):
+    """Whether what is in place equals what the source's last pass read: {equal, differences, notes}. Called before
+    anything runs on it; an entry whose stat is as it landed is not read again."""
+    l = Landing(op)
+    if l.meta["state"] != "placed":
+        raise Refused("the session is not in place here (%s)" % l.meta["state"])
+    expect, kept = read_json(os.path.join(l.dir, "expect.json")), read_json(os.path.join(l.dir, "place.json"))["kept"]
+    wrong, notes = [], []
+    for key, unit in l.meta["units"].items():
+        idx, found, held_here = l.load(key), walk(unit, unit["path"]), set(kept.get(key, ()))
+        if digest({r: e for r, (e, _) in idx.items()}) != expect["digests"][key][1]:
+            wrong.append([unit["path"], "the record of what came is not the source's"])
+        for rel, (e, _) in idx.items():
+            if rel in held_here:
+                notes.append([at(unit["path"], rel), "is this machine's own, newer than what came"])
+                continue
+            now = found.get(rel)
+            if now is None:
+                wrong.append([at(unit["path"], rel), "is missing"])
+            elif e[0] == "d" or tells(now, e):
+                if e[0] == "d" and now[0] != "d":
+                    wrong.append([at(unit["path"], rel), "is no folder"])
+            elif now[0] != e[0]:
+                wrong.append([at(unit["path"], rel), "is something else"])
+            elif unit["kind"] == "gitdir" and rel == "index":
+                pass   # held against the source's below, by what it says
+            elif e[0] == "l" or stat.S_IMODE(now[1].st_mode) != e[1] or now[1].st_size != e[2] or file_id(at(unit["path"], rel))[0] != e[4]:
+                wrong.append([at(unit["path"], rel), "is not what was sent"])
+    for w in expect["worktrees"]:
+        more, said = compare_git(w)
+        wrong += [[w["path"], x] for x in more]
+        notes += [[w["path"], x] for x in said]
+    return {"equal": not wrong, "differences": wrong[:200], "notes": notes}
+
+
+def compare_git(w):
+    wrong, notes, top = [], [], w["path"]
+    try:
+        spot = gitside.locate(top)
+        if not spot or spot["common"] != os.path.realpath(w["repo"]):
+            return ["is no worktree of %s" % w["repo"]], []
+        head = (gitside.slurp(os.path.join(spot["gitdir"], "HEAD")) or "").strip()
+        if head != w["head"]:
+            wrong.append("HEAD is %r, there %r" % (head, w["head"]))
+        now = gitside.refs(w["repo"], *w["branches"])
+        for name, oid in w["branches"].items():
+            if now.get(name) != oid:
+                wrong.append("%s is at %s, there at %s" % (name, now.get(name), oid))
+        if gitside.index_digest(top) != w["index"]:
+            wrong.append("what is staged differs")
+        if w["status"]:
+            tracked, untracked = gitside.status(top)
+            if tracked != w["status"][0]:
+                odd = sorted(set(tracked) ^ set(w["status"][0]))
+                wrong.append("git status differs: %s" % "; ".join(odd[:5]))
+            if untracked != w["status"][1]:
+                notes.append("git's ignore rules differ: untracked here %d, there %d" % (len(untracked), len(w["status"][1])))
+    except Refused as e:
+        wrong.append(str(e))
+    return wrong, notes
+
+
+def settle(op, remote=None):
+    """After the commit: what the move put down is recorded, what it no longer needs is let go. `remote` is
+    {name, host}: the other machine, whose clones become remotes of this one's."""
+    with held(op):
+        l = Landing(op)
+        if l.meta["state"] == "settled":
+            return {"settled": True}
+        if l.meta["state"] != "placed":
+            raise Refused("the session is not in place here (%s)" % l.meta["state"])
+        expect, kept = read_json(os.path.join(l.dir, "expect.json")), read_json(os.path.join(l.dir, "place.json"))["kept"]
+        git = {w["path"]: git_record(w) for w in expect["worktrees"]}
+        for key, unit in l.meta["units"].items():
+            skip = set(kept.get(key, ()))
+            keep_known(unit, {r: e for r, (e, _) in l.load(key).items() if r not in skip}, "put", op, l.meta["session"],
+                       git.get(unit.get("top")))
+        for repo in sorted({w["repo"] for w in expect["worktrees"]}):
+            gitside.drop_keeps(repo, op)
+        remotes = add_remotes([(w["repo"], w["repo_there"]) for w in expect["worktrees"]], remote)
+        l.end()
+        for unit in l.meta["units"].values():
+            remove(unit["stage"])
+            remove(unit["stage"] + "-before")
+            parent = os.path.dirname(unit["stage"])
+            if os.path.basename(parent).startswith(".sminos-move-"):
+                with contextlib.suppress(OSError):
+                    os.rmdir(parent)
+        for name in ("stage", "prep", "fresh", "index"):
+            remove(os.path.join(l.dir, name))
+        l.save("settled")
+        return {"settled": True, "remotes": remotes}
+
+
+def git_record(w):
+    return {"branches": w["branches"], "index": w["index"], "head": w["head"], "repo": w["repo"]}
+
+
+def add_remotes(repos, remote):
+    """[[clone, name, url]] of the other machine's clones, `repos` being (clone here, clone there)."""
+    out = []
+    for here, there in sorted(set(repos)) if remote else []:
+        url = "%s:%s" % (remote["host"], gitside.checkout_of(there))
+        try:
+            out.append([here, gitside.remote_name(remote["name"]), gitside.add_remote(here, remote["name"], url)])
+        except Refused as e:   # a convenience: the session does without
+            out.append([here, gitside.remote_name(remote["name"]), "not added: %s" % e])
+    return out
+
+
+def clean(op):
+    """The cargo of a move that is over, gone from this machine."""
+    d = cargo_dir(op)
+    meta = read_json(os.path.join(d, "meta.json"))
+    if meta is None:
+        return {"cleaned": False}
+    with held(op):
+        if meta["state"] in ("placing", "placed"):
+            raise Refused("the move is not over: its cargo is %s" % meta["state"])
+        for unit in meta["units"].values():
+            remove(unit["stage"])
+            remove(unit["stage"] + "-before")
+    remove(d)
+    return {"cleaned": True}
+
+
+# ------------------------------------------------- what the source may ask first
+
+def look(head):
+    """What this machine has where the session's things would go. Changes nothing."""
+    out = {"units": {}, "free": {}, "worktrees": {}}
+    roots = {}
+    for u in head["units"]:
+        unit = dict(u, path=mapped(u["path"]), repo=mapped(u.get("repo") or ""), top=mapped(u.get("top") or ""))
+        if unit["kind"] in ("worktree", "gitdir"):
+            fit_worktree(unit)
+        near = nearest(unit["path"])
+        st = os.statvfs(near)
+        roots[os.stat(near).st_dev] = st.f_bavail * st.f_frsize
+        said = out["units"][u["key"]] = {"path": unit["path"], "device": str(os.stat(near).st_dev),
+                                         "writable": os.access(near, os.W_OK | os.X_OK)}
+        here = Here(unit)
+        said["there"] = bool(here.found) or here.there and unit["shape"] != "files"
+        said["known"] = here.rec is not None
+        if said["there"] and (here.rec is not None or unit["rule"] != "strict"):
+            said["drift"] = {rel: [what, id_of(here.known.get(rel)), None] for rel, what in here.drift().items()} \
+                if here.rec is not None else {rel: ["new", None, None] for rel in here.found if here.found[rel][0] != "d"}
+            for rel, row in said["drift"].items():
+                found = here.found.get(rel)
+                row[2] = found and (["f", found[1].st_size] if found[0] == "f" else [found[0], found[1]])
+    out["free"] = {str(k): v for k, v in roots.items()}
+    for w in head["worktrees"]:
+        repo, path = mapped(w["repo"]), mapped(w["path"])
+        said = out["worktrees"][w["key"]] = {"clone": os.path.isdir(repo)}
+        if not said["clone"]:
+            continue
+        said["tips"] = gitside.tips(repo)
+        said["shallow"] = os.path.exists(os.path.join(repo, "shallow"))
+        said["conflicts"] = branch_conflicts(dict(w, repo=repo, path=path))
+        said["registered"] = gitside.admin_of(repo, path) if not lexists(path) else None
+    for path in head.get("checkouts", ()):
+        spot = gitside.locate(mapped(path)) if os.path.isdir(mapped(path)) else None
+        if spot:
+            out.setdefault("checkouts", {})[path] = main_state(spot["top"])
+    return out
+
+
+def id_of(entry):
+    return entry and (entry[4] if entry[0] == "f" else entry[1])
+
+
+def main_state(top):
+    """What a main checkout, which is not carried, is at: {commit, branch, changed}."""
+    try:
+        tracked, untracked = gitside.status(top)
+        head = gitside.slurp(os.path.join(gitside.locate(top)["gitdir"], "HEAD")) or ""
+        commit = gitside.text(top, "rev-parse", "-q", "--verify", "HEAD", ok=(0, 1))
+        return {"commit": commit or None, "branch": head[16:].strip() if head.startswith("ref: refs/heads/") else None,
+                "changed": len(tracked), "untracked": len(untracked)}
+    except Refused as e:
+        return {"error": str(e)}
+
+
+# ------------------------------------------------------------- the connection
+
+def serve(inp, out):
+    """One connection from the source: a frame in, one out where it asks for an answer. Ends when the source does."""
+    landing = lock = None
+    turn, over = threading.Lock(), threading.Event()
+
+    def say(head):
+        with turn:
+            write_frame(out, head)
+            out.flush()
+
+    def alive():   # a file of gigabytes is hashed here without a word: the source is not to take that for a dead link
+        with contextlib.suppress(OSError, ValueError):
+            while not over.wait(10):
+                say({"alive": 1})
+
+    threading.Thread(target=alive, daemon=True).start()
+    try:
+        while True:
+            got = read_frame(inp)
+            if got is None:
+                return 0
+            head, payload = got
+            what = head["do"]
+            try:
+                if what == "hello":
+                    answer = {"v": V, "home": os.path.expanduser("~")}
+                elif what == "look":
+                    answer = look(head)
+                elif what == "start":
+                    lock = lock or Lock(os.path.join(cargo_dir(head["op"]), "lock"), end_holder=True)
+                    landing = Landing(head["op"], head["session"], create=True)
+                    answer = {}
+                elif what in ("put", "data", "pack"):
+                    answer = getattr(landing, what)(head, zlib.decompress(payload) if head.get("z") else payload)
+                elif what == "units":
+                    answer = landing.units(head["units"])
+                elif what in ("begin", "offer", "ask", "equal", "open", "keep", "close", "tree", "sweep", "tips", "seal"):
+                    answer = getattr(landing, what)(head)
+                else:
+                    raise FarError("this end knows no %r" % (what,))
+            except (LinkLost, MemoryError):
+                raise
+            except Exception as e:   # said to the source, which decides; the connection is over
+                if landing:
+                    with contextlib.suppress(OSError):
+                        landing.flush()
+                full = isinstance(e, OSError) and e.errno in (28, 69)   # ENOSPC, EDQUOT
+                say({"n": head.get("n"), "error": "the disk is full there" if full else
+                                  str(e) if isinstance(e, (FarError, Refused)) else "%s: %s" % (type(e).__name__, e),
+                                  "kind": "full" if full else "refused" if isinstance(e, Refused) else "failed"})
+                return 1
+            if answer is not None:
+                if landing:
+                    landing.flush()
+                say(dict(answer, n=head.get("n")))
+    except (LinkLost, BrokenPipeError, ConnectionError):
+        return 1
+    finally:
+        over.set()
+        if landing:
+            with contextlib.suppress(OSError, ValueError):
+                landing.end()
+        if lock:
+            lock.close()
+
+
+def main():
+    out = os.fdopen(os.dup(1), "wb", buffering=1 << 16)
+    os.dup2(2, 1)   # nothing else may write into the connection
+    return serve(sys.stdin.buffer, out)

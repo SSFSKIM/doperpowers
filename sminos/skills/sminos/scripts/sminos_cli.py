@@ -10,6 +10,9 @@ Its short children still run sminos.py.
 Its own directory is put on the path first: Python adds a script's directory only where safe-path mode is off, and a
 runner such as runpy.run_path adds none.
 
+The far end of a session's move (`move-cargo`) imports sminos_move_cargo alone and runs on any Python 3.9: a connection
+of its own, started by the other machine.
+
 A session's bridge child (`bridge`, one for every session, for its life) imports sminos_bridge alone: sminos.py is
 megabytes a child rarely has a use for (sminos_light).
 
@@ -26,6 +29,10 @@ import sminos_thin  # noqa: E402
 
 if sminos_thin.wanted(sys.argv[1:]):
     sminos_thin.call(sys.argv[1:])   # returns only when today's path is to run the verb
+
+if sys.argv[1:2] == ["move-cargo"]:
+    import sminos_move_cargo
+    sys.exit(sminos_move_cargo.main(sys.argv[2:]))
 
 if sys.argv[1:2] == ["bridge"] and sys.version_info >= (3, 10):   # sminos.MIN_PYTHON: older, sminos.py says so
     import sminos_bridge
