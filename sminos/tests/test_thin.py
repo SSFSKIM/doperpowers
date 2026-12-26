@@ -773,7 +773,7 @@ class ContextTest(Thin):
 
     def test_no_served_verb_reads_its_own_ancestry(self):
         """Static: os.getppid is read only by the processes that are never a served call (the bridge's child,
-        its holder, the uplink) and by the thin path itself. A new reader is a context the executor does not
+        its holder, the uplink, a move's stand-in) and by the thin path itself. A new reader is a context the executor does not
         carry: carry it in _context, or keep its verb off the served list."""
         readers = set()
         for name in os.listdir(SCRIPTS):
@@ -782,7 +782,7 @@ class ContextTest(Thin):
                     if re.search(r"\bgetppid\(", f.read()):
                         readers.add(name)
         self.assertLessEqual(readers, {"sminos_bridge.py", "sminos_holder.py", "sminos_holder_deliveries.py",
-                                       "sminos_uplink.py",
+                                       "sminos_uplink.py", "sminos_move_follow.py",
                                        "sminos_thin.py", "sminos_executor.py"}, readers)
 
     # Where code uses its own pid as the process running rather than as a name for the CLI's process: a signal to
