@@ -343,11 +343,17 @@ def _counter_next():
     return n
 
 
+MOVED_WORDS = "Taken. This session lives on %s since it was moved; the reply is passed on to it there."
+
+
 def look(session):
     """How the session stands for a reply recorded now (G8), in this order: held, for one of sminos.HOLD_WORDS'
     reasons; running, where a process holds it; else waking (a stopped thread sminos wakes, now or once a hold that
     passes on its own has passed). With the verdict's words, kept with the reply so a verdict once given never
     changes."""
+    there = S.home_module().left_for(session)
+    if there is not None:
+        return {"delivery": "running", "words": MOVED_WORDS % there["machine"]["name"]}
     why = S.hold_now(session)
     if why in S.HOLD_WORDS:
         return {"delivery": "held", "hold": str(why), "words": held_words(str(why), session)}

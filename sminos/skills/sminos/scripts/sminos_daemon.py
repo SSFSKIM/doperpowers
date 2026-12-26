@@ -1707,8 +1707,8 @@ def sweep_threads(running=None, only=None, grace=None, absent=None, ending_ok=Tr
         tid, cur = t["thread"], t["current"]
         if only is not None and tid not in only and not ending_pass:
             continue
-        if not cur or t.get("pending") or threads.record_ended(t):
-            continue
+        if not cur or t.get("pending") or threads.record_ended(t) or sminos.under_move(cur):
+            continue   # nothing sweeps, marks or ends a thread under move (sminos_marker)
         try:
             if cur in running:
                 if set(threads.LIVE_CLEARS) & set(threads.waking(t, cur)):
@@ -2793,6 +2793,8 @@ def sweep_sheets():
         try:
             state = sheet._read_state(sheet.record_dir(storage))
             sid = sheet.keeper_of(state)
+            if sminos.frozen(sid):
+                continue   # with its session's move (sminos_home)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
         if sminos.session_running(sid):

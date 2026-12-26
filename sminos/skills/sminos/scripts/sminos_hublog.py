@@ -1370,7 +1370,7 @@ class HubLog:
                 if dead[writer].get("final") or last <= dead[writer]["last"]:
                     continue
                 voided[writer] = self.revive(writer, dead[writer])
-            if writer in self.stuck or last <= self.sent.get(writer, 0):
+            if writer in self.stuck or last <= self.sent.get(writer, 0) or self.awaits_move(writer):
                 continue
             voids = voided.get(writer, ())
             for e in sorted(self.events_past(path, self.sent.get(writer, 0)), key=lambda e: e["seq"]):
@@ -1428,10 +1428,17 @@ class HubLog:
         for writer, (last, _) in self.writers(own=True).items():
             if not self.own(writer) or writer in self.stuck or last <= self.sent.get(writer, 0):
                 continue
-            if writer in dead and (dead[writer].get("final") or last <= dead[writer]["last"]):
+            if writer in dead and (dead[writer].get("final") or last <= dead[writer]["last"]) \
+                    or self.awaits_move(writer):
                 continue
             return True
         return False
+
+    def awaits_move(self, writer):
+        """Whether the writer's session moved to this machine and the hub may not know it yet: what it writes here is
+        kept until this log holds the `moved` of the machine it left, since the hub refuses what comes before it."""
+        sid = sminos.writer_session(writer)
+        return bool(sid) and sminos.home_module().upload_waits(self.project, sid)
 
     def undraw(self):
         """The draw dropped: a frame drawn and not sent is drawn again, from
