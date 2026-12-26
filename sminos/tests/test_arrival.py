@@ -92,6 +92,7 @@ class Arrival(DaemonRun, Rig):
         def handed(*a, **kw):
             ack = send(*a, **kw)
             self.queue.take()
+            time.sleep(0.002)   # a row's time is cut to the millisecond
             return ack
         p = mock.patch.object(S, "send_frame", handed)
         p.start()
@@ -167,6 +168,7 @@ class Arrival(DaemonRun, Rig):
         self.event("dropped")
         self.deliver()
         self.queue.read()
+        self.queue.limit = 50
         with mock.patch.object(A, "GRACE", 3600.0):
             self.turn()            # known lost, not acted on yet
             self.event("since")
@@ -291,6 +293,33 @@ class Arrival(DaemonRun, Rig):
             self.deliver()
         self.assertEqual(self.inbox(self.sid), [])
 
+    def test_a_loss_is_kept_while_its_session_is_stopped_and_what_names_it_does_not_read(self):
+        self.event("queued")
+        self.deliver()
+        led = self.ledger()
+        led["sent"][0].update(lost=[0.0, "restarted"], t1=time.time() - 5 * 86400)
+        S.write_json(A._path(self.sid), led)
+        self.end(self.proc)
+        self.turn()
+        self.assertEqual(len(self.ledger()["sent"]), 1)
+        _, self.proc = self.live(sid=self.sid, inbox=True, started=int(time.time() * 1000) + 1000)
+        self.busy()
+        with mock.patch.object(S, "known_project_strictly", side_effect=S.PositionsUnread("away")):
+            self.turn()
+        with mock.patch.object(S, "_own_events", lambda p, sid, unread=None, **k: unread.append("one") or []):
+            A.visit(self.sid)
+        self.assertEqual(len(self.ledger()["sent"]), 1)
+        self.turn()
+        self.assertEqual(self.texts(), ["queued", "queued"])
+
+    def test_a_live_only_broadcast_wakes_nothing_for_a_loss(self):
+        e = self.event("queued")
+        led = dict(A._empty(), again={A.key_of(self.p.id, e): [1, time.time()]})
+        os.makedirs(A.home(), exist_ok=True)
+        S.write_json(A._path(self.sid), led)
+        self.assertTrue(A.none_wakes(self.sid, self.p.id, [e, {"writer": "x/y", "seq": 1, "wake": True}]))
+        self.assertFalse(A.none_wakes(self.sid, self.p.id, [e, {"writer": "x/y", "seq": 1}]))
+
     # ------------------------------------------------ never on an absence alone
 
     def test_two_pushes_close_together_leave_a_drop_undecided(self):
@@ -353,6 +382,55 @@ class Arrival(DaemonRun, Rig):
         self.turn()
         self.assertEqual(len(self.texts()), 5)
         self.assertEqual(self.ledger()["sent"], [])
+
+    def test_a_notice_after_the_hand_over_is_no_evidence_while_the_queue_stands_still(self):
+        self.queue.mode = "late"
+        self.event("queued")
+        self.deliver()
+        self.queue.row(type="system", subtype="informational", content=FULL, timestamp=stamp(time.time() + 0.3))
+        with mock.patch.object(A, "MARGIN", 5.0):
+            for _ in range(2):
+                A.visit(self.sid, now=time.time() + 60)
+                self.tick()
+        self.assertEqual(self.texts(), ["queued"])
+
+    def test_what_a_replaced_transcript_passed_over_is_never_said_lost(self):
+        self.queue.mode = "late"
+        self.event("queued")
+        self.deliver()
+        with mock.patch.object(A, "BIG", 100), mock.patch.object(A, "READ_MAX", 200):
+            path = S.transcript_now(self.sid)
+            with open(path + ".new", "w") as f:
+                f.write(json.dumps({"type": "user", "pad": "x" * 4000}) + "\n")
+            os.replace(path + ".new", path)
+            self.end(self.proc)
+            _, self.proc = self.live(sid=self.sid, inbox=True, started=int(time.time() * 1000) + 1000)
+            self.busy()
+            self.turn()
+        self.assertEqual(self.texts(), ["queued"])
+
+    def test_a_row_of_the_same_head_and_another_text_proves_no_other_lost(self):
+        self.queue.mode = "gone"
+        self.event("first")
+        self.event("second")
+        self.deliver()
+        led = self.ledger()
+        A._arrived(led, led["sent"][1]["head"], "another text")
+        self.assertEqual([x.get("lost") for x in led["sent"]], [None])
+
+    def test_a_notice_is_remembered_for_the_silent_drops_after_it(self):
+        self.queue.limit = 1
+        self.event("kept")
+        self.event("dropped")
+        self.deliver()
+        self.queue.read()
+        A.visit(self.sid)
+        A.visit(self.sid)
+        self.assertEqual(self.ledger()["sent"], [])
+        self.queue.limit = 0
+        self.tick()                # sent again, and dropped without a word
+        self.assertEqual(self.texts(), ["kept", "dropped", "dropped"])
+        self.assertTrue(self.ledger()["drops"])
 
     def test_a_notice_beside_a_message_that_was_queued_is_not_its_own(self):
         self.event("queued")
@@ -456,6 +534,9 @@ class Arrival(DaemonRun, Rig):
     def test_off_sends_and_forgets_as_before(self):
         self.event("watched")
         self.deliver()
+        self.queue.row(type="system", subtype="informational", content=FULL, timestamp=stamp())
+        A.visit(self.sid)
+        self.assertTrue(self.ledger()["full"])
         self.assertEqual(A.sessions(), [self.sid])
         self.policy("off")
         self.assertIn("check-arrival: off", policy.describe(policy.load()))

@@ -662,16 +662,18 @@ class Units(unittest.TestCase):
 
     def test_a_push_held_back_is_asked_about_again_at_an_interval(self):
         """Its answer would be held back alike and the ask made again at the endpoint's speed."""
-        import sminos_arrival as arrival
-        link, _ = self.waiting_link()
-        key, held = ("p1", "s1", "w"), {"p1": time.time()}
-        with mock.patch.object(arrival, "load", lambda sid: {"held": held}):
-            self.assertTrue(link.unread_there(key, "p1", "s1"))
-            self.assertFalse(link.unread_there(("p2", "s1", "w"), "p2", "s1"))
-            self.assertLess(link.wait_for(), arrival.LOOK + 0.1)
-            held["p1"] -= arrival.LOOK
-            self.assertFalse(link.unread_there(key, "p1", "s1"))
-        self.assertEqual(list(link.ask_retry), [key])
+        link, uplink = self.waiting_link()
+        link.ask_waits, link.upload_soon = {}, lambda pid: None
+        held = {"key": ("p1", "s1", "w"), "project": types.SimpleNamespace(id="p1")}
+        waits = []
+        for _ in range(5):
+            link.answered(held, "held:20 messages wait unread in it")
+            waits.append(round(link.ask_retry[held["key"]] - time.monotonic()))
+        self.assertEqual(waits, [5, 10, 20, 40, 40])
+        link.ask_retry[held["key"]] = time.monotonic() + 0.2
+        self.assertLess(link.wait_for(), 0.3)
+        link.answered(held, "sent")
+        self.assertEqual(link.ask_waits, {}, "the next hold begins again")
 
     def test_a_write_in_a_channel_this_machine_left_asks_a_scan(self):
         import sminos

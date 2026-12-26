@@ -179,6 +179,7 @@ WORDS_TIMES = "SMINOS_WORDS_TIMES"
 # On the projection (the events spec's M4: E4, E5, E8). The uplink waits on its feed, its sockets and its deadlines;
 # no period above wakes it (WORDS_EVERY paces a channel request's retry and CHECKOUTS_EVERY a presence's reads).
 FOLLOWUPS = 3             # reacts a react's own asks run at once, in a row, before they wait RETRY_FIRST
+ASK_FIRST, ASK_MOST = 5.0, 40.0   # an ask whose push was held back is made again after the first, doubling up to the last
 RETRY_FIRST = 0.5         # an owed scope runs again after this, doubling while it stays unclean, up to the backstop
 SUBS_EVERY = POLL         # while a desk subscription is open, it is pumped at least this often (its own timers)
 SYNC_WAIT = 5.0           # s a fresh read of a project's members (a subscribe, an RPC's check) waits for the feed
@@ -980,7 +981,8 @@ class Link:
         self.reach_silent = set()  # RL10: the asked keys whose `reach?` went unanswered, said once in daemon.log
         self.requests_failing = {}  # CH1: channel id → the failure of its requests' pass as last said (ask_requests)
         self.request_words = {}     # CH1: a request's event_key → (the endpoint's word, its binding): ask_requests'
-        self.ask_retry = {}         # an ask's key → when (monotonic) it may be made again: its session holds pushes back
+        self.ask_retry = {}         # an ask's key → when (monotonic) it may be made again, its last push held back,
+        self.ask_waits = {}         # and the interval before that (answered)
         self.request_retry = {}     # CH1: a request's event_key → when (monotonic) it may be asked again
         self.words_kept = {}        # CH2's M6: a kept word's word_key → until when (monotonic) it is good: its event
         #                             is asked about nothing more meanwhile (ask_messages); forgotten at the deadline
@@ -1260,9 +1262,8 @@ class Link:
         if held.get("channel"):
             self.keep_channel_word(frame["id"], held, "words", verdict)   # CH2's M6: kept, the daemon carries it out
             return
-        sminos.deliver_verdict(held["project"], held["member"], held["event"], verdict,
-                               log=self.delivery_log(held["project"], held["member"].session))
-        self.upload_soon(held["project"].id)   # its outcome goes up on the next pass
+        self.answered(held, sminos.deliver_verdict(held["project"], held["member"], held["event"], verdict,
+                                                   log=self.delivery_log(held["project"], held["member"].session)))
 
     def held_ask(self, frame, kind):
         """The ask of this kind an answer names, no longer held (its key's
@@ -1343,9 +1344,8 @@ class Link:
         if held.get("channel"):
             self.keep_channel_word(frame["id"], held, "reach", verdict, reason)   # CH2's M6: the daemon carries it
             return
-        sminos.deliver_reach(held["project"], held["member"], held["event"], verdict, reason,
-                             log=self.delivery_log(held["project"], held["member"].session))
-        self.upload_soon(held["project"].id)   # its outcome goes up on the next pass
+        self.answered(held, sminos.deliver_reach(held["project"], held["member"], held["event"], verdict, reason,
+                                                 log=self.delivery_log(held["project"], held["member"].session)))
 
     def on_press(self, frame, _stream):
         """The endpoint's word on a `press?` (H6's §4), carried out at once (sminos.deliver_reply: the reply asked
@@ -2647,15 +2647,17 @@ class Link:
             self.revoked_due = True   # the next react tries again
             raise
 
-    def unread_there(self, key, pid, sid):
-        """Whether a push of the project to this session was just held back, its queue of unread messages full
-        (sminos_arrival.holding): nothing is asked about one, since its answer would be held alike and asked for
-        again at the endpoint's speed; the key is asked about again at the watcher's own interval."""
-        arrival = sminos.sibling_module("sminos_arrival")
-        if not arrival.holding(sid, pid):
-            return False
-        self.ask_retry[key] = time.monotonic() + arrival.LOOK
-        return True
+    def answered(self, held, outcome):
+        """What a verdict's push came to. One held back (sminos_arrival: the session's queue full, or a message
+        sent again while no process runs it) would be asked about, answered and held again at the endpoint's speed:
+        its key is asked about again after an interval that doubles from ASK_FIRST up to ASK_MOST."""
+        key = held["key"]
+        if isinstance(outcome, str) and outcome.startswith("held:"):
+            wait = min(ASK_MOST, 2 * self.ask_waits.get(key, ASK_FIRST / 2))
+            self.ask_waits[key], self.ask_retry[key] = wait, time.monotonic() + wait
+        else:
+            self.ask_waits.pop(key, None)
+        self.upload_soon(held["project"].id)   # its outcome goes up on the next pass
 
     def ask_words(self, known, only=None):
         """The words pass (RL10, O12 M6), after the react's upload pass, so an
@@ -2723,7 +2725,7 @@ class Link:
                     key = (pid, sid, e["writer"])
                     if key in self.asked or sminos.hold_for(sid):   # held (M3); queue_asks asks it last, afresh
                         continue
-                    if self.unread_there(key, pid, sid):
+                    if self.ask_retry.get(key, 0.0) > now:
                         continue
                     if isinstance(e.get("verified"), dict) and (revoked is None or rl10.event_revoked(e, revoked)):
                         if revoked is not None:
@@ -2918,7 +2920,7 @@ class Link:
             batch, size = [], 0
             for o, e, kind in due:
                 key = (pid, o.thread, e["writer"])
-                if key in self.asked or self.unread_there(key, pid, o.session):
+                if key in self.asked:
                     continue
                 if isinstance(e.get("verified"), dict) and (revoked is None or rl10.event_revoked(e, revoked)):
                     continue

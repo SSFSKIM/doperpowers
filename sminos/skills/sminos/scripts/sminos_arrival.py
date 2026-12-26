@@ -80,7 +80,8 @@ MS = 0.001              # a row's time is cut to the millisecond, on the clock h
 SETTLES = 2.0           # s after a hand-over before the absence of its row says anything
 YOUNG = 60.0            # s a push counts as waiting before its `enqueue` row is asked for
 STUCK_S = 900.0         # s the oldest unread message waits before the owner is told
-KEPT = 2 * 86400.0      # s an entry nothing decided is kept
+KEPT = 14 * 86400.0     # s an entry is kept: a session stopped over a week still gets what its last process lost
+WAIT = 3.0              # s a hand-over waits for another one to the same session: the uplink's reader waits on it too
 LOOK = 5.0              # s between the watcher's looks while a ledger is open
 READ_MAX = 32 << 20     # bytes of a transcript one look reads
 BIG = 64 << 20          # a transcript met for the first time past its start is read from its last part only
@@ -210,7 +211,7 @@ def _start(session, led):
     except OSError:
         st = None
     led["at"] = [st.st_dev, st.st_ino, st.st_size] if st else None
-    led["depth"], led["drops"], led["requests"] = 0, [], []
+    led["depth"], led["requests"] = 0, []
 
 
 def look(session, led):
@@ -225,6 +226,10 @@ def look(session, led):
             at = led["at"]
             if at is None or list(at[:2]) != [st.st_dev, st.st_ino] or st.st_size < at[2]:
                 at = [st.st_dev, st.st_ino, 0 if st.st_size < BIG else st.st_size - READ_MAX]
+                if at[2]:
+                    for x in led["sent"]:   # its row may stand in what is passed over: never said lost
+                        x["blind"] = True
+                        x.pop("lost", None)
             if st.st_size == at[2]:
                 return False, True
             f.seek(at[2])
@@ -292,10 +297,13 @@ def _arrived(led, head, text):
     same = [x for x in led["sent"] if x["head"] == head]
     if not same:
         return
-    got = next((x for x in same if _print(text[:x["print"][0]]) == x["print"]), same[0]) if len(same) > 1 else same[0]
+    exact = next((x for x in same if _print(text[:x["print"][0]]) == x["print"]), None)
+    got = exact or same[0]
     for x in [x for x in led["sent"] if x["t0"] == got["t0"]]:
         led["sent"].remove(x)
         led["again"].pop(x["key"], None)
+    if exact is None:
+        return   # another stream's of the same head, or a text the engine changed: it proves nothing of the others
     for x in led["sent"]:
         if x["t1"] + MARGIN < got["t0"]:
             x.setdefault("lost", [time.time(), "overtaken"])
@@ -308,13 +316,13 @@ def judge(led, peer, now):
     """Marks what the ledger proves lost. `peer`: the process that runs the session, or None."""
     proc, since = proc_of(peer), _since(peer) if peer else 0.0
     for x in led["sent"]:
-        if "lost" in x:
+        if "lost" in x or x.get("blind"):
             continue
         if proc and x["proc"] != proc and since > x["t0"]:
             x["lost"] = [now, "restarted"]
         elif now > x["t1"] + SETTLES:
             said = _noticed(led, x)
-            if said and (led["op"] > x["t1"] + TAKEN or max(said) >= x["t0"] - MS):
+            if said and (led["op"] > x["t1"] + TAKEN or any(x["t0"] - MS <= t <= x["t1"] for t in said)):
                 x["lost"] = [now, "dropped"]
 
 
@@ -376,7 +384,7 @@ class Handover:
     def __enter__(self):
         try:
             if self.watched and on() and daemon_runs():
-                self.locked.enter_context(_lock(self.session, 15.0))
+                self.locked.enter_context(_lock(self.session, WAIT))
                 self.led = load(self.session)
         except S.LockBusy:
             raise Unread("another message is being handed to it") from None
@@ -389,8 +397,8 @@ class Handover:
         try:
             led = self.led
             _in_process(led, self.peer)
-            if led["sent"] or led["full"]:
-                look(self.session, led)
+            if led["at"] is not None:
+                look(self.session, led)   # a notice since stands for a silent drop of this one too (NOTICE_COVERS)
             else:
                 _start(self.session, led)
             judge(led, self.peer, self.t0)
@@ -443,7 +451,7 @@ class Handover:
 def owe_again(session, x):
     """An entry found lost taken off the ledger: owed again (its carried position opened in the delivery record),
     given up, or no longer this session's to be sent."""
-    p = S.known_project(x["project"])
+    p = S.known_project_strictly(x["project"])   # PositionsUnread for one that does not read: the next look
     if p is None:
         with _lock(session, 2.0):
             led = load(session)
@@ -465,7 +473,11 @@ def owe_again(session, x):
         led["sent"].remove(now)
         settled = x["seq"] <= w["settled"] if x["source"] == session else \
             x["seq"] <= max(w["settled"], S._delivery(record, slot)["settled"])
-        if S.moving_to(session) or x["thread"] is None and S.latest_membership(S.own_membership(p, session)) != "joined" \
+        unread = []
+        member = x["thread"] is not None or S.latest_membership(S._own_events(p, session, unread=unread)) == "joined"
+        if not member and unread:
+            raise S.PositionsUnread("the session's membership in %s cannot be read" % p.name)
+        if S.moving_to(session) or not member \
                 or x["thread"] is not None and not S.thread_owed(session) or x["seq"] in w.get("revoked", ()):
             pass   # a fork carries it (sminos_handoff), or it is owed here no more
         elif x["copy"] > RESENDS:
@@ -483,20 +495,15 @@ def owe_again(session, x):
         _save(session, led)
 
 
-def holding(session, pid):
-    """Whether a push of the project's to the session was held back within the last LOOK, and nothing has asked for
-    it again since (visit). A read alone, no lock."""
-    at = load(session)["held"].get(pid)
-    return at is not None and time.time() - at < LOOK
-
-
 def waits(session, pid, e):
     """Whether the event is one sent again (its copies counted in the ledger), which wakes no stopped session: it was
     handed to a process that ran, and goes to the next one there is."""
     return key_of(pid, e) in load(session)["again"]
 
 
-def all_wait(session, pid, events):
+def none_wakes(session, pid, events):
+    """Whether no event of these is one a stopped session is woken for: each sent again, or for the live alone."""
+    events = [e for e in events if not e.get("wake")]
     again = load(session)["again"] if events else {}
     return all(key_of(pid, e) in again for e in events)
 
@@ -528,10 +535,10 @@ def visit(session, now=None):
     if S.continued_in(session):
         # What waited here goes to the job it went on in, by the hand-off's own notes.
         with _lock(session, 0.5):
-            led = load(session)
-            untell(session, led)
+            told = load(session)["told"]
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(_path(session))
+        untell(session, told)
         return set(), False
     peer = S.peer_for_session(session)
     with _lock(session, 0.5):
@@ -550,12 +557,21 @@ def visit(session, now=None):
         ripe = [dict(x) for x in led["sent"]
                 if "lost" in x and (x["lost"][1] == "restarted" or now - x["lost"][0] >= GRACE)] \
             if whole and peer is not None else []
-        tell(session, led, peer, now)
+        waits, told = stuck(led, peer, now), led["told"]
+        tells = bool(waits) and not told and peer.get("status") == "busy"
+        if tells:
+            led["told"] = {"task": "", "at": now}
+        elif told and not waits:
+            led["told"] = None
         if json.dumps(led, sort_keys=True) != was:
             _save(session, led)
         elif not led["sent"] and not led["again"]:
             _save(session, led)   # nothing waits: removed once its pace is past
-        left = os.path.exists(_path(session))
+        left = peer is not None and os.path.exists(_path(session))   # one no process runs waits for a pass
+    if tells:
+        tell(session, led, waits, now)
+    elif told and not waits:
+        untell(session, told)
     for x in sorted(ripe, key=lambda x: x["t0"]):
         try:
             owe_again(session, x)
@@ -574,13 +590,12 @@ def visit_all():
     if not on():
         for sid in sessions():
             with contextlib.suppress(S.LockBusy, OSError), _lock(sid, 0.5):
-                led = load(sid)
-                untell(sid, led)
-                again |= set(led["held"])
-                led.update(sent=[], held={}, pace=[], again={
-                    k: v for k, v in led["again"].items() if _still_owed(sid, k)})
+                was = load(sid)
+                again |= set(was["held"])
+                led = dict(_empty(), again={k: v for k, v in was["again"].items() if _still_owed(sid, k)})
                 _save(sid, led)
-        return again, bool(sessions())
+                untell(sid, was["told"])
+        return again, False   # looked at again at each pass, for what is owed still
     for sid in sessions():
         try:
             pids, still = visit(sid)
@@ -620,18 +635,18 @@ class Watch:
 # ------------------------------------------------------------------ a queue nobody empties
 
 
-def tell(session, led, peer, now):
-    """The owner's one task an episode: made once the oldest unread message has waited STUCK_S in a session at
-    work, withdrawn once none has."""
-    waits = [x for x in unread(led, peer, now) if x.get("in") and now - x["t1"] >= STUCK_S]
-    if not waits:
-        untell(session, led)
-        return
-    if led["told"] or peer.get("status") != "busy":
-        return
+def stuck(led, peer, now):
+    """What waits unread, oldest first, where the oldest has waited STUCK_S; else nothing."""
+    waits = unread(led, peer, now)
+    return waits if any(x.get("in") and now - x["t1"] >= STUCK_S for x in waits) else []
+
+
+def tell(session, led, waits, now):
+    """The owner's one task an episode (visit): made once in a session at work, withdrawn once nothing has waited
+    so long. The board's own lock is not waited for under the ledger's."""
     alias, project = _named(session)
     held = _held_count(session, led)
-    n = len(unread(led, peer, now))
+    n = len(waits)
     since = time.strftime("%H:%M", time.localtime(waits[0]["t1"]))
     steps = len([1 for r in led["requests"] if r[1] > waits[0]["t1"] + 30])
     cause = ("It has gone on working since (%d steps) without reading them, so something holds its queue: most "
@@ -650,14 +665,21 @@ def tell(session, led, peer, now):
         tid = S.sibling_module("sminos_tasks").assign_for(session, "needed", title, body)
     except Exception as e:  # noqa: BLE001 — the board full, or its lock not had: said, never tried again this episode
         S.daemon_log("arrival: the owner could not be told that %s reads nothing: %s" % (session[:8], e))
-        tid = ""
-    led["told"] = {"task": tid, "at": now}
-
-
-def untell(session, led):
-    if not led["told"]:
         return
-    tid, led["told"] = led["told"].get("task"), None
+    try:
+        with _lock(session, WAIT):
+            led = load(session)
+            if led["told"]:
+                led["told"]["task"] = tid
+                _save(session, led)
+                return
+    except (S.LockBusy, OSError):
+        pass
+    untell(session, {"task": tid})   # nowhere to be found again: not left open
+
+
+def untell(session, told):
+    tid = (told or {}).get("task")
     if tid:
         try:
             S.sibling_module("sminos_tasks").withdraw_for(session, tid, "The messages were read.")

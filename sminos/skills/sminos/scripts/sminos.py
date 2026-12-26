@@ -9614,7 +9614,7 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
                             outcome = holder_push(project, member, session, e, record=record,
                                                   words=gate.words(e) if gate is not None else None,
                                                   retry=owed is not None, due=due, **_kw(o),
-                                                  **({"last": sibling_module("sminos_arrival").all_wait(
+                                                  **({"last": sibling_module("sminos_arrival").none_wakes(
                                                       session, project.id, queue[i + 1:])}
                                                      if isinstance(e, CarriedEvent) else {}))
                             if o is not None and outcome == outcomes.REFUSED_REVOKED:
@@ -9811,8 +9811,8 @@ def holder_push(project, member, session, e, *, record, words=None, retry=False,
     the wake's outcome. `words` as push_event. `retry`: a held receipt
     holder_owed found due, its policy checked — carried on under its id.
     `due` as deliver_next's. A message sent again (sminos_arrival) wakes no
-    thread by itself, only where a new one of its writer's follows it
-    (`last` False). The caller holds the session's delivery lock.
+    thread by itself, only where a new one of its writer's that may
+    follows it (`last` False). The caller holds the session's delivery lock.
     With `owing` (a channel's log) the last check (sminos_channels.
     still_owed) is made first, for this event, again by the wake around
     its launch, and again under the receipts' lock, reading what the check
@@ -10322,7 +10322,8 @@ def _first_owed_in(session, writer, log, record, project):
 
 def _verdict_choice(project, member, event, owing, log, locks):
     """A word applies only to the writer's first owed event, unchanged,
-    on the same locked selection as an ordinary delivery."""
+    on the same locked selection as an ordinary delivery. With them, whether
+    nothing after it is one a wake is made for (holder_push's `last`)."""
     got = _delivery_choice(project, member, owing, log, locks)
     if got is None or moving_to(owing.session if owing else member.session):
         return None
@@ -10330,7 +10331,9 @@ def _verdict_choice(project, member, event, owing, log, locks):
     e = next((e for e in chosen if e["writer"] == event["writer"]), None)
     if e is None or e["seq"] != event["seq"] or event_hash(e) != event_hash(event):
         return None
-    return record, e
+    session = owing.session if owing else member.session
+    return record, e, not isinstance(e, CarriedEvent) or sibling_module("sminos_arrival").none_wakes(
+        session, project.id, [x for x in chosen if x["writer"] == e["writer"] and x is not e])
 
 
 def deliver_verdict(project, member, event, verdict, owing=None, word=None, log=None):
@@ -10376,7 +10379,7 @@ def deliver_verdict(project, member, event, verdict, owing=None, word=None, log=
             got = _verdict_choice(project, member, event, o, log, locks)
             if got is None:
                 return None
-            record, e = got
+            record, e, last = got
             outside = policy.outside_origin(e) if o is None else not channels_module().appended_here(project, e)
             noted = _delivery(record, position(e)).get("pushed")
             if o is not None and not channels_module().still_owed(o, e, reach=word is not None):
@@ -10413,7 +10416,7 @@ def deliver_verdict(project, member, event, verdict, owing=None, word=None, log=
                     outcome = "recorded" if e.get("wake") else hold_outcome(hold)
                 else:
                     outcome = holder_push(project, member, session, e, record=record, words=verdict == "words",
-                                          retry=owed is not None, **_kw(o))
+                                          retry=owed is not None, last=last, **_kw(o))
                     if o is not None and outcome == outcomes.REFUSED_REVOKED:
                         holder_module().settled(project.id, session, e, **_th(o))
                         return outcome
@@ -11057,7 +11060,7 @@ def deliver_reach(project, member, event, verdict, reason=None, owing=None, word
             got = _verdict_choice(project, member, event, o, log, locks)
             if got is None:
                 return None
-            record, e = got
+            record, e, last = got
             outside = policy.outside_origin(e) if o is None else not channels_module().appended_here(project, e)
             noted = _delivery(record, position(e)).get("pushed")
             if o is not None and not channels_module().still_owed(o, e, reach=word is not None):
@@ -11096,7 +11099,7 @@ def deliver_reach(project, member, event, verdict, reason=None, owing=None, word
                 else:
                     with reach_permit(project, session, e):
                         outcome = holder_push(project, member, session, e, record=record, words=gate.words(e),
-                                              retry=owed is not None, **_kw(o))
+                                              retry=owed is not None, last=last, **_kw(o))
                     if o is not None and outcome == outcomes.REFUSED_REVOKED:
                         holder_module().settled(project.id, session, e, **_th(o))
                         return outcome
