@@ -44,14 +44,11 @@ import time
 import sminos as S
 import sminos_landing as landing
 import sminos_marker as marker
+from sminos_move_journal import Refused
 
 LOCK_WAIT = 20.0          # s a step waits for a delivery in flight, or for another writer of the session's records
 FRONTIER_WAIT = 30 * 60.0 # s B waits for its log to hold what A's held at the cut, before it delivers all the same
 CARRY = ".carry"          # moved/.carry/<session>: it may hold carried positions of its own (carrying)
-
-
-class Refused(Exception):
-    """A step that was not done, and why, as one plain sentence."""
 
 
 # ------------------------------------------------------------------ the marker, and who may write
@@ -373,8 +370,9 @@ def _listed(d):
 # ------------------------------------------------------------------ the check
 
 
-def _capable():
-    """[why] this machine's side cannot take a session's `moved`: its endpoint or, behind it, the hub is older."""
+def _capable(lasting=False):
+    """[why] this machine's side cannot take a session's `moved`: its endpoint or, behind it, the hub is older. A link
+    that is down now is no reason where only a `lasting` one counts."""
     out = []
     rl10 = S.sibling_module("sminos_rl10")
     if not rl10.cut_over():
@@ -385,27 +383,30 @@ def _capable():
         org = S.json_at(S.org_path())
     except (OSError, ValueError):
         org = {}
-    if org.get("hub_connected") is False:
+    if org.get("hub_connected") is False and not lasting:
         out.append("it is not connected to the hub")
-    elif org.get("hub_takes_moved") is not True:
+    elif org.get("hub_connected") is not False and org.get("hub_takes_moved") is not True:
         out.append("the hub does not take a session's move, or has not said so to it")
     return out
 
 
-def check(session, to=None):
+def check(session, to=None, op=None):
     """What of the session's sminos state keeps it from moving, read and nothing changed: {"refuse": [sentence],
-    "warn": [sentence], "facts": what check_there needs}. `to`: {"machine", "ref"} of the destination."""
+    "warn": [sentence], "facts": what check_there needs}. `to`: {"machine", "ref"} of the destination. With `op` it is
+    asked again at that move's cut, everything copied: only what lasts, or would be lost, refuses then."""
     refuse, warn, threads, records = [], [], S.threads_module(), S.records_module()
     S.forget_caches()
     try:
         m = marked(session)
     except Refused as e:
         return {"refuse": [str(e)], "warn": [], "facts": {}}
-    if m and m["state"] != "here":
+    if op and _of(m, op, "moving"):
+        pass
+    elif m and m["state"] != "here":
         refuse.append(marker.silent(session) or "another move of it is under way")
     elif m.get("mail") is False:
         refuse.append("its last move is not finished")
-    refuse += ["this machine cannot move a session: %s" % why for why in _capable()]
+    refuse += ["this machine cannot move a session: %s" % why for why in _capable(lasting=bool(op))]
     thread = threads.thread_of(session, ended=False, fresh=True)
     rec = records.read(session)
     project = S.member_project_now(session)
@@ -416,7 +417,7 @@ def check(session, to=None):
         refuse.append("MAWS runs it (lane B): only a session that runs by itself can move")
     elif thread is None or thread["current"] != session or threads.record_ended(thread):
         refuse.append("it is no thread of this machine now")
-    elif thread.get("pending"):
+    elif thread.get("pending") and not op:
         refuse.append("a change of its thread's record is not finished: try again in a minute")
     peer = S.running_now(session)
     if peer is not None and peer.get("kind") != "bg":
@@ -431,7 +432,7 @@ def check(session, to=None):
         refuse.append("it is a member of no project")
     elif not project.hub:
         refuse.append("its project %s has no hub, so its messages are on this machine alone" % project.name)
-    elif not refuse and not m.get("awaits"):
+    elif not refuse and not op and not m.get("awaits"):
         last = [e for k in ("joined", "state") for e in [_last_own(project, session, k)] if e is not None]
         if not all(map(S.daemon_module()._admitted(project), last)):
             refuse.append("the hub has not taken its latest state yet: try again in a minute")
@@ -824,7 +825,8 @@ def uninstall(session, op):
 
 def arrived(session, op, mail=True):
     """The commit is heard: this is the session's home. It joins its project from here. With `mail` False what is
-    written to it waits still (its agents are being revived); called again without, it is delivered."""
+    written to it waits still (its agents are being revived); called again without, it is delivered. The answer's
+    `behind` names the logs whose mail waits for what the source held at the cut (behind())."""
     with _step(session, op) as m:
         if not (_of(m, op, "gated") and m.get("placed") or _of(m, op, "here")):
             raise Refused("the session is not installed here for this move")
@@ -841,7 +843,8 @@ def arrived(session, op, mail=True):
                   "%s.json" % m.get("thread")):
             _touch(os.path.join(S.root(), r))
         _tell(m)
-        return {"state": "here", "home": m["home"], "joined": bool(joined)}
+        late = [p.name for p in map(S.known_project, m.get("frontier") or ()) if p is not None and behind(p, session)]
+        return {"state": "here", "home": m["home"], "joined": bool(joined), "behind": late}
 
 
 def _touch(path):

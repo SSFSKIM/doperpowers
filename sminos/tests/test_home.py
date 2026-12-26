@@ -1,185 +1,25 @@
 #!/usr/bin/env python3
-"""A session's home (sminos_home, sminos_marker, sminos_landing; D6 to D8 of the session move, contract X2): two
-machines as two homes in one process, their logs carried between them by a stand-in that refuses what the hub refuses."""
+"""A session's home (sminos_home, sminos_marker, sminos_landing; D6 to D8 of the session move, contract X2): a move's
+steps, each cut short anywhere, and what is written to the session meanwhile. The rig is home_rig.py's."""
 import os.path, runpy  # noqa: E401
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import contextlib
-import json
 import os
 import random
-import shutil
 import sys
 import unittest
 import uuid
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from test_threads_stopped import Rig  # noqa: E402
-from test_threads import sminos as S, threads, records  # noqa: E402
+from home_rig import OP, S, Two  # noqa: E402
+from test_threads import threads, records  # noqa: E402
 import sminos_home as H  # noqa: E402
-import sminos_landing as landing  # noqa: E402
 import sminos_marker as marker  # noqa: E402
 
-OP = "op-1"
 
-
-def body(frame):
-    """A frame as the engine keeps it of the envelope it was sent in."""
-    return frame.partition("\n")[2].rpartition("\n")[0]
-
-
-class Two(Rig):
-    """Machines `ma` (the rig's own) and `mb`, one repository at one path, each with its own homes."""
-
-    def setUp(self):
-        super().setUp()
-        self.env = {"ma": (os.environ["HOME"], os.environ["SMINOS_HOME"]),
-                    "mb": (os.path.join(self.home, "hb"), os.path.join(self.home, "sb"))}
-        os.makedirs(os.path.join(self.env["mb"][0], ".claude", "sessions"))
-        os.makedirs(self.env["mb"][1])
-        self.logs = {}
-        self.addCleanup(os.environ.pop, "DAEMON_HOST", None)
-        for name in ("mb", "ma"):
-            self.at(name)
-            self.p = self.logs[name] = self.project_of(self.root)
-        self.hub = {}        # writer → [its events, or a tombstone], as the hub holds them
-        self.bound = {}      # session → (the machine it is bound to, home)
-
-    def at(self, name):
-        os.environ["HOME"], os.environ["SMINOS_HOME"] = self.env[name]
-        os.environ["DAEMON_HOST"] = name
-        self.here, self.p = name, self.logs.get(name, self.p)
-        S.forget_caches()
-        S._TINDEX.at = None
-        S._TINDEXES.clear()
-
-    @contextlib.contextmanager
-    def on(self, name):
-        was = self.here
-        self.at(name)
-        try:
-            yield
-        finally:
-            self.at(was)
-
-    # the hub's stand-in
-
-    def up(self, name, most=None):
-        """The machine's own events the hub lacks, `most` of a writer at a time, by the hub's rule: a `joined` or
-        `state` of a session bound to another machine is withheld, a `moved` from the one it is bound to binds it."""
-        with self.on(name):
-            for path in S._store_paths(self.p, "log"):
-                events = S._log_file_events(path)
-                if not events or not events[0]["writer"].startswith(name + "/"):
-                    continue
-                w = events[0]["writer"]
-                sid = S.writer_session(w)
-                if sid and H.upload_waits(self.p, sid):
-                    continue
-                held = self.hub.setdefault(w, [])
-                for e in events[len(held):][:most]:
-                    held.append(e if self.takes(name, sid, e) else dict(e, kind="void"))
-
-    def takes(self, name, sid, e):
-        home = threads.home_of(e)
-        if e["kind"] == "moved":
-            at, n = self.bound.get(sid, (name, 0))
-            if at != name or home <= n:
-                return False
-            self.bound[sid] = (e["to"]["machine"], home)
-        elif e["kind"] in ("joined", "state", "retired") and sid:
-            return self.bound.setdefault(sid, (name, 0))[0] == name
-        return True
-
-    def down(self, name, most=None):
-        """The other machines' events the hub holds, written into the machine's log, `most` of a writer at a time."""
-        with self.on(name):
-            for w, held in self.hub.items():
-                if w.startswith(name + "/"):
-                    continue
-                path = S.writer_path(self.p, w)
-                have = len(S._log_file_events(path))
-                with open(path, "a") as f:
-                    for e in held[have:][:most]:
-                        f.write(json.dumps(e) + "\n")
-
-    def sync(self):
-        for name in self.env:
-            self.up(name)
-        for name in self.env:
-            self.down(name)
-        S.forget_caches()
-
-    # a session, as its engine would show it
-
-    def restarted(self, kind="interactive"):
-        """Another process of the session, its inbox empty and nothing of it read."""
-        if self.sid in self.inboxes:
-            os.unlink(self.inboxes.pop(self.sid))
-        self.taken[self.sid] = 0
-        _, self.proc = self.live(sid=self.sid, inbox=True, kind=kind)
-
-    def got(self):
-        """The messages its process holds, by their text, in order."""
-        return [m for t in self.inbox(self.sid) for m in t.split("\n") if m.startswith("m-")]
-
-    def read(self, sid, n=None):
-        """The session reads the next `n` messages in its inbox: they become rows of its transcript."""
-        got = self.inbox(sid)
-        at = self.taken.get(sid, 0)
-        with open(S.transcript_now(sid), "a") as f:
-            for text in got[at:] if n is None else got[at:at + n]:
-                f.write(json.dumps({"type": "attachment", "sessionId": sid, "attachment": {
-                    "type": "queued_command", "prompt": "envelope", "origin": {"kind": "peer", "body": body(text)}}})
-                        + "\n")
-                at += 1
-        self.taken[sid] = at
-
-    taken = {}
-
-    def say_to(self, sid, text, writer=None, **fields):
-        w = writer or S.writer_id(self.sender)
-        return S.log_append(self.p, w, "say", **{"from": "peer", "to": [{"session": sid, "alias": "alpha"}],
-                                                  "text": text, **fields})
-
-    def begin(self):
-        self.taken = {}
-        self.sender = str(uuid.uuid4())
-        self.sid, self.proc = self.opened(inbox=True)
-        self.tid = threads.stamp(self.sid)
-
-    def carry(self, op=OP, src="ma", dst="mb"):
-        a, b = (os.path.join(self.env[m][1], "moves", op, "home") for m in (src, dst))
-        if os.path.isdir(b):
-            return
-        shutil.copytree(a, b)
-        t = os.path.join(".claude", "projects", "p-work", self.sid + ".jsonl")
-        os.makedirs(os.path.dirname(os.path.join(self.env[dst][0], t)), exist_ok=True)
-        shutil.copy2(os.path.join(self.env[src][0], t), os.path.join(self.env[dst][0], t))
-
-    def heard(self):
-        """What the session's conversation holds, by the bodies of its frames, in order."""
-        out = []
-        with open(S.transcript_now(self.sid)) as f:
-            for line in f:
-                text = S._delivered_text(json.loads(line))
-                out += [m for m in text.split("\n") if m.startswith("m-")]
-        return out
-
-    def move(self, op=OP, src="ma", dst="mb"):
-        """The whole way, step by step, the session's process stopped here and started there."""
-        self.at(src)
-        H.hold(self.sid, op, {"machine": dst, "ref": "ref-" + dst})
-        self.end(self.proc)
-        H.export(self.sid, op)
-        self.carry(op, src, dst)
-        self.at(dst)
-        H.install(self.sid, op)
-        self.restarted("bg")
-        self.at(src)
-        H.transfer(self.sid, op)
-        self.at(dst)
-        H.arrived(self.sid, op, mail=False)
-        H.arrived(self.sid, op)
+class Crash(BaseException):
+    """The process ended at once."""
 
 
 class Fold(Two):
@@ -284,6 +124,109 @@ class Moves(Two):
         self.assertEqual(self.member(self.sid).machine, "ma")
 
 
+class CutShort(Two):
+    """A step of a move ended at any one of its writes, the daemon's passes run over what it left, and the step
+    called again: the move comes out as if nothing had happened."""
+
+    WAYS = {"done": ("hold", "stops", "export", "carry", "install", "restarted", "transfer", "arrives", "arrived"),
+            "undone": ("hold", "stops", "export", "carry", "install", "uninstall", "retake", "restarted", "release"),
+            "missed": ("hold", "stops", "export", "restarted", "release")}
+    HERE = ("hold", "export", "transfer", "retake", "release")
+    THERE = ("install", "uninstall", "arrives", "arrived")
+
+    def test_a_step_cut_at_any_write_is_finished_when_it_is_called_again(self):
+        points = []
+        for way in self.WAYS:
+            with self.subTest(way=way):
+                self.fresh()
+                counts = self.run_way(way)
+                points += [(way, step, n) for step, most in counts.items() for n in range(1, 2 * most + 1)]
+        self.assertGreater(len(points), 100)
+        if not os.environ.get("HOME_CUTS"):   # HOME_CUTS=all: every one of them, minutes
+            points = random.Random(os.environ.get("HOME_SEED", "1")).sample(points, 40)
+        for way, step, n in points:
+            with self.subTest(way=way, step=step, write=n):
+                self.fresh()
+                self.run_way(way, step, n)
+
+    def run_way(self, way, cut=None, at=0):
+        """{step: how many writes it makes}; the step `cut` ended before (odd) or after (even) its write."""
+        self.begin()
+        far = "mb/%s" % uuid.uuid4()
+        sent = ["m-%d" % n for n in range(3)]
+        for text in sent:
+            self.say_to(self.sid, text)
+        self.tick()
+        self.read(self.sid, 1)
+        self.sync()
+        counts = {}
+        for step in self.WAYS[way]:
+            fn = {"hold": lambda: H.hold(self.sid, OP, {"machine": "mb", "ref": "r"}), "stops": self.stops,
+                  "carry": self.carry, "restarted": self.restarted,
+                  "arrives": lambda: H.arrived(self.sid, OP, mail=False)}.get(step) \
+                or (lambda step=step: getattr(H, step)(self.sid, OP))
+            with self.on("mb" if step in self.THERE or step == "restarted" and way == "done" else "ma"):
+                if step == cut:
+                    with contextlib.suppress(Crash), self.writes(at):   # one write less than in the run counted: whole
+                        fn()
+                    for name in ("mb", "ma"):
+                        with self.on(name):
+                            self.reconcile()
+                            self.tick()
+                with self.writes() as count:
+                    fn()
+                counts[step] = count[0] if step in self.HERE + self.THERE else 0
+            if step == "export":
+                with self.on("mb"):
+                    self.say_to(self.sid, "f-0", writer=far)
+                self.say_to(self.sid, "m-3")
+                self.sync()
+        lives, other = ("mb", "ma") if way == "done" else ("ma", "mb")
+        for _ in range(3):
+            self.sync()
+            for name in (lives, other):
+                with self.on(name):
+                    self.reconcile()
+                    self.tick()
+        for name in (lives, other):
+            with self.on(name):
+                row = self.member(self.sid)
+                self.assertEqual((row.machine, row.local, row.state), (lives, name == lives,
+                                                                      "idle" if name == lives else row.state))
+                self.assertEqual((records.read(self.sid) is not None, threads.stamp(self.sid) == self.tid),
+                                 (name == lives,) * 2)
+                self.assertEqual(marker.read(self.sid).get("state"),
+                                 {"done": {"ma": "away", "mb": "here"}}.get(way, {}).get(name))
+        with self.on(lives):
+            self.read(self.sid)
+            heard = self.heard()
+        self.assertEqual([t for t in heard if t[0] == "m"], sent + ["m-3"])
+        self.assertEqual([t for t in heard if t[0] == "f"], ["f-0"])
+        kinds = [e["kind"] for (_, w), held in self.hub.items() if S.writer_session(w) == self.sid for e in held]
+        self.assertEqual((kinds.count("moved"), kinds.count("void")), (1 if way == "done" else 0, 0))
+        return counts
+
+    @contextlib.contextmanager
+    def writes(self, at=0):
+        """Every rename, removal and append of this process counted; with `at`, Crash raised at one of them."""
+        count = [0]
+
+        def cut(fn):
+            def call(*a, **kw):
+                count[0] += 1
+                if at == 2 * count[0] - 1:
+                    raise Crash
+                got = fn(*a, **kw)
+                if at == 2 * count[0]:
+                    raise Crash
+                return got
+            return call
+        with contextlib.ExitStack() as held:
+            for owner, name in ((os, "rename"), (os, "replace"), (os, "unlink"), (S, "_append")):
+                held.enter_context(mock.patch.object(owner, name, cut(getattr(owner, name))))
+            yield count
+
+
 class Interleaved(Two):
     """D6 whole: two writers, one on each machine, a session that moves back and forth while they write, its moves
     undone at times, the logs lagging and the engine reading late: each message is read once, each writer's in order."""
@@ -365,10 +308,6 @@ class Interleaved(Two):
             if rnd.random() < 0.2 and step not in (self.stops, self.restarted) and len(self.steps) != 1:
                 with contextlib.suppress(H.Refused, FileExistsError):
                     step()   # called again after a cut: it answers as it did
-
-    def stops(self):
-        self.end(self.proc)
-        os.unlink(self.inboxes.pop(self.sid))   # what waited in it unread is gone with the process
 
     def settles(self, home):
         self.lives = home
