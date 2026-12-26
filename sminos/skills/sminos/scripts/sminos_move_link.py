@@ -7,7 +7,7 @@ sminos.py.
 `Link(host).call(verb, obj)` runs `$SMINOS_HOME/moves/far <verb>` at the
 other machine, `obj` as JSON on its standard input, and gives back the one
 JSON object it printed. That script is written there by the machine's own
-`sminos daemon run` (sminos_move_worker.write_far) with its interpreter, PATH
+`sminos daemon run` (sminos_move_journal.write_far) with its interpreter, PATH
 and home, since a shell opened by ssh finds neither a new enough Python nor
 `claude`. The answers a caller must tell apart are exceptions:
 

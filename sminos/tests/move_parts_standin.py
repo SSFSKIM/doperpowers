@@ -288,7 +288,7 @@ class gate:
     @staticmethod
     def write(session, op, plan):
         assert plan["rest"]["loops"] and plan["at"] and bool(plan["undone"]) == (me() == "a"), plan
-        assert me() == "a" or plan["reach"] and plan["changed"]["one"] and plan["files"], plan
+        assert me() == "a" or plan["reach"] and plan["changed"]["one"] and plan["files"] and os.path.exists(plan["list"]), plan
         with world() as w:
             if w[me()]["plan"] != "opened " + op:
                 w[me()]["plan"] = op
@@ -395,6 +395,10 @@ class engine:
             if p and p["open"]:
                 event(w, me(), "closed")
             w[me()]["proc"] = None
+
+
+def account(rec):
+    return "what did not come"
 
 
 def tell(rec, kind, text):

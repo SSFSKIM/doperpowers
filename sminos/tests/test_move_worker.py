@@ -128,7 +128,7 @@ class Case:
         for m in "ab":
             self.at(m)
             os.makedirs(os.environ["SMINOS_HOME"])
-            W.write_far()
+            J.write_far()
         self.at("a")
         self.op = os.urandom(8).hex()
         J.create(self.op, J.SOURCE, session=S, thread="t", alias="worker", project="p", limit=0.5, asker=None,
@@ -158,6 +158,7 @@ class Case:
             for m in "ab":
                 self.at(m)
                 self.pids.update(W.duty(print))
+                W.strays(print)
             self.at("a")
             if time.time() - last > 0.05:
                 last = time.time()

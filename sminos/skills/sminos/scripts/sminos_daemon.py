@@ -1458,6 +1458,7 @@ def tick_all(quiet=False):
     bridge_duty()
     override_duty()
     spawn_duty()
+    move_duty()
     sminos.rotate_daemon_log()
     mark_tick()
 
@@ -2644,6 +2645,24 @@ def spawn_duty():
     sminos.sibling_module("sminos_agent_threads").duty()
 
 
+def move_starts():
+    """Each move of a session to or from this machine that has something to do now gets the process that carries it
+    (sminos_move_worker.duty). One listing where there is none; waits for nothing."""
+    try:
+        if not any(len(n) == 21 and n.endswith(".json") for n in os.listdir(os.path.join(sminos.root(), "moves"))):
+            return
+    except OSError:
+        return
+    sminos.sibling_module("sminos_move_worker").duty(sminos.daemon_log)
+
+
+def move_duty():
+    """move_starts, and what sminos still holds back for a move that is no more let go (sminos_move_worker.strays)."""
+    move_starts()
+    if os.path.isdir(os.path.join(sminos.root(), "moved")):
+        sminos.sibling_module("sminos_move_worker").strays(sminos.daemon_log)
+
+
 def sweep_tasks():
     """The Task Board's hourly duty (sminos_tasks.hourly): its due sendings resolved, its pairs bound, its old
     closed tasks pruned. Each problem it reports, and any exception, is a line in daemon.log; nothing else of the
@@ -3448,6 +3467,10 @@ def cmd_run(a):
     if now != before:
         sminos.daemon_log("daemon run (pid %d): descriptor limit raised from %s to %s" % (os.getpid(), before, now))
     code = own_code()
+    try:
+        sminos.sibling_module("sminos_move_journal").write_far()   # how another machine reaches this sminos by ssh
+    except OSError as e:
+        sminos.daemon_log("daemon run (pid %d): the way in for moved sessions could not be written: %s" % (os.getpid(), e))
     waiter = start_projection()
     if waiter is None:
         sheet_file(False)

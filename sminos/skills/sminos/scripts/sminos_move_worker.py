@@ -59,7 +59,6 @@ import fcntl
 import importlib.util
 import json
 import os
-import shlex
 import sys
 import threading
 import time
@@ -394,7 +393,8 @@ class Source(Worker):
         self.over("cargo.final", self.P.cargo.final, s, op, self.link)
         self.over("link.send", self.link.send, op, "home", J.files(op, "home"), tries=1)
         j.to("offered")
-        self.over("link.place", self.far, "place", {"plan": self.plan(), "launch": launch, "options": options})
+        self.over("link.place", self.far, "place", {"plan": self.plan(), "launch": launch, "options": options,
+                                                    "account": self.P.account(j.rec)})
         self.proof = self.await_proof()
         j.to("committed", check=self.fresh, proof=self.proof["proof"],
              owed={**j.rec["owed"], "peer": True, "asker": True, "hub": True})
@@ -722,6 +722,10 @@ class Destination(Worker):
             plan["changed"] = {c["task"]: changed for c in (plan["rest"].get("commands") or ()) if c.get("task")}
             plan["files"] = "What stayed on %s is read with `ssh %s` (`scp`, `rsync` likewise), while that machine is awake." % (
                 self.rec["peer"]["machine"], host)
+        if place.get("account"):
+            plan["list"] = J.files(self.op, "account.md")
+            with open(plan["list"], "w", encoding="utf-8") as f:
+                f.write(place["account"])
         return self.bring_up(plan, place["launch"], place["options"])
 
     def receive(self):
@@ -873,9 +877,17 @@ def start(op, fd):
         os.close(log10)
 
 
+_STARTED = set()   # the workers this process started, until they were waited for
+
+
 def duty(say=None):
     """`daemon run`'s look at the moves: each that has something to do now and no worker gets one. The pids started."""
     started = []
+    for pid in list(_STARTED):   # its own children: nothing else holds a handle on them
+        with contextlib.suppress(ChildProcessError):
+            if os.waitpid(pid, os.WNOHANG)[0] == 0:
+                continue
+        _STARTED.discard(pid)
     now = time.time()
     for rec in J.records():
         op = rec["op"]
@@ -898,7 +910,7 @@ def duty(say=None):
                 say("move %s: no worker could be started: %s" % (op, e))
         finally:
             os.close(fd)
-    strays(say)
+    _STARTED.update(started)
     return started
 
 
@@ -924,34 +936,6 @@ def strays(say=None):
         except (Exception, SystemExit) as e:  # noqa: BLE001 — looked at again at the next pass
             if say:
                 say("move: what is held back for %s could not be let go: %s" % (name[:8], words_of(e)))
-
-
-FAR = """#!/bin/sh
-# The way in for a session's move from another machine (sminos_move_link); written by `sminos daemon run`.
-%sexec %s %s "$@"
-"""
-
-
-def write_far():
-    """`$SMINOS_HOME/moves/far`: this process's interpreter, PATH and home for a shell opened by ssh."""
-    keep = {"SMINOS_HOME": J.home(), "PATH": os.environ.get("PATH") or os.defpath}
-    if os.environ.get("CLAUDE_CONFIG_DIR"):
-        keep["CLAUDE_CONFIG_DIR"] = os.environ["CLAUDE_CONFIG_DIR"]
-    text = FAR % ("".join("%s=%s\nexport %s\n" % (k, shlex.quote(v), k) for k, v in keep.items()),
-                  shlex.quote(sys.executable),
-                  shlex.quote(os.path.join(os.path.dirname(os.path.realpath(__file__)), "sminos_move_far.py")))
-    p = os.path.join(J.folder(), "far")
-    with contextlib.suppress(OSError):
-        with open(p, encoding="utf-8") as f:
-            if f.read() == text and os.access(p, os.X_OK):
-                return p
-    os.makedirs(J.folder(), mode=0o700, exist_ok=True)
-    tmp = p + ".tmp-%d" % os.getpid()
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.chmod(tmp, 0o700)
-    os.replace(tmp, p)
-    return p
 
 
 def main(argv):

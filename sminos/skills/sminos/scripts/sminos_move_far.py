@@ -57,7 +57,7 @@ def open_(req):
 
 
 def place(req):
-    J.say_word(req["op"], "place", {k: req.get(k) for k in ("plan", "launch", "options")})
+    J.say_word(req["op"], "place", {k: req.get(k) for k in ("plan", "launch", "options", "account")})
     J.nudge()
     return status(req)
 

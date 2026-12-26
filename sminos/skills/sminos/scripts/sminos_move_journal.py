@@ -47,6 +47,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -456,3 +457,33 @@ def forget(op):
     shutil.rmtree(path(op)[:-len(".json")], ignore_errors=True)
     with contextlib.suppress(FileNotFoundError):
         os.unlink(path(op, "lock"))
+
+
+# ------------------------------------------------------------ the way in
+
+FAR = """#!/bin/sh
+# The way in for a session's move from another machine (sminos_move_link); written by `sminos daemon run`.
+%sexec %s %s "$@"
+"""
+
+
+def write_far():
+    """`$SMINOS_HOME/moves/far`: this process's interpreter, PATH and home for a shell opened by ssh."""
+    keep = {"SMINOS_HOME": home(), "PATH": os.environ.get("PATH") or os.defpath}
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        keep["CLAUDE_CONFIG_DIR"] = os.environ["CLAUDE_CONFIG_DIR"]
+    text = FAR % ("".join("%s=%s\nexport %s\n" % (k, shlex.quote(v), k) for k, v in keep.items()),
+                  shlex.quote(sys.executable),
+                  shlex.quote(os.path.join(os.path.dirname(os.path.realpath(__file__)), "sminos_move_far.py")))
+    p = os.path.join(folder(), "far")
+    with contextlib.suppress(OSError):
+        with open(p, encoding="utf-8") as f:
+            if f.read() == text and os.access(p, os.X_OK):
+                return p
+    os.makedirs(folder(), mode=0o700, exist_ok=True)
+    tmp = p + ".tmp-%d" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(tmp, 0o700)
+    os.replace(tmp, p)
+    return p
