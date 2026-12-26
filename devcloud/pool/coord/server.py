@@ -10,6 +10,7 @@ import re
 import shutil
 import socket
 import tarfile
+import threading
 import time
 import traceback
 import urllib.parse
@@ -30,6 +31,7 @@ class Server(http.server.ThreadingHTTPServer):
         super().__init__(address, Handler)
         self.store, self.clouds = store, clouds
         self.next_tick = time.monotonic() + wire.REPORT_S
+        self.room, self.promised = threading.Lock(), 0       # for outputs on their way here
 
     def service_actions(self):
         if time.monotonic() >= self.next_tick:
@@ -180,7 +182,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if match[2] == "cancel":
                     return 200, store.cancel(job), {}
                 ticket = store.ticket(job, body["path"])
-                return (200, ticket, {}) if isinstance(ticket, dict) else (202, {"code": ticket or "keeping"}, {})
+                if isinstance(ticket, dict):
+                    return 200, ticket, {}
+                return 202, {"code": "keeping" if not ticket else "starting", "why": ticket}, {}
             if match := re.fullmatch(r"/v1/machines(?:/([^/]+))?", path):
                 return 200, store.machine(body, match[1]), {}
             if path == "/v1/backup":
@@ -197,11 +201,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         target = store.kept_path(number(query["job"]), number(query["attempt"]), query["path"])
         aside = target.with_name(target.name + ".part")
         until, tar, mode = float(query["until"]), int(query["tar"]), int(query["mode"], 8)
-        if shutil.disk_usage(store.kept).free - size < ROOM_GB * 1e9:
-            self.close_connection = True
-            fail(507, "no-room", "The coordinator has no room for it.")
-        target.parent.mkdir(exist_ok=True)
+        server = self.server
+        with server.room:
+            if shutil.disk_usage(store.kept).free - server.promised - size < ROOM_GB * 1e9:
+                self.close_connection = True
+                fail(507, "no-room", "The coordinator has no room for it.")
+            server.promised += size         # counted twice while its bytes arrive, which errs on the safe side
         try:
+            target.parent.mkdir(exist_ok=True)
             with aside.open("wb") as f:
                 left = size
                 while left and (piece := self.rfile.read(min(left, 1 << 20))):
@@ -218,6 +225,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise
         finally:
             aside.unlink(missing_ok=True)
+            with server.room:
+                server.promised -= size
         wire.sync_dir(target.parent)
         store.keep(machine, number(query["job"]), number(query["attempt"]), query["path"], until, size, f"{mode:o}", tar, token)
         return 200, {}, {}
@@ -229,7 +238,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "application/x-tar" if row["tar"] else "application/octet-stream")
                 self.send_header("Content-Length", str(os.fstat(source.fileno()).st_size))
-                self.send_header("X-Mode", row["mode"])
+                if not row["tar"]:
+                    self.send_header("X-Mode", row["mode"])
                 self.end_headers()
                 shutil.copyfileobj(source, self.wfile)
         except FileNotFoundError:
@@ -267,7 +277,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         previous = None
         with store.changed:
             while True:
-                view, data = store.log(job, start)
+                view, data, total = store.log(job, start)
                 state = view["state"]
                 news = state, view["reason"], view["machine"]
                 left = deadline - time.monotonic()
@@ -282,5 +292,5 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if view["machine"]:
             headers["X-Machine"] = view["machine"]
         if state in wire.FINAL:
-            headers["X-End"] = encode(view["end"])
+            headers["X-End"] = encode(view["end"] and dict(view["end"], log_bytes=total))
         return 200, data, headers

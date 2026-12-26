@@ -27,8 +27,8 @@ from . import CALL_S, Clock, No, NotKnown, PriceList, Seen, request, unix, words
 UBUNTU = dict(X86_64="ubuntu-2404-lts-amd64", ARM64="ubuntu-2404-lts-arm64")
 ARM = ("t2a", "c4a", "n4a", "a4x", "a4x-max")       # where a type doesn't name its architecture
 POWER = dict(PENDING="starting", PROVISIONING="starting", STAGING="starting", REPAIRING="starting", RUNNING="on",
-             PENDING_STOP="stopping", STOPPING="stopping", SUSPENDING="stopping", DEPROVISIONING="stopping",
-             STOPPED="off", TERMINATED="off", SUSPENDED="off")
+             PENDING_STOP="stopping", STOPPING="stopping", SUSPENDING="suspended", DEPROVISIONING="stopping",
+             STOPPED="off", TERMINATED="off", SUSPENDED="suspended")       # suspended is not off: what ran goes on when it is resumed
 MONTH_H = 730           # Google's month in its prices
 COMPUTE = "services/6F81-5844-456A"         # Compute Engine in the billing catalog
 SHARED = {"e2-micro": 0.25, "e2-small": 0.5, "e2-medium": 1}      # the processors a shared-core type is billed for

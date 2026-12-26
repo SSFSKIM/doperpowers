@@ -3,7 +3,10 @@
 A change is committed before the cloud hears of it, and a machine has at most one open. Whoever carries it out (clouds.py) works
 outside these transactions and tells what the cloud said. Two things follow. What isn't known stays open and is asked for again
 under the same name, so nothing is made twice. And a machine that is asked to go gets no grant from that commit on, so nothing
-with work is switched off."""
+with work is switched off.
+
+A machine's disk may hold what nobody else has: an end not told, an output still in its days. So it is deleted only on its runner's
+word (`consent`), which holds until the machine is on again; one that went down without it is started to give it."""
 
 import functools
 import hmac
@@ -26,7 +29,7 @@ CREATE TABLE IF NOT EXISTS due_accounts(account TEXT PRIMARY KEY, copied REAL);
 CREATE TABLE IF NOT EXISTS kept(job INTEGER, attempt INTEGER, path TEXT, until REAL, bytes INTEGER, mode TEXT, tar INTEGER,
  PRIMARY KEY(job, attempt, path));
 """
-COLUMNS = (("machines", "power", "JSON"), ("jobs", "reruns", "INTEGER DEFAULT 0"))
+COLUMNS = (("machines", "power", "JSON"), ("jobs", "reruns", "INTEGER DEFAULT 0"), ("jobs", "before", "JSON"))
 
 POOL, KIND, CHANGE = "devcloud-pool", "devcloud-kind", "devcloud-change"
 UP_S = {"create": 240, "start": 90}     # until a kind or a machine has shown its own
@@ -81,7 +84,7 @@ class Fleet:
     def _power(self, m, to=None, price=None, **fields):
         """Sets what is known of a machine's power, and its bill's next line where the price changes."""
         now, old = self.clock(), m["power"] or {}
-        new = {**old, **fields}
+        new = {"is": "on", "since": now, **old, **fields}
         if to and to != old.get("is"):
             new.update({"is": to, "since": now})
         if price:
@@ -145,11 +148,12 @@ class Fleet:
         """As a machine of the kind last reported them; until then as the profile has them."""
         row = self._one("SELECT facts FROM machines WHERE json_extract(config,'$.kind')=? AND "
                         "json_extract(config,'$.cloud.type')=? AND facts IS NOT NULL ORDER BY heard DESC", spec["name"], spec["type"])
-        if row and row["facts"]:
-            return row["facts"]
+        cards = [dict(index=i, gb=g["gb"], name=g.get("name", "")) for i, g in enumerate(spec.get("gpus") or [])]
+        if row and row["facts"]:        # a card that one machine failed to find is no lack of the kind
+            return dict(row["facts"], gpus=row["facts"]["gpus"] or cards)
         return dict(os="linux", arch=spec.get("arch", "x86_64"), cores=spec["cores"], gb=spec["gb"], disk_gb=spec.get("disk_gb") or 100,
                     reserve_gb=max(2, spec["gb"] / 16),
-                    gpus=[dict(index=i, gb=g["gb"], name=g.get("name", "")) for i, g in enumerate(spec.get("gpus") or [])])
+                    gpus=cards)
 
     # --- as the planner sees them -----------------------------------------------
 
@@ -202,7 +206,7 @@ class Fleet:
         for m in self._run("SELECT * FROM machines WHERE json_extract(power,'$.is') IN ('off','leaving')"):
             cfg, power = m["config"], m["power"]
             change = self._change(m["name"])
-            stays = power["is"] == "leaving" and change and not change["step"].get("sent")
+            stays = power["is"] == "leaving" and change and not change["step"].get("sent") and not change["step"].get("unheard")
             starts = power["is"] == "off" and not change and cfg["permissions"].get("start") and (
                 power.get("paused", 0) <= now) and cfg["cloud"]["account"] in self.accounts
             if cfg["state"] == "open" and m["facts"] and (stays or starts):
@@ -223,8 +227,12 @@ class Fleet:
         for option, jobs in grow(*seen, history, options, self.planner) if options else ():
             why = "for job" + "s" * (len(jobs) > 1) + " " + ", ".join(map(str, sorted(jobs)))
             with self._tx():
+                # Made outside the lock: the jobs may be gone since, or the machine, or the leave to make one.
                 if self._waiting():
                     return
+                if not any(self._row(j)["state"] == "queued" for j in jobs) or (option.what, option.name) not in {
+                        (o.what, o.name) for o in self._options(self.clock())}:
+                    continue
                 if option.what == "create":
                     self._create(option.name, why)
                 else:
@@ -276,23 +284,35 @@ class Fleet:
                 "SELECT c.* FROM changes c JOIN machines m ON m.name=c.machine WHERE c.state='open' AND c.next<=? AND "
                 "json_extract(m.config,'$.cloud.account')=? ORDER BY c.id", self.clock(), account))]
 
-    def sending(self, change):
-        """Committed before a request that can't be taken back. False: it is not wanted any more."""
+    def sending(self, change, place, there=None):
+        """Committed before a request that can't be taken back; `there`: how the cloud has just shown the machine. False: it isn't
+        wanted any more, or is not the request it was."""
         with self._tx():
             now = self._one("SELECT * FROM changes WHERE id=? AND state='open'", change["id"])
             if not now or self._waiting():
                 return False
-            m = self._machine(now["machine"])
-            if now["what"] in ("stop", "delete") and now["step"].get("was") == "on" and self._is(m) == "leaving":
-                if why := self._needed(m, self._holds(), self.clock()):       # since the runner's yes
+            m, step = self._machine(now["machine"]), now["step"]
+            if m["config"]["cloud"]["place"] != place:
+                return False
+            if now["what"] in ("stop", "delete") and not step.get("sent"):
+                why, back = None, step.get("was")
+                if not m["config"]["permissions"].get(now["what"]):
+                    why = f"the pool may not {now['what']} it any more"
+                elif back == "off" and there and there != "off":
+                    why, back = "somebody started it", "on"
+                elif back == "on" and (step.get("unheard") and m["heard"] and m["heard"] > now["made"]):
+                    why = "it reported after all"
+                elif back == "on" and not step.get("unheard"):
+                    why = self._needed(m, self._holds(), self.clock())           # since the runner's yes
+                if why:
                     self._over(now, "dropped", why)
-                    self._power(m, "on", idle=None)
+                    self._power(m, back, idle=None, **(dict(found=self.clock()) if back == "on" and step.get("was") == "off" else {}))
                     self._plan()
                     return False
             if not now["step"].get("sent"):
                 self._step(now, now["next"], now["error"], sent=self.clock())
                 if now["what"] in ("stop", "delete"):
-                    self._power(m, "stopping" if now["what"] == "stop" else "deleting")
+                    self._power(m, "stopping" if now["what"] == "stop" else "deleting", agreed=now["what"] == "delete")
             return True
 
     def answered(self, change, seen=None, price=None, refused=None, unclear=None):
@@ -335,7 +355,7 @@ class Fleet:
 
     def _leave_record(self, m):
         cfg = dict(m["config"], state="gone")
-        self._run("UPDATE machines SET config=?,waiting=0 WHERE name=?", encode(cfg), m["name"])
+        self._run("UPDATE machines SET config=?,waiting=0,workspaces='[]' WHERE name=?", encode(cfg), m["name"])
         self._power(self._machine(m["name"]), "gone")
 
     def look(self, account):
@@ -346,9 +366,9 @@ class Fleet:
                 power, what = m["power"] or {}, self._is(m)
                 heard = m["heard"] is not None and now - m["heard"] < wire.UNHEARD_S
                 change = self._change(m["name"])
-                if what == "gone" or what == "on" and heard or what == "starting" and not power.get("found"):
+                if what == "gone" or what == "on" and heard and m["config"]["cloud"].get("type") and power.get("made") or what == "starting" and not power.get("found"):
                     continue
-                every = AGAIN_S if change or what == "on" and not power.get("quiet") else 300
+                every = AGAIN_S if change or m["waiting"] or what == "on" and not power.get("quiet") else 300
                 if now - power.get("looked", 0) >= every - 1:
                     found.append((m["name"], m["config"]["cloud"]["name"], m["config"]["cloud"]["place"]))
             return found
@@ -367,14 +387,18 @@ class Fleet:
         down = seen is None or seen["power"] == "off"
         c = self._change(m["name"])
         # Twice the same word, a while apart, before anything unexpected is believed.
-        word = "gone" if seen is None else "off" if down else "on"
-        since = power["said_since"] if word == power.get("said") else now
+        word = "gone" if seen is None else seen["power"]
+        since = power.get("said_since", now) if word == power.get("said") else now
         sure = now - since >= AGAIN_S - 1
-        self._power(m, looked=now, said=word, said_since=since, quiet=not down and what == "on" and not heard)
+        self._power(m, looked=now, said=word, said_since=since, made=(seen or power).get("made"), quiet=not down and what == "on" and not heard)
         m = self._machine(m["name"])
         if seen and (seen["type"], seen["spot"]) != (m["config"]["cloud"].get("type"), m["config"]["cloud"].get("spot")):
             self._config(m, type=seen["type"], spot=seen["spot"])
             m = self._machine(m["name"])
+        if m["waiting"]:        # recovery: only a report, or the cloud's word that it is down, says what it did since the copy
+            if down and sure:
+                self._down_since_the_copy(m, seen)
+            return
         if what in ("stopping", "deleting"):
             if down and sure and (seen is None or what == "stopping"):
                 self._confirmed_down(m, "gone" if seen is None else "off")
@@ -392,12 +416,16 @@ class Fleet:
             if seen is None and sure:
                 self._confirmed_down(m, "gone")
             elif word == "on" and sure and not c:
-                self._power(m, "on", found=now, idle=None)       # somebody else started it
+                self._power(m, "on", found=now, idle=None, consent=None)       # somebody else started it
 
     def _over_again(self, m):
-        """A machine that was said to be deleted is there. It had agreed to go and got nothing since."""
-        self._power(m, "deleting", said=None)
-        self._begin(m["name"], "delete", "it is still there", step=dict(yes=True, was="on"))
+        """A machine that was said to be gone is there. If it had agreed to go it got nothing since; else it may have work."""
+        if (m["power"] or {}).get("agreed"):
+            self._power(m, "deleting", said=None)
+            self._begin(m["name"], "delete", "it is still there", step=dict(yes=True, was="on", sent=self.clock()))
+        else:
+            self._run("UPDATE machines SET config=? WHERE name=?", encode(dict(m["config"], state="open")), m["name"])
+            self._power(self._machine(m["name"]), "on", said=None, idle=None, found=self.clock())
 
     def _coming(self, m, c, seen, sure):
         """A machine the cloud has shown, that has not reported yet."""
@@ -407,11 +435,10 @@ class Fleet:
                 self._power(m, found=None, said=None)
                 self._step(c, error="it was gone again before it had come up")
         elif c["what"] == "create" and (seen["power"] == "off" and sure or now - c["made"] > late):
-            if m["waiting"]:
-                self._unwait(m)
             self._over(c, "failed", "it was taken away before it had come up" if seen["power"] == "off" else c["error"] or "it never reported")
             self._failed("kinds", m["config"]["kind"], self._one("SELECT error FROM changes WHERE id=?", c["id"])[0])
-            self._begin(m["name"], "delete", "it never came up", step=dict(yes=True, was="on"))
+            self._power(m, "leaving")          # nothing was ever granted there, and nothing is now
+            self._begin(m["name"], "delete", "it never came up", step=dict(yes=True, was="on", unheard=True))
         elif c["what"] == "start" and seen is None:
             if sure:
                 self._over(c, "failed", "it is not there any more")
@@ -420,26 +447,34 @@ class Fleet:
             if now - c["made"] <= late:
                 return self._step(c)                # the start had no effect, or it was taken away again
             self._over(c, "failed", "it was started and never reported")
-            self._power(m, "off" if seen["power"] == "off" else "on", idle=None)
+            goes = seen["power"] != "off" and m["config"]["permissions"].get("stop") and self._made_here(m)
+            self._power(m, "off" if seen["power"] == "off" else "leaving" if goes else "on", idle=None)
             self._failed("machines", m["name"], "it was started and never reported")
-            if seen["power"] != "off" and m["config"]["permissions"].get("stop") and self._made_here(m):
-                self._begin(m["name"], "stop", "it never came up", step=dict(yes=True, was="on"))
+            if goes:
+                self._begin(m["name"], "stop", "it never came up", step=dict(yes=True, was="on", unheard=True))
 
     def _made_here(self, m):
         return m["config"]["cloud"]["name"].startswith("dcp-")
 
     def _confirmed_down(self, m, to):
         """The cloud's word that the machine is off or gone: what ran there runs no more."""
-        if m["waiting"]:
-            self._unwait(m)
-        else:
-            for row in list(self._run(self.CURRENT + "WHERE " + self.ACTIVE + " AND a.machine=?", m["name"])):
-                self._again(row, f"{m['name']} went down")
+        if c := self._change(m["name"]):
+            self._over(c, "dropped", "it went down")
+        for row in list(self._run(self.CURRENT + "WHERE " + self.ACTIVE + " AND a.machine=?", m["name"])) if not m["waiting"] else ():
+            self._again(row, f"{m['name']} went down")
         self._run("DELETE FROM pending_admission WHERE machine=?", m["name"])
         if to == "gone":
             self._leave_record(m)
         else:
             self._power(m, to, idle=None)
+
+    def _down_since_the_copy(self, m, seen):
+        """In recovery: one that is off or gone can't report. One that was off in the copy, and was not started since, has nothing to."""
+        power = m["power"] or {}
+        untouched = self._is(m) == "off" and seen and seen["started"] and seen["started"] < power.get("copied", 0)
+        self._unwait(m, missing=not untouched)
+        if self._is(m) != "off" or not seen:
+            self._confirmed_down(m, "off" if seen else "gone")
 
     def _unwait(self, m, missing=True):
         """Recovery waits for no report of it any more. What it did since the copy, if anything, is then not known."""
@@ -456,7 +491,9 @@ class Fleet:
         elif s.get("once") or s.get("in") or row["reruns"] >= RERUNS:
             self._finish(row["id"], "lost", why + (" for the fourth time" if row["reruns"] >= RERUNS else "") + ".")
         else:
-            self._run("UPDATE jobs SET state='queued',reruns=reruns+1,reason=NULL,estimate=NULL WHERE id=?", row["id"])
+            # What it printed so far stays the beginning of its log, whose bytes a reader counts.
+            before = [*(row["before"] or []), [row["attempt"], self._size(row["id"], row["attempt"]), why]]
+            self._run("UPDATE jobs SET state='queued',reruns=reruns+1,reason=NULL,estimate=NULL,before=? WHERE id=?", encode(before), row["id"])
 
     # --- the listing: machines the record doesn't know -------------------------------
 
@@ -470,7 +507,7 @@ class Fleet:
                 if not m:
                     self._adopt(account, seen)
                 elif self._is(m) != "gone":
-                    continue
+                    self._found_elsewhere(m, seen)
                 elif self.clock() - m["power"]["since"] > LATE_LIST_S and not self._change(m["name"]):
                     self._config(m, place=seen["place"], spot=seen["spot"])
                     self._over_again(self._machine(m["name"]))
@@ -478,8 +515,20 @@ class Fleet:
                 self._account_recovered(account, {s["name"]: s for s in machines})
             self._plan()
 
-    def _forget_leaving(self):
-        """A yes of before the copy: the machine may have been started since, and be at work."""
+    def _found_elsewhere(self, m, seen):
+        """A create that went on to another place after the copy was made."""
+        c, at = self._change(m["name"]), [seen["place"], seen["spot"]]
+        if m["waiting"] and seen["place"] != m["config"]["cloud"]["place"]:
+            self._config(m, place=seen["place"], spot=seen["spot"])
+            if c and c["what"] == "create" and at in c["step"]["offers"]:
+                self._step(c, NEVER, at=c["step"]["offers"].index(at), asked=self.clock())
+                self._power(self._machine(m["name"]), found=self.clock(), made=seen["made"])
+
+    def _forget_leaving(self, copied):
+        """A yes of before the copy: the machine may have been started since, and be at work. And the outputs sent away then are not
+        in a copy of the record."""
+        for m in list(self._run("SELECT * FROM machines WHERE json_extract(config,'$.cloud') IS NOT NULL")):
+            self._power(m, consent=None, copied=copied)
         for c in list(self._run("SELECT * FROM changes WHERE state='open' AND what IN ('stop','delete')")):
             m = self._machine(c["machine"])
             self._over(c, "dropped", "the coordinator's record was restored")
@@ -494,20 +543,16 @@ class Fleet:
         self._run("UPDATE machines SET waiting=1 WHERE name=? AND EXISTS (SELECT 1 FROM due_accounts)", seen["name"])
 
     def _account_recovered(self, account, there):
-        """In recovery: one that is off can't report. One that was off in the copy, and was not started since, has nothing to."""
-        copied = self._one("SELECT copied FROM due_accounts WHERE account=?", account)[0]
         for m in list(self._run("SELECT * FROM machines WHERE waiting AND json_extract(config,'$.cloud.account')=?", account)):
             seen = there.get(m["name"])
             if seen and seen["power"] != "off":
                 continue
             if not self._made_here(m):
                 continue        # without a label, so the listing doesn't show it: `look` asks about it by name
-            if self._is(m) == "off" and seen and seen["started"] and seen["started"] < copied:
-                self._unwait(m, missing=False)
-            elif self._is(m) == "starting" and not seen:
+            if self._is(m) == "starting" and not seen:
                 self._unwait(m)             # asked for again under its name, once recovery is over
             else:
-                self._confirmed_down(m, "off" if seen else "gone")
+                self._down_since_the_copy(m, seen)
         self._run("DELETE FROM due_accounts WHERE account=?", account)
 
     # --- letting go -------------------------------------------------------------------
@@ -523,8 +568,14 @@ class Fleet:
             for dep in r["submission"].get("after") or []:
                 if dep.get("path") is not None and self._row(dep["job"])["machine"] == name and not self._kept(dep["job"], dep["path"]):
                     return "an output that is waited for"
+        for r in self._run("SELECT a.grant_body FROM attempts a JOIN jobs j ON j.id=a.job AND j.attempt=a.attempt WHERE "
+                           "j.state='granted' AND a.state IN ('granted','preparing')"):
+            if any(i.get("machine") == name for i in r["grant_body"].get("inputs") or []):
+                return "an output that a job is fetching"
         if load.get("people"):
             return "somebody is connected"
+        if any(g["use"] > .1 or g["used_gb"] - g["pool_gb"] > 1 for g in load.get("gpus") or []):
+            return "work from outside the pool on its GPU"
         if load.get("load_cores", load.get("busy_cores", 0) - load.get("pool_cores", 0)) > .5:
             return "work from outside the pool"
         return None
@@ -537,8 +588,12 @@ class Fleet:
             may, change = cfg["permissions"], self._change(m["name"])
             spec = (self._one("SELECT spec FROM kinds WHERE name=?", cfg.get("kind")) or {"spec": {}})["spec"]
             if what == "off" and may.get("delete") and not change and power.get("paused", 0) <= now:
-                if now - power["since"] >= (spec.get("delete_after") or DELETE_S) and now >= (power.get("kept_until") or 0):
-                    self._begin(m["name"], "delete", "unused", step=dict(yes=True, was="off"))
+                if now - power.get("worked", power["since"]) >= (spec.get("delete_after") or DELETE_S):
+                    if not self._disk_holds(m):
+                        self._begin(m["name"], "delete", "unused", step=dict(yes=True, was="off"))
+                    elif not power.get("consent") and may.get("start") and account_there(m, self.accounts):
+                        self._start(m, "to hand over what is on its disk before it is deleted")
+                        self._power(self._machine(m["name"]), handing=True)
                 continue
             if what == "leaving" and change and not change["step"].get("yes") and now - max(change["made"], power.get("busy", 0)) > ANSWER_S:
                 self._over(change, "dropped", "its runner did not answer")
@@ -548,13 +603,15 @@ class Fleet:
                 continue
             held = self._holds() if held is None else held
             if self._needed(m, held, now):
-                if power.get("idle"):
-                    self._power(m, idle=None)
+                if power.get("idle") or power.get("handing"):
+                    self._power(m, idle=None, handing=False)
                 continue
             if not power.get("idle"):
-                self._power(m, idle=now)
+                self._power(m, idle=now, **({} if power.get("handing") else dict(worked=now)))
                 continue
             price = power.get("price") or {}
+            if "stops" not in price:        # what its cloud bills for is not known yet
+                continue
             if not (m["facts"] or {}).get("leaves") or power.get("paused", 0) > now or now - power["idle"] < (spec.get("idle") or IDLE_S):
                 continue
             if price.get("hourly") and (now - power.get("made", now)) % 3600 < 3600 - HOUR_END_S:
@@ -562,6 +619,14 @@ class Fleet:
             how = "delete" if may.get("delete") and price.get("stops") is False else "stop" if may.get("stop") else None
             if how and (how == "delete" or price.get("stops") is not False):
                 self._ask_to_go(m, how, "idle")
+
+    def _disk_holds(self, m):
+        """Why a machine that is off can't be deleted yet, or None."""
+        consent = (m["power"] or {}).get("consent")
+        if not consent:
+            return "it went down without handing over what is on its disk"
+        if (consent["kept_until"] or 0) > self.clock():
+            return "outputs that are still in their days are only on its disk"
 
     def _ask_to_go(self, m, how, why, by=None):
         self._begin(m["name"], how, why, by, dict(was="on"), at=NEVER)
@@ -575,7 +640,7 @@ class Fleet:
         if not change or not said or said.get("change") != change["id"] or change["step"].get("yes") or self._is(m) != "leaving":
             return
         if said["ok"]:
-            self._power(m, kept_until=said.get("kept_until"))
+            self._power(m, consent=dict(kept_until=said.get("kept_until")))
             self._step(change, yes=True)
         else:
             self._over(change, "dropped", str(said.get("why") or "")[:300])
@@ -589,22 +654,29 @@ class Fleet:
     def _arrived(self, m):
         """A machine reports. Whatever was thought of its power, it is on."""
         power, what, now = m["power"] or {}, self._is(m), self.clock()
-        if what == "starting":
-            if change := self._change(m["name"]):
+        change = self._change(m["name"])
+        if change and change["step"].get("unheard") and not change["step"].get("sent"):
+            self._over(change, "dropped", "it reported after all")
+            self._power(m, "on", idle=None)
+        elif what == "starting":
+            if change:
                 self._over(change)
-            self._power(m, "on", found=power.get("found") or now, fails=0, paused=0, error="", idle=None, said=None)
+            self._power(m, "on", found=power.get("found") or now, consent=None, made=power.get("made") or change and change["made"] or now, fails=0, paused=0, error="", idle=None, said=None)
             self._run("UPDATE kinds SET fails=0,paused=0,error='' WHERE name=?", m["config"].get("kind"))
         elif what == "off":
-            self._power(m, "on", found=now, idle=None, said=None)
-            if change := self._change(m["name"]):
+            self._power(m, "on", found=now, idle=None, said=None, consent=None)
+            if change:
                 self._over(change, "dropped", "somebody else started it")
-        elif not power and m["config"].get("cloud"):
-            self._power(m, "on", found=now)
+        elif what == "gone" and not power.get("agreed") and m["config"].get("cloud"):
+            self._over_again(m)
+        elif not power.get("found") and m["config"].get("cloud"):
+            self._power(m, "on", found=now, made=power.get("made") or now)
         elif power.get("said") not in (None, "on") and what in ("on", "leaving"):
             self._power(m, said=None)
-        if not m["config"].get("ssh") and m["config"].get("cloud") and (serve := (m["facts"] or {}).get("serve")):
+        if m["config"].get("cloud") and (not m["config"].get("ssh") or self._made_here(m)) and (serve := (m["facts"] or {}).get("serve")):
             address = serve.split("//")[-1].rpartition(":")[0]
-            self._run("UPDATE machines SET config=json_set(config,'$.ssh',?) WHERE name=?", f"dev@{address}", m["name"])
+            if m["config"].get("ssh") != f"dev@{address}":
+                self._run("UPDATE machines SET config=json_set(config,'$.ssh',?) WHERE name=?", f"dev@{address}", m["name"])
 
     def trouble(self, machine, text, token=None):
         """What a new machine says went wrong while it set itself up."""
@@ -640,11 +712,13 @@ class Fleet:
                     if not m["config"]["permissions"].get(how):
                         fail(409, "permission", f"The pool may not {how} {name}.")
                     if self._is(m) == "off" and how == "delete" and not self._change(name):
+                        if (why := self._disk_holds(m)) and not body.get("force"):
+                            fail(409, "holds", f"{name} stays: {why}. To delete it with that: devcloud down {name} --delete --force")
                         self._begin(name, "delete", "asked for", by, dict(yes=True, was="off"))
                     elif self._is(m) != "on" or self._change(name):
                         fail(409, "power", f"{name} is {self._is(m)}.")
                     elif why := self._needed(m, self._holds(), self.clock()):
-                        fail(409, "machine-in-use", f"{name} is in use: {why}.")
+                        fail(409, "in-use", f"{name} is in use: {why}.")
                     else:
                         self._ask_to_go(m, how, "asked for", by)
             self._plan()
@@ -656,6 +730,11 @@ class Fleet:
         with self._tx(False):
             row = self._one("SELECT spec FROM kinds WHERE name=?", kind)
             return row and row["spec"]
+
+    def machines_of(self, accounts):
+        with self._tx(False):
+            return [m["name"] for m in self._run("SELECT * FROM machines") if (m["config"].get("cloud") or {}).get("account") in accounts
+                    and self._is(m) != "gone" and m["config"]["state"] != "gone"]
 
     def runner_token(self, machine):
         with self._tx(False):
@@ -692,7 +771,8 @@ class Fleet:
 
     def _kept(self, job, path):
         row = self._row(job)
-        return self._one("SELECT * FROM kept WHERE job=? AND attempt=? AND path=? AND until>?", row["id"], row["attempt"], path, self.clock())
+        there = self._one("SELECT * FROM kept WHERE job=? AND attempt=? AND path=? AND until>?", row["id"], row["attempt"], path, self.clock())
+        return there if there and self.kept_path(row["id"], row["attempt"], path).exists() else None       # a restored record has no files
 
     def keep(self, machine, job, attempt, path, until, size, mode, tar, token=None):
         """An output's bytes are on this disk."""
@@ -720,6 +800,10 @@ class Fleet:
             old = [tuple(r) for r in self._run("SELECT job,attempt,path FROM kept WHERE until<=?", self.clock())]
             self._run("DELETE FROM kept WHERE until<=?", self.clock())
         return old
+
+
+def account_there(m, accounts):
+    return m["config"]["cloud"]["account"] in accounts
 
 
 def encode(value):

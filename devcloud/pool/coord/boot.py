@@ -24,8 +24,8 @@ def join_key(secret):
     return ask("/tailnet/-/keys", json.dumps(asked).encode(), Authorization=f"Bearer {token}", **{"Content-Type": "application/json"})["key"]
 
 
-def script(name, url, token, ssh_keys, spec, key):
-    config = json.dumps({"coordinator": url, "name": name, "token": token, "self_stop": 3600})
+def script(name, url, token, ssh_keys, spec, key, self_stop=True):
+    config = json.dumps({"coordinator": url, "name": name, "token": token, **({"self_stop": 3600} if self_stop else {})})
     q = shlex.quote
     return f"""#!/bin/bash
 # Made by the devcloud pool: {name}. Runs once.

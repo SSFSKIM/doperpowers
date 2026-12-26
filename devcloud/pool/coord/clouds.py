@@ -11,7 +11,7 @@ import traceback
 from .. import wire
 from . import boot
 from .cloud import No, open_account
-from .fleet import CHANGE, KIND, POOL
+from .fleet import CHANGE, KIND, POOL, fail
 
 STEP_S = 5
 LIST_S = 60
@@ -41,6 +41,9 @@ class Clouds:
         for kind in body["kinds"]:
             if kind["account"] not in names:
                 raise ValueError(f"kind {kind['name']} names the account {kind['account']}, which isn't there")
+        if left := self.store.machines_of(set(self.open_accounts) - set(names)):
+            fail(409, "account-in-use", f"{', '.join(left)} would be left running with nobody to switch them off: keep their account in the "
+                                        "profile until they are gone (devcloud down <machine> --delete).")
         for a in body["accounts"]:
             self.open(a["provider"], a["secret"], a.get("vars") or {}, self.store.path / "clouds" / a["name"])
         wire.write_durably(self.path, {k: body[k] for k in ("ssh_keys", "tailnet", "accounts")})
@@ -93,24 +96,25 @@ class Clouds:
                 there = cloud.get(name, c["place"])
                 if there and name.startswith("dcp-") and there.labels.get(POOL) != self.store.pool:
                     return self.store.answered(change, refused="the machine of that name is not this pool's")
-                if not self.store.sending(change):
+                if not self.store.sending(change, c["place"], there and there.power):
                     return
                 if there:
                     getattr(cloud, what)(name, c["place"])
                 return self.store.answered(change)
-            if not self.store.sending(change):
+            if not self.store.sending(change, c["place"]):
                 return
             made_here = name.startswith("dcp-")
             join = {"devcloud-join": self.join_key(self.profile.get("tailnet"))} if made_here else None
             if what == "start":
-                cloud.start(name, c["place"], join)
+                cloud.start(name, c["place"], join if cloud.METADATA else None)
                 return self.store.answered(change)
             place, spot = change["step"]["offers"][change["step"]["at"]]
             spec = self.store.spec(c["kind"])
             if not spec:
                 return self.store.answered(change, refused="the profile no longer has this kind")
             labels = {POOL: self.store.pool, "devcloud-role": "worker", KIND: c["kind"], CHANGE: str(change["id"])}
-            script = boot.script(name, self.store.url, self.store.runner_token(m["name"]), self.profile.get("ssh_keys") or [], spec, join["devcloud-join"])
+            script = boot.script(name, self.store.url, self.store.runner_token(m["name"]), self.profile.get("ssh_keys") or [], spec, join["devcloud-join"],
+                                 self_stop=cloud.STOPS)      # where a stopped machine costs the same, one that is off is only out of reach
             seen = cloud.create(name, place, spec["type"], spot, spec.get("disk_gb"), spec.get("image"), labels, script, join)
             self.store.answered(change, dataclasses.asdict(seen))
         except No as error:

@@ -542,7 +542,7 @@ class TestPlacementAndRecovery(Pool):
         self.assertTrue(self.report(e)["gaps"])
         self.store.append("one", j, 1, 0, b"done")
         self.assertEqual(self.report(e)["acked"], [[j, 1]])
-        view, log = self.store.log(j, 0)
+        view, log, _ = self.store.log(j, 0)
         self.assertEqual((view["state"], view["attempt"], view["end"], log), ("lost", 1, e["end"], b"done"))
 
     def test_invalid_submission_cannot_poison_later_reports(self):

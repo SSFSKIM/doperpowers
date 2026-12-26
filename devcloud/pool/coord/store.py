@@ -160,6 +160,7 @@ def check_report(body):
                 figures(a["use"], key)
 
 
+LOG_PIECE = 1 << 20
 AWAY = ("out", "gone")       # a machine that is taken out for a time, and one that is not there any more
 
 
@@ -541,10 +542,11 @@ class Store(fleet.Fleet):
             busy = self._one(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", m["name"])
             self._run("UPDATE machines SET waiting=?,heard=NULL WHERE name=?",
                       m["waiting"] or m["config"]["state"] not in AWAY or bool(busy), m["name"])
-        for a in {m["config"]["cloud"]["account"] for m in self._run("SELECT config FROM machines") if m["config"].get("cloud")} | {
+        for a in {m["config"]["cloud"]["account"] for m in self._run("SELECT config FROM machines") if m["config"].get("cloud") and (
+                m["config"]["state"] != "gone")} | {
                 k["spec"]["account"] for k in self._run("SELECT spec FROM kinds")}:
             self._run("INSERT OR IGNORE INTO due_accounts VALUES(?,?)", a, meta["copied"])
-        self._forget_leaving()
+        self._forget_leaving(meta["copied"])
         # Wait for imports before ending even a queued job: the old writer may already have granted it.
         known = {}
         for r in list(self._run(_CURRENT + "WHERE " + _LIVE)):
@@ -762,6 +764,8 @@ class Store(fleet.Fleet):
                 seen.add((job, n))
                 a = self._attempt(machine, job, n)
                 if not a:
+                    if item["state"] == "refused" and not item.get("grant"):     # of a grant this record never made
+                        reply["acked"].append([job, n])
                     continue
                 size = self._size(job, n)
                 if size < (a["end"] or item).get("log_bytes", 0):
@@ -788,7 +792,7 @@ class Store(fleet.Fleet):
                 if (w["job"], w["attempt"]) == (row["id"], row["attempt"]):
                     return w["id"]
 
-    def _ticket(self, row, path):
+    def _ticket(self, row, path, start=True):
         job, n, machine = row["id"], row["attempt"], row["machine"]
         expires = int(self.clock()) + 600
         self._run("INSERT OR REPLACE INTO keeps VALUES(?,?,?)", job, path, expires)
@@ -810,6 +814,11 @@ class Store(fleet.Fleet):
             if self._is(m) == "off":
                 if not m["config"]["permissions"].get("start") or m["config"]["cloud"]["account"] not in self.accounts:
                     fail(410, "gone", f"{path} is on {machine}, which is switched off and which the pool may not start.")
+                if not start:
+                    return f"{machine} is switched off and has {path}; it is not started for background work"
+                paused = (m["power"] or {}).get("paused", 0)
+                if paused > self.clock():
+                    return f"{machine} has {path} and could not be started: {m['power'].get('error', '')[:200]}. It is tried again"
                 if not self._waiting():
                     self._start(m, f"for {path} of job {job}")
             return "starting"
@@ -845,9 +854,10 @@ class Store(fleet.Fleet):
             elif prev["state"] != "finished" or prev["end"]["exit"] != 0:
                 fail(410, "gone", f"Job {prev['id']} did not succeed.")
             if dep.get("path") is not None:
-                ticket = self._ticket(prev, dep["path"])
+                ticket = self._ticket(prev, dep["path"], start=not s.get("background"))
                 if not isinstance(ticket, dict):
-                    text = f"Starting {prev['machine']}, which has {dep['path']}." if ticket else f"Keeping {dep['path']}."
+                    text = (f"Keeping {dep['path']}." if not ticket else ticket + "." if ticket != "starting" else
+                            f"Starting {prev['machine']}, which has {dep['path']}.")
                     waiting = waiting or reason("input", text, prev["machine"], [prev["id"]])
                     continue
                 j.inputs.append(dict(machine=ticket["machine"], job=prev["id"], path=dep["path"]))
@@ -1072,12 +1082,26 @@ class Store(fleet.Fleet):
             return {"at": size + len(data)}
 
     def log(self, job, start):
+        """(the job, its bytes from `start` on, how many there are in all): what earlier attempts printed before their machine went down comes first."""
         with self._tx(False):
+            row = self._row(job)
             view = self._job(job)
-            try:
-                with open(self.logs / f"{view['id']}-{view['attempt']}", "rb") as f:
-                    f.seek(start)
-                    data = f.read(1024 * 1024)
-            except FileNotFoundError:
-                data = b""
-            return view, data
+            parts = []
+            for n, size, why in row["before"] or []:
+                parts += [(n, size), f"\n[devcloud: {why}; the job runs again]\n".encode()]
+            if row["state"] != "queued":
+                parts.append((view["attempt"], None))
+            data, total = b"", 0
+            for part in parts:
+                if isinstance(part, tuple):
+                    size = self._size(view["id"], part[0]) if part[1] is None else part[1]
+                    if start < total + size and len(data) < LOG_PIECE:
+                        with open(self.logs / f"{view['id']}-{part[0]}", "rb") as f:
+                            f.seek(max(0, start - total))
+                            data += f.read(min(LOG_PIECE - len(data), total + size - max(start, total)))
+                else:
+                    size = len(part)
+                    if len(data) < LOG_PIECE and (data or start < total + size) and start + len(data) == max(start, total):
+                        data += part[max(0, start - total):]
+                total += size
+            return view, data, total

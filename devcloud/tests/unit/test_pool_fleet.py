@@ -21,7 +21,7 @@ UP = dict(os="linux", arch="arm64", cores=8, gb=16, reserve_gb=2, disk_gb=100, s
 
 
 class Cloud:
-    STOPS, BILLED_HOURLY = True, False
+    STOPS, BILLED_HOURLY, METADATA = True, False, True
 
     def __init__(self, clock):
         self.clock, self.machines, self.asked, self.no = clock, {}, [], set()
@@ -236,6 +236,110 @@ class Life(Fleet):
         self.go(900)
         self.assertEqual(self.wait(name)["leave"]["how"], "delete")
 
+    def off_with_consent(self, kept_until=None):
+        name, g = self.brought_up()
+        self.go(10, ended(g))
+        self.go(620)
+        leave = self.wait(name)["leave"]
+        self.go(5, leaving=dict(change=leave["change"], ok=True, kept_until=kept_until))
+        self.go(40)
+        self.assertEqual(self.machine()["power"]["is"], "off")
+        return name, g
+
+    def test_a_disk_nobody_has_answered_for_is_started_and_not_deleted(self):
+        name, g = self.brought_up()
+        self.go(10, ended(g))
+        self.cloud.machines[name].power = "off"         # taken away, or switched off by itself: no yes of its runner
+        self.go(80, up=False)
+        with self.assertRaisesRegex(wire.WireError, "without handing over"):
+            self.store.by_hand("down", name, dict(how="delete"))
+        self.go(7300, up=False)
+        self.assertIn(("start", name), self.cloud.asked)
+        self.assertNotIn(("delete", name), self.cloud.asked)
+
+    def test_outputs_in_their_days_keep_a_disk_also_from_a_person(self):
+        name, _ = self.off_with_consent(self.now + 100_000)
+        with self.assertRaisesRegex(wire.WireError, "in their days"):
+            self.store.by_hand("down", name, dict(how="delete"))
+        self.store.by_hand("down", name, dict(how="delete", force=True))
+        self.go(40)
+        self.assertEqual(self.cloud.machines, {})
+
+    def test_one_that_somebody_started_is_not_deleted_on_an_old_yes(self):
+        name, _ = self.off_with_consent()
+        self.store.by_hand("down", name, dict(how="delete"))
+        self.cloud.machines[name].power = "on"
+        self.go(20, up=False)
+        self.assertEqual((self.machine()["power"]["is"], list(self.cloud.machines)), ("on", [name]))
+
+    def test_a_start_that_reports_after_all_is_not_stopped(self):
+        name, _ = self.off_with_consent()
+        self.store.by_hand("up", name, {})
+        while self.machine()["power"]["is"] != "leaving":       # given up: a stop is due
+            self.go(5, up=False)
+        self.report(machine=name, facts=UP, incarnation="boot2/store")
+        job = self.submit(needs=dict(cores=8, gb=8), on=None)
+        self.go(30, incarnation="boot2/store")
+        self.assertEqual((self.states(job), self.cloud.machines[name].power), (["granted"], "on"))
+
+    def test_a_leave_that_was_taken_back(self):
+        name, g = self.brought_up()
+        self.go(10, ended(g))
+        self.go(620)
+        leave = self.wait(name)["leave"]
+        self.store.machine(dict(permissions=dict(start=True, stop=False, delete=False)), name)
+        self.go(30, leaving=dict(change=leave["change"], ok=True))
+        self.assertEqual((self.machine()["power"]["is"], self.cloud.machines[name].power), ("on", "on"))
+
+    def test_a_hand_added_machine_with_a_cloud(self):
+        self.cloud.machines["theirs"] = Seen("theirs", "here", "on", {}, 5, 5, False, "t", None)
+        token = self.store.machine(dict(name="mine", projects="all", cloud=dict(account="a", place="here", name="theirs"),
+                                        permissions=dict(start=True, stop=True, delete=False)))["token"]
+        self.go(20, up=False)                            # its runner has not come yet
+        self.assertTrue(token)
+        for _ in range(200):
+            self.now += 5
+            self.report(machine="mine", facts=UP)
+            self.clouds.step("a")
+            self.store.shape()
+        mine = next(m for m in self.store.machines() if m["name"] == "mine")
+        self.assertEqual((mine["power"]["price"]["on"], mine["power"]["is"], self.wait("mine")["leave"]["how"]), (1.5, "leaving", "stop"))
+        with self.assertRaisesRegex(wire.WireError, "nobody to switch them off"):
+            self.clouds.set(dict(ssh_keys=[], tailnet="", accounts=[], kinds=[]))
+
+    def test_a_card_in_use_from_outside(self):
+        name, g = self.brought_up()
+        facts = UP | dict(gpus=[dict(index=0, gb=24, name="")])
+        load = dict(open=True, why="", busy_cores=0, pool_cores=0, free_gb=12, disk_free_gb=80, people=0,
+                    gpus=[dict(index=0, use=.9, used_gb=18, pool_gb=0)])
+        self.go(10, ended(g), facts=facts, now=load)
+        self.go(900, facts=facts, now=load)
+        self.assertEqual(self.machine()["power"]["is"], "on")
+
+    def test_a_job_cancelled_while_a_machine_was_being_thought_of(self):
+        job = self.submit(needs=dict(cores=8, gb=8), on=None)
+        planned = self.store.planned
+        self.store.cancel(job)
+        self.store.planned = planned
+        self.store.shape()
+        self.assertEqual([m["name"] for m in self.store.machines()], ["one"])
+
+    def test_the_log_of_a_job_that_ran_twice_is_one(self):
+        name, g = self.brought_up()
+        self.go(5, attempt(g))
+        self.store.append(name, g["job"], 1, 0, b"first\n")
+        self.cloud.machines[name].power = "off"
+        self.go(70, up=False)
+        whole = self.store.log(g["job"], 0)[1]
+        self.assertRegex(whole, rb"^first\n\n\[devcloud: .* went down; the job runs again\]\n$")
+        self.go(80, incarnation="boot2/store")
+        [h] = self.wait(name, "boot2/store")["grants"]
+        self.report(attempt(h), machine=name, facts=UP, incarnation="boot2/store")
+        self.store.append(name, h["job"], 2, 0, b"second\n")
+        for start in range(len(whole) + 8):
+            _, data, total = self.store.log(g["job"], start)
+            self.assertEqual((data, total), ((whole + b"second\n")[start:], len(whole) + 7))
+
     def test_by_hand(self):
         m = self.store.by_hand("kind", "big", dict(by="me"))
         self.assertEqual(m["power"]["is"], "starting")
@@ -281,6 +385,47 @@ class Restored(Fleet):
         self.assertEqual(self.store.authenticate(token, "runner"), name)
         self.report(attempt(g), machine=name, facts=UP)
         self.assertEqual((self.store.top()["recover"], self.states(g["job"])), (None, ["running"]))
+
+    def test_a_start_of_the_copy_is_not_given_up_before_its_machine_has_reported(self):
+        job = self.submit(needs=dict(cores=8, gb=8), on=None)
+        self.go(20)
+        copy = self.store.backup()
+        self.go(60)
+        name = self.machine()["name"]
+        [g] = self.wait(name)["grants"]
+        self.now += 2000
+        self.restore(copy)
+        for _ in range(5):
+            self.now += 20
+            self.clouds.step("a")
+            self.store.shape()
+        self.assertEqual((list(self.cloud.machines), self.store.top()["recover"]), ([name], {"waiting_for": [name]}))
+        self.report(attempt(g), machine=name, facts=UP)
+        self.assertEqual(self.states(job), ["running"])
+
+    def test_a_create_that_went_on_to_another_place(self):
+        self.submit(needs=dict(cores=8, gb=8), on=None)
+        self.cloud.no = {("here", True)}
+        self.store.shape()
+        copy = self.store.backup()
+        self.go(20)
+        self.restore(copy)
+        self.clouds.step("a")
+        self.assertEqual(self.machine()["cloud"]["place"], "there")
+
+    def test_a_stopped_machine_added_by_hand_does_not_hold_up_recovery(self):
+        self.cloud.machines["theirs"] = Seen("theirs", "here", "off", {}, 5, 5, False, "t", None)
+        self.store.machine(dict(name="mine", projects="all", cloud=dict(account="a", place="here", name="theirs")))
+        self.go(40, up=False)
+        self.restore(self.store.backup())
+        for _ in range(5):
+            self.now += 20
+            self.clouds.step("a")
+        self.assertIsNone(self.store.top()["recover"])
+
+    def test_a_refusal_of_a_grant_the_record_never_made_is_acknowledged(self):
+        answer = self.report(dict(job=77, attempt=1, state="refused", why="stopped", log_bytes=0), machine="one")
+        self.assertEqual(answer["acked"], [[77, 1]])
 
     def test_nothing_is_stopped_on_a_yes_from_before_the_copy(self):
         name, g = self.brought_up()
@@ -352,12 +497,18 @@ class Outputs(Fleet):
         self.assertEqual(self.ask("GET", parts.path, **{"X-Ticket": "1.2"})[0], 403)
         self.assertEqual(self.ask("GET", parts.path.replace("a%20b", "..%2F..%2Frecord.sqlite"), **{"X-Ticket": ticket["ticket"]})[0], 403)
         # a consumer takes it from there too, so it waits for no machine but its own
+        self.store.kept_path(g["job"], 1, "build/a b").rename(self.root / "aside")       # as after a restore
+        self.assertEqual(self.store.ticket(g["job"], "build/a b"), "starting")
+        (self.root / "aside").rename(self.store.kept_path(g["job"], 1, "build/a b"))
         later = self.submit(after=[dict(job=g["job"], path="build/a b")], needs=dict(cores=1, gb=1), on=None)
         self.assertNotEqual(self.store.job(later)["reason"]["kind"], "input")
 
     def test_one_that_only_the_stopped_machine_has_starts_it(self):
         name, g, token, end = self.sent()
         self.off(name, end)
+        idle = self.submit(after=[dict(job=g["job"], path="tree")], needs=dict(cores=1, gb=1), on=None, background=True)
+        self.assertIn("not started for background work", self.store.job(idle)["reason"]["text"])
+        self.assertEqual(self.machine()["power"]["is"], "off")
         self.assertEqual(self.store.ticket(g["job"], "tree"), "starting")
         self.go(80, end, incarnation="boot2/store")
         self.assertEqual(self.store.ticket(g["job"], "tree")["machine"], name)

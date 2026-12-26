@@ -389,6 +389,14 @@ class Store(unittest.TestCase):
             self.assertTrue(self.ask(r, 2, "delete")["ok"])
         self.assertEqual(self.paths(), ["large"])
 
+    def test_a_pipe_among_the_outputs_does_not_hold_it_up(self):
+        r = self.runner()
+        a = self.ended(r, 1, "x")
+        os.mkfifo(a.at / "out/pipe")
+        a.outputs.append("pipe")
+        self.assertTrue(self.ask(r)["ok"])
+        self.assertEqual(self.paths(), ["x"])
+
     def test_an_output_that_does_not_get_there(self):
         r = self.runner()
         self.ended(r, 1, "x")

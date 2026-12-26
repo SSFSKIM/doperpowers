@@ -108,7 +108,7 @@ class Leaving:
         lacking_since, left = None, {}
         if asked["how"] == "stop":        # or the next boot finds files that may not be whole, and empties the workspace
             for w in list(self.runner.spaces.all.values()):
-                if w.holder is None and w.state.get("unsynced") and w.state["job"] is not None:
+                if w.holder is None and w.state.get("unsynced") == machine.boot_id() and w.state["job"] is not None:
                     w.settle(w.state["job"], w.state["attempt"])
         while True:
             people = machine.people()
@@ -178,6 +178,8 @@ class Leaving:
         """Brings an output to the coordinator's disk: None, or why not."""
         r, generation, failing = self.runner, self.runner.generation, None
         while at := outputs.held(r.attempts_at, a.key, path):       # one that is not is no loss: nobody could have it from here
+            if not at.is_file() and not at.is_dir():                # nor a pipe or a socket, which would never end
+                break
             try:
                 tar, mode, length, pieces = outputs.packed(at)
                 if asked["how"] == "stop" and length > LARGE:

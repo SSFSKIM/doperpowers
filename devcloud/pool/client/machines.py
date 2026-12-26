@@ -11,7 +11,7 @@ import tomllib
 
 from .. import wire
 from .backup import place
-from .common import REFUSED, ClientError, clock, seconds, session, span
+from .common import NO_STATUS, REFUSED, ClientError, clock, seconds, session, span
 from .run import say
 from .show import dump
 
@@ -69,10 +69,11 @@ def profile(link, args):
 def up(link, args):
     if bool(args.machine) == bool(args.kind):
         raise ClientError(REFUSED, "name a machine that is switched off, or --kind for a new one")
+    until = args.wait and seconds(args.wait)        # before anything is asked for
     path = f"/v1/machines/{args.machine}/up" if args.machine else f"/v1/kinds/{args.kind}/up"
     machine = link.call("POST", path, {"by": session()})
     if args.wait:
-        machine = _until_up(link, machine["name"], time.monotonic() + seconds(args.wait))
+        machine = _until_up(link, machine["name"], time.monotonic() + until)
     if args.json:
         return dump(machine)
     there = args.wait and machine.get("ssh")
@@ -88,14 +89,14 @@ def _until_up(link, name, until):
             return machine
         change = next((c for c in reversed(pool.get("changes") or []) if c["machine"] == name), {})
         if machine.get("state") == "gone" or change.get("state") == "failed":
-            raise ClientError(REFUSED, f"{name} did not come up: {change.get('error') or 'no reason is known'}")
+            raise ClientError(NO_STATUS, f"{name} did not come up: {change.get('error') or 'no reason is known'}")
         if time.monotonic() > until:
-            raise ClientError(REFUSED, f"{name} is not up yet; it goes on starting. Look with: devcloud top")
+            raise ClientError(NO_STATUS, f"{name} is not up yet; it goes on starting. Look with: devcloud top")
         time.sleep(3)
 
 
 def down(link, args):
-    link.call("POST", f"/v1/machines/{args.machine}/down", {"how": "delete" if args.delete else "stop", "by": session()})
+    link.call("POST", f"/v1/machines/{args.machine}/down", {"how": "delete" if args.delete else "stop", "force": args.force, "by": session()})
     print(f"{args.machine} is {'deleted' if args.delete else 'switched off'} as soon as its runner agrees; see it go with: devcloud top")
 
 

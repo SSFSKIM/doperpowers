@@ -69,7 +69,7 @@ class World:
 
 
 class Cloud:
-    STOPS, BILLED_HOURLY = True, False
+    STOPS, BILLED_HOURLY, METADATA = True, False, True
 
     def __init__(self, world, full=.15):
         self.w, self.full, self.lies, self.pending = world, full, {}, defaultdict(int)     # requests that will still have their effect
@@ -379,7 +379,7 @@ def play(seed, jobs=40, calm=False, restore=False):
         else:
             raise AssertionError(f"jobs that never end: {[(j['id'], j['state'], j['reason']) for j in p.store.top()['jobs']]}")
         p.w.advance(0)
-        for _ in range(6000):
+        for _ in range(9000):
             p.step()
             if not p.w.machines:
                 break

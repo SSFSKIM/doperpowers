@@ -63,7 +63,7 @@ def _program():
     return os.environ.get("DEVCLOUD_BIN") or str(pathlib.Path(__file__).resolve().parents[2] / "bin/devcloud")
 
 
-def install(what="backup", run=subprocess.run):
+def install(what="backup", file=None, run=subprocess.run):
     if sys.platform != "darwin":
         raise ClientError(REFUSED, f"--install writes a launchd agent, for a Mac. Elsewhere run `devcloud pool {what}` every {INTERVAL[what]} s")
     log, label = str(place() / ("log" if what == "backup" else f"{what}.log")), LABEL + what
@@ -71,8 +71,8 @@ def install(what="backup", run=subprocess.run):
     agents.mkdir(parents=True, exist_ok=True)
     path = agents / f"{label}.plist"
     path.write_bytes(plistlib.dumps({
-        "Label": label, "ProgramArguments": [_program(), "pool", what], "StartInterval": INTERVAL[what], "RunAtLoad": True,
-        "EnvironmentVariables": {**{name: os.environ[name] for name in ("PATH", "HOME", "XDG_DATA_HOME") if os.environ.get(name)},
+        "Label": label, "ProgramArguments": [_program(), "pool", what, *(["--file", os.path.abspath(file)] if file else [])], "StartInterval": INTERVAL[what], "RunAtLoad": True,
+        "EnvironmentVariables": {**{name: os.environ[name] for name in ("PATH", "HOME", "XDG_DATA_HOME", "DEVCLOUD_PROFILE", "DEVCLOUD_SEED_FILE") if os.environ.get(name)},
                                  "DEVCLOUD_POOL_FILE": str(settings_path())},
         "StandardOutPath": "/dev/null", "StandardErrorPath": log}))
     domain = f"gui/{os.getuid()}"

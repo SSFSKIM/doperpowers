@@ -132,6 +132,7 @@ def parser():
     p = verb("down", "switch a machine off that nothing uses, without waiting until it has been idle for long")
     p.add_argument("machine")
     p.add_argument("--delete", action="store_true", help="for good, with its disk; outputs of its jobs are kept elsewhere first")
+    p.add_argument("--force", action="store_true", help="delete one that is off with what only its disk holds")
     p = verb("report", "what the machines cost, for whom, and what was wasted",
              epilog="Costs are what the clouds charge for the machines, before tax, by their list prices. Traffic and the coordinator's own "
                     "machine are not in them.")
@@ -203,7 +204,7 @@ def serve(link, args, command):
         from .backup import backup, install
         from .machines import sweep
         done = {"backup": backup, "sweep": sweep}[args.action](*([link] if args.action == "backup" else [link, args]))
-        return install(args.action) if args.install else done
+        return install(args.action, args.file) if args.install else done
     if args.verb == "add":
         from .install import add
         return add(link, args)
