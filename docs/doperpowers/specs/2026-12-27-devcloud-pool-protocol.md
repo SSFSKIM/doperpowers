@@ -204,7 +204,7 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
 - A runner serves `out/` on its tailnet address, read only, one output per ticket: `<attempt>/<path>`, an expiry, and an HMAC whose
   key is the SHA-256 of the runner's token, which both sides have.
 - Ignored files stay in a workspace between jobs (build trees); tracked and untracked files become exactly the source state's.
-- Room is made when less than a tenth or 30 GB is free: outputs past retention first, then workspaces least recently used, never a busy
+- Room is made when less than a tenth of the disk or 30 GB, whichever is less, is free: outputs past retention first, then workspaces least recently used, never a busy
   or reserved one.
 - `lock`: a file of the predecessor's queue that a unit of its own keeps locked while the machine is in the pool, also while the
   runner restarts. `rule`: a command that says by its exit status whether a job may start now, and why not on its output.
