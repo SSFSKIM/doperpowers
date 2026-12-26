@@ -1270,6 +1270,39 @@ class Failures(Case):
                 said = cargo.settle(OP2)
         self.assertEqual([(note, b"stopped\n")], [(p, read(kept)) for p, kept in said["aside"]])
 
+    def test_a_file_moved_aside_is_written_to_before_the_placing_ends(self):
+        note = write(os.path.join(self.A.config, "jobs", SESSION[:8], "tmp/run.log"), "started\n")
+        self.move()
+        write(self.rig.there(note), "B's, longer\n")
+        self.copy(OP2, back=True)
+        self.depart(OP2, back=True)
+        do = landing.do
+        for cut in (False, True):
+            with open(note, "a") as left_behind:
+                def late(op):
+                    out = do(op)
+                    if op[0] == "swap" and op[2] == note:
+                        left_behind.write("ended\n")
+                        left_behind.flush()
+                        if cut:
+                            raise KeyboardInterrupt
+                    return out
+                with self.A.here(), mock.patch.object(landing, "do", late):
+                    if cut:
+                        self.assertRaises(KeyboardInterrupt, cargo.place, OP2)
+                    else:
+                        cargo.place(OP2)
+                        cargo.take_back(OP2)
+                        self.assertEqual(b"started\nended\n", read(note))
+                        write(note, "started\n")
+            if not cut:
+                with self.B.here():
+                    cargo.final(SESSION, OP2, Link(self.A))
+        self.arrive(OP2, back=True)
+        with self.A.here():
+            said = cargo.settle(OP2)["aside"]
+        self.assertEqual([(note, b"started\nended\n")], [(p, read(kept)) for p, kept in said])
+
     def test_a_file_torn_and_gone(self):
         """Written to while it was read, and gone before it could be read again: no half of it stands for it."""
         text = lambda letter: (b"start " * 20 + letter * ((1 << 20) - 120)) * 2

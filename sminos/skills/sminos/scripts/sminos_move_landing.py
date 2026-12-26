@@ -1114,24 +1114,27 @@ def git_steps(w, now):
 
 def do(op):
     """One step. A crash may lie between the judging and this, so what is moved out of the way is looked at again, before
-    and after."""
+    and after: returns its mark where it lies then."""
     kind = op[0]
     if kind == "swap":
         _, src, final, before, was = op
         if src is not None and not lexists(src):
             return   # done before a crash
+        moved = None
         if before and not lexists(before):
             os.makedirs(os.path.dirname(before), mode=0o700, exist_ok=True)
             if mark(look_at(final)) != was:
                 raise Refused("%s changed while the session was being put in place" % final)
             os.rename(final, before)
-            if not still(before, was):
+            moved = mark(look_at(before))
+            if moved is None or moved[:4] != was[:4]:   # the rename itself moves the change time
                 raise Refused("%s changed while the session was being put in place" % final)
         if src is not None:
             try:
                 rename_new(src, final)
             except FileExistsError:
                 raise Refused("%s appeared while the session was being put in place" % final)
+        return moved
     elif kind == "dir":
         os.makedirs(op[1], op[2], exist_ok=True)
         if len(op) > 3:
@@ -1153,12 +1156,6 @@ def do(op):
     elif kind == "config":
         if gitside.setting(op[1], op[2]) == op[4]:
             gitside.git(op[1], "config", "--local", op[2], op[3])
-
-
-def still(path, was):
-    """Whether the thing a rename brought to `path` is the one `was` marks: the rename moved its change time."""
-    now = mark(look_at(path))
-    return now is not None and now[:4] == was[:4]
 
 
 def undo(op, aside):
@@ -1233,8 +1230,11 @@ def place(op):
             unplace(l)
             raise Refused("this placing was taken back already: it wants another last pass")
         try:
+            steps["moved"] = {}
             for step in steps["ops"]:
-                do(step)
+                moved = do(step)
+                if moved:
+                    steps["moved"][step[3]] = moved
             for before, _, spare in steps["spare"]:
                 if not lexists(spare):
                     os.makedirs(os.path.dirname(spare), mode=0o700, exist_ok=True)
@@ -1243,8 +1243,6 @@ def place(op):
                     else:
                         clone(before, spare + ".part")
                         os.replace(spare + ".part", spare)
-            # Nobody has a reason to write to what was moved aside: who still does is seen when it is let go.
-            steps["moved"] = {s[3]: mark(look_at(s[3])) for s in steps["ops"] if s[0] == "swap" and s[3]}
             write_json(path, steps)
         except (OSError, Refused) as e:
             unplace(l)
@@ -1436,7 +1434,11 @@ def settle(op, remote=None):
         # Something may have gone on writing to a file that was moved out of the way: that is somebody's.
         steps = read_json(os.path.join(l.dir, "place.json"))
         for step in steps["ops"]:
-            if step[0] == "swap" and step[3] and lexists(step[3]) and mark(look_at(step[3])) != steps["moved"].get(step[3]):
+            if step[0] != "swap" or not step[3] or not lexists(step[3]):
+                continue
+            # Moved before a crash, its mark there was not written down: what was judged is all there is to go by.
+            now, then = mark(look_at(step[3])), steps["moved"].get(step[3])
+            if now != then if then else now[:4] != step[4][:4]:
                 l.set_aside(step[2], step[3])
         for repo in sorted({w["repo"] for w in expect["worktrees"]}):
             gitside.drop_keeps(repo, op)
