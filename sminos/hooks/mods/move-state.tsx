@@ -119,6 +119,9 @@ export async function homeOf($: EngineInterface): Promise<string> {
   return own || `${(await $.env.get('HOME')) ?? ''}/.claude/sminos`
 }
 
+/** Where what is caught while the session is held is kept beside the module's memory. */
+export const caughtFile = (home: string, op: string) => `${home}/moves/${op}/rest/caught.json`
+
 /**
  * Waits, for 20 seconds at most, until something may have changed for the loop. A hook's own time stands still only while
  * one of its `$` calls is in flight (HookBudget), a clock wait excepted, and a hook out of time is skipped, which would let

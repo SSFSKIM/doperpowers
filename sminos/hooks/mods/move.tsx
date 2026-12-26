@@ -4,7 +4,7 @@ import type { MoveKept } from '../../types/sminos'
 import { PLUGIN } from './ask'
 import { state } from './bridge-state'
 import type { Answer, Command } from './bridge-state'
-import { MAIN, errorText, loopName, loopOf, moving, textOf, waitForWord } from './move-state'
+import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, textOf, waitForWord } from './move-state'
 import type { MoveCall } from './move-state'
 import { NOT_REPORTED, STALL_MS, hold, inTurn, isHand, letGo, mustRead, notRun, owe, rowShows, viewLoops } from './move-rest'
 import { gateNow, gateStand, gating, isHeld, isShut, isWaitWord, knowGate, lookAtGate, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished } from './move-gate'
@@ -177,9 +177,19 @@ export function registerMoveCalls(on: On) {
 
 // ------------------------------------------------------------------ the other hooks
 
-/** Words kept for later: who they are for, and where they came from. */
+/**
+ * Words kept for later: who they are for, and where they came from. On disk too before their sender is answered: the stop
+ * may freeze the process at any moment after the last look, and reads them there (sminos_move_rest.py).
+ */
 async function caught($: EngineInterface, to: string, text: string, origin: string) {
-  moving.rest?.caught.push({ to, text, origin, at: await $.clock.now() })
+  const at = await $.clock.now()
+  const rest = moving.rest
+  if (rest !== undefined) {
+    rest.caught.push({ to, text, origin, at })
+    await $.fs
+      .write(caughtFile(await homeOf($), rest.op), JSON.stringify(rest.caught))
+      .catch((error: unknown) => $.ui.log(`move: what came during the hold is kept in memory alone: ${errorText(error)}`, { to: 'debug' }))
+  }
 }
 
 /** The origins whose words the engine or the person's box keeps by itself, so they are not caught; nor is a plugin's, which reads the drop. */
@@ -253,9 +263,6 @@ export function registerMove(on: On) {
       loop.phase = 'turn'
     }
     if (e.agentId !== undefined) {
-      if (gating.parked.has(e.agentId)) {
-        gating.waking.add(e.agentId)
-      }
       await tellFinished($, e.agentId)
     }
     return next(e)
@@ -270,7 +277,6 @@ export function registerMove(on: On) {
         loop.phase = 'idle'
         loop.heldAt = undefined
       }
-      gating.waking.delete(loop.id)
     }
   })
 
@@ -294,7 +300,7 @@ export function registerMove(on: On) {
     await known($)
     const origin = e.origin.kind
     if (origin === 'task-notification') {
-      return isWaitWord(e.text) ? { drop: 'that agent waits, as before the move' } : next(e)
+      return next(e)
     }
     if (moving.rest !== undefined) {
       if (!KEPT_BY_SENDER.has(origin) && origin !== 'plugin' && e.command === undefined) {
@@ -349,6 +355,9 @@ export function registerMove(on: On) {
     const result = await next(e)
     if (result.consumed !== undefined) {
       return result
+    }
+    if (isWaitWord(e.agentId, result.text)) {
+      return { consumed: 'that agent waits, as before the move' }
     }
     if (await takeReport($, e.agentId, e.status, result.text).catch(() => false)) {
       return { consumed: 'given to the agent that waits for it' }

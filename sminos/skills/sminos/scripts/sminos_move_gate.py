@@ -152,6 +152,8 @@ def write(session, op, plan):
     is started again on `from`, reach: argv that runs, on the machine left, the shell command appended to it (null when
     undone), differs: [sentence], main: [sentence for main alone], files: a sentence on how the files left are reached, list: path of the
     whole account, changed: {task: argv that prints the files a command wrote there since the copy, one a line}}"""
+    if plan["rest"].get("session") != session:
+        raise Refused("the plan is another session's")
     d = folder(session)
     held = _read(session, "gate.json")
     if held and held.get("op") == op and not is_closed(session):
@@ -186,6 +188,12 @@ def age_transcripts(transcript, now=None):
     return {"aged": aged}
 
 
+def _response(row):
+    """Whether a row is a model's: the engine writes one of its own ("No response requested.") as it loads a conversation
+    that ends on a person's row or a result."""
+    return row.get("type") == "assistant" and (A._message(row) or {}).get("model") != "<synthetic>"
+
+
 def _wrote(path, row):
     """Whether a transcript holds a model's response after the row, or not the row at all."""
     mm = A._open_map(path)
@@ -195,7 +203,7 @@ def _wrote(path, row):
         for r, _ in A._rows_back(mm):
             if r.get("uuid") == row:
                 return False
-            if r.get("type") == "assistant":
+            if _response(r):
                 return True
         return True
     finally:
@@ -278,7 +286,7 @@ def prove(cwd, flags=(), config=None):
     session, op = str(uuid.uuid4()), uuid.uuid4().hex[:16]
     loop = {"id": MAIN, "parent": None, "depth": 0, "state": "idle", "role": "idle", "unread": [], "transcript": None}
     short, why, who = "", "", None
-    write(session, op, {"rest": {"loops": [loop]}, "from": "here", "to": "here"})
+    write(session, op, {"rest": {"session": session, "loops": [loop]}, "from": "here", "to": "here"})
     try:
         r = _claude(["--bg", "--session-id", session, *flags, "Reply with the one word: unheld"], cwd, config)
         short = session[:8]
@@ -315,6 +323,6 @@ def _any_response(path):
     if mm is None:
         return False
     try:
-        return any(r.get("type") == "assistant" for r, _ in A._rows_back(mm))
+        return any(_response(r) for r, _ in A._rows_back(mm))
     finally:
         mm.close()

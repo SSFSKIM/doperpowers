@@ -80,8 +80,6 @@ type GateState = {
   reading?: Promise<void>
   /** The agents parked now: their requests are answered by the module, with no model. */
   parked: Set<string>
-  /** The agents a parked agent's end wakes, until that turn is over too. */
-  waking: Set<string>
   /** The Bash commands this module runs as an agent: allowed without a dialog, being its own. */
   own: Set<string>
   /** The stand-ins, by the engine's id: which command, or which agent's report. */
@@ -92,7 +90,7 @@ type GateState = {
   /** What reached the engine while the gate was closed. */
   caught: { text: string; origin: string }[]
 }
-const fresh = (): GateState => ({ parked: new Set(), waking: new Set(), own: new Set(), standIns: new Map(), detours: new Map(), isReviving: false, caught: [] })
+const fresh = (): GateState => ({ parked: new Set(), own: new Set(), standIns: new Map(), detours: new Map(), isReviving: false, caught: [] })
 export let gating: GateState = fresh()
 export function resetGate() {
   gating = fresh()
@@ -307,7 +305,6 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
   revival.commands = {}
   for (const a of agents) {
     delete revival.agents[a.id]
-    loopOf(a.id).responses = 0
   }
   for (const agent of agents) {
     if (!(await start($, gate, agent)) && !(await start($, gate, agent))) {
@@ -344,8 +341,6 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
     await until($, () => loopOf(agent.id).phase === 'idle', PARK_WAIT_MS)
     ;(revival.agents[agent.id] as AgentFate).state = 'parked'
   }
-  // One that waits on a command says so to its parent, whose turn that starts: ended the same way.
-  await until($, () => gating.waking.size === 0 && [...gating.parked].every((id) => loopOf(id).phase === 'idle'), PARK_WAIT_MS)
 
   await $.fs.write(`${gate.dir}/live`, '').catch((error: unknown) => $.ui.log(`move: the stand-ins were not told that the tree is live: ${errorText(error)}`, { to: 'debug' }))
   for (const agent of agents) {
@@ -353,9 +348,10 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
     if (fate.state === 'held') {
       fate.state = 'released'
     }
+    // What counts is what comes from here on: the turn ended for one that waits left a response row of its own.
+    loopOf(agent.id).responses = 0
   }
   gating.parked.clear()
-  gating.waking.clear()
   gate.phase = 'live'
   revival.tree = true
   await startWords($, gate)
@@ -398,7 +394,7 @@ async function goMain($: EngineInterface, plan: Plan, revival: Revival) {
     if (plan.main.go) {
       revival.main = 'prompted'
       // Resolves once the turn starts: not waited for.
-      void $.prompt.submit({ text: plan.main.text }).then(
+      void $.prompt.submit({ text: plan.main.text, wait: false }).then(
         (r) => (r.drop === undefined ? undefined : $.ui.log(`move: main's word to go on was dropped: ${r.drop}`, { to: 'debug' })),
         (error: unknown) => {
           revival.main = 'failed'
@@ -435,6 +431,11 @@ async function watch($: EngineInterface, gate: Gated, agents: PlanAgent[]) {
     }
     const now = await $.clock.now()
     const listed = await $.agent.list().catch(() => [])
+    // The engine's word, or a child that goes on: once a child waits on a command alone, the engine calls its parent done
+    // until the child's report starts it again (2.1.358).
+    const isWaiting = (agent: PlanAgent): boolean =>
+      listed.some((a) => a.id === agent.id && a.status === 'waiting') ||
+      agents.some((b) => b.parent === agent.id && !gating.detours.has(b.id) && ['on', 'waiting'].includes(gate.revival.agents[b.id]?.state ?? ''))
     let isChanged = false
     for (const agent of agents) {
       const fate = gate.revival.agents[agent.id] as AgentFate
@@ -447,7 +448,7 @@ async function watch($: EngineInterface, gate: Gated, agents: PlanAgent[]) {
         isChanged = true
         continue
       }
-      if (fate.state === 'parked' && listed.some((a) => a.id === agent.id && a.status === 'waiting')) {
+      if (fate.state === 'parked' && isWaiting(agent)) {
         fate.state = 'waiting'
         isChanged = true
         continue
@@ -524,9 +525,11 @@ export function rewordOrphan(text: string): string | undefined {
     : `<task-notification>\n<task-id>${agent.id}</task-id>\n<status>running</status>\n<summary>Agent "${agent.description ?? agent.id}" goes on with its work after this session's move. Its report will come; nothing is to be done.</summary>\n</task-notification>`
 }
 
-/** Whether a notification only says that an agent put back to waiting waits: main is not started for it. */
-export const isWaitWord = (text: string) =>
-  gating.gate?.kind === 'gated' && gating.gate.phase === 'reviving' && text.includes(NOT_REPORTED) && [...gating.parked].some((id) => text.includes(`<task-id>${id}</task-id>`))
+/**
+ * Whether what an agent hands over only says that it waits, as it did before: said when its turn is ended for it, it would
+ * start a turn of its parent, which waits too.
+ */
+export const isWaitWord = (agentId: string, text: string) => gating.gate?.kind === 'gated' && gating.gate.phase === 'reviving' && gating.parked.has(agentId) && text.startsWith(NOT_REPORTED)
 
 /** The end of a stand-in, as the end of what it stood for: what sminos_move_follow.py left for it, in the engine's notification. */
 export async function rewordEnd($: EngineInterface, text: string): Promise<string | undefined> {

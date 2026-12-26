@@ -381,14 +381,26 @@ def _ended_unread(transcript, task):
 
 
 def _note_path(op):
-    return os.path.join(S.root(), "moves", op, "stop.json")
+    return os.path.join(S.root(), "moves", op, "rest", "stop.json")
 
 
-def _note(op):
+def _caught(op, known):
+    """What reached the engine during the hold, as the module kept it on disk: the last came after the last answer."""
     try:
-        return S.json_at(_note_path(op))
+        kept = S.json_at(os.path.join(os.path.dirname(_note_path(op)), "caught.json"))
+    except (OSError, ValueError):
+        return known
+    return kept if isinstance(kept, list) and len(kept) >= len(known) else known
+
+
+def _note(session, op):
+    try:
+        note = S.json_at(_note_path(op))
     except (OSError, ValueError):
         return {}
+    if note.get("session") != session:
+        raise Refused("move %s is another session's" % op)
+    return note
 
 
 def _keep(op, note):
@@ -432,10 +444,10 @@ def stop(session, op):
     """The session's process ended at rest, nothing cut: {stopped, commands (still running here), ended, left, rest}.
 
     Asks the bridge once more itself, sealing the hold; `rest` is that answer (state()'s), the word on every loop, which
-    the move goes on with. It is kept in `moves/<op>/stop.json` before the first signal: a caller that dies meanwhile calls
+    the move goes on with. It is kept in `moves/<op>/rest/stop.json` before the first signal: a caller that dies meanwhile calls
     this again, or thaw(), which reads it; nothing need be journaled but that the stop was begun. Refused, and
     the session thawed and still held, where a loop wrote meanwhile or the supervisor did not stop the job."""
-    note = _note(op)
+    note = _note(session, op)
     if note.get("done"):
         return note["done"]
     if not note:
@@ -472,6 +484,7 @@ def stop(session, op):
             if not _job_stopped(note):
                 _thaw(op, note)
                 raise Refused("the engine's supervisor did not stop the job")
+        note["rest"]["caught"] = _caught(op, note["rest"]["caught"])
         _signal(engine, signal.SIGKILL)
         if not _until(lambda: not runs(engine), 10):
             raise Refused("the session's process did not end")
@@ -503,7 +516,7 @@ def _thaw(op, note):
 def thaw(session, op):
     """After a mover that died in stop(): {process: "running"} where the session goes on here (thawed, still held until its
     seal ends or release()), {process: "gone"} where the stop was already told to the supervisor, and is finished now."""
-    note = _note(op)
+    note = _note(session, op)
     if not note or note.get("done") or not runs(note["engine"]):
         return {"process": "gone" if note.get("done") or note and not runs(note["engine"]) or _record(session) is None else "running"}
     if _job_stopped(note):
@@ -529,9 +542,10 @@ def _after(note):
             _signal(p, sig)
         if _until(lambda: not any(runs(p) for p in ended), 3, 0.1):
             break
-    with contextlib.suppress(OSError, ValueError):
+    with contextlib.suppress(OSError, ValueError):   # the process's record and what is named after it (its inbox's key)
         if S.json_at(note["record"]).get("sessionId") == note["session"]:
-            os.unlink(note["record"])
+            for path in glob.glob(glob.escape(note["record"][:-len("json")]) + "*"):
+                os.unlink(path)
     show = [{k: p[k] for k in ("pid", "command")} for p in ended]
     return {"commands": [c for c in note["rest"].get("commands") or [] if runs(c)], "ended": show,
             "left": [{k: p[k] for k in ("pid", "command")} for p in ended if runs(p)]}

@@ -1,6 +1,6 @@
 import type { AgentInfo, EngineInterface } from 'claude-code'
 
-import { MAIN, loopOf, moving, wakeAll, wakeLoop } from './move-state'
+import { MAIN, caughtFile, homeOf, loopOf, moving, wakeAll, wakeLoop } from './move-state'
 import type { Loop, MoveCall, Owed, Rest } from './move-state'
 
 /**
@@ -101,6 +101,11 @@ export function letGo($: EngineInterface) {
   moving.timer = undefined
   $.state.set({ plugin: 'sminos', key: 'move' }, null).catch(() => undefined)
   wakeAll()
+  if (rest !== undefined && rest.caught.length > 0) {
+    void homeOf($)
+      .then((home) => $.fs.remove(caughtFile(home, rest.op)))
+      .catch(() => undefined)
+  }
   for (const c of rest?.caught ?? []) {
     const given = c.to === MAIN ? $.prompt.submit({ text: c.text }) : $.session.send({ to: { agentId: c.to }, text: c.text })
     void given.catch((error: unknown) => $.ui.log(`move: what came during the hold was not given: ${String(error)}`, { to: 'debug' }))
