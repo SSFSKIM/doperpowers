@@ -25,6 +25,7 @@ import sminos_policy as policy  # noqa: E402
 import sminos_tasks as tasks  # noqa: E402
 
 FULL = "Dropped a peer message from @peer (unknown): this session has too many undelivered peer messages queued."
+OTHERS = FULL.replace("@peer", "@another-one")   # of a message some other session sent
 
 
 class Queue:
@@ -36,6 +37,16 @@ class Queue:
     def __init__(self, rig, sid, limit=50):
         self.rig, self.sid, self.limit = rig, sid, limit
         self.seen, self.waiting, self.noticed, self.mode, self.ahead = 0, [], False, "rows", 60
+
+    @property
+    def limit(self):
+        return self._limit
+
+    @limit.setter
+    def limit(self, n):
+        """The engine's limit; the module's own is one past it, so that a message can meet it here."""
+        self._limit = n
+        A.QUEUE_FULL = A.QUEUE_MAX = n + 1
 
     def row(self, **row):
         with open(S.transcript_now(self.sid), "a") as f:
@@ -77,7 +88,7 @@ def stamp(at=None):
 class Arrival(DaemonRun, Rig):
     def setUp(self):
         super().setUp()
-        for name, value in (("GRACE", 0.0), ("MARGIN", 0.0), ("PACE_MAX", 1000), ("SETTLES", 0.0)):
+        for name, value in (("GRACE", 0.0), ("MARGIN", 0.0), ("PACE_MAX", 1000)):
             p = mock.patch.object(A, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -86,6 +97,8 @@ class Arrival(DaemonRun, Rig):
         self.sid, self.proc = self.opened(inbox=True)
         self.busy()
         self.writer = S.writer_id(str(uuid.uuid4()))
+        for name in ("QUEUE_FULL", "QUEUE_MAX"):
+            self.addCleanup(setattr, A, name, getattr(A, name))
         self.queue = Queue(self, self.sid)
         send = S.send_frame
 
@@ -168,9 +181,9 @@ class Arrival(DaemonRun, Rig):
         self.event("dropped")
         self.deliver()
         self.queue.read()
-        self.queue.limit = 50
         with mock.patch.object(A, "GRACE", 3600.0):
             self.turn()            # known lost, not acted on yet
+            self.queue.limit = 50
             self.event("since")
             self.deliver()
             self.assertEqual(self.texts(), ["first", "dropped"], "what follows a lost message waits for it")
@@ -179,17 +192,18 @@ class Arrival(DaemonRun, Rig):
         self.assertEqual(self.texts(), ["first", "dropped", "dropped", "since"])
 
     def test_a_message_waits_until_an_earlier_drop_is_known(self):
-        self.queue.limit, self.queue.ahead = 1, 0.0
-        self.event("first")
-        self.event("dropped")
+        """One of its writer's three was dropped, and which is known once the others are read."""
+        self.queue.limit = 2
+        for text in ("a", "b", "dropped"):
+            self.event(text)
         self.deliver()
-        self.queue.read()          # a place came free at once
         self.event("since")
-        with mock.patch.object(A, "SETTLES", 3600.0):
-            self.assertIn("may have been dropped", self.deliver()["outcomes"][0][1])
+        self.assertIn("may have been dropped", self.deliver()["outcomes"][0][1])
         self.turn()
+        self.assertEqual(self.texts(), ["a", "b", "dropped"])
+        self.queue.read()
         self.turn()
-        self.assertEqual(self.texts(), ["first", "dropped", "dropped", "since"])
+        self.assertEqual(self.texts(), ["a", "b", "dropped", "dropped", "since"])
 
     def test_a_queue_lost_with_its_process_is_sent_to_the_next_one(self):
         self.event("queued")
@@ -239,13 +253,7 @@ class Arrival(DaemonRun, Rig):
         self.event("kept")
         self.event("dropped")
         self.deliver()
-        self.queue.op("enqueue", at=time.time() + 60, content="<task-notification>")
-        for _ in range(3):
-            A.visit(self.sid, now=time.time() + 60)
-        self.assertEqual(list(self.ledger()["again"].values())[0][0], 1)
-        self.assertTrue(self.ledger()["full"])
         self.queue.read()
-        self.queue.op("dequeue", at=time.time() + 60)
         self.deliver()
         self.turn()
         self.assertEqual(self.texts(), ["kept", "dropped", "dropped"])
@@ -361,7 +369,7 @@ class Arrival(DaemonRun, Rig):
         self.busy()
         self.queue.limit, self.queue.waiting = 50, []
         self.turn()
-        self.assertEqual(self.ledger()["full"], 0.0)
+        self.assertEqual(self.ledger()["notices"], [])
         self.assertEqual(self.texts()[2:], ["kept", "dropped"])
 
     def test_a_slow_transcript_sends_nothing_again(self):
@@ -388,7 +396,7 @@ class Arrival(DaemonRun, Rig):
         self.queue.mode = "late"
         self.event("queued")
         self.deliver()
-        self.queue.row(type="system", subtype="informational", content=FULL, timestamp=stamp(time.time() + 0.1))   # after the hand-over, whose own notice it is not
+        self.queue.row(type="system", subtype="informational", content=OTHERS, timestamp=stamp(time.time() + 0.1))
         self.queue.op("dequeue", at=time.time() + 1.2)
         with mock.patch.object(A, "MARGIN", 5.0):
             A.visit(self.sid, now=time.time() + 10)
@@ -398,13 +406,12 @@ class Arrival(DaemonRun, Rig):
                 A.visit(self.sid, now=time.time() + 60)
                 self.tick()
         self.assertEqual(self.texts(), ["queued"])
-        self.assertTrue(self.ledger()["sent"][0]["in"])
 
     def test_a_notice_after_the_hand_over_is_no_evidence_while_the_queue_stands_still(self):
         self.queue.mode = "late"
         self.event("queued")
         self.deliver()
-        self.queue.row(type="system", subtype="informational", content=FULL, timestamp=stamp(time.time() + 0.3))
+        self.queue.row(type="system", subtype="informational", content=OTHERS, timestamp=stamp(time.time() + 0.3))
         with mock.patch.object(A, "MARGIN", 5.0):
             for _ in range(2):
                 A.visit(self.sid, now=time.time() + 60)
@@ -455,29 +462,133 @@ class Arrival(DaemonRun, Rig):
         A._arrived(led, led["sent"][1]["head"], "another text")
         self.assertEqual([x.get("lost") for x in led["sent"]], [None])
 
-    def test_a_notice_is_remembered_for_the_silent_drops_after_it(self):
-        self.queue.limit = 1
-        self.event("kept")
-        self.event("dropped")
-        self.deliver()
-        self.queue.read()
-        A.visit(self.sid)
-        A.visit(self.sid)
-        self.assertEqual(self.ledger()["sent"], [])
+    def test_a_message_the_engine_queues_minutes_late_counts_as_waiting_and_is_not_lost(self):
+        """26 December: the engine closed each connection at once, and wrote the row up to seven minutes after; a
+        notice of another of the sender's came meanwhile, with rows of others before it."""
+        self.queue.mode = "late"
+        with mock.patch.object(A, "UNREAD_MAX", 3):
+            for i in range(5):
+                self.event("m%d" % i)
+                self.deliver()
+        self.assertEqual(self.texts(), ["m0", "m1", "m2"], "held at 3, though no row says that any waits")
+        now = time.time()
+        self.queue.op("enqueue", at=now + 200)   # m0's
+        self.queue.row(type="system", subtype="informational", content=FULL, timestamp=stamp(now + 300))
+        self.queue.op("enqueue", at=now + 420)
+        with mock.patch.object(A, "MARGIN", 5.0), mock.patch.object(A, "UNREAD_MAX", 3):
+            for _ in range(3):
+                A.visit(self.sid, now=now + 500)
+                self.tick()
+        self.assertEqual(len(self.texts()), 3)
+        self.assertEqual([x for x in self.ledger()["sent"] if "lost" in x], [], "one of the three, and which is not known")
+
+    def test_a_notice_names_the_one_message_it_can_be_of(self):
+        def entry(key, name, t0, **more):
+            return dict({"key": key, "name": name, "t0": t0, "t1": t0}, **more)
+
+        def dropped(sent, *notices):
+            return sorted(A._dropped(dict(A._empty(), sent=sent, notices=[list(n) for n in notices])))
+        a, b, other = entry("a", "peer", 10.0, row=20.0), entry("b", "peer", 30.0, row=50.0), entry("o", "other", 5.0)
+        self.assertEqual(dropped([a, other], (40.0, "peer")), ["a"], "its sender's only one, whatever rows stand")
+        self.assertEqual(dropped([a, b], (40.0, "peer")), [], "either")
+        self.assertEqual(dropped([b, entry("c", "peer", 31.0)], (40.0, "peer")), ["b"], "neither queued yet: the first")
+        self.assertEqual(dropped([b, entry("c", "peer", 31.0)], (40.0, "peer"), (41.0, "peer")), ["b", "c"])
+        self.assertEqual(dropped([b, entry("c", "peer", 30.0, row=50.0)], (55.0, "peer")), ["b", "c"], "one frame's two")
+        self.assertEqual(dropped([a], (9.0, "peer")), [], "before its hand-over")
+        self.assertEqual(dropped([a], (10.0 + A.LAG + 1, "peer")), [])
+        self.assertEqual(dropped([entry("n", "benchmark-evidence-audit", 1.0)], (2.0, "benchmark-evidence-a…")), ["n"])
+        self.assertEqual(dropped([a, entry("x", "peer", 12.0, lost=[1, "overtaken"])], (40.0, "peer")), [])
+        self.assertEqual(dropped([a, dict(entry("x", None, 12.0))], (40.0, "peer")), [], "one an older copy noted")
+
+    def test_two_drops_under_one_notice_go_again_in_order(self):
+        """The notice is of the first, and a later arrival proves both while the first's grace still runs."""
         self.queue.limit = 0
-        self.tick()                # sent again, and dropped without a word
-        self.assertEqual(self.texts(), ["kept", "dropped", "dropped"])
-        self.assertTrue(self.ledger()["drops"])
-        led = dict(A._empty(), drops=[time.time() - 5])
-        A._save(self.sid, led)
-        self.assertEqual(A.sessions(), [self.sid], "kept while the engine may drop more without a word")
-        A._save(self.sid, dict(led, drops=[time.time() - A.NOTICE_COVERS]))
-        self.assertEqual(A.sessions(), [])
+        self.event("a")
+        self.event("b")
+        with mock.patch.object(A, "look", return_value=(False, True)):
+            self.deliver()         # both handed over before the notice's row is read
+        self.queue.limit = 50
+        A.QUEUE_MAX = 100          # room for another's while the drops are looked into
+        with mock.patch.object(A, "GRACE", 3600.0):
+            self.turn()
+            self.assertEqual([x.get("lost", ["", ""])[1] for x in self.ledger()["sent"]], ["dropped", ""])
+            self.event("other", writer=S.writer_id(str(uuid.uuid4())))
+            self.deliver()
+            self.queue.read()
+            self.turn()
+            self.assertEqual([x["lost"][1] for x in self.ledger()["sent"]], ["overtaken"] * 2)
+        self.turn()
+        self.assertEqual(self.texts(), ["a", "b", "other", "a", "b"])
+
+    def test_a_ledger_an_older_copy_saved_keeps_what_was_proved_and_infers_no_more(self):
+        """A session restarted days ago still hands over with the copy it began with, which drops the keys it does
+        not know of the ledger's, keeps the entries' own, and may have read queue rows this copy never sees."""
+        def older(led):
+            S.write_json(A._path(self.sid), {k: v for k, v in led.items() if k not in ("notices", "left")})
+            return self.ledger()
+        entry = {"key": "a", "name": "peer", "t0": 10.0, "t1": 10.0, "proc": "", "writer": "w", "project": "p"}
+        os.makedirs(A.home(), exist_ok=True)
+        led = dict(A._empty(), sent=[entry], notices=[[20.0, "peer"]])
+        A.judge(led, None, 30.0)
+        led = older(led)
+        A.judge(led, None, 40.0)
+        self.assertEqual(led["sent"][0]["lost"], [30.0, "dropped"])
+        led = older(dict(A._empty(), sent=[entry, dict(entry, key="b", t0=11.0)]))
+        led["notices"] = [[20.0, "peer"]]
+        A.judge(led, None, 30.0)
+        self.assertEqual([x for x in led["sent"] if "lost" in x], [], "either may have a row that was read unseen")
+
+    def test_older_copies_hold_back_by_what_this_one_writes(self):
+        self.event("m0")
+        self.deliver()
+        A.QUEUE_FULL, A.QUEUE_MAX = 50, 30
+        self.turn()
+        self.assertTrue(self.ledger()["sent"][0]["in"])
+        self.assertEqual(S.json_at(A._path(self.sid))["full"], 0.0)
+        self.queue.row(type="system", subtype="informational", content=OTHERS, timestamp=stamp())
+        self.turn()
+        self.assertGreater(S.json_at(A._path(self.sid))["full"], 0.0)
+
+    def test_a_full_notice_older_than_every_push_fills_nothing(self):
+        self.event("m0")
+        self.deliver()
+        A.QUEUE_FULL, A.QUEUE_MAX = 50, 30
+        self.queue.row(type="system", subtype="informational", content=OTHERS, timestamp=stamp(time.time() - 60))
+        self.event("m1")
+        self.deliver()
+        self.assertEqual(self.texts(), ["m0", "m1"])
+
+    def test_a_nearly_full_queue_is_sent_nothing_whoever_filled_it(self):
+        self.event("m0")
+        self.deliver()
+        A.QUEUE_FULL, A.QUEUE_MAX = 50, 30
+        self.queue.row(type="system", subtype="informational", content=OTHERS, timestamp=stamp())
+        self.event("m1")
+        self.assertIn("nearly full", self.deliver()["outcomes"][0][1])
+        for _ in range(20):
+            self.queue.op("dequeue")
+        self.turn()
+        self.assertEqual(self.texts(), ["m0"], "one place free is no room")
+        self.queue.op("dequeue")
+        self.turn()
+        self.assertEqual(self.texts(), ["m0", "m1"])
+
+    def test_a_full_notice_written_after_the_drain_leaves_no_room_taken(self):
+        self.event("m0")
+        self.deliver()
+        A.QUEUE_FULL, A.QUEUE_MAX = 50, 30
+        at = time.time()
+        for _ in range(50):
+            self.queue.op("dequeue", at=at + 5)
+        self.queue.row(type="system", subtype="informational", content=OTHERS, timestamp=stamp(at + 1))
+        self.event("m1")
+        self.deliver()
+        self.assertEqual(self.texts(), ["m0", "m1"])
 
     def test_a_notice_beside_a_message_that_was_queued_is_not_its_own(self):
         self.event("queued")
         self.deliver()
-        self.queue.row(type="system", subtype="informational", content=FULL, timestamp=stamp())   # another's
+        self.queue.row(type="system", subtype="informational", content=OTHERS, timestamp=stamp())
         self.queue.op("enqueue", at=time.time() + 60, content="<task-notification>")
         self.turn()
         self.assertEqual(self.texts(), ["queued"])
@@ -503,7 +614,7 @@ class Arrival(DaemonRun, Rig):
     # ------------------------------------------------ held back
 
     def test_what_is_held_back_goes_in_order_as_the_queue_empties(self):
-        with mock.patch.object(A, "UNREAD_MAX", 3), mock.patch.object(A, "YOUNG", 0.0):
+        with mock.patch.object(A, "UNREAD_MAX", 3):
             other = S.writer_id(str(uuid.uuid4()))
             for i in range(8):
                 self.event("m%d" % i)
@@ -535,7 +646,7 @@ class Arrival(DaemonRun, Rig):
 
     def test_an_engine_that_writes_no_queue_rows_holds_nothing_back(self):
         self.queue.mode = "late"
-        with mock.patch.object(A, "UNREAD_MAX", 2), mock.patch.object(A, "YOUNG", 0.0):
+        with mock.patch.object(A, "UNREAD_MAX", 2), mock.patch.object(A, "LAG", 0.0):
             for i in range(6):
                 self.event("m%d" % i)
             self.deliver()
@@ -549,10 +660,6 @@ class Arrival(DaemonRun, Rig):
         self.turn()
         self.assertEqual(self.board(), [])
         late = time.time() + A.STUCK_S + 60
-        self.busy("idle")
-        A.visit(self.sid, now=late)
-        self.assertEqual(self.board(), [], "a session at rest is not stuck")
-        self.busy()
         self.steps(A.STUCK_STEPS)
         for _ in range(3):
             A.visit(self.sid, now=late)
@@ -568,6 +675,9 @@ class Arrival(DaemonRun, Rig):
         self.steps(A.STUCK_STEPS)
         A.visit(self.sid, now=time.time() + A.STUCK_S + 60)
         self.assertEqual([t["state"] for t in self.board()], ["withdrawn", "open"], "the next episode is told again")
+        self.busy("idle")
+        A.visit(self.sid, now=time.time() + A.STUCK_S + 60)
+        self.assertEqual([t["state"] for t in self.board()], ["withdrawn"] * 2, "a session at rest is not stuck")
 
     def test_a_task_notice_queued_before_the_ledger_takes_no_messages_place(self):
         self.event("m0")
@@ -615,9 +725,9 @@ class Arrival(DaemonRun, Rig):
     def test_off_sends_and_forgets_as_before(self):
         self.event("watched")
         self.deliver()
-        self.queue.row(type="system", subtype="informational", content=FULL, timestamp=stamp())
+        self.queue.row(type="system", subtype="informational", content=OTHERS, timestamp=stamp())
         A.visit(self.sid)
-        self.assertTrue(self.ledger()["full"])
+        self.assertTrue(A._full(self.ledger()))
         self.assertEqual(A.sessions(), [self.sid])
         self.policy("off")
         self.assertIn("check-arrival: off", policy.describe(policy.load()))
