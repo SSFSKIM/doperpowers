@@ -4,6 +4,7 @@ fetched from another worker."""
 import contextlib
 import http.client
 import http.server
+import io
 import os
 import pathlib
 import shutil
@@ -125,6 +126,15 @@ def why_failed(error):
 
 # --- serving -------------------------------------------------------------------
 
+def held(attempts, attempt, path):
+    """Where the output `path` of an attempt is kept, or None."""
+    root = (attempts / attempt / "out").resolve()
+    at = (root / (below(path) or "?")).resolve()
+    if below(attempt) != attempt or "/" in attempt or not at.is_relative_to(root) or at == root or not at.exists():
+        return None
+    return at
+
+
 class Chunked:
     """A file to write to that sends HTTP chunks."""
 
@@ -161,9 +171,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         given = self.headers.get("X-Ticket", "")
         if not path.startswith("/out/") or not wire.ticket_holds(self.server.key, f"{attempt}/{inside}", given, time.time()):
             return self.refuse(403, "ticket", "no valid ticket for this output")
-        root = (self.server.attempts / attempt / "out").resolve()
-        at = (root / (below(inside) or "?")).resolve()
-        if below(attempt) != attempt or "/" in attempt or not at.is_relative_to(root) or at == root or not at.exists():
+        at = held(self.server.attempts, attempt, inside)
+        if not at:
             return self.refuse(404, "gone", "this output is not held here")
         self.send(at)
 
@@ -197,6 +206,87 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(about.st_size))
                 self.end_headers()
                 shutil.copyfileobj(f, self.wfile, CHUNK)
+
+
+class Unread(Exception):
+    """An output could not be read, or not as it was when its length was told."""
+
+
+def packed(at):
+    """An output in the form `Handler.send` gives it, for a request that has to say its length before: (whether as a tar, its
+    mode, the length, its pieces). Nothing is read before the pieces are, and not more than a piece is held."""
+    mode = f"{at.stat().st_mode & 0o777:o}"
+    if at.is_dir():
+        length = sum(len(head) + -(-size // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE for head, _, size in members(at)) + 2 * tarfile.BLOCKSIZE
+        length = -(-length // tarfile.RECORDSIZE) * tarfile.RECORDSIZE
+        return True, mode, length, exactly(length, gathered(tar_pieces(at, length)))
+    length = at.stat().st_size
+    return False, mode, length, exactly(length, file_pieces(at, length))
+
+
+def members(at):
+    """(header, file or None, size) of what `TarFile.add(at, ".")` would write."""
+    tar = tarfile.open(fileobj=io.BytesIO(), mode="w")
+
+    def walk(path, name):
+        about = tar.gettarinfo(path, name)
+        if about:
+            yield about.tobuf(tar.format, tar.encoding, tar.errors), path if about.isreg() else None, about.size
+            if about.isdir():
+                for entry in sorted(os.listdir(path)):
+                    yield from walk(os.path.join(path, entry), os.path.join(name, entry))
+    yield from walk(str(at), ".")
+
+
+def tar_pieces(at, length):
+    done = 0
+    for head, path, size in members(at):
+        yield head
+        if path:
+            yield from file_pieces(path, size)
+            yield bytes(-size % tarfile.BLOCKSIZE)
+        done += len(head) + size + -size % tarfile.BLOCKSIZE
+    yield bytes(max(0, length - done))
+
+
+def file_pieces(path, size):
+    with open(path, "rb") as f:
+        while size and (data := f.read(min(size, CHUNK))):
+            size -= len(data)
+            yield data
+    if size:
+        raise OSError(f"{path} is shorter than it was")
+
+
+def gathered(pieces):
+    """The same bytes, small pieces put together."""
+    held = bytearray()
+    for piece in pieces:
+        held += piece
+        if len(held) >= CHUNK:
+            yield bytes(held)
+            held.clear()
+    yield bytes(held)
+
+
+def exactly(length, pieces):
+    done = 0
+    try:
+        for piece in pieces:
+            done += len(piece)
+            if done > length:
+                break
+            if piece:
+                yield piece
+    except OSError as error:
+        raise Unread(str(error)) from None
+    if done != length:
+        raise Unread("it changed while it was sent")
+
+
+def quoted(path):
+    """An output's path in a request, whatever bytes its name has."""
+    return urllib.parse.quote(path, errors="surrogateescape")
 
 
 class Server(http.server.ThreadingHTTPServer):
