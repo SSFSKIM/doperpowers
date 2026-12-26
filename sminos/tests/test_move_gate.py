@@ -101,6 +101,11 @@ class Compose(Home):
         self.assertIn("runs on cee", gate["commands"][0]["description"])
         self.assertEqual((orders["b1"]["machine"], orders["b1"]["output"], orders["b1"]["pid"]), ("ay", "/ay/tasks/s1.output", 7), "else by way of what follows it there")
 
+    def test_what_nothing_tells_is_named_to_main(self):
+        plan = self.plan([MAIN])
+        plan["rest"]["unknown"] = [{"pid": 9, "start": "then", "command": "serve --port 1"}]
+        self.assertIn("still runs on ay, and nothing here follows it: pid 9, serve --port 1.", G.compose(self.session, "op1", plan, "/g")[0]["main"]["text"])
+
     def test_a_command_whose_agent_had_finished_is_mains(self):
         gate, _, _ = self.composed([MAIN], commands=[COMMAND])
         self.assertEqual(gate["commands"][0]["loop"], "main")
@@ -175,10 +180,20 @@ class Files(Home):
     def test_revival_reads_each_agents_fate(self):
         G.write(self.session, "op1", self.plan([MAIN, loop("a"), loop("b")]))
         S.write_json(os.path.join(G.folder(self.session), "revival.json"),
-                     {"tree": True, "main": "noted", "agents": {"a": {"state": "on"}, "b": {"state": "missing", "why": "no transcript"}}})
+                     {"pid": 1, "tree": True, "main": "noted", "agents": {"a": {"state": "on"}, "b": {"state": "missing", "why": "no transcript"}}})
         with mock.patch.object(S, "running_now", lambda s: {"pid": 1}):
             got = G.revival(self.session, "op1")
         self.assertEqual((got["open"], got["running"], got["tree"], got["done"], got["missing"]), (False, True, True, False, ["b"]))
+
+    def test_revival_of_a_process_before_says_nothing_of_the_one_that_runs(self):
+        G.write(self.session, "op1", self.plan([MAIN, loop("a")]))
+        S.write_json(os.path.join(G.folder(self.session), "revival.json"),
+                     {"pid": 1, "tree": True, "done": True, "main": "prompted", "agents": {"a": {"state": "on"}}, "commands": {"b1": {"loop": "a", "id": "x"}}})
+        for runs, is_running in (({"pid": 2}, True), (None, False)):
+            with mock.patch.object(S, "running_now", lambda s, runs=runs: runs):
+                got = G.revival(self.session, "op1")
+            self.assertEqual((got["running"], got["tree"], got["done"], got["main"], [a["state"] for a in got["agents"]], got["commands"]),
+                             (is_running, False, False, "held", ["held"], {}))
 
     def transcript(self, *rows):
         path = os.path.join(self.dir, "p", self.session + ".jsonl")
