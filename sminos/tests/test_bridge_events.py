@@ -349,6 +349,21 @@ class StatusTest(Base):
         c.post({"type": "resync", "turns": [], "streaming": [], "agents": [], "cut": {}, "t": 0, "pending": [
             {"request": "toolu_1", "tool": "Bash", "input": {"command": "ls"}, "agentId": None, "appearance": "two"}]})
         self.assertEqual(poll("two", 1000)[1]["by"], "m-1")
+        # Asked again once it settled: the settlement was the raise before's.
+        two = {"request": "toolu_1", "winner": "terminal", "outcome": "allow", "by": "terminal", "appearance": "two"}
+        c.post({"type": "settled", "t": 1, **two})
+        self.assertEqual((poll("two")[0], poll("three")[0]), (410, 204))
+        c.raise_("toolu_1", appearance="two")
+        self.assertEqual(call(c.sock, "GET", "/requests/toolu_1")[0], 410, "a late copy of the settled raise")
+        c.raise_("toolu_1", appearance="three")
+        pending = {"request": "toolu_1", "tool": "Bash", "input": {"command": "ls"}, "agentId": None,
+                   "appearance": "three"}
+        for _ in ("by the raise", "by the mod's resync, which keeps its settlements"):
+            self.assertEqual(call(c.sock, "GET", "/requests/toolu_1")[1].get("appearance"), "three")
+            self.assertEqual(poll("three")[0], 204)
+            self.assertEqual(call(c.sock, "GET", "/requests")[1]["settled"], [])
+            c.post({"type": "resync", "turns": [], "streaming": [], "agents": [], "cut": {}, "t": 0,
+                    "pending": [pending], "settled": [{"t": 1, **two}]})
 
     def test_a_filtered_subscription_takes_only_its_types(self):
         c = self.child()

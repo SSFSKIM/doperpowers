@@ -3460,6 +3460,23 @@ describe('a session ← moved to the background host (#682)', () => {
     expect(fates()).toEqual([[key, 'refused', 'moved']])
   })
 
+  test("a row whose append breaks after the move may be in: unconfirmed, never `moved`, which has it sent again to the successor", async () => {
+    const options: NonNullable<Parameters<typeof harness>[0]> = { submitDrops: 'the session was stopped and nobody has sent input since', holdAppend: true }
+    const h = harness(options)
+    await h.ready()
+    await beat(h)
+    const key = { writer: 'hub/m1', seq: 11 }
+    await h.command({ op: 'deliver', key, text: 'words' })
+    await h.settle()
+    h.moveAway()
+    await beat(h)
+    expect(moves(h)).toEqual([{}])
+    options.effectBreaks = true
+    h.appends.shift()!()
+    await h.settle()
+    expect(h.ofType('delivered').at(-1)).toMatchObject({ key, outcome: 'refused', code: 'unconfirmed' })
+  })
+
   test('a resync carries the move, so a child taking over keeps where the session went', async () => {
     const h = harness()
     await h.ready()
@@ -4360,7 +4377,7 @@ describe('requests from outside: a permission prompt', () => {
     poll.respond(200, { decision: { behavior: 'deny', message: 'not there' }, by: 'm-1' })
     expect(await answer).toEqual({ decision: { behavior: 'deny', message: 'not there' } })
     await h.recorded('toolu_1', 'hook', 'reject')
-    expect(h.ofType('settled')).toEqual([expect.objectContaining({ request: 'toolu_1', winner: 'web', outcome: 'deny', by: 'm-1' })])
+    expect(h.ofType('settled')).toEqual([expect.objectContaining({ request: 'toolu_1', winner: 'web', outcome: 'deny', by: 'm-1', appearance: h.ofType('raised')[0]!.appearance })])
   })
 
   test("a deny without a message reads as the human's", async () => {

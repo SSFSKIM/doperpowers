@@ -353,7 +353,7 @@ export function harness(
         if (!options.holdAppend) {
           return Promise.resolve(keep())
         }
-        return new Promise((resolve) => appends.push(() => resolve(keep())))
+        return new Promise((resolve, reject) => appends.push(() => (options.effectBreaks ? reject(new Error('the call broke')) : resolve(keep()))))
       },
       send: async (args: unknown) => {
         calls.push({ op: 'send', args })
