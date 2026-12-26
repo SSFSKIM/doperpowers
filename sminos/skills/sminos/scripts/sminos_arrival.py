@@ -75,7 +75,8 @@ RESENDS = 3             # times one message is sent again
 MARGIN = 5.0            # s between two hand-overs past which the later one's arrival proves the earlier one lost
 GRACE = 30.0            # s a loss stands before it is acted on
 NOTICE_COVERS = 65.0    # s after a drop notice in which the engine drops more without a word
-TAKEN = 1.0             # s after the engine closed the connection in which it still writes the `enqueue` row
+TAKEN = 15.0            # s after the engine closed the connection in which it still writes the `enqueue` row: at
+#                         once most often, 1.4 s after seen on a Mac loaded 40 times over its cores
 MS = 0.001              # a row's time is cut to the millisecond, on the clock hand-overs are timed by
 SETTLES = 2.0           # s after a hand-over before the absence of its row says anything
 YOUNG = 60.0            # s a push counts as waiting before its `enqueue` row is asked for
@@ -285,11 +286,11 @@ def _operation(led, row, ts):
     led["depth"] += 1 if mine else 0
     if task:
         return
-    near = [x for x in led["sent"] if not x.get("in") and x["t0"] - MS <= ts <= x["t1"] + (TAKEN if x["ack"] else 10.0)]
+    near = [x for x in led["sent"] if not x.get("in") and x["t0"] - MS <= ts <= x["t1"] + TAKEN]
     if near:
         t0 = min(near, key=lambda x: abs(ts - x["t1"]))["t0"]
         for x in near:   # the nearest is taken as queued; of the others it proves no more than that they may be
-            x["in" if x["t0"] == t0 else "maybe"] = True
+            x["in" if x["t0"] == t0 else "maybe"] = ts
             if x.get("lost", ["", ""])[1] == "dropped":
                 del x["lost"]   # its row came late: another's notice stood at its time
 
