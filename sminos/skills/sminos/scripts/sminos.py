@@ -6908,7 +6908,8 @@ def _keep_sets(project, out, busy, joined, effect, stated, holders):
         if e is None or e["kind"] != "joined" or not is_self(str(e.get("machine") or ""), sid):
             continue
         seen = threads.held_set(t)
-        if stated_set({"channels": seen}) == stated_set(stated.get(sid)):
+        if stated_set({"channels": seen}) == stated_set(stated.get(sid)) \
+                and not (seen and threads.carried_statement(stated.get(sid), e)):
             continue
         writer = e["writer"]
         try:
@@ -8292,7 +8293,7 @@ def projection_step(info, fold, e):
         if kind in MEMBERSHIP:
             before = r["latest"]
             r["latest"], r["joined"] = fold.effect[sid], fold.joined.get(sid)
-            r["stated"] = fold.stated.get(sid)   # a membership event in effect ends the statement (Fold.add)
+            r["stated"] = fold.stated.get(sid)   # what a membership event in effect leaves of the statement (Fold.add)
             if r["state"] is not None and threads_module().home_of(r["state"]) < fold.home.get(sid, 0):
                 # Its word at the home it left: its new home says its own.
                 r["state"] = None

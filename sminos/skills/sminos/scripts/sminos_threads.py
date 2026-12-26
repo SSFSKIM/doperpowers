@@ -164,7 +164,9 @@ class Fold:
         ends the session's statement: a `joined` begins a membership that
         has stated nothing yet (a writer a thread returns to never speaks
         with an old statement), and a `retired` leaves no `joined` in effect
-        for a statement to follow; a `moved` keeps it."""
+        for a statement to follow. A move ends none: the channels the
+        session left with are its own until it states them at its new home
+        (carried_statement), through its `moved` and its `joined` there."""
         home, at = home_of(event), self.home.get(session, 0)
         if home < at:
             return None   # an earlier home's word, late: the session lives elsewhere since
@@ -184,7 +186,8 @@ class Fold:
         elif event.get("reason") == "ended" and passed_by(event, self.joined.get(session)):
             return None
         self.effect[session] = event
-        self.stated.pop(session, None)
+        if event["kind"] != "joined" or not carried_statement(self.stated.get(session), event):
+            self.stated.pop(session, None)
         return event
 
     def state(self, session, event):
@@ -201,6 +204,12 @@ class Fold:
                 or not is_statement(event):
             return
         self.stated[session] = event
+
+
+def carried_statement(statement, joined):
+    """Whether the statement in effect was made at an earlier home than the `joined` in effect: it stands, and the
+    machine the session lives on now still owes its own (sminos._keep_sets)."""
+    return statement is not None and home_of(statement) < home_of(joined)
 
 
 def is_statement(event):
