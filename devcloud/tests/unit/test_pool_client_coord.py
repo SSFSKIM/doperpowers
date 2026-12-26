@@ -157,7 +157,13 @@ class CoordinatorTest(ClientBase):
             (self.work / "main.c").write_text(f"{n}\n")
             git(self.work, "commit", "-qam", str(n))
         line = git(self.work, "rev-list", "HEAD").decode().split()
+        # What was only behind another source state is one itself, though no byte of it goes out.
+        (self.work / "main.c").write_text("first\n")
         self.assertEqual(self.client("run", "--detach", "--", "make")[0], 0)
+        (self.work / "main.c").write_text("5\n")
+        code, out, err = self.client("run", "--detach", "--", "make")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(self.client("ps", "--json", out.strip())[1])[0]["commit"], line[0])
         offered = self.store.sources.offer("someone/thing")
         self.assertEqual((offered[:1], set(line[:3]) - set(offered)), ([line[0]], set()))
         (self.work / "main.c").write_text("edited\n")

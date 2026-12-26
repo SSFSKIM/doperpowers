@@ -60,8 +60,10 @@ class Sources:
                     git(repo, "init", "-q", "--bare",
                         "--object-format=" + ("sha1" if len(commit) == 40 else "sha256"))
                     wire.sync_dir(self.root)
+            if (repo / "HEAD").exists():        # without a pack too: it can be a commit behind another source state
                 try:
-                    git(repo, "index-pack", "--stdin", "--fix-thin", data=pack)
+                    if pack:
+                        git(repo, "index-pack", "--stdin", "--fix-thin", data=pack)
                     if git(repo, "cat-file", "-t", commit).strip() == b"commit":
                         # Check connectivity too: index-pack alone accepts e.g. a commit without its tree.
                         objects = git(repo, "rev-list", "--objects", "--no-object-names",

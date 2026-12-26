@@ -88,7 +88,7 @@ class Store:
         if self.common in self._awaited():
             return
         for path in self.path.iterdir():
-            if path.name != "lock":
+            if path.name != "lock" and not path.name.startswith("raw-"):     # those know which files git holds otherwise
                 shutil.rmtree(path) if path.is_dir() else path.unlink()
         for other in self.path.parent.iterdir():
             lock = other / "lock"
@@ -385,7 +385,7 @@ class _Hashed:
     def save(self, rules, only=None):
         """With what is `only` still to be looked at beside git's own look."""
         held = {**self.held, RULES: rules} if only is None else {
-            RULES: rules, **{path: held for path, held in self.held.items() if os.fsencode(path) in only}}
+            RULES: rules, **{path: self.held.get(path, [""]) for path in map(os.fsdecode, only)}}
         if held != self.held:
             self.held = held
             _replace(self.path, json.dumps(held).encode())

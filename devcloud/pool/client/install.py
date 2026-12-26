@@ -138,35 +138,41 @@ def remove(link, args):
     if not machine.get("ssh"):
         raise ClientError(REFUSED, f"the pool has no ssh address for {name} to clear it. If it is not there any more: devcloud "
                                    f"machines {name} --state gone")
+
+    def wait(state, also=""):
+        while needed := _needed(link, name, state):
+            if time.monotonic() > until:
+                raise ClientError(REFUSED, f"{name} is needed for job{'s' * (len(needed) > 1)} {', '.join(map(str, needed))}{also}. "
+                                           "Run this again when that is over, or with --wait 1h")
+            time.sleep(3)
     if machine.get("state") == "open":
+        wait("open", ", which can go on nowhere else and would not start any more")
         link.call("POST", f"/v1/machines/{name}", {"state": "draining"})
-    while needed := _needed(link, name):
-        if time.monotonic() > until:
-            raise ClientError(REFUSED, f"{name} takes nothing new now, and is needed for job{'s' * (len(needed) > 1)} "
-                                       f"{', '.join(map(str, needed))}. Run this again when that is over, or with --wait 1h")
-        time.sleep(3)
+    wait("draining", "; it takes nothing new now")
     link.call("POST", f"/v1/machines/{name}", {"state": "out"})
     say(order(machine["ssh"], {"do": "remove", "dir": RUNNER_DIR, "name": name, "coordinator": link.url}, timeout=600)["said"])
     link.call("POST", f"/v1/machines/{name}", {"state": "gone"})
     print(f"{name} is out of the pool")
 
 
-def _needed(link, name):
-    """The jobs that are on the machine, or wait for what an earlier one left there."""
+def _needed(link, name, state):
+    """The jobs that are on the machine, or need what an earlier one left there. While it is `open`, those alone that wait to
+    go on in a checkout there."""
     pool = link.call("GET", "/v1/top")
     if name in (pool.get("recover") or {}).get("waiting_for", []):
         raise ClientError(REFUSED, f"the coordinator recovers and still waits for {name}'s report")
     found, ran = set(), {}
+
+    def there(number):
+        if number not in ran:
+            ran[number] = link.call("GET", f"/v1/jobs/{number}").get("machine")
+        return ran[number] == name
     for job in pool.get("jobs") or []:
-        if job["state"] != "queued":
-            if job.get("machine") == name:
-                found.add(job["id"])
-            continue
-        for number in filter(None, [job.get("in"), *(a["job"] for a in job.get("after") or [] if a.get("path") is not None)]):
-            if number not in ran:
-                ran[number] = link.call("GET", f"/v1/jobs/{number}").get("machine")
-            if ran[number] == name:
-                found.add(job["id"])
+        if job["state"] == "queued" and job.get("in") is not None and there(job["in"]):
+            found.add(job["id"])
+        elif state == "draining" and (job.get("machine") == name or job["state"] != "running" and any(
+                there(a["job"]) for a in job.get("after") or [] if a.get("path") is not None)):
+            found.add(job["id"])        # one that is only granted may still have to fetch its inputs
     return sorted(found)
 
 

@@ -139,9 +139,13 @@ def uninstall(config_path):
 
 
 def undelivered(attempts):
-    """The attempts that run here, or whose end or log only this machine has."""
-    return sorted(at.name for at in attempts.glob("*") if (at / "grant.json").exists()
-                  and not (at / "refused.json").exists() and not (at / "acked").exists())
+    """The attempts that run here, or whose end or log the coordinator there is now does not have."""
+    try:
+        generation = int((attempts.parent / "generation").read_text())
+    except (OSError, ValueError):
+        return []
+    return sorted(at.name for at in attempts.glob("*") if (at / "grant.json").exists() and not (at / "refused.json").exists()
+                  and (record.read(at / "acked") or {}).get("generation") != generation)
 
 
 def remove(names, config_path):

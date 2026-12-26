@@ -118,9 +118,14 @@ class InstallTest(ClientBase):
         self.pool.jobs.update({5: {"id": 5, "state": "finished", "machine": "blue"}, 7: {"id": 7, "state": "running", "machine": "blue"},
                                8: {"id": 8, "state": "queued", "machine": None, "after": [{"job": 5, "path": "a"}]},
                                9: {"id": 9, "state": "queued", "machine": None, "after": [{"job": 7, "path": None}]}})
+        self.pool.jobs[10] = {"id": 10, "state": "queued", "machine": None, "in": 5}
+        code, _, err = self.client("remove", "blue")
+        self.assertEqual((code, blue.get("state", "open")), (240, "open"))
+        self.assertIn("is needed for job 10, which can go on nowhere else", err)
+        del self.pool.jobs[10]
         code, _, err = self.client("remove", "blue")
         self.assertEqual((code, blue["state"], config.exists()), (240, "draining", True))
-        self.assertIn("is needed for jobs 7, 8.", err)
+        self.assertIn("is needed for jobs 7, 8; it takes nothing new now.", err)
         self.pool.jobs.clear()
         mine = config.read_text()
         config.write_text(json.dumps({**json.loads(mine), "coordinator": "http://elsewhere:1"}))

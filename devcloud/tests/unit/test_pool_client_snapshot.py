@@ -232,6 +232,10 @@ class SnapshotTest(ClientBase):
             step()
             self.assertEqual(sent(), b"same\n")
         self.assertEqual(git(self.work, "show", "HEAD:same.dat"), b"SAME\n")
+        [old] = (self.tmp / "cache/devcloud/pool").glob("*/objects/info/alternates")
+        os.utime(old, (0, 0))       # the store empties itself, and still knows
+        for _ in range(2):
+            self.assertEqual(sent(), b"same\n")
 
     def test_a_filter_that_is_a_process_and_one_of_this_clone_alone(self):
         self.filtered(process="false", required="true")
