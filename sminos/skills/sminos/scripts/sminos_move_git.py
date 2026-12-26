@@ -354,6 +354,12 @@ class Blobs:
                     out[p[0]] = int(p[2])
         return out
 
+    def write(self, oid, f):
+        """A large blob, straight into the file."""
+        r = subprocess.run(command(self.common, ["cat-file", "blob", oid]), stdout=f, stderr=subprocess.PIPE, env=environment())
+        if r.returncode:
+            raise Refused("git could not read %s in %s" % (oid[:9], self.common))
+
     def read(self, oid):
         self.p = self.p or self.start("--batch")
         self.p.stdin.write(oid.encode() + b"\n")

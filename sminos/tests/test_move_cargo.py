@@ -337,6 +337,19 @@ class Fence(Case):
         self.assertEqual(b"and again\n", read(said["aside"][0]))
 
 
+    def test_cut_on_the_way_back_with_more_than_one(self):
+        path = self.rig.session(self.A.home)
+        mine = read(path)
+        with self.A.here():
+            cargo.fence(SESSION, OP)
+            write(path, "somebody started something\n")
+            cargo.fence(SESSION, OP)
+            with mock.patch.object(os, "unlink", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                cargo.unfence(SESSION, OP)
+            cargo.unfence(SESSION, OP)
+        self.assertEqual(mine, read(path))
+
+
 class Worktrees(Case):
     def setUp(self):
         super().setUp()
@@ -512,6 +525,7 @@ class Worktrees(Case):
             write(os.path.join(self.B.config, "jobs", SESSION[:8], "tmp", "made-at-B"), "b\n")
             os.unlink(os.path.join(self.B.config, "jobs", SESSION[:8], "tmp", "deep", "note"))
         before = self.git_state(there)
+        adopt = write(os.path.join(self.A.config, "jobs", SESSION[:8], "adopt.json"), "{}")
         with self.A.here():   # looked at, not worked in
             git(w, "status")
             git(w, "fetch", "-q")
@@ -521,6 +535,7 @@ class Worktrees(Case):
         self.depart(OP2, back=True)
         self.arrive(OP2, back=True)
         self.settle(OP2, back=True)
+        self.assertFalse(os.path.exists(adopt))
         self.assertEqual(before, self.git_state(w))
         self.same_tree(w, but=[".git"])
         self.assertTrue(read(path).endswith(b"a row from B\n"))
@@ -632,6 +647,59 @@ class Worktrees(Case):
             cargo.take_back(OP2)
             self.assertFalse(os.path.exists(kept))
         self.assertEqual(before, (snapshot(w), snapshot(os.path.join(self.A.config, "jobs"))))
+
+    def test_staged_after_the_last_pass_refuses(self):
+        w = self.busy()
+        self.rig.session(w)
+        self.move()
+        self.copy(OP2, back=True)
+        self.depart(OP2, back=True)
+        with self.A.here():
+            git(w, "add", "src/f2.txt")
+            before = snapshot(self.A.root)
+            with self.assertRaisesRegex(cargo.Refused, "one/index changed here since the last move"):
+                cargo.place(OP2)
+        self.assertEqual(before, snapshot(self.A.root))
+
+    def test_changed_after_a_placing_was_cut(self):
+        w = self.busy()
+        self.rig.session(w)
+        self.move()
+        with self.B.here():
+            write(os.path.join(self.rig.there(w), "src/f7.txt"), "B's\n")
+        self.copy(OP2, back=True)
+        self.depart(OP2, back=True)
+        with self.A.here():
+            with mock.patch.object(landing, "do", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                cargo.place(OP2)
+            write(os.path.join(w, "src/f7.txt"), "somebody's, in between\n")
+            before = snapshot(w)
+            with self.assertRaisesRegex(cargo.Refused, "f7.txt changed while"):
+                cargo.place(OP2)
+        self.assertEqual(before, snapshot(w))
+
+    def test_a_newcomer_between_the_two_renames(self):
+        w = self.busy()
+        self.rig.session(w)
+        self.move()
+        with self.B.here():
+            write(os.path.join(self.rig.there(w), "src/f7.txt"), "B's\n")
+        self.copy(OP2, back=True)
+        self.depart(OP2, back=True)
+        target, rename = os.path.join(w, "src/f7.txt"), os.rename
+
+        def cut(a, b):
+            if b == target:
+                raise KeyboardInterrupt
+            rename(a, b)
+        with self.A.here():
+            with mock.patch.object(os, "rename", cut), self.assertRaises(KeyboardInterrupt):
+                cargo.place(OP2)
+            write(target, "a newcomer\n")
+            cargo.take_back(OP2)
+            self.assertEqual(b"line 7\n" * 40, read(target))
+            kept = os.path.join(self.A.state, "moves", OP2, "kept") + os.path.dirname(target)
+            self.assertEqual([b"a newcomer\n"], [read(os.path.join(kept, n)) for n in os.listdir(kept)])
 
     def test_changed_since(self):
         w = self.busy()
@@ -886,6 +954,41 @@ class Failures(Case):
             cargo.settle(OP)
         self.assertEqual([], self.plan(back=True)["refused"])
         self.assertLess(self.copy(OP2, back=True)["sent"], 120000)
+
+    def test_a_start_that_was_taken_back_leaves_nothing_behind(self):
+        self.copy()
+        self.depart()
+        self.arrive()
+        job = os.path.join(self.B.config, "jobs", SESSION[:8])
+        write(os.path.join(job, "adopt.json"), "{}")
+        write(os.path.join(job, "tmp", "deep", "note"), "changed by the start\n")
+        with open(self.rig.there(self.path), "a") as f:
+            f.write("a row\n")
+        with self.B.here():
+            cargo.take_back(OP)
+        with self.A.here():
+            cargo.unfence(SESSION, OP)
+        self.copy(OP2)
+        self.depart(OP2)
+        self.arrive(OP2)
+        self.assertEqual(["state.json", "tmp"], sorted(os.listdir(job)))
+        self.assertEqual(b"work\n", read(os.path.join(job, "tmp", "deep", "note")))
+
+    def test_clean_leaves_what_was_not_the_moves(self):
+        tmp = os.path.join(self.A.config, "jobs", SESSION[:8], "tmp")
+        with self.A.here():
+            git(self.A.repo, "worktree", "add", "-q", "-b", "tmp", os.path.join(tmp, "wt"))
+        write(os.path.join(tmp, "asked/x"), "stays\n")
+        self.copy(options={"without": [os.path.join(tmp, "asked")]})
+        self.depart()
+        self.arrive()
+        self.settle()
+        write(os.path.join(tmp, "wt/README"), "later work\n")
+        with self.A.here():
+            said = cargo.clean(OP)
+        self.assertEqual([os.path.dirname(tmp)], [p for p, _ in said["stays"]])
+        self.assertEqual((b"later work\n", b"stays\n"), (read(os.path.join(tmp, "wt/README")), read(os.path.join(tmp, "asked/x"))))
+        self.assertFalse(os.path.exists(os.path.join(tmp, "deep")))
 
     def test_clean(self):
         self.copy()

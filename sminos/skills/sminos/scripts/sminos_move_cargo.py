@@ -1050,9 +1050,10 @@ def unfence(session, op):
         return {"back": [], "aside": []}
     back, aside, seen = [], [], set()
     for src, dst in rec["moves"]:
-        if src in seen or not lexists(dst):
-            continue   # `again`: the first is the session's
+        first = src not in seen
         seen.add(src)
+        if not first or not lexists(dst):
+            continue   # `again`: the first is the session's, and may be back since before a crash
         if lexists(src):
             spare = dst + ".in-its-place"
             while lexists(spare):
@@ -1145,13 +1146,30 @@ def clean(op):
             if why:
                 out["stays"].append([unit["path"], why])
                 continue
-            remove(unit["path"])
+            if unloaded(unit, rec["entries"]):
+                out["stays"].append([unit["path"], "holds more than what the move left"])
+            else:
+                out["removed"].append(unit["path"])
             remove(landing.known_file(unit))
-            out["removed"].append(unit["path"])
         remove(os.path.dirname(fenced))
         out["removed"].append(os.path.dirname(fenced))
     remove(cargo_dir(op))
     return out
+
+
+def unloaded(unit, entries):
+    """The files of a left copy removed, each by its name: what never travelled (a worktree inside, a folder left out as
+    asked) is not the copy's. Returns whether something is left."""
+    folders = []
+    for rel, e in entries.items():
+        if e[0] == "d":
+            folders.append(rel)
+        else:
+            remove(at(unit["path"], rel))
+    for rel in sorted(folders, key=lambda r: -r.count("/")) + [""]:
+        with contextlib.suppress(OSError):
+            os.rmdir(at(unit["path"], rel))
+    return lexists(unit["path"])
 
 
 def linked_into(finder, folder):

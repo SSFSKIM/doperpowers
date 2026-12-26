@@ -197,7 +197,7 @@ def judge(unit, incoming, here):
             if entry[0] == "f" and now[3] != entry[3] and not unit.get("clamp"):
                 times.append(["time", rel, now[3], entry[3]])
             continue
-        if rel not in drift or unit["kind"] == "gitdir" and rel in gitside.IDLE:
+        if rel not in drift:
             if entry[0] == "d":
                 drop.append(rel)
                 mkdir.append(rel)
@@ -575,6 +575,20 @@ class Landing:
             self.seen[unit["key"]] = set()
         return {}
 
+    def prune(self, unit):
+        """Nothing is staged that is not recorded: a pass that was cut leaves half a file, and a copy that was in place and
+        was taken back what a start made in it."""
+        idx, top = self.load(unit["key"]), self.staged(unit, "")
+        if unit["shape"] != "tree" or not os.path.isdir(top):
+            return
+        for base, dirs, files in os.walk(top):
+            for name in dirs + files:
+                rel = os.path.relpath(os.path.join(base, name), top)
+                if rel not in idx:
+                    remove(os.path.join(base, name))
+                    if name in dirs:
+                        dirs.remove(name)
+
     def sweep(self, head):
         """The source has named everything the unit holds: what it did not name is of an earlier pass."""
         unit = self.meta["units"][head["key"]]
@@ -621,7 +635,7 @@ class Landing:
             if blobs.sizes([oid]).get(oid, 0) > BLOCK:
                 path = self.clear(unit, rel)
                 with open(path, "xb") as f:
-                    f.write(blobs.read(oid))
+                    blobs.write(oid, f)
                 ident, grid = file_id(path)
                 return path, entry_of(os.lstat(path), ident, grid), "s"
         return None
@@ -743,6 +757,8 @@ class Landing:
                 wrong.append("%s: %d entries there, %d here, or not the same" % (key, n, len(idx)))
         if wrong:
             raise FarError("the copy is not what was sent: " + "; ".join(wrong[:5]))
+        for unit in units.values():
+            self.prune(unit)
         expect = {"digests": head["digests"], "worktrees": self.placed_here(head)}
         many(self.ready, expect["worktrees"])
         self.flush()
@@ -860,6 +876,9 @@ class Landing:
         for key, steps in judged:
             unit = units[key]
             made = set()
+            if unit["kind"] == "job" and os.path.isdir(unit["path"]):   # the engine's hand-over of an earlier stop here
+                ops += [["swap", None, at(unit["path"], n), self.aside(unit, n), mark(at(unit["path"], n))]
+                        for n in sorted(os.listdir(unit["path"])) if n.startswith("adopt.json")]
             # Folders on the way that are not here yet: the engine's own are the person's alone.
             private = 0o777 if unit["kind"] in ("worktree", "gitdir", "rerere", "outside") else 0o700
 
@@ -876,7 +895,7 @@ class Landing:
                 final = at(unit["path"], rel)
                 if step[0] == "whole":
                     folder(os.path.dirname(final))
-                    ops.append(["swap", self.staged(unit, ""), final, None])
+                    ops.append(["swap", self.staged(unit, ""), final, None, None])
                     if unit.get("mode"):
                         ops.append(["mode", final, unit["mode"]])
                     ops += [["mode", at(final, r), e[1]] for r, (e, _) in self.load(key).items()
@@ -889,16 +908,16 @@ class Landing:
                 elif step[0] == "time":
                     ops.append(["time", final, step[2], step[3]])
                 elif step[0] == "drop":
-                    ops.append(["swap", None, final, self.aside(unit, rel)])
+                    ops.append(["swap", None, final, self.aside(unit, rel), mark(final)])
                 else:
                     src = self.staged(unit, rel)
                     if unit["kind"] == "gitdir" and rel == "index":
                         src = os.path.join(self.dir, "prep", str(unit["n"]), "index")
                     folder(os.path.dirname(final))
-                    ops.append(["swap", src, final, self.aside(unit, rel) if lexists(final) else None])
+                    ops.append(["swap", src, final, self.aside(unit, rel) if lexists(final) else None, mark(final)])
             if unit["kind"] == "gitdir" and steps == [["whole", ""]]:
                 ops.append(["swap", os.path.join(self.dir, "prep", str(unit["n"]), "index"), unit["path"] + "/index",
-                            self.aside(unit, "index")])
+                            self.aside(unit, "index"), mark(self.staged(unit, "index"))])
         spare = [[self.aside(units[k], r), at(units[k]["path"], r), self.kept_at(at(units[k]["path"], r))]
                  for k, rels in aside.items() for r in rels]
         return ops, kept, spare
@@ -998,13 +1017,25 @@ def git_steps(w):
 
 # ------------------------------------------------------------------ the steps
 
+def mark(path):
+    """What tells that `path` is still the thing that was judged, or None where nothing is there."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return [st.st_ino, st.st_size, st.st_mtime_ns]
+
+
 def do(op):
+    """One step. A crash may lie between the judging and this, so what is moved out of the way is looked at again."""
     kind = op[0]
     if kind == "swap":
-        _, src, final, before = op
+        _, src, final, before, was = op
         if src is not None and not lexists(src):
             return   # done before a crash
         if before and lexists(final) and not lexists(before):
+            if mark(final) != was:
+                raise Refused("%s changed while the session was being put in place" % final)
             os.makedirs(os.path.dirname(before), mode=0o700, exist_ok=True)
             os.rename(final, before)
         if src is not None:
@@ -1028,14 +1059,19 @@ def do(op):
         gitside.git(op[1], "config", "--local", op[2], op[3])
 
 
-def undo(op):
+def undo(op, spare):
+    """`spare(path)`: where something goes that took a place in the middle of a step and is nobody's we know."""
     kind = op[0]
     if kind == "swap":
-        _, src, final, before = op
+        _, src, final, before, _ = op
         if src is not None and lexists(final) and not lexists(src):
             os.makedirs(os.path.dirname(src), mode=0o700, exist_ok=True)
             os.rename(final, src)
         if before and lexists(before):
+            if lexists(final):
+                newcomer = spare(final)
+                os.makedirs(os.path.dirname(newcomer), mode=0o700, exist_ok=True)
+                shutil.move(final, newcomer)
             os.makedirs(os.path.dirname(final), exist_ok=True)
             os.rename(before, final)
     elif kind == "dir":
@@ -1147,10 +1183,17 @@ def fresh(op):
 
 
 def unplace(l, ops):
+    """What stood here is back, what came is in the stage again, and the next pass names everything afresh: a start may
+    have changed what came, and left files of its own beside it."""
+    l.meta["gen"] = secrets.token_hex(8)
     l.save("placing")
+    for _, _, spare in read_json(os.path.join(l.dir, "place.json"))["spare"]:
+        remove(spare)   # a copy: the thing itself goes back to its place
     for step in reversed(ops):
-        undo(step)
-    remove(os.path.join(os.path.dirname(l.dir), "kept"))
+        undo(step, lambda path: l.kept_at(path) + ".in-the-way-%s" % secrets.token_hex(3))
+    for base, _, _ in sorted(os.walk(os.path.join(os.path.dirname(l.dir), "kept")), reverse=True):
+        with contextlib.suppress(OSError):
+            os.rmdir(base)
     remove(os.path.join(l.dir, "place.json"))
     remove(os.path.join(l.dir, "fresh"))
     l.save("back")
