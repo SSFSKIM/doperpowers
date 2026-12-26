@@ -266,6 +266,38 @@ class Restarted(Moved):
         self.restart()
         self.assertEqual(self.said(), "")
 
+    def compact(self, at, kept=()):
+        self.main(self.old, [{"type": "system", "subtype": "compact_boundary", "uuid": str(uuid.uuid4()), "timestamp": ts(at),
+                              "compactMetadata": {"trigger": "auto", **({"preservedMessages": {"allUuids": list(kept)}} if kept else {})}},
+                             {"type": "api-request-blob", "content": "toolu_1 toolu_2",   # the engine's copy of what it sent: no row
+                               "message": Rows.call(at, "toolu_1", "Agent")["message"]}])
+
+    def launch(self, n, at):
+        """The main loop's launch of one, as its rows: the call and the engine's answer."""
+        rows = [Rows.call(at, "toolu_%d" % n, "Agent"), Rows.result(at + 1, "toolu_%d" % n, "Async agent launched successfully.")]
+        self.main(self.old, rows)
+        return [r["uuid"] for r in rows]
+
+    def test_it_names_mine_that_the_engine_does_not_find_in_what_it_loads(self):
+        self.launch(1, self.at - 1000)
+        self.compact(self.at - 900)
+        self.launch(2, self.at - 800)
+        kept = self.launch(3, self.at - 700)
+        old, older = (self.working(n, toolUseId="toolu_%d" % n) for n in (1, 2))
+        kept_one = self.working(3, toolUseId="toolu_3")
+        its = self.working(5, parentAgentId=old)
+        self.compact(self.at - 600, kept)
+        self.launch(4, self.at - 500)
+        since, unknown = self.working(4, toolUseId="toolu_4"), self.working(6)
+        self.restart()
+        text = self.said()
+        for agent in (old, older):
+            self.assertIn('- %s "job' % agent, text)
+        self.assertIn('%s "job 1" (yours)' % old, text)
+        self.assertIn("- " + its, text)
+        for agent in (kept_one, since, unknown):
+            self.assertNotIn("- " + agent, text)
+
     def test_a_session_another_process_runs_too_says_nothing(self):
         parent = self.agent(1, [Rows.reply(self.at - 200)], finished=True)
         self.working(2, parentAgentId=parent)
