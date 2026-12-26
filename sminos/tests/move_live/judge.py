@@ -161,11 +161,13 @@ class Case:
     def messages(self):
         why, facts = [], {}
         sent = [m for g in self.got.values() for m in g["writers"]]
-        bad = [m for m in sent if m["code"]]
+        # What has a place in the log is owed, whatever the sender was told of the first try.
+        taken = lambda m: not m["code"] or bool(m["refs"])  # noqa: E731
+        bad = [m for m in sent if not taken(m)]
         if bad:
             why.append("%d message(s) were not taken by sminos, the first: %s: %s" % (len(bad), bad[0]["id"], bad[0]["said"]))
         for (writer, target, loop) in sorted({(m["writer"], m["target"], m["loop"]) for m in sent}):
-            mine = [m["id"] for m in sent if (m["writer"], m["target"]) == (writer, target) and not m["code"]]
+            mine = [m["id"] for m in sent if (m["writer"], m["target"]) == (writer, target) and taken(m)]
             seen = [i for _, _, t in self.read_by(loop) for i in NOTE.findall(t) if i in set(mine)]
             lost, twice = [i for i in mine if i not in seen], sorted({i for i in seen if seen.count(i) > 1})
             label = "%s to %s" % (writer, target)
