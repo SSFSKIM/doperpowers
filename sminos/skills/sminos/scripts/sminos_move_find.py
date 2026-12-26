@@ -15,7 +15,7 @@ Reads only.
 
 What a session used outside its own folders is read from its calls: a worktree or folder counts by how often main and
 the agents of the last days name it, which is evidence and no proof, so the check shows each with its reason and the
-caller may add and leave out.
+caller may add and leave out. What a move of this session brought here goes on with it, whatever brought it then.
 """
 
 import json
@@ -35,7 +35,14 @@ FOLDER_LIMIT = 500 << 20  # a folder outside the session's own that comes withou
 FOLDERS_LIMIT = 2 << 30   # all of them
 FOLDER_FILES = 40000
 RECORD = ("state.json", ".pending-wakeup", "parent-transcript.jsonl")   # with adopt.json*, what makes a job of a folder
-CALL = re.compile(rb"\.claude/worktrees/([\w.-]+)|\.local/share/([\w.-]+)|(?:(?<=/private)|(?<![\w.~]))/tmp/([\w.-]+)"
+TREES = "/.claude/worktrees/"
+# A worktree's own name may hold a slash: three parts of a path below that folder are counted, and shared out among the
+# worktrees there are.
+NAME = rb"[\w.-]+(?:/[\w.-]+){0,2}"
+UP = re.compile(rb"(?<![\w./-])(?:\.\./)+" + NAME)
+TARGET = re.compile(rb"(?:>>?\s*|\bcd\s+|\s-C\s+|\"name\":\"(?:Write|Edit|MultiEdit|NotebookEdit)\",\"input\":\{[^{}]{0,200}?"
+                    rb"\"(?:file|notebook)_path\":\")[\\\"']*([^\s\"'\\;|&<>()]+)")
+CALL = re.compile(rb"\.claude/worktrees/(" + NAME + rb")|\.local/share/([\w.-]+)|(?:(?<=/private)|(?<![\w.~]))/tmp/([\w.-]+)"
                   rb"|\bssh ((?:-\S+ (?:\w+=\S+ )?)*)([a-z][\w.@-]+)")
 MADE = re.compile(rb'worktree add[^;&|"]{0,240}|"name":"EnterWorktree","input":\{[^}]*\}')
 PASTE = re.compile(rb"/paste-cache/([0-9a-f]{16}\.txt)")
@@ -51,13 +58,14 @@ class Scan:
         kept = kept or {}
         self.at = kept.get("at", {})
         self.names = kept.get("names", {w: {} for w in WORDS if w})
+        self.wrote = set(kept.get("wrote", []))   # what calls wrote to or changed directory to, below TREES
         self.cwds = set(kept.get("cwds", []))
         self.made = kept.get("made", "")
         self.slugs, self.pastes = set(kept.get("slugs", [])), set(kept.get("pastes", []))
         self.results = {k: set(v) for k, v in kept.get("results", {}).items()}
 
     def kept(self):
-        return {"at": self.at, "names": self.names, "cwds": sorted(self.cwds), "made": self.made,
+        return {"at": self.at, "names": self.names, "wrote": sorted(self.wrote), "cwds": sorted(self.cwds), "made": self.made,
                 "slugs": sorted(self.slugs), "pastes": sorted(self.pastes), "results": {k: sorted(v) for k, v in self.results.items()}}
 
     def read(self, path):
@@ -79,9 +87,10 @@ class Scan:
         self.at[key] = pos
 
     def row(self, line):
-        i = line.rfind(b'"cwd":"')
+        i, cwd = line.rfind(b'"cwd":"'), None
         if i >= 0:
-            self.cwds.add(line[i + 7:line.find(b'"', i + 7)].decode("utf-8", "replace"))
+            cwd = line[i + 7:line.find(b'"', i + 7)].decode("utf-8", "replace")
+            self.cwds.add(cwd)
         i = line.rfind(b'"slug":"')
         if i >= 0:
             self.slugs.add(line[i + 8:line.find(b'"', i + 8)].decode("utf-8", "replace"))
@@ -96,11 +105,57 @@ class Scan:
             names = self.names[WORDS[m.lastindex - 1]]
             name = m.group(m.lastindex).decode().rstrip(".")
             names[name] = names.get(name, 0) + 1
+        below = lambda said: tree_name(os.path.normpath(os.path.join(cwd or "", said.decode("utf-8", "replace"))))
+        for m in UP.finditer(line) if cwd and TREES in cwd + "/" else ():
+            name = below(m.group(0))
+            if name:
+                self.names["worktrees"][name] = self.names["worktrees"].get(name, 0) + 1
+        self.wrote.update(filter(None, (below(m.group(1)) for m in TARGET.finditer(line))))
         if b"worktree" in line.lower():
             for m in MADE.finditer(line):
                 said = m.group(0).decode("utf-8", "replace")
                 if said not in self.made:
                     self.made += said + "\n"
+
+
+    def of_worktrees(self, paths):
+        """{path: [times named, whether written to or entered]} of worktrees that lie below TREES."""
+        rels = {p.split(TREES, 1)[1]: [0, False] for p in paths if TREES in p}
+        mine = {"/".join(rel.split("/")[:3]): rel for rel in rels}
+
+        def owner(name):
+            while name and name not in mine:
+                name = name.rpartition("/")[0]
+            return rels.get(mine.get(name))
+        for name, n in self.names["worktrees"].items():
+            row = owner(name)
+            if row:
+                row[0] += n
+        for name in self.wrote:
+            row = owner(name)
+            if row:
+                row[1] = True
+        return {p: rels[p.split(TREES, 1)[1]] for p in paths if TREES in p}
+
+
+def tree_name(path):
+    """The first parts of what follows TREES in a path, or None."""
+    rest = path.partition(TREES)[2].rstrip("./")
+    return "/".join(rest.split("/")[:3]) or None
+
+
+def brought(session):
+    """{path: kind} of the worktrees and folders outside that a move of this session put down here."""
+    out, root = {}, os.path.join(state_root(), "moves", "known")
+    for name in os.listdir(root) if os.path.isdir(root) else []:
+        try:
+            with open(os.path.join(root, name), encoding="utf-8") as f:   # what it is stands first, and its files after
+                rec = json.loads(f.read(1 << 14).partition(',"entries":')[0] + "}")
+        except (OSError, ValueError):
+            continue
+        if rec.get("session") == session and rec.get("side") == "put" and rec.get("kind") in ("worktree", "outside"):
+            out[rec["path"]] = rec["kind"]
+    return out
 
 
 def config_root(config=None):
@@ -300,21 +355,24 @@ class Finder:
         record, agents = facts["job"], self.agents_worktrees(facts["folders"])
         said = {os.path.realpath(mapped(record[k])) for k in ("cwd", "worktreePath", "originCwd") if record.get(k)}
         cwds = {os.path.realpath(mapped(c)) for c in self.scan.cwds} | said
+        came = {p for p, kind in brought(self.session).items() if kind == "worktree"}
         commons, checkouts = {}, {}
-        for c in cwds | set(agents) | with_:
+        for c in cwds | set(agents) | with_ | came:
             spot = gitside.locate(c) if os.path.isdir(c) else None
             if spot:
                 commons.setdefault(spot["common"], spot)
-                if spot["main"]:
+                if spot["main"] and c not in came:
                     checkouts[spot["top"]] = spot
         homes = [u["path"] for u in units if u["shape"] == "tree" and u["kind"] in ("job", "tmp", "folder")]
         chosen, left = [], []
         for common in sorted(commons):
-            for w in gitside.worktrees(common):
+            there = gitside.worktrees(common)
+            said_of = self.scan.of_worktrees([w["path"] for w in there])
+            for w in there:
                 path, name = w["path"], os.path.basename(w["path"])
                 if w["gone"] or not os.path.isdir(path):
                     continue
-                named = self.scan.names["worktrees"].get(name, 0) if "/.claude/worktrees/" in path else 0
+                named, wrote = said_of.get(path, (0, False))
                 if any(inside(c, path) for c in cwds):
                     why = "the session worked in it"
                 elif path in agents:
@@ -327,8 +385,13 @@ class Finder:
                     why = "the session's calls name it %d times" % named
                 elif path in with_:
                     why = "asked for"
+                elif path in came:
+                    why = "it came with the session"
                 else:
-                    if named >= NAMED_ASK:
+                    if wrote:
+                        left.append({"path": path, "kind": "worktree", "why": "was written to or entered by the session's calls, "
+                                     "and nothing else says it is the session's"})
+                    elif named >= NAMED_ASK:
                         left.append({"path": path, "kind": "worktree", "why": "named %d times, and nothing else says it is the session's" % named})
                     continue
                 if path in without:
@@ -343,13 +406,15 @@ class Finder:
         """(units, left) of folders and files the session named outside everything else, in the two places sessions keep
         such things."""
         with_, without = [set(map(os.path.realpath, self.options.get(k, ()))) for k in ("with", "without")]
+        came = {p for p, kind in brought(self.session).items() if kind == "outside"} - with_
+        whole = with_ | came
         one, all_ = self.options.get("folder_limit", FOLDER_LIMIT), self.options.get("folders_limit", FOLDERS_LIMIT)
         share, tmp = os.path.expanduser("~/.local/share"), os.path.realpath(self.options.get("tmp") or "/tmp")
         names = [(n, os.path.join(share, name)) for name, n in self.scan.names["share"].items()]
         names += [(n, os.path.join(tmp, name)) for name, n in self.scan.names["tmp"].items()]
         out, left, total = [], [], 0
         busy = [u["path"] for u in units] + [w["path"] for w in chosen] + [w["repo"] for w in chosen] + [tmp_root(), state_root()]
-        for n, path in sorted(names, key=lambda x: (-x[0], x[1])) + [(0, p) for p in sorted(with_)]:
+        for n, path in sorted(names, key=lambda x: (-x[0], x[1])) + [(0, p) for p in sorted(whole)]:
             if path in {u["path"] for u in out + left} or os.path.basename(path).startswith(("claude-", "cc-daemon-")) or any(inside(path, b) or inside(b, path) for b in busy):
                 continue
             try:
@@ -357,7 +422,7 @@ class Finder:
             except OSError:
                 continue
             kind = stat.S_IFMT(st.st_mode)
-            if kind not in (stat.S_IFREG, stat.S_IFDIR) or n < NAMED_FOLDER and path not in with_ or st.st_uid != os.getuid():
+            if kind not in (stat.S_IFREG, stat.S_IFDIR) or n < NAMED_FOLDER and path not in whole or st.st_uid != os.getuid():
                 continue
             if path in without:
                 left.append({"path": path, "kind": "folder", "why": "left out as asked"})
@@ -368,14 +433,14 @@ class Finder:
             if os.path.isdir(os.path.join(path, ".git")):
                 left.append({"path": path, "kind": "checkout", "why": "a clone of its own: make one there, or fetch from this one"})
                 continue
-            limit = 1 << 62 if path in with_ else min(one, all_ - total)
-            size, files, whole = measure(path, limit, 1 << 40 if path in with_ else FOLDER_FILES)
-            if not whole:
+            limit = 1 << 62 if path in whole else min(one, all_ - total)
+            size, files, all_of_it = measure(path, limit, 1 << 40 if path in whole else FOLDER_FILES)
+            if not all_of_it:
                 left.append({"path": path, "kind": "folder", "bytes": size, "more": True, "why": "larger than a folder that comes unasked"})
                 continue
-            total += size
+            total += 0 if path in whole else size
             out.append({"key": "outside:" + path + ("/" if kind == stat.S_IFDIR else ""), "kind": "outside", "shape": "tree" if kind == stat.S_IFDIR else "file",
-                        "path": path, "rule": "own", "why": "the session's calls name it %d times" % n if n else "asked for"})
+                        "path": path, "rule": "own", "why": "it came with the session" if path in came else "the session's calls name it %d times" % n if n else "asked for"})
         return out, left
 
     def find(self):
