@@ -33,7 +33,7 @@ export type MoveCall = {
  * Something the engine was given for a loop and no row of that loop shows yet: a child's report, a message to an agent, the
  * end of a command. `mark` is what its row will hold. A held request was made up before it came, so the loop needs one more.
  */
-export type Owed = { kind: 'report' | 'message' | 'notice' | 'prompt'; mark: string; text: string; from?: string; steps: number }
+export type Owed = { kind: 'report' | 'message' | 'notice' | 'event' | 'prompt'; mark: string; text: string; from?: string; steps: number }
 
 export type Loop = {
   id: string

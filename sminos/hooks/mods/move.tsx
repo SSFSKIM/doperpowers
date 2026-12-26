@@ -502,7 +502,7 @@ function noteQueued(text: string, said = text) {
   if (moving.noticed.size > 500) {
     moving.noticed.delete(moving.noticed.values().next().value as string)
   }
-  owe(loopOf(owner === MAIN ? undefined : owner), { kind: 'notice', mark: `<task-id>${id}</task-id>`, text: said, from: id })
+  owe(loopOf(owner === MAIN ? undefined : owner), { kind: text.includes('<event>') && !text.includes('<status>') ? 'event' : 'notice', mark: `<task-id>${id}</task-id>`, text: said, from: id })
 }
 
 function taskStarted(agentId: string | undefined, result: { result?: unknown }) {
