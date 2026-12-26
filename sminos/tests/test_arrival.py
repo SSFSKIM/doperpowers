@@ -407,7 +407,27 @@ class Arrival(DaemonRun, Rig):
             _, self.proc = self.live(sid=self.sid, inbox=True, started=int(time.time() * 1000) + 1000)
             self.busy()
             self.turn()
-        self.assertEqual(self.texts(), ["queued"])
+            self.queue.mode = "rows"
+            self.event("later")
+            self.deliver()
+            self.queue.waiting = self.queue.waiting[-1:]
+            self.queue.read()
+            self.turn()
+        self.assertEqual(self.texts(), ["queued", "later"])
+
+    def test_a_transcript_that_begins_after_the_first_push_is_read_from_its_start(self):
+        path = S.transcript_now(self.sid)
+        os.rename(path, path + ".aside")
+        S.forget_caches()
+        self.event("first")
+        with mock.patch.object(self.queue, "row"):   # nowhere to be written yet
+            self.deliver()
+        self.assertIsNone(self.ledger()["at"])
+        os.rename(path + ".aside", path)
+        self.queue.read()
+        self.event("second")
+        self.deliver()
+        self.assertEqual([x["seq"] for x in self.ledger()["sent"]], [2])
 
     def test_a_row_of_the_same_head_and_another_text_proves_no_other_lost(self):
         self.queue.mode = "gone"
@@ -431,6 +451,11 @@ class Arrival(DaemonRun, Rig):
         self.tick()                # sent again, and dropped without a word
         self.assertEqual(self.texts(), ["kept", "dropped", "dropped"])
         self.assertTrue(self.ledger()["drops"])
+        led = dict(A._empty(), drops=[time.time() - 5])
+        A._save(self.sid, led)
+        self.assertEqual(A.sessions(), [self.sid], "kept while the engine may drop more without a word")
+        A._save(self.sid, dict(led, drops=[time.time() - A.NOTICE_COVERS]))
+        self.assertEqual(A.sessions(), [])
 
     def test_a_notice_beside_a_message_that_was_queued_is_not_its_own(self):
         self.event("queued")

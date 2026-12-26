@@ -141,7 +141,8 @@ def _save(session, led):
     """Written while anything in it waits, else removed."""
     now = time.time()
     led["pace"] = [_paced(led, now), now] if _paced(led, now) else None
-    if led["sent"] or led["held"] or led["again"] or led["told"] or led["pace"] or led["full"]:
+    if led["sent"] or led["held"] or led["again"] or led["told"] or led["pace"] or led["full"] \
+            or any(now - t < NOTICE_COVERS for t in led["drops"]):   # one of the next may be dropped without a word
         S.write_json(_path(session), led)
     else:
         with contextlib.suppress(FileNotFoundError):
@@ -305,7 +306,7 @@ def _arrived(led, head, text):
     if exact is None:
         return   # another stream's of the same head, or a text the engine changed: it proves nothing of the others
     for x in led["sent"]:
-        if x["t1"] + MARGIN < got["t0"]:
+        if x["t1"] + MARGIN < got["t0"] and not x.get("blind"):
             x.setdefault("lost", [time.time(), "overtaken"])
 
 
@@ -397,7 +398,7 @@ class Handover:
         try:
             led = self.led
             _in_process(led, self.peer)
-            if led["at"] is not None:
+            if led["at"] is not None or led["sent"]:   # none yet: a transcript that began since its first push
                 look(self.session, led)   # a notice since stands for a silent drop of this one too (NOTICE_COVERS)
             else:
                 _start(self.session, led)
@@ -547,7 +548,7 @@ def visit(session, now=None):
         _in_process(led, peer)
         if peer is None and not led["sent"] and not led["again"]:
             led["full"] = 0.0
-        whole = look(session, led)[1] if led["sent"] or led["full"] else True
+        whole = look(session, led)[1] if led["sent"] or led["at"] is not None else True
         judge(led, peer, now)
         led["sent"] = [x for x in led["sent"] if now - x["t1"] < KEPT]
         led["again"] = {k: v for k, v in led["again"].items() if now - v[1] < KEPT or _still_owed(session, k)}

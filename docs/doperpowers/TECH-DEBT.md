@@ -1160,3 +1160,9 @@ Accepted by antigravity 0.8.2's review (Neon in code mode, `antigravity/hooks/mo
 ## sminos auto trust (2026-12-26, sminos 1.142.0)
 
 - **T3** — two spawns into one new folder at the same moment, where the one that had the folder trusted then fails to start: its take-back (`sminos_trust.trust`'s `undo`) also removes the trust the other started on. That session runs on; only a restart of it is refused. Left because it fails closed and needs a failed launch beside a good one. **Trigger:** seen once; then the launches of one folder take turns.
+
+## sminos arrival check (2026-12-26, sminos 1.143.0)
+
+- **T3** — a policy or a channel's membership changed in the up to 3 s a hand-over waits on the session's ledger (`sminos_arrival.Handover`) is not read again before the write, so an outside message can still go in just after the machine was set read-only. The process and its session are read again (`bound`). Left because it needs the change inside a contended hand-over, and the message was admitted when the push began. **Trigger:** a push seen after such a change; then the last checks move behind the wait.
+- **T3** — a message dropped by the rate limit in the same second an accepted one was handed over stays undecided until a later message arrives or the process ends (its `maybe` in the ledger): the queue's row could be either's. Never sent twice for it. **Trigger:** such a last message found missing.
+- **T3** — not watched: a person's words (they go through the bridge, whose route can also lose one: #237), messages for a session's subagents, and a push made while no `daemon run` runs. A `/clear` leaves the old session's ledger to its 14 days. **Trigger:** a loss on one of these routes.
