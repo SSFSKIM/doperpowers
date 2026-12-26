@@ -38,7 +38,7 @@ reader doesn't know is ignored; a wire version it doesn't know is refused with t
 | `POST /v1/jobs/<id>/ticket` `{"path": …}` | `{"url": …, "ticket": …}` for one output on its worker |
 | `GET /v1/top`, `GET /v1/machines` | the pool as it stands; `machines` in short |
 | `POST /v1/machines`, `POST /v1/machines/<name>` | add; change `projects`, `permissions`, `state` (`open`, `draining`, `out`) |
-| `POST /v1/first` `{"project", "seconds", "why", "by"}` | the window, or `409` naming the one in force |
+| `POST /v1/first` `{"project", "seconds", "why", "by"}` | the window, or `409` naming the one in force, who has it and until when |
 | `GET /v1/backup` | the record as one SQLite file |
 
 `Submission`:
@@ -141,7 +141,7 @@ A reason is `{"kind": "cores|memory|gpu|gpu-memory|disk|alone|workspace|input|lo
 
 ## On a worker's disk
 
-`~/.local/share/devcloud-pool/`: `config.json` (coordinator, name, token, `lock`, `rule`), `store/` (`id`, `generation`, `attempts/<job>-<attempt>/`
+`~/.local/share/devcloud-pool/`: `config.json` (coordinator, name, token, `lock`, `rule`, `awake`), `store/` (`id`, `generation`, `attempts/<job>-<attempt>/`
 with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `repos/<owner>/<repo>.git`, `ws/<id>/`.
 
 - An output is a copy (reflinked where the file system can) made when the job ends, or when a consumer first names it while the workspace
@@ -153,6 +153,9 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
   or reserved one.
 - `lock`: a file of the predecessor's queue that a unit of its own keeps locked while the machine is in the pool, also while the
   runner restarts. `rule`: a command that says by its exit status whether a job may start now, and why not on its output.
+- `awake`: two commands, one run before the first attempt starts and one after the last ends. Machines switch themselves off by their own
+  measures (an ssh connection, load, GPU use), none of which a runner that only calls out makes.
+- `busy_cores` counts all processes but those at nice 19: work that stands aside takes no room.
 
 A repository's `devenv/pool.toml` (optional): `wrap` (a command prefix the shell line runs under), `prepare` (a command run in a workspace before the
 job when one of `prepare_on`'s files changed), `outputs` (kept from every job). The job's environment has `DEVCLOUD_JOB`,
