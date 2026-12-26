@@ -52,6 +52,25 @@ reader doesn't know is ignored; a wire version it doesn't know is refused with t
 A figure not given is null: the coordinator fills it from history and the job's record says so. The same `key` always answers with
 the job it first made, and with `409 key-reused` if the rest differs.
 
+Answers the client reads:
+
+    Job      {"id", "state", "unknown": <bool>, "project", "worktree", "commit", "dirty", "name", "command", "by", "asked": <needs as submitted>,
+              "needs": <needs as used>, "limit_s", "background", "once", "first": <bool>, "on", "after", "in", "out",
+              "submitted", "attempt", "machine", "granted", "began", "ended", "doing", "use", "end": End or null, "why": <of cancelled and lost>,
+              "workspace": {"id", "fresh", "from"} or null, "outputs": [<path>…],
+              "reason": Reason or null, "estimate": {"start", "end"} or null, "rerun_of_unknown_end": <bool>}
+    Machine  {"name", "state", "heard": <unix>, "reachable": <bool>, "projects": [...] or "all" , "permissions": {"start", "stop", "delete"}, "ssh",
+              "facts", "now", "running": [<job>…], "granted": [<job>…]}
+    top      {"now", "generation", "recover": {"waiting_for": [<machine>…]} or null, "machines": [Machine…],
+              "jobs": [Job… not final, in the order they are served], "first": [{"project", "until", "why", "by"}…], "recent": [Job… the last 10 ended]}
+
+`POST /v1/machines` `{"name", "ssh", "projects", "permissions", "owner"}` answers `{"token": <the runner's, shown once>}`; for a name that exists it
+changes the rest and gives a new token with `"renew": true`.
+
+A ticket's `url` is `<serve>/out/<job>-<attempt>/<path>`, fetched with the header `X-Ticket`: a file as its bytes, a directory as a tar stream. For a
+path that was not kept but may still be, `ticket` answers `202 {"code": "keeping"}` and asks the runner to keep it; ask again. For one that cannot be
+had, `410` with the reason.
+
 ### Runner
 
 The runner holds one `wait` open and posts a `report` whenever something of its own changed, and at least every 5 s.
@@ -63,21 +82,30 @@ The runner holds one `wait` open and posts a `report` whenever something of its 
 | `POST /v1/runner/source` `{"project", "commit", "have": [<commit>…]}` | a pack |
 | `POST /v1/runner/log?job=&attempt=&at=<byte>` + bytes | `{"at": <next byte>}`; bytes the coordinator has already are dropped, a gap is refused with where it stands |
 
+A log gap is `409 {"code": "gap", "at": <byte>}`. An end is in `acked` only once the coordinator has committed it **and** has the log up to
+its `log_bytes`; the job is `finished` from the commit on.
+
 `Grant`: `{"job", "attempt", "generation", "incarnation", "submission": Submission with every figure filled, "workspace": "<id or null>",
 "gpu": <index or null>, "inputs": [{"job", "attempt", "path", "url", "ticket"}]}`.
 
 `Report`:
 
-    {"incarnation": "<boot id>/<store id>", "full": true, "generation": 7,
-     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "gpus": [{"index": 0, "name": "…", "gb": 24}]},
+    {"incarnation": "<boot id>/<store id>", "seq": 1041, "full": true, "generation": 7,
+     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "serve": "http://<address>:<port>", "gpus": [{"index": 0, "name": "…", "gb": 24}]},
      "now": {"open": true, "why": "", "busy_cores": 9.1, "pool_cores": 6.0, "free_gb": 31.0, "disk_free_gb": 54, "gpus": [{"index": 0, "use": 0.2, "used_gb": 5.1, "pool_gb": 4.0}],
              "people": 1},
      "workspaces": [{"id": "ws7", "project": "…", "worktree": "…", "commit": "…", "job": 412, "attempt": 1, "busy": false}],
      "attempts": [{"job": 412, "attempt": 1, "state": "preparing|running|ended|refused", "doing": "copying build/bin", "began": <unix>,
-                   "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1}, "why": "", "end": End or null, "outputs": ["build/report"]}]}
+                   "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1}, "why": "", "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
+                   "log_bytes": 5120, "workspace": {"id": "ws7", "fresh": false, "from": 398}, "grant": Grant (full reports only)}]}
 
 `End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
 "gpu_gb", "log_bytes"}`. `interrupted` means the machine restarted or the supervisor died: the command is over and its status is not known.
+
+`seq` rises with every report of an incarnation, the runner's restarts included (it is stored, or taken from a clock that is never
+behind the stored one); a report not newer than the last one taken is answered and otherwise ignored. `generation` is the highest the runner
+has stored. A runner that learns of a higher one in any answer stores it, synced, refuses every attempt it holds of a lower generation that
+is not launched, and then sends a full report.
 
 `full` reports list every attempt in the runner's store that is not acknowledged and every one of the last 7 days, and are what
 `recover` waits for. The first report of an incarnation, and the first after a new generation, is full.
@@ -115,9 +143,14 @@ command, seconds, peaks, machine), `decisions` (when, job, what was chosen, what
 `report` needs later and cannot be had afterwards), `samples` (per machine per minute). Ids are never used twice, across
 generations too.
 
+The coordinator starts as `python3 -m pool.coord --dir <state> --listen <address>:<port>`; `python3 -m pool.coord admin --dir <state>` with `token client
+<name>` prints a client's token, with `lost <machine>` declares a machine's attempts over, with `recover` starts a new generation.
+
 `meta.disk_id` equals a file beside the record that no backup carries. When it doesn't, or on request, the coordinator starts a new
 generation in `recover`: it accepts submissions and answers questions, grants nothing, and leaves when every machine not `out` has sent a
-full report under the new generation. An attempt a report names that the record doesn't have is entered from its grant, job included.
+full report that states the new generation (a machine that is `out` with a grant open counts too, until it is declared lost). The new generation is higher
+than any the lost record can have given: the larger of the stored one plus one and the clock in microseconds, and job ids go on from a range of its own. An attempt a report names that the record doesn't have is entered from its grant, job and key included: a grant's submission keeps
+what was submitted beside what was filled in (`asked`).
 
 ## Planning
 
