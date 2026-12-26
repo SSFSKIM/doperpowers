@@ -62,10 +62,14 @@ def disk_fill(left):
         raise RuntimeError("the root is no disk of its own here")
     want = free()["free_mb"] - int(left)
     fd = os.open(os.path.join(ROOT, "ballast"), os.O_RDWR | os.O_CREAT, 0o600)
-    while want > 0:
-        step = min(64, want)
-        fcntl.fcntl(fd, 42, struct.pack("=Iiqqq", 4, 3, 0, step << 20, 0))   # F_PREALLOCATE, all of it, past the end
-        want -= step
+    step = 64
+    while want > 0 and step:
+        step = min(step, want)
+        try:
+            fcntl.fcntl(fd, 42, struct.pack("=Iiqqq", 4, 3, 0, step << 20, 0))   # F_PREALLOCATE, all of it, past the end
+            want -= step
+        except OSError:      # what the file system calls free is not all to be had
+            step //= 2
     os.close(fd)
     return free()
 

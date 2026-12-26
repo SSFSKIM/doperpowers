@@ -84,6 +84,12 @@ def main():
         for argv in (["sminos", "list", "--json", "--all"], ["sminos", "who", sid, "--json"]):
             code, out = m.run(argv, cwd=os.path.join(m.root, "w", "app"))
             must(home.name in out and code == 0, "%s at %s says %s" % (argv[1], m.name, home.name), "" if home.name in out else out)
+    code, out = here.run(["sminos", "stop-thread", "--mode", "halt", "--", "@rig-app/" + short], cwd=app, timeout=200)
+    must(code == 0 and C.until(lambda: home.local("look", sid)["pid"] is None, 60, 2), "halted from %s" % here.name, out.strip())
+    code, out = here.run(["sminos", "say", "--to", "@rig-app/" + short, "--", "[again-%s] a note; nothing to answer." % word], cwd=app, timeout=200)
+    must(code == 0 and C.until(lambda: "again-" + word in home.sh("cat %s" % path), 120, 3), "woken at %s by a message from %s" % (
+        home.name, here.name), out.strip())
+    must(not here_now(), "still no process of it at %s" % here.name)
     print("model steps at home meanwhile: %d" % (home.local("look", sid)["loops"]["main"]["steps"] - steps0))
     sys.exit(1 if bad else 0)
 

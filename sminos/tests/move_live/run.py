@@ -59,7 +59,7 @@ def breaks(sid, src, dst, fault, say):
 
     def there():
         out = src.sh("cat %s/s/moves/*.json 2>/dev/null; true" % src.root)
-        return any(r["session"] == sid and r["side"] == "source" and state in r["at"] and "done" not in r["at"]
+        return any(r.get("session") == sid and r.get("side") == "source" and state in r["at"] and "done" not in r["at"]
                    for r in map(json.loads, out.splitlines()))
     if not C.until(there, 600, 0.2):
         return say("the state %s never came" % state)
