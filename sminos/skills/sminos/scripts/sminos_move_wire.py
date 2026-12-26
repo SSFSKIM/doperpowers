@@ -18,8 +18,10 @@ An entry is what one end knows of one path under a unit's root:
     ["d", mode]
 
 `same` compares two of them by what they are, never by their times. `sig` is
-the cheap evidence that a file read once still is what it was: inode, size and
-modification time, and in a source's own cache the change time as well.
+the cheap evidence that a file read once still is what it was: inode, mode, size,
+modification and change time. The change time is what a program that puts an old
+modification time back cannot hide; a rename moves it too, and then the content
+is read again. An entry whose change time is 0 is vouched for by its content alone.
 """
 
 import errno
@@ -130,18 +132,31 @@ def file_id(path):
         data = f.read(BLOCK + 1)
     if len(data) <= BLOCK:
         return blob_id(data), None
-    grid = grid_of(path)
-    return grid_id(grid, os.path.getsize(path)), grid
+    grid, size = grid_of(path)
+    return grid_id(grid, size), grid
 
 
 def grid_of(path):
-    grid = []
     with open(path, "rb") as f:
-        while True:
-            data = f.read(BLOCK)
-            if not data:
-                return grid
-            grid.append(block_id(data))
+        return grid_from(f)
+
+
+def grid_from(f, upto=1 << 62):
+    """(grid, bytes) of what `f` holds from where it stands, `upto` bytes of it at most."""
+    grid, size = [], 0
+    while size < upto:
+        data = f.read(min(BLOCK, upto - size))
+        if not data:
+            break
+        grid.append(block_id(data))
+        size += len(data)
+    return grid, size
+
+
+def start_id(path, size):
+    """The id a file would have if it ended after `size` bytes."""
+    with open(path, "rb") as f:
+        return blob_id(f.read(size)) if size <= BLOCK else grid_id(*grid_from(f, size))
 
 
 def anchors_of(path, size):
@@ -229,6 +244,8 @@ def left_out(unit, rel, path, st):
         return True
     if kind == "tasks" and name == ".lock":
         return True
+    if rel.endswith("/.git/index.lock"):
+        return True
     return name.endswith(".pid") and stat.S_ISREG(mode) and st.st_size < 33 and names_pid(path)
 
 
@@ -296,7 +313,7 @@ def walk(unit, root, unread=None):
     return out
 
 
-def tells(found, entry, change_time=False):
+def tells(found, entry):
     """Whether what `walk` found is what `entry` recorded, by the stat alone."""
     kind, what = found
     if not entry or kind != entry[0]:
@@ -304,7 +321,38 @@ def tells(found, entry, change_time=False):
     if kind != "f":
         return what == entry[1]
     return (what.st_ino == entry[6] and what.st_size == entry[2] and what.st_mtime_ns == entry[3]
-            and stat.S_IMODE(what.st_mode) == entry[1] and (not change_time or what.st_ctime_ns == entry[7]))
+            and stat.S_IMODE(what.st_mode) == entry[1] and what.st_ctime_ns == entry[7])
+
+
+def unchanged(path, found, entry):
+    """Whether what `walk` found at `path` is what `entry` recorded, read where the stat does not say so."""
+    if tells(found, entry):
+        return True
+    if not entry or found[0] != "f" or entry[0] != "f" or found[1].st_size != entry[2] or stat.S_IMODE(found[1].st_mode) != entry[1]:
+        return False
+    try:
+        return file_id(path)[0] == entry[4]
+    except OSError:
+        return False
+
+
+def mark(found):
+    """What tells that a path still holds the thing `walk` found there, small enough for a step's record."""
+    if found is None or found[0] != "f":
+        return found and list(found)
+    st = found[1]
+    return ["f", st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+
+
+def look_at(path):
+    """What `walk` would find at one path."""
+    try:
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            return ("l", os.readlink(path))
+    except OSError:
+        return None
+    return ("d", stat.S_IMODE(st.st_mode)) if stat.S_ISDIR(st.st_mode) else ("f", st)
 
 
 # -------------------------------------------------------------------- files
@@ -345,9 +393,10 @@ def sync_dir(path):
 _clonefile = None
 
 
-def clone(src, dst):
+def clone(src, dst, whole=False):
     """A copy that shares the blocks where the filesystem can (APFS, Btrfs, XFS), else a plain one. `dst` must not
-    exist. Mode and times are the caller's."""
+    exist. Mode and times are the caller's. With `whole`, the file as it is at one moment or an OSError: a plain copy
+    of a file that is being written may hold half of two versions."""
     global _clonefile
     if sys.platform == "darwin":
         if _clonefile is None:
@@ -363,11 +412,43 @@ def clone(src, dst):
                 return
             except OSError:
                 pass
+        if whole:
+            os.unlink(dst)
+            raise OSError(errno.ENOTSUP, "no whole copy of a file being written on this filesystem", dst)
         while True:
             data = a.read(4 << 20)
             if not data:
                 return
             b.write(data)
+
+
+_rename = None
+
+
+def rename_new(src, dst):
+    """A rename that never replaces what is at `dst`: FileExistsError then, however late it came."""
+    global _rename
+    if _rename is None:
+        import ctypes
+        lib = ctypes.CDLL(None, use_errno=True)
+        try:
+            if sys.platform == "darwin":
+                f = lib.renamex_np
+                f.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+                _rename = lambda a, b: f(a, b, 4) and ctypes.get_errno()             # RENAME_EXCL
+            else:
+                g = lib.renameat2
+                g.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+                _rename = lambda a, b: g(-100, a, -100, b, 1) and ctypes.get_errno()   # AT_FDCWD, RENAME_NOREPLACE
+        except AttributeError:
+            _rename = lambda a, b: errno.EINVAL
+    code = _rename(os.fsencode(src), os.fsencode(dst))
+    if code in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP):   # a filesystem without it
+        if os.path.lexists(dst):
+            raise FileExistsError(errno.EEXIST, "exists", dst)
+        os.rename(src, dst)
+    elif code:
+        raise OSError(code, os.strerror(code), dst)
 
 
 def lexists(path):

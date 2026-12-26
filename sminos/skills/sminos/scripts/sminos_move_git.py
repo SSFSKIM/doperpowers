@@ -316,6 +316,23 @@ def drop_keeps(common, op):
             os.unlink(os.path.join(root, name))
 
 
+def occupied(common, but=None):
+    """{branch: worktree} of the branches some checkout of the clone is on, or will go back to when its rebase or
+    bisect ends. `but`: a worktree's own folder, passed over."""
+    spots = [(common, checkout_of(common))] if os.path.basename(common) == ".git" else []   # a bare one is on none
+    root = os.path.join(common, "worktrees")
+    for name in os.listdir(root) if os.path.isdir(root) else []:
+        said = slurp(os.path.join(root, name, "gitdir"), 4096)
+        if said:
+            spots.append((os.path.join(root, name), os.path.dirname(os.path.realpath(os.path.join(root, name, said.strip())))))
+    out = {}
+    for gitdir, top in spots:
+        if but is None or os.path.realpath(gitdir) != os.path.realpath(but):
+            for branch in branches_of(gitdir)[0]:
+                out.setdefault(branch, top)
+    return out
+
+
 def is_ancestor(common, old, new):
     return subprocess.run(command(common, ["merge-base", "--is-ancestor", old, new]), capture_output=True,
                           env=environment()).returncode == 0
@@ -404,19 +421,21 @@ def add_remote(common, name, url):
     return url
 
 
-def refresh(top, index=None, gitdir=None):
-    """The index's stat data made this machine's, so that `git status` need not read every file again."""
-    env = {}
-    if index:
-        env["GIT_INDEX_FILE"] = index
-    if gitdir:
-        env.update(GIT_DIR=gitdir, GIT_WORK_TREE=top)
-    git(top, "update-index", "-q", "--refresh", ok=(0, 1), env=env)
+def refresh(top, gitdir=None, came=False):
+    """The index's stat data made this machine's, so that `git status` need not read every file again. `came`: it is of
+    the other machine. A file that is changed keeps the stat it had there, and where the session was here before, that
+    may be this very file's: changed in the second it was staged, git would take it for unchanged. An index older than
+    all its files makes git look into each, and mark those."""
+    env, more = {"GIT_DIR": gitdir, "GIT_WORK_TREE": top} if gitdir else {}, []
+    if came:
+        os.utime(os.path.join(gitdir, "index"), (1, 1))
+        more = ["--force-write-index"]
+    git(top, "update-index", "-q", *more, "--refresh", ok=(0, 1), env=env)
 
 
 def ignored(top, paths):
-    """Of `paths` in a worktree, those git ignores."""
+    """Of `paths` in a worktree, those git ignores. A tracked file is not one, whatever pattern it matches."""
     if not paths:
         return set()
-    said = git(top, "check-ignore", "-z", "--stdin", "--no-index", stdin="\0".join(paths).encode("utf-8", "surrogateescape") + b"\0", ok=(0, 1))
+    said = git(top, "check-ignore", "-z", "--stdin", stdin="\0".join(paths).encode("utf-8", "surrogateescape") + b"\0", ok=(0, 1))
     return {os.fsdecode(p) for p in said.split(b"\0") if p}
