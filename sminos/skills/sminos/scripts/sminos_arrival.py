@@ -21,23 +21,27 @@ be written minutes late). Any of:
   queue is first in, first out, and rows are written in its order: over 41,374
   arrivals on the owner's Mac none came before an earlier one.
 - `dropped`: the engine's own "Dropped a peer message" row stands at its time,
-  no `enqueue` row does, and the queue's rows have moved on past it. The queue's rows are written
-  in time order, an accepted message's within half a second; a notice stands
-  for further drops of the next NOTICE_COVERS seconds, which it may never count.
+  no `enqueue` row that could be its own does, and the queue's rows have moved
+  on past it (they are written in time order, an accepted message's as the
+  engine closes the connection), or the notice falls in the hand-over itself.
+  A notice stands for further drops of the next NOTICE_COVERS seconds, which
+  it may never count.
 - `restarted`: another process runs the session than the one that took it.
 
-A message found lost that has not arrived GRACE later is owed again: a carried
+A message found lost that has not arrived GRACE later (at the next look where its process is gone, whose
+transcript grows no more) is owed again: a carried
 position of the session's own (sminos.carry_slot) in its delivery record, which
 every deliverer sends as it sends any other, ahead of what the same writer
 wrote since. At most RESENDS times, then given up, said in daemon.log and as
 the outcome `failed`. Nothing is owed again while no process runs the
-session: a loss wakes nobody.
+session: a loss wakes nobody (`waits`).
 
 **Held back.** The last hop (sminos_control) asks `Handover` first: a push is
 `held:…`, owed with no attempt counted, while UNREAD_MAX of sminos's messages
 wait unread there, while the engine said its queue is full and nothing left it
-since, and past PACE_MAX pushes in PACE_S (the engine's rate limit counts
-every push of this machine as one sender's: about 30 at once, then one each 2 s).
+since, and past PACE_MAX pushes at once and one each PACE_S after (the engine's rate limit counts every push of
+this machine as one sender's: about 30 at once, then one each 2 s). A lost message holds what its own writer
+wrote since, until it is sent again.
 What waits is counted by the queue's own rows, so an engine that writes them
 no more holds nothing back.
 
@@ -45,6 +49,7 @@ no more holds nothing back.
 that is working, the owner gets one task on the board an episode, withdrawn
 once it is read (Watch.tell).
 
+All of it is the work of `daemon run`: a push made while none runs is watched and held back by nothing, as before.
 The machine's policy turns all of it off (`sminos daemon policy
 --check-arrival off`): the ledgers are then removed, and pushes go as before.
 
@@ -53,6 +58,7 @@ watcher takes the ledger's alone, or both in that order.
 """
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -63,11 +69,15 @@ import sminos as S
 
 UNREAD_MAX = 20         # sminos's messages that may wait unread in a session: well under the engine's 50, which
 #                         a session's own subagents fill too
-PACE_MAX, PACE_S = 20, 40.0   # pushes to one session in as many seconds: under the engine's bucket (30, 0.5 a s)
+PACE_MAX, PACE_S = 25, 2.0    # pushes to one session at once, and the s after which one more goes: the engine's
+#                         bucket (30, one each 2 s) less a margin
 RESENDS = 3             # times one message is sent again
 MARGIN = 5.0            # s between two hand-overs past which the later one's arrival proves the earlier one lost
 GRACE = 30.0            # s a loss stands before it is acted on
 NOTICE_COVERS = 65.0    # s after a drop notice in which the engine drops more without a word
+TAKEN = 1.0             # s after the engine closed the connection in which it still writes the `enqueue` row
+MS = 0.001              # a row's time is cut to the millisecond, on the clock hand-overs are timed by
+SETTLES = 2.0           # s after a hand-over before the absence of its row says anything
 YOUNG = 60.0            # s a push counts as waiting before its `enqueue` row is asked for
 STUCK_S = 900.0         # s the oldest unread message waits before the owner is told
 KEPT = 2 * 86400.0      # s an entry nothing decided is kept
@@ -75,7 +85,7 @@ LOOK = 5.0              # s between the watcher's looks while a ledger is open
 READ_MAX = 32 << 20     # bytes of a transcript one look reads
 BIG = 64 << 20          # a transcript met for the first time past its start is read from its last part only
 
-HEAD_RE = re.compile(r"\[sminos (?:chat (\S+) (\S+:\d+) from [^\n]*|message from [^\n]* id=([^\s\]]+))\]$")
+HEAD_RE = re.compile(r"\[sminos (?:chat (.+?) ([^\s:]+:\d+) from [^\n]*|message from [^\n]* id=([^\s\]]+))\]$")
 REQUEST_RE = re.compile(rb'"id":"(msg_[^"]{1,80})"')
 FULL_WORDS = "too many undelivered peer messages"
 
@@ -86,6 +96,10 @@ class Unread(S.PushHeld):
 
 def on():
     return S.sibling_module("sminos_policy").load().get("check_arrival", False)
+
+
+def daemon_runs():
+    return S.sibling_module("sminos_agent_threads").daemon_runs()
 
 
 def home():
@@ -105,8 +119,8 @@ def sessions():
 
 
 def _empty():
-    return {"v": 1, "at": None, "sent": [], "again": {}, "held": {}, "pace": [], "drops": [], "requests": [],
-            "depth": 0, "op": 0.0, "full": 0.0, "proc": "", "told": None}
+    return {"v": 1, "at": None, "sent": [], "again": {}, "held": {}, "pace": None, "drops": [], "requests": [],
+            "depth": 0, "op": 0.0, "full": 0.0, "proc": "", "since": 0.0, "told": None}
 
 
 def load(session):
@@ -125,12 +139,18 @@ def load(session):
 def _save(session, led):
     """Written while anything in it waits, else removed."""
     now = time.time()
-    led["pace"] = [t for t in led["pace"] if now - t < PACE_S]
-    if led["sent"] or led["held"] or led["again"] or led["told"] or led["pace"]:
+    led["pace"] = [_paced(led, now), now] if _paced(led, now) else None
+    if led["sent"] or led["held"] or led["again"] or led["told"] or led["pace"] or led["full"]:
         S.write_json(_path(session), led)
     else:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(_path(session))
+
+
+def _paced(led, now):
+    """How much of PACE_MAX the last pushes still take."""
+    n, at = led["pace"] or (0.0, now)
+    return max(0.0, n - max(0.0, now - at) / PACE_S)
 
 
 def _lock(session, wait):
@@ -143,8 +163,8 @@ def key_of(pid, e):
 
 
 def copy_note(session, pid, e):
-    """What a resend's frame ends with, "" for an event sent for the first time. Each differs from the last, so the engine never takes one for a repeat of
-    its sender's previous message."""
+    """What a resend's frame ends with, "" for an event sent for the first time. Each differs from the last,
+    so the engine never takes one for a repeat of its sender's previous message."""
     got = load(session)["again"].get(key_of(pid, e))
     return "" if got is None else \
         "[sminos] Sent again (copy %d): the last one never reached this conversation; possibly repeated." % (got[0] + 1)
@@ -154,6 +174,25 @@ def head_of(text):
     """What tells a frame's row: its first line's reference, or its message id."""
     m = HEAD_RE.match(text.partition("\n")[0])
     return None if m is None else "id=" + m.group(3) if m.group(3) else "%s %s" % (m.group(1), m.group(2))
+
+
+def _print(text):
+    """What tells two frames of one head apart (each stream of a writer numbers its own events): the text's length
+    and hash, as the engine is given it."""
+    text = S.CLOSING_TAG_RE.sub("<\\\\", text)
+    return [len(text), hashlib.sha1(text.encode("utf-8", "surrogatepass")).hexdigest()]
+
+
+def _since(peer):
+    """When the process took the session up: one the engine kept spare is older than that (`sessionSince`)."""
+    return max(S.process_started(peer) or 0.0, (peer.get("sessionSince") or 0) / 1000.0)
+
+
+def _in_process(led, peer):
+    """The ledger told which process runs the session now: another one starts with an empty queue, and the rows the
+    last one left say nothing of it (`since`)."""
+    if peer is not None and led["proc"] != proc_of(peer):
+        led.update(proc=proc_of(peer), since=_since(peer), depth=0, full=0.0)
 
 
 def proc_of(peer):
@@ -216,12 +255,13 @@ def _take(led, line):
         said, ts = row.get("content"), S._ts_epoch(row.get("timestamp"))
         if row.get("type") == "system" and ts and isinstance(said, str) and said.startswith("Dropped a peer message"):
             led["drops"] = (led["drops"] + [ts])[-50:]
-            if FULL_WORDS in said:
+            if FULL_WORDS in said and ts >= led["since"]:
                 led["full"] = max(led["full"], ts)
     elif b"[sminos " in line and b'"peer"' in line:
-        head = head_of(S._delivered_text(S._record(line) or {}))
+        text = S._delivered_text(S._record(line) or {})
+        head = head_of(text)
         if head:
-            _arrived(led, head)
+            _arrived(led, head, text)
 
 
 def _operation(led, row, ts):
@@ -230,26 +270,29 @@ def _operation(led, row, ts):
         return
     led["op"] = max(led["op"], ts)
     task = str(row.get("content") or "").startswith("<task-notification")
+    mine = ts >= led["since"]   # a row of the process that runs it now
     if row.get("operation") != "enqueue":
-        led["depth"] = max(0, led["depth"] - 1)
+        led["depth"] = max(0, led["depth"] - 1) if mine else led["depth"]
         if not task and ts > led["full"]:
             led["full"] = 0.0   # a place came free after the engine said it had none
         return
-    led["depth"] += 1
+    led["depth"] += 1 if mine else 0
     if task:
         return
-    near = [x for x in led["sent"] if not x.get("in") and x["t0"] - 0.3 <= ts <= x["t1"] + (1.0 if x["ack"] else 10.0)]
+    near = [x for x in led["sent"] if not x.get("in") and x["t0"] - MS <= ts <= x["t1"] + (TAKEN if x["ack"] else 10.0)]
     if near:
         t0 = min(near, key=lambda x: abs(ts - x["t1"]))["t0"]
-        for x in near:
-            if x["t0"] == t0:
-                x["in"] = True
+        for x in near:   # the nearest is taken as queued; of the others it proves no more than that they may be
+            x["in" if x["t0"] == t0 else "maybe"] = True
+            if x.get("lost", ["", ""])[1] == "dropped":
+                del x["lost"]   # its row came late: another's notice stood at its time
 
 
-def _arrived(led, head):
-    got = next((x for x in led["sent"] if x["head"] == head), None)
-    if got is None:
+def _arrived(led, head, text):
+    same = [x for x in led["sent"] if x["head"] == head]
+    if not same:
         return
+    got = next((x for x in same if _print(text[:x["print"][0]]) == x["print"]), same[0]) if len(same) > 1 else same[0]
     for x in [x for x in led["sent"] if x["t0"] == got["t0"]]:
         led["sent"].remove(x)
         led["again"].pop(x["key"], None)
@@ -263,17 +306,22 @@ def _arrived(led, head):
 
 def judge(led, peer, now):
     """Marks what the ledger proves lost. `peer`: the process that runs the session, or None."""
-    proc = proc_of(peer)
-    # A process kept spare is older than the session it took up (`sessionSince`).
-    since = max(S.process_started(peer) or 0, (peer.get("sessionSince") or 0) / 1000.0) if peer else 0
+    proc, since = proc_of(peer), _since(peer) if peer else 0.0
     for x in led["sent"]:
         if "lost" in x:
             continue
         if proc and x["proc"] != proc and since > x["t0"]:
             x["lost"] = [now, "restarted"]
-        elif x["ack"] and not x.get("in") and led["op"] > x["t1"] + 10.0 \
-                and any(x["t0"] - NOTICE_COVERS <= t <= x["t1"] + 2.0 for t in led["drops"]):
-            x["lost"] = [now, "dropped"]
+        elif now > x["t1"] + SETTLES:
+            said = _noticed(led, x)
+            if said and (led["op"] > x["t1"] + TAKEN or max(said) >= x["t0"] - MS):
+                x["lost"] = [now, "dropped"]
+
+
+def _noticed(led, x):
+    """The engine's drop notices that may be of an entry without a queue row of its own."""
+    return [t for t in led["drops"] if x["t0"] - NOTICE_COVERS <= t <= x["t1"] + TAKEN] \
+        if x["ack"] and not x.get("in") and not x.get("maybe") else []
 
 
 def _idle(peer, now):
@@ -292,17 +340,20 @@ def unread(led, peer, now):
     return old + [x for x in mine if now - x["t1"] < YOUNG]
 
 
-def refusal(led, peer, now):
-    """Why no push goes to the session now, or ""."""
+def refusal(led, peer, now, mine=None):
+    """Why no push goes to the session now, or "". `mine`: (project id, writer) of the push."""
     n = len(unread(led, peer, now))
     if n >= UNREAD_MAX:
         return "%d messages wait unread in it; this one is sent as it reads them" % n
-    if any("lost" in x for x in led["sent"]):
+    before = [x for x in led["sent"] if (x["project"], x["writer"]) == mine]
+    if any("lost" in x for x in before):
         return "an earlier message to it was lost, and is sent again first"
+    if any(now <= x["t1"] + SETTLES and _noticed(led, x) for x in before):
+        return "an earlier message to it may have been dropped; this one follows once that is known"
     if led["full"] and not _idle(peer, now):
         return "its queue of unread messages is full; this one is sent as it reads them"
-    if len([t for t in led["pace"] if now - t < PACE_S]) >= PACE_MAX:
-        return "%d messages went to it within %d s; this one follows shortly" % (PACE_MAX, PACE_S)
+    if _paced(led, now) > PACE_MAX - 1:
+        return "%d messages just went to it; this one follows shortly" % PACE_MAX
     return ""
 
 
@@ -317,14 +368,14 @@ class Handover:
     def __init__(self, session, peer, project, events, text, thread=None):
         self.session, self.peer, self.events, self.thread = session, peer, events, thread
         self.pid = str(getattr(project, "id", project) or "")
-        self.head = head_of(text)
+        self.head, self.print = head_of(text), _print(text)
         self.ack, self.led, self.locked = False, None, contextlib.ExitStack()
         self.watched = bool(events and self.pid and self.head) and not any(
             S.reply_event(e) or S.agent_of(e, session) for e in events)
 
     def __enter__(self):
         try:
-            if self.watched and on():
+            if self.watched and on() and daemon_runs():
                 self.locked.enter_context(_lock(self.session, 15.0))
                 self.led = load(self.session)
         except S.LockBusy:
@@ -336,15 +387,14 @@ class Handover:
             return self
         why = ""
         try:
-            led, proc = self.led, proc_of(self.peer)
-            if led["proc"] != proc:
-                led.update(proc=proc, depth=0, full=0.0)   # another process: an empty queue
-            if led["sent"]:
+            led = self.led
+            _in_process(led, self.peer)
+            if led["sent"] or led["full"]:
                 look(self.session, led)
             else:
                 _start(self.session, led)
             judge(led, self.peer, self.t0)
-            why = refusal(led, self.peer, self.t0)
+            why = refusal(led, self.peer, self.t0, (self.pid, self.events[0]["writer"]))
             if why:
                 led["held"][self.pid] = self.t0
                 _save(self.session, led)
@@ -353,8 +403,15 @@ class Handover:
         if why:
             self.locked.close()
             raise Unread(why)
-        self.t0 = time.time()
         return self
+
+    def bound(self, peer):
+        """The peer to write to: bound to its session afresh where this waited or read (S.bound_peer), since a
+        `/clear` meanwhile gives the same pid and socket to another session."""
+        if self.led is not None:
+            peer = self.peer = S.bound_peer(peer, self.session)
+        self.t0 = time.time()
+        return peer
 
     def __exit__(self, kind, err, _tb):
         try:
@@ -372,10 +429,11 @@ class Handover:
             key = key_of(self.pid, e)
             led["sent"] = [x for x in led["sent"] if x["key"] != key]
             led["sent"].append({"key": key, "project": self.pid, "writer": e["writer"], "seq": e["seq"],
-                                "source": S.recipient(e, self.session), "thread": self.thread, "head": self.head,
+                                "source": S.recipient(e, self.session), "thread": self.thread,
+                                "head": self.head, "print": self.print,
                                 "t0": self.t0, "t1": now, "ack": bool(self.ack), "proc": proc_of(self.peer),
                                 "copy": (led["again"].get(key) or [0])[0] + 1})
-        led["pace"].append(now)
+        led["pace"] = [_paced(led, now) + 1, now]
         _save(self.session, led)
 
 
@@ -400,9 +458,11 @@ def owe_again(session, x):
         now = next((y for y in led["sent"] if y["key"] == x["key"] and y["t0"] == x["t0"]), None)
         if now is None or "lost" not in now:
             return   # it arrived, or was sent again, meanwhile
-        led["sent"].remove(now)
         record = S._writable(p, key)
         w, slot = S._delivery(record, x["writer"]), S.carry_slot(x["source"], e)
+        if any((at.get("pushed") or [None])[0] == x["seq"] for at in (w, S._delivery(record, slot))):
+            return   # its hand-over is noted and not settled yet (its outcome not recorded): opened again after that
+        led["sent"].remove(now)
         settled = x["seq"] <= w["settled"] if x["source"] == session else \
             x["seq"] <= max(w["settled"], S._delivery(record, slot)["settled"])
         if S.moving_to(session) or x["thread"] is None and S.latest_membership(S.own_membership(p, session)) != "joined" \
@@ -421,6 +481,17 @@ def owe_again(session, x):
             S.daemon_log("arrival: %s (%s) never reached %s (%s): sent again" % (
                 S.event_ref(e), p.name, session, now["lost"][1]))
         _save(session, led)
+
+
+def waits(session, pid, e):
+    """Whether the event is one sent again (its copies counted in the ledger), which wakes no stopped session: it was
+    handed to a process that ran, and goes to the next one there is."""
+    return key_of(pid, e) in load(session)["again"]
+
+
+def all_wait(session, pid, events):
+    again = load(session)["again"] if events else {}
+    return all(key_of(pid, e) in again for e in events)
 
 
 def _failed(p, session, x):
@@ -459,8 +530,9 @@ def visit(session, now=None):
     with _lock(session, 0.5):
         led = load(session)
         was = json.dumps(led, sort_keys=True)
-        if peer is not None and led["proc"] != proc_of(peer):
-            led.update(proc=proc_of(peer), depth=0, full=0.0)
+        _in_process(led, peer)
+        if peer is None and not led["sent"] and not led["again"]:
+            led["full"] = 0.0
         whole = look(session, led)[1] if led["sent"] or led["full"] else True
         judge(led, peer, now)
         led["sent"] = [x for x in led["sent"] if now - x["t1"] < KEPT]
@@ -468,7 +540,8 @@ def visit(session, now=None):
         again = set()
         if led["held"] and (peer is None or not refusal(led, peer, now)):
             again, led["held"] = set(led["held"]), {}
-        ripe = [dict(x) for x in led["sent"] if "lost" in x and now - x["lost"][0] >= GRACE] \
+        ripe = [dict(x) for x in led["sent"]
+                if "lost" in x and (x["lost"][1] == "restarted" or now - x["lost"][0] >= GRACE)] \
             if whole and peer is not None else []
         tell(session, led, peer, now)
         if json.dumps(led, sort_keys=True) != was:

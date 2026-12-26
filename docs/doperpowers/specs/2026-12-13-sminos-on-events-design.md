@@ -1233,4 +1233,18 @@ A quiet machine was not measured.
 
 **Costs.** The first read is about 2.5 CPU s at each start of `daemon run`, in steps between which the socket is looked at (the longest step 0.3 s: one 5.8 MB file). Later reads are about 0.12–0.15 CPU s, at most one a minute and only after a listing. The layer holds about 100 MB.
 
+### After the milestones: whether a push arrived (1.143.0)
+
+A push is settled at the hand-over to a session's inbox, and the engine says nothing of what it does with the message. On 2026-12-26 one session read no peer message for two hours: about 55 waited, the next five were dropped, and sminos had all of them as delivered. `sminos_arrival` keeps what follows the hand-over; its docstring has the rules. The commitments above stand: the watcher is a thread of `daemon run` that posts to the loop, it reads a transcript by offset from where it ended at the push, it runs only while a ledger is open, and what it finds lost becomes an owed position in the delivery record, so E5 and E6 carry it like any other debt.
+
+**Measured, on the owner's MacBook (engine 2.1.289 to 2.1.358).**
+
+- 41,374 arrivals of sminos's messages in 132 transcripts: none came before one handed over 5 s or more earlier. The queue is first in, first out, so a later arrival proves an earlier loss.
+- Of 27,976 messages read during a turn, each whose transcript already held a queue row has an `enqueue` row within 0.5 s of its own time (the 232 without one came with a fork's history). Queue rows are written in time order (385,893 rows; 4 out of order, by 2 s).
+- The engine keeps 50 unread peer messages. Its rate limit counts all of one process's pushes together, whatever name they carry: about 30 at once, then one each 2 s. A drop notice is written once, and further drops of the next minute or so are silent.
+- A replay of the module over 38,782 messages of eight days' transcripts finds 41 lost and calls none lost that arrived. 35 are the known full queues of 22 and 26 December, 6 had no notice; the ones looked at were waiting when their session's process was replaced.
+- A message waited 15 minutes or more in 57 stretches over the last eight days, 40 of them while a single step ran.
+
+**Choices.** 20 unread at most (a session's own subagents share the 50); 25 pushes at once and one each 2 s after, under the engine's 30; three resends; 15 minutes to the owner's task. Nothing is owed again for a session that has no process: a loss wakes nobody. A person's words, which go through the bridge, and messages for a subagent are not watched.
+
 Retrospective: pending, at the initiative's end.

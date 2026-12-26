@@ -366,12 +366,12 @@ def _routes(peer, session, text, event, project, words, marker, thread=None, car
         ev_thread = event.get("thread")
         ev_thread = ev_thread if isinstance(ev_thread, str) and S.UUID_RE.fullmatch(ev_thread) else ""
         with handover as h:
-            h.ack = S.send_frame(S.socket_path_of(peer), text, sender, writer if from_agent else ev_thread, project,
-                                 from_agent)
+            h.ack = S.send_frame(S.socket_path_of(h.bound(peer)), text, sender, writer if from_agent else ev_thread,
+                                 project, from_agent)
         return
     origin = origin or project
     with handover as h:
-        h.ack = S.send_frame(S.socket_path_of(peer), text, sender, "" if told else writer,
+        h.ack = S.send_frame(S.socket_path_of(h.bound(peer)), text, sender, "" if told else writer,
                              str(origin or "") if event is not None else "", from_agent)
 
 

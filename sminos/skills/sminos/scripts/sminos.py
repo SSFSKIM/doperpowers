@@ -8986,7 +8986,7 @@ def delivery_addressees(project, events):
                 extra[sid] = _owed(log_read(project), sid, record)
             continue
         mine = list(to.get(sid, ()))
-        for source in set(moved.values()):
+        for source in set(moved.values()) - {sid}:   # one owed again under its own address is there already
             mine.extend(e for e in to.get(source, ()) if moved.get((e["writer"], e["seq"])) == source)
         extra[sid] = _owed(sorted(mine, key=lambda e: (e["writer"], e["seq"])), sid, record)
     return collections.ChainMap(extra, to) if extra else to
@@ -9613,7 +9613,10 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
                         else:
                             outcome = holder_push(project, member, session, e, record=record,
                                                   words=gate.words(e) if gate is not None else None,
-                                                  retry=owed is not None, due=due, **_kw(o))
+                                                  retry=owed is not None, due=due, **_kw(o),
+                                                  **({"last": sibling_module("sminos_arrival").all_wait(
+                                                      session, project.id, queue[i + 1:])}
+                                                     if isinstance(e, CarriedEvent) else {}))
                             if o is not None and outcome == outcomes.REFUSED_REVOKED:
                                 # Its signer found revoked after a wake's launch (wake_member): marked, as the
                                 # check before a push marks it, and nothing handed over.
@@ -9794,7 +9797,7 @@ def retired_for_push(project, session, e):
         last.get("reason") == "moved" and e.get(SPAWN_MARK) and writer_session(e["writer"]) == session)
 
 
-def holder_push(project, member, session, e, *, record, words=None, retry=False, due=False, owing=None):
+def holder_push(project, member, session, e, *, record, words=None, retry=False, due=False, owing=None, last=True):
     """push_event behind the receipt boundary: to a live process recorded
     `gate`, the event goes to its inbox with a receipt prepared first, and
     is HOLDER_AWAITING; a live process with no record is recorded `legacy`
@@ -9807,7 +9810,9 @@ def holder_push(project, member, session, e, *, record, words=None, retry=False,
     `status` written for the push; a wake that does not make it live is
     the wake's outcome. `words` as push_event. `retry`: a held receipt
     holder_owed found due, its policy checked — carried on under its id.
-    `due` as deliver_next's. The caller holds the session's delivery lock.
+    `due` as deliver_next's. A message sent again (sminos_arrival) wakes no
+    thread by itself, only where a new one of its writer's follows it
+    (`last` False). The caller holds the session's delivery lock.
     With `owing` (a channel's log) the last check (sminos_channels.
     still_owed) is made first, for this event, again by the wake around
     its launch, and again under the receipts' lock, reading what the check
@@ -9831,6 +9836,9 @@ def holder_push(project, member, session, e, *, record, words=None, retry=False,
     home = project if owing is None else owing.project
     peer = peer_for_session(session)
     locks = None
+    if peer is None and last and isinstance(e, CarriedEvent) and sibling_module("sminos_arrival").waits(
+            session, project.id, e):
+        return "held:the session lost it and runs in no process now; it is sent again when one does"
     if peer is None and not e.get("wake"):
         # A retry wakes too: a receipt whose process is gone is pushed to the one the wake starts (holder_owed).
         got, locks = wake_member(project, member, session, e, words, due, **_kw(owing))
