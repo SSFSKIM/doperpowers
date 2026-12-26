@@ -24,6 +24,7 @@ COME_UP_S = 10         # how long a supervisor may take to begin before another 
 INPUT_S = 120          # how long another worker may be out of reach before an input counts as not to be had
 SEQ_ROOM = 1 << 20
 LEAST_DISK_GB = 2.0    # with less than this nothing is started
+BALLAST = 64 << 20     # let go when the disk is full, so that ends can be written and the room be made that a job took
 NOT_THE_PROGRAMS = {45, 48, 63, 64, 74, 79, 92, 94, 95}     # faults of the hardware, or told to those another's fault took down
 
 
@@ -167,10 +168,10 @@ class Runner:
 
     # --- grants --------------------------------------------------------------------
 
-    def stale(self, grant):
+    def stale(self, grant, generation=None):
         if grant["incarnation"] != self.incarnation:
             return "the machine restarted before the command was started"
-        if grant["generation"] < self.generation:
+        if grant["generation"] < (generation or self.generation):
             return "granted by an earlier generation of the coordinator"
         return None
 
@@ -182,12 +183,11 @@ class Runner:
                 return False
             if generation > self.generation:
                 wire.write_durably(self.store / "generation", str(generation))
-                self.generation, self.seen = generation, -1
                 for a in self.attempts.values():
                     a.acked = False          # by the coordinator there is now
-                    if a.state == "preparing" and self.stale(a.grant):
-                        self.refuse(a, self.stale(a.grant))
-                self.full = True
+                    if a.state == "preparing" and self.stale(a.grant, generation):
+                        self.refuse(a, self.stale(a.grant, generation))
+                self.generation, self.seen, self.full = generation, -1, True       # last: what failed above is done again
                 self.news.set()
             return True
 
@@ -274,20 +274,15 @@ class Runner:
                 except Stopped:
                     pass
                 except Refused as error:
-                    self.refuse(a, error.why, error.job_fault)
+                    self.surely(self.refuse, a, error.why, error.job_fault)
                 except Exception as error:      # a job that cannot be prepared must not stay without an answer
                     say(f"{a.key}: {traceback.format_exc()}")
                     text = outputs.why_failed(error) if isinstance(error, (OSError, subprocess.CalledProcessError)) else repr(error)
                     machines = (errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.EMFILE, errno.ENOMEM, errno.EAGAIN)
-                    self.refuse(a, f"{a.doing or 'preparing'}: {text}", getattr(error, "errno", None) not in machines)
+                    self.surely(self.refuse, a, f"{a.doing or 'preparing'}: {text}", getattr(error, "errno", None) not in machines)
                 if not a.begun:
                     return
-            while a.state != "ended":
-                try:
-                    self.watch(a)
-                except OSError as error:       # a full disk, most likely: its end is there, and is told once it can be
-                    say(f"{a.key}: {error}")
-                    time.sleep(5)
+            self.surely(self.watch, a)
         finally:
             with self.lock:
                 if a.workspace:
@@ -298,6 +293,16 @@ class Runner:
                 self.awake(False)
         if self.wanted(a):          # named while the last outputs were being kept
             self.keep_late(a)
+
+    @staticmethod
+    def surely(work, a, *given):
+        """Does it, however long the disk is full: there is no going on without it."""
+        while True:
+            try:
+                return work(a, *given)
+            except OSError as error:
+                say(f"{a.key}: {error}")
+                time.sleep(2)
 
     def prepare(self, a):
         self.awake(True)
@@ -702,8 +707,17 @@ class Runner:
                 if (now["open"], now["why"]) != (self.now["open"], self.now["why"]):
                     self.news.set()
                 self.now = now
+            self.ballast()
             looks += 1
             time.sleep(wire.REPORT_S / 3)
+
+    def ballast(self):
+        path, free = self.store / "ballast", machine.disk_free(self.base)
+        if free * 1e9 < BALLAST / 2 and path.exists():
+            path.unlink()
+            say("the disk is full; the runner's own reserve is let go")
+        elif free > LEAST_DISK_GB and not path.exists():
+            path.write_bytes(bytes(BALLAST))
 
     def count_crowd(self):
         groups, unseen = [], 0.0
@@ -804,7 +818,10 @@ class Runner:
                 self.repos.tidy(threading.Event())
             except Exception:
                 say(traceback.format_exc())
-            time.sleep(60)
+            for _ in range(12):
+                time.sleep(5)
+                if machine.disk_free(self.base) < machine.disk_wanted(self.base):
+                    break
 
     def forget(self):
         for a in list(self.attempts.values()):

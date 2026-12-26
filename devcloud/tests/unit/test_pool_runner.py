@@ -1,5 +1,6 @@
 """The pool's runner against a stand-in coordinator: real runners, supervisors, git and commands on this machine."""
 
+import contextlib
 import http.client
 import io
 import json
@@ -283,12 +284,8 @@ class Jobs(standin.Case):
         c.until(lambda: hooks.read_text().endswith("on\noff\n") or m.process.poll() is not None, "the hooks")
 
     def end_holder(self, m):
-        for p in loop.procs.snapshot().values():
-            try:
-                if p.uid == os.getuid() and str(m.home).encode() in loop.procs.environ(p.pid) and b"runner.hold" in loop.procs.environ(p.pid):
-                    os.kill(p.pid, 9)
-            except (OSError, IndexError):
-                pass
+        with contextlib.suppress(OSError, ValueError):
+            os.kill(int((m.home / "holder").read_text()), 9)
 
 
 def standin_fcntl(f):

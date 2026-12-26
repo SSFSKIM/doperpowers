@@ -213,7 +213,10 @@ class Supervisor:
                 main.returncode = 0           # so that Popen does not wait for it again
                 return status
             if now >= sample_at:
-                self.sample()
+                try:
+                    self.sample()
+                except OSError as error:        # a full disk is no reason to leave the job alone
+                    print(f"measuring: {error}", file=sys.stderr, flush=True)
                 sample_at = now + max(self.box.sample_s, 25 * (time.monotonic() - now))
             if not self.told:
                 if self.box.over(self.plan["gb"]):
@@ -273,7 +276,13 @@ class Supervisor:
                 self.log.write(b"devcloud: devenv/pool.toml's prepare command failed, so the job was not started\n")
         if status == 0:
             status = self.run(self.plan["argv"], self.plan["cwd"], self.plan["limit_s"])
-        self.commit(status)
+        while True:
+            try:
+                self.commit(status)
+                break
+            except OSError as error:           # the end is kept here until there is room for it
+                print(f"the end cannot be written: {error}", file=sys.stderr, flush=True)
+                time.sleep(1)
         clean = self.box.end()
         if clean:
             (self.at / "clean").touch()

@@ -1,19 +1,20 @@
 """`python3 -m pool.runner.hold <the lock's file> <the runner's directory>`: keeps the lock of the queue a machine had
 before it joined the pool, waiting for it as anybody in that queue does, until it is ended. `holding` in the runner's
-directory is locked while it has it, `holder` while it lives."""
+directory is locked while it has it, `holder`, with its process id, while it lives."""
 
 import fcntl
+import os
 import pathlib
 import signal
 import sys
 
 
 def main(lock, base):
-    holder = open(pathlib.Path(base) / "holder", "w")
-    try:
-        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return 0
+    holder = open(pathlib.Path(base) / "holder", "a")
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    holder.truncate(0)
+    holder.write(str(os.getpid()))
+    holder.flush()
     path = pathlib.Path(lock).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     held = open(path, "a")
