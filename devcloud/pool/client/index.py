@@ -46,12 +46,14 @@ def marked(data, hashed):
 
 
 def unmarked(data, found, hashed):
-    """The index with the marks at `found` cleared."""
+    """The index with the marks at `found` cleared, and the sizes of their files, so that git reads them: while a mark
+    stood it kept no watch on whether the time beside it still tells (an edit in the second of the last look)."""
     data = bytearray(data[:-hashed])
     for at in found:
         if data[at] & _EXTENDED:
             data[at + 2] &= ~_SKIP & 0xFF
         data[at] &= ~_VALID & 0xFF
+        data[at - hashed - 4:at - hashed] = bytes(4)
     return bytes(data) + (hashlib.sha1 if hashed == 20 else hashlib.sha256)(data).digest()
 
 

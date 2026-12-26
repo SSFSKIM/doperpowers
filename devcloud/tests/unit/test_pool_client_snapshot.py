@@ -347,6 +347,17 @@ class SnapshotTest(ClientBase):
         got = self.arrived(self.submit())
         self.assertEqual((got["assumed"][1], got["skipped"][1], "skipped-gone" in got), (b"new\n", b"new\n", False))
 
+    def test_an_edit_of_a_marked_file_that_its_time_does_not_tell(self):
+        path = self.work / "assumed"
+        for text in ("old\n", "new\n"):
+            path.write_text(text)
+            os.utime(path, (1_700_000_000, 1_700_000_000))
+            if text == "old\n":
+                git(self.work, "config", "core.trustctime", "false")
+                self.commit()
+                git(self.work, "update-index", "--assume-unchanged", "assumed")
+        self.assertEqual(self.arrived(self.submit())["assumed"][1], b"new\n")
+
     def test_a_sparse_checkout_goes_as_it_is(self):
         for path in ("in/a", "out/a", "out/deep/b"):
             (self.work / path).parent.mkdir(parents=True, exist_ok=True)
