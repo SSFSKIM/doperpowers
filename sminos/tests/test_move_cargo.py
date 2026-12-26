@@ -1303,6 +1303,47 @@ class Failures(Case):
             said = cargo.settle(OP2)["aside"]
         self.assertEqual([(note, b"started\nended\n")], [(p, read(kept)) for p, kept in said])
 
+    def test_a_file_the_other_machine_still_writes_is_let_be(self):
+        """A command of the first stay goes on at A: its output is neither replaced, taken away nor compared."""
+        self.rig.session(self.w)
+        tasks = self.A.at("tmp/claude-%d" % os.getuid(), self.rig.slug, SESSION, "tasks")
+        paths = [write(os.path.join(tasks, n), "started\n") for n in ("changed.output", "gone.output", "same.output", "made.output")]
+        os.unlink(paths[3])
+        other = write(os.path.join(tasks, "other.output"), "started\n")
+        self.move()
+        write(self.rig.there(paths[0]), "B's copy, longer\n")
+        os.unlink(self.rig.there(paths[1]))
+        write(self.rig.there(paths[3]), "B's\n")
+        write(self.rig.there(other), "B's\n")
+        writers = [open(p, "a") for p in paths]
+        nodes = [os.stat(p).st_ino for p in paths]
+
+        def wrote(what):
+            for f in writers:
+                f.write(what)
+                f.flush()
+        self.copy(OP2, back=True)
+        wrote("before the stop\n")
+        there = [self.rig.there(p) for p in paths]
+        with self.B.here():
+            cargo.fence(SESSION, OP2)
+            cargo.final(SESSION, OP2, Link(self.A), leave=there)
+        wrote("after the last pass\n")
+        with self.A.here():
+            self.assertEqual(([], []), (cargo.place(OP2)["aside"], cargo.verify(OP2)["differences"]))
+            wrote("after the placing\n")
+            self.assertTrue(cargo.verify(OP2)["equal"])
+        self.settle(OP2, back=True)
+        wrote("after the commit\n")
+        for f in writers:
+            f.close()
+        self.assertEqual(nodes, [os.stat(p).st_ino for p in paths])
+        self.assertTrue(all(read(p).endswith(b"before the stop\nafter the last pass\nafter the placing\nafter the commit\n") for p in paths))
+        self.assertEqual(b"B's\n", read(other))
+        self.assertEqual([], self.plan()["refused"])
+        self.move(OP3)   # and away again: what A has of them comes
+        self.assertEqual([read(p) for p in paths], [read(p) for p in there])
+
     def test_a_file_torn_and_gone(self):
         """Written to while it was read, and gone before it could be read again: no half of it stands for it."""
         text = lambda letter: (b"start " * 20 + letter * ((1 << 20) - 120)) * 2

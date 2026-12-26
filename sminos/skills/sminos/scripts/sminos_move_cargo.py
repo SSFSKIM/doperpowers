@@ -13,7 +13,8 @@ At the source:
     copy(session, op, link)          one pass while the session works; bytes already there do not go again
     fence(session, op)               conversation and job record set aside, once the process is gone (D8)
     unfence(session, op)
-    final(session, op, link)         the last pass, read behind the fence; the far end then holds everything, proved
+    final(session, op, link, leave)  the last pass, read behind the fence; the far end then holds everything, proved.
+                                     `leave`: files that stay there as they are
     changed_since(op, folders)       files under `folders` written after the last pass read them
 
 At the destination:
@@ -1018,7 +1019,7 @@ def large(root, found):
     return [[at(root, rel), n, files] for n, rel, files in rows[:10]]
 
 
-def go(session, op, link, last, config=None, options=None, progress=None, cancelled=None, rate=None):
+def go(session, op, link, last, config=None, options=None, progress=None, cancelled=None, rate=None, leave=()):
     began = time.monotonic()
     with Lock(os.path.join(cargo_dir(op), "source.lock")):
         source = Source(session, op, config, options)
@@ -1027,6 +1028,7 @@ def go(session, op, link, last, config=None, options=None, progress=None, cancel
         found = source.finder().find()
         if not any(u["key"] == "transcript" for u in found["units"]):
             raise Refused("there is no conversation of %s on this machine" % session)
+        let_be(found, leave)
         with far_end(link, cancelled, counted(progress, began), rate) as far:
             far.call({"do": "start", "op": op, "session": session, "calm": not last})
             look_again(source, far, found)
@@ -1044,6 +1046,19 @@ def go(session, op, link, last, config=None, options=None, progress=None, cancel
                 source.save()
         out.update(seconds=round(time.monotonic() - began, 2), notes=p.notes[:200])
         return out
+
+
+def let_be(found, paths):
+    """`paths` are no part of the cargo, whether they are here or not: at the other end they are neither replaced nor
+    taken away nor compared."""
+    for path in {os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p)) for p in paths}:
+        for u in found["units"]:
+            rel = os.path.relpath(path, u["path"])
+            if u["shape"] == "files":
+                u["only"] = [r for r in u["only"] if r != rel]
+            elif u["shape"] == "tree" and finding.inside(path, u["path"]):
+                u["except"] = u.get("except", []) + [rel]
+        found["units"] = [u for u in found["units"] if u["shape"] != "file" or u["path"] != path]
 
 
 def look_again(source, far, found):
@@ -1081,9 +1096,12 @@ def copy(session, op, link, config=None, options=None, progress=None, cancelled=
     return go(session, op, link, False, config, options, progress, cancelled, rate)
 
 
-def final(session, op, link, progress=None, cancelled=None):
-    """The last pass, after `fence`. What it returns is proved: the far end's copy equals what was read here."""
-    return go(session, op, link, True, None, None, progress, cancelled)
+def final(session, op, link, progress=None, cancelled=None, leave=()):
+    """The last pass, after `fence`. What it returns is proved: the far end's copy equals what was read here. `leave`:
+    absolute paths of files that stay at the other end as they are, whatever is here of them and whatever an earlier
+    pass sent: a command that machine still runs writes its output there, and a file put in its place would cut it off.
+    The last call's list holds."""
+    return go(session, op, link, True, None, None, progress, cancelled, leave=leave)
 
 
 # ------------------------------------------------------------------ the fence
