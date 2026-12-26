@@ -33,7 +33,7 @@ until when" is one command. The primitive built is general: any repository's job
 - [x] (2026-12-27) Architectural review folded.
 - [x] (2026-12-27) Phase 0, U1 and U2: source travels as git objects over the tailnet; HTCondor is not the core.
 - [x] (2026-12-27) Phase 0, U3: the person approved the access rules; workers are isolated.
-- [ ] Phase 0, U4: a pod without root.
+- [x] (2026-12-27) Phase 0, U4: a pod without root waits for a later phase.
 - [x] (2026-12-27) Phase 1 built (coordinator, planner, runner, client), one review at high with its fixes.
 - [x] (2026-12-27) The coordinator has its machine; its record is copied to an always-on Mac every minute.
 - [ ] Phase 1: first release.
@@ -323,17 +323,18 @@ The core is therefore ours, with the states of §3 and the predecessor's queue r
 **U3. Tailnet isolation of workers: holds.** The access rules name two tags, `tag:devcloud-worker` and `tag:devcloud-coord`. The person's own
 devices and today's hosts reach everything as before; a worker reaches only the coordinator (tcp 8733) and other workers' outputs (tcp 8791 to
 8799); the coordinator opens nothing. Checked from a new worker: no port of either Mac or of a devcloud host opened, and both Macs reached it. The
-rules carry tests of this that Tailscale runs at every change. Workers join with a key made by an OAuth client that can only add machines under the worker tag, the coordinator with one of its own.
+rules carry tests of this that Tailscale runs at every change. A machine that is switched off joins as a lasting node, since an ephemeral one is forgotten meanwhile. Workers join with a key made by an OAuth client that can only add machines under the worker tag, the coordinator with one of its own.
 
 **U4. A worker without root and without inbound connections** (a rented GPU pod of some hours). It joins phase 1 only if its
 runner reaches the coordinator by itself, outputs reach it from a build machine, a job over its memory figure is ended before
 its neighbours suffer, and the pod's end is confirmed from outside, so that its jobs end as `lost` and not `unknown`. Else it
-waits for a later phase.
+waits for a later phase. **It waits:** nothing outside confirms such a pod's end to the pool yet (phase 2's machine layer will), and its login
+needs the person each time. The first release has two other GPU machines to choose from.
 
 ## Phases
 
 ### Phase 0 — Trials
-U3 and U4 are left. The product is the verdicts, written here; code is kept only where phase 1 takes it. Trial machines are
+The product is the verdicts, written here; code is kept only where phase 1 takes it. Trial machines are
 labeled and deleted the same day.
 
 ### Phase 1 — First release
