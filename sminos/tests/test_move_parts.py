@@ -116,6 +116,21 @@ class Engine(Wakers):
         hold.release()
         self.assertTrue(self.wake(sid).live)
 
+    def test_a_session_held_for_its_move_is_started_by_the_move_alone(self):
+        tid, sid = self.stopped()
+        parts.home.hold(sid, OP, to={"machine": "far", "ref": "r"})
+        self.assertFalse(self.wake(sid).live)
+        hold = engine.hold_wake(tid, sid)
+        engine.start(sid, self.root, "")
+        engine.end(sid)
+        hold.release()
+        self.assertFalse(self.wake(sid).live)
+        for op, other in ((OP, False), (OP[::-1], True)):   # asked again at its cut, its own mark is no other move
+            said = " ".join(r["text"] for r in parts.home.check(sid, "far", op)["refusals"])
+            self.assertEqual("Another move of it is under way." in said, other, said)
+        parts.home.release(sid, OP)
+        self.assertTrue(self.wake(sid).live)
+
     def test_a_process_that_does_not_stop_is_ended(self):
         tid, sid = self.stopped()
         engine.start(sid, self.root, "")
@@ -163,10 +178,11 @@ class Moves(Machine):
         for proc in (self.proc, asking):
             self.peer_set(proc, nameSource="user")
         self.reconcile()
+        self.tid = threads.thread_of(self.sid)["thread"]
 
     def rec(self, **fields):
         return J.create(OP, J.SOURCE, **{
-            "session": self.sid, "thread": threads.thread_of(self.sid)["thread"], "alias": "mover", "project": self.p.id,
+            "session": self.sid, "thread": self.tid, "alias": "mover", "project": self.p.id,
             "peer": PEER, "self": {"machine": "near", "ref": "r"}, "asker": {"session": self.asked, "project": self.p.id},
             "limit": 600, "folders": {}, **fields})
 
@@ -278,7 +294,7 @@ class Verbs(Moves):
         self.assertEqual(code, 0, err)
         rec = J.read(json.loads(out)["op"])
         self.assertEqual((rec["session"], rec["limit"], rec["asker"], rec["peer"], rec["differs"], rec["thread"]), (
-            self.sid, 90, {"session": self.asked, "project": self.p.id}, PEER, ["d"], threads.thread_of(self.sid)["thread"]))
+            self.sid, 90, {"session": self.asked, "project": self.p.id}, PEER, ["d"], self.tid))
         self.assertEqual(self.looked, (self.sid, "far", {"with": ["/a"], "without": []}))
         code, _, err = self.run_verb("move", "mover", "--to", "far")
         self.assertEqual(code, 1)
