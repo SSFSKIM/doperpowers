@@ -18,6 +18,8 @@ export type MoveCall = {
   tool: string
   what: string
   begun: boolean
+  /** When it began, the engine's clock's ms. */
+  since?: number
   /** Answers the call in place of what runs beneath, once. */
   cut: (deny: string) => void
   wasCut?: 'not-run' | 'ended'
@@ -72,6 +74,8 @@ export type MoveState = {
   loops: Map<string, Loop>
   rest?: Rest
   timer?: { cancel: () => void }
+  /** The effort of main's last model request, null for one that named none (or gave a number, which no flag takes); undefined before the first. */
+  effort?: string | null
   /** The keys of the notices queued already, so that the engine's record of one leaving the queue is no second. */
   noticed: Set<string>
 }

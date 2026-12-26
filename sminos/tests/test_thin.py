@@ -794,6 +794,7 @@ class ContextTest(Thin):
     SELF_KNOWN = {
         ("sminos_daemon.py", "proc_start(os.getpid()"),     # census_published: the census child, never a served verb
         ("sminos_daemon.py", "children_of(os.getpid()"),    # daemon run's own reaping
+        ("sminos_move_journal.py", "kill(os.getpid()"),     # a move's fault point, set by its tests alone
     }
 
     def test_no_served_verb_uses_its_pid_as_the_running_process(self):

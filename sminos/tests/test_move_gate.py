@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""A moved session's gate (sminos_move_gate, contract X3): what each of its loops is told, the gate's files, the proof, and the
+stand-in that follows a command left on the other machine (sminos_move_follow). Hermetic; what the session's module does with
+these files is tested in mods/move.test.ts."""
+import os.path, runpy  # noqa: E401
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import uuid
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "skills", "sminos", "scripts"))
+import sminos as S  # noqa: E402
+import sminos_move_follow as F  # noqa: E402
+import sminos_move_gate as G  # noqa: E402
+import sminos_move_rest as R  # noqa: E402
+
+
+def loop(i, state="held", parent="main", depth=1, unread=(), **more):
+    return {"id": i, "parent": parent, "depth": depth, "state": state, "role": {"held": "work", "waiting": "wait"}.get(state, "idle"),
+            "description": i.upper(), "unread": list(unread), "last_row": "row-" + i, "disk_row": "row-" + i, "transcript": None, **more}
+
+
+MAIN = {**loop("main", "idle", None, 0)}
+COMMAND = {"task": "b1", "loop": "d", "description": "the long build", "command": "make all", "output": "/tmp/x/tasks/b1.output",
+           "pid": 7, "start": "Mon Jan  1 00:00:00 2001"}
+
+
+class Home(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = os.path.realpath(tmp.name)
+        p = mock.patch.dict(os.environ, {"SMINOS_HOME": os.path.join(self.dir, "s")})
+        p.start()
+        self.addCleanup(p.stop)
+        self.session = str(uuid.uuid4())
+
+    def plan(self, loops, **more):
+        rest = {"session": self.session, "loops": [dict(x) for x in loops],
+                **{k: more.pop(k) for k in ("commands", "monitors", "workflows", "unread", "caught", "finished") if k in more}}
+        return {"rest": rest, "from": "ay", "to": "bee", "reach": ["ssh", "ay"], **more}
+
+    def composed(self, loops, **more):
+        gate, orders = G.compose(self.session, "op1", self.plan(loops, **more), "/g")
+        return gate, {a["id"]: a for a in gate["agents"]}, orders
+
+
+class Compose(Home):
+    def test_each_agent_at_work_or_waiting_has_a_notice_and_a_place_in_the_tree(self):
+        gate, agents, orders = self.composed([MAIN, loop("a", "waiting"), loop("c", parent="a", depth=2), loop("f", "idle")])
+        self.assertEqual([(a["id"], a["parent"], a["role"]) for a in gate["agents"]], [("a", None, "wait"), ("c", "a", "work")])
+        self.assertIn("go on with it", agents["c"]["text"])
+        self.assertIn("Go on waiting", agents["a"]["text"])
+        for a in agents.values():
+            self.assertIn("the session you are a subagent of was moved from ay to bee", a["text"])
+        self.assertIn("this session was moved from ay to bee", gate["main"]["text"])
+        self.assertIn("2 subagents of this session", gate["main"]["text"])
+        self.assertFalse(gate["main"]["go"])
+        self.assertEqual(gate["finished"]["ids"], ["f"])
+        self.assertIn("report-c", orders)
+
+    def test_main_goes_on_where_it_was_cut_or_has_something_unread(self):
+        self.assertTrue(self.composed([{**MAIN, "state": "held", "role": "work"}])[0]["main"]["go"])
+        gate = self.composed([MAIN], unread=[{"loop": "main", "kind": "message", "from": "peer", "text": "hello there"}])[0]
+        self.assertTrue(gate["main"]["go"])
+        self.assertIn("hello there", gate["main"]["text"])
+
+    def test_an_agent_with_only_unread_words_is_started_again_with_them(self):
+        said = {"loop": "f", "kind": "message", "from": "main", "text": "one more thing"}
+        _, agents, _ = self.composed([MAIN, loop("f", "idle", unread=[said])], unread=[said])
+        self.assertEqual(agents["f"]["role"], "work")
+        self.assertIn("one more thing", agents["f"]["text"])
+
+    def test_a_command_is_followed_by_who_waits_for_it(self):
+        gate, agents, orders = self.composed([MAIN, loop("d", "waiting")], commands=[COMMAND], changed={"b1": ["ssh", "ay", "ls"]})
+        self.assertEqual([(c["task"], c["loop"]) for c in gate["commands"]], [("b1", "d")])
+        self.assertIn("sminos_move_follow.py /g/commands/b1.json", gate["commands"][0]["run"])
+        self.assertIn("runs on ay", gate["commands"][0]["description"])
+        self.assertIn("goes on running on ay", agents["d"]["text"])
+        self.assertEqual({k: orders["b1"][k] for k in ("reach", "copy", "changed", "pid", "machine")},
+                         {"reach": ["ssh", "ay"], "copy": COMMAND["output"], "changed": ["ssh", "ay", "ls"], "pid": 7, "machine": "ay"})
+
+    def test_a_command_whose_agent_had_finished_is_mains(self):
+        gate, _, _ = self.composed([MAIN], commands=[COMMAND])
+        self.assertEqual(gate["commands"][0]["loop"], "main")
+        self.assertIn("the long build", gate["main"]["text"])
+
+    def test_a_move_given_up(self):
+        gate, agents, orders = self.composed([MAIN, loop("d", "waiting")], commands=[COMMAND], undone=True, files="over ssh")
+        self.assertIsNone(orders["b1"]["reach"])
+        self.assertIsNone(orders["b1"]["copy"])
+        self.assertNotIn("runs on", gate["commands"][0]["description"])
+        for text in (gate["main"]["text"], agents["d"]["text"]):
+            self.assertIn("was given up", text)
+            self.assertNotIn("over ssh", text)
+
+    def test_a_workflow_and_a_monitor_ended_with_the_process(self):
+        gate, agents, _ = self.composed([MAIN, loop("d"), loop("w", workflow="wf1")], workflows=[{"run": "wf1", "agents": ["w"]}],
+                                        monitors=[{"task": "m1", "loop": "d", "description": "tail", "command": "tail -f x"}])
+        self.assertNotIn("w", agents)
+        self.assertIn("wf1", gate["main"]["text"])
+        self.assertIn("tail -f x", agents["d"]["text"])
+
+
+class Files(Home):
+    def test_written_opened_cleared(self):
+        plan = self.plan([MAIN, loop("d", "waiting")], commands=[COMMAND])
+        self.assertTrue(G.write(self.session, "op1", plan)["written"])
+        d = G.folder(self.session)
+        self.assertTrue(G.is_closed(self.session))
+        self.assertEqual(sorted(os.listdir(os.path.join(d, "commands"))), ["b1.json", "report-d.json"])
+        S.write_json(os.path.join(d, "revival.json"), {"tree": True})
+        G.write(self.session, "op1", plan)
+        self.assertFalse(os.path.exists(os.path.join(d, "revival.json")), "while closed it is written anew")
+        with self.assertRaisesRegex(G.Refused, "no gate of this move"):
+            G.open(self.session, "op2")
+        with mock.patch.object(R, "ask", side_effect=R.Refused("no bridge")):
+            self.assertEqual(G.open(self.session, "op1"), {"opened": True, "heard": False})
+        self.assertFalse(G.is_closed(self.session))
+        self.assertFalse(G.write(self.session, "op1", plan)["written"], "never closed again once opened")
+        self.assertFalse(G.is_closed(self.session))
+        self.assertTrue(G.write(self.session, "op2", plan)["written"], "the next move closes it")
+        self.assertFalse(G.clear(self.session, "op1")["cleared"])
+        self.assertTrue(G.clear(self.session, "op2")["cleared"])
+        self.assertFalse(os.path.exists(d))
+
+    def test_a_plan_of_another_session(self):
+        with self.assertRaisesRegex(G.Refused, "another session's"):
+            G.write(str(uuid.uuid4()), "op1", self.plan([MAIN]))
+
+    def test_revival_reads_each_agents_fate(self):
+        G.write(self.session, "op1", self.plan([MAIN, loop("a"), loop("b")]))
+        S.write_json(os.path.join(G.folder(self.session), "revival.json"),
+                     {"tree": True, "main": "noted", "agents": {"a": {"state": "on"}, "b": {"state": "missing", "why": "no transcript"}}})
+        with mock.patch.object(S, "running_now", lambda s: {"pid": 1}):
+            got = G.revival(self.session, "op1")
+        self.assertEqual((got["open"], got["running"], got["tree"], got["done"], got["missing"]), (False, True, True, False, ["b"]))
+
+    def transcript(self, *rows):
+        path = os.path.join(self.dir, "p", self.session + ".jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.writelines(json.dumps(r, separators=(",", ":")) + "\n" for r in rows)
+        return path
+
+    def test_no_agent_is_young_enough_for_the_engine_to_start(self):
+        path = self.transcript()
+        sub = os.path.join(path[:-6], "subagents")
+        os.makedirs(os.path.join(sub, "workflows", "wf1"))
+        files = [os.path.join(sub, "agent-a1.jsonl"), os.path.join(sub, "workflows", "wf1", "agent-a2.jsonl"), os.path.join(sub, "agent-a3.jsonl")]
+        for f in files:
+            open(f, "w").close()
+        old = time.time() - 70 * 3600
+        os.utime(files[2], (old, old))
+        link = os.path.join(sub, "agent-a4.jsonl")
+        other = os.path.join(self.dir, "other.jsonl")
+        open(other, "w").close()
+        os.symlink(other, link)
+        self.assertEqual(G.age_transcripts(path), {"aged": 2})
+        self.assertLess(max(os.stat(f).st_mtime for f in files), time.time() - G.YOUNG)
+        self.assertGreater(os.stat(other).st_mtime, time.time() - 60, "another session's transcript is not touched")
+        self.assertEqual(G.age_transcripts(path), {"aged": 0})
+
+    def test_proof(self):
+        last = {"type": "assistant", "uuid": "row-main", "message": {"model": "claude", "content": []}}
+        quiet = {"type": "assistant", "uuid": "s1", "message": {"model": "<synthetic>", "content": []}}
+        spoke = {"type": "assistant", "uuid": "s2", "message": {"model": "claude", "content": []}}
+        path = self.transcript(last, quiet)
+        G.write(self.session, "op1", self.plan([MAIN]))
+        who = {"session": self.session, "transcript": path, "gate": {"kind": "gated", "phase": "closed", "op": "op1"}}
+        with mock.patch.object(R, "ask", lambda *a, **k: who), mock.patch.object(S, "running_now", lambda s: None):
+            self.assertTrue(G.proof(self.session, "op1")["holds"])
+            self.transcript(last, quiet, spoke)
+            with self.assertRaisesRegex(G.Refused, "not as it was at the stop"):
+                G.proof(self.session, "op1")
+            self.transcript(last)
+            for bad in ({"kind": "live"}, {"kind": "gated", "phase": "open", "op": "op1"}, {"kind": "gated", "phase": "closed", "op": "op2"}):
+                who["gate"] = bad
+                with self.assertRaisesRegex(G.Refused, "does not hold"):
+                    G.proof(self.session, "op1")
+            who["session"] = "another"
+            with self.assertRaisesRegex(G.Refused, "is session another"):
+                G.proof(self.session, "op1")
+
+
+class Follow(Home):
+    """The far end is a shell on this machine, reached through a script that can refuse and cut, as a link does."""
+
+    def setUp(self):
+        super().setUp()
+        self.gate = os.path.join(self.dir, "g")
+        for sub in ("commands", "reports"):
+            os.makedirs(os.path.join(self.gate, sub))
+        self.down = os.path.join(self.dir, "down")
+        self.reach = os.path.join(self.dir, "reach.sh")
+        with open(self.reach, "w") as f:
+            f.write("#!/bin/bash\n[ -e %s ] && exit 255\n/bin/bash -c \"$1\" <&0 & p=$!\n"
+                    "while kill -0 $p 2>/dev/null; do [ -e %s ] && kill -9 $p; sleep .05; done\n" % (self.down, self.down))
+        self.output = os.path.join(self.dir, "b1.output")
+        self.copy = os.path.join(self.dir, "copy", "b1.output")
+        for n, v in (("RETRY_S", (0.05, 0.1)), ("QUIET_S", 5)):
+            p = mock.patch.object(F, n, v)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def command(self, shell):
+        with open(self.output, "w") as out:
+            p = subprocess.Popen(["/bin/bash", "-c", shell], stdout=out)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        # reaped as it ends: the far ps would show a zombie of this test's
+        threading.Thread(target=p.wait, daemon=True).start()
+        return p, {"kind": "command", "task": "b1", "machine": "ay", "reach": ["/bin/bash", self.reach], "output": self.output, "copy": self.copy,
+                   "pid": p.pid, "start": R.started(p.pid), "description": "the build", "command": shell, "changed": None}
+
+    def follow(self, order, **more):
+        got, said = [], []
+        ended, tail = F.follow(order, got.append, said.append, **more)
+        return ended, b"".join(got).decode(), tail.decode(), said
+
+    def test_the_whole_log_over_a_link_that_drops(self):
+        _, order = self.command("for i in 1 2 3 4 5 6; do echo line$i; sleep .5; done")
+        def cut():
+            time.sleep(0.8)
+            open(self.down, "w").close()
+            time.sleep(1.5)
+            os.unlink(self.down)
+        threading.Thread(target=cut, daemon=True).start()
+        ended, log, tail, said = self.follow(order)
+        self.assertTrue(ended)
+        self.assertEqual(log, "".join("line%d\n" % i for i in range(1, 7)))
+        self.assertEqual(tail, log)
+        self.assertEqual(len(said), 2)
+        self.assertIn("ay cannot be reached since", said[0])
+        self.assertIn("answers again", said[1])
+
+    def test_a_machine_that_does_not_answer_is_never_read_as_the_commands_end(self):
+        _, order = self.command("sleep 30")
+        open(self.down, "w").close()
+        now = [0.0]
+
+        def sleep(_):
+            now[0] += 3600
+        ended, log, _, said = self.follow(order, sleep=sleep, clock=lambda: now[0])
+        self.assertFalse(ended)
+        self.assertGreater(now[0], F.LOST_S)
+        self.assertEqual(len(said), 1)
+
+    def test_a_pid_that_is_another_process_now_is_the_commands_end(self):
+        _, order = self.command("echo done; sleep 30")
+        time.sleep(0.2)
+        ended, log, _, _ = self.follow({**order, "start": "Mon Jan  1 00:00:00 2001"})
+        self.assertEqual((ended, log), (True, "done\n"))
+
+    def run_order(self, order):
+        path = os.path.join(self.gate, "commands", order["task"] + ".json")
+        S.write_json(path, order)
+        p = subprocess.Popen([sys.executable, F.__file__, path], stdout=subprocess.PIPE, text=True)
+        for end in (p.stdout.close, p.wait, p.kill):
+            self.addCleanup(end)
+        return p
+
+    def test_the_stand_in_waits_for_the_agents_and_leaves_the_end_in_words(self):
+        _, order = self.command("echo made; sleep 1")
+        p = self.run_order({**order, "changed": ["/bin/echo", "out.txt"]})
+        time.sleep(1.5)
+        self.assertIsNone(p.poll(), "nothing ends before the session's agents are started again")
+        open(os.path.join(self.gate, "live"), "w").close()
+        out, _ = p.communicate(timeout=20)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("made", out)
+        end = S.json_at(os.path.join(self.gate, "ends", "b1.json"))
+        self.assertEqual((end["task"], end["status"]), ("b1", "completed"))
+        self.assertIn('"the build" ended on ay', end["summary"])
+        self.assertIn("made", end["result"])
+        self.assertIn("out.txt", end["result"])
+        with open(self.copy) as f:
+            self.assertEqual(f.read(), "made\n")
+
+    def test_a_report_is_waited_for(self):
+        open(os.path.join(self.gate, "live"), "w").close()
+        p = self.run_order({"kind": "report", "task": "report-c", "agent": "c", "description": "C"})
+        time.sleep(0.5)
+        self.assertIsNone(p.poll())
+        S.write_json(os.path.join(self.gate, "reports", "c.json"), {"task": "c", "status": "completed", "summary": "C", "result": "C is done"})
+        out, _ = p.communicate(timeout=20)
+        self.assertIn("C is done", out)
+        self.assertEqual(S.json_at(os.path.join(self.gate, "ends", "report-c.json"))["result"], "C is done")
+
+
+if __name__ == "__main__":
+    unittest.main()

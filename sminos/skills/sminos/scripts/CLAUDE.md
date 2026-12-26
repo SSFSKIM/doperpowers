@@ -40,6 +40,9 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_move_parts.py` — the parts as the worker calls them, each bound to its module; a test puts its own in its place (`SMINOS_MOVE_PARTS`).
 - `sminos_move_link.py`, `sminos_move_far.py` — one end's calls to the other over ssh, and what a machine answers there (`$SMINOS_HOME/moves/far`, which `daemon run` writes).
 - `sminos_move_check.py` — what `sminos move --check` looks at and says, and the destination's answer about itself; its docstring says why ssh's configuration is read here and never run.
+- `sminos_move_rest.py` — a session's move, contract X3 before the stop: a working session brought to rest over its bridge, and its process ended without the engine's own shutdown, so that its background commands run on. Its docstring says why, and what a mover that died in `stop` calls.
+- `sminos_move_gate.py` — X3 after the start: the gate and its plan, the proof, what became of each agent, `prove` for the check.
+- `sminos_move_follow.py` — a stand-in: an agent's background Bash that follows a command left on the other machine. Standard library only, run by path; its docstring holds the order's format and what silence means.
 - `sminos_peer.py` — peer-machine RL2 RPC client (`rl10.json` `peer-hello` door, `spawn --on <host>`, remote `halt`/`retire`, `peer-query` + atomic `peer-tombstone` recovery) and isolated target executors (`--exec-spawn`, `--exec-stop`).
 - `sminos_move_cargo.py` — a session's move (`docs/doperpowers/specs/2026-12-26-session-move-design.md`), contract X4: plan, copy, fence, final and what follows, and the copier's source end. Its docstring lists the functions the mover calls. It and the four below import nothing of sminos.py and run on Python 3.9.
 - `sminos_move_find.py` — what a session is made of on this machine: the units of the cargo, its worktrees, the folders its calls name.

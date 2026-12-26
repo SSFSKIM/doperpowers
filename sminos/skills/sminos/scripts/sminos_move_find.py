@@ -393,7 +393,14 @@ class Finder:
                 units.append({"key": "rr:%s:%s" % (w["repo"], id_), "kind": "rerere", "shape": "tree", "rule": "theirs",
                               "path": os.path.join(w["repo"], "rr-cache", id_)})
             w["others"] = self.others(w["path"])
-        return {"units": list({u["key"]: u for u in units}.values()), "worktrees": chosen, "checkouts": checkouts,
+        units = list({u["key"]: u for u in units}.values())
+        for path in sorted(set(map(os.path.realpath, self.options.get("without", ())))):
+            for u in units:
+                if u["shape"] == "tree" and u["kind"] != "gitdir" and path.startswith(u["path"] + "/") and lexists(path):
+                    u["except"] = u.get("except", []) + [os.path.relpath(path, u["path"])]
+                    more.append({"path": path, "kind": "folder", "why": "left out as asked"})
+                    break
+        return {"units": units, "worktrees": chosen, "checkouts": checkouts,
                 "left": left + more, "notes": facts["notes"], "hosts": self.scan.names["hosts"]}
 
     def others(self, path):

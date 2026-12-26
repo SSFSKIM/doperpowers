@@ -195,10 +195,10 @@ Host plain
         os.makedirs(os.path.join(os.environ["HOME"], ".ssh", "more"))
         self.config("Host good\n  User included\n", "more/a.conf")
         got = check.ssh_setup("good")
-        got["options"].pop("sendenv", None)   # the system's own file
         self.assertEqual((got["named"], got["runs"]), (True, False))
-        self.assertEqual(got["options"], {"user": "included", "hostname": "good.example", "port": "443",
-                                          "identityfile": ["~/.ssh/one", "~/.ssh/two"]})
+        ours = ("user", "hostname", "port", "identityfile")   # the rest is the system's own file, another on each
+        self.assertEqual({k: got["options"].get(k) for k in ours}, {"user": "included", "hostname": "good.example", "port": "443",
+                                                                    "identityfile": ["~/.ssh/one", "~/.ssh/two"]})
         self.assertEqual([check.ssh_setup(h)["runs"] for h in ("paid", "shut", "through", "plain", "other")],
                          [True, True, True, False, False])
         self.assertEqual((check.ssh_setup("other")["named"], check.ssh_setup("goodbye")["named"]), (False, False))

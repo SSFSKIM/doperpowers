@@ -123,19 +123,23 @@ def follow(order, write, say=lambda text: None, sleep=time.sleep, clock=time.mon
                         tail = (tail + data)[-SHOWN:]
                         write(data)
                     if said.get("end"):
-                        p.kill()
-                        p.wait()
+                        _close(p)
                         return True, tail
-            p.kill()
-            p.wait()
+            _close(p)
         if clock() - heard > LOST_S:
             return False, tail
         if tries == 2 and not is_said:
             is_said = True
             say("%s cannot be reached since %s; the command may still run there. It is tried again until it answers."
-                % (order["machine"], time.strftime("%Y-%m-%d %H:%M")))
+                % (order["machine"], time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time() - (clock() - heard)))))
         sleep(RETRY_S[min(tries, len(RETRY_S) - 1)])
         tries += 1
+
+
+def _close(p):
+    p.kill()
+    p.wait()
+    p.stdout.close()
 
 
 def _write(path, value):

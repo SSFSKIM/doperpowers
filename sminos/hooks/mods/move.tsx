@@ -151,7 +151,7 @@ export function registerMoveCalls(on: On) {
       }
     }).catch((_, e, next) => (next.called || !isHeld() ? next(e) : { deny: '[sminos] This call was not run: the session is being moved. Make it again.' }))
 
-    on('tool.run', { tool }, async (_$, e, next) => {
+    on('tool.run', { tool }, async ($, e, next) => {
       if (next.origin?.plugin === PLUGIN && e.tool !== 'AskUserQuestion') {
         return next(e)
       }
@@ -161,6 +161,7 @@ export function registerMoveCalls(on: On) {
       for (const call of loopOf(e.agentId).calls) {
         if (call.id === e.tool_use_id) {
           call.begun = true
+          void $.clock.now().then((at) => (call.since = at)).catch(() => undefined)
         }
       }
       return next(e)
@@ -494,7 +495,17 @@ export async function moveAnswer($: EngineInterface, command: Command): Promise<
       void lookAtGate($).catch((error: unknown) => $.ui.log(`move: the agents were not started again: ${errorText(error)}`, { to: 'debug' }))
       return { ok: true, result: { gate: gateView() } }
     case 'move-who': {
-      const [session, info, model, cwd] = await Promise.all([$.session.id(), $.session.info(), $.session.model(), $.session.cwd()])
+      const [session, info, model, cwd, mode] = await Promise.all([
+        $.session.id(),
+        $.session.info(),
+        $.session.model(),
+        $.session.cwd(),
+        // The engine's own word: the bridge knows a mode only once a switch or a prompt reported it, and a gated session has had neither.
+        $.state.get({ plugin: 'engine', key: 'mode' }).then(
+          (read) => (typeof read.value === 'string' ? read.value : undefined),
+          () => undefined,
+        ),
+      ])
       return {
         ok: true,
         result: {
@@ -503,8 +514,9 @@ export async function moveAnswer($: EngineInterface, command: Command): Promise<
           model,
           cwd,
           launch: state.launch ?? null,
-          permissionMode: state.permissionMode?.mode ?? null,
+          permissionMode: mode ?? state.permissionMode?.mode ?? null,
           override: state.override ?? null,
+          effort: moving.effort ?? null,
           gate: gateView(),
           held: [...moving.loops.values()].filter((l) => l.phase === 'held').map((l) => l.id),
           loops: viewLoops(await $.agent.list(), state.isTurnUnknown === false),
