@@ -569,6 +569,21 @@ class Arrival(DaemonRun, Rig):
         A.visit(self.sid, now=time.time() + A.STUCK_S + 60)
         self.assertEqual([t["state"] for t in self.board()], ["withdrawn", "open"], "the next episode is told again")
 
+    def test_a_task_notice_queued_before_the_ledger_takes_no_messages_place(self):
+        self.event("m0")
+        self.deliver()
+        notice = "<task-notification>\n<task-id>b1</task-id>"
+        self.queue.op("remove", content=notice)   # queued before m0 was handed over
+        self.queue.op("enqueue", content=notice)
+        self.steps(A.STUCK_STEPS)
+        A.visit(self.sid, now=time.time() + A.STUCK_S + 60)
+        self.queue.op("remove", content=notice)
+        A.visit(self.sid, now=time.time() + A.STUCK_S + 90)
+        self.assertEqual([t["state"] for t in self.board()], ["open"], "m0 waits still: one episode, one task")
+        self.queue.read()
+        A.visit(self.sid, now=time.time() + A.STUCK_S + 120)
+        self.assertEqual([t["state"] for t in self.board()], ["withdrawn"])
+
     def test_one_long_step_is_told_only_after_an_hour(self):
         self.event("m0")
         self.deliver()
