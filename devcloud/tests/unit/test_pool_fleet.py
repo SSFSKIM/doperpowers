@@ -352,13 +352,15 @@ class Life(Fleet):
     def test_a_machine_that_comes_back_and_ends_its_job_as_interrupted_counts_once(self):
         name, g = self.brought_up()
         self.go(5, attempt(g))
+        with self.store._tx():
+            self.store._run("UPDATE jobs SET reruns=2")
         self.cloud.machines[name].power = "off"
         self.go(70, up=False)
         self.store.machine(dict(state="draining"), name)
         for said in (attempt(g), ended(g, why="interrupted")):
             self.report(said, machine=name, facts=UP, incarnation="boot2/store")
         row = self.store._row(g["job"])
-        self.assertEqual((row["state"], row["reruns"], len(row["before"])), ("queued", 1, 1))
+        self.assertEqual((row["state"], row["reruns"], len(row["before"])), ("queued", 3, 1))
 
     def test_a_yes_does_not_outlive_the_work_that_came_after_it(self):
         name, g = self.brought_up()

@@ -494,15 +494,14 @@ class Fleet:
     def _again(self, row, why):
         """The machine went down under a job: it runs again elsewhere, unless it was to run once or lived in a workspace there."""
         self._run("UPDATE attempts SET state='lost' WHERE job=? AND attempt=? AND state!='ended'", row["id"], row["attempt"])
-        s = row["submission"]
+        s, before = row["submission"], row["before"] or []
+        again = bool(before) and before[-1][0] == row["attempt"]        # said of this attempt already, and it had come back since
         if row["cancelled"]:
             self._finish(row["id"], "cancelled", why + ".")
-        elif s.get("once") or s.get("in") or row["reruns"] >= RERUNS:
+        elif s.get("once") or s.get("in") or row["reruns"] >= RERUNS and not again:
             self._finish(row["id"], "lost", why + (" for the fourth time" if row["reruns"] >= RERUNS else "") + ".")
         else:
             # What it printed so far stays the beginning of its log, whose bytes a reader counts.
-            before = row["before"] or []
-            again = bool(before) and before[-1][0] == row["attempt"]        # said of this attempt already, and it had come back since
             if not again:
                 before = [*before, [row["attempt"], None, why]]             # how much that is, is settled by the next grant
             self._run("UPDATE jobs SET state='queued',reruns=reruns+?,reason=NULL,estimate=NULL,before=? WHERE id=?", int(not again), encode(before), row["id"])
@@ -581,7 +580,8 @@ class Fleet:
         """The first queued job that needs an output only this machine has. `soon`: and that this machine or one that is on could run;
         no machine is made for background work, so that may wait for long."""
         up = [Machine(m["name"], m["facts"] or {}, {}, ["*"] if m["config"]["projects"] == "all" else m["config"]["projects"], kind=m["config"]["kind"])
-              for m in self._run("SELECT * FROM machines") if m["name"] == name or self._is(m) == "on" and m["config"]["state"] == "open"] if soon else None
+              for m in self._run("SELECT * FROM machines") if m["config"]["state"] == "open" and m["facts"] and (
+                  m["name"] == name or self._is(m) == "on" and self.clock() - (m["heard"] or 0) < wire.UNHEARD_S)] if soon else None
         for r in self._run("SELECT id,submission FROM jobs WHERE state='queued' ORDER BY id"):
             for dep in r["submission"].get("after") or []:
                 if dep.get("path") is not None and self._row(dep["job"])["machine"] == name and not self._kept(dep["job"], dep["path"]) and (
