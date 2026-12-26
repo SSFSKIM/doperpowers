@@ -4,7 +4,7 @@ import type { MoveKept } from '../../types/sminos'
 import { PLUGIN } from './ask'
 import { state } from './bridge-state'
 import type { Answer, Command } from './bridge-state'
-import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, readList, textOf, waitForWord, wakeAll } from './move-state'
+import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, owners, readList, textOf, waitForWord, wakeAll } from './move-state'
 import type { Caught, MoveCall } from './move-state'
 import { NOT_REPORTED, STALL_MS, fileCaught, firstHeld, hold, inTurn, isHand, letGo, limitOf, mustRead, notRun, owe, rowShows, viewLoops } from './move-rest'
 import { gateNow, gateStand, giveLeft, gating, isHeld, isShut, isWaitWord, keepCaught, knowGate, lookAtGate, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished } from './move-gate'
@@ -415,7 +415,8 @@ export function registerMove(on: On) {
   on('session.append', { door: /^/ }, async ($, e, next) => {
     const text = textOf(e.message.content)
     if (e.door === 'queue') {
-      noteQueued(text)
+      // The end of a stand-in is said, and kept should the session move again, as the end of what it stands for.
+      noteQueued(text, gateNow()?.kind === 'gated' ? await rewordEnd($, text) : undefined)
       return next(e)
     }
     let input = e
@@ -447,7 +448,7 @@ const GATE_UNREAD = 'whether this session may act here is not known yet'
 const markOf = (text: string) => (text.trim().split('\n')[0] ?? '').slice(0, 200)
 
 /** The engine's record of a notice it queued: the end of a command, owed to the loop that started it until a row shows it. An agent's end is owed as its report is. */
-function noteQueued(text: string) {
+function noteQueued(text: string, said = text) {
   const id = /<task-id>([^<]+)<\/task-id>/.exec(text)?.[1]
   const owner = id === undefined ? undefined : owners.get(id)
   if (id === undefined || owner === undefined || moving.noticed.has(text)) {
@@ -457,14 +458,9 @@ function noteQueued(text: string) {
   if (moving.noticed.size > 500) {
     moving.noticed.delete(moving.noticed.values().next().value as string)
   }
-  owe(loopOf(owner === MAIN ? undefined : owner), { kind: 'notice', mark: `<task-id>${id}</task-id>`, text, from: id })
+  owe(loopOf(owner === MAIN ? undefined : owner), { kind: 'notice', mark: `<task-id>${id}</task-id>`, text: said, from: id })
 }
 
-/**
- * The loop whose call started a background task, by the task's id: noted from the call's result. One started before the
- * module loaded is not here; the mover's look at the transcript finds what is unread of those (sminos_move_rest.py).
- */
-const owners = new Map<string, string>()
 function taskStarted(agentId: string | undefined, result: { result?: unknown }) {
   const r = result.result as { backgroundTaskId?: unknown; taskId?: unknown } | null | undefined
   const id = typeof r === 'object' && r !== null ? (r.backgroundTaskId ?? r.taskId) : undefined

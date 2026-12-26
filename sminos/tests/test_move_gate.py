@@ -87,6 +87,18 @@ class Compose(Home):
         self.assertEqual({k: orders["b1"][k] for k in ("reach", "copy", "changed", "pid", "machine")},
                          {"reach": ["ssh", "ay"], "copy": COMMAND["output"], "changed": ["ssh", "ay", "ls"], "pid": 7, "machine": "ay"})
 
+    def test_a_command_followed_since_an_earlier_move(self):
+        stood = {"kind": "command", "task": "b1", "machine": "bee", "output": "/bee/b1.output", "pid": 3, "start": "then"}
+        command = {**COMMAND, "output": "/ay/tasks/s1.output", "stands_for": stood}
+        loops = [MAIN, loop("d", "waiting")]
+        gate, agents, orders = self.composed(loops, commands=[command])
+        self.assertEqual({k: orders["b1"][k] for k in ("machine", "reach", "output", "copy", "pid", "start")},
+                         {"machine": "bee", "reach": None, "output": "/bee/b1.output", "copy": None, "pid": 3, "start": "then"},
+                         "back where it runs, it is followed itself")
+        self.assertIn("(b1) goes on running on bee", agents["d"]["text"])
+        _, _, orders = self.composed(loops, commands=[{**command, "stands_for": {**stood, "machine": "cee"}}])
+        self.assertEqual((orders["b1"]["machine"], orders["b1"]["output"], orders["b1"]["pid"]), ("ay", "/ay/tasks/s1.output", 7), "else by way of what follows it there")
+
     def test_a_command_whose_agent_had_finished_is_mains(self):
         gate, _, _ = self.composed([MAIN], commands=[COMMAND])
         self.assertEqual(gate["commands"][0]["loop"], "main")
@@ -317,9 +329,21 @@ class Follow(Home):
         self.assertIn("It ended on ay", out)
         self.assertIn("a place of its own", S.json_at(os.path.join(self.gate, "ends", "b1.json"))["result"])
 
+    REPORT = {"kind": "report", "task": "report-c", "op": "op1", "agent": "c", "description": "C"}
+
+    def test_a_wait_for_a_report_ends_with_its_move(self):
+        open(os.path.join(self.gate, "live"), "w").close()
+        S.write_json(os.path.join(self.gate, "gate.json"), {"op": "op1"})
+        p = self.run_order(self.REPORT)
+        time.sleep(0.5)
+        self.assertIsNone(p.poll())
+        S.write_json(os.path.join(self.gate, "gate.json"), {"op": "op2"})
+        self.assertEqual((p.communicate(timeout=20), p.returncode)[1], 1)
+
     def test_a_report_is_waited_for(self):
         open(os.path.join(self.gate, "live"), "w").close()
-        p = self.run_order({"kind": "report", "task": "report-c", "agent": "c", "description": "C"})
+        S.write_json(os.path.join(self.gate, "gate.json"), {"op": "op1"})
+        p = self.run_order(self.REPORT)
         time.sleep(0.5)
         self.assertIsNone(p.poll())
         S.write_json(os.path.join(self.gate, "reports", "c.json"), {"task": "c", "status": "completed", "summary": "C", "result": "C is done"})

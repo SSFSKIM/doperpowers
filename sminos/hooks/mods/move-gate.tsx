@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import { MAIN, anotherSession, errorText, given, homeOf, loopOf, moving, readList, wakeAll, wakeLoop, writeList, writeWhole } from './move-state'
+import { MAIN, anotherSession, errorText, given, homeOf, loopOf, moving, owners, readList, wakeAll, wakeLoop, writeList, writeWhole } from './move-state'
 import { NOT_REPORTED, NO_REPORT } from './move-rest'
 import { runCli } from './run'
 
@@ -431,6 +431,9 @@ async function standIn($: EngineInterface, loop: string, command: string, descri
   const r = await (loop === MAIN ? $.tool.call({ tool: 'Bash', ...input }) : $.agent.call({ tool: 'Bash', agentId: loop, input })).catch((error: unknown) => ({ deny: errorText(error) }))
   const text = (r as { text?: string }).text
   const id = (r as { result?: { backgroundTaskId?: unknown } }).result?.backgroundTaskId ?? /running in background with ID: ([A-Za-z0-9_-]+)/.exec(text ?? '')?.[1]
+  if (typeof id === 'string') {
+    owners.set(id, loop)
+  }
   return typeof id === 'string' ? { id } : { why: r.deny ?? text ?? 'the command did not start' }
 }
 
