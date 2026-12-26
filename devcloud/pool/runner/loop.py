@@ -765,12 +765,13 @@ class Runner:
             said = procs.environ(pid)
             if mark in said:
                 self.owners[pid] = said.partition(mark)[2].partition(b"/")[0].decode()
-            else:
-                self.owners.pop(pid, None)
+                return self.owners[pid]
+            self.owners.pop(pid, None)
         except (OSError, IndexError):
-            for a in list(self.attempts.values()):
-                if a.active and (a.at / "pids").exists() and str(pid) in (a.at / "pids").read_text().split():
-                    self.owners[pid] = a.key
+            pass
+        for a in list(self.attempts.values()):       # it is gone, or shows no environment: the supervisor may have seen it
+            if a.active and (a.at / "pids").exists() and str(pid) in (a.at / "pids").read_text().split():
+                self.owners[pid] = a.key
         return self.owners.get(pid)
 
     def fault(self, number, pid, text):
@@ -866,7 +867,8 @@ class Runner:
             f"{'systemd' if self.systemd else 'plain'} supervisors, outputs at {self.facts['serve']}")
         if self.cards or self.cards_why:
             self.always(self.watching_cards)
-            gpu.follow_faults(self.fault)
+            if not gpu.follow_faults(self.fault):
+                say(gpu.BLIND)
         for work in (self.measuring, self.reporting, self.housekeeping):
             self.always(work)
         self.news.set()

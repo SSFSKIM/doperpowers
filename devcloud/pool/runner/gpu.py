@@ -7,7 +7,7 @@ import threading
 import time
 import xml.etree.ElementTree
 
-XID = re.compile(r"NVRM: Xid \((?:PCI:)?([0-9a-fA-F:.]+)\): (\d+)(?:, (.*))?")
+XID = re.compile(r"\bXid \((?:PCI:)?([0-9a-fA-F:.]+)\): (\d+)(?:, (.*))?")
 PID = re.compile(r"\bpid='?(\d+)")
 
 
@@ -77,20 +77,37 @@ def fault(line):
     return int(found[2]), int(pid[1]) if pid else None, line[found.start():].strip()
 
 
+def log_followers():
+    """The commands that show this user the kernel's log as it grows; none where neither may."""
+    found = []
+    for look, follow in ((["journalctl", "-k", "-n", "1", "-q", "-o", "cat"], ["journalctl", "-k", "-f", "-n", "0", "-o", "cat"]),
+                         (["dmesg"], ["dmesg", "--follow-new"])):
+        try:
+            if subprocess.run(look, stdin=subprocess.DEVNULL, capture_output=True, timeout=30).stdout:
+                found.append(follow)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return found
+
+
+BLIND = "a fault of the card cannot be seen here, since this user may not read the kernel's log: the group `adm` may"
+
+
 def follow_faults(tell):
-    """Calls `tell(number, pid, text)` for every fault from now on, in a thread of its own. An ordinary user may read the
-    kernel's log where the group `adm` or `systemd-journal` lets it."""
+    """Calls `tell(number, pid, text)` for every fault from now on, in a thread of its own. False where none can be seen."""
+    commands = log_followers()
+
     def follow():
         while True:
-            for argv in (["journalctl", "-k", "-f", "-n", "0", "-o", "cat"], ["dmesg", "--follow-new"]):
-                if not shutil.which(argv[0]):
-                    continue
-                process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                           text=True, errors="replace")
-                for line in process.stdout:
-                    found = fault(line)
-                    if found:
-                        tell(*found)
-                process.wait()
-            time.sleep(30)
-    threading.Thread(target=follow, name="faults", daemon=True).start()
+            # its input ends with this process, and it with its input: a runner that is killed leaves none behind
+            process = subprocess.Popen(["sh", "-c", '"$@" </dev/null & exec >/dev/null; read _; kill $!', "sh", *commands[0]],
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
+            for line in process.stdout:
+                found = fault(line)
+                if found:
+                    tell(*found)
+            process.communicate()
+            time.sleep(5)
+    if commands:
+        threading.Thread(target=follow, name="faults", daemon=True).start()
+    return bool(commands)

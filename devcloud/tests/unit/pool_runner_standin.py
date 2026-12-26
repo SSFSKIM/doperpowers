@@ -207,12 +207,13 @@ class Machine:
         self.config.write_text(json.dumps({"coordinator": coordinator.url, "name": name, "token": coordinator.token, "serve": "127.0.0.1",
                                            "systemd": False, "reserve_gb": 0.5, **config}))
         self.attempts = self.home / "store/attempts"
+        self.env = {**os.environ, "SHELL": "/bin/sh"}       # whoever's login files these are not
 
     def start(self, *program):
         """`program` instead of the runner itself."""
         with open(self.home / "runner.log", "ab") as out:
             self.process = subprocess.Popen([sys.executable, *(program or ("-m", "pool.runner", "--config")), str(self.config)],
-                                            cwd=_path.DEVCLOUD, stdout=out, stderr=out, start_new_session=True)
+                                            cwd=_path.DEVCLOUD, stdout=out, stderr=out, env=self.env, start_new_session=True)
         return self
 
     def kill(self):

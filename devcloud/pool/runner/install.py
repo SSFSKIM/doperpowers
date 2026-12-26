@@ -4,12 +4,13 @@ import getpass
 import json
 import os
 import pathlib
+import shutil
 import signal
 import subprocess
 import sys
 import time
 
-from . import launch, record
+from . import gpu, launch, record
 
 RUNNER, LOCK = "devcloud-pool-runner.service", "devcloud-pool-lock.service"
 WHERE = pathlib.Path.home() / ".config/systemd/user"
@@ -92,6 +93,8 @@ def install(config_path):
     if started.returncode or tell(["systemctl", "--user", "is-active", RUNNER]).stdout.strip() != "active":
         said = tell(["journalctl", "--user", "-u", RUNNER, "-n", "3", "-o", "cat"]).stdout.strip() or started.stderr.strip()
         return 1, f"the runner does not stay up: {said}"
+    if shutil.which("nvidia-smi") and not gpu.log_followers():
+        notes.append(gpu.BLIND)
     return 0, "; ".join([f"the runner of {config.get('name')} runs as {RUNNER}", *notes])
 
 

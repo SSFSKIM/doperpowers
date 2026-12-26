@@ -229,6 +229,39 @@ class Jobs(standin.Case):
         self.assertGreater(neighbour["peak_gb"], 0.14)
         self.assertLess(neighbour["peak_gb"], 0.4)
 
+    def test_a_card(self):
+        """nvidia-smi and the kernel's log are stand-ins here: a card whose programs are the pids in a file."""
+        c, m, tools = self.c, self.machine(start=False), self.base / "tools"
+        tools.mkdir()
+        (tools / "pids").touch()
+        (tools / "nvidia-smi").write_text(f"""#!/bin/sh
+            [ "$1" = -q ] || exit 1
+            echo '<l><gpu><product_name>Card</product_name><fb_memory_usage><total>24576 MiB</total><used>6144 MiB</used></fb_memory_usage>
+              <utilization><gpu_util>40 %</gpu_util></utilization><processes>'
+            for p in $(cat {tools}/pids); do echo "<process_info><pid>$p</pid><used_memory>5120 MiB</used_memory></process_info>"; done
+            echo '</processes></gpu></l>'""")
+        (tools / "journalctl").write_text(f"#!/bin/sh\n[ $2 = -n ] && exec echo a line\nexec tail -f -n 0 {tools}/kernel\n")
+        (tools / "kernel").touch()
+        for name in ("nvidia-smi", "journalctl"):
+            (tools / name).chmod(0o755)
+        m.env["PATH"] = f"{tools}:{m.env['PATH']}"
+        m.start()
+        c.incarnation()
+        self.assertEqual(c.facts["gpus"], [{"index": 0, "name": "Card", "gb": 24.0}])
+        commit = c.state({"a": "1"})
+        c.grant(1, f"echo $CUDA_VISIBLE_DEVICES; echo $$ >> {tools}/pids; sleep 60", commit, gpu=0, needs={"gpu": True, "gpu_gb": 6})
+        use = c.until(lambda: (a := c.attempts.get((1, 1))) and a["use"] and a["use"]["gpu_gb"] and a["use"], "the card's use")
+        self.assertEqual((use["gpu"], use["gpu_gb"], c.now["gpus"]), (0.4, 5.0, [{"index": 0, "use": 0.4, "used_gb": 6.0, "pool_gb": 5.0}]))
+        refused = self.run_job(2, "true", commit, gpu=0, needs={"gpu": True, "gpu_gb": 18})
+        self.assertIn("17.0 GB are left on card 0", refused["why"])
+        c.grant(3, "sleep 1; echo fine", commit, gpu=0, needs={"gpu": True, "gpu_gb": 6})
+        c.reached(3, "running")
+        with open(tools / "kernel", "a") as f:
+            f.write(f"NVRM: Xid (PCI:0000:00:04): 31, pid={(tools / 'pids').read_text().strip()}, name=sh, Ch 00000008, MMU Fault\n")
+        end = c.over(1)["end"]
+        self.assertEqual((end["why"], end["gpu_gb"], c.log(1)), ("gpu-fault", 5.0, "0\n"))
+        self.assertEqual((c.over(3)["end"]["why"], c.log(3)), ("exit", "fine\n"))
+
     def test_nothing_is_left(self):
         c = self.c
         self.machine()

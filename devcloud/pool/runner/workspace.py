@@ -346,7 +346,7 @@ def login_environment():
     import pwd
     if _login["at"] is None or time.monotonic() - _login["at"] > 600:
         me = pwd.getpwuid(os.getuid())
-        plain = {"HOME": me.pw_dir, "USER": me.pw_name, "LOGNAME": me.pw_name, "SHELL": me.pw_shell or "/bin/sh",
+        plain = {"HOME": me.pw_dir, "USER": me.pw_name, "LOGNAME": me.pw_name, "SHELL": os.environ.get("SHELL") or me.pw_shell or "/bin/sh",
                  "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "LANG": os.environ.get("LANG", "C.UTF-8")}
         for name in ("XDG_RUNTIME_DIR", "TMPDIR"):
             if name in os.environ:
