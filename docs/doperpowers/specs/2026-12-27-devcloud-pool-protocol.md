@@ -105,7 +105,7 @@ its `log_bytes`; the job is `finished` from the commit on.
              "people": 1},
      "workspaces": [{"id": "ws7", "project": "…", "worktree": "…", "commit": "…", "job": 412, "attempt": 1, "busy": false}],
      "attempts": [{"job": 412, "attempt": 1, "state": "preparing|running|ended|refused", "doing": "copying build/bin", "began": <unix>,
-                   "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1}, "why": "", "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
+                   "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1}, "why": "", "job_fault": false, "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
                    "log_bytes": 5120, "workspace": {"id": "ws7", "fresh": false, "from": 398}, "grant": Grant (full reports only)}]}
 
 `End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
@@ -139,7 +139,7 @@ writes `refused`. Running: the supervisor is told, ends the processes, and commi
 attempt over only on the report of that.
 
 The coordinator moves a `granted` job back to `queued` when a report shows the attempt `refused`, or when a **full** report of a **different** incarnation of
-that machine doesn't name the attempt. Nothing else does. Three refusals for a reason of the job's own (not the machine's) end it as
+that machine doesn't name the attempt. Nothing else does. Three refusals for a reason of the job's own (`job_fault`, not the machine's) end it as
 `lost` with the reason. `unknown` is not stored: it is what a job is called whose machine has not been heard for 45 s.
 
 A different incarnation whose record has the attempt with `began` and no `end.json` reports `interrupted`; phase 1 makes that `lost`.
@@ -162,7 +162,7 @@ where there is none; repeating it updates and restarts; it says one sentence and
 `meta.disk_id` equals a file beside the record that no backup carries. When it doesn't, or on request, the coordinator starts a new
 generation in `recover`: it accepts submissions and answers questions, grants nothing, and leaves when every machine not `out` has sent a
 full report that states the new generation (a machine that is `out` with a grant open counts too, until it is declared lost). The new generation is higher
-than any the lost record can have given: the larger of the stored one plus one and the clock in microseconds, and job ids go on from the highest known plus 100000. An attempt a report names that the record doesn't have is entered from its grant, job and key included: a grant's submission keeps
+than any the lost record can have given: the larger of the stored one plus one and the clock in microseconds, and job ids go on from the highest known plus 100000 and the copy's age in seconds. An attempt a report names that the record doesn't have is entered from its grant, job and key included: a grant's submission keeps
 what was submitted beside what was filled in (`asked`). Grants are signed with a secret of the record, so a runner cannot bring in a
 job of its own. If a job of the same key was submitted meanwhile, the imported one stays and the newer id answers for it.
 
