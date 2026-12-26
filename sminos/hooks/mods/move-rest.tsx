@@ -1,7 +1,7 @@
 import type { AgentInfo, EngineInterface } from 'claude-code'
 
-import { MAIN, caughtFile, homeOf, loopOf, moving, wakeAll, wakeLoop } from './move-state'
-import type { Loop, MoveCall, Owed, Rest } from './move-state'
+import { MAIN, caughtFile, given, homeOf, loopOf, moving, wakeAll, wakeLoop } from './move-state'
+import type { Caught, Loop, MoveCall, Owed, Rest } from './move-state'
 
 /**
  * A session brought to rest for its move, with nothing cut in the middle (the session-move spec, D3).
@@ -24,6 +24,8 @@ const WAITERS: ReadonlySet<string> = new Set(['TaskOutput'])
 export const EXTRA_STEPS = 2
 /** What the engine says for an agent that waits for its own work: no report, and never owed (2.1.358). */
 export const NOT_REPORTED = 'This agent has not reported yet'
+/** What it says for one whose turn ended with nothing handed over and nothing alive to wait for (2.1.358). */
+export const NO_REPORT = 'The subagent ended without delivering a report'
 /** How long the engine lets a background subagent stand still, unless its variable says otherwise (2.1.358). */
 export const STALL_MS = 600_000
 /** How long before that a held subagent must be free again, at least: what the last calls, the stop and a doubt take. */
@@ -45,8 +47,7 @@ export function hold($: EngineInterface, now: number, ask: { op: string; to: str
     held.leaseMs = ask.leaseMs
     return held
   }
-  const limit = Math.min(ask.limitMs, Math.max(0, ask.stallMs - STALL_MARGIN_MS))
-  const rest: Rest = { op: ask.op, to: ask.to, until: now + ask.leaseMs, leaseMs: ask.leaseMs, limitAt: now + limit, sealedUntil: 0, since: now, caught: [] }
+  const rest: Rest = { op: ask.op, to: ask.to, until: now + ask.leaseMs, leaseMs: ask.leaseMs, limitAt: now + ask.limitMs, stallMs: ask.stallMs, sealedUntil: 0, since: now, caught: moving.due.splice(0) }
   moving.rest = rest
   for (const loop of moving.loops.values()) {
     for (const call of loop.calls) {
@@ -58,6 +59,18 @@ export function hold($: EngineInterface, now: number, ask: { op: string; to: str
   moving.timer?.cancel()
   moving.timer = $.clock.every(REST_TICK_MS, () => void tick($))
   return rest
+}
+
+/** When the first subagent held was, or undefined where none is. */
+export function firstHeld(): number | undefined {
+  const at = [...moving.loops.values()].filter((l) => l.id !== MAIN && l.heldAt !== undefined).map((l) => l.heldAt as number)
+  return at.length > 0 ? Math.min(...at) : undefined
+}
+
+/** When the calls that run on are ended: at the mover's limit, or before the engine ends a subagent held for them as stalled. */
+export function limitOf(rest: Rest): number {
+  const held = firstHeld()
+  return held === undefined ? rest.limitAt : Math.min(rest.limitAt, held + Math.max(0, rest.stallMs - STALL_MARGIN_MS))
 }
 
 function cutCall(call: MoveCall, how: 'not-run' | 'ended', words: string) {
@@ -82,7 +95,12 @@ async function tick($: EngineInterface) {
     letGo($)
     return
   }
-  if (now >= rest.limitAt) {
+  if (rest.sealedUntil !== 0 && now > rest.sealedUntil) {
+    // No stop came of it: what a loop is still to read, it may read again.
+    rest.sealedUntil = 0
+    wakeAll()
+  }
+  if (now >= limitOf(rest)) {
     for (const loop of moving.loops.values()) {
       for (const call of loop.calls) {
         if (!isHand(call.tool)) {
@@ -102,18 +120,36 @@ export function letGo($: EngineInterface) {
   $.state.set({ plugin: 'sminos', key: 'move' }, null).catch(() => undefined)
   wakeAll()
   if (rest !== undefined && rest.caught.length > 0) {
-    void homeOf($)
-      .then((home) => $.fs.remove(caughtFile(home, rest.op)))
-      .catch(() => undefined)
-  }
-  for (const c of rest?.caught ?? []) {
-    const given = c.to === MAIN ? $.prompt.submit({ text: c.text }) : $.session.send({ to: { agentId: c.to }, text: c.text })
-    void given.catch((error: unknown) => $.ui.log(`move: what came during the hold was not given: ${String(error)}`, { to: 'debug' }))
+    moving.due.push(...rest.caught)
+    void giveDue($, rest.op).catch(() => undefined)
   }
 }
 
-/** Whether a held loop must make one more request, for something its request does not carry; counted as it is let go. */
+/** One after the other. The file that holds them goes once all are taken in; a hold begun meanwhile takes the others over. */
+async function giveDue($: EngineInterface, op: string) {
+  const mine = moving
+  const isStill = () => moving === mine && mine.rest === undefined
+  while (isStill() && mine.due.length > 0) {
+    const c = mine.due.shift() as Caught
+    if (!(await given($, c.to, c.text, isStill))) {
+      ;(mine.rest?.caught ?? mine.due).unshift(c)
+      return
+    }
+  }
+  if (isStill()) {
+    await $.fs.remove(caughtFile(await homeOf($), op))
+  }
+}
+
+/**
+ * Whether a held loop must make one more request, for something its request does not carry; counted as it is let go. None
+ * goes under a seal: the stop may come at any moment, and what comes that late ends elsewhere (the end of a command the
+ * answer names as running).
+ */
 export function mustRead(loop: Loop): boolean {
+  if (moving.rest !== undefined && moving.rest.sealedUntil !== 0) {
+    return false
+  }
   const due = loop.owed.filter((o) => o.steps < EXTRA_STEPS)
   for (const o of due) {
     o.steps++
@@ -132,11 +168,39 @@ export function owe(loop: Loop, item: Omit<Owed, 'steps'>) {
   }
 }
 
-/** A row a loop's conversation keeps: what it shows is owed no more. */
-export function rowShows(loop: Loop, text: string) {
-  if (loop.owed.length > 0 && text !== '') {
-    loop.owed = loop.owed.filter((o) => !text.includes(o.mark))
+/** Whether the words stand in the text by themselves: from the start of a line to the end of one, or to where the mark was cut. */
+function standsIn(text: string, mark: string, isCut: boolean): number {
+  let n = 0
+  for (let at = text.indexOf(mark); at >= 0; at = text.indexOf(mark, at + mark.length)) {
+    const end = text[at + mark.length]
+    n += Number((at === 0 || text[at - 1] === '\n') && (isCut || end === undefined || end === '\n'))
   }
+  return n
+}
+
+/**
+ * A row a loop was given (never one of its own responses): what it shows is owed no more, one thing for each time it is
+ * there. `deep` is what a tool's result holds besides: a report may come that way, and nothing else is read there, since a
+ * command's output can quote anything.
+ */
+export function rowShows(loop: Loop, door: string, text: string, deep = '') {
+  if (loop.owed.length === 0 || (text === '' && deep === '') || door === 'response') {
+    return
+  }
+  const times = (o: Owed) =>
+    o.kind === 'report'
+      ? text.split(o.mark).length + deep.split(o.mark).length - 2
+      : o.kind !== 'prompt'
+        ? text.split(o.mark).length - 1
+        : door === 'tool-result'
+          ? 0
+          : standsIn(text, o.mark.trim(), o.text.length > o.mark.length)
+  const left = new Map<string, number>()
+  loop.owed = loop.owed.filter((o) => {
+    const n = left.get(o.mark) ?? times(o)
+    left.set(o.mark, n - 1)
+    return n <= 0
+  })
 }
 
 /** What an answer says of one loop. */

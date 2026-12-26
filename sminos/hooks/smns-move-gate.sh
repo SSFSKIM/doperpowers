@@ -9,11 +9,12 @@
 #   (hooks/mods/move-gate.tsx, startWords).
 # - its marker ($home/moved/<session>.json, sminos_marker.py) says that it
 #   lives elsewhere: `smns_lives` is then the machine's name. Or that a move of
-#   it is under way, and no gate of that move's is here (a process someone
-#   started by hand).
+#   it is under way, and this process is one someone started meanwhile: no gate
+#   of that move's is here, and before the cut (no `cut` yet) a SessionStart
+#   that is no compaction's says so of it.
 # Bash alone: a session no move ever touched costs two stats.
 smns_held() {
-  local home=$1 input=$2 sid marker tmp
+  local home=$1 input=$2 sid marker tmp op plan
   smns_lives=
   sid=${input#*\"session_id\":}
   [[ $sid != "$input" ]] || return 1
@@ -35,6 +36,15 @@ smns_held() {
     smns_lives=${smns_lives:-another machine}
     return 0
   fi
-  [[ $marker =~ \"state\":[[:space:]]*\"gated\" || ( $marker =~ \"state\":[[:space:]]*\"moving\" && $marker =~ \"cut\": ) ]] || return 1
-  [[ ! -e $home/gate/$sid/gate.json ]]
+  if [[ $marker =~ \"state\":[[:space:]]*\"moving\" ]]; then
+    [[ $marker =~ \"cut\": ]] || { [[ $input =~ \"hook_event_name\":[[:space:]]*\"SessionStart\" ]] && ! [[ $input =~ \"source\":[[:space:]]*\"compact\" ]]; } || return 1
+  else
+    [[ $marker =~ \"state\":[[:space:]]*\"gated\" ]] || return 1
+  fi
+  [[ -e $home/gate/$sid/gate.json ]] || return 0
+  # Opened by this move, or left open by an earlier one: its plan's head names the move, as the marker does.
+  [[ $marker =~ \"op\":[[:space:]]*\"([^\"\\]*)\" ]] || return 1
+  op=${BASH_REMATCH[1]}
+  IFS= read -r -d '' -n 400 plan < "$home/gate/$sid/gate.json"
+  [[ ! $plan =~ \"op\":[[:space:]]*\"([^\"\\]*)\" || ${BASH_REMATCH[1]} != "$op" ]]
 }

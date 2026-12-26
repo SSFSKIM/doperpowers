@@ -1192,7 +1192,10 @@ the loop must have read before it counts as at rest (a hand-back, a queued end)
 lets one more request through. The hold is a lease: a mover that goes silent
 loses it and everything goes on. Prompts, messages and compactions that come
 meanwhile are refused to a sender that reads the refusal (the bridge answers
-`moving`) and kept on disk where none does.
+`moving`) and kept on disk where none does, each until it is taken in. The engine
+writes main's last rows only as it draws the conversation's next one, which a held
+session may not do for minutes: a mover that finds them unwritten has the module
+put a line in the log, which brings them out.
 
 **The gate.** A session started again by a move does nothing while
 `$SMINOS_HOME/gate/<session>/closed` exists: no request, call, agent, compaction,
@@ -1202,7 +1205,9 @@ report goes where it would have gone, starts a stand-in where a background
 command still runs on the machine left, puts an agent that only waited back
 to waiting without a model request, and tells each what changed. An agent that shows no
 response is tried again, once by another way, and is otherwise named missing to
-main.
+main. Main's own word to go on is given again for some minutes where it is not taken in, and
+the revival is not done before. A gate or a marker that is there and cannot be read is a closed one,
+read again until it can.
 
 **The guard.** A session whose marker (`$SMINOS_HOME/moved/<session>.json`) says it lives on
 another machine takes no prompt and makes no request here, and says where it is.

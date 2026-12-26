@@ -251,6 +251,6 @@ export type MoveKept = { op: string; to: string; leaseMs: number; limitAt: numbe
  */
 declare module 'claude-code' {
   interface PluginState {
-    sminos: { move: MoveKept | null; ask: AskSnapshot; btw: string[]; bridgeAsk: BridgeAskKept; media: MediaSnapshot; lane: LaneVerdictKept; launch: LaunchKept; mode: ModeKept; holder: HolderKept; bridgeSeat: Tier; sheet: SheetKept }
+    sminos: { move: MoveKept | null; moveLive: string; ask: AskSnapshot; btw: string[]; bridgeAsk: BridgeAskKept; media: MediaSnapshot; lane: LaneVerdictKept; launch: LaunchKept; mode: ModeKept; holder: HolderKept; bridgeSeat: Tier; sheet: SheetKept }
   }
 }

@@ -44,7 +44,12 @@ LEASE_S = 60
 LIMIT_S = 600
 SEAL_S = 90              # a stop: the freeze, the look at the rows, `claude stop` (STOP_S), the end
 STOP_S = 30
+TOLD_TRIES = 3           # how often the supervisor is told where its answer does not say
+DRAWN_S = 3              # how long main's last rows get to reach the disk once the session is made to draw
 HELPERS_S = 4            # how long what the engine started gets to end by itself, its pipes closed
+# How the engine starts a shell command, a background one and a monitor's alike (2.1.358): what else is under it is a helper.
+SHELL = "shell-snapshots/snapshot-"
+NOT_KNOWN = "No session matching"   # what `claude stop` says of a job the supervisor has not (2.1.358)
 OUTPUT = re.compile(r"/tasks/([A-Za-z0-9_-]+)\.output$")
 TAIL = 1 << 22
 MODEL_ROWS = ("user", "assistant")
@@ -82,6 +87,14 @@ def runs(p):
     return bool(p) and bool(p.get("start")) and started(p.get("pid")) == p["start"] and _stat(p["pid"])[:1] != "Z"
 
 
+def _gone(p):
+    """Whether the process is surely no more. Neither this nor runs() holds of one that could not be looked at."""
+    if not S.pid_alive(p["pid"]):
+        return True
+    now = started(p["pid"])
+    return bool(now) and now != p["start"] or _stat(p["pid"])[:1] == "Z"
+
+
 def _stat(pid):
     out = subprocess.run(["ps", "-o", "stat=", "-p", str(int(pid))], capture_output=True, text=True).stdout
     return out.strip()
@@ -89,7 +102,7 @@ def _stat(pid):
 
 def _table():
     """{pid: (ppid, command)} of every process."""
-    out = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True, errors="replace").stdout
+    out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="], capture_output=True, text=True, errors="replace").stdout
     table = {}
     for line in out.splitlines():
         f = line.split(None, 2)
@@ -112,18 +125,20 @@ def _under(table, pid):
 
 
 def _outputs(pids):
-    """{task: (pid, output path)} of the engine's background commands among `pids`, told by what their output goes to."""
+    """{task: (pid, output path)} of the engine's background commands among `pids`, told by what their output, or their
+    errors, go to: a command may send either elsewhere."""
     found = {}
     if not pids:
         return found
     if sys.platform.startswith("linux"):
         for pid in pids:
-            with contextlib.suppress(OSError):
-                path = os.readlink("/proc/%d/fd/1" % pid)
-                if m := OUTPUT.search(path):
-                    found.setdefault(m.group(1), (pid, path))
+            for fd in (1, 2):
+                with contextlib.suppress(OSError):
+                    path = os.readlink("/proc/%d/fd/%d" % (pid, fd))
+                    if m := OUTPUT.search(path):
+                        found.setdefault(m.group(1), (pid, path))
         return found
-    out = subprocess.run(["lsof", "-nP", "-a", "-p", ",".join(map(str, pids)), "-d", "1", "-Fpn"],
+    out = subprocess.run(["lsof", "-nP", "-a", "-p", ",".join(map(str, pids)), "-d", "1,2", "-Fpn"],
                          capture_output=True, text=True, errors="replace").stdout
     pid = None
     for line in out.splitlines():
@@ -206,7 +221,15 @@ def state(session, op, lease_s=None, seal_s=None):
         body["leaseMs"] = int(lease_s * 1000)
     if seal_s is not None:
         body["sealMs"] = int(seal_s * 1000)
-    return _shown(session, op, ask(session, "move-state", body), sealing=seal_s is not None)
+    out = _shown(session, op, ask(session, "move-state", body))
+    main = next((x for x in out["loops"] if x["id"] == MAIN), None)
+    if main is None or main["on_disk"] or main["state"] not in ("held", "idle"):
+        return out
+    # The engine keeps main's last rows to itself until it draws the conversation again (2.1.358), which one held in the
+    # middle of a turn may not do for as long as it is held: the module makes it.
+    answer = ask(session, "move-state", {**body, "unwritten": True})
+    _until(lambda: _holds(main["transcript"], main["last_row"]), DRAWN_S, 0.1)
+    return _shown(session, op, answer)
 
 
 def release(session, op):
@@ -277,7 +300,7 @@ def _holds(path, uuid):
         return False
 
 
-def _shown(session, op, answer, sealing=False):
+def _shown(session, op, answer):
     transcript = _transcript(session)
     agents = Agents(transcript)
     loops, late = [], []
@@ -310,7 +333,8 @@ def _shown(session, op, answer, sealing=False):
         out["waits_for"] = out["waits_for"] + [{"id": i, "state": "writing", "calls": []} for i in late]
     if at_rest:
         out.update(_work(session, transcript, out["loops"], agents))
-        out["unread"] += out.pop("queued")
+        told = {(u["loop"], u.get("from")) for u in out["unread"] if u["kind"] == "notice"}
+        out["unread"] += [u for u in out.pop("queued") if (u["loop"], u["from"]) not in told]
         out["finished"] = sorted(set(agents.paths) - {x["id"] for x in loops if x["state"] != "idle"})
     return out
 
@@ -319,12 +343,24 @@ def _work(session, transcript, loops, agents):
     """What the loops started that runs beside them: `commands` (left to run at the stop), `monitors` and `workflows`
     (which end with the process), and `queued`: a command's end the engine has queued and the loop has not read.
 
-    Which command runs is the process table's word, whose is the loops' transcripts'."""
+    Which command runs is the process table's word, whose is the loops' transcripts'. A shell of the engine's that no output
+    names is known by its text, and one that not even that tells is left to run as main's: only what is surely no command
+    is ended (_after)."""
     rec = _record(session)
     table = _table()
-    running = _outputs([p for p in _under(table, rec["pid"]) if table[p][0] == rec["pid"]]) if rec else {}
+    kids = [p for p in _under(table, rec["pid"]) if table[p][0] == rec["pid"]] if rec else []
+    running = _outputs(kids)
+    shells = [p for p in kids if SHELL in table[p][1] and p not in {pid for pid, _ in running.values()}]
     main = A.LoopStops(transcript).reach(0)
     commands, monitors, queued, owned = [], [], [], set()
+
+    def shell_of(command, alone=False):
+        """The shell among those no output names that runs this text and no more, taken from them; `alone`: only where one does."""
+        found = [p for p in shells if _runs_text(table[p][1], command)]
+        if not found or alone and len(found) > 1:
+            return None
+        shells.remove(found[0])
+        return found[0]
 
     def look(agent, path):
         ledger = A.LoopLedger(path).read()
@@ -335,6 +371,8 @@ def _work(session, transcript, loops, agents):
                 if j["status"] == "running" and not main.ended(task, True) and task not in owned:
                     owned.add(task)
                     monitors.append(about)
+                    if task not in running:   # ended at the stop: where it might be a command of the same text, neither is
+                        shell_of(about["command"], alone=True)
             elif task in running and task not in owned:
                 owned.add(task)
                 pid, output = running[task]
@@ -342,6 +380,9 @@ def _work(session, transcript, loops, agents):
             elif j["status"] == "running" and task not in owned and (said := _ended_unread(transcript, task)):
                 owned.add(task)
                 queued.append({"loop": agent, "kind": "notice", "text": said, "from": task})
+            elif j["status"] == "running" and task not in owned and (pid := shell_of(about["command"])):
+                owned.add(task)
+                commands.append({**about, "output": "", "pid": pid, "start": started(pid)})
     alive = {x["id"]: x["transcript"] for x in loops if x["transcript"]}
     for agent, path in alive.items():
         look(agent, path)
@@ -355,12 +396,28 @@ def _work(session, transcript, loops, agents):
         pid, output = running[task]
         commands.append({"task": task, "loop": MAIN, "description": "", "command": table.get(pid, (0, ""))[1][-300:],
                          "output": output, "pid": pid, "start": started(pid)})
+    for pid in shells:
+        commands.append({"task": "pid-%d" % pid, "loop": MAIN, "description": "", "command": table[pid][1][-300:],
+                         "output": "", "pid": pid, "start": started(pid)})
     runs_ = {}
     for x in loops:
         if x.get("workflow"):
             runs_.setdefault(x["workflow"], []).append(x["id"])
     return {"commands": sorted(commands, key=lambda c: c["task"]), "monitors": monitors, "queued": queued,
             "workflows": [{"run": r, "agents": sorted(a)} for r, a in sorted(runs_.items())]}
+
+
+def _plain(text):
+    """A command's text without what quoting it adds, a listing's word for a line break (\\012) with it."""
+    return re.sub(r"\\01[12]|[\\'\"\s]+", "", text or "")
+
+
+def _runs_text(shell, command):
+    """Whether a shell of the engine's runs this command and no other, told by the text it was given (2.1.358): what readies
+    the shell, `eval` and the command quoted, and where the shell stands then written to a file."""
+    _, found, rest = shell.partition(" && eval ")
+    text = rest.rpartition(" && pwd -P >| ")[0]
+    return bool(found and _plain(command)) and _plain(command) in (_plain(text), _plain(text.removesuffix(" < /dev/null")))
 
 
 def _ended_unread(transcript, task):
@@ -446,7 +503,8 @@ def stop(session, op):
     Asks the bridge once more itself, sealing the hold; `rest` is that answer (state()'s), the word on every loop, which
     the move goes on with. It is kept in `moves/<op>/rest/stop.json` before the first signal: a caller that dies meanwhile calls
     this again, or thaw(), which reads it; nothing need be journaled but that the stop was begun. Refused, and
-    the session thawed and still held, where a loop wrote meanwhile or the supervisor did not stop the job."""
+    the session thawed, where a loop wrote meanwhile, the seal ran out before the freeze (hold it again) or the
+    supervisor was surely not told to stop the job."""
     note = _note(session, op)
     if note.get("done"):
         return note["done"]
@@ -457,17 +515,22 @@ def stop(session, op):
         short, _, _ = _job(session, rec)
         if not short:
             raise Refused("the session is open in a terminal: send it to the background first")
+        # Who is stopped is settled before the session is asked: the pid might be another's by the time it has answered.
+        engine, asked = {"pid": rec["pid"], "start": started(rec["pid"])}, time.time()
+        if not engine["start"]:
+            raise Refused("the session's process could not be looked at")
         rest = state(session, op, seal_s=SEAL_S)
         if not rest["at_rest"]:
             raise Refused("the session is not at rest: %s" % ", ".join("%s (%s)" % (w["id"], w["state"]) for w in rest["waits_for"]))
         for x in rest["loops"]:
             x["disk_row"] = _last(x["transcript"]) if x["transcript"] else None
-        engine = {"pid": rec["pid"], "start": started(rec["pid"])}
+        if (_record(session) or {}).get("pid") != engine["pid"] or not runs(engine):
+            raise Refused("the session's process changed while it was asked")
         table = _table()
         tree = [{"pid": p, "parent": table[p][0], "start": started(p), "command": _name(table[p][1])} for p in _under(table, rec["pid"])]
         note = {"session": session, "engine": engine, "short": short, "config": S.session_config_dir(session),
                 "record": os.path.join(S.session_config_dir(session), "sessions", "%d.json" % rec["pid"]), "tree": tree,
-                "rest": rest, "at": time.time()}
+                "rest": rest, "at": asked, "until": asked + (rest["sealed_until"] - rest["now"]) / 1000}
         _keep(op, note)
     engine = note["engine"]
     if runs(engine):
@@ -476,21 +539,35 @@ def stop(session, op):
             _thaw(op, note)
             raise Refused("the session's process could not be frozen")
         if not note.get("told"):
+            if not note.get("telling") and time.time() > note["until"]:
+                _thaw(op, note)
+                raise Refused("the session was not stopped while its hold was sealed")
             wrote = _moved_since(note["rest"])
             if wrote:
                 _thaw(op, note)
                 raise Refused("loop %s wrote after it was at rest" % wrote)
             # Told, the engine has its order to shut down and may not run again: from here on the stop is finished.
-            _keep(op, {**note, "telling": True})
-            if not _claude_stop(note):
-                _thaw(op, note)
-                raise Refused("the engine's supervisor did not stop the job")
-            note["told"] = True
+            isnew, told = not note.get("telling"), None
+            note["telling"] = True
             _keep(op, note)
-        note["rest"]["caught"] = _caught(op, note["rest"]["caught"])
+            for n in range(TOLD_TRIES):
+                told = _claude_stop(note)
+                if told is not None:
+                    isnew = isnew and n == 0
+                    break
+            if told is False and isnew:   # no earlier word of this move's may have reached it
+                _thaw(op, note)
+                raise Refused("the engine's supervisor could not be told to stop the job")
+            note["told"] = bool(told)
+            _keep(op, note)
         _signal(engine, signal.SIGKILL)
-        if not _until(lambda: not runs(engine), 10):
+        if not _until(lambda: _gone(engine), 10):
             raise Refused("the session's process did not end")
+        if not note["told"]:   # whatever it did with what it was told, there is nothing left of the process to run on
+            note["told"] = bool(_claude_stop(note))
+    elif not _gone(engine):
+        raise Refused("the session's process could not be looked at")
+    note["rest"]["caught"] = _caught(op, note["rest"]["caught"])
     # While the supervisor still counts the process, starting the session starts a copy of it under another id.
     _until(lambda: not _is_listed(note), 10, 0.1)
     done = {"stopped": True, **_after(note), "rest": note["rest"]}
@@ -508,12 +585,16 @@ def _is_listed(note):
 
 def _claude_stop(note):
     """The supervisor told to end the job, by the command's own answer: the job's state says nothing of it, an idle
-    session's being `done` while its process runs on."""
+    session's being `done` while its process runs on. False where it surely was not told, None where that cannot be known:
+    the order may be waiting for the process then, which is not to run again."""
     try:
-        return subprocess.run(["claude", "stop", note["short"]], capture_output=True, timeout=STOP_S,
-                              env={**os.environ, "CLAUDE_CONFIG_DIR": note["config"]}).returncode == 0
-    except (OSError, subprocess.SubprocessError):
+        r = subprocess.run(["claude", "stop", note["short"]], capture_output=True, text=True, errors="replace", timeout=STOP_S,
+                           env={**os.environ, "CLAUDE_CONFIG_DIR": note["config"]})
+    except OSError:
         return False
+    except subprocess.SubprocessError:
+        return None
+    return True if r.returncode == 0 else False if NOT_KNOWN in r.stdout + r.stderr else None
 
 
 def _thaw(op, note):

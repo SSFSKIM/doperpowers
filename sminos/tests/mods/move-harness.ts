@@ -17,7 +17,7 @@ type Handler = (...args: unknown[]) => unknown
 type Hook = { event: string; matcher: Record<string, unknown> | undefined; handler: Handler; onError?: Handler }
 type Row = { door: string; agentId?: string; text: string; uuid: string }
 
-export function moveHarness(options: { files?: Record<string, string>; env?: Record<string, string>; state?: Map<string, unknown>; noSend?: string[] } = {}) {
+export function moveHarness(options: { files?: Record<string, string>; env?: Record<string, string>; state?: Map<string, unknown>; noSend?: string[]; unreadable?: boolean; noProcess?: boolean; drops?: string[]; failing?: string[] } = {}) {
   resetMoving()
   resetGate()
   resetMoveHooks()
@@ -150,8 +150,13 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
     await settle()
   }
   const reports: { id: string; isConsumed: boolean }[] = []
+  /** Loops whose background Bash is refused. */
+  const noShell = new Set<string>()
   const shells: { loop: string; command: string; id: string }[] = []
   const bash = async (loop: string, input: Record<string, unknown>) => {
+    if (noShell.has(loop)) {
+      return { deny: 'no Bash here' }
+    }
     const checked = await raise('tool.check', { tool: 'Bash', input, tool_use_id: 'x' }, () => ({ decision: 'ask' }), 'sminos')
     if (checked.decision !== 'allow') {
       return { deny: 'the person would be asked' }
@@ -172,11 +177,16 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
     return r
   }
   const gone = new Set<string>()
+  /** The prompts another hook drops, each once. */
+  const drops = [...(options.drops ?? [])]
+  /** The paths that cannot be looked at. */
+  const failing = new Set(options.failing ?? [])
+  let id = SID
   const $ = {
     plugin: { name: 'sminos', root: '/plug' },
     env: { get: async (name: string) => ({ SMINOS_HOME: HOME, ...options.env })[name] },
     session: {
-      id: async () => SID,
+      id: async () => id,
       info: async () => ({ transcriptPath: '/t.jsonl' }),
       model: async () => 'haiku',
       cwd: async () => '/w',
@@ -215,6 +225,10 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
     prompt: {
       submit: async (args: { text: string }) => {
         calls.push({ op: 'submit', args })
+        if (drops.includes(args.text)) {
+          drops.splice(drops.indexOf(args.text), 1)
+          return { drop: 'another hook' }
+        }
         const r = await raise('prompt.submit', { text: args.text, wait: true, origin: { kind: 'plugin', name: 'sminos' } }, (e) => ({ text: e.text }), 'sminos')
         if (r.drop === undefined) {
           await turn(undefined, args.text)
@@ -224,17 +238,25 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
     },
     process: {
       run: (argv: readonly string[], init?: { stdin?: string }) => {
+        if (options.noProcess === true) {
+          return Promise.reject(new Error('EAGAIN'))
+        }
         if (argv[0] === '/bin/sleep') {
-          return new Promise((resolve) => plant(20_000, () => resolve({ exitCode: 0, stdout: '', stderr: '' })))
+          return new Promise((resolve) => plant(Number(argv[1]) * 1000, () => resolve({ exitCode: 0, stdout: '', stderr: '' })))
         }
         calls.push({ op: 'run', args: { argv, stdin: init?.stdin } })
         return Promise.resolve({ exitCode: 0, stdout: argv[0]!.endsWith('guide.sh') ? 'the guide\n' : '', stderr: '' })
       },
     },
     fs: {
-      exists: async (path: string) => files.has(path) || [...files.keys()].some((f) => f.startsWith(`${path}/`)),
+      exists: async (path: string) => {
+        if (options.unreadable === true || failing.has(path)) {
+          throw new Error('EPERM')
+        }
+        return files.has(path) || [...files.keys()].some((f) => f.startsWith(`${path}/`))
+      },
       read: async (path: string) => {
-        const text = files.get(path)
+        const text = failing.has(path) ? undefined : files.get(path)
         if (text === undefined) {
           throw new Error(`ENOENT: ${path}`)
         }
@@ -291,8 +313,14 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
     await raise('session.start', { surface: 'terminal', cwd: '/w' }, () => ({ cwd: '/w' }))
     await settle()
   }
+  /** The process goes on with another session. */
+  const switchTo = async (session: string) => {
+    id = session
+    await raise('classic.SessionStart', { hook_event_name: 'SessionStart', session_id: session, source: 'resume' }, () => ({}))
+    await settle()
+  }
   const submit = (text: string, kind = 'composer') => raise('prompt.submit', { text, origin: { kind } }, (e) => ({ text: e.text }))
-  return { $, answers, append, call, calls, files, gone, listed, logs, now: () => now, op, parents, pass, raise, reports, requests, resume, rows, settle, shells, spawned, start, state, submit, toasts, turn }
+  return { $, answers, append, call, calls, failing, files, gone, listed, logs, noShell, now: () => now, op, parents, pass, raise, reports, requests, resume, rows, settle, shells, spawned, start, state, submit, switchTo, toasts, turn }
 }
 
 export const gateFile = (name: string) => `${HOME}/gate/${SID}/${name}`

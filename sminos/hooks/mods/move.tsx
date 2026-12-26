@@ -4,10 +4,10 @@ import type { MoveKept } from '../../types/sminos'
 import { PLUGIN } from './ask'
 import { state } from './bridge-state'
 import type { Answer, Command } from './bridge-state'
-import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, textOf, waitForWord } from './move-state'
-import type { MoveCall } from './move-state'
-import { NOT_REPORTED, STALL_MS, hold, inTurn, isHand, letGo, mustRead, notRun, owe, rowShows, viewLoops } from './move-rest'
-import { gateNow, gateStand, gating, isHeld, isShut, isWaitWord, knowGate, lookAtGate, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished } from './move-gate'
+import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, readList, textOf, waitForWord, wakeAll, writeList } from './move-state'
+import type { Caught, MoveCall } from './move-state'
+import { NOT_REPORTED, STALL_MS, firstHeld, hold, inTurn, isHand, letGo, limitOf, mustRead, notRun, owe, rowShows, viewLoops } from './move-rest'
+import { gateNow, gateStand, giveLeft, gating, isHeld, isShut, isWaitWord, keepCaught, knowGate, lookAtGate, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished } from './move-gate'
 
 /**
  * The session's move to another machine, on this side of the engine (docs/doperpowers/specs/2026-12-26-session-move-design.md,
@@ -35,6 +35,7 @@ let isAdopted = false
 /** Forgets that the kept hold was looked for (tests). */
 export function resetMoveHooks() {
   isAdopted = false
+  looking = undefined
 }
 
 /** Everything a hook rests on, known: the gate, and a hold the module before this one had. */
@@ -48,10 +49,45 @@ async function known($: EngineInterface) {
       isAdopted = true
       if (kept !== null && kept !== undefined && moving.rest === undefined) {
         const now = await $.clock.now()
-        const rest = hold($, now, { op: kept.op, to: kept.to, leaseMs: kept.leaseMs, limitMs: Math.max(0, kept.limitAt - now), stallMs: STALL_MS * 1000 })
+        const rest = hold($, now, { op: kept.op, to: kept.to, leaseMs: kept.leaseMs, limitMs: Math.max(0, kept.limitAt - now), stallMs: await stallOf($) })
         rest.sealedUntil = kept.sealedUntil
+        rest.caught.unshift(...(await readList<Caught>($, caughtFile(await homeOf($), kept.op))))
       }
     }
+  }
+}
+
+/** `known`, waited for where the first look failed: whether the session may act is then settled one way or the other (knowGate). */
+async function settled($: EngineInterface) {
+  await known($)
+  while (gating.gate === undefined && (await $.process.run(['/bin/sleep', '1'], { cwd: '/', timeoutMs: 10_000 }).then(() => true, () => false))) {
+    await known($)
+  }
+}
+
+let looking: { cancel: () => void } | undefined
+/** What the session is to do once its gate says so: looked at until it is live, or lives elsewhere. */
+function follow($: EngineInterface) {
+  looking?.cancel()
+  looking = undefined
+  const gate = gateNow()
+  if (gate?.kind === 'away') {
+    $.ui.log(gate.words)
+    $.ui.toast(gate.words)
+  } else if (gate === undefined || (gate.kind === 'gated' && gate.phase !== 'live')) {
+    const look = () => {
+      const now = gateNow()
+      if (now !== undefined && (now.kind !== 'gated' || now.phase === 'live')) {
+        looking?.cancel()
+        looking = undefined
+        return
+      }
+      void lookAtGate($).catch((error: unknown) => $.ui.log(`move: the agents were not started again: ${errorText(error)}`, { to: 'debug' }))
+    }
+    looking = $.clock.every(GATE_LOOK_MS, look)
+    $.clock.after(0, look)
+  } else if (gate.kind === 'gated') {
+    $.clock.after(0, () => void giveLeft($).catch((error: unknown) => $.ui.log(`move: what came during it was not given: ${errorText(error)}`, { to: 'debug' })))
   }
 }
 
@@ -95,7 +131,21 @@ export async function beforeRequest($: EngineInterface, e: Pick<TurnStepInput, '
     loop.heldAt ??= await $.clock.now()
     // Changed while the clock was read: looked at again, not slept over.
     if (gateStand(loop.id).kind === stand.kind && (stand.kind === 'wait' || moving.rest !== undefined)) {
-      await waitForWord($, loop, signal)
+      if ((await waitForWord($, loop, signal, gating.gate === undefined ? 1 : 20)) || gating.gate === undefined) {
+        continue
+      }
+      // Nothing to wait on: past the hook's own time the engine would let the request go, whatever was said of it.
+      if (stand.kind === 'wait') {
+        loop.phase = 'turn'
+        return { kind: 'end', text: `Nothing was done here: ${shutReason() ?? GATE_UNREAD}, and this process cannot wait for it.` }
+      }
+      // A stop may be under way: the turn ends rather than ask. The mover sees the row, and the stop does not come about.
+      if (moving.rest !== undefined && moving.rest.sealedUntil !== 0) {
+        loop.phase = 'turn'
+        return { kind: 'end', text: `Nothing more was done here: this session is being moved to ${moving.rest.to}, and this process cannot wait for it.` }
+      }
+      $.ui.log('move: no process can be started to wait on: the hold is let go', { to: 'debug' })
+      letGo($)
     }
   }
 }
@@ -151,7 +201,7 @@ export function registerMoveCalls(on: On) {
       }
     }).catch((_, e, next) => (next.called || !isHeld() ? next(e) : { deny: '[sminos] This call was not run: the session is being moved. Make it again.' }))
 
-    on('tool.run', { tool }, async ($, e, next) => {
+    on('tool.run', { tool }, async (_$, e, next) => {
       if (next.origin?.plugin === PLUGIN && e.tool !== 'AskUserQuestion') {
         return next(e)
       }
@@ -161,7 +211,7 @@ export function registerMoveCalls(on: On) {
       for (const call of loopOf(e.agentId).calls) {
         if (call.id === e.tool_use_id) {
           call.begun = true
-          void $.clock.now().then((at) => (call.since = at)).catch(() => undefined)
+          call.since = Date.now()
         }
       }
       return next(e)
@@ -187,9 +237,9 @@ async function caught($: EngineInterface, to: string, text: string, origin: stri
   const rest = moving.rest
   if (rest !== undefined) {
     rest.caught.push({ to, text, origin, at })
-    await $.fs
-      .write(caughtFile(await homeOf($), rest.op), JSON.stringify(rest.caught))
-      .catch((error: unknown) => $.ui.log(`move: what came during the hold is kept in memory alone: ${errorText(error)}`, { to: 'debug' }))
+    await writeList($, caughtFile(await homeOf($), rest.op), rest.caught).catch((error: unknown) =>
+      $.ui.log(`move: what came during the hold is kept in memory alone: ${errorText(error)}`, { to: 'debug' }),
+    )
   }
 }
 
@@ -201,37 +251,24 @@ export function registerMove(on: On) {
     // Before what is beneath starts: the sheet's start and the bridge's go by it.
     await known($)
     const started = await next(e)
-    const gate = gateNow()
-    if (gate?.kind === 'away') {
-      $.ui.log(gate.words)
-      $.ui.toast(gate.words)
-    }
-    if (gate === undefined || (gate.kind === 'gated' && gate.phase !== 'live')) {
-      let looking: { cancel: () => void } | undefined
-      const look = () => {
-        const now = gateNow()
-        if (now !== undefined && (now.kind !== 'gated' || now.phase === 'live')) {
-          looking?.cancel()
-          return
-        }
-        void lookAtGate($).catch((error: unknown) => $.ui.log(`move: the agents were not started again: ${errorText(error)}`, { to: 'debug' }))
-      }
-      looking = $.clock.every(GATE_LOOK_MS, look)
-      $.clock.after(0, look)
-    }
+    follow($)
     return started
   })
 
   on('classic.SessionStart', { hook_event_name: 'SessionStart' }, async ($, e, next) => {
     if (e.agent_id === undefined && typeof e.session_id === 'string') {
-      sessionIs(e.session_id)
+      const isAnother = sessionIs($, e.session_id)
       await known($)
+      if (isAnother) {
+        follow($)
+      }
     }
     return next(e)
   }).catch((_, e, next) => next(e))
 
   on('agent.spawn', { description: /^/ }, async ($, e, next) => {
-    await known($)
+    // The engine asks once: refused only because the gate was not read yet, its agent would never be started again.
+    await settled($)
     const resumed = e.resume?.agentId
     // The engine's own restart, which alone carries no message: under a gate every agent is started by the revival. While
     // the gate cannot be read, nothing starts either.
@@ -312,7 +349,7 @@ export function registerMove(on: On) {
     const why = shutReason()
     if (why !== undefined) {
       if (gateNow()?.kind === 'gated' && !KEPT_BY_SENDER.has(origin) && origin !== 'plugin' && e.command === undefined) {
-        gating.caught.push({ text: e.text, origin })
+        await keepCaught($, { text: e.text, origin })
       }
       return { drop: why }
     }
@@ -332,14 +369,16 @@ export function registerMove(on: On) {
   }).catch((_, e, next) => (next.called || !isHeld() ? next(e) : { drop: 'This session is being moved.' }))
 
   on('session.receive', { text: /^/ }, async ($, e, next) => {
-    // One agent's words to another of this session come with the receiver's own turn: they are what it is let read.
-    if (e.agentId !== undefined || !isHeld()) {
+    await known($)
+    // One agent's words to another of this session come with the receiver's own turn: they are what it is let read. Whether the
+    // session may act not being known yet keeps the request back, not the words.
+    if (e.agentId !== undefined || (moving.rest === undefined && shutReason() === undefined)) {
       return next(e)
     }
     if (moving.rest !== undefined) {
       await caught($, MAIN, e.text, e.origin.kind)
-    } else if (gateNow()?.kind === 'gated') {
-      gating.caught.push({ text: e.text, origin: e.origin.kind })
+    } else {
+      await keepCaught($, { text: e.text, origin: e.origin.kind })
     }
     return { consumed: 'the session is being moved' }
   }).catch((_, e, next) => next(e))
@@ -360,7 +399,7 @@ export function registerMove(on: On) {
     if (isWaitWord(e.agentId, result.text)) {
       return { consumed: 'that agent waits, as before the move' }
     }
-    if (await takeReport($, e.agentId, e.status, result.text).catch(() => false)) {
+    if (await takeReport($, e.agentId, e.parentAgentId, e.status, result.text).catch(() => false)) {
       return { consumed: 'given to the agent that waits for it' }
     }
     if (!result.text.startsWith(NOT_REPORTED)) {
@@ -392,7 +431,7 @@ export function registerMove(on: On) {
       if (e.door === 'response') {
         loop.responses++
       }
-      rowShows(loop, text)
+      rowShows(loop, e.door, text, e.door === 'tool-result' && loop.owed.length > 0 ? textOf(e.message.content, true) : '')
     }
     return stored
   }).catch((_, e, next) => next(e))
@@ -452,19 +491,19 @@ export async function moveAnswer($: EngineInterface, command: Command): Promise<
         return { ok: false, code: 'moving', error: `the session is held for another move (${moving.rest.op})` }
       }
       const isNew = moving.rest === undefined
-      const stall = Number(await $.env.get('CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS'))
+      const stallMs = await stallOf($)
       const now = await $.clock.now()
       const rest = hold($, now, {
         op: command.move,
         to: command.to,
         leaseMs: Math.min(LEASE_MAX_MS, ms(command.leaseMs, 60_000)),
         limitMs: ms(command.limitMs, 600_000),
-        stallMs: Number.isFinite(stall) && stall > 0 ? stall : STALL_MS,
+        stallMs,
       })
       if (isNew) {
         await keepRest($)
       }
-      return { ok: true, result: { ...(await restNow($, now)), limitAt: rest.limitAt } }
+      return { ok: true, result: await restNow($, now) }
     }
     case 'move-state': {
       const rest = moving.rest
@@ -476,13 +515,24 @@ export async function moveAnswer($: EngineInterface, command: Command): Promise<
         rest.leaseMs = Math.min(LEASE_MAX_MS, ms(command.leaseMs, rest.leaseMs))
       }
       rest.until = now + rest.leaseMs
-      const answer = await restNow($, now)
-      if (answer.isAtRest === true && command.sealMs !== undefined) {
-        rest.sealedUntil = now + Math.min(LEASE_MAX_MS, ms(command.sealMs, 0))
-        await keepRest($)
-        return { ok: true, result: { ...answer, sealedUntil: rest.sealedUntil } }
+      if (command.unwritten === true) {
+        // The engine writes main's last rows as it draws the conversation's next one, and a held session draws none (2.1.358):
+        // a line of the log is one.
+        $.ui.log(`sminos: this session is being moved to ${rest.to}, and is held until then.`)
       }
-      return { ok: true, result: answer }
+      if (command.sealMs === undefined) {
+        return { ok: true, result: await restNow($, now) }
+      }
+      // Sealed before it is looked at, so that no request goes between the look and its answer.
+      rest.sealedUntil = now + Math.min(LEASE_MAX_MS, ms(command.sealMs, 0))
+      const answer = await restNow($, now)
+      if (!answer.isAtRest) {
+        rest.sealedUntil = 0
+        wakeAll()
+        return { ok: true, result: answer }
+      }
+      await keepRest($)
+      return { ok: true, result: { ...answer, sealedUntil: rest.sealedUntil } }
     }
     case 'move-release': {
       if (moving.rest === undefined || (command.move !== undefined && moving.rest.op !== command.move)) {
@@ -511,12 +561,13 @@ export async function moveAnswer($: EngineInterface, command: Command): Promise<
         result: {
           session,
           transcript: info.transcriptPath,
-          model,
+          // What the desk chose for the requests from now on comes before what the session was started with.
+          model: state.override?.model ?? model,
           cwd,
           launch: state.launch ?? null,
           permissionMode: mode ?? state.permissionMode?.mode ?? null,
           override: state.override ?? null,
-          effort: moving.effort ?? null,
+          effort: state.override?.effort ?? moving.effort ?? null,
           gate: gateView(),
           held: [...moving.loops.values()].filter((l) => l.phase === 'held').map((l) => l.id),
           loops: viewLoops(await $.agent.list(), state.isTurnUnknown === false),
@@ -537,6 +588,11 @@ function gateView() {
       : { kind: gate.kind }
 }
 
+async function stallOf($: EngineInterface): Promise<number> {
+  const stall = Number(await $.env.get('CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS'))
+  return Number.isFinite(stall) && stall > 0 ? stall : STALL_MS
+}
+
 async function keepRest($: EngineInterface) {
   const rest = moving.rest
   if (rest !== undefined) {
@@ -551,17 +607,16 @@ async function restNow($: EngineInterface, now: number): Promise<Record<string, 
   const isUnknown = (await state.isTurnStillUnknown?.()) ?? state.isTurnUnknown
   const loops = viewLoops(await $.agent.list(), !isUnknown)
   const isAtRest = rest !== undefined && loops.every((l) => l.isAtRest)
-  const firstHeld = Math.min(...[...moving.loops.values()].filter((l) => l.id !== MAIN && l.heldAt !== undefined).map((l) => l.heldAt as number))
-  const stall = Number(await $.env.get('CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS'))
+  const held = firstHeld()
   return {
     op: rest?.op ?? null,
     now,
     since: rest?.since ?? null,
-    limitAt: rest?.limitAt ?? null,
+    limitAt: rest === undefined ? null : limitOf(rest),
     isAtRest,
     waitsFor: loops.filter((l) => !l.isAtRest).map((l) => ({ id: l.id, state: l.state, ...(l.description !== undefined && { description: l.description }), calls: l.calls })),
     // A subagent held longer than this is ended by the engine as stalled.
-    stallAt: Number.isFinite(firstHeld) ? firstHeld + (Number.isFinite(stall) && stall > 0 ? stall : STALL_MS) : null,
+    stallAt: held === undefined || rest === undefined ? null : held + rest.stallMs,
     loops,
     unread: loops.flatMap((l) => l.unread.map((u) => ({ loop: l.id, ...u }))),
     caught: rest?.caught ?? [],
