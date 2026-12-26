@@ -161,6 +161,11 @@ class Mod(tpr.Bridge):
     def ops(self, op):
         return [c for c in self.commands if c.get("op") == op]
 
+    def can(self, controls):
+        """The mod's capabilities as its resync says them (None: a mod that says none)."""
+        self.post({"type": "resync", "turns": [], "streaming": [], "agents": [], "cut": {}, "t": 0,
+                   **({"capabilities": {"controls": controls}} if controls is not None else {})})
+
     def answer(self, cmd):
         time.sleep(self.hold)
         op = cmd["op"]
@@ -180,6 +185,8 @@ class Mod(tpr.Bridge):
                 if not self.answer_steer:
                     return
                 res = {"ok": True, "result": {"row": row}}
+        elif op == "interrupt" and "turn" in cmd and cmd["turn"] != self.turn:
+            res = {"ok": False, "error": "that turn is not running", "code": "turn-ended"}
         elif op == "interrupt":
             res = {"ok": True, "result": {"turnId": self.turn, "stopped": ["b1x2y3z4"] if self.turn else [],
                                           "running": []}}
@@ -2156,6 +2163,145 @@ class ChecksOnRl10(unittest.TestCase):
         r = self.started()
         self.assertEqual([o["error"]["code"] for o in results(r.due({self.pid}), nonce2)], ["failed"])
 
+    # ------------------------------------------------ what may have run, and what certainly did not
+
+    def test_q_only_what_may_have_run_is_unconfirmed(self):
+        """`failed` says nothing ran; `unconfirmed`, that nobody can say:
+        MAWS shows the second as unknown, never as a failure to try again.
+        Each answer (or silence) a bridge command can end in is on one side."""
+        def answers(out):
+            return lambda *_a, **_k: out
+
+        def silence(*_a, **_k):
+            raise rpcs.control.Unanswered("Connection reset by peer")
+
+        may = {"no answer came": silence, "no answer in time": answers((504, {"error": "not within 10 s"})),
+               "the child broke": answers((500, None)), "an answer that says nothing": answers((200, None)),
+               "an effect the mod saw no end of": answers((200, {"ok": False, "code": "unconfirmed", "error": "e"}))}
+        never = {"no bridge listens": answers(None), "the mod is gone": answers((503, {"error": "the session is gone"})),
+                 "no command": answers((400, {"error": "a command is an object"}))}
+        for code, cases in (("unconfirmed", may), ("failed", never)):
+            for what, post in cases.items():
+                with self.subTest(what), mock.patch.object(rpcs.control, "post_command", post):
+                    self.mod.turn = "t1"
+                    for name, args in (("steer", {"text": "x"}), ("interrupt", {}), ("send", {"text": "x"}),
+                                       ("model", {"model": "m", "effort": "high"}), ("compact", {}),
+                                       ("command", {"name": "rename", "args": "x"}), ("btw", {"prompt": "why?"})):
+                        self.refused(self.send(name, {"session": self.bridged.sid, **args}), code)
+
+    def test_q_a_steer_whose_answer_never_came_is_unconfirmed(self):
+        self.mod.turn, self.mod.answer_steer = "t1", False
+        real = rpcs.control.post_command
+        with mock.patch.object(rpcs.control, "post_command", lambda path, body: real(path, body, wait_ms=300)):
+            self.refused(self.send("steer", {"session": self.bridged.sid, "text": "in, and unsaid"}), "unconfirmed")
+        self.assertEqual(len(self.mod.rows), len(self.mod.ops("steer")), "the row is in the conversation")
+
+    def test_q_an_upload_keeps_its_files_only_once_the_bridge_may_hold_it(self):
+        """Its first command only reads where the session works: a silence
+        there is a plain failure. The hand-over's silence is not."""
+        real = rpcs.control.post_command
+        silent = []
+
+        def post(path, body, **kw):
+            if body["op"] in silent:
+                raise rpcs.control.Unanswered("Connection reset by peer")
+            return real(path, body, **kw)
+
+        with mock.patch.object(rpcs.control, "post_command", post):
+            silent[:] = ["read"]
+            self.refused(self.upload(), "failed")
+            self.assertEqual(self.uploads_of(self.root), [])
+            silent[:] = ["media"]
+            self.refused(self.upload(), "unconfirmed")
+            self.assertEqual(len(self.uploads_of(self.root)), 1, "the bridge may hold it: its files stay")
+        with mock.patch.object(rpcs.control, "post_command",
+                               lambda path, body: real(path, body) if body["op"] != "media" else None):
+            self.refused(self.upload(), "failed")
+            self.assertEqual(len(self.uploads_of(self.root)), 1, "it never reached the bridge: its files go")
+
+    def test_q_an_execution_that_broke_after_its_claim_is_unconfirmed(self):
+        self.mod.turn = "t1"
+        with mock.patch.object(rpcs, "steer", side_effect=RuntimeError("broke")):
+            self.refused(self.send("steer", {"session": self.bridged.sid, "text": "x"}), "unconfirmed")
+
+    def test_q_a_decision_with_no_answer_is_unconfirmed(self):
+        """Taken by the child and never answered, or its answer relayed to
+        the session and not heard of: only a bridge that was not reached, or
+        a session already gone, took nothing."""
+        with mock.patch.object(rpcs.bridge, "request", side_effect=ConnectionResetError("reset")):
+            self.assertEqual(self.decided("/nowhere"), "unconfirmed")
+        for status, code in ((504, "unconfirmed"), (500, "unconfirmed"), (503, "failed")):
+            with mock.patch.object(rpcs.bridge, "request", return_value=(status, {"error": "e"})):
+                self.assertEqual(self.decided("/nowhere"), code, status)
+        self.assertEqual(self.decided(os.path.join(T, "no-such.sock")), "failed", "nothing listens there")
+
+    def decided(self, path):
+        with self.assertRaises(rpcs.Refused) as r:
+            rpcs.decide(path, "toolu_w", {"behavior": "allow", "by": MEMBER})
+        return r.exception.outcome["error"]["code"]
+
+    def test_q_a_spawn_that_may_have_started_a_session_is_unconfirmed(self):
+        """The verb timed out, was killed, or ended well naming no session:
+        a launch may be running. One that could not start, or was refused,
+        is a plain failure."""
+        def ran(rc, out="", err=""):
+            return lambda *_a, **_k: subprocess.CompletedProcess([], rc, out, err)
+
+        def raises(e):
+            def f(*_a, **_k):
+                raise e
+            return f
+        cases = [("unconfirmed", raises(subprocess.TimeoutExpired("sminos", 1))), ("unconfirmed", ran(-9)),
+                 ("unconfirmed", ran(0, "launched")), ("failed", raises(OSError("no python"))),
+                 ("failed", ran(1, err="sminos: no such checkout"))]
+        args = {"brief": "b", "permission_mode": "auto"}
+        for code, run in cases:
+            with mock.patch.object(rpcs.subprocess, "run", run), self.assertRaises(rpcs.Refused) as r:
+                rpcs.spawn(args, new_op(), self.root, MEMBER)
+            self.assertEqual(r.exception.outcome["error"]["code"], code, r.exception)
+
+    # ------------------------------------------------ bound to what was on screen
+
+    def test_r_a_decision_on_a_request_raised_again_is_refused(self):
+        """The same call asked again shows the same words: only the raise's
+        own `appearance` tells the card a person answered from the one up
+        now. Checked before the claim, and again where it is decided."""
+        tool_input = {"command": "make install"}
+        self.mod.raise_("toolu_ap", input_=tool_input, appearance="A" * 22)
+        self.assertTrue(wait_for(lambda: self.request_info("toolu_ap")[0] == 200))
+        args = {"session": self.bridged.sid, "decision": "allow", "appearance": "A" * 22,
+                "digest": digest_of(self.bridged.sid, "toolu_ap", "Bash", tool_input)}
+        self.mod.raise_("toolu_ap", input_=tool_input, appearance="B" * 22)
+        self.assertTrue(wait_for(lambda: self.request_info("toolu_ap")[1].get("appearance") == "B" * 22))
+        self.refused(self.send("decide", args), "digest-mismatch")
+        with mock.patch.object(rpcs, "check_digest"):   # raised again between the check and the decision
+            self.refused(self.send("decide", args), "digest-mismatch")
+        self.assertEqual(self.outcome(self.send("decide", dict(args, appearance="B" * 22))),
+                         {"state": "done", "result": {}}, "nothing was decided meanwhile")
+        self.mod.settle("toolu_ap", winner="web", by=MEMBER)
+        # A mod that gives a raise none: a decision naming one names no raise it holds.
+        self.mod.raise_("toolu_old", input_=tool_input)
+        self.assertTrue(wait_for(lambda: self.request_info("toolu_old")[0] == 200))
+        old = digest_of(self.bridged.sid, "toolu_old", "Bash", tool_input)
+        self.refused(self.send("decide", dict(args, digest=old)), "digest-mismatch")
+        self.assertEqual(self.outcome(self.send("decide", {k: v for k, v in dict(args, digest=old).items()
+                                                           if k != "appearance"})), {"state": "done", "result": {}})
+        self.mod.settle("toolu_old", winner="web", by=MEMBER)
+
+    def test_r_an_interrupt_naming_its_turn_reaches_that_turn_alone(self):
+        """A mod that does not check the turn would abort whichever runs, so
+        it is sent none; one that does is sent it, and its `turn-ended` is
+        the answer."""
+        self.mod.turn = "t2"
+        self.refused(self.send("interrupt", {"session": self.bridged.sid, "turn": None}), "bad-shape")
+        self.refused(self.send("interrupt", {"session": self.bridged.sid, "turn": "t1"}), "unsupported")
+        self.assertEqual(self.mod.ops("interrupt"), [], "a mod that would abort t2 was asked nothing")
+        self.mod.can({"interrupt.turn": {"available": True}})
+        self.addCleanup(self.mod.can, None)
+        self.refused(self.send("interrupt", {"session": self.bridged.sid, "turn": "t1"}), "turn-ended")
+        o = self.outcome(self.send("interrupt", {"session": self.bridged.sid, "turn": "t2"}))
+        self.assertEqual(o["result"]["turnId"], "t2")
+
     def test_i_every_compaction_of_a_bridged_session_is_relayed(self):
         """One the session started itself carries `rpc: null`; one an RPC
         asked for, that RPC's nonce."""
@@ -2214,7 +2360,7 @@ class ChecksOnRl10(unittest.TestCase):
 
     def test_e_a_bridge_that_breaks_off_its_answer_leaves_no_rpc_unanswered(self):
         """A bridge that exits mid-response raises an HTTP protocol error, not
-        an OSError: the digest check refuses, the decision fails, and any
+        an OSError: the digest check refuses, the decision may have been taken, and any
         other breakage while planning is a reported `failed`, never an RPC
         left without an answer."""
         import http.client
@@ -2235,7 +2381,7 @@ class ChecksOnRl10(unittest.TestCase):
             self.assertIn("IncompleteRead", o["error"]["message"])
             with self.assertRaises(rpcs.Refused) as r:
                 rpcs.decide(rpcs.bridge.endpoint(self.bridged.sid), "toolu_cut", {"behavior": "allow", "by": MEMBER})
-            self.assertEqual(r.exception.outcome["error"]["code"], "failed")
+            self.assertEqual(r.exception.outcome["error"]["code"], "unconfirmed")
         with mock.patch.object(rpcs, "check_digest", side_effect=RuntimeError("the digest check broke")):
             rpc = self.send("decide", args)
             o = self.refused(rpc, "failed")
