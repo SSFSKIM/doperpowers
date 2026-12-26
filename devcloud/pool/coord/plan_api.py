@@ -16,6 +16,7 @@ class Job:
     began: float | None = None
     use: dict = field(default_factory=dict)
     inputs: list[dict] = field(default_factory=list)  # {machine, path, job}
+    refusals: dict = field(default_factory=dict)  # machine -> reason until its next try
 
 
 @dataclass
@@ -28,6 +29,8 @@ class Machine:
     heard: float | None = None  # Unix seconds, None if never
     workspaces: list[dict] = field(default_factory=list)
     kind: str | None = None
+    awaiting_copy: bool = False
+    reserved: set = field(default_factory=set)  # also continuations waiting for other jobs
 
 
 @dataclass

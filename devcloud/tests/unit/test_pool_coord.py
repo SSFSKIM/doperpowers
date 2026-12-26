@@ -8,6 +8,7 @@ import unittest
 
 import _path  # noqa: F401
 from pool import wire
+from pool.coord.plan import plan
 from pool.coord.plan_api import Decision
 from pool.coord.store import Store
 
@@ -383,6 +384,8 @@ class TestRecord(Pool):
         backup = self.store.backup()
         refusal = attempt(g, "refused")
         self.report(refusal)
+        self.now += 60
+        self.report(refusal)
         [h] = self.wait()["grants"]
         self.open("copy", backup)
         self.store.cancel(g["job"])
@@ -412,3 +415,293 @@ class TestRecord(Pool):
         self.assertEqual(self.states(j), ["queued"])
         self.report(machine="two")
         self.assertEqual(self.states(j), ["granted"])
+
+
+class TestPlacementAndRecovery(Pool):
+    def open(self, *args):
+        super().open(*args)
+        self.store.planner = plan
+
+    def workspace(self, g):
+        return dict(id="ws1", project="test", worktree="work", commit=self.sha,
+                    job=g["job"], attempt=g["attempt"], busy=False)
+
+    def test_delayed_first_report_of_an_unseen_boot_cannot_fence(self):
+        self.report(incarnation="live/store", seq=1000)
+        j = self.submit()
+        [g] = self.wait(inc="live/store")["grants"]
+        self.report(incarnation="intervening/store", seq=900)
+        self.assertEqual(self.wait(inc="live/store")["grants"], [g])
+        self.report(ended(g), incarnation="live/store", seq=1001)
+        self.assertEqual(self.store.job(j)["end"]["exit"], 0)
+
+    def test_runner_store_changes_only_by_safe_renewal(self):
+        with self.assertRaises(wire.WireError) as error:
+            self.report(incarnation="boot/other")
+        self.assertEqual((error.exception.status, error.exception.code), (409, "machine-changed"))
+        renew = dict(name="one", renew=True)
+        with self.assertRaises(wire.WireError) as error:
+            self.store.machine(renew)
+        self.assertEqual((error.exception.status, error.exception.code), (409, "machine-in-use"))
+        g = self.grant()
+        self.store.machine({"state": "out"}, "one")
+        self.now += 46
+        with self.assertRaises(wire.WireError):
+            self.store.machine(renew)
+        self.assertEqual(self.store.authenticate(self.runner, "runner"), "one")
+        self.report(ended(g))
+        self.assertIn("token", self.store.machine(renew))
+        self.store.machine({"state": "open"}, "one")
+        j = self.submit()
+        self.assertEqual(self.states(j), ["queued"])
+        self.report(incarnation="boot/other", seq=1)
+        self.assertEqual(self.wait(inc="boot/other")["grants"][0]["job"], j)
+
+    def test_restore_cannot_skip_a_runner_that_can_have_a_grant(self):
+        self.store.machine({"state": "out"}, "one")
+        self.store.backup()
+        self.store.machine({"state": "open"}, "one")
+        self.store.machine(dict(name="two", projects="all"))
+        self.report(machine="two")
+        a, b = self.submit(on="one"), self.submit(on="two")
+        for j in (a, b):
+            self.assertEqual(self.store.job(j)["reason"]["kind"], "recover")
+        copy = self.store.backup()
+        self.assertEqual(self.states(a, b), ["granted", "granted"])
+        [g], [h] = self.wait()["grants"], self.wait("two")["grants"]
+        self.open("copy", copy)
+        self.report(ended(h), machine="two")
+        self.assertEqual(self.store.top()["recover"]["waiting_for"], ["one"])
+        self.report(ended(g))
+        self.assertEqual(self.states(a, b), ["finished", "finished"])
+
+    def test_failed_or_in_flight_copy_cannot_release_a_later_renewal(self):
+        self.store.backup()
+        self.now += 46
+        self.store.machine(dict(name="one", renew=True))
+        self.report(incarnation="boot/other", seq=1)
+        j = self.submit()
+        self.assertEqual(self.states(j), ["queued"])
+        with self.assertRaises(ConnectionError):
+            with self.store.backup_file():
+                raise ConnectionError()
+        self.assertEqual(self.states(j), ["queued"])
+        with self.store.backup_file():
+            self.store.machine(dict(state="out"), "one")
+            self.store.machine(dict(state="open"), "one")
+        self.assertEqual(self.states(j), ["queued"])
+        self.store.backup()
+        self.assertEqual(self.states(j), ["granted"])
+
+    def test_recovery_cannot_renew_a_runner_before_it_reports(self):
+        self.open("copy", self.store.backup())
+        with self.assertRaises(wire.WireError) as error:
+            self.store.machine(dict(name="one", renew=True))
+        self.assertEqual(error.exception.code, "machine-in-use")
+        self.store.lost("one")
+        self.assertIn("token", self.store.machine(dict(name="one", renew=True)))
+
+    def test_preparing_can_already_have_begun_at_recovery(self):
+        g = self.grant()
+        self.open("copy", self.store.backup())
+        self.report(attempt(g, "preparing", began=None))
+        self.assertFalse(self.wait()["stop"])
+        self.report(attempt(g))
+        self.assertFalse(self.wait()["stop"])
+        self.store.cancel(g["job"])
+        self.assertEqual(self.wait()["stop"], [[g["job"], 1]])
+
+    def test_late_signed_end_attached_even_when_lost_while_still_queued(self):
+        self.store.machine({"state": "draining"}, "one")
+        j = self.submit()
+        copy = self.store.backup()
+        self.store.machine({"state": "open"}, "one")
+        [g] = self.wait()["grants"]
+        self.open("copy", copy)
+        self.store.lost("one")
+        self.assertEqual(self.states(j), ["lost"])
+        e = ended(g, 4)
+        self.assertTrue(self.report(e)["gaps"])
+        self.store.append("one", j, 1, 0, b"done")
+        self.assertEqual(self.report(e)["acked"], [[j, 1]])
+        view, log = self.store.log(j, 0)
+        self.assertEqual((view["state"], view["attempt"], view["end"], log), ("lost", 1, e["end"], b"done"))
+
+    def test_invalid_submission_cannot_poison_later_reports(self):
+        g = self.grant()
+        self.store.recover()
+        self.generation = self.store.top()["generation"]
+        for fields in (dict(limit_s="30m"), dict(limit_s=0), dict(limit_s=True), dict(limit_s=-1),
+                       dict(limit_s=float("inf")), dict(name=["bad"]), dict(background="no"),
+                       dict(worktree=None), dict(needs=dict(gpu="yes")), dict(on=[])):
+            with self.subTest(fields=fields), self.assertRaises((ValueError, wire.WireError)):
+                self.submit(after=[dict(job=g["job"], path=None)], **fields)
+        self.report(ended(g))
+        self.assertIsNone(self.store.top()["recover"])
+
+    def test_impossible_even_before_an_input_or_a_recovery_report(self):
+        g = self.grant()
+        for recovering in (False, True):
+            if recovering:
+                self.store.recover()
+                self.generation = self.store.top()["generation"]
+            with self.subTest(recovering=recovering):
+                with self.assertRaises(wire.WireError) as error:
+                    self.submit(needs=dict(cores=20), after=[dict(job=g["job"], path=None)])
+                self.assertEqual(error.exception.code, "none-fits")
+        self.report(ended(g))
+
+    def test_continuation_cannot_copy_over_the_checkout(self):
+        g = self.grant()
+        with self.assertRaises((ValueError, wire.WireError)):
+            self.submit(**{"in": g["job"]}, after=[dict(job=g["job"], path="bin")])
+        j = self.submit(**{"in": g["job"]}, after=[dict(job=g["job"], path=None)])
+        self.report(ended(g), workspaces=[self.workspace(g)])
+        self.assertEqual(self.states(j), ["granted"])
+
+    def test_planner_priority_decides_which_continuation_takes_the_workspace(self):
+        g = self.grant()
+        self.report(ended(g), workspaces=[self.workspace(g)])
+        self.store.machine({"state": "draining"}, "one")
+        a, b = [self.submit(background=background, **{"in": g["job"]}) for background in (True, False)]
+        self.store.machine({"state": "open"}, "one")
+        self.assertEqual(self.states(a, b), ["queued", "granted"])
+        self.assertEqual(self.store.job(a)["reason"]["holders"], [b])
+
+    def test_continuation_grant_names_the_imported_predecessor_and_preserves_the_request(self):
+        copy = self.store.backup()
+        body = self.submission()
+        original = self.store.submit(body, self.pack)["id"]
+        [g] = self.wait()["grants"]
+        self.open("copy", copy)
+        alias = self.store.submit(body, self.pack)["id"]
+        cont = self.submission(**{"in": alias})
+        j = self.store.submit(cont, b"")["id"]
+        self.report(ended(g), workspaces=[self.workspace(g)])
+        [h] = self.wait()["grants"]
+        self.assertEqual(h["submission"]["in"], original)
+        self.assertEqual(self.store.submit(cont, b"")["id"], j)
+        self.open("again", copy)
+        # A second restore may already have used the old alias for a different job.
+        other = self.submit(name="unrelated", background=True)
+        self.assertEqual(other, alias)
+        self.report(ended(g), attempt(h, "refused", job_fault=True), workspaces=[self.workspace(g)])
+        self.assertEqual(self.store.job(other)["name"], "unrelated")
+        self.assertEqual(self.store.submit(cont, b"")["id"], j)
+        retry = next(g for g in self.wait()["grants"] if g["job"] == j)
+        self.assertEqual(retry["submission"]["in"], original)
+
+    def test_extreme_but_finite_limit_cannot_overflow_a_deferred_forecast(self):
+        g = self.grant()
+        j = self.submit(limit_s=1e308, name="long", after=[dict(job=g["job"], path=None)])
+        self.report(ended(g), now=dict(self.store.machines()[0]["now"], load_cores=20))
+        self.assertEqual(self.states(g["job"], j), ["finished", "granted"])
+
+    def test_one_worker_refusal_tries_the_other_one(self):
+        self.store.machine(dict(name="two", projects="all"))
+        self.report(machine="two")
+        g = self.grant()
+        self.report(attempt(g, "refused", why="supervisor unavailable"))
+        self.assertEqual(self.store.job(g["job"])["machine"], "two")
+
+    def test_only_worker_retries_with_bounded_backoff_not_on_each_report(self):
+        g = self.grant()
+        for delay in (60, 120, 240, 480, 600, 600):
+            refused = attempt(g, "refused", why="supervisor unavailable")
+            self.report(refused)
+            j = self.store.job(g["job"])
+            self.assertEqual(j["state"], "queued")
+            self.assertEqual(j["reason"]["until"], self.now + delay)
+            self.assertIn("supervisor", j["reason"]["text"])
+            self.now += delay - 1
+            self.report(refused)
+            self.assertFalse(self.wait()["grants"])
+            self.now += 1
+            self.store.tick()
+            [g] = self.wait()["grants"]
+
+    def test_forgotten_output_finishes_a_keep_and_a_waiting_consumer(self):
+        g = self.grant()
+        ws = [self.workspace(g)]
+        self.report(ended(g, outputs=["out"]), workspaces=ws)
+        j = self.submit(after=[dict(job=g["job"], path="other")])
+        self.assertEqual(self.states(j), ["queued"])
+        self.report(dict(job=g["job"], attempt=1, not_kept={"other": "forgotten", "out": "expired"}),
+                    full=False, workspaces=ws)
+        self.assertEqual(self.states(j), ["lost"])
+        self.assertIn("forgotten", self.store.job(j)["why"])
+        self.assertFalse(self.store.job(g["job"])["outputs"])
+        self.assertFalse(self.wait()["reserved"])
+        self.assertFalse(self.wait()["keep"])
+        for path in ("out", "other"):
+            with self.assertRaises(wire.WireError) as error:
+                self.store.ticket(g["job"], path)
+            self.assertEqual(error.exception.status, 410)
+
+    def test_decision_history_records_transitions_not_heartbeats(self):
+        self.store.machine(dict(name="two", projects="all"))
+        self.report(machine="two")
+        g = self.grant()
+        j = self.submit(on="one")
+        for _ in range(5):
+            self.now += 5
+            self.report()
+            self.store.tick()
+        self.store.machine({"state": "draining"}, "one")
+        self.report(ended(g))
+        self.store.machine({"state": "open"}, "one")
+        decisions = list(self.store.db.execute("SELECT job,decision FROM decisions ORDER BY rowid"))
+        self.assertEqual([d["machine"] for d in decisions[0][1]["alternatives"]], ["two"])
+        self.assertEqual([d["reason"]["kind"] if d["reason"] else d["machine"] for n, d in decisions if n == j],
+                         ["memory", "local-rule", "one"])
+
+    def test_new_copy_during_recovery_cannot_drop_a_report_it_still_needs(self):
+        self.store.machine(dict(name="two", projects="all"))
+        self.report(machine="two")
+        self.open("copy", self.store.backup())
+        self.store.machine({"state": "out"}, "one")
+        self.open("again", self.store.backup())
+        self.report(machine="two")
+        self.assertEqual(self.store.top()["recover"]["waiting_for"], ["one"])
+        self.report()
+        self.assertIsNone(self.store.top()["recover"])
+
+    def test_a_declared_loss_can_renew_while_other_machines_still_owe_reports(self):
+        g = self.grant()
+        self.store.machine(dict(name="two", projects="all"))
+        self.report(machine="two")
+        self.open("copy", self.store.backup())
+        self.store.lost("one")
+        self.assertIn("token", self.store.machine(dict(name="one", renew=True)))
+        self.report(machine="two")
+        self.assertEqual(self.states(g["job"]), ["lost"])
+
+    def test_queued_job_that_stops_fitting_keeps_its_place(self):
+        self.store.machine({"state": "draining"}, "one")
+        j = self.submit(needs=dict(cores=8))
+        self.report(facts=dict(os="linux", cores=4, gb=12, reserve_gb=2, gpus=[]))
+        self.assertEqual(self.store.job(j)["reason"]["kind"], "none-fits")
+        self.store.machine({"state": "open"}, "one")
+        self.report()
+        self.assertEqual(self.states(j), ["granted"])
+
+    def test_a_continuation_of_a_running_command_is_already_pinned(self):
+        g = self.grant()
+        self.report(attempt(g))
+        self.store.machine(dict(name="two", projects="all"))
+        self.report(machine="two")
+        with self.assertRaises(wire.WireError) as error:
+            self.submit(**{"in": g["job"]}, on="two")
+        self.assertEqual(error.exception.code, "none-fits")
+
+    def test_expired_output_cannot_start_a_waiting_consumer(self):
+        g = self.grant()
+        self.report(ended(g, outputs=["old"]))
+        self.store.machine({"state": "draining"}, "one")
+        j = self.submit(after=[dict(job=g["job"], path="old")])
+        self.report(ended(g, not_kept={"old": "expired"}))
+        self.assertEqual(self.states(j), ["lost"])
+        self.assertIn("expired", self.store.job(j)["why"])
+        with self.assertRaises(wire.WireError) as error:
+            self.store.ticket(g["job"], "old")
+        self.assertEqual(error.exception.status, 410)

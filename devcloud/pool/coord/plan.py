@@ -35,6 +35,9 @@ class _Forecast:
         s = job.submission
         key = (s["project"], s.get("name") or s["command"])
         seconds = self.length.get(key) or s.get("limit_s") or self.length.get(key[0], 120)
+        # Limit only the forecast: even a finite time limit can round to an empty
+        # span or overflow on a busy host when multiplied by the slowdown.
+        seconds = min(2 ** 31, max(1, seconds))
         return _Request(job, s["needs"], key, seconds, self.gpu.get(key))
 
 
@@ -152,17 +155,41 @@ def _heard(m, now):
     return m and m.heard is not None and now - m.heard < UNHEARD_S
 
 
+def eligible(s, required, machines):
+    """Hard constraints, even when a dependency or recovery prevents placement.
+    A machine yet to report may fit. Project permission alone can change independently."""
+    on, needs = s.get("on"), s["needs"]
+    matches, denied, too_small = [], None, None
+    for m in machines:
+        if required and required != m.name or on and on not in (m.name, m.kind):
+            continue
+        if "*" not in m.projects and s["project"] not in m.projects:
+            denied = _reason(m.name, "project", "project not allowed")
+            continue
+        f = m.facts
+        if f and needs.get("os") and needs["os"] != f["os"]:
+            too_small = _reason(m.name, "none-fits", "wrong operating system")
+        elif f and (needs["gb"] > f["gb"] - f["reserve_gb"] or needs["cores"] > f["cores"]
+                    or needs.get("gpu") and not any(g["gb"] >= (needs.get("gpu_gb") or 4) for g in f["gpus"])):
+            too_small = _reason(m.name, "none-fits", "machine too small")
+        else:
+            matches.append(m)
+    return matches, None if matches else too_small or denied or _reason(required or on, "none-fits", "no eligible machine")
+
+
 class _Calendar:
     def __init__(self, m: Machine, now, active, reserved, forecast):
         self.name, self.machine, self.now = m.name, m, now
         self.guard = None
         self.failure = None
-        if not _heard(m, now) or not m.facts:
+        if m.awaiting_copy:
+            self.failure = ("recover", "waiting for a backup that includes this machine")
+        elif not _heard(m, now) or not m.facts:
             self.failure = ("unreachable", "no recent report")
         elif m.state != "open" or not m.now.get("open"):
             self.failure = ("local-rule", m.now.get("why") or f"machine is {m.state}")
-        elif m.now["disk_free_gb"] < 10:
-            self.failure = ("disk", "less than 10 GB free")
+        elif m.now["disk_free_gb"] < (threshold := m.now.get("disk_wanted_gb", 20) / 2):
+            self.failure = ("disk", f"less than {threshold:g} GB free")
         if self.failure:
             return
 
@@ -174,7 +201,7 @@ class _Calendar:
         self.outside = max(0, live.get("load_cores", live["busy_cores"] - live["pool_cores"]))
         cores = f["cores"]
         used = sum(min(q.needs["gb"], q.job.use.get("gb") or 0) for q in active)
-        gb = min(f["gb"], live["free_gb"] + used) - f["reserve_gb"]
+        gb = min(f["gb"] - f["reserve_gb"], live["free_gb"] + used)
         card_load = {g["index"]: g for g in live["gpus"]}
         cards = {}
         for g in f["gpus"]:
@@ -187,6 +214,7 @@ class _Calendar:
             cards[i] = (free, g["gb"] - other, 0)
         self.spans = [_Span(now, cores, gb, cards)]
         self.projects = {w["project"] for w in m.workspaces}
+        reserved = reserved | m.reserved
         self.idle = {w["id"]: w for w in m.workspaces if not w["busy"] and w["id"] not in reserved}
         self.pinned = {w["id"]: w for w in m.workspaces}
         self.busy = {}
@@ -226,16 +254,7 @@ class _Calendar:
             # reservation forever. Require new work to fit *beside* it.
             self.guard = p.start
 
-    def blocked(self, q, d):
-        m, s, f = self.machine, q.job.submission, self.machine.facts
-        if "*" not in m.projects and s["project"] not in m.projects:
-            return "project", "project not allowed"
-        if f:
-            if q.needs.get("os") and q.needs["os"] != f["os"]:
-                return "none-fits", "wrong operating system"
-            if (d.gb > f["gb"] - f["reserve_gb"] or d.cores > f["cores"]
-                    or d.gpu and not any(g["gb"] >= d.gpu_gb for g in f["gpus"])):
-                return "none-fits", "machine too small"
+    def blocked(self, d):
         if self.failure:
             return self.failure
         if d.alone and self.outside >= .25:
@@ -301,21 +320,25 @@ class _Calendar:
 
 def _candidates(q, d, calendars, by_name, now):
     j = q.job
+    possible, reason = eligible(j.submission, j.machine, by_name.values())
+    if not possible:
+        return [], reason
     for item in j.inputs:
         if not _heard(by_name.get(item["machine"]), now):
             return [], _reason(item["machine"], "input", "cannot reach output of", [item["job"]])
-    candidates, reason = [], None
-    on = j.submission.get("on")
-    for h in calendars:
-        if j.machine and j.machine != h.name or on and on not in (h.name, h.machine.kind):
+    candidates = []
+    for m in possible:
+        h = calendars[m.name]
+        if m.name in j.refusals:
+            retry = j.refusals[m.name]
+            if not reason or not reason["until"] or retry["until"] < reason["until"]:
+                reason = retry
             continue
-        why = h.blocked(q, d)
+        why = h.blocked(d)
         if not why:
             candidates.append(h)
-        elif not reason or reason["kind"] in ("project", "none-fits"):
+        elif not reason:
             reason = _reason(h.name, *why)
-    if not candidates and not reason:
-        reason = _reason(j.machine or on, "none-fits", "no eligible machine")
     return candidates, reason
 
 
@@ -347,7 +370,7 @@ def plan(now, jobs, machines, history):
             if job.workspace:
                 reserved[job.machine].add(job.workspace)
 
-    calendars = [_Calendar(m, now, active[m.name], reserved[m.name], forecast) for m in machines]
+    calendars = {m.name: _Calendar(m, now, active[m.name], reserved[m.name], forecast) for m in machines}
     queue, scarce = [], Counter()
     for q in sorted(waiting, key=_Request.priority):
         d = q.demand(now)

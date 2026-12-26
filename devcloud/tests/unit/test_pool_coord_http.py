@@ -27,6 +27,35 @@ class TestRequests(Pool):
     def post(self, submission, pack=b""):
         return wire.call(self.url, self.token, "POST", "/v1/jobs", json.dumps(submission).encode() + b"\n" + pack)
 
+    def test_renewal_fences_a_report_still_arriving_under_the_old_token(self):
+        accepted = threading.Event()
+        authenticate = self.store.authenticate
+
+        def auth(token, role):
+            name = authenticate(token, role)
+            accepted.set()
+            return name
+
+        self.store.authenticate = auth
+        conn = http.client.HTTPConnection(*self.server.server_address, timeout=3)
+        self.addCleanup(conn.close)
+        m = self.store.machines()[0]
+        body = json.dumps(dict(incarnation="boot/store", seq=10, full=True, generation=self.generation,
+                               facts=m["facts"], now=m["now"], workspaces=[], attempts=[])).encode()
+        conn.putrequest("POST", "/v1/runner/report")
+        conn.putheader("Authorization", "Bearer " + self.runner)
+        conn.putheader("X-Devcloud-Wire", "1")
+        conn.putheader("Content-Length", str(len(body)))
+        conn.endheaders()
+        self.assertTrue(accepted.wait(2))
+        self.store.machine({"state": "out"}, "one")
+        self.store.machine(dict(name="one", renew=True))
+        conn.send(body)
+        answer = conn.getresponse()
+        answer.read()
+        self.assertEqual(answer.status, 401)
+        self.report(incarnation="new/other", seq=1)
+
     def test_version_token_scope_and_retry_on_one_connection(self):
         conn = http.client.HTTPConnection(*self.server.server_address, timeout=2)
         self.addCleanup(conn.close)

@@ -61,7 +61,8 @@ What a submission and a stream may count on:
 - With `in`, the workspace stays as its job left it and the submission's source state is not applied. An input of `after` lands at the same
   path below the checkout's root; `cwd` and `out` count from there too.
 - Connections are kept alive. A body is read to its end, or the connection closed, before an error is answered.
-- `after` with `"path": null` is the order alone, without a copy.
+- `after` with `"path": null` is the order alone, without a copy. An `after` with a path and `in` together are refused:
+  a continuation takes the workspace as it is. `limit_s` is a finite positive number or null.
 
 Answers the client reads:
 
@@ -76,7 +77,9 @@ Answers the client reads:
               "jobs": [Job… not final, in the order they are served], "first": [{"project", "until", "why", "by"}…], "recent": [Job… the last 10 ended]}
 
 `POST /v1/machines` `{"name", "ssh", "projects", "permissions", "owner"}` answers `{"token": <the runner's, shown once>}`; for a name that exists it
-changes the rest and gives a new token with `"renew": true`.
+changes the rest and gives a new token with `"renew": true`. Renewal forgets the old store. It is refused (`409 machine-in-use`)
+while a grant is open, a recovery report is due or the machine was heard in the last 45 s, except for a machine declared lost
+or one already `out` with nothing open or due.
 
 A ticket's `url` is `<serve>/out/<job>-<attempt>/<path>`, fetched with the header `X-Ticket`: a file as its bytes with `X-Mode`, a
 directory as a tar stream with names relative to it. For a
@@ -99,13 +102,14 @@ its `log_bytes`; the job is `finished` from the commit on.
 
 `Grant`: `{"job", "attempt", "generation", "incarnation", "submission": Submission with every figure filled, "workspace": "<id or null>",
 "gpu": <index or null>, "inputs": [{"job", "attempt", "path", "url", "ticket"}]}`.
+In a grant, `submission.in` names the job on the workspace; if it differs, `submission.asked_in` carries the id submitted.
 
 `Report`:
 
     {"incarnation": "<boot id>/<store id>", "seq": 1041, "full": true, "generation": 7,
      "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "serve": "http://<address>:<port>", "gpus": [{"index": 0, "name": "…", "gb": 24}]},
      "now": {"open": true, "why": "", "busy_cores": 9.1, "pool_cores": 6.0, "free_gb": 31.0, "disk_free_gb": 54, "gpus": [{"index": 0, "use": 0.2, "used_gb": 5.1, "pool_gb": 4.0}],
-             "people": 1},
+             "disk_wanted_gb": 30, "people": 1},
      "workspaces": [{"id": "ws7", "project": "…", "worktree": "…", "commit": "…", "job": 412, "attempt": 1, "busy": false}],
      "attempts": [{"job": 412, "attempt": 1, "state": "preparing|running|ended|refused", "doing": "copying build/bin", "began": <unix>,
                    "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1}, "why": "", "job_fault": false, "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
@@ -114,13 +118,16 @@ its `log_bytes`; the job is `finished` from the commit on.
 `End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
 "gpu_gb", "log_bytes"}`. `interrupted` means the machine restarted or the supervisor died: the command is over and its status is not known.
 
-`seq` rises with every report of an incarnation, the runner's restarts included (it is stored, or taken from a clock that is never
-behind the stored one); a report not newer than the last one taken is answered and otherwise ignored. `generation` is the highest the runner
-has stored. A runner that learns of a higher one in any answer stores it, synced, refuses every attempt it holds of a lower generation that
-is not launched, and then sends a full report.
+`seq` rises for the life of the runner's store, across boots and restarts. A report not newer than the last one taken is
+answered and otherwise ignored. A different store id without renewal is refused (`409 machine-changed`).
+`generation` is the highest the runner has stored. A runner that learns of a higher one in any answer stores it, synced,
+refuses every attempt it holds of a lower generation that is not launched, and then sends a full report.
 
 `full` reports list every attempt in the runner's store that is not acknowledged and every one of the last 7 days, and are what
 `recover` waits for. The first report of an incarnation, and the first after a new generation, is full.
+
+Expired outputs move from `outputs` to `not_kept`. For a `keep` whose attempt it no longer knows, the runner reports just
+`{"job", "attempt", "not_kept": {<path>: <reason>}}`, not an end. Either makes the ticket `410` and ends a waiting consumer as `lost`.
 
 ## The grant's life, exactly
 
@@ -138,13 +145,15 @@ is not launched, and then sends a full report.
    `began` without `end.json` and with its lock free is `interrupted`.
 6. The runner reports the end until it is in `acked`, and keeps the record 7 days after.
 
-A **stop** (cancel, or a grant withdrawn) reaches the runner by name. No record of it: it writes `refused`. Preparing: it stops and
+A **stop** (cancel, or withdrawal of an unseen grant from an old generation) reaches the runner by name. No record of it: it writes `refused`. Preparing: it stops and
 writes `refused`. Running: the supervisor is told, ends the processes, and commits `cancelled`. The coordinator calls the
-attempt over only on the report of that.
+attempt over only on the report of that. Recovery never withdraws a reported `preparing`: the supervisor may already have begun.
+While the runner is still ending a command's processes it reports `running`, not an end.
 
 The coordinator moves a `granted` job back to `queued` when a report shows the attempt `refused`, or when a **full** report of a **different** incarnation of
 that machine doesn't name the attempt. Nothing else does. Three refusals for a reason of the job's own (`job_fault`, not the machine's) end it as
-`lost` with the reason. `unknown` is not stored: it is what a job is called whose machine has not been heard for 45 s.
+`lost` with the reason. A machine refusal delays the next try of that job there a minute, doubling up to ten; other machines
+can take it at once. `unknown` is not stored: it is what a job is called whose machine has not been heard for 45 s.
 
 A different incarnation whose record has the attempt with `began` and no `end.json` reports `interrupted`; phase 1 makes that `lost`.
 
@@ -152,8 +161,8 @@ A different incarnation whose record has the attempt with `began` and no `end.js
 
 One SQLite file, WAL, `synchronous=FULL`, one writer. Tables: `meta` (generation, disk id), `tokens`, `machines`, `jobs`, `attempts`
 (one row per grant, with machine, incarnation, generation, state, use, end), `first_windows`, `use_history` (project, job name or
-command, seconds, peaks, machine), `decisions` (when, job, what was chosen, what else was possible with its estimated finish: what
-`report` needs later and cannot be had afterwards), `samples` (per machine per minute). Ids are never used twice, across
+command, seconds, peaks, machine), `decisions` (every grant with alternatives and estimated finishes; a wait when its kind,
+machine or holders change), `samples` (per machine per minute). Ids are never used twice, across
 generations too.
 
 The coordinator starts as `python3 -m pool.coord --dir <state> --listen <address>:<port>`; `python3 -m pool.coord admin --dir <state>` with `token client
@@ -164,14 +173,17 @@ pool.runner install`, or `python3 -m pool.coord install --dir <state> --listen <
 where there is none; repeating it updates and restarts; it says one sentence and exits other than 0 when it cannot.
 
 `meta.disk_id` equals a file beside the record that no backup carries. When it doesn't, or on request, the coordinator starts a new
-generation in `recover`: it accepts submissions and answers questions, grants nothing, and leaves when every machine not `out` has sent a
-full report that states the new generation (a machine that is `out` with a grant open counts too, until it is declared lost). The new generation is higher
+generation in `recover`: it accepts submissions and answers questions, grants nothing, and leaves when every machine has sent a
+full report stating the new generation or been declared lost. A machine already `out` in the copy with no open attempt or report due need not
+report until it is to work again. A late signed result attaches to a `lost` job without reopening it. The new generation is higher
 than any the lost record can have given: the larger of the stored one plus one and the clock in microseconds, and job ids go on from the highest known plus 100000 and the copy's age in seconds. An attempt a report names that the record doesn't have is entered from its grant, job and key included: a grant's submission keeps
 what was submitted beside what was filled in (`asked`). Grants are signed with a secret of the record, so a runner cannot bring in a
 job of its own. If a job of the same key was submitted meanwhile, the imported one stays and the newer id answers for it.
 
-A backup is this file alone, small enough to be copied every minute. After a restore a waiting job whose source state is not in the
-repositories ends as `lost`, saying that it has to be submitted again; the log of an ended attempt that the coordinator lacks is
+A backup is this file alone. Once backups begin, a machine added, renewed or reopened from `out` gets no grant until a
+successful `GET /v1/backup` includes the change (reason `recover`). Keep and restore the latest complete copy.
+After a restore a waiting job whose source state is not in the repositories ends as `lost`, saying that it has to be
+submitted again; the log of an ended attempt that the coordinator lacks is
 asked for again by leaving that attempt out of `acked`.
 
 ## Planning
@@ -192,7 +204,8 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
 - Among places that finish within a tenth of each other, the one whose machine other waiting or usual work needs least.
 
 A reason is `{"kind": "cores|memory|gpu|gpu-memory|disk|alone|workspace|input|local-rule|unreachable|recover|project|none-fits", "machine", "holders": [<job>…],
-"until": <unix or null>, "text": "<one sentence>"}`. `none-fits` never waits: such a job is refused when it is submitted.
+"until": <unix or null>, "text": "<one sentence>"}`. A job no eligible machine in the record could serve is refused at submission
+(`409 none-fits`), even during recovery or before its inputs are ready. If it becomes impossible later it waits with that reason.
 
 ## On a worker's disk
 
@@ -205,7 +218,7 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
   key is the SHA-256 of the runner's token, which both sides have.
 - Ignored files stay in a workspace between jobs (build trees); tracked and untracked files become exactly the source state's.
 - Room is made when less than a tenth of the disk or 30 GB, whichever is less, is free: outputs past retention first, then workspaces least recently used, never a busy
-  or reserved one.
+  or reserved one. The machine is short of disk below half its reported threshold (`now.disk_wanted_gb`), below 10 GB when absent.
 - `lock`: a file of the predecessor's queue that a unit of its own keeps locked while the machine is in the pool, also while the
   runner restarts. `rule`: a command that says by its exit status whether a job may start now, and why not on its output.
 - `awake`: two commands, one run before the first attempt starts and one after the last ends. Machines switch themselves off by their own

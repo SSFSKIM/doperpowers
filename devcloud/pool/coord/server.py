@@ -3,6 +3,7 @@
 import http.server
 import json
 import re
+import shutil
 import socket
 import time
 import traceback
@@ -51,7 +52,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         try:
-            status, payload, headers = self.dispatch()
+            response = self.dispatch()
+            if response is None:  # backup streamed directly
+                return
+            status, payload, headers = response
         except wire.WireError as e:
             status, payload, headers = e.status, e.body, {}
         except (TypeError, KeyError, ValueError, OverflowError, AttributeError) as e:
@@ -98,7 +102,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.headers.get("X-Devcloud-Wire") != str(wire.WIRE):
                 fail(400, "version", f"Use wire version {wire.WIRE}.", wire=wire.WIRE)
             auth = self.headers.get("Authorization", "")
-            name = store.authenticate(auth.removeprefix("Bearer ") if auth.startswith("Bearer ") else "", role)
+            token = auth.removeprefix("Bearer ") if auth.startswith("Bearer ") else ""
+            name = store.authenticate(token, role)
         except wire.WireError:
             if size <= 65536:
                 self.rfile.read(size)
@@ -114,7 +119,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/v1/top":
                 return 200, store.top(), {}
             if path == "/v1/backup":
-                return 200, store.backup(), {}
+                return self.backup()
             if path == "/v1/machines":
                 return 200, store.machines(), {}
             if path == "/v1/jobs":
@@ -127,15 +132,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             line, _, pack = data.partition(b"\n")
             return 200, store.submit(json.loads(line), pack), {}
         elif path == "/v1/runner/log":
-            return 200, store.append(name, number(query["job"]), number(query["attempt"]), number(query["at"]), data), {}
+            return 200, store.append(name, number(query["job"]), number(query["attempt"]), number(query["at"]), data, token), {}
         else:
             body = json.loads(data or b"{}")
             if path == "/v1/runner/report":
-                return 200, store.report(name, body), {}
+                return 200, store.report(name, body, token), {}
             if path == "/v1/runner/wait":
-                return self.wait(name, body)
+                return self.wait(name, body, token)
             if path == "/v1/runner/source":
-                return 200, store.source(name, body["project"], body["commit"], body["have"]), {}
+                return 200, store.source(name, body["project"], body["commit"], body["have"], token), {}
             if match := re.fullmatch(r"/v1/jobs/([0-9]+)/(cancel|ticket)", path):
                 job = number(match[1])
                 if match[2] == "cancel":
@@ -148,12 +153,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return 200, store.first(body), {}
         fail(404, "not-known", "No such request.")
 
-    def wait(self, name, body):
+    def backup(self):
+        try:
+            with self.server.store.backup_file() as path, path.open("rb") as source:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(path.stat().st_size))
+                self.end_headers()
+                shutil.copyfileobj(source, self.wfile)
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True
+
+    def wait(self, name, body, token):
         store = self.server.store
         deadline = time.monotonic() + seconds(body.get("wait", wire.WAIT_S))
         with store.changed:
             while True:
-                answer = store.wait(name, body["incarnation"])
+                answer = store.wait(name, body["incarnation"], token)
                 left = deadline - time.monotonic()
                 if answer["n"] != body["seen"] or left <= 0:
                     return 200, answer, {}

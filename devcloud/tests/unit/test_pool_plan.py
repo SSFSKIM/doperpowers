@@ -82,7 +82,7 @@ class Placement(unittest.TestCase):
     def test_reported_processor_load_not_figures_but_memory_is_always_by_limit(self):
         m = host()
         run = active(job(1, cores=8, gb=12), cores=1, gb=2)
-        m.now.update(busy_cores=4, pool_cores=1, free_gb=16)  # 3 cores, 2 GB outside
+        m.now.update(busy_cores=4, pool_cores=1, free_gb=12)  # 3 cores, 6 GB outside
         d = self.decide([run, job(2, cores=3, gb=2), job(3, gb=1)], [m])
         self.assertEqual(d[2].machine, "a")
         self.assertEqual(d[3].reason["kind"], "memory")
@@ -114,7 +114,7 @@ class Placement(unittest.TestCase):
         self.assertEqual((d.reason["machine"], d.reason["until"]), ("b", NOW + 20))
 
     def test_outside_load_is_not_charged_to_a_job(self):
-        for change, kind in ((dict(free_gb=4), "memory"),
+        for change, kind in ((dict(free_gb=.5), "memory"),
                              (dict(disk_free_gb=8), "disk"), (dict(open=False, why="quiet"), "local-rule")):
             m = host()
             m.now.update(change)
@@ -128,6 +128,27 @@ class Placement(unittest.TestCase):
         self.assertEqual(self.decide([job(2, gpu_gb=4)], [m])[2].reason["kind"], "gpu")
         m.heard = NOW - 46
         self.assertEqual(self.decide([job(3)], [m])[3].reason["kind"], "unreachable")
+
+    def test_reserve_limits_total_promises_not_free_space(self):
+        m = host(gb=12)
+        m.facts.update(reserve_gb=2)
+        m.now.update(free_gb=11)
+        self.assertEqual(self.decide([job(1, gb=10)], [m])[1].machine, "a")
+        m.now.update(free_gb=8)
+        self.assertEqual(self.decide([job(1, gb=10)], [m])[1].reason["kind"], "memory")
+
+    def test_use_the_runners_disk_threshold(self):
+        m = host()
+        m.now.update(disk_free_gb=6, disk_wanted_gb=12)
+        self.assertEqual(self.decide([job(1)], [m])[1].machine, "a")
+        m.now.update(disk_free_gb=12, disk_wanted_gb=30)
+        self.assertEqual(self.decide([job(1)], [m])[1].reason["kind"], "disk")
+
+    def test_size_failure_not_masked_by_unrelated_machine(self):
+        m = host("b")
+        m.projects = ["elsewhere"]
+        for machines in ([host(), m], [m, host()]):
+            self.assertEqual(self.decide([job(1, cores=9)], machines)[1].reason["kind"], "none-fits")
 
     def test_only_one_machine_empties_and_small_jobs_backfill(self):
         machines = [host(), host("b")]
