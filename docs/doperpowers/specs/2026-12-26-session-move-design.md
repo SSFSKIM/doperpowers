@@ -85,7 +85,13 @@ before `committed` and finishes it from there on. The decision to undo is writte
 holds one of the two. Each step, and each step of the way back, can be repeated, the latter also where its step never ran. What the check
 established about owners, policy, lane and openness is established again at the cut.
 
-A does not wait for B before it starts the session again: a B without A's `committed` never opens. B's word that it is `dropped` is owed and fetched later.
+[binding] What the journal notes was done; whether it still stands is asked again before anything rests on it, since a process can end, or somebody start one, between
+two steps. A process of the session that the move did not start is never ended by it: it is named, and the move waits or is undone. At B the home's mark (X2), behind which
+nothing works, is up before anything lands that a process could be started on, and on the way back goes only once all of that is gone. Whatever is opened at B, the process
+A had the proof of or one started since, is held to what A stopped at; files that differ by then undo the move before the commit, and are named to the session and the asker after it.
+
+A does not wait for B before it starts the session again: a B without A's `committed` never opens. B's hearing that the move is off is owed until it has heard, however long it is
+away, and A's journal stays for as long: a B that is `ready` and finds no decision has no other end.
 
 ### D2 · The way over, and who starts the session
 

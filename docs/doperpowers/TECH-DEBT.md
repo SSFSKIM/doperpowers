@@ -1177,3 +1177,8 @@ Accepted by antigravity 0.8.2's review (Neon in code mode, `antigravity/hooks/mo
 ## A session moved to another machine (`sminos_home.py`)
 
 - **T3** — a blocking task on the board of the machine it left, done and then reopened, no longer keeps its thread from the three-day rule where it lives: a human's reopen tells nobody, another session's sends a comment, and the notice that said it was done still stands. Left because it would need a state of its own sent from board to board, and the thread is only ended after three idle days, its conversation kept. **Trigger:** seen once.
+
+## The mover of a session (`sminos_move_worker.py`)
+
+- **T3** — what came is compared with what was sent before the session starts at the destination and at each start after that, not again while it is held there: a file of its worktree that somebody edits in those seconds (minutes, where the link stalls) is named to nobody. Left because the comparison reads whole worktrees, and the session looks at a file before it writes it. **Trigger:** seen once.
+- **T3** — a background process of the session that somebody else starts in the moment between a worker's note that it starts one and its death is taken for the move's own, and ended if the move is undone. Left because the engine gives a job nothing of the caller's to tell it by, and a process held back behind the gate holds no work. **Trigger:** the engine carrying a mark of the launch.

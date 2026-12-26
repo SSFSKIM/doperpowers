@@ -84,6 +84,9 @@ class rest(metaclass=_Part):
     def facts(session):
         got = _module("sminos_move_rest").facts(session)
         got["options"] = options_of(got.get("who") or {}, (got.get("job") or {}).get("flags"))
+        if not got["can_rest"]:
+            why = got["why"] or "the session cannot be brought to rest"
+            got["refusals"] = [{"code": "rest", "text": why[:1].upper() + why[1:] + "."}]
         return got
 
     @staticmethod
@@ -251,9 +254,12 @@ class cargo(metaclass=_Part):
             _clone(kept, path)
 
     @staticmethod
-    def verify(op):
+    def verify(op, again=False):
+        """`again`: an engine has run here on it since, which writes in the session's own folders as it comes up: only
+        what lies in its worktrees and the folders it worked in is asked about."""
         got = _module("sminos_move_cargo").verify(op)
-        return {"equal": bool(got["equal"]), "differs": ["%s %s" % tuple(d) for d in (got.get("differences") or [])[:20]],
+        wrong = got["outside" if again else "differences"]
+        return {"equal": not wrong, "differs": ["%s %s" % tuple(d) for d in wrong[:20]],
                 "kept": ["%s %s" % tuple(n) for n in got.get("notes") or () if " kept at " in n[1]]}
 
     @staticmethod
@@ -370,9 +376,22 @@ class engine:
 
     @staticmethod
     def running(session):
-        """The process that has the session, {pid, start}, or None."""
+        """The process that has the session, or None: {pid, start: what names it beside its pid, at: when it began, short: its
+        job's id where it is a background job}."""
         rec = _S().running_now(session)
-        return {"pid": rec.get("pid"), "start": rec.get("procStart") or rec.get("startedAt")} if rec else None
+        return {"pid": rec.get("pid"), "start": rec.get("procStart") or rec.get("startedAt"), "at": (rec.get("startedAt") or 0) / 1000.0,
+                "short": str(rec.get("jobId") or session[:8]) if rec.get("kind") == "bg" else ""} if rec else None
+
+    @staticmethod
+    def starting(session):
+        """Whether a launcher of the session still runs: one outlives the worker that called it."""
+        table = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True, text=True, errors="replace").stdout
+        return any("--bg --resume " + session in line for line in table.splitlines())
+
+    @staticmethod
+    def absent(session):
+        """Whether it is established now that no process has the session (sminos.absent_now, E2)."""
+        return _S().absent_now(session)
 
     @staticmethod
     def _row(session):
@@ -441,32 +460,38 @@ class engine:
         return {"session": session, "short": short}
 
     @staticmethod
-    def end(session):
-        """The session's process here ended, and let go of by the engine's supervisor, which starts a copy under another id
-        while it still counts it: a process this move started, which holds no work."""
+    def end(session, process):
+        """`process` (running's word of one this move started, which holds no work) ended, and let go of by the engine's
+        supervisor, which starts a copy under another id while it still counts it. Any other that has the session by now
+        is left alone."""
         s = _S()
-        rec = s.running_now(session)
+        rec = engine._still(s, session, process)
         if rec is None:
             return
-        engine._end(s, session, rec)
+        engine._end(s, session, rec, process)
         rest_, note = _module("sminos_move_rest"), {"short": str(rec.get("jobId") or session[:8]), "config": s.session_config_dir(session)}
         until = time.monotonic() + 10
         while rest_._is_listed(note) and time.monotonic() < until:
             time.sleep(0.1)
 
     @staticmethod
-    def _end(s, session, rec):
+    def _still(s, session, process):
+        rec = s.running_now(session)
+        return rec if rec and (rec.get("pid"), rec.get("procStart") or rec.get("startedAt")) == (process["pid"], process["start"]) else None
+
+    @staticmethod
+    def _end(s, session, rec, process):
         with engine.at_work(session):
-            s.claude_stop(str(rec.get("jobId") or session[:8]))
+            s.claude_stop(process["short"] or session[:8])
         until = time.monotonic() + END_WAIT
-        while s.running_now(session) is not None:
+        while engine._still(s, session, process) is not None:
             if time.monotonic() > until:
                 if not s.same_process(rec, fresh=True):
                     return
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(int(rec["pid"]), signal.SIGKILL)
                 time.sleep(1)
-                if s.running_now(session) is not None:
+                if engine._still(s, session, process) is not None:
                     raise Refused("the session's process here does not end")
                 return
             time.sleep(0.2)

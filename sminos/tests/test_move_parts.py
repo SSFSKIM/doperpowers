@@ -13,6 +13,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -53,7 +54,7 @@ class Engine(Wakers):
         tid, sid = self.human_thread()
         code, _, err = self.wake_flags(sid, "--permission-mode", "auto", "--model", "haiku")
         self.assertEqual(code, 0, err)
-        engine.end(sid)
+        engine.end(sid, engine.running(sid))
         return tid, sid
 
     def test_it_starts_again_under_its_own_id(self):
@@ -124,7 +125,7 @@ class Engine(Wakers):
         self.assertFalse(self.wake(sid).live)
         hold = engine.hold_wake(tid, sid)
         engine.start(sid, self.root, "")
-        engine.end(sid)
+        engine.end(sid, engine.running(sid))
         hold.release()
         self.assertFalse(self.wake(sid).live)
         for op, other in ((OP, False), (OP[::-1], True)):   # asked again at its cut, its own mark is no other move
@@ -136,10 +137,71 @@ class Engine(Wakers):
     def test_a_process_that_does_not_stop_is_ended(self):
         tid, sid = self.stopped()
         engine.start(sid, self.root, "")
+        was = engine.running(sid)
         with mock.patch.object(sminos, "claude_stop", lambda short: False), mock.patch.object(parts, "END_WAIT", 0.3):
-            engine.end(sid)
+            engine.end(sid, was)
         self.assertIsNone(engine.running(sid))
-        engine.end(sid)   # and again, with none
+        engine.end(sid, was)   # and again, with none
+
+
+    def test_another_process_of_the_session_is_left_alone(self):
+        tid, sid = self.stopped()
+        engine.start(sid, self.root, "")
+        mine = engine.running(sid)
+        self.assertEqual(mine["short"], sid[:8])
+        self.assertLess(abs(mine["at"] - time.time()), 60)
+        engine.end(sid, mine)
+        _, theirs = self.session(sid=sid)   # somebody opens it in a terminal
+        self.assertEqual((engine.running(sid)["pid"], engine.running(sid)["short"]), (theirs.pid, ""))
+        engine.end(sid, mine)
+        self.assertIsNone(theirs.poll())
+        self.assertEqual(engine.running(sid)["pid"], theirs.pid)
+
+    def test_a_launcher_left_behind_is_waited_for(self):
+        tid, sid = self.stopped()
+        self.assertTrue(engine.absent(sid))
+        self.assertFalse(engine.starting(sid))
+        J.create(OP, J.SOURCE, session=sid)
+        j = J.Journal.take(OP)
+        self.addCleanup(j.close)
+        w = W.Source(j, parts)
+        left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "--bg", "--resume", sid])
+        self.addCleanup(left.wait)
+        self.addCleanup(left.kill)
+        with mock.patch.dict(W.TIMES, {"launch_wait": 0.1, "launch_limit": 0.6, "poll": 0.05}):
+            self.assertTrue(engine.starting(sid))
+            j.save("launching", launching={"at": time.time()}, launched=None)
+            with self.assertRaisesRegex(J.Refused, "still under way"):
+                w.nobody()
+            left.kill()
+            left.wait()
+            w.nobody()
+        self.assertIsNone(j.rec["launching"])
+
+    def test_whose_the_process_is(self):
+        tid, sid = self.stopped()
+        J.create(OP, J.SOURCE, session=sid)
+        j = J.Journal.take(OP)
+        self.addCleanup(j.close)
+        w = W.Source(j, parts)
+        j.save("launching", launching={"at": time.time()}, launched=None)
+        engine.start(sid, self.root, "")   # and its worker ends before it notes that
+        now, ours = w.here()
+        self.assertTrue(ours)
+        self.assertEqual((j.rec["launched"], j.rec["launching"]), (now, None))
+        engine.end(sid, now)
+        self.assertEqual(w.here(), (None, False))
+        engine.start(sid, self.root, "")   # the engine's supervisor brings the job up again
+        again, ours = w.here()
+        self.assertTrue(ours)
+        self.assertNotEqual(again["pid"], now["pid"])
+        w.end()
+        _, theirs = self.session(sid=sid)
+        self.assertEqual(w.here(), (engine.running(sid), False))
+        w.end()
+        self.assertIsNone(theirs.poll())
+        with self.assertRaisesRegex(J.Refused, "did not start has the session open .pid %d, in a terminal" % theirs.pid):
+            w.bring_up({}, {})
 
 
 class Flags(unittest.TestCase):
@@ -161,6 +223,21 @@ class Flags(unittest.TestCase):
             self.assertEqual(parts.home.check("s", "far", OP), {"refusals": [{"code": "home", "text": "It is %s." % OP}],
                                                                "warnings": [], "facts": {"to": {"machine": "far"}}})
             self.assertEqual(parts.home.check_there({})["warnings"], [{"code": "home", "text": "Not told."}])
+
+    def test_a_session_that_cannot_be_brought_to_rest_is_refused_by_the_check(self):
+        said = {"can_rest": False, "why": "the session has no bridge", "who": None, "job": None}
+        with mock.patch.dict(sys.modules, {"sminos_move_rest": types.SimpleNamespace(facts=lambda s: dict(said))}):
+            self.assertEqual(parts.rest.facts("s")["refusals"], [{"code": "rest", "text": "The session has no bridge."}])
+            said.update(can_rest=True, why="")
+            self.assertNotIn("refusals", parts.rest.facts("s"))
+
+    def test_the_second_comparison_leaves_out_what_the_engine_writes(self):
+        said = {"equal": False, "differences": [["/job/x", "is missing"], ["/w/a", "is missing"]], "outside": [["/w/a", "is missing"]]}
+        with mock.patch.dict(sys.modules, {"sminos_move_cargo": types.SimpleNamespace(verify=lambda op: said)}):
+            self.assertEqual(parts.cargo.verify(OP)["differs"], ["/job/x is missing", "/w/a is missing"])
+            self.assertEqual(parts.cargo.verify(OP, True), {"equal": False, "differs": ["/w/a is missing"], "kept": []})
+            said["outside"] = []
+            self.assertTrue(parts.cargo.verify(OP, True)["equal"])
 
     def test_a_part_that_is_not_there_is_a_refusal(self):
         class odd(metaclass=parts._Part):
@@ -276,6 +353,21 @@ class Tell(Moves):
         self.assertEqual(len(self.board()), 2)
         self.assertEqual(self.said(), [])
 
+    def test_a_missing_agent_and_a_silent_hub_are_two_things_to_say(self):
+        rec = self.rec()
+        for _ in range(2):
+            for kind, text in (("attention", "an agent did not go on"), ("hub", "the hub has not answered")):
+                self.assertTrue(verbs.tell(rec, kind, text))
+        self.assertEqual(len(self.said()), 2)
+        rec["asker"] = None
+        for kind in ("attention", "hub"):
+            os.unlink(J.files(OP, "told-%s.json" % kind))
+            for _ in range(2):   # the second after a worker that died before it noted the first
+                self.assertTrue(verbs.tell(rec, kind, "said on the board"))
+                os.unlink(J.files(OP, "told-%s.json" % kind))
+        self.assertEqual(sorted(t for t, _ in self.board()), [
+            "mover moved, and other machines do not show it yet", "mover moved, with something to know"])
+
     def test_a_session_that_moved_itself_reads_it_in_its_notice(self):
         rec = self.rec(asker={"session": self.sid, "project": self.p.id})
         self.assertTrue(verbs.tell(rec, "done", "x"))
@@ -291,7 +383,7 @@ class Verbs(Moves):
         self.refusals = []
         self.parts = types.SimpleNamespace(
             check=types.SimpleNamespace(run=self.check, words=lambda r: "the check's words"),
-            cargo=types.SimpleNamespace(clean=lambda op: {"stays": [["/x", "changed since"]]}))
+            cargo=types.SimpleNamespace(clean=self.clean))
         for obj, name, fn in ((W, "load_parts", lambda: self.parts), (L, "back", lambda link, ref, machine, given="": given or "near"),
                               (L, "reach", self.reach), (verbs, "BEGIN_WAIT", 0.3),
                               (verbs, "machines", lambda: ({"machine": "near", "ref": "r"}, {"far": "ref-far", "off": "ref-off"}))):
@@ -312,6 +404,11 @@ class Verbs(Moves):
     def check(self, session, to, link, parts, say, folders):
         self.looked = (session, to, folders)
         return {"refusals": self.refusals, "warnings": [], "differs": ["d"], "cargo": {}, "facts": {}}
+
+    def clean(self, op, kept):
+        self.assertTrue(kept)
+        shutil.rmtree(os.path.join(J.folder(), "kept", op), ignore_errors=True)
+        return {"stays": [["/x", "changed since"]]}
 
     def run_verb(self, *argv):
         """(exit code, what it printed, what it said on stderr) through sminos's own parser."""
@@ -364,6 +461,19 @@ class Verbs(Moves):
         self.assertIn("did not take the move up, so nothing was moved", err)
         self.assertEqual(J.records(), [])
 
+    def test_a_worker_that_came_and_went_at_the_last_moment_finds_the_lock_free(self):
+        self.rec()
+        took = J.lock
+
+        def late(op):
+            j = J.Journal.take(op, took(op))
+            j.begin()
+            j.close()
+            return took(op)
+        with mock.patch.object(J, "lock", late):
+            verbs.begin(OP)
+        self.assertIsNotNone(J.Journal.take(OP), "nothing here holds the move")
+
     def test_a_check_changes_nothing(self):
         self.assertEqual(self.run_verb("move", "mover", "--to", "far", "--check")[:2], (0, "the check's words\n"))
         self.refusals = [{"code": "x", "text": "No."}]
@@ -393,6 +503,17 @@ class Verbs(Moves):
         self.assertEqual((code, out), (0, "the copy of mover is gone; left where it is: /x changed since\n"), err)
         self.assertIsNone(J.read(OP))
 
+    def test_what_a_move_put_aside_goes_by_a_person_s_word(self):
+        self.assertIn("nothing is kept here", self.run_verb("moves", "clean", OP)[2])
+        kept = os.path.join(J.folder(), "kept", OP)
+        os.makedirs(kept)
+        self.rec()
+        self.assertIn("is not over", self.run_verb("moves", "clean", OP)[2])
+        J.forget(OP)
+        self.assertTrue(os.path.isdir(kept))
+        self.assertEqual(self.run_verb("moves", "clean", OP)[0], 0)
+        self.assertFalse(os.path.exists(kept))
+
     def test_elsewhere_sminos_has_no_such_verb(self):
         for verb in ("move", "moves"):
             err = io.StringIO()
@@ -418,6 +539,13 @@ class Daemon(Moves):
             os.kill(pid, 9)
             os.waitpid(pid, 0)
             W._STARTED.discard(pid)
+
+    def test_a_tick_starts_none(self):
+        self.rec()
+        with mock.patch.object(W, "duty", side_effect=AssertionError("a one-shot command carries no move")), \
+                mock.patch.object(sminos, "nudge_daemon") as nudged:
+            sminos_daemon.tick_all(quiet=True)
+        self.assertTrue(nudged.called)
 
     def test_what_a_move_that_is_no_more_held_back_is_let_go(self):
         let = []

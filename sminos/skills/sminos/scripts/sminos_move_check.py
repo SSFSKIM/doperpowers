@@ -1089,6 +1089,15 @@ def judge_policy(f, to, there_, mode=""):
             mode, to, ceiling))
 
 
+def may_run(options):
+    """At the destination, right before the engine is started: [sentence] on what this machine's policy, as it is now, does
+    not let a session of these options do."""
+    f = Findings()
+    judge_policy(f, sminos.host_name(), {"policy": sminos.sibling_module("sminos_policy").machine_policy()},
+                 (options or {}).get("permission_mode") or "")
+    return [r["text"] for r in f.refusals]
+
+
 def judge_there(f, to, mine, there_, options):
     """What the machine itself, whatever the session used, allows and changes."""
     if there_.get("move_v") != move_version():
@@ -1297,6 +1306,10 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None):
     for name in ("home", "home_there", "rest", "cargo", "gate"):
         f.fold(name, value.get(name))
     proved = value.get("gate")
+    if isinstance(proved, dict) and proved.get("holds") is None and not proved.get("refusals"):
+        # No refusal: the session itself is held to the same proof there before anything is decided.
+        f.warn("gate", "No trial session could be started on %s: %s" % (to, proved.get("why") or "no reason given")
+               + end_of(proved.get("why") or "given"))
     if isinstance(proved, dict) and proved.get("holds") is False and not proved.get("refusals"):
         f.refuse("gate", "A trial session on %s was not held back as a moved one must be: %s" % (
             to, proved.get("why") or "no reason given") + end_of(proved.get("why") or "given"))
@@ -1352,8 +1365,8 @@ def cargo_of(plan):
 def again(session, op, link, parts):
     """What must be true once more at the cut, as refusals alone: the
     session's owners, access, lane and openness (home.check), and that the other
-    machine still takes it, by the facts as they are now (home.check_there), and
-    has room for what is still written."""
+    machine still takes it, by the facts as they are now (home.check_there) and in
+    the mode it is in now, and has room for what is still written."""
     looks = Looks(AGAIN_S)
     f = Findings()
     rec = sminos.sibling_module("sminos_move_journal").read(op) or {}
@@ -1373,8 +1386,11 @@ def again(session, op, link, parts):
         return got["takes"]
     looks.start("home_there", home_there)
     looks.start("there", lambda: link.call("facts", {"only": ["policy", "disk", "daemon"]}, looks.left()))
+    looks.start("rest", lambda: part_of(parts, "rest", "facts")(session))
     got = looks.settle()
     for name, state in got.items():
+        if name == "rest":
+            continue   # for the mode alone, which the other machine judges itself before it starts anything (may_run)
         if name == "home_there" and got["home"][0] != "ok":
             continue   # it rests on that one, which is said
         if state[0] == "missing":
@@ -1389,7 +1405,10 @@ def again(session, op, link, parts):
         f.fold("home_there", got["home_there"][1])
     if got["there"][0] == "ok":
         far = got["there"][1]
-        judge_policy(f, to, far)
+        for name, why in (far.get("unread") or {}).items():
+            if name in ("policy", "disk", "daemon"):
+                f.refuse("there", "%s could not say its %s: %s" % (to, name, why) + end_of(why))
+        judge_policy(f, to, far, options_of(got["rest"][1] if got["rest"][0] == "ok" else None).get("permission_mode") or "")
         judge_disk(f, to, far, 0, left=DISK_LEFT_AGAIN)
         if far.get("daemon") is False:
             f.refuse("daemon", "The sminos daemon on %s no longer runs." % to)

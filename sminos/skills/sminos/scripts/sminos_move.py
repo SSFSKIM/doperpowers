@@ -6,7 +6,8 @@ what became of its moves (docs/doperpowers/specs/2026-12-26-session-move-design.
                 [--with <folder>]... [--without <folder>]... [--wait] [--json]
     sminos moves [--json]
     sminos moves cancel <op>       undone where it has not been committed yet
-    sminos moves clean <op>        the copy kept here removed, once the session has lived elsewhere for a week
+    sminos moves clean <op>        the copy kept here removed, once the session has lived elsewhere for a week, or
+                                   the files a move into this machine put aside
 
 `move` looks (sminos_move_check) and says what it found; with nothing in the
 way it writes the move's journal, and this machine's `sminos daemon run`
@@ -17,7 +18,7 @@ is what a call under way may still take once the session comes to rest;
 
 The verbs answer only where `SMINOS_MOVE_PREVIEW=1` is set, until moving
 sessions is ready for everybody; elsewhere they are verbs sminos does not
-have. `move-worker` and `move-far` are the daemon's and the other machine's.
+have. `move-far` is the other machine's.
 
 **Telling** (`tell`, for the worker). Whoever asked for the move hears its
 end: a session by a message in its project's log, once whatever crashed in
@@ -204,9 +205,11 @@ def begin(op):
             return
         time.sleep(0.1)
     fd = J.lock(op)
-    if fd is None or (J.read(op) or {}).get("begun"):
+    if fd is None:
         return   # it came at the last moment
     try:
+        if (J.read(op) or {}).get("begun"):
+            return
         J.forget(op)
     finally:
         os.close(fd)
@@ -286,10 +289,16 @@ def cancel(op):
 
 
 def clean(op):
-    """A's copy of a session that lives elsewhere, removed (D8)."""
+    """What a move keeps here, removed by a person's word: A's copy of a session that lives elsewhere (D8), or what it put
+    aside of somebody's as it placed or took back its files, which outlives its journal."""
     rec = J.read(op or "")
-    if rec is None or rec["side"] != J.SOURCE or rec["state"] != "done":
-        raise Refused("no session left this machine by a move %s" % (op or "(none named)"))
+    if rec is None or J.final(rec) and rec["state"] != "done":
+        if not os.path.isdir(os.path.join(J.folder(), "kept", op)):
+            raise Refused("nothing is kept here of a move %s" % op)
+        W.load_parts().cargo.clean(op, kept=True)
+        return "what the move %s had put aside here is gone" % op
+    if rec["state"] != "done":
+        raise Refused("the move of %s is not over (%s)" % (rec["alias"], SAID[rec["state"]]))
     age = time.time() - rec["at"]["committed"]
     if age < KEEP_DAYS * 86400:
         raise Refused("the copy of %s is kept here for %d days after its move, until %s" % (
@@ -300,7 +309,7 @@ def clean(op):
     if fd is None:
         raise Refused("a worker is at that move: try again in a moment")
     try:
-        got = W.load_parts().cargo.clean(op) or {}
+        got = W.load_parts().cargo.clean(op, kept=True) or {}
         J.forget(op)
     finally:
         os.close(fd)
@@ -322,7 +331,7 @@ def account(rec):
 
 def tell(rec, kind, text):
     """Tell who asked for the move (the module docstring): True once it is told, or lies where it will be; False to be
-    asked again. kind: done | undone | attention | stuck."""
+    asked again. kind: done | undone | attention | hub | stuck; each is told once a move."""
     who = rec.get("asker")
     if who and who["session"] == rec["session"] and (kind == "done" or kind == "undone" and "opened" in rec["did"]):
         return True   # its own notice said it
@@ -340,9 +349,10 @@ def tell(rec, kind, text):
         return True   # nobody waits for good news on the board
     s = S()
     title = {"undone": "%s was not moved", "attention": "%s moved, with something to know",
-             "stuck": "%s does not run since its move"}[kind] % rec["alias"][:60]
+             "hub": "%s moved, and other machines do not show it yet", "stuck": "%s does not run since its move"}[kind] % rec["alias"][:60]
     try:
-        tid = s.sibling_module("sminos_tasks").assign_for(rec["session"], "needed", title, text)
+        tid = s.sibling_module("sminos_tasks").assign_for(rec["session"], "needed", title, text,
+                                                            key="%s:%s" % (rec["op"], kind))
     except (Exception, SystemExit) as e:  # noqa: BLE001 — the board full, or its lock not had
         print("the board: %r" % e, file=sys.stderr, flush=True)
         return False
@@ -378,10 +388,6 @@ def to_session(rec, kind, text, who, note, held):
 
 
 # ------------------------------------------------------------ private
-
-
-def cmd_worker(a):
-    W.main([a.op])
 
 
 def cmd_far(a):

@@ -6,9 +6,10 @@ the parts of the move as a small world both share (move_parts_standin.py).
 Each scenario runs once with every fault point it passes written down, its workers and far verbs started as in earnest
 (the runs after it fork them, which is what makes hundreds of moves a matter of seconds). Then each point is hit once in each way (the
 process killed, an error raised, the process paused beyond the lease), the way the link can go and each thing B can
-fail at are run too, and after every one of them the same must be true (`Case.judge`): the move ended done or undone,
+fail at are run too, and the ways the session's process does without any worker (it ends, it comes up late, somebody
+else has the session open). After every one of them the same must be true (`Case.judge`): the move ended done or undone,
 the session is open where that says and nowhere else, no two were ever open at once, every message was read once and in
-order, nothing is owed or held, and the asker was told once.
+order, nothing is owed or held, the asker was told once, and no part was asked what it may never be (`sins`).
 """
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
@@ -27,9 +28,9 @@ import unittest
 HERE = os.path.dirname(os.path.realpath(__file__))
 SCRIPTS = os.path.join(HERE, "..", "skills", "sminos", "scripts")
 TIMES = {"poll": 0.02, "renew": 0.08, "ttl": 0.5, "pass_s": 20, "patience": 0.2, "rest_grace": 2, "settle": 0.05, "write_wait": 0.2,
-         "offer_wait": 6, "link_wait": 1.5, "proof_age": 3, "proof_every": 0.3, "start_wait": 2, "ready_wait": 0.6,
+         "offer_wait": 6, "link_wait": 1.5, "proof_age": 3, "proof_every": 0.3, "start_wait": 2, "launch_wait": 0.2, "launch_limit": 4, "ready_wait": 0.6,
          "ask": 0.15, "ask_max": 0.5, "revive_wait": 2, "live_wait": 1, "again": 0.03, "again_max": 0.2,
-         "worker_life": 1.0, "later": 0.1, "hub_wait": 3600, "far": 10}
+         "worker_life": 1.0, "later": 0.1, "slow": 0.5, "hub_wait": 3600, "far": 10}
 os.environ.update(SMINOS_MOVE_TIMES=json.dumps(TIMES), SMINOS_MOVE_NO_SYNC="1", PYTHONDONTWRITEBYTECODE="",
                   SMINOS_MOVE_PARTS=os.path.join(HERE, "move_parts_standin.py"), MODEL_FORKS="")
 sys.path[:0] = [SCRIPTS, HERE]
@@ -68,7 +69,22 @@ MORE = {
     "its last row reaches the disk only once it goes on": ({"unwritten": 1}, None, "done"),
     "its last row never reaches the disk": ({"unwritten": 9}, None, "undone"),
     "the word is late and the log brings it": ({}, ("committed", 1.6), "done"),
-    "B fails once after the commit": ({"start_later": 1}, ("committed", 1.2), "done"),
+    "B fails once after the commit": ({"later": {"start": 1}}, ("committed", 1.2), "done"),
+    # B gives the process up at 0.6 s without a word, and what it opens at last is another one.
+    "B's second process has other options": ({"later": {"odd_options": 1}}, ("committed", 1.2), "done"),
+    "B's files change before its second process": ({"later": {"differs_again": 1}}, ("committed", 1.2), "done"),
+    "B's session ends while its agents come up": ({"dies_reviving": 2}, None, "done"),
+    "A's session ends while its agents come up": ({"start": True, "dies_reviving": 1}, None, "undone"),
+    "B's worker ends in the middle of the start": ({"dies_starting": 1}, None, "done"),
+    "B's worker ends in the middle of the start, and it is called off": ({"dies_starting": 1, "cancel": "offered"}, None, None),
+    "somebody has the session open at B": ({"stranger": "before"}, None, "undone"),
+    "somebody opens the session at B as it lands": ({"stranger": "placed"}, None, "undone"),
+    "somebody opens the session at B as it is taken back": ({"stranger": "taking", "start": True}, None, "undone"),
+    "a record of the engine's is torn as B takes it back": ({"torn": 2, "start": True}, None, "undone"),
+    "B's files differ and its worker ends": ({"differs": True}, None, "undone", "b.call.cargo.verify:kill"),
+    "B's second process is stopped as it opens": ({"later": {"start": 1}}, ("committed", 1.2), "done", "b.write.opening.after:kill"),
+    "B does not allow its mode": ({"ceiling": True}, None, "undone"),
+    "the session's bridge is dead": ({"mute": True}, None, "undone"),
     "B's session ends as it opens and the worker with it": ({"dies": 1}, None, "done", "b.call.gate.open:kill"),
     **{"called off at %s" % s: ({"cancel": s}, None, None) for s in J.NEXT[J.SOURCE]},
     **{"the link cut at %s for %ss" % (s, t): ({}, (s, t), None) for s in J.NEXT[J.SOURCE] for t in (0.15, 2.0)},
@@ -126,7 +142,7 @@ class Case:
         if self.link:
             with open(self.cut + "-at", "w") as f:
                 f.write('"state": "%s"' % self.link[0])
-        later = self.scenario.pop("start_later", 0)
+        later = self.scenario.pop("later", None)
         cancel = self.scenario.pop("cancel", None)
         self.scenario["until_cancelled"] = cancel == "resting"
         world.new(self.scenario)
@@ -158,8 +174,8 @@ class Case:
                 cancel = None
             if later and state == "committed":
                 with world.world() as w:
-                    w["scenario"]["start"] = later
-                later = 0
+                    w["scenario"].update(later)
+                later = None
             for m in "ab":
                 self.at(m)
                 self.pids.update(W.duty(print))
@@ -169,6 +185,13 @@ class Case:
                 last = time.time()
                 with world.world() as w:
                     world.tick(w)
+                    if self.scenario.get("stranger") in ("placed", "taking") and w["b"]["proc"] and w["b"]["proc"].get("stranger") \
+                            and J.read(self.op)["state"] == "undone":   # B can only wait for them to close it
+                        self.waited = getattr(self, "waited", 0) + 1
+                        if self.waited > 4:
+                            world.sin(w, w["b"]["guard"] and (w["b"]["disk"] is not None or self.scenario["stranger"] == "taking"),
+                                      "it was let go of under a process")
+                            w["b"]["proc"] = None
             self.reap()
             if self.over():
                 with world.world() as w:   # what waited is read now
@@ -232,7 +255,8 @@ class Case:
                  "something of the session is still at work at A")
         else:
             must(b is None or b["state"] == "dropped", "B is %s" % (b and b["state"]))
-            must(w["b"]["proc"] is None and w["b"]["disk"] is None and not w["b"]["records"], "something stayed at B")
+            must((w["b"]["proc"] is None or self.scenario.get("stranger") == "before" and w["b"]["proc"].get("stranger"))
+                 and w["b"]["disk"] is None and not w["b"]["records"], "something stayed at B")
             must(w["a"]["fence"] is None and w["a"]["records"] and not w["away"], "A is not whole again")
             must(w["a"]["hold"] is None or w["a"]["hold"]["until"] < time.time() or "resting" not in a["at"],
                  "A is still held")
@@ -246,7 +270,12 @@ class Case:
                 open_.add(m)
             elif what == "closed":
                 open_.discard(m)
-        kinds = [t[1] for t in w["told"]]
+        must(not w["sins"], "; ".join(sorted(set(w["sins"]))))
+        must(w["b"]["guard"] == done, "the home's mark at B")
+        must(w["a"]["held"] is None or done, "sminos still holds it back at A")
+        if "differs_again" in w["scenario"]:
+            must("Changed there" in w["told"][-1][2], "nobody was told of the files")
+        kinds = ["done" if t[1] == "attention" else t[1] for t in w["told"]]
         must(kinds.count("done" if done else "undone") == 1 and kinds.count("undone" if done else "done") == 0,
              "the asker heard %s" % kinds)
         must(done or a["undo"] and kinds and a["undo"]["why"].rstrip(".") in w["told"][-1][2], "the reason was not told")
