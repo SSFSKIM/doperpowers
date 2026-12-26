@@ -105,9 +105,14 @@ def compose(session, op, plan, here):
             "the workflow run %s ended with the old process, its agents with it. Workflow with resumeFromRunId goes on from the steps that were done."
             % w["run"])
 
-    head = ("sminos: moving this session from %s to %s was given up%s; it goes on here, on %s." % (source, target, " (%s)" % at if at else "", source)
-            if undone else "sminos: this session was moved from %s to %s%s. It is the same session: conversation, files and paths are as they were."
-            % (source, target, " (%s)" % at if at else ""))
+    when = " (%s)" % at if at else ""
+    if undone:
+        head = "sminos: moving this session from %s to %s was given up%s; it goes on here, on %s." % (source, target, when, source)
+        theirs_head = "sminos: moving the session you are a subagent of from %s to %s was given up%s; it goes on here, on %s." % (source, target, when, source)
+    else:
+        head = "sminos: this session was moved from %s to %s%s. It is the same session: conversation, files and paths are as they were." % (source, target, when)
+        theirs_head = "sminos: the session you are a subagent of was moved from %s to %s%s. Files and paths are as they were." % (source, target, when)
+    theirs_head += " Your task is as it was, and your report still goes to whoever gave it to you."
 
     def facts(loop):
         parts = []
@@ -127,7 +132,7 @@ def compose(session, op, plan, here):
             else "Go on with what this asks." if works else "Go on waiting for what you were waiting for."
         agents.append({"id": i, "parent": None if x["parent"] in (None, MAIN) else x["parent"], "depth": x["depth"],
                        "role": "work" if works else "wait", "description": x.get("description") or i,
-                       "text": "\n\n".join(t for t in (head, *facts(i), _given(unread.get(i, [])), last) if t), "reportWait": run("report-" + i)})
+                       "text": "\n\n".join(t for t in (theirs_head, *facts(i), _given(unread.get(i, [])), last) if t), "reportWait": run("report-" + i)})
         orders["report-" + i] = {"kind": "report", "task": "report-" + i, "agent": i, "description": x.get("description") or ""}
     m, mine = loops[MAIN], unread.get(MAIN, [])
     goes = m["state"] != "idle" or bool(mine)
@@ -138,7 +143,7 @@ def compose(session, op, plan, here):
                                    if m["state"] != "idle" else "") if t)
     finished = sorted((set(rest.get("finished") or []) | {i for i in loops if i != MAIN and i not in going}) - set(going))
     gate = {"v": 1, "op": op, "session": session, "main": {"go": goes, "text": text}, "agents": agents, "commands": commands,
-            "finished": {"ids": finished, "text": "\n\n".join([head, *facts("")])},
+            "finished": {"ids": finished, "text": "\n\n".join([theirs_head, *facts("")])},
             "caught": [{"text": c["text"], "origin": c.get("origin") or ""} for c in rest.get("caught") or []]}
     return gate, orders
 
