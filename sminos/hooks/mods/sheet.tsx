@@ -3817,23 +3817,23 @@ export function registerSheet(on: On) {
   // call refused or cut keeps the questions it would have asked, over the
   // engine's own error block. ctrl+o (expanded) shows the engine's whole row.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
-    const { tool, input, output, isRunning, isErrored, isInterrupted, isExpanded } = e.props
+    const { tool, input, output, isExpanded } = e.props
     if (tool !== SHEET_TOOL || isExpanded === true) {
       return next(e)
     }
-    const isSettled = !isRunning && !isErrored && !isInterrupted
-    const parsed = isSettled ? parseResult(resultTextOf(output)) : undefined
+    const state = rowStateOf(e.props)
+    const parsed = state === 'done' ? parseResult(resultTextOf(output)) : undefined
     // A call the sheet answered may be stored in today's form (`askCall`).
     const call = isSheetCall(input) ? input : parsed === undefined ? undefined : todayOnSheet(input)?.call
     // Today's form is the ask's row, and so is a result that is none of the sheet's three.
-    if (call === undefined || (isSettled && parsed === undefined)) {
+    const outcome = state === 'done' ? parsed : state
+    if (call === undefined || outcome === undefined) {
       return next(e)
     }
     const ids = parsed?.form === 'sentences' ? [...parsed.added, ...parsed.revised].map((item) => item.id) : []
     const facts = rowFacts(ids)
     const lines = parsed === undefined ? askedLines(call) : rowLines(call, parsed, facts)
-    const state = rowStateOf(e.props)
-    return questionRow($, e, { state, head: rowHead(call, state === 'running' ? 'running' : parsed, facts), lines })
+    return questionRow($, e, { state, head: rowHead(call, outcome, facts), lines })
   })
   // Its result block: the row's lines stand in its place.
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {

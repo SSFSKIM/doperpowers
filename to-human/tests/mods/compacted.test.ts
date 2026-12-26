@@ -42,7 +42,7 @@ describe("what /compact printed, as the report keeps it", () => {
  * appends goes in the same list.
  */
 function conversation({ isOn = true, maws }: { isOn?: boolean; maws?: string } = {}) {
-  type Hook = { event: string; matcher: { door?: string | RegExp; trigger?: RegExp }; run: (engine: EngineInterface, e: object, next: (e: object) => Promise<unknown>) => Promise<unknown> }
+  type Hook = { event: string; matcher: { door?: string | RegExp; trigger?: RegExp; source?: RegExp }; run: (engine: EngineInterface, e: object, next: (e: object) => Promise<unknown>) => Promise<unknown> }
   const hooks: Hook[] = []
   registerCompacted(((event: string, matcher: Hook['matcher'], run: Hook['run']) => void hooks.push({ event, matcher, run })) as unknown as On, () => isOn)
   const rows: string[] = []
@@ -69,7 +69,10 @@ function conversation({ isOn = true, maws }: { isOn?: boolean; maws?: string } =
     await append('compaction', 'Conversation compacted', { name: 'compact_boundary', ...(agentId !== undefined && { agentId }) })
     await append('compaction', 'summary', agentId === undefined ? {} : { agentId })
   }
-  return { rows, waits, append, compact }
+  const begin = async (source: string) => {
+    for (const hook of hooks.filter((h) => h.event === 'classic.SessionStart' && fits(h.matcher.source, source))) await hook.run(engine, { source }, async () => ({}))
+  }
+  return { rows, waits, append, compact, begin }
 }
 
 const INSTALLED = ['compact_boundary: Conversation compacted', 'compaction: summary']
@@ -107,6 +110,17 @@ describe("a compaction's one line in the conversation", () => {
     expect(c.waits.map((w) => w.ms)).toEqual([SETTLE_MS])
     await c.waits[0]!.run()
     expect(c.rows).toEqual([...INSTALLED, LINE])
+  })
+
+  test("a line still waiting is dropped when another conversation takes this one's place, and kept over the compaction's own start", async () => {
+    for (const [source, said] of [['clear', false], ['resume', false], ['fork', false], ['compact', true]] as const) {
+      const c = conversation()
+      await c.compact('plugin')
+      await c.begin(source)
+      await c.append('prompt', 'next')
+      await c.waits[0]!.run()
+      expect(c.rows.includes(LINE)).toBe(said)
+    }
   })
 
   test("nothing is said for a subagent's, a skipped or a precomputed one, before the view is on, or under a MAWS", async () => {

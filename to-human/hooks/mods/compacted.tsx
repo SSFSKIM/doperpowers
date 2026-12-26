@@ -118,6 +118,13 @@ export function registerCompacted(on: On, isOn: () => boolean) {
     return next({ ...e, message: { ...e.message, content: [{ type: 'text', text: short }] } })
   })
 
+  // Another conversation in this one's place: the line was the old one's.
+  on('classic.SessionStart', { source: /^(?:clear|resume|fork)$/ }, (_, e, next) => {
+    last = undefined
+    owed = undefined
+    return next(e)
+  })
+
   on('session.append', { door: /^(?:prompt|delivery|response|command|tool-result|tool-message)$/ }, async (_, e, next) => {
     if (e.agentId === undefined) {
       await owed?.()

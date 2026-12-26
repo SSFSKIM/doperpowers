@@ -93,7 +93,7 @@ describe('MAWS native to-human', () => {
     }
     expect(calls).toEqual([])
     // Every hook but the view's five, the run tracker's five, the inbox's
-    // seven and the compaction line's three draws or answers the view's
+    // seven and the compaction line's four draws or answers the view's
     // command, so every one is gated. These
     // draw nothing: the view's learn whether a mark was sent, where each row
     // stands in the transcript (a subagent's relayed message from its call),
@@ -109,7 +109,7 @@ describe('MAWS native to-human', () => {
       'session.start', 'classic.SessionStart', 'session.append', 'tool.call', 'turn.complete',
       'session.start', 'session.append', 'tool.call', 'turn.complete', 'classic.SessionStart',
       'session.start', 'classic.SessionStart', 'tool.call', 'prompt.submit', 'ui.key', 'ui.key', 'ui.key',
-      'session.compact', 'session.append', 'session.append',
+      'session.compact', 'session.append', 'classic.SessionStart', 'session.append',
     ])
     expect(envReads).toEqual(['MAWS_NATIVE_TO_HUMAN'])
   })

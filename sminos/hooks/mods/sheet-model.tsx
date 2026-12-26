@@ -2086,8 +2086,20 @@ export type RowFacts = {
 /** The receipt's text of an answer: one line, its first 200 characters at most. */
 const receiptText = (text: string) => [...text.replace(/\s+/g, ' ').trim()].slice(0, 200).join('')
 
-/** The question's own words in a settled line that has no header to name it: this much of its sentence. */
-const UNHEADED_MAX = 60
+/** The question's own words in a settled line that has no header to name it: this many cells of its sentence, so the receipt after it stays in view. */
+const UNHEADED_CELLS = 36
+
+/** The start of a text that fits in `cells` of the terminal, `…` past it; East Asian characters and emoji take two. */
+function cutToCells(text: string, cells: number): string {
+  let used = 0
+  let kept = ''
+  for (const char of text) {
+    used += /[\u1100-\u115f\u2e80-\ua4cf\ua960-\ua97f\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u.test(char) ? 2 : 1
+    if (used > cells) return `${kept.trimEnd()}…`
+    kept += char
+  }
+  return text
+}
 
 const counted = (n: number) => `${n} ${n === 1 ? 'question' : 'questions'}`
 /** The questions a call revised or withdrew, by id while few enough to read. */
@@ -2096,16 +2108,16 @@ const named = (ids: readonly string[]) => (ids.length <= 3 ? ids.join(', ') : co
 /**
  * What a call's row is headed by (§8.3): what it did, as its result says it
  * (`Asked 2 questions, withdrew q4 Deploy`, a withdrawn question by its header
- * where the view still has it), or what it is doing, from its input, while it
- * runs (`Asking 1 question…`). `Question sheet` where neither says: a call
- * refused, cut, or that changed nothing.
+ * where the view still has it), or what it set out to do, from its input, while
+ * it runs (`Asking 1 question…`) and where it was refused or cut (`Withdrawing
+ * q4 · interrupted`). `Question sheet` where that says nothing.
  */
-export function rowHead(input: unknown, outcome: Parsed | 'running' | undefined, facts?: RowFacts): string {
+export function rowHead(input: unknown, outcome: Parsed | 'running' | 'failed' | 'interrupted', facts?: RowFacts): string {
   const said = (parts: [string, string][]) => {
     const text = parts.map(([verb, what], i) => `${i === 0 ? verb : verb.toLowerCase()} ${what}`).join(', ')
     return text === '' ? 'Question sheet' : text
   }
-  if (outcome === 'running') {
+  if (typeof outcome === 'string') {
     const { ask, withdraw } = isRecord(input) ? input : {}
     const entries: unknown[] = Array.isArray(ask) ? ask : []
     const revised = entries.flatMap((entry) => (isRecord(entry) && typeof entry.id === 'string' ? [entry.id] : []))
@@ -2115,9 +2127,9 @@ export function rowHead(input: unknown, outcome: Parsed | 'running' | undefined,
       ...(revised.length > 0 ? [['Revising', named(revised)] as [string, string]] : []),
       ...(withdrawn.length > 0 ? [['Withdrawing', named(withdrawn.map(String))] as [string, string]] : []),
     ])
-    return terminalText(`${head}…`)
+    return terminalText(`${head}${{ running: '…', failed: ' · not done', interrupted: ' · interrupted' }[outcome]}`)
   }
-  if (outcome?.form !== 'sentences') return 'Question sheet'
+  if (outcome.form !== 'sentences') return 'Question sheet'
   const withdrawn = outcome.withdrew.map((id) => [id, facts?.view?.closed[id]?.header].filter((part) => part !== undefined).join(' '))
   const head = said([
     ...(outcome.added.length > 0 ? [['Asked', counted(outcome.added.length)] as [string, string]] : []),
@@ -2174,7 +2186,7 @@ export function rowLines(input: SheetInput, parsed: Parsed, facts: RowFacts): st
   const lines = placed.map(({ id, entry, revision }) => {
     const sentence = entry === undefined ? '' : questionSentence(entry.question)
     const open = [entry?.header === undefined ? id : `${id} ${entry.header}`, ...(entry === undefined ? [] : [sentence])].join(' — ')
-    const name = entry === undefined ? id : `${id} ${entry.header ?? cut(sentence, UNHEADED_MAX)}`
+    const name = entry === undefined ? id : `${id} ${entry.header ?? cutToCells(sentence, UNHEADED_CELLS)}`
     const view = facts.view
     const isOpen = view?.open.find((q) => q.id === id)
     const closed = view?.closed[id]

@@ -1992,9 +1992,11 @@ export function registerAsk(on: On) {
     const ask = asks.find((candidate) => candidate.id === e.props.tool_use_id)
     const row = askRow(e.props, ask, !undelivered.has(e.props.tool_use_id))
     if (row.kind === 'engine') {
-      // Refused or cut, or an open ask this process does not know; ctrl+o shows the engine's whole row.
+      // Refused or cut, or an open ask this process does not know; ctrl+o shows the engine's whole row. Of a call in the
+      // sheet's form, only the questions this tool took were asked.
+      const taken = converted === undefined ? input : { questions: converted.questions.map((q) => ({ header: q.header, question: said(q.question) })) }
       const head = isErrored ? 'Claude could not ask' : e.props.isInterrupted === true ? "Claude's questions, interrupted" : 'Claude asked'
-      return e.props.isExpanded === true ? next(e) : questionRow($, e, { state: rowStateOf(e.props), head, lines: askedLines(input) })
+      return e.props.isExpanded === true ? next(e) : questionRow($, e, { state: rowStateOf(e.props), head, lines: askedLines(taken) })
     }
     const { Box, Text, Button } = $.ui.resolve(e)
     if (row.kind === 'none') {

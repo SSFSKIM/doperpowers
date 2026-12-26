@@ -171,6 +171,9 @@ describe("today's tool serves, the call is in the sheet's form", () => {
     for (const named of ['entry 1, it has no options', 'entry 3, it is asked twice', 'entry 4, it has 5 options', 'entry 9, a call asks at most 4 questions here', 'the HTML preview of "A" (entry 2)', 'q3 and q4 stand as they were']) {
       expect(result).toContain(named)
     }
+    // Its row in a process that does not know the ask (a resume's): the questions it asked, none it refused.
+    const drawn = linesOf(await h.render('ToolUse', row({ ask: [{ question: 'In words?' }, { question: 'One?', options: two }], withdraw: ['q4'] }, result, 'toolu_unknown')))
+    expect(drawn).toEqual(['⏺ ', 'Claude asked', '  ⎿  ', 'Question — One?'])
   })
 
   test('a call that only revises or withdraws, or whose questions all cannot be asked, asks nothing and says so', async () => {

@@ -1106,9 +1106,10 @@ describe("the terminal's drawing (M5, §8.3)", () => {
     })
 
     test('a settled question with no header is named by the start of its line, cut', async () => {
-      const long = { ask: [{ question: `Should ${'the migration '.repeat(8)}run today?` }] }
-      const [line] = rowLines(long, parseResult('Added q8.')!, { delivered: new Map([['q8', { how: 'dismissed' }]]) as never })
-      expect(line).toBe(`q8 ${`Should ${'the migration '.repeat(8)}`.slice(0, 60)}… · Dismissed`)
+      const line = (question: string) => rowLines({ ask: [{ question }] }, parseResult('Added q8.')!, { delivered: new Map([['q8', { how: 'dismissed' }]]) as never })[0]
+      expect(line(`Should ${'the migration '.repeat(8)}run today?`)).toBe('q8 Should the migration the migration t… · Dismissed')
+      // By the cells it takes, so a receipt after wide text stays in view as well.
+      expect(line(`${'가'.repeat(30)}?`)).toBe(`q8 ${'가'.repeat(18)}… · Dismissed`)
     })
 
     test('a partly refused call names its entries: each id to its own entry', async () => {
@@ -1132,13 +1133,14 @@ describe("the terminal's drawing (M5, §8.3)", () => {
         ['Nothing done.', 'Question sheet'],
         ['Outcome not known yet.', 'Question sheet'],
       ]
-      for (const [result, head] of heads) expect(rowHead(input, parseResult(result))).toBe(head)
+      for (const [result, head] of heads) expect(rowHead(input, parseResult(result)!)).toBe(head)
       expect(rowHead(input, 'running')).toBe('Asking 2 questions, revising q3, withdrawing q2…')
       expect(rowHead({ withdraw: ['q9'] }, 'running')).toBe('Withdrawing q9…')
+      expect(rowHead({ withdraw: ['q9'] }, 'interrupted')).toBe('Withdrawing q9 · interrupted')
+      expect(rowHead(undefined, 'failed')).toBe('Question sheet · not done')
       // An input the schema refuses is still a row.
       for (const odd of [{ ask: 'x' }, { ask: [null] }, undefined]) {
         expect(rowHead(odd, 'running')).toBe(odd !== undefined && Array.isArray(odd.ask) ? 'Asking 1 question…' : 'Question sheet…')
-        expect(rowHead(odd, undefined)).toBe('Question sheet')
         expect(askedLines(odd)).toEqual([])
       }
       expect(askedLines(input)).toEqual(['Auth method — Which auth method should it use?', 'q3 Ship — Ship the migration today?', 'What should the empty state say?'])

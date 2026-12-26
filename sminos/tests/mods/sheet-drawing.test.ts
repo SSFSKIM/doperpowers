@@ -186,9 +186,8 @@ describe("a call's row (§8.3, I11)", () => {
     const h = await startedWith({})
     const asked = ['  ⎿  ', 'Auth method — Which auth method should it use?', 'What should the empty state say?']
     expect(linesOf(await h.render('ToolUse', row({ isRunning: true, output: undefined })))).toEqual(['⏺ ', 'Asking 2 questions…', ...asked])
-    for (const over of [{ isErrored: true, output: 'InputValidationError: …' }, { isInterrupted: true, output: undefined }]) {
-      expect(linesOf(await h.render('ToolUse', row(over)))).toEqual(['⏺ ', 'Question sheet', ...asked])
-    }
+    expect(linesOf(await h.render('ToolUse', row({ isErrored: true, output: 'InputValidationError: …' })))).toEqual(['⏺ ', 'Asking 2 questions · not done', ...asked])
+    expect(linesOf(await h.render('ToolUse', row({ isInterrupted: true, output: undefined })))).toEqual(['⏺ ', 'Asking 2 questions · interrupted', ...asked])
     expect(linesOf(await h.render('ToolUse', row({ input: { withdraw: ['q4'] }, isRunning: true, output: undefined })))).toEqual(['⏺ ', 'Withdrawing q4…'])
   })
 
