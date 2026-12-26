@@ -1697,9 +1697,13 @@ class Link:
             ago = time.time() - self.received if self.received is not None else 0.0
             kept = self.leaving.frame({p["id"] for p in frame["projects"] if isinstance(p, dict)
                                        and isinstance(p.get("id"), str)}, frame.get("complete"), ago)
+        moves = sminos.home_module().hub_takes_moved
+        took = moves()
         if not keep_org(frame, self.cred):
             log("an org frame without its projects and machines: passed by")
             return
+        if not took and moves():
+            self.want.projects |= {m["project"] for _, m in sminos.home_module().untaken()}   # their `moved` waited
         locations = frame_locations(frame)
         if locations is not None:
             # Acknowledged once what the frame reset is kept too: now, or at the scan whose write keeps it

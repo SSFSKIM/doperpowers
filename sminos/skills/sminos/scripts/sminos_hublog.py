@@ -1374,6 +1374,8 @@ class HubLog:
                 continue
             voids = voided.get(writer, ())
             for e in sorted(self.events_past(path, self.sent.get(writer, 0)), key=lambda e: e["seq"]):
+                if e["kind"] == "moved" and not sminos.home_module().hub_takes_moved():
+                    break   # an older endpoint or hub would store it and move nothing: it goes once they say they do
                 if e["seq"] in voids:
                     e = self.void_of(e)
                     if e is None:

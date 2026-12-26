@@ -370,6 +370,16 @@ def _listed(d):
 # ------------------------------------------------------------------ the check
 
 
+def hub_takes_moved():
+    """Whether a `moved` may go up now: the endpoint's last welcome listed it, and its org frame said the hub does."""
+    if not S.audience_module().advertised("moved"):
+        return False
+    try:
+        return S.json_at(S.org_path()).get("hub_takes_moved") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def _capable(lasting=False):
     """[why] this machine's side cannot take a session's `moved`: its endpoint or, behind it, the hub is older. A link
     that is down now is no reason where only a `lasting` one counts."""
@@ -777,6 +787,11 @@ def install(session, op):
         for r in b["files"]:
             dst = os.path.join(S.root(), r)
             _place(os.path.join(bundle_dir(op), "files", r), dst)
+            if r == "session-records/%s.json" % session:
+                with open(dst, encoding="utf-8") as f:
+                    rec = json.load(f)
+                S.write_json(dst, S.records_module().spawner_moved(rec, str(b["machine"].get("name") or "")),
+                             durable=True)
             if r in ("%s.json" % b["thread"], "threads/%s.json" % b["thread"]):
                 _rebind(dst)
         carried = False
@@ -842,9 +857,18 @@ def arrived(session, op, mail=True):
         for r in ("session-records/%s.json" % session, "threads/%s.json" % m.get("thread"),
                   "%s.json" % m.get("thread")):
             _touch(os.path.join(S.root(), r))
+        _children(session)
         _tell(m)
         late = [p.name for p in map(S.known_project, m.get("frontier") or ()) if p is not None and behind(p, session)]
         return {"state": "here", "home": m["home"], "joined": bool(joined), "behind": late}
+
+
+def _children(session):
+    """What it started and what lives here still publishes the machine it lives on now."""
+    try:
+        S.records_module().spawner_went(session)
+    except (S.LockBusy, OSError) as e:
+        S.daemon_log("move: what %s started here says still that it lives where it did: %s" % (session[:8], e))
 
 
 def _touch(path):
@@ -1010,6 +1034,7 @@ def transfer(session, op):
             m = _mark(session, {**m, "moved": _moves(project, session, m, m["home"], again=True)})
         _aside(_records(session, m.get("thread")) + _here_only(session, m.get("thread")), op, "aside")
         _forget_arrivals(session)
+        _children(session)
         try:
             S.sibling_module("sminos_tasks").asker_moved(session, m.get("thread"))
         except Exception as e:  # noqa: BLE001 — the board's: it is said, and no part of the move
@@ -1097,6 +1122,18 @@ def left_for(session):
     except marker.Unreadable:
         return None
     return m if m.get("state") == "away" else None
+
+
+def machine_of(session):
+    """Where a session lives that was moved to this machine or from it: "" for here, the other machine's name; None
+    for one no move of touched this machine, or whose marker does not read."""
+    try:
+        m = marker.read(str(session or ""))
+    except marker.Unreadable:
+        return None
+    if not m or m["state"] == "moving" and not m["home"]:
+        return None
+    return _where(m) if m["state"] in ("away", "gated") else ""
 
 
 PASSED = "passed_on"   # a log event's field: {"key", "at"} of the reply it carries to the machine its session moved to

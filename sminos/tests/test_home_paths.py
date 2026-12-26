@@ -3,6 +3,8 @@
 channels, subagents, the hub's verdict on its move, the uplink, the check. The rig is home_rig.py's."""
 import os.path, runpy  # noqa: E401
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -288,6 +290,26 @@ class Hub(Two):
         H.moved_seen(self.sid, OP)
         self.assertIn(w, drawn())
 
+    def test_a_moved_stays_here_until_the_endpoint_and_the_hub_say_they_take_one(self):
+        self.begin()
+        self.sync()
+        self.move()
+        self.at("ma")
+        hl = hublog.HubLog(self.p, {"key": None, "machine": "ma"})
+        hl.on_have({"t": "have", "project": self.p.id, "have": {}, "stream": "s"})
+
+        def drawn():
+            S.forget_caches()
+            hl.undraw()
+            return [e["kind"] for f, _ in hl.uploads() for e in f["events"] if e["writer"] == "ma/" + self.sid]
+        self.assertEqual(("moved" in drawn(), "joined" in drawn()), (False, True))
+        audience.keep_capabilities(["moved"])
+        os.makedirs(os.path.dirname(S.org_path()), exist_ok=True)
+        S.write_json(S.org_path(), {"hub_connected": True})
+        self.assertNotIn("moved", drawn())
+        S.write_json(S.org_path(), {"hub_takes_moved": True})
+        self.assertIn("moved", drawn())
+
 
 class Uplinked(Two):
     """The uplink of the machine a session left, before and after the hub took its move."""
@@ -366,6 +388,88 @@ class Uplinked(Two):
         state["withheld"] = {w: [seq]}
         S.write_json(path, state)
         self.assertEqual(kinds(True), [("mb", "joined"), ("mb", "moved")], "the hub kept it where it was")
+
+
+class Family(Two):
+    """Who started whom, once one of them lives on another machine: said with its machine, from either end."""
+
+    def setUp(self):
+        super().setUp()
+        self.begin()
+        self.other, self.other_proc = self.opened("beta", inbox=True)
+        for m in ("mb", "ma"):
+            with self.on(m):
+                for sid in (self.sid, self.other):   # the endpoint's word of each: the whole org may see it
+                    d = audience._held_for_write()
+                    d.setdefault("sessions", {})[sid] = {"owners": ["m1"], "members": None, "policyRev": 0}
+                    audience._write_audiences(d)
+
+    def started(self, child, spawner):
+        path = records.record_path(child)
+        with open(path) as f:
+            rec = json.load(f)
+        S.write_json(path, {**rec, "source": "launch", "basis": "launch",
+                            "origin": {"kind": "sminos-spawn", "spawnerSession": spawner}})
+        self.reconcile()
+
+    def edge(self, child, org=True):
+        S.forget_caches()
+        row = next(S.member_json(m, self.p, private=not org) for m in S.view_of(self.p).members if m.session == child)
+        return (row["origin"] or {}).get("spawnerSession"), row["by_machine"]
+
+    def test_a_child_that_stays_names_the_machine_its_parent_lives_on_now(self):
+        self.started(self.other, self.sid)
+        self.assertEqual(self.edge(self.other), (self.sid, None))
+        self.sync()
+        self.move()
+        self.at("ma")
+        self.tick()
+        self.assertEqual((self.edge(self.other), self.edge(self.other, org=False)), ((self.sid, "mb"),) * 2)
+        last = [e for e in self.own(self.other) if e["kind"] == "joined"][-1]
+        self.assertEqual((last["origin"]["spawnerSession"], last["by_machine"]), (self.sid, "mb"), "and publishes it")
+        self.sync()
+        self.sync()
+        self.at("mb")
+        self.assertEqual(self.edge(self.other), (self.sid, "mb"))
+        self.move("op-2", "mb", "ma")
+        self.at("ma")
+        self.tick()
+        self.assertEqual(self.edge(self.other), (self.sid, None), "back beside it, as it was")
+
+    def test_a_child_that_moved_names_the_machine_its_parent_stayed_on(self):
+        self.started(self.sid, self.other)
+        self.sync()
+        self.move()
+        self.sync()
+        self.at("mb")
+        self.assertEqual(self.edge(self.sid), (self.other, "ma"))
+        joined = [e for e in self.own(self.sid) if e["writer"].startswith("mb/")][0]
+        self.assertEqual((joined["origin"]["spawnerSession"], joined["by_machine"]), (self.other, "ma"))
+        self.move("op-2", "mb", "ma")
+        self.at("ma")
+        self.assertEqual(self.edge(self.sid), (self.other, None))
+        self.assertEqual(records.read(self.sid)["origin"]["spawnerSession"], self.other)
+
+    def test_every_listing_of_the_machine_it_left_shows_it_once_and_not_as_its_own(self):
+        self.sync()
+        self.move()
+        self.sync()
+        self.sync()
+        with self.on("mb"):
+            for more in ((), ("ended",)):
+                if more:
+                    S.lifecycle(self.p, self.sid, "retired", reason="ended")
+                    self.sync()
+                self.at("ma")
+                for argv in ([], ["--all"], ["--stopped"], ["--org"], ["--org", "--all"]):
+                    S.forget_caches()
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                        S.main(["list", "--project", self.p.id, "--json", *argv])
+                    rows = [(r["machine"], r["local"]) for r in json.loads(out.getvalue())
+                            if r["session"] == self.sid]
+                    self.assertIn(rows, ([("mb", False)], [] if more else None), (argv, more))
+                self.at("mb")
 
 
 class Board(Two):
