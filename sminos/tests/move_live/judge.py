@@ -13,7 +13,7 @@ rightly ended by the limit.
     copies      no two processes held the session at once, or only one of them did anything (commands, model steps)
     standstill  the longest time in which no loop did anything, and each loop's own
     steps       model steps a loop, calls answered as not run, compactions
-    cache       what the first request after `--at` read from the cache, loop by loop
+    cache       whether each loop's first request on the new machine begins as its last on the old one, and what it read from the cache
     history     the conversation at A, kept, is byte for byte the beginning of the one at B, for every loop
     trees       the run's worktrees are equal at both ends
     views       what `sminos list` of all three machines says of where the session lives
@@ -283,29 +283,45 @@ class Case:
             facts[name] = {"steps": x["steps"], "answered not run": again, "compactions": x["compactions"]}
         return [], facts
 
+    def moved(self):
+        """The journals of this session's committed moves, the first one first."""
+        got = [r for p in glob.glob(os.path.join(C.LIVE, "out", self.d["run"] + "-move*", "*", "s/moves/*.json"))
+               for r in [C.read(p) or {}] if r.get("session") == self.d["session"] and r.get("side") == "source"
+               and "committed" in (r.get("at") or {})]
+        return sorted({r["op"]: r for r in got}.values(), key=lambda r: r["at"]["stopped"])
+
     def cache(self):
-        if not self.at:
-            return ["no --at given"], {}
-        facts, why = {}, []
+        """What a loop's first request on the new machine read of what its last one on the old machine had cached. The
+        cache is an account's, and each machine's route may be another account's; what is the move's own is that the
+        request begins with the old one, row by row, as the engine's record of its requests has them."""
+        facts, why, moves = {}, [], self.moved()
         for name, loop in self.names.items():
-            seen, before, after = set(), None, None
+            steps, sent, held = {}, [], {}
             for r in self.rows.get(loop, []):
                 m = r.get("message") or {}
-                if r.get("type") != "assistant" or not r.get("requestId") or m.get("id") in seen:
+                if r.get("type") == "assistant" and r.get("requestId") and m.get("id") not in steps:
+                    steps[m.get("id")] = (epoch(r["timestamp"]), m.get("usage") or {})
+                if r.get("type") == "api-request":
+                    held[r["id"]] = (held.get(r.get("base")) or [])[:r.get("keep") or 0] + (r.get("tail") or [])
+                    sent.append((epoch(r["timestamp"]), r.get("shapeHash"), held[r["id"]]))
+            for i, r in enumerate(moves):
+                cut, until = r["at"]["stopped"], moves[i + 1]["at"]["stopped"] if i + 1 < len(moves) else 1e12
+                after = next((u for t, u in steps.values() if cut < t <= until), None)
+                before = [u for t, u in steps.values() if t <= cut][-1:]
+                if not after or not before:
                     continue
-                seen.add(m.get("id"))
-                u = m.get("usage") or {}
-                u = {k: u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")}
-                if epoch(r["timestamp"]) <= self.at:
-                    before = u
-                elif after is None:
-                    after = u
-            if after and before:
-                whole = sum(before.values())
-                facts[name] = {"prompt before": whole, "read after": after["cache_read_input_tokens"],
-                               "written after": after["cache_creation_input_tokens"]}
-                if after["cache_read_input_tokens"] < 0.5 * whole:
-                    why.append("%s read %d of %d tokens from the cache" % (name, after["cache_read_input_tokens"], whole))
+                f = {"prompt before": sum(before[0].get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens",
+                                                                          "cache_creation_input_tokens")),
+                     "read after": after.get("cache_read_input_tokens"), "written after": after.get("cache_creation_input_tokens")}
+                old, new = [x for x in sent if x[0] <= cut][-1:], [x for x in sent if cut < x[0] <= until][:1]
+                if old and new:
+                    same = next((n for n, (p, q) in enumerate(zip(old[0][2], new[0][2])) if p != q), min(len(old[0][2]), len(new[0][2])))
+                    f["begins as the last one did"] = "%d of %d messages%s" % (
+                        same, len(old[0][2]), "" if old[0][1] == new[0][1] else ", with other tools or another system prompt")
+                    if same < len(old[0][2]) or old[0][1] != new[0][1]:
+                        why.append("%s's first request on %s does not begin with its last one on %s" % (
+                            name, r["peer"]["machine"], r["self"]["machine"]))
+                facts[name + (" (%d)" % (i + 1) if i else "")] = f
         return why, facts
 
     def history(self):
@@ -358,7 +374,7 @@ class Case:
         facts["the answer read"] = len(got)
         if len(got) != 1:
             why.append("main read the answer to its question %d times" % len(got))
-        task = {n: sum(1 for _, _, t in self.read_by(x) if "Rig task" in t and "Seen by the person." in t
+        task = {n: sum(1 for _, _, t in self.read_by(x) if "a task you assigned" in t and "Seen by the person." in t
                        and "<agent-message from" not in t)     # not a report that quotes it
                 for n, x in self.names.items()}
         facts["the task's answer read by"] = {n: c for n, c in task.items() if c}

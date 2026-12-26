@@ -54,7 +54,7 @@ mover needs no switch to be tested: git, rsync and `ssh` go the way they go for 
 | A7, live part | `--fault cut-ssh:<state>:<seconds>`, `disk:<state>:<seconds>`, `cut-log`, `fault:<point>:<kill\|pause=45>` (sminos_move_journal's points) with any of them |
 | A8 | `run.py mixed --writers --do move --to b,a,b --scale 2`, `run.py trees --do move --to b,a`; `refusals.py` for the worktree changed meanwhile |
 | A9, A10 | `run.py plain --scale 8 --do move --keep &`, once it moved `left.py <run>`; `judge.py <run> --only views` |
-| A11 | the `cache` judge of any moved run |
+| A11 | the `cache` judge of any moved run; `--to b,a,b` shows a machine finding again what it had cached itself |
 
 `run.py … --do none` is the measure of a session left alone, `--do restart` of one the engine itself stopped and started:
 the judges are content with the first and not with the second, which is how they are known to see anything.
@@ -65,6 +65,8 @@ the judges are content with the first and not with the second, which is how they
   contract (X1), MAWS's views and the app are not shown here.
 - What a copy that was taken away again had asked a model is gone with its conversation; its commands are still in
   its machine's `acts/`.
+- A prompt cache is an account's. Where each machine's route ends at another account (a gateway of its own, say), the first
+  request after a move reads nothing and writes the whole prompt, however equal the requests are.
 - One person's machines, one organisation, no guards of other plugins: only sminos is installed.
 - An agent that is written to after its end runs again and reports again, in any session. The writers are therefore
   stopped before the agents' scripts end (`--write-for`).
