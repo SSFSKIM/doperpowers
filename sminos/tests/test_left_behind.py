@@ -315,7 +315,7 @@ class Link(Moved):
     def test_one_at_work_in_the_old_session_is_not_linked(self):
         a = self.working(1)
         self.move()
-        self.live(sid=self.old)                     # its process is still up, with no conversation since the move
+        self.live(sid=self.old, started=(self.at - 5000) * 1000)     # its process is still up, with no conversation since the move
         self.assertEqual(self.link(a)[0], True)
         os.unlink(self.file(self.new, a))
         with open(self.file(self.old, a), "a") as f:   # it wrote on after the move
@@ -325,6 +325,12 @@ class Link(Moved):
         self.assertIn(self.old[:8], why)
         self.assertEqual(self.notice(), "")
         self.assertFalse(os.path.lexists(self.file(self.new, a)))
+
+    def test_one_the_original_opened_again_may_run_before_it_has_a_turn_is_not_linked(self):
+        a = self.working(1)
+        self.move()
+        self.live(sid=self.old, started=(self.at + 10) * 1000)
+        self.assertFalse(self.link(a)[0])
 
     def test_one_the_reopened_original_may_run_is_not_linked_until_it_rests(self):
         a = self.working(1)
@@ -355,7 +361,7 @@ class Link(Moved):
     def test_nothing_is_linked_while_a_sessions_record_cannot_be_read(self):
         a = self.working(1)
         self.move()
-        torn = os.path.join(os.environ["HOME"], ".claude", "sessions", "999999.json")
+        torn = self.peer_path(os.getpid())
         os.makedirs(os.path.dirname(torn), exist_ok=True)
         with open(torn, "w") as f:
             f.write('{"pid": 1, "sess')
@@ -363,8 +369,10 @@ class Link(Moved):
         self.assertFalse(linked)
         self.assertIn("send the message again", why)
         self.assertIn(a, self.notice(), "it is still told of")
-        os.unlink(torn)
-        self.assertTrue(self.link(a)[0])
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        os.rename(torn, self.peer_path(gone.pid))
+        self.assertTrue(self.link(a)[0], "a dead process's record is no session's")
 
     def test_two_sessions_moved_from_one_never_both_keep_a_link(self):
         a, twin = self.agent(1, [Rows.call(self.at - 90, "t1", "Bash"), Rows.prompt(self.at - 1, "[Request interrupted by user]")]), \

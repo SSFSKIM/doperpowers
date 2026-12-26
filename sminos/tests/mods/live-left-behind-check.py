@@ -111,6 +111,7 @@ class LeftBehind(LB.Live):
 
     def tell(self, sid, text):
         """A prompt through the session's bridge, as a desk's; one in the terminal is typed (`prompt`)."""
+        wait_for("the bridge's endpoint", 60, lambda: sid in self.bridges())
         LB.request(os.path.join(self.smh, "bridge", sid + ".sock"), "POST", "/command?wait=8000", {
             "op": "deliver", "key": {"writer": "hub/live", "seq": int(time.time() * 1000)}, "text": text}, timeout=15)
 

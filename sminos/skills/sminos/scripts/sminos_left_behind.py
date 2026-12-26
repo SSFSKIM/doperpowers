@@ -304,10 +304,11 @@ UNREAD = "?"
 
 def busy(session, source, agent):
     """The id of another running session where the subagent whose transcript is `source` may be at work, or "";
-    UNREAD where a session's record could not be read, so that it may be one. A session whose conversation left it
-    runs none, unless it wrote the transcript since."""
+    UNREAD where the record of a live process could not be read, so that it may be one. A process whose conversation
+    left it runs none, unless it wrote the transcript since; one that opened the session again after the move may."""
     with S.fresh_records():
-        unread = S._PEERS_UNREAD       # the read just made's: a record being replaced, mostly
+        # The read just made's: a record being replaced, mostly. Its name is its process's id.
+        unread = [n for n in S._PEERS_UNREAD if not n[:-len(".json")].isdigit() or S.pid_alive(int(n[:-len(".json")]))]
         for rec in S.peer_records():
             sid = rec.get("sessionId")
             if not isinstance(sid, str) or sid == session or not S.UUID_RE.fullmatch(sid) or not S.peer_running(rec):
@@ -319,7 +320,7 @@ def busy(session, source, agent):
             last = _last_row(source)
             to = S.continued_in(sid)
             move = _move(transcript, to) if to else None
-            if move and (last is None or last[0].get("sessionId") != sid or last[2] <= move[0] + MOVE_SECONDS):
+            if move and _since(rec) <= move[0] and (last is None or last[0].get("sessionId") != sid or last[2] <= move[0] + MOVE_SECONDS):
                 continue
             claimed = os.path.islink(entry) and time.time() - os.lstat(entry).st_mtime < CLAIM_SECONDS
             if not claimed and (_finished(_meta(_folder(transcript), agent) or {})
@@ -374,7 +375,8 @@ def link(session, agent):
         for path in (here, details) if made else (here,):
             os.unlink(path)
     if other == UNREAD:
-        return False, "whether another running session has it at work could not be read just now: send the message again"
+        return False, "whether another running session has it at work could not be read just now: send the message " \
+                      "again (`sminos list` names the engine's record it cannot read, should that last)"
     return False, "its transcript is in session %s, which is running and may have it at work" % other[:8]
 
 
@@ -416,11 +418,16 @@ def notice_text(what, end, folder, lost):
                "\n".join(lines), "It is not" if n == 1 else "None of them is"))
 
 
+def _since(rec):
+    """When the process of an engine record took its session up; never, for a record that does not say."""
+    at = rec.get("sessionSince") or rec.get("startedAt")
+    return at / 1000 if isinstance(at, (int, float)) else float("inf")
+
+
 def _taken_up(session):
     """When the one process that runs the session took it up; None where none is recorded, or another runs it too."""
     recs = [r for r in S.peer_records() if r.get("sessionId") == session and S.peer_running(r)]
-    at = (recs[0].get("sessionSince") or recs[0].get("startedAt")) if len(recs) == 1 else None
-    return at / 1000 if isinstance(at, (int, float)) else None
+    return _since(recs[0]) if len(recs) == 1 and _since(recs[0]) < float("inf") else None
 
 
 def notice(payload):
