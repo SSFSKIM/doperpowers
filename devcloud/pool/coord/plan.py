@@ -133,6 +133,8 @@ class _Place:
     stretch: float
 
     def reason(self, d, now):
+        if not self.block:
+            return _reason(self.host.name, "starting", "it is starting up", until=self.start)
         kind, span = self.block
         holders = span.holders(kind, self.gpu, d)
         what = {"gpu-memory": "GPU memory", "gpu": "GPU time", "alone": "exclusive use"}.get(kind, kind)
@@ -184,8 +186,18 @@ class _Calendar:
         self.name, self.machine, self.now = m.name, m, now
         self.guard = None
         self.failure = None
-        if m.awaiting_copy:
+        if m.away:
+            self.failure = ("off", m.away[0])
+        elif m.awaiting_copy and m.ready is None:
             self.failure = ("recover", "waiting for a backup that includes this machine")
+        elif m.ready is not None:
+            f = m.facts
+            self.now = now = max(now + 1, m.ready)      # never at once: only a report shows that it is up
+            self.outside = 0
+            self.projects, self.pinned, self.busy = {w["project"] for w in m.workspaces}, {w["id"]: w for w in m.workspaces}, {}
+            self.idle = {k: w for k, w in self.pinned.items() if k not in reserved | m.reserved}
+            self.spans = [_Span(now, f["cores"], f["gb"] - f["reserve_gb"], {g["index"]: (1, g["gb"], 0) for g in f["gpus"]})]
+            return
         elif not _heard(m, now) or not m.facts:
             self.failure = ("unreachable", "no recent report")
         elif m.state != "open" or not m.now.get("open"):
@@ -326,7 +338,7 @@ def _candidates(q, d, calendars, by_name, now):
     if not possible:
         return [], reason
     for item in j.inputs:
-        if not _heard(by_name.get(item["machine"]), now):
+        if item["machine"] and not _heard(by_name.get(item["machine"]), now):        # None: the coordinator has it
             return [], _reason(item["machine"], "input", "cannot reach output of", [item["job"]])
     candidates = []
     for m in possible:

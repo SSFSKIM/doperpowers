@@ -36,7 +36,7 @@ until when" is one command. The primitive built is general: any repository's job
 - [x] (2026-12-27) Phase 0, U4: a pod without root waits for a later phase.
 - [x] (2026-12-27) Phase 1 built (coordinator, planner, runner, client), one review at high with its fixes.
 - [x] (2026-12-27) The coordinator has its machine; its record is copied to an always-on Mac every minute.
-- [ ] Phase 1: first release.
+- [x] (2026-12-27) Phase 1: first release (devcloud 0.21.1).
 - [ ] Phase 2: growth, shrinking, reruns, cost, `report`.
 - [ ] Phase 3: all of Palladion's machines, exclusive and timed runs.
 - [ ] Phase 4: the mini and the other projects.

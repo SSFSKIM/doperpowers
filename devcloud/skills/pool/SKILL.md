@@ -31,6 +31,9 @@ machine, there is none for you to use; run the work as you did before.
 - **State true figures.** The end of each run says what the job used. Too high
   makes it wait longer; memory is a limit, and a job over it is ended. Without
   figures it takes what the same job (`--name`, else the command) used before.
+- **Machines come when work waits** and go when they are idle, so a wait that
+  says a machine is starting needs nothing from you. If a machine is taken away
+  under a job, the job runs again by itself; `--once` is for one that must not.
 - **Waiting is explained** by `devcloud top` and `ps`. A session can't move
   another aside, and asking one to isn't needed: for a real deadline,
   `devcloud first 2h --why "<what>"` puts your project's jobs ahead for that
@@ -42,4 +45,6 @@ machine, there is none for you to use; run the work as you did before.
 
 By hand: `devcloud machines` lists the machines you may use and
 `devcloud ssh <name>` opens one, for looking and small things. Heavy work by
-hand takes room the queue can't see, so send it through `run`.
+hand takes room the queue can't see, so send it through `run`. A machine that
+is off is started with `devcloud up <name>`; it stays up while you are connected.
+`devcloud report` says what the machines cost and what was wasted.

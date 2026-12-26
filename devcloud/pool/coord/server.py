@@ -1,27 +1,37 @@
 """The HTTP edge. A held request sleeps on the store's condition, never in a transaction."""
 
+import functools
 import http.server
+import io
 import json
+import os
+import pathlib
 import re
 import shutil
 import socket
+import tarfile
+import threading
 import time
 import traceback
 import urllib.parse
 
 from .. import wire
+from .report import report
 from .store import encode, fail
+
+ROOM_GB = 5     # stays free on the coordinator's disk, whatever outputs it is given
 
 
 class Server(http.server.ThreadingHTTPServer):
     request_queue_size = 128
 
-    def __init__(self, address, store):
+    def __init__(self, address, store, clouds=None):
         if ":" in address[0]:
             self.address_family = socket.AF_INET6
         super().__init__(address, Handler)
-        self.store = store
+        self.store, self.clouds = store, clouds
         self.next_tick = time.monotonic() + wire.REPORT_S
+        self.room, self.promised = threading.Lock(), 0       # for outputs on their way here
 
     def service_actions(self):
         if time.monotonic() >= self.next_tick:
@@ -30,6 +40,16 @@ class Server(http.server.ThreadingHTTPServer):
                 self.store.tick()
             except Exception:
                 traceback.print_exc()
+
+
+@functools.cache
+def runner_app():
+    """The runner's package, as a new machine fetches it."""
+    out, home = io.BytesIO(), pathlib.Path(__file__).resolve().parents[1]
+    with tarfile.open(fileobj=out, mode="w:gz") as tar:
+        for path in [home / "__init__.py", home / "wire.py", *sorted((home / "runner").rglob("*.py"))]:
+            tar.add(path, f"pool/{path.relative_to(home)}")
+    return out.getvalue()
 
 
 def seconds(value):
@@ -92,6 +112,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         target = urllib.parse.urlsplit(self.path)
         path = target.path
         get = self.command == "GET"
+        if get and path.startswith("/out/"):
+            return self.kept(urllib.parse.unquote(path.removeprefix("/out/")))
         role = "runner" if path.startswith("/v1/runner/") else "client"
         try:
             size = number(self.headers.get("Content-Length", 0))
@@ -110,16 +132,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 self.close_connection = True
             raise
+        query = dict(urllib.parse.parse_qsl(target.query))
+        if path == "/v1/runner/output" and not get:
+            return self.keep(name, query, size, token)
         data = self.rfile.read(size)
         if len(data) != size:
             self.close_connection = True
             fail(400, "length", "Request body incomplete.")
-        query = dict(urllib.parse.parse_qsl(target.query))
         if get:
             if path == "/v1/top":
                 return 200, store.top(), {}
             if path == "/v1/backup":
                 return self.backup()
+            if path == "/v1/runner/app":
+                return 200, runner_app(), {}
+            if path == "/v1/report":
+                return 200, report(store, float(query["from"]), float(query["to"])), {}
             if path == "/v1/machines":
                 return 200, store.machines(), {}
             if path == "/v1/jobs":
@@ -141,12 +169,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.wait(name, body, token)
             if path == "/v1/runner/source":
                 return 200, store.source(name, body["project"], body["commit"], body["have"], token), {}
+            if path == "/v1/runner/trouble":
+                return 200, store.trouble(name, body["text"], token) or {}, {}
+            if path == "/v1/profile":
+                return 200, self.server.clouds.set(body), {}
+            if match := re.fullmatch(r"/v1/kinds/([^/]+)/up", path):
+                return 200, store.by_hand("kind", match[1], body), {}
+            if match := re.fullmatch(r"/v1/machines/([^/]+)/(up|down)", path):
+                return 200, store.by_hand(match[2], match[1], body), {}
             if match := re.fullmatch(r"/v1/jobs/([0-9]+)/(cancel|ticket)", path):
                 job = number(match[1])
                 if match[2] == "cancel":
                     return 200, store.cancel(job), {}
                 ticket = store.ticket(job, body["path"])
-                return (200, ticket, {}) if ticket else (202, {"code": "keeping"}, {})
+                if isinstance(ticket, dict):
+                    return 200, ticket, {}
+                return 202, {"code": "keeping" if not ticket else "starting", "why": ticket}, {}
             if match := re.fullmatch(r"/v1/machines(?:/([^/]+))?", path):
                 return 200, store.machine(body, match[1]), {}
             if path == "/v1/backup":
@@ -156,6 +194,58 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/v1/first":
                 return 200, store.first(body), {}
         fail(404, "not-known", "No such request.")
+
+    def keep(self, machine, query, size, token):
+        """An output of a machine that is about to go, onto this disk."""
+        store = self.server.store
+        target = store.kept_path(number(query["job"]), number(query["attempt"]), query["path"])
+        aside = target.with_name(target.name + ".part")
+        until, tar, mode = float(query["until"]), int(query["tar"]), int(query["mode"], 8)
+        server = self.server
+        with server.room:
+            if shutil.disk_usage(store.kept).free - server.promised - size < ROOM_GB * 1e9:
+                self.close_connection = True
+                fail(507, "no-room", "The coordinator has no room for it.")
+            server.promised += size         # counted twice while its bytes arrive, which errs on the safe side
+        try:
+            target.parent.mkdir(exist_ok=True)
+            with aside.open("wb") as f:
+                left = size
+                while left and (piece := self.rfile.read(min(left, 1 << 20))):
+                    f.write(piece)
+                    left -= len(piece)
+                if left:
+                    self.close_connection = True
+                    fail(400, "length", "Request body incomplete.")
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(aside, target)
+        except OSError:
+            self.close_connection = True
+            raise
+        finally:
+            aside.unlink(missing_ok=True)
+            with server.room:
+                server.promised -= size
+        wire.sync_dir(target.parent)
+        store.keep(machine, number(query["job"]), number(query["attempt"]), query["path"], until, size, f"{mode:o}", tar, token)
+        return 200, {}, {}
+
+    def kept(self, output):
+        row, path = self.server.store.kept_output(output, self.headers.get("X-Ticket", ""))
+        try:
+            with open(path, "rb") as source:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-tar" if row["tar"] else "application/octet-stream")
+                self.send_header("Content-Length", str(os.fstat(source.fileno()).st_size))
+                if not row["tar"]:
+                    self.send_header("X-Mode", row["mode"])
+                self.end_headers()
+                shutil.copyfileobj(source, self.wfile)
+        except FileNotFoundError:
+            fail(410, "gone", "It is not kept any more.")
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True
 
     def backup(self):
         try:
@@ -187,7 +277,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         previous = None
         with store.changed:
             while True:
-                view, data = store.log(job, start)
+                view, data, after, total = store.log(job, start)
                 state = view["state"]
                 news = state, view["reason"], view["machine"]
                 left = deadline - time.monotonic()
@@ -196,11 +286,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     break
                 previous = news
                 store.changed.wait(left)
-        headers = {"X-Next": start + len(data), "X-State": state}
+        headers = {"X-Next": after, "X-State": state}
         if view["reason"]:
             headers["X-Reason"] = encode(view["reason"])
         if view["machine"]:
             headers["X-Machine"] = view["machine"]
         if state in wire.FINAL:
-            headers["X-End"] = encode(view["end"])
+            headers["X-End"] = encode(view["end"] and dict(view["end"], log_bytes=total))
         return 200, data, headers

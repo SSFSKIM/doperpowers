@@ -21,6 +21,7 @@ import traceback
 
 from .. import wire
 from . import gpu, hold, launch, machine, outputs, procs, record, supervise
+from .leave import Leaving
 from .workspace import (Refused, Repos, Stopped, Workspaces, below, bring, held_open, job_environment, login_environment,
                         pool_toml, preparation)
 
@@ -52,6 +53,7 @@ class Attempt:
         self.outputs, self.not_kept, self.kept_at = [], {}, threading.Lock()
         self.gpu_use, self.gpu_gb, self.gpu_peak = 0.0, 0.0, 0.0
         self.acked, self.acked_at = False, 0.0       # by the present generation of the coordinator, and when
+        self.sent = record.read(at / "sent.json")    # {"generation", "paths"}: outputs that this coordinator has a copy of
         self.version, self.told = 1, 0
         self.shipper = None
         refused = record.read(at / "refused.json")
@@ -116,11 +118,12 @@ class Runner:
         self.systemd = self.config.get("systemd") is not False and launch.has_systemd()
         self.repos, self.spaces = Repos(self.base / "repos"), Workspaces(self.base / "ws")
         self.wanting(record.read(self.store / "wants.json") or {"reserved": [], "keep": []})     # as last heard
-        self.facts = {**machine.facts(self.base, self.config.get("reserve_gb")), "serve": None}
+        self.facts = {**machine.facts(self.base, self.config.get("reserve_gb")), "serve": None, "leaves": True}
         self.load, self.crowd = machine.Load(), machine.Crowd() if procs.LINUX else None
         self.cards, self.cards_why, self.owners = [], "", {}
         self.now = {"open": True, "why": "", "busy_cores": 0.0, "people": 0}
         self.attempts = {}
+        self.leaving = Leaving(self)
 
     # --- the store ---------------------------------------------------------------
 
@@ -204,6 +207,7 @@ class Runner:
                     a.acked = False          # by the coordinator there is now
                     if a.state == "preparing" and self.stale(a.grant, generation):
                         self.refuse(a, self.stale(a.grant, generation))
+                self.leaving.anew()
                 self.generation, self.seen, self.full = generation, -1, True       # last: what failed above is done again
                 self.news.set()
             return True
@@ -217,6 +221,7 @@ class Runner:
             if wants != self.wants:
                 record.replace(self.store / "wants.json", wants)
                 self.wanting(wants)
+        self.leaving.hear(answer.get("leave"))
         for grant in answer.get("grants", []):
             self.take(grant)
         for job, attempt in answer.get("stop", []):
@@ -327,6 +332,8 @@ class Runner:
     def prepare(self, a):
         if self.stale(a.grant):
             raise Refused(self.stale(a.grant))
+        if going := self.leaving.refusal():
+            raise Refused(going)
         if not record.withdraw(a.at):       # a supervisor that a runner before this one had started was still on its way
             return
         with self.lock:
@@ -660,8 +667,7 @@ class Runner:
         if not data:
             return None
         try:
-            return wire.call(self.config["coordinator"], self.config["token"], "POST",
-                             f"/v1/runner/log?job={a.job}&attempt={a.attempt}&at={at}", data, timeout=60)["at"]
+            return self.call(f"/v1/runner/log?job={a.job}&attempt={a.attempt}&at={at}", data, timeout=60)["at"]
         except wire.WireError as error:
             if error.code == "gap" and error.body.get("at", at) != at:
                 return error.body["at"]
@@ -711,6 +717,16 @@ class Runner:
         if self.due.empty():
             self.news.set()
 
+    def call(self, path, body, timeout):
+        """Asks the coordinator. Whatever it answers, there is one."""
+        try:
+            answer = wire.call(self.config["coordinator"], self.config["token"], "POST", path, body, timeout=timeout)
+        except wire.WireError:
+            self.leaving.heard_at = time.monotonic()
+            raise
+        self.leaving.heard_at = time.monotonic()
+        return answer
+
     # --- reporting ------------------------------------------------------------------------------
 
     def report(self, full):
@@ -732,7 +748,7 @@ class Runner:
                     "now": {**self.now, "pool_cores": round(pool_cores, 2), "free_gb": round(machine.free_gb(), 1),
                             "disk_free_gb": round(machine.disk_free(self.base), 1),
                             "disk_wanted_gb": round(machine.disk_wanted(self.base), 1), "gpus": cards},
-                    "workspaces": self.spaces.listing(), "attempts": entries}, told
+                    "workspaces": self.spaces.listing(), "attempts": entries, "leaving": self.leaving.answer}, told
 
     def reporting(self):
         pause, down = 0.2, False
@@ -743,7 +759,7 @@ class Runner:
                 full, generation, strangers = self.full, self.generation, self.strangers
                 body, told = self.report(full)
             try:
-                answer = wire.call(self.config["coordinator"], self.config["token"], "POST", "/v1/runner/report", body, timeout=20)
+                answer = self.call("/v1/runner/report", body, timeout=20)
             except (wire.Unreachable, wire.WireError) as error:
                 if not down:
                     say(f"reporting: {error}")
@@ -784,8 +800,8 @@ class Runner:
         pause = 0.2
         while True:
             try:
-                answer = wire.call(self.config["coordinator"], self.config["token"], "POST", "/v1/runner/wait",
-                                   {"incarnation": self.incarnation, "seen": self.seen, "wait": wire.WAIT_S}, timeout=wire.WAIT_S + 15)
+                answer = self.call("/v1/runner/wait", {"incarnation": self.incarnation, "seen": self.seen, "wait": wire.WAIT_S},
+                                   timeout=wire.WAIT_S + 15)
                 self.heard(answer)
                 if answer["generation"] == self.generation:
                     self.seen = answer["n"]
@@ -1131,8 +1147,10 @@ class Runner:
             self.always(self.watching_cards)
             if not gpu.follow_faults(self.fault):
                 say(gpu.BLIND)
-        for work in (self.measuring, self.reporting, self.housekeeping, *[self.replaying] * REPLAYS):
+        for work in (self.measuring, self.reporting, self.housekeeping, *[self.replaying] * REPLAYS, self.leaving.attend):
             self.always(work)
+        if self.config.get("self_stop"):
+            self.always(self.leaving.alone)
         if self.config.get("claim"):
             self.always(self.claim)
         self.news.set()

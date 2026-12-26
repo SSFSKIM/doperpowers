@@ -10,6 +10,7 @@ from .link import refusal, unreachable
 from .run import OVER, Follow, account, follow, outcome, say, standing, why
 
 WIDTH = 60          # of a command in a list
+POWER = {"starting": "starting", "leaving": "going", "stopping": "going", "deleting": "going", "off": "off"}
 COPY_LATE_S = 600    # copied every minute, a record older than this elsewhere has stopped being copied
 
 
@@ -95,9 +96,12 @@ def _whole(job):
 def _machine(machine, now):
     """One machine's row: size and load, in use of all there is."""
     facts, at = machine.get("facts") or {}, machine.get("now") or {}
+    power, state = machine.get("power") or {}, machine.get("state") or "open"
+    if power.get("is", "on") != "on":
+        state = POWER.get(power["is"], power["is"]) + f" since {clock(power['since'], now)}"
+        return (machine["name"], state, *([f"{number(facts.get('cores'))} cores", f"{number(round(facts.get('gb') or 0))} GB"] if facts else ["", ""]), "", "")
     if not facts:
         return (machine["name"], "never reported", "", "", "", "")
-    state = machine.get("state") or "open"
     if not machine.get("reachable", True):
         state = f"not heard for {span(now - machine['heard'])}" if machine.get("heard") else "not heard"
     elif state == "open" and at.get("open") is False:
@@ -131,6 +135,12 @@ def top(link, args):
         here = [(str(job["id"]), _state(job), _took(job, now), _uses(job), _what(job), job.get("by") or "")
                 for job in active if job.get("machine") == machine["name"] and job["state"] != "queued"]
         print(table(here, "  "), end="")
+    for change in pool.get("changes") or []:
+        if change["state"] == "open" and change["what"] in ("create", "start") and (change["why"] or change["error"]):
+            print(f"{change['machine']} starts {change['why']}" + (f"; so far: {short(change['error'], 200)}" if change["error"] else ""))
+    for kind in pool.get("kinds") or []:
+        if kind.get("paused_until"):
+            print(f"no more {kind['name']} until {clock(kind['paused_until'], now)}: {short(kind.get('error') or 'it failed', 200)}")
     waits = [job for job in active if job["state"] == "queued"]
     print(f"waiting: {len(waits) or 'nothing'}")
     for job in waits:

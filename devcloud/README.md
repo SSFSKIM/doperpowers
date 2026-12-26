@@ -28,8 +28,7 @@ devcloud top        # what runs, what waits, for what and until about when
 `devcloud run --help` has the flags, and the `pool` skill tells a session when
 and how to use it. Design:
 `docs/doperpowers/specs/2026-12-27-devcloud-pool-design.md`; what the three
-programs promise each other: `…-devcloud-pool-protocol.md` beside it. Machines
-are added by hand so far: the pool creates, starts and stops none.
+programs promise each other: `…-devcloud-pool-protocol.md` beside it.
 
 **Three programs**, standard-library Python: the *coordinator* on a small
 always-on Linux machine holds the queue and its record; a *runner* on each
@@ -70,11 +69,34 @@ an older queue to hold while the machine is in the pool; `claim`, commands that
 tell people who work there by hand (`{"take", "every_s", "release"}`); `rule`, a command
 whose exit status says whether a job may start now.
 
+**Machines that come and go.** The pool starts a machine when work that
+somebody waits for would end sooner by it, switches it off after 15 idle
+minutes and deletes it after an unused day. Which it may make stands in
+`pool.toml` in your private profile's `devcloud/` directory: accounts (Google
+Cloud, Hetzner), the Secret Manager names of their keys, and kinds of machines
+with the projects each is for. There is no limit on money; a kind's `most` and
+the cloud's quotas are the ceilings. The form is in the protocol document,
+under "Phase 2".
+
+```sh
+devcloud pool profile                        # give it to the coordinator, again after each change
+devcloud pool sweep --install                # on the Mac with the copies: deletes a machine that no record knows
+devcloud up --kind <kind> | <machine>        # one before work asks for it
+devcloud down <machine> [--delete]           # one that nothing uses, now
+devcloud report --since 7d                   # what it cost, for whom, and what was wasted
+```
+
+A machine you added yourself is switched only if you say where it is and what
+the pool may do: `devcloud add … --cloud <account>:<zone>/<name> --may start,stop`.
+Give the coordinator keys that can do no more than this. On Google Cloud that is a
+service account whose role is bound to instances and disks named `dcp-*`; a
+Hetzner key reaches its whole project, so use a project for the pool alone.
+
 **When the coordinator's machine is lost**, put the newest copy
 (`~/.local/share/devcloud-pool-record/record.sqlite`) at
 `~/.local/share/devcloud-pool-coord/state/record.sqlite` on another one, run
-`devcloud pool coordinator` for it from each Mac, and `devcloud add` for each
-worker, which keeps its token. It starts nothing until every worker has
+`devcloud pool coordinator` for it from each Mac, `devcloud pool profile`, and `devcloud add` for each
+worker you added, which keeps its token. It starts nothing until every worker has
 reported what it ran. A worker that is gone too is declared so there, in
 `~/.local/share/devcloud-pool-coord/app`: `python3 -m pool.coord admin --dir
 ../state lost <name>`.

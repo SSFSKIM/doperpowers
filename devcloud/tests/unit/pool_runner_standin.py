@@ -3,7 +3,8 @@ Runner), with source states of its own making, and the fixture of the runner's t
 directory of its own, that can be killed.
 
 As a program it is a runner, or a supervisor, that kills itself at the n-th boundary of its work:
-`pool_runner_standin.py runner <n> <config>`, `… supervisor <n> <attempt's directory> [--detach]`."""
+`pool_runner_standin.py runner <n> <config>`, `… supervisor <n> <attempt's directory> [--detach]`; 0 is never. With PEOPLE in its
+environment, a file, the runner takes the number in it for that of the people connected, with REPORT_S it reports that often."""
 
 import contextlib
 import http.server
@@ -39,6 +40,8 @@ class Coordinator(http.server.ThreadingHTTPServer):
         self.grants, self.stops, self.keeps, self.reserved = {}, [], [], []
         self.reports, self.attempts, self.logs, self.facts, self.now, self.spaces = [], {}, {}, {}, {}, []
         self.source_waits, self.away = None, False
+        self.leave, self.said = None, []        # what `wait` carries, and every other thing the reports said to it
+        self.outputs, self.answers, self.sending, self.slowly = {}, [], 0, 0      # (job, path): (query, its bytes' file); how the next are answered
         self.states = {}           # (job, attempt): every state it was reported in, in order
         self.sources = []
         self.strangers = []        # entries that say only what an attempt no longer known there has not kept
@@ -92,6 +95,17 @@ class Coordinator(http.server.ThreadingHTTPServer):
         self.stops.append([job, attempt])
         self.change()
 
+    def ask(self, change, how="delete"):
+        """Asks the machine to go, and waits for what it says."""
+        self.leave = {"change": change, "how": how}
+        self.change()
+        return self.until(lambda: self.said and self.said[-1] and self.said[-1]["change"] == change and self.said[-1], "an answer")
+
+    def unask(self):
+        self.leave = None
+        self.change()
+        self.until(lambda: self.said and self.said[-1] is None, "the matter to be over")
+
     def until(self, what, name, seconds=30):
         end = time.monotonic() + seconds
         with self.changed:
@@ -138,6 +152,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         c = self.server
+        if self.path.startswith("/v1/runner/output?") and not c.away:
+            return self.output(c)
         data = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         if c.away:
             raise ConnectionError
@@ -152,6 +168,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             same = [x["seq"] for x in c.reports if x["incarnation"] == r["incarnation"]]
             if not same or r["seq"] > max(same):
                 c.reports.append(r)
+                if [r.get("leaving")] != c.said[-1:]:
+                    c.said.append(r.get("leaving"))
                 c.facts, c.now, c.spaces = r["facts"], r["now"], r["workspaces"]
                 for a in r["attempts"]:
                     key = (a["job"], a["attempt"])
@@ -179,7 +197,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
             others = {r["incarnation"] for r in c.reports} - {asked["incarnation"]}
             said = {"generation": c.generation, "n": c.n, "grants": [g for g in c.grants.values() if g["incarnation"] not in others], "stop": list(c.stops), "keep": list(c.keeps),
                     "reserved": list(c.reserved)}
+            if c.leave:
+                said["leave"] = c.leave
         self.answer(said)
+
+    def output(self, c):
+        """An answer that is not a success comes before the body is read, and the connection is closed."""
+        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query, strict_parsing=True, errors="surrogateescape"))
+        self.close_connection = True
+        status = c.answers.pop(0) if c.answers else 200
+        if self.headers["Authorization"] != f"Bearer {c.token}":
+            status = 401
+        if status != 200:
+            return status and self.answer({"error": "it does not fit" if status == 507 else "no", "code": "no-room" if status == 507 else "no"}, status)
+        left = int(self.headers["Content-Length"])
+        with tempfile.NamedTemporaryFile(dir=c.base, delete=False) as f:
+            while left and (data := self.rfile.read(min(left, 1 << 20))):
+                f.write(data)
+                left -= len(data)
+                c.sending = f.tell()
+                if c.slowly:
+                    time.sleep(c.slowly)
+        if not left:
+            with c.changed:
+                c.outputs.setdefault((int(query["job"]), query["path"]), []).append((query, pathlib.Path(f.name)))
+                c.changed.notify_all()
+            self.answer({})
 
     def source(self, c, data, _):
         asked = json.loads(data)
@@ -291,6 +334,10 @@ def dying(count):
 def main(what, count, *given):
     from pool.runner import launch, supervise
     around = dying(count)
+    wire.REPORT_S = float(os.environ.get("REPORT_S", wire.REPORT_S))
+    if os.environ.get("PEOPLE"):
+        from pool.runner import machine
+        machine.people = lambda: int(pathlib.Path(os.environ["PEOPLE"]).read_text())
     if what == "runner":
         from pool.runner import loop
         wire.write_durably, record.refuse, launch.start = map(around, (wire.write_durably, record.refuse, launch.start))
