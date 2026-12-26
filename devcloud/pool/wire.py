@@ -96,13 +96,14 @@ def write_durably(path, data):
     sync_dir(path.parent)
 
 
-def ticket(runner_token, output, expires):
-    """Leave to read one output (`<job>-<attempt>/<path>`) from its runner until `expires` (Unix seconds)."""
-    mark = hmac.new(runner_token.encode(), f"{expires}\n{output}".encode(), hashlib.sha256).hexdigest()
+def ticket(key, output, expires):
+    """Leave to read one output (`<job>-<attempt>/<path>`) from its runner until `expires` (Unix seconds).
+    `key` is the digest of that runner's token: the runner can make it, and it is what the record has."""
+    mark = hmac.new(key.encode(), f"{expires}\n{output}".encode(), hashlib.sha256).hexdigest()
     return f"{expires}.{mark}"
 
 
-def ticket_holds(runner_token, output, given, now):
+def ticket_holds(key, output, given, now):
     expires, _, _ = given.partition(".")
     return expires.isdigit() and int(expires) >= now and hmac.compare_digest(
-        ticket(runner_token, output, int(expires)), given)
+        ticket(key, output, int(expires)), given)

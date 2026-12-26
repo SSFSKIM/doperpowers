@@ -146,8 +146,8 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
 
 - An output is a copy (reflinked where the file system can) made when the job ends, or when a consumer first names it while the workspace
   is still as the job left it. Never a hard link: some tools rewrite files in place.
-- A runner serves `out/` on its tailnet address, read only, one output per ticket: `<attempt>/<path>`, an expiry, and an HMAC with the
-  runner's own token as key.
+- A runner serves `out/` on its tailnet address, read only, one output per ticket: `<attempt>/<path>`, an expiry, and an HMAC whose
+  key is the SHA-256 of the runner's token, which both sides have.
 - Ignored files stay in a workspace between jobs (build trees); tracked and untracked files become exactly the source state's.
 - Room is made when less than a tenth or 30 GB is free: outputs past retention first, then workspaces least recently used, never a busy
   or reserved one.
