@@ -5,7 +5,7 @@ import type {} from '../../../devcloud/types/devcloud'
 import { ASK_TOOL, PLUGIN, asyncAsks, observeAsks } from './ask'
 import { MANAGED_OFF_LINE, OFF_LINE, ON_LINE, isCuaEnabled, isLiveMarker, isManagedCua, seatOf, verdictOf } from './bridge-place'
 import type { Guard, Place, Seat, Verdict } from './bridge-place'
-import { EFFORTS, INTERRUPT_HOLD_MS, RESPAWN_FIRST_MS, RESPAWN_STEP_MS, WAKE_LINE, capped, isEffort, isLaneVerdict, isObserver, isUnbound, loopKey, message, parsed, state } from './bridge-state'
+import { EFFORTS, INTERRUPT_HOLD_MS, RESPAWN_FIRST_MS, RESPAWN_STEP_MS, MayHaveRun, UNCONFIRMED, WAKE_LINE, capped, effect, isEffort, isLaneVerdict, isObserver, isUnbound, loopKey, message, mintId, parsed, state } from './bridge-state'
 import type { Answer, Capabilities, Command, Decision, DeliveryKey, DeskRun, Hold, Override, Readback, Request, Steer, Stops, Streaming, Submission, Waiting, Wake } from './bridge-state'
 import { adoptKept, adoptSeed, emit, emitOwed, emitTaken, endStep, forgetLive, modeFields, poster, pump, releaseStepEnd, requeue, resyncEvents, stopChild } from './bridge-stream'
 import {
@@ -356,12 +356,6 @@ const SEAT = { plugin: 'sminos', key: 'bridgeSeat' } as const
 /** A launch as this module mints it: 16 random bytes, base64url. */
 const LAUNCH_RE = /^[A-Za-z0-9_-]{22}$/
 
-/** A new launch: 16 random bytes, base64url without padding. */
-function mintLaunch(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-}
-
 /**
  * This process's launch (O12 M7): the one a module before this one kept in
  * `$.state` (a reload), else a new one, kept for the next. A `--resume` is a
@@ -383,7 +377,7 @@ async function takeLaunch($: EngineInterface): Promise<void> {
   }
   // A process whose kept launch cannot be read is taken as one that ran before this module (O12 M4b).
   state.launchFrom = read !== undefined && read.kept === undefined ? 'new' : 'unread'
-  state.launch = mintLaunch()
+  state.launch = mintId()
   await $.state.set(LAUNCH, state.launch).catch((error: unknown) => $.ui.log(`bridge: the launch is not kept for a reload: ${message(error)}`, { to: 'debug' }))
 }
 /** The DX5 protocol the capabilities speak: 2 is the desk's control surface (capabilities, `read`, `command`). */
@@ -452,7 +446,7 @@ async function runCommand($: EngineInterface, command: Command) {
       answer = { ok: false, error: CATALOG_MOVED }
     }
   } catch (error) {
-    answer = { ok: false, error: message(error) }
+    answer = { ok: false, error: message(error), ...(error instanceof MayHaveRun && { code: UNCONFIRMED }) }
   }
   // A replaced child cannot take this answer. Never send its read id through
   // the successor's socket, even when the successor serves the same session.
@@ -471,7 +465,7 @@ function commandAnswer($: EngineInterface, command: Command): Answered | Promise
     case 'steer':
       return steer($, command.text)
     case 'interrupt':
-      return interrupt($, command.from)
+      return interrupt($, command.from, command.turn)
     case 'stop':
       return stopTask($, command.taskId, command.from)
     case 'model':
@@ -756,7 +750,7 @@ async function steer($: EngineInterface, text: unknown): Promise<Answer> {
   state.steers.push(pending)
   let stored: Awaited<ReturnType<EngineInterface['session']['append']>>
   try {
-    stored = await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: `${STEER_LINE}\n${text}` }] } })
+    stored = await effect($.session.append({ message: { type: 'user', content: [{ type: 'text', text: `${STEER_LINE}\n${text}` }] } }))
   } catch (error) {
     state.steers = state.steers.filter((s) => s !== pending)
     settleSteers($, pending.turnId)
@@ -915,9 +909,16 @@ function wakeForSteer($: EngineInterface, unread: readonly Steer[]) {
  * blocks settles it even once the stream pairs it no more (settleCaptured);
  * their text is read just before the cut-off row goes in, the latest moment,
  * so the chunks still on their way and the rows kept meanwhile are in.
+ *
+ * `turn`, when the client named one, is the turn it was shown: with another
+ * running, or none, nothing is aborted (`turn-ended`). Checked here, with no
+ * await before the abort, which the engine binds to the same id.
  */
-async function interrupt($: EngineInterface, from: unknown): Promise<Answer> {
+async function interrupt($: EngineInterface, from: unknown, turn: unknown): Promise<Answer> {
   const turnId = state.mainTurn
+  if (turn !== undefined && turn !== turnId) {
+    return { ok: false, error: `turn ${String(turn)} is not running: nothing was interrupted`, code: 'turn-ended' }
+  }
   if (turnId === undefined) {
     return { ok: true, result: { turnId: null, stopped: [], running: [] } }
   }
@@ -936,6 +937,7 @@ async function interrupt($: EngineInterface, from: unknown): Promise<Answer> {
   }
   const streamed = [...state.messages.values()].filter((m) => m.turnId === turnId && m.agentId === null)
   state.captured.add(streamed)
+  let isAborted = false
   try {
     try {
       await $.turn.abort({ turnId })
@@ -945,6 +947,7 @@ async function interrupt($: EngineInterface, from: unknown): Promise<Answer> {
       }
       throw error
     }
+    isAborted = true
     const stops: Stops = { stopped: [], running: [] }
     const bound = new Promise<undefined>((resolve) => void $.clock.after(INTERRUPT_WAIT_MS, () => resolve(undefined)))
     const texts = await Promise.all(ours.map((c) => Promise.race([c.done, bound])))
@@ -969,6 +972,8 @@ async function interrupt($: EngineInterface, from: unknown): Promise<Answer> {
     }
     await recordInterrupt($, from, stops, streamed)
     return { ok: true, result: { turnId, ...stops } }
+  } catch (error) {
+    throw isAborted ? new MayHaveRun(message(error)) : error
   } finally {
     state.captured.delete(streamed)
     recorded()
@@ -1333,7 +1338,7 @@ async function deliver($: EngineInterface, key: unknown, text: unknown): Promise
           refuseDelivery($, delivery, movedReason(), 'moved')
           return
         }
-        refuseDelivery($, delivery, message(error))
+        refuseDelivery($, delivery, message(error), isUnbound(error) ? undefined : UNCONFIRMED)
       })
     },
   )
@@ -1454,8 +1459,8 @@ function started(w: Waiting) {
   }
 }
 
-/** A delivery that could not enter: `refused`, after its `submitted`, with the engine's reason. */
-function refuseDelivery($: EngineInterface, delivery: DeliveryKey, reason: string, code?: 'moved') {
+/** A delivery that did not enter: `refused`, after its `submitted`, with the engine's reason; UNCONFIRMED when its row may be in all the same. */
+function refuseDelivery($: EngineInterface, delivery: DeliveryKey, reason: string, code?: 'moved' | typeof UNCONFIRMED) {
   const mark = delivery.project === undefined ? delivery.writer : `${delivery.project}/${delivery.writer}`
   $.ui.log(`bridge: the delivery ${mark}:${delivery.seq} did not enter: ${reason}`, { to: 'debug' })
   const successor = code === 'moved' ? state.moved?.successor : undefined
@@ -1506,7 +1511,7 @@ async function appendDelivery($: EngineInterface, delivery: DeliveryKey, text: s
       refuseDelivery($, delivery, movedReason(), 'moved')
       return
     }
-    refuseDelivery($, delivery, message(error))
+    refuseDelivery($, delivery, message(error), isUnbound(error) ? undefined : UNCONFIRMED)
     return
   }
   if (stored.deny !== undefined) {
@@ -1647,7 +1652,7 @@ async function awaitDecision($: EngineInterface, r: Request, signal: AbortSignal
     const socketPath = state.socket
     let res: HttpResponse | undefined
     if (socketPath !== undefined) {
-      res = await $.http.fetch(`http://bridge/requests/${encodeURIComponent(r.id)}/wait?ms=${hold}`, { socketPath }).catch(() => undefined)
+      res = await $.http.fetch(`http://bridge/requests/${encodeURIComponent(r.id)}/wait?ms=${hold}&appearance=${r.appearance}`, { socketPath }).catch(() => undefined)
     }
     if (res === undefined) {
       if (++retries > POLL_RETRIES) {
@@ -2677,7 +2682,7 @@ export function registerBridge(on: On) {
       state.log?.(`bridge: a ${e.tool_name} ${isQuestion ? 'question' : 'permission'} is left to the terminal: the bridge turned ${place === 'off' ? 'off' : 'off and on'} while the hooks beneath it ran`)
       return beneath
     }
-    const r: Request = {
+    const asked: Omit<Request, 'appearance'> = {
       id,
       tool: e.tool_name,
       input: input.value,
@@ -2695,14 +2700,13 @@ export function registerBridge(on: On) {
     }
     const suggestions = !isQuestion && claimed?.isSeen === true ? boundedSuggestions(e.permission_suggestions) : undefined
     if (suggestions !== undefined) {
-      r.suggestions = suggestions
+      asked.suggestions = suggestions
     }
     const outer = state.dialogCalls.get(id)
     if (outer !== undefined && outer !== id) {
-      r.toolUseId = outer
+      asked.toolUseId = outer
     }
-    raise(r)
-    const decision = await awaitDecision($, r, next.signal)
+    const decision = await awaitDecision($, raise(asked), next.signal)
     return decision === undefined ? beneath : { ...beneath, decision }
   }).catch((_, e, next) => next(e))
 

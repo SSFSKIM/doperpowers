@@ -35,6 +35,7 @@ import os
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -556,9 +557,8 @@ class ChecksOnRl10(unittest.TestCase):
 
     def ledger(self):
         try:
-            with open(os.path.join(os.environ["SMINOS_HOME"], "daemon", rpcs.LEDGER_FILE)) as f:
-                return json.load(f)
-        except OSError:
+            return rpcs.read_ledger(os.path.join(os.environ["SMINOS_HOME"], "daemon", rpcs.LEDGER_FILE))
+        except (OSError, ValueError):
             return {}
 
     # ------------------------------------------------ before the ledger
@@ -2157,11 +2157,11 @@ class ChecksOnRl10(unittest.TestCase):
         self.clock[0] += rpcs.RECONCILE_EVERY + 0.1
         self.assertEqual(results(r.due({self.pid}), nonce),
                          [{"state": "done", "result": {"session": sid, "alias": "web-prov"}}], "then found")
-        # An established failed launch is failed at once.
+        # One its launcher gave up on is answered at once: a job was started, and its session never named.
         nonce2 = codes.b64url(os.urandom(16))
         self.spawn_claim(nonce2, alias="web-err", status="error", pending_short="abcd1234")
         r = self.started()
-        self.assertEqual([o["error"]["code"] for o in results(r.due({self.pid}), nonce2)], ["failed"])
+        self.assertEqual([o["error"]["code"] for o in results(r.due({self.pid}), nonce2)], ["unconfirmed"])
 
     # ------------------------------------------------ what may have run, and what certainly did not
 
@@ -2191,10 +2191,11 @@ class ChecksOnRl10(unittest.TestCase):
 
     def test_q_a_steer_whose_answer_never_came_is_unconfirmed(self):
         self.mod.turn, self.mod.answer_steer = "t1", False
+        before = len(self.mod.rows)
         real = rpcs.control.post_command
         with mock.patch.object(rpcs.control, "post_command", lambda path, body: real(path, body, wait_ms=300)):
             self.refused(self.send("steer", {"session": self.bridged.sid, "text": "in, and unsaid"}), "unconfirmed")
-        self.assertEqual(len(self.mod.rows), len(self.mod.ops("steer")), "the row is in the conversation")
+        self.assertEqual(len(self.mod.rows), before + 1, "the row is in the conversation")
 
     def test_q_an_upload_keeps_its_files_only_once_the_bridge_may_hold_it(self):
         """Its first command only reads where the session works: a silence
@@ -2259,6 +2260,40 @@ class ChecksOnRl10(unittest.TestCase):
             with mock.patch.object(rpcs.subprocess, "run", run), self.assertRaises(rpcs.Refused) as r:
                 rpcs.spawn(args, new_op(), self.root, MEMBER)
             self.assertEqual(r.exception.outcome["error"]["code"], code, r.exception)
+        # The verb itself, its launcher refusing, then ending well with no job named.
+        bindir = tempfile.mkdtemp(dir=T)
+        for status, code in ((1, "failed"), (0, "unconfirmed")):
+            with open(os.path.join(bindir, "claude"), "w") as f:
+                f.write("#!/bin/sh\nexit %d\n" % status)
+            os.chmod(f.name, 0o755)
+            with mock.patch.dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"]):
+                self.refused(self.send("spawn", {"checkout": self.root, "brief": "b"}), code)
+
+    # ------------------------------------------------ the ledger's name
+
+    def test_s_the_ledger_has_a_name_told_only_once_it_is_on_disk(self):
+        """`not-received` proves an op never came only from the ledger that
+        would hold it: one made anew has another name, and one that cannot
+        be written has none to tell."""
+        path = os.path.join(os.environ["SMINOS_HOME"], "daemon", rpcs.LEDGER_FILE)
+        name = self.r.ledger.name
+        self.assertIsNotNone(codes.b64url_bytes(name, 16))
+        self.assertEqual(tsp.read(path) and json.loads(tsp.read(path))["ledger"], name)
+        self.claim("op-kept-across-0001", "model", None, self.clock[0])   # an older daemon's write: no name
+        again = self.started()
+        self.assertIsNotNone(again.ledger.name)
+        self.assertNotEqual(again.ledger.name, name, "what was lost between is not known")
+        self.assertIn("op-kept-across-0001", self.ledger(), "its entries stand")
+        self.assertEqual(self.started().ledger.name, again.ledger.name, "a restart keeps it")
+        os.unlink(path)
+        with mock.patch.object(sminos, "write_json", side_effect=OSError("disk full")):
+            made = self.started()
+            asked = made.query("op-never-came-00001")
+            self.assertEqual((asked["state"], "ledger" in made.named(asked)), ("not-received", False))
+        self.assertIsNone(rpcs.read_whole(path)[0])
+        told = made.named(made.query("op-never-came-00001"))["ledger"]
+        self.assertEqual(told, rpcs.read_whole(path)[0])
+        self.assertNotEqual(told, again.ledger.name)
 
     # ------------------------------------------------ bound to what was on screen
 

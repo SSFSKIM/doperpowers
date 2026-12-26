@@ -16,8 +16,10 @@ What goes up, each as its draft (the endpoint signs what it relays), the
 daemon saying only what its bridges reported, as they reported it:
 
 - DX4 `raised` `{request, session, tool, input, agentId?, truncated?,
-  deadline?, async?, toolUseId?}` (composite 6fa2252d, 43a27604): the
-  bridge's fields; `agentId` only for a subagent's request, `truncated` only
+  deadline?, async?, toolUseId?, appearance?}` (composite 6fa2252d,
+  43a27604): the bridge's fields; `appearance`, this raise's own id, which a
+  decision may name to be taken for it alone (a bridge that gives one checks
+  it); `agentId` only for a subagent's request, `truncated` only
   as true, `toolUseId` (the call an ask mod's dialog belongs to) only where
   it differs from `request`; a permission's input past RAISED_INPUT_MAX cut
   as the mod's resync cuts one (`shown_input`, #149), so no one raise, nor
@@ -88,6 +90,7 @@ OWED_FILE = "requests-owed.json"  # daemon/: the settlements not yet the hub's (
 RELAYED_KEPT = 200
 RELAYED_SESSIONS = 1000
 TOOL_USE_ID_MAX = 512      # the hub's bound on `raised.toolUseId` (DC3, MAWS 4b5d0a67)
+APPEARANCE_MAX = 128       # characters of a raise's own id (the bridge mod mints 22)
 SUGGESTIONS_MAX = 8        # the hub's bound on `raised.suggestions` (the desk control surface's MW3): this many,
 SUGGESTION_BYTES_MAX = 2048  # each at most this many bytes of canonical UTF-8 JSON, the bridge's bound too
 # A permission's input, as UTF-8 JSON, a raise carries whole: past it, each string is held to INPUT_CAP and the
@@ -200,6 +203,8 @@ def raised_draft(sid, e):
         d["toolUseId"] = call
     if within_bound(e.get("suggestions")):
         d["suggestions"] = e["suggestions"]
+    if isinstance(e.get("appearance"), str) and 0 < len(e["appearance"]) <= APPEARANCE_MAX:
+        d["appearance"] = e["appearance"]
     return d
 
 

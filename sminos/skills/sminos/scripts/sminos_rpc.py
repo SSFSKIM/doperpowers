@@ -34,11 +34,15 @@ order, and the first that fails is its answer, as DX6's error code:
    be read as a flag;
 7. for an answer or a decision, the digest (DX1's `{session, request, tool,
    input_sha256}`) against the request still pending in the session, as its
-   bridge reports it (`digest-mismatch`, `not-pending`), a scoped allow's
+   bridge reports it (`digest-mismatch`, `not-pending`), the raise named by
+   `appearance`, when the args carry one, the one pending now
+   (`digest-mismatch`; the child checks it again as it decides), a scoped allow's
    rule resolved from that request's own suggestions (`not-pending` when they
    changed, `bad-shape` for one it may not take), and the decision fitting
    that request by the bridge's own rule (`bad-shape`);
-8. the session's kind against §5's table (`unsupported`);
+8. the session's kind against §5's table (`unsupported`), and an interrupt
+   that names its turn against the bridge's `interrupt.turn` control: a mod
+   without it would pass the name over and abort whichever turn runs;
 9. for a stop-agent or a tell, the agent: one the session's subagent tree
    holds as running, by its id, else by the name of exactly one running
    agent (`unknown-agent`; `ambiguous-agent` for a shared name), as the
@@ -64,7 +68,10 @@ kept a day (KEPT_S), and an op's id expires an hour before that
 run again. Each keeps the RPC's `created` and the time its outcome was kept
 (`done_at`) beside its claim's `at`, so one RPC's click, claim and end read
 off its entry. An outcome whose write fails is held here, never sent, and
-written again until it is kept. An op left claimed (the uplink stopped
+written again until it is kept. The ledger has a name of its own (Ledger),
+told to the endpoint in the hello and with every `query` and `tombstone`
+answer: `not-received` means the op never came only from the ledger that
+would have claimed it, not from one made since. An op left claimed (the uplink stopped
 between the two writes) is reconciled from the action's own trace — a
 spawned seat carries the op on its record (`rpc_nonce`); a steer carries
 it to the bridge, whose child keeps the mod's answer under it (DX5's kept
@@ -81,6 +88,14 @@ op (`tombstone`), so a late copy is refused; claiming and tombstoning are one
 transition, under one lock with `flight`, so an op held by a worker or
 claimed is never tombstoned and a tombstoned one never runs. `sminos
 rpc-query` prints the ledger file's view of an op, without `flight`.
+
+What an outcome's code says of the act: `unconfirmed`, that it may have run
+and nobody here can say (a command or a decision its bridge took and did not
+answer, a spawn whose launch went unanswered, an execution that broke past its
+claim; MAWS shows it as unknown, never as a failure to try again), and
+`interrupted` the same of one the daemon stopped in; `peer.*` keep `unknown`
+for it. Every other code says the act did not happen. `turn-ended` is an
+interrupt that named its turn (`turn`) and found another running, or none.
 
 Execution (§5) goes through the session's bridge (DC2's DX5): steer,
 interrupt, model, compact, and a slash command (`command`, the desk
@@ -234,6 +249,11 @@ OP_HORIZON = KEPT_S - 3600   # an op whose opCreated is older is refused `expire
 LOOSE_S = 600             # a refusal kept out of the ledger waits this long for its project to open
 LANE_B = bridge.LANE_B    # a MAWS lane B session's refusal: its controller is MAWS (O12 M3)
 LAUNCH = bridge.LAUNCH    # a remote RPC sealed for another launch of its session (O12 M7)
+UNCONFIRMED = bridge.UNCONFIRMED   # it may have run, and nobody here can say
+TURN_ENDED = "turn-ended"          # an interrupt whose turn is not the one running: nothing was aborted
+INTERRUPT_TURN = "interrupt.turn"  # the bridge's control (capabilities): its mod checks an interrupt's `turn`
+ID_MAX = 128                       # a turn's id, a raise's `appearance`: characters
+LEDGER_NAME = "ledger"             # the ledger file's key for its own name, which no op is (OP_ID_RE: 16 or more)
 PROOF_ENV = sminos.DESK_PROOF_ENV   # a desk spawn's proof, handed to its verb (O12 M7)
 STEER_TRACE_S = 30        # a claimed steer's answer is looked for this long after its claim
 SPAWN_TRACE_S = 420       # a claimed spawn's seat: `claude --bg` may take 300 s, its uuid poll more
@@ -496,17 +516,25 @@ def ledger_view(entry, flying, op_created, now):
 # ------------------------------------------------------------- the ledger
 
 
-def read_ledger(path):
-    """The ledger file's entries ({} when there is none). Raises OSError or
-    ValueError when it exists and cannot be read."""
+def read_whole(path):
+    """(The ledger file's name, None for one an older daemon wrote or none;
+    its entries, {} when there is none.) Raises OSError or ValueError when it
+    exists and cannot be read."""
     try:
         with open(path) as f:
             d = json.load(f)
     except FileNotFoundError:
-        return {}
+        return None, {}
     if not isinstance(d, dict):
         raise ValueError("not an object")
-    return {n: e for n, e in d.items() if isinstance(e, dict)}
+    name = d.get(LEDGER_NAME)
+    return (name if codes.b64url_bytes(name, codes.NONCE_BYTES) is not None else None,
+            {n: e for n, e in d.items() if isinstance(e, dict)})
+
+
+def read_ledger(path):
+    """The ledger file's entries alone (read_whole)."""
+    return read_whole(path)[1]
 
 
 class Ledger:
@@ -526,10 +554,22 @@ class Ledger:
 
     A ledger that exists and cannot be read could hold claims and answered
     nonces: it is never replaced (`broken` says why), and `readable` tries it
-    again, so the RPCs wait for it rather than run a nonce twice."""
+    again, so the RPCs wait for it rather than run a nonce twice.
+
+    Its own name (LEDGER_NAME, 16 random bytes base64url, beside the entries)
+    is made and written with the file, so a file made anew, whose empty
+    entries say nothing of what an earlier one held, is another ledger to the
+    endpoint that asked the first. An older daemon passes it over and writes
+    the file without it: a later one names what it finds, having no proof
+    that nothing was lost between. `name` is None until it is on disk, and
+    for a ledger that cannot be read; every write is durable, since an op the
+    named ledger does not hold is told as one that never came."""
 
     def __init__(self, clock):
         self.clock = clock
+        self.name = None
+        self.minted = None   # a name made and not yet on disk: tried again, never another
+        self.said = None     # the name the connected endpoint was last told (sminos_uplink)
         self.path = os.path.join(sminos.root(), "daemon", LEDGER_FILE)
         self.lock = threading.Lock()
         self.broken = None
@@ -538,7 +578,7 @@ class Ledger:
 
     def load(self):
         try:
-            d = read_ledger(self.path)
+            name, d = read_whole(self.path)
         except (OSError, ValueError) as e:
             if self.broken is None:
                 log("the ledger %s cannot be read (%s): no RPC runs until it can" % (self.path, e))
@@ -547,13 +587,28 @@ class Ledger:
         if self.broken is not None:
             log("the ledger %s can be read again" % self.path)
         self.broken = None
-        self.entries = d
+        self.name, self.entries = name, d
+        self.christen()
+
+    def christen(self):
+        """The ledger named on disk if it has no name yet. The caller holds
+        the lock (or is __init__)."""
+        if self.name is None:
+            unsaid = self.minted is None
+            try:
+                self.save()
+            except OSError as e:
+                if unsaid:
+                    log("the ledger %s cannot be written (%s): it has no name to tell until it can" % (self.path, e))
 
     def readable(self):
-        """Whether the ledger is known: a broken one is read again first."""
+        """Whether the ledger is known: a broken one is read again first, and
+        one without a name given it."""
         with self.lock:
             if self.broken is not None:
                 self.load()
+            else:
+                self.christen()
             return self.broken is None
 
     def save(self):
@@ -566,8 +621,11 @@ class Ledger:
         self.entries = {n: e for n, e in before.items()
                         if isinstance(e.get("at"), (int, float)) and e["at"] >= cutoff}
         os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
-        has_peer = any(k.startswith("peer:") for k in self.entries) or any(k.startswith("peer:") for k in before)
-        sminos.write_json(self.path, self.entries, durable=has_peer)
+        name = self.name or self.minted
+        if name is None:
+            name = self.minted = codes.b64url(os.urandom(codes.NONCE_BYTES))
+        sminos.write_json(self.path, {LEDGER_NAME: name, **self.entries}, durable=True)
+        self.name = name
         for op in before.keys() - self.entries.keys():
             if before[op].get("rpc") in PEER_RPCS:
                 with contextlib.suppress(OSError):
@@ -760,11 +818,11 @@ class Rpcs:
     """The RPCs this machine was sent, and their results owed to the hub.
     Kept across streams by the uplink; `wake` is the current stream's."""
 
-    def __init__(self, machine, wake=lambda: None, clock=time.time):
+    def __init__(self, machine, wake=lambda: None, clock=time.time, ledger=None):
         self.machine = machine
         self.wake = wake
         self.clock = clock
-        self.ledger = Ledger(clock)
+        self.ledger = ledger if ledger is not None else Ledger(clock)
         self.sends = Sends(clock)  # each session's send seqs: reserved on receipt, posted in their order
         self.loose = {}           # (peer, nonce) → (project id, outcome, at, opId, peer): refusals the ledger does not keep
         self.flight = {}          # op → {nonce}: ops a worker holds, each with the latest nonce a copy of it came
@@ -1032,6 +1090,14 @@ class Rpcs:
         The caller holds the op lock."""
         return binding_of(entry) or binding_of(self.flight.get(op))
 
+    def named(self, answer):
+        """A device's `query` or `tombstone` answer with the ledger it was read
+        from or written in: none for one that could not be. A name, once
+        known, is the ledger's for this process's life, so it is still the
+        answer's."""
+        name = self.ledger.name
+        return answer if name is None or answer.get("state") == "unavailable" else {**answer, "ledger": name}
+
     def tombstone(self, op, op_created=None, peer=None):
         """RL4's `not-received` tombstone (`peer` scopes to `peer:<ref>:<opId>`)."""
         key = scope_op(op, peer)
@@ -1097,8 +1163,9 @@ class Rpcs:
                 outcome = act()
             except Refused as r:
                 outcome = r.outcome
-            except Exception as e:  # noqa: BLE001 — an execution that broke is a failure, said
-                outcome = failed("failed", "%s: %s" % (type(e).__name__, e))
+            except Exception as e:  # noqa: BLE001 — an execution that broke, which may have begun
+                outcome = failed("unknown" if rpc["rpc"] in PEER_RPCS else UNCONFIRMED,
+                                 "%s: %s (it may have run)" % (type(e).__name__, e))
             self.record(op, outcome)
             if outcome["state"] == "failed":
                 log("%s %s failed %s: %s" % (rpc["rpc"], op, outcome["error"]["code"], outcome["error"]["message"]))
@@ -1159,7 +1226,10 @@ class Rpcs:
             if "message" in args:
                 decision["message"] = args["message"]
         if name in ("answer", "decide"):
-            check_digest(path, sid, args["digest"], decision, args.get("scope") if name == "decide" else None)
+            check_digest(path, sid, args["digest"], decision, args.get("scope") if name == "decide" else None,
+                         args.get("appearance"))
+            if "appearance" in args:
+                decision["appearance"] = args["appearance"]
         if not facts["running"]:
             raise Refused("unsupported", "the session is not running: only Resume brings it back")
         if name == "send":
@@ -1168,7 +1238,11 @@ class Rpcs:
         if name == "steer":
             return lambda: steer(path, args["text"], op, launch)
         if name == "interrupt":
-            return lambda: interrupt(path, launch)
+            controls = (status.get("capabilities") or {}).get("controls") or {}
+            if "turn" in args and (controls.get(INTERRUPT_TURN) or {}).get("available") is not True:
+                raise Refused("unsupported", "the session's bridge does not hold an interrupt to its turn: this one "
+                                             "would stop whichever runs")
+            return lambda: interrupt(path, launch, args.get("turn"))
         if name == "model":
             return lambda: model(path, sid, args, self.lock_of(self.model_locks, sid), launch)
         if name == "compact":
@@ -1296,8 +1370,14 @@ class Rpcs:
         anything is written, so a restart answers from the child's kept
         answer, and its states follow on the stream as `op` (`ops`)."""
         args, op = rpc["args"], op_of(rpc)
-        # The read is fenced too: an upload sealed for another launch saves nothing.
-        out, _ = command(path, {"op": "read", "what": "status", **fence(launch)})
+        # The read is fenced too: an upload sealed for another launch saves nothing. A silence here is a plain
+        # failure: it asked where the session works, and nothing of the upload has begun.
+        try:
+            out, _ = command(path, {"op": "read", "what": "status", **fence(launch)})
+        except Refused as e:
+            if e.outcome["error"]["code"] == UNCONFIRMED:
+                raise Refused("failed", "the session did not say where it works: nothing was saved")
+            raise
         cwd = (out.get("result") or {}).get("cwd") if out.get("ok") else None
         if not (isinstance(cwd, str) and os.path.isabs(cwd)):
             raise Refused("failed", "the session did not say where it works: %s" % (out.get("error") or cwd))
@@ -1325,16 +1405,13 @@ class Rpcs:
         try:
             out, _ = command(path, {"op": "media", "upload": op, "root": root, "files": files, "rpc": op,
                                     **fence(launch)})
+            outcome = media_held(out, kept)
         except Refused as e:
-            # An observer's refusal, or the fence's, is as definite as any
-            # other: nothing holds the files. A silence is not (it may have
-            # run): they stay.
-            if e.outcome["error"]["code"] in (LANE_B, LAUNCH):
-                media.remove(root, names)
-            raise
-        outcome = media_held(out, kept)
+            outcome = e.outcome
         if outcome["state"] != "done":
-            media.remove(root, names)
+            # Refused, or never asked: nothing holds the files. One that may hold them keeps them.
+            if outcome["error"]["code"] != UNCONFIRMED:
+                media.remove(root, names)
             return outcome
         try:
             self.note(op, {"op_id": op})
@@ -1592,6 +1669,7 @@ class Rpcs:
         now = self.clock()
         self.next_reconcile = now + RECONCILE_EVERY
         self.claims_waiting = 0
+        self.ledger.readable()   # one that could not be read or named is tried again
         for op, outcome in list(self.unwritten.items()):
             try:
                 self.ledger.answer(op, outcome)
@@ -1881,6 +1959,10 @@ def is_agent(ref):
     return is_text(ref) and len(ref) <= AGENT_MAX and not CONTROL_RE.search(ref)
 
 
+def is_id(v):
+    return isinstance(v, str) and 0 < len(v) <= ID_MAX
+
+
 def is_digest(d):
     return isinstance(d, dict) and all(isinstance(d.get(k), str) and d[k] for k in
                                        ("session", "request", "tool", "input_sha256"))
@@ -1904,6 +1986,7 @@ def shape(name, args, member):
         need(isinstance(member, str) and codes.MEMBER_RE.fullmatch(member), "the member is a member's id")
         need(is_digest(args.get("digest")), "digest is {session, request, tool, input_sha256}")
         need(args["digest"]["session"] == args["session"], "the digest names another session")
+        need("appearance" not in args or is_id(args["appearance"]), "appearance is the id the request was raised with")
         if name == "answer":
             a = args.get("answers")
             need(isinstance(a, dict) and a and all(isinstance(k, str) and isinstance(v, str) for k, v in a.items()),
@@ -1920,6 +2003,8 @@ def shape(name, args, member):
                      "scope.sha256 is the lowercase hex SHA-256 of that suggestion's canonical JSON")
                 need(sc.get("destination") in SCOPE_DESTINATIONS,
                      "scope.destination is session or localSettings: the terminal changes any other settings")
+    elif name == "interrupt":
+        need("turn" not in args or is_id(args["turn"]), "turn is the id of the turn to stop")
     elif name == "model":
         m, e = args.get("model"), args.get("effort")
         need(m is not None or e is not None, "a model, an effort, or both")
@@ -2104,10 +2189,15 @@ def record_change(name, sid, args, proof):
     return done({"changed": out["changed"], "policyRev": audience.policy_of(out["record"])[2]})
 
 
-def check_digest(path, sid, digest, decision, scope=None):
+RAISED_AGAIN = "the request was raised again since it was shown"
+
+
+def check_digest(path, sid, digest, decision, scope=None, appearance=None):
     """Check 7: the request as the browser drew it is the one still
     pending in the session, as its bridge reports it, and the decision fits
-    it by the bridge's own rule (composite dd908dfa): an async question is
+    it by the bridge's own rule (composite dd908dfa). A request asked again is
+    the same call under the same id: `appearance`, when the browser names the
+    raise it drew, tells them apart. An async question is
     answered, never denied; a permission is allowed or denied, never
     answered; a question's allow carries answers keyed by its questions. A
     scoped allow's rule is resolved from that request (scoped_rule) into the
@@ -2137,6 +2227,8 @@ def check_digest(path, sid, digest, decision, scope=None):
     if (body.get("session"), body.get("request"), body.get("tool")) != (sid, rid, digest["tool"]) \
             or digest["input_sha256"] not in drawn:
         raise Refused("digest-mismatch", "the request pending is not the one shown")
+    if appearance is not None and body.get("appearance") != appearance:
+        raise Refused("digest-mismatch", RAISED_AGAIN)
     if scope is not None:
         if bridge.is_question(body):
             raise Refused("bad-shape", "decide: a question is answered; a scope goes with a permission's allow")
@@ -2189,29 +2281,38 @@ def fence(launch):
 
 def command(path, body):
     """A command on the session's bridge, waiting for the mod's answer:
-    ({ok, result?, error?}, the command's id). Refused `failed` when it did
-    not reach the mod, or reached it and no answer came; refused `lane-b`
+    ({ok, result?, error?}, the command's id). Refused `failed` when it
+    certainly did not reach the mod (no bridge listens, the child refused it
+    or has lost its mod), `unconfirmed` when it may have run (it went and no
+    answer came, or the mod's own call broke); refused `lane-b`
     when the bridge only observes (a MAWS lane B session, O12 M3); refused
     `launch` when the child runs another launch of the session than the one
     the command was sealed for (O12 M7), nothing posted to the mod."""
     try:
         r = control.post_command(path, body)
     except control.Unanswered as e:
-        raise Refused("failed", "the bridge took it and gave no answer (%s): it may have run" % e)
+        raise Refused(UNCONFIRMED, "the bridge took it and gave no answer (%s): it may have run" % e)
     if r is None:
         raise Refused("failed", "the session's bridge went away before the command reached it")
     status, out = r
     out = out if isinstance(out, dict) else {}
     if status == 504:
-        raise Refused("failed", "the session did not answer within %d s: it may still run it" % (
+        raise Refused(UNCONFIRMED, "the session did not answer within %d s: it may still run it" % (
             control.COMMAND_WAIT_MS // 1000))
     if status == 409 and out.get("code") == LAUNCH:
         raise Refused(LAUNCH, refusal(out))
-    if status != 200:
-        raise Refused("failed", "the bridge answered %d: %s" % (status, out.get("error")))
-    if out.get("ok") is False and out.get("code") == LANE_B:
-        raise Refused(LANE_B, refusal(out))
+    if status != 200 or not isinstance(out.get("ok"), bool):
+        raise Refused(broke(status), "the bridge answered %d: %s" % (status, out.get("error")))
+    if out["ok"] is False and out.get("code") in (LANE_B, UNCONFIRMED):
+        raise Refused(out["code"], refusal(out))
     return out, out.get("id")
+
+
+def broke(status):
+    """The code of a child's answer that is no outcome: `failed` when it says
+    the child gave the mod nothing (a request it refused, 4xx; a mod that is
+    gone, 503), else nobody knows."""
+    return "failed" if status == 503 or 400 <= status < 500 else UNCONFIRMED
 
 
 def refusal(out):
@@ -2232,7 +2333,7 @@ def steered(out):
     """A steer's outcome from the mod's answer to its command."""
     if out.get("ok"):
         return done({"row": (out.get("result") or {}).get("row")})
-    if out.get("code") == LANE_B:
+    if out.get("code") in (LANE_B, UNCONFIRMED):
         return refused_op(out)
     if IDLE in str(out.get("error") or ""):
         return failed("idle", "no turn is running to steer: send it instead")
@@ -2262,8 +2363,15 @@ def send(path, sid, text, op, seq, launch, turn):
     if e is not None and e.get("outcome") == "entered":
         return done({"entered": True, "uuid": e.get("uuid")})
     if e is not None:
-        return failed("refused-delivery", str(e.get("reason") or "the session did not take it"))
+        return delivery_refused(e)
     return delivery_answered(out, sid, seq)
+
+
+def delivery_refused(e):
+    """A send the session reported refused: it did not enter, unless the
+    mod's own call broke (`unconfirmed`), when its row may be in."""
+    return failed(UNCONFIRMED if e.get("code") == UNCONFIRMED else "refused-delivery",
+                  str(e.get("reason") or "the session did not take it"))
 
 
 def delivery_taken(out, seq):
@@ -2278,7 +2386,7 @@ def delivery_taken(out, seq):
         return failed("duplicate", "the session's bridge had already taken a delivery at or past %s:%d: this send "
                                    "did not enter" % (SEND_WRITER, seq))
     if r.get("submitted") is not True:
-        return failed("failed", "the session's bridge did not say it took the send")
+        return failed(UNCONFIRMED, "the session's bridge did not say it took the send")
     return None
 
 
@@ -2292,7 +2400,7 @@ def delivery_answered(out, sid, seq):
         return taken
     for r in bridge.load_kept(sid).get("refused") or []:
         if r["key"] == {"writer": SEND_WRITER, "seq": seq}:
-            return failed("refused-delivery", str(r.get("reason") or "the session did not take it"))
+            return delivery_refused(r)
     return done({"submitted": True})
 
 
@@ -2363,12 +2471,13 @@ class DeliveryStream:
 
 def refused_op(out):
     """An op the bridge refused, as the RPC's failure: an observer's refusal
-    is `lane-b`, as `command()` answers it live, so a kept answer read back
-    after a restart (`trace`, `reconcile`) reads the same (ticket 11b); any
-    other code is the message's first word, its reason after."""
+    is `lane-b`, and a call of its mod's that broke `unconfirmed`, as
+    `command()` answers them live, so a kept answer read back after a restart
+    (`trace`, `reconcile`) reads the same (ticket 11b); any other code is the
+    message's first word, its reason after."""
     code = out.get("code")
-    if code == LANE_B:
-        return failed(LANE_B, refusal(out))
+    if code in (LANE_B, UNCONFIRMED):
+        return failed(code, refusal(out))
     return failed("failed", "%s: %s" % (code, refusal(out)) if isinstance(code, str) and code else refusal(out))
 
 
@@ -2389,12 +2498,16 @@ def started(out):
     return refused_op(out)
 
 
-def interrupt(path, launch=None):
+def interrupt(path, launch=None, turn=None):
     """The interrupt as a bridge command saying it came from the desk, which
-    the record the mod leaves the model names."""
-    out, _ = command(path, {"op": "interrupt", "from": "desk", **fence(launch)})
+    the record the mod leaves the model names; `turn`, the turn the person
+    was shown, which the mod compares with its own directly before the abort
+    (`turn-ended`: nothing was aborted). Any other refusal is the engine's of
+    the abort itself: nothing was aborted either."""
+    out, _ = command(path, {"op": "interrupt", "from": "desk", **({"turn": turn} if turn is not None else {}),
+                            **fence(launch)})
     if not out.get("ok"):
-        raise Refused("failed", refusal(out))
+        raise Refused(TURN_ENDED if out.get("code") == TURN_ENDED else "failed", refusal(out))
     r = out.get("result") or {}
     return done({"turnId": r.get("turnId"), "stopped": list(r.get("stopped") or []),
                  "running": list(r.get("running") or [])})
@@ -2471,7 +2584,7 @@ def media_held(out, claim):
         return refused_op(out)
     r = out.get("result") or {}
     if not (r.get("queued") is True or r.get("duplicate") is True) or not isinstance(claim.get("media_root"), str):
-        return failed("failed", "the bridge did not say it holds the upload")
+        return failed(UNCONFIRMED, "the bridge did not say it holds the upload")
     return done({"queued": True, "upload": r.get("upload"), "intake": "native-read", "root": claim["media_root"],
                  "paths": list(claim.get("media_paths") or [])})
 
@@ -2522,13 +2635,17 @@ def model(path, sid, args, lock, launch=None):
 
 def decide(path, rid, body):
     """A pending request's decision, by the member (DX5's decision route):
-    taken, or `not-pending` with the bridge's reason (another side won, the
-    terminal answered, a background window closed)."""
+    taken; `not-pending` with the bridge's reason (another side won, the
+    terminal answered, a background window closed); `digest-mismatch` when
+    the raise it names is not the one pending; `unconfirmed` when the bridge
+    was asked and did not say."""
     try:
         status, out = bridge.request(path, "POST", "/requests/%s/decision" % urllib.parse.quote(rid, safe=""), body,
                                      timeout=DECISION_TIMEOUT)
+    except bridge.Unreached as e:
+        raise Refused("failed", "the session's bridge went away before the decision reached it: %s" % e)
     except (OSError, http.client.HTTPException) as e:
-        raise Refused("failed", "the session's bridge gave no answer: %s" % unanswered(e))
+        raise Refused(UNCONFIRMED, "the session's bridge gave no answer (%s): it may have taken it" % unanswered(e))
     out = out if isinstance(out, dict) else {}
     if status == 200:
         return done({})
@@ -2536,13 +2653,15 @@ def decide(path, rid, body):
         raise Refused(LANE_B, str(out.get("error") or "MAWS controls this session"))
     if status == 409 and out.get("code") == LAUNCH:
         raise Refused(LAUNCH, str(out.get("error") or "sealed for another launch of the session"))
+    if status == 409 and out.get("code") == bridge.APPEARANCE:
+        raise Refused("digest-mismatch", str(out.get("error") or RAISED_AGAIN))
     if status == 400:
         raise Refused("bad-shape", str(out.get("error")))
     if status in (404, 409, 410):
         s = out.get("settled") if isinstance(out.get("settled"), dict) else None
         raise Refused("not-pending", "already settled: %s by %s" % (s.get("outcome"), s.get("by")) if s
                       else str(out.get("error") or "not pending"), **(who_won(out) if status != 404 else {}))
-    raise Refused("failed", "the bridge answered %d: %s" % (status, out.get("error")))
+    raise Refused(broke(status), "the bridge answered %d: %s" % (status, out.get("error")))
 
 
 def verb_env(member=None, proof=None):
@@ -2567,14 +2686,17 @@ def run_verb(argv, cwd, timeout, member=None, proof=None):
     """(exit code, stdout, stderr) of a `sminos` verb, run in `cwd` unless
     this process may not look there (sminos.read_refused): a verb started
     inside a protected folder would read it on this process's behalf, so it
-    runs in $SMINOS_HOME instead."""
+    runs in $SMINOS_HOME instead. One that ran out of its time may have done
+    its work: `unconfirmed`."""
     if cwd and sminos.read_refused(cwd):
         cwd = sminos.root()
     try:
         p = subprocess.run(SMINOS_CLI + argv, cwd=cwd, env=verb_env(member, proof), stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise Refused("failed", "sminos %s did not finish within %d s" % (argv[0], timeout))
+        raise Refused(UNCONFIRMED, "sminos %s did not finish within %d s" % (argv[0], timeout))
+    except OSError as e:
+        raise Refused("failed", "sminos %s could not be started: %s" % (argv[0], e))
     return p.returncode, p.stdout, p.stderr
 
 
@@ -2586,37 +2708,48 @@ def last_line(text):
 def spawn(args, op, checkout, member, proof=None):
     """`sminos spawn` into the checkout, the RPC's op stamped on the seat's
     record from its first write (`rpc_nonce`), the brief as its in-charge
-    line; a remote spawn's `proof` handed to the verb (verb_env)."""
+    line; a remote spawn's `proof` handed to the verb (verb_env). However the
+    verb ended, a seat with the op is what it did; with none, a launch that
+    began and was not refused (EXIT_UNCONFIRMED, a verb killed or out of
+    time, an end naming no session) is `unconfirmed`."""
     alias = alias_for(op)
     argv = ["spawn", "--cwd=" + checkout, "--brief=" + args["brief"], "--permission-mode=" + args["permission_mode"],
             "--stamp=rpc_nonce=" + op]
     for flag in ("worktree", "model", "effort"):
         if args.get(flag):
             argv.append("--%s=%s" % (flag, args[flag]))
-    rc, out, err = run_verb(argv + ["--", alias, SPAWN_TASK], checkout, SPAWN_TIMEOUT, member, proof)
-    if rc != 0:
-        raise Refused("failed", last_line(err) or "sminos spawn exited %d" % rc)
+    try:
+        rc, out, err = run_verb(argv + ["--", alias, SPAWN_TASK], checkout, SPAWN_TIMEOUT, member, proof)
+    except Refused as e:
+        found = spawned(op) if e.outcome["error"]["code"] == UNCONFIRMED else None
+        if found is None:
+            raise
+        return found
     found = spawned(op)
     if found is not None:
         return found
-    m = SEAT_RE.search(out)
+    m = SEAT_RE.search(out) if rc == 0 else None
     if m and sminos.UUID_RE.fullmatch(m.group(1)):
         return done({"session": m.group(1), "alias": alias})
-    raise Refused("failed", "sminos spawn named no session: %s" % last_line(out))
+    if rc == 0:
+        raise Refused(UNCONFIRMED, "sminos spawn named no session: %s" % last_line(out))
+    raise Refused(UNCONFIRMED if rc < 0 or rc == sminos.EXIT_UNCONFIRMED else "failed",
+                  last_line(err) or "sminos spawn exited %d" % rc)
 
 
 def spawned(op):
     """The outcome a seat stamped with this op stands for, or None when
     there is none yet: no seat, or a provisional one still waiting for the
     harness to name its session (spawn_fresh polls for the uuid after the
-    launch). Only a launch spawn_fresh gave up on (`status` error) has
-    failed. Seat records are read from their files, no cache."""
+    launch). A launch spawn_fresh gave up on (`status` error) began a job
+    whose session it could not name: `unconfirmed`. Seat records are read
+    from their files, no cache."""
     for s in sminos.seats():
         if s.get("rpc_nonce") == op:
             if s["current"] and sminos.UUID_RE.fullmatch(s["current"]):
                 return done({"session": s["current"], "alias": s["alias"]})
             if s["status"] == "error":
-                return failed("failed", "the spawn started no session the harness named (seat %s)" % s["seat_id"])
+                return failed(UNCONFIRMED, "the spawn's session was not named in time (seat %s)" % s["seat_id"])
             return None
     return None
 

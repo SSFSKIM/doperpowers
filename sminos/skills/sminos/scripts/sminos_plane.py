@@ -166,7 +166,8 @@ process whose transcript this machine does not hold ends `session-ended`, at
 What the desk can do with a session (the desk control surface's M0): its
 presence carries the `capabilities` its bridge's status says (absent from a
 bridge that says none: one from before sminos 1.7.0) and the permission mode
-it last read (`mode`, mode_reading), and a `read` frame is
+it last read (`mode`, mode_reading), its running main turn (`turn`,
+turn_reading), and a `read` frame is
 the bridge's answer to the read, asked on a thread of its own (at most
 READS_IN_FLIGHT per subscription; the rest answered `busy`), answered on the
 sub as DX4 `read` — after its snapshot, if it came before — or as why there
@@ -2511,7 +2512,7 @@ class Bridges:
         self.lock = threading.Lock()
         # session → [socket inode, answered, probed at, probing, the child that answered (inode, pid), its
         # capabilities, the number of the probe that answered, the launch it named (O12 M7), the mode it
-        # read (DX4 ModeReading)]
+        # read (DX4 ModeReading), the main turn it knows of (turn_reading)]
         self.held = {}
         self.probes = 0   # probes begun (status subscriptions counted among them)
         self.wake = lambda: None
@@ -2550,7 +2551,7 @@ class Bridges:
                 self.probing.pop(sid, None)
             return False
         with self.lock:
-            h = self.held.setdefault(sid, [ino, False, None, False, None, None, 0, None, None])
+            h = self.held.setdefault(sid, [ino, False, None, False, None, None, 0, None, None, {}])
             if h[3] and (self.probing.get(sid) or (ino,))[0] != ino:
                 # The socket replaced in place (os.replace: never seen missing) under a probe of the one before:
                 # that probe's end is no answer for this one, and this one is probed now (once: its own probe
@@ -2581,7 +2582,7 @@ class Bridges:
         """A status line from the session's stream (StatusStreams' thread): its snapshot's, or one pushed."""
         caps = body["capabilities"] if isinstance(body.get("capabilities"), dict) else None
         launch = body["launch"] if isinstance(body.get("launch"), str) and body["launch"] else None
-        mode = mode_reading(body)
+        mode, turn = mode_reading(body), turn_reading(body)
         with self.lock:
             if self.asked.get(sid) == (ino, number):
                 del self.asked[sid]
@@ -2592,11 +2593,12 @@ class Bridges:
             self.figures["pushed"] += 1
             h = self.held.get(sid)
             if h is None or h[0] != ino:
-                h = self.held[sid] = [ino, False, None, False, None, None, 0, None, None]
+                h = self.held[sid] = [ino, False, None, False, None, None, 0, None, None, {}]
                 self.probing.pop(sid, None)   # a probe of the socket before is no answer of this one
-            changed = h[1] is not True or h[5] != caps or h[7] != launch or h[8] != mode
+            changed = h[1] is not True or h[5] != caps or h[7] != launch or h[8] != mode or h[9] != turn
             # The number stays a later probe's on this socket: a reload's evidence is never taken back by a line.
-            h[:] = [ino, True, time.monotonic(), h[3], [ino, body.get("pid")], caps, max(h[6], number), launch, mode]
+            h[:] = [ino, True, time.monotonic(), h[3], [ino, body.get("pid")], caps, max(h[6], number), launch, mode,
+                    turn]
             if changed:
                 self.changed.add(sid)
         if changed:
@@ -2623,7 +2625,7 @@ class Bridges:
         self.wake()
 
     def probe(self, sid, path, ino, now, number):
-        answered, child, caps, launch, mode = False, None, None, None, None
+        answered, child, caps, launch, mode, turn = False, None, None, None, None, {}
         try:
             status, body = bridge.request(path, "GET", "/status", timeout=PROBE_TIMEOUT)
             answered = status == 200 and isinstance(body, dict) and body.get("session") == sid
@@ -2631,7 +2633,7 @@ class Bridges:
                 child = [ino, body.get("pid")]
                 caps = body["capabilities"] if isinstance(body.get("capabilities"), dict) else None
                 launch = body["launch"] if isinstance(body.get("launch"), str) and body["launch"] else None
-                mode = mode_reading(body)
+                mode, turn = mode_reading(body), turn_reading(body)
         except (OSError, ValueError, http.client.HTTPException):
             pass
         with self.lock:
@@ -2647,8 +2649,8 @@ class Bridges:
                 if answered:
                     h[6] = max(h[6], number)
                 return
-            changed = h[1] != answered or h[5] != caps or h[7] != launch or h[8] != mode
-            h[:] = [ino, answered, now, False, child, caps, number, launch, mode]
+            changed = h[1] != answered or h[5] != caps or h[7] != launch or h[8] != mode or h[9] != turn
+            h[:] = [ino, answered, now, False, child, caps, number, launch, mode, turn]
             if changed:
                 self.changed.add(sid)
         if changed:
@@ -2747,6 +2749,20 @@ class Bridges:
         with self.lock:
             h = self.held.get(sid)
             return h[8] if h and h[1] else None
+
+    def turn(self, sid):
+        """`{turn}` as the session's bridge last said it (turn_reading), when it answered."""
+        with self.lock:
+            h = self.held.get(sid)
+            return h[9] if h and h[1] else {}
+
+
+def turn_reading(status):
+    """DX4's `{turn}` from a bridge's status: the running main turn's id, or
+    None when none runs; {} from a bridge that does not know yet (its module
+    loaded mid-turn) or does not say (an older one)."""
+    turn = status.get("turn", False)
+    return {"turn": turn} if turn is None or (isinstance(turn, str) and turn) else {}
 
 
 def mode_reading(status):
@@ -3019,6 +3035,8 @@ class Plane:
         mode = self.bridges.mode(sid) if body["bridge"] else None
         if mode is not None:
             body["mode"] = mode
+        if body["bridge"]:
+            body.update(self.bridges.turn(sid))
         return body
 
     def presence(self, pid, force=False, now=None, socks=None):

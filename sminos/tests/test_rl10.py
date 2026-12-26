@@ -283,10 +283,12 @@ class Welcome(Machine):
         self.assertEqual(ep.hellos[0][1], hello, "the hello is the connection's first line")
         self.assertEqual(hello["token"], ep.token)
         self.assertEqual(hello["protocol"], {"major": 1, "minor": 0})
-        self.assertEqual(hello["capabilities"], ["audience", "record", "locations", "channels", "peer-rpc"],
+        self.assertEqual(hello["capabilities"], ["audience", "record", "locations", "channels", "peer-rpc", "ledger-name"],
                          "its archive copies only the admitted projection (O18 D9); it executes record.* (MAWS O8 M6b); "
                          "it keeps and acknowledges the org frame's locations (the project registry's §D); "
-                         "it sends a thread's declared channels on its member frame (CH1, X5)")
+                         "it sends a thread's declared channels on its member frame (CH1, X5); its RPC ledger has a name")
+        self.assertEqual(hello["ledger"], read(os.path.join(os.environ["SMINOS_HOME"], "daemon", rpc.LEDGER_FILE))["ledger"],
+                         "told once it is on disk")
         self.assertIsInstance(hello["sminos"]["version"], str)
         self.assertEqual(set(hello["policy"]), {"read_only", "ceiling"})
         ident = wait_for(self.identity)
@@ -1118,7 +1120,10 @@ class Rpcs(Machine):
 
     def ledger(self):
         path = os.path.join(os.environ["SMINOS_HOME"], "daemon", rpc.LEDGER_FILE)
-        return read(path) if os.path.exists(path) else {}
+        return rpc.read_ledger(path)
+
+    def name(self):
+        return rpc.read_whole(os.path.join(os.environ["SMINOS_HOME"], "daemon", rpc.LEDGER_FILE))[0]
 
     def result(self, ep, op, n=1):
         ep.wait_until(lambda: len([f for f in ep.frames("rpc-result") if f.get("opId") == op]) >= n)
@@ -1226,21 +1231,52 @@ class Rpcs(Machine):
         ep.query(spawn["opId"], spawn["opCreated"])
         queried = ep.wait(lambda f: f["t"] == "queried")
         self.assertEqual({k: v for k, v in queried.items() if k != "outcome"},
-                         {"t": "queried", "opId": spawn["opId"], "state": "refused", **binding})
+                         {"t": "queried", "opId": spawn["opId"], "state": "refused", "ledger": self.name(), **binding})
         self.assertEqual(queried["outcome"]["error"]["code"], "read-only")
         lost = "op-never-arrived-0001"
         ep.query(lost, endpoint_standin.iso())
         self.assertEqual(ep.wait(lambda f: f["t"] == "queried" and f["opId"] == lost),
-                         {"t": "queried", "opId": lost, "state": "not-received"})
+                         {"t": "queried", "opId": lost, "state": "not-received", "ledger": self.name()})
         ep.tombstone(lost)
         self.assertEqual(ep.wait(lambda f: f["t"] == "tombstoned" and f["opId"] == lost),
-                         {"t": "tombstoned", "opId": lost, "ok": True})
+                         {"t": "tombstoned", "opId": lost, "ok": True, "ledger": self.name()})
         ep.tombstone(spawn["opId"])
         self.assertEqual(ep.wait(lambda f: f["t"] == "tombstoned" and f["opId"] == spawn["opId"]),
-                         {"t": "tombstoned", "opId": spawn["opId"], "ok": False, "state": "refused", **binding})
+                         {"t": "tombstoned", "opId": spawn["opId"], "ok": False, "state": "refused",
+                          "ledger": self.name(), **binding})
         late = ep.rpc("spawn", self.own.id, {"checkout": "/nowhere"}, opId=lost)
         self.assertEqual(self.result(ep, lost)[0]["outcome"]["error"]["code"], "tombstoned")
         self.assertEqual(self.result(ep, lost)[0]["nonce"], late["nonce"])
+
+
+    def test_a_ledger_read_only_after_the_hello_is_named_then(self):
+        """A ledger that cannot be read tells no name, on the hello or an
+        answer; once it can, its name goes on its own, to an endpoint that
+        takes the frame."""
+        path = os.path.join(os.environ["SMINOS_HOME"], "daemon", rpc.LEDGER_FILE)
+        with open(path, "w") as f:
+            f.write('{"half-written": ')
+        ep = self.endpoint(capabilities=["ledger-name"])
+        self.uplink()
+        self.assertNotIn("ledger", ep.wait(lambda f: f["t"] == "hello"))
+        ep.wait(lambda f: f["t"] == "hello" and f.get("project") == self.own.id)   # welcomed
+        ep.query("op-asked-too-early-01", endpoint_standin.iso())
+        self.assertEqual(ep.wait(lambda f: f["t"] == "queried"),
+                         {"t": "queried", "opId": "op-asked-too-early-01", "state": "unavailable"})
+        os.replace(shutil.copy(self.repaired(), path + ".new"), path)
+        ep.query("op-asked-again-000001", endpoint_standin.iso())
+        named = ep.wait(lambda f: f["t"] == "ledger")
+        self.assertEqual(named, {"t": "ledger", "name": self.name()})
+        self.assertEqual(ep.wait(lambda f: f["t"] == "queried" and f["opId"] == "op-asked-again-000001")["ledger"],
+                         self.name())
+
+    def repaired(self):
+        """An older daemon's ledger: entries, and no name."""
+        path = os.path.join(os.environ["HOME"], "repaired.json")
+        with open(path, "w") as f:
+            json.dump({"op-kept-0000000001": {"project": self.own.id, "rpc": "spawn", "at": time.time(),
+                                              "outcome": {"state": "done", "result": {}}, "acked": True}}, f)
+        return path
 
 
 class Raised(Machine):

@@ -253,6 +253,23 @@ def matches(expected, actual, vary=()):
     return expected == actual
 
 
+LEDGER_RE = re.compile(r"[A-Za-z0-9_-]{22}")
+
+
+def as_pinned(want, f):
+    """`f` as the pinned conversation knows it: the RPC ledger's name (sminos's
+    `ledger-name`, on hello, queried and tombstoned) is newer than the copy
+    here, which is MAWS's to change. Taken out only where the copy says none
+    and the line's is a name; a copy that states it is held to whole."""
+    if f.get("t") not in ("hello", "queried", "tombstoned") or "ledger" in want \
+            or not LEDGER_RE.fullmatch(str(f.get("ledger"))):
+        return f
+    f = {k: v for k, v in f.items() if k != "ledger"}
+    if f["t"] == "hello" and "ledger-name" not in want.get("capabilities", ()):
+        f["capabilities"] = [c for c in f.get("capabilities") or [] if c != "ledger-name"]
+    return f
+
+
 # ------------------------------------------------------------- the endpoint's side
 
 
@@ -1170,7 +1187,7 @@ def up(ci, si, step, opts):
     conn = conn_of(step)
     want = subst(step["up"])
     vary = step.get("vary", [])
-    pred = opts.get("pred") or (lambda f: f.get("t") == want["t"] and matches(want, f, vary))
+    pred = opts.get("pred") or (lambda f: f.get("t") == want["t"] and matches(want, as_pinned(want, f), vary))
     after = probes.after_index(AFTER.get((ci, si), []), STEPS, conn.number)
     i = find(conn, pred, after=after)
     if i is None:

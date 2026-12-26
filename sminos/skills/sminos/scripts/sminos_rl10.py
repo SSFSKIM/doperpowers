@@ -295,15 +295,19 @@ class Connection:
 # `complete`, resolves by them (§E.1 to §E.3) and acknowledges each kept `gen` (`locations-kept`), so the machine's
 # MAWS makes stored statements only for it. `channels` (CH1, the channels-and-threads design's X5): a lane A thread's
 # member frame carries its declared channels while the welcome lists it, which MAWS counts for the machine's `known`.
-CAPABILITIES = ("audience", "record", "locations", "channels", "peer-rpc")
+# `ledger-name`: its RPC ledger has a name (sminos_rpc.Ledger), on the hello, on every `queried` and `tombstoned` for
+# a device while the ledger can be read, and, to an endpoint whose welcome lists it, in a `{t: 'ledger', name}` frame
+# when it becomes known only after the hello. An sminos without it also uses `failed` for an RPC that may have run.
+CAPABILITIES = ("audience", "record", "locations", "channels", "peer-rpc", "ledger-name")
 
 
-def hello_frame(token, version, policy):
+def hello_frame(token, version, policy, ledger=None):
     """RL10's hello: the first line, carrying the token, this sminos's
-    version and capabilities, and the machine's policy as its file says (the
-    endpoint takes it only when it holds none)."""
+    version and capabilities, the machine's policy as its file says (the
+    endpoint takes it only when it holds none), and the RPC ledger's name,
+    when it has one it can tell."""
     return {"t": "hello", "protocol": dict(PROTOCOL), "capabilities": list(CAPABILITIES), "token": token,
-            "sminos": {"version": version}, "policy": policy}
+            "sminos": {"version": version}, "policy": policy, **({"ledger": ledger} if ledger is not None else {})}
 
 
 class Reader(threading.Thread):

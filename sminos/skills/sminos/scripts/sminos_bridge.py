@@ -5,8 +5,9 @@
 session's endpoint, HTTP over the Unix socket $SMINOS_HOME/bridge/<id>.sock
 in an owner-only directory:
 
-    GET  /status          who serves here: session, pid, protocol, the mod's last word, and
-                          the session's permission mode as the mod last posted it
+    GET  /status          who serves here: session, pid, protocol, the mod's last word, the
+                          session's permission mode as the mod last posted it, and `turn`, the
+                          running main turn's id (null: none runs; absent while not known)
     POST /events          the mod's events, a JSON array in the order they happened, with
                           the hello's nonce (X-Bridge-Nonce; 409 without it)
     GET  /events          a subscription: one snapshot line, then every event, numbered n from 1
@@ -101,6 +102,12 @@ command.
     GET  /requests/<id>                one pending request (404 none, 410 settled)
     GET  /requests/<id>/wait?ms=       the mod's poll (200 a decision, 204 none yet, 410 ended)
     POST /requests/<id>/decision       a client's decision (200, 409 too late, 400, 404)
+
+The mod names each raise of a request (`appearance`, a fresh id), since a call
+asked again comes back under the same id with the same input: a raise under
+another name starts with nothing decided, a decision naming one is taken for
+that raise alone (409, code `appearance`, when it is not the one pending, or
+the one pending has none), and a poll naming one is handed no other's.
 
 A MAWS lane B session (O12 M3; the remote layer's §3.1) has MAWS's engine
 host as its controller: it launches each `claude -p` with MAWS_LANE=B beside
@@ -209,6 +216,9 @@ CHILD_LINES = ("hello", "lane", "holder")   # what only the child says to the mo
 LANE_MARK = "MAWS_LANE"        # MAWS's lane B marker, beside SMNS_MEMBER (sminos.MEMBER_MARK)
 LANE_B = "lane-b"              # an observer's refusal's code
 LAUNCH = "launch"              # a command or decision sealed for another launch of the session: its refusal's code
+APPEARANCE = "appearance"      # a decision for another raise of its request: its refusal's code
+UNCONFIRMED = "unconfirmed"    # an op or a delivery the mod cannot vouch for: its call broke, and may have run
+TURN_UNSAID = object()         # the main turn while the mod has not said it, or says it does not know
 MODE_FIELDS = ("permissionMode", "permissionModeAt", "permissionModeFrom")   # the mod's report of the mode (1.27.14)
 OBSERVER_REASON = "MAWS controls this session"
 LANE_RETRY_S, LANE_RETRY_FOR_S, LANE_RETRY_LATER_S = 2, 60, 30   # an unresolved verdict's retries, and the relay's
@@ -285,7 +295,7 @@ def load_kept(session):
     sent for a desk RPC was answered, "rpcs": {nonce: the answer's op, ok,
     result, error, code, and, for a command, its run's end once it came};
     once the engine dropped a delivery the mod had submitted,
-    "refused": [{"key": {project?, writer, seq}, "reason"}], oldest first, the
+    "refused": [{"key": {project?, writer, seq}, "reason", "code"?}], oldest first, the
     last REFUSED_KEPT, which the daemon reports
     (sminos_outcomes.report_refused); nothing kept reads as none."""
     try:
@@ -375,11 +385,19 @@ def _lazy(name):
     return globals().get(name) or __getattr__(name)
 
 
+class Unreached(OSError):
+    """No bridge took the connection: nothing was asked of one."""
+
+
 def request(path, method, url, body=None, timeout=10):
     """One request to an endpoint: (status, parsed JSON or None). Raises
-    OSError when nothing answers."""
+    OSError when nothing answers: Unreached when nothing was asked."""
     c = _lazy("_UnixConnection")(path, timeout)
     try:
+        try:
+            c.connect()
+        except OSError as e:
+            raise Unreached(str(e)) from e
         data = None if body is None else json.dumps(body).encode()
         c.request(method, url, body=data, headers={"content-type": "application/json"})
         r = c.getresponse()
@@ -481,16 +499,25 @@ def _mode_of(fields):
 WAKE_SENDER = "sminos bridge"
 
 
-def _refused(kept, key, reason):
+def _turn_of(fields):
+    """The main turn as a heartbeat's state or a resync says it: its id, None
+    when none runs, TURN_UNSAID when it says nothing or does not know."""
+    turn = fields.get("mainTurn", TURN_UNSAID) if isinstance(fields, dict) and not fields.get("isTurnUnknown") \
+        else TURN_UNSAID
+    return turn if turn is None or (isinstance(turn, str) and turn) else TURN_UNSAID
+
+
+def _refused(kept, key, reason, code=None):
     """`kept` with a refusal of the delivery `key` added, once per key, the
-    last REFUSED_KEPT, its reason cut to REASON_MAX; as it was for a key that
-    is not one."""
+    last REFUSED_KEPT, its reason cut to REASON_MAX, with `code` when it may
+    have entered (UNCONFIRMED); as it was for a key that is not one."""
     key = key if isinstance(key, dict) else {}
     key = {k: key[k] for k in ("project", "writer", "seq") if k in key}
     refused = kept.get("refused") or []
     if not _refusal({"key": key, "reason": ""}) or any(r["key"] == key for r in refused):
         return kept
-    entry = {"key": key, "reason": str(reason or "")[:REASON_MAX]}
+    entry = {"key": key, "reason": str(reason or "")[:REASON_MAX],
+             **({"code": code} if code == UNCONFIRMED else {})}
     return {**kept, "refused": (refused + [entry])[-REFUSED_KEPT:]}
 
 
@@ -984,6 +1011,7 @@ class Bridge:
         # carried it (MODE_FIELDS, sminos 1.27.14's report): the daemon's
         # probe reads it here for the session's presence (P5 O9).
         self.mode = {}
+        self.turn = TURN_UNSAID  # the running main turn's id, None when none runs (`turn` on the status line)
         self.child = None        # [its socket's inode, its pid]: this child, as a reload's start names it
         self.usage = None
         self.mod_events = 0
@@ -1129,12 +1157,16 @@ class Bridge:
 
     def status_line(self):
         """What the daemon's presence reads of this child (sminos_plane.Bridges): who serves, its launch and lane,
-        what its mod can do, the session's permission mode as the mod last reported it. Under the lock."""
+        what its mod can do, the session's permission mode as the mod last reported it, its main turn (absent
+        while not known). Under the lock."""
         return {"type": "status", "session": self.session, "pid": os.getpid(), "protocol": PROTOCOL,
                 **({"launch": self.launch} if self.launch is not None else {}),
                 **({"lane": self.lane} if self.lane is not None else {}),
                 **({"capabilities": self.capabilities} if self.capabilities is not None else {}),
-                **self.mode}
+                **self.mode, **self._turn()}
+
+    def _turn(self):
+        return {} if self.turn is TURN_UNSAID else {"turn": self.turn}
 
     def push_status(self, lease=False):
         """Under the lock: the status line said to its subscribers when it changed, and, with `lease` (a mod's
@@ -1248,7 +1280,7 @@ class Bridge:
         elif kind == "raised":
             rid = e.get("request")
             if isinstance(rid, str) and rid not in self.settled:
-                old = self.pending.get(rid) or {}
+                old = self._held(rid, e)
                 self.pending[rid] = {**self._fresh_request(), **old,
                                      "raised": {k: v for k, v in e.items() if k not in ("type", "n")}}
                 self.changed.notify_all()
@@ -1276,6 +1308,7 @@ class Bridge:
             self.catalog = e["catalog"] if isinstance(e.get("catalog"), dict) else None
             self.capabilities = e["capabilities"] if isinstance(e.get("capabilities"), dict) else None
             self.mode = _mode_of(e)
+            self.turn = _turn_of(e)
             self.turns = {t.get("turnId"): dict(t) for t in e.get("turns") or []}
             streaming = {}
             for entry in e.get("streaming") or []:
@@ -1302,7 +1335,7 @@ class Bridge:
                 for r in e["pending"]:
                     rid = r.get("request") if isinstance(r, dict) else None
                     if isinstance(rid, str):
-                        old = self.pending.get(rid) or {}
+                        old = self._held(rid, r)
                         raised = {k: v for k, v in r.items() if k not in ("type", "n")}
                         held = old.get("raised")
                         if e.get("truncated") is True and r.get("truncated") is True and isinstance(held, dict) \
@@ -1335,7 +1368,7 @@ class Bridge:
             # this child holds, which the mod's copy never replaces.
             for r in e.get("refused") or []:
                 if isinstance(r, dict):
-                    kept = _refused(kept, r.get("key"), r.get("reason"))
+                    kept = _refused(kept, r.get("key"), r.get("reason"), r.get("code"))
             self._keep(kept)
         elif kind == "model":
             o = {"model": e.get("model"), "effort": e.get("effort")}
@@ -1348,7 +1381,7 @@ class Bridge:
         elif kind == "delivered" and e.get("outcome") == "refused":
             # The engine dropped what the mod submitted: kept with its key,
             # for the daemon's next delivery pass to report `failed` (DC8.G5).
-            self._keep(_refused(self.kept, e.get("key"), e.get("reason")))
+            self._keep(_refused(self.kept, e.get("key"), e.get("reason"), e.get("code")))
         elif kind == "step" and phase == "start":
             self.broken.discard(_key(e))
             self.streaming[_key(e)] = _message({k: v for k, v in e.items() if k in ("turnId", "agentId", "step", "model")})
@@ -1357,8 +1390,12 @@ class Bridge:
             self.broken.discard(_key(e))
         elif kind == "turn" and phase == "start":
             self.turns[e.get("turnId")] = {"turnId": e.get("turnId"), "agentId": e.get("agentId"), "t": e.get("t")}
+            if e.get("agentId") is None:
+                self.turn = _turn_of({"mainTurn": e.get("turnId")})
         elif kind == "turn" and phase == "complete":
             self.turns.pop(e.get("turnId"), None)
+            if e.get("agentId") is None and self.turn in (TURN_UNSAID, e.get("turnId")):
+                self.turn = None
             for k in [k for k, m in self.streaming.items() if m["turnId"] == e.get("turnId")]:
                 del self.streaming[k]
             self.broken = {k for k in self.broken if not k.startswith("%s|" % e.get("turnId"))}
@@ -1382,6 +1419,7 @@ class Bridge:
             self.usage = dict(e)
         elif kind == "heartbeat":
             self.mode = _mode_of(e.get("state"))
+            self.turn = _turn_of(e.get("state"))
         elif kind == "result":
             r = e.get("result") if isinstance(e.get("result"), dict) else {}
             # An op answered at once, its outcome to follow, keeps its nonce
@@ -1417,6 +1455,12 @@ class Bridge:
                     if rpc in answers:
                         answers[rpc] = {**answers[rpc], "end": _kept_end(e)}
                         self._keep({**self.kept, "rpcs": answers})
+
+    def _held(self, rid, raised):
+        """What this child holds of the request beside its raise ({} for one
+        raised again: nothing decided of the raise before is this one's)."""
+        old = self.pending.get(rid) or {}
+        return old if (old.get("raised") or {}).get("appearance") == raised.get("appearance") else {}
 
     def _export(self, e):
         """Rows the mod hands over for the project's log (DC2 G4): queued for
@@ -1614,18 +1658,19 @@ class Bridge:
                     p["closed"] = True
                     self.changed.notify_all()
 
-    def wait_decision(self, rid, ms):
+    def wait_decision(self, rid, ms, appearance=None):
         """The mod's poll: a client's decision once there is one (handed out
         once), 410 once the request is settled or the terminal answered it,
         204 when the hold runs out. A request not raised yet (its `raised`
-        still on its way) is waited for."""
+        still on its way) is waited for, and so is the raise the poll names
+        (`appearance`; none from a mod older than it)."""
         deadline = time.monotonic() + max(0, min(ms, POLL_HOLD_MAX)) / 1000.0
         with self.lock:
             while True:
                 p = self.pending.get(rid)
                 if p is None and rid in self.settled:
                     return 410, {"reason": "settled", "settled": self.settled[rid]}
-                if p is not None:
+                if p is not None and appearance in (None, p["raised"].get("appearance")):
                     if p["decided"] is not None and not p["handed"]:
                         p["handed"] = True
                         return 200, dict(p["decided"])
@@ -1663,6 +1708,9 @@ class Bridge:
                     return 409, {"error": "already settled", "settled": self.settled[rid]}
                 return 404, {"error": "no request %s is pending in this session" % rid}
             raised = p["raised"]
+            if isinstance(body, dict) and "appearance" in body and \
+                    (body["appearance"] is None or body["appearance"] != raised.get("appearance")):
+                return 409, {"error": "the request was raised again since it was shown", "code": APPEARANCE}
             why = _check_decision(raised, body)
             if why:
                 return 400, {"error": why}
@@ -1689,7 +1737,7 @@ class Bridge:
             for k in ("message", "updatedInput", "updatedPermissions"):
                 if k in body:
                     decision[k] = body[k]
-            p["decided"] = {"decision": decision, "by": body["by"]}
+            decided = p["decided"] = {"decision": decision, "by": body["by"]}
             if not raised.get("async"):
                 self.changed.notify_all()
                 return 200, {"accepted": True, "request": rid}
@@ -1698,18 +1746,21 @@ class Bridge:
         dismissed = body["behavior"] == "dismiss"
         relayed = {"op": "dismiss"} if dismissed else {"op": "answer", "answers": body["updatedInput"]["answers"]}
         try:
-            code, out = self.command({**relayed, "request": rid, "by": body["by"]}, ANSWER_WAIT_MS)
+            code, out = self.command({**relayed, "request": rid, "by": body["by"],
+                                      **({"appearance": body["appearance"]} if "appearance" in body else {})},
+                                     ANSWER_WAIT_MS)
         except OSError:
             code, out = 503, {"error": "the session is gone"}
         if code == 200 and out.get("ok"):
             return 200, {"accepted": True, "request": rid}
         with self.lock:
             p = self.pending.get(rid)
-            if p is not None:
+            if p is not None and p["decided"] is decided:
                 p["decided"] = None
         if code == 200:
             return 409, {"error": out.get("error") or "the session refused the %s" % (
-                "dismissal" if dismissed else "answer")}
+                "dismissal" if dismissed else "answer"),
+                         **({"code": APPEARANCE} if out.get("code") == APPEARANCE else {})}
         return code, out
 
     def subscribe(self, only=None):
@@ -1738,7 +1789,7 @@ class Bridge:
                     **({"launch": self.launch} if self.launch is not None else {}),
                     **({"capabilities": self.capabilities} if self.capabilities is not None else {}),
                     **({"holder": self.holder.status()} if self.holder is not None else {}),
-                    **self.mode}
+                    **self.mode, **self._turn()}
 
     def superseded(self):
         """POST /superseded: a newer child says it moved its socket onto the path. Believed only as the path
@@ -1852,7 +1903,7 @@ class _Handler(sminos_http.Handler):
                 ms = int((q.get("ms") or [str(POLL_HOLD_MAX)])[0])
             except ValueError:
                 return self._send(400, {"error": "ms is milliseconds"})
-            return self._send(*bridge.wait_decision(unquote(parts[2]), ms))
+            return self._send(*bridge.wait_decision(unquote(parts[2]), ms, (q.get("appearance") or [None])[0]))
         return self._send(404, {"error": "no route %s" % route})
 
     def do_POST(self):
