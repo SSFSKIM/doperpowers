@@ -551,6 +551,13 @@ class TestPlacementAndRecovery(Pool):
                 self.assertEqual(error.exception.code, "none-fits")
         self.report(ended(g))
 
+    def test_a_project_no_machine_takes_jobs_of_is_refused(self):
+        self.store.machine({"projects": ["a/other"]}, "one")
+        with self.assertRaises(wire.WireError) as error:
+            self.submit()
+        self.assertEqual(error.exception.code, "none-fits")
+        self.assertIn("takes no jobs of", str(error.exception))
+
     def test_continuation_cannot_copy_over_the_checkout(self):
         g = self.grant()
         with self.assertRaises((ValueError, wire.WireError)):

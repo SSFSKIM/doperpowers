@@ -431,7 +431,7 @@ class Store:
             prev = self._row(s["in"]) if s.get("in") else None
             required = prev["machine"] if prev and prev["state"] not in ("queued", "granted") else None
             _, why = eligible(s, required, self._places({}))
-            if why and why["kind"] == "none-fits":
+            if why and why["kind"] in ("none-fits", "project"):       # neither ends by itself
                 fail(409, "none-fits", why["text"], reason=why)
             job = self._meta()["next_id"]
             self._run("UPDATE meta SET next_id=next_id+1")
