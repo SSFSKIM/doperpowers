@@ -226,8 +226,11 @@ class Store:
             cfg["permissions"] = dict(start=False, stop=False, delete=False) | cfg["permissions"]
             self._run("INSERT INTO machines(name,config) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET "
                       "config=excluded.config", name, encode(cfg))
+            if (self._waiting() and cfg["state"] != "out" and (not current or current["heard"] is None)):
+                self._run("UPDATE machines SET waiting=1 WHERE name=?", name)
+            token = self._token("runner", name) if renew else None
             self._plan()
-            return {"token": self._token("runner", name)} if renew else cfg
+            return {"token": token} if token else cfg
 
     def first(self, body):
         with self._tx():
@@ -501,17 +504,15 @@ class Store:
             fail(403, "attempt", "This attempt belongs to another machine.")
         return a
 
-    def _refused(self, row, why, fault):
-        job = row["id"]
-        if self._waiting():
-            self._run("UPDATE jobs SET state='queued' WHERE id=?", job)
-        elif row["cancelled"]:
-            self._finish(job, "cancelled", why or "Cancelled before launch.")
-        elif fault and self._one("SELECT count(*) FROM attempts WHERE job=? AND state='refused' AND "
-                                 "json_extract(report,'$.job_fault')", job)[0] >= 3:
-            self._finish(job, "lost", why)
-        else:
-            self._run("UPDATE jobs SET state='queued' WHERE id=?", job)
+    def _refused(self, row):
+        # A later grant could be in the very same full report. Settle cancellation in _reconciled.
+        self._run("UPDATE jobs SET state='queued' WHERE id=?", row["id"])
+
+    def _failed(self, job):
+        faults = [r["report"] for r in self._run("SELECT report FROM attempts WHERE job=? AND state='refused' "
+                                                 "ORDER BY attempt", job) if r["report"].get("job_fault")]
+        if len(faults) >= 3:
+            return faults[-1].get("why") or "Three refusals for a reason of the job's own."
 
     def _ended(self, row, item):
         end = item["end"]
@@ -563,7 +564,7 @@ class Store:
             self._ended(row, item)
         elif row["state"] not in wire.FINAL:
             if phase == "refused":
-                self._refused(row, item.get("why", ""), item.get("job_fault"))
+                self._refused(row)
             elif phase == "running":
                 self._run("UPDATE jobs SET state='running' WHERE id=?", job)
 
@@ -605,7 +606,7 @@ class Store:
                 for row in list(self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine)):
                     if (row["id"], row["attempt"]) not in seen:
                         if row["state"] == "granted":
-                            self._refused(row, "The incarnation ended before launch.", False)
+                            self._refused(row)
                         else:
                             self._finish(row["id"], "cancelled" if row["cancelled"] else "lost",
                                          "The machine restarted without the running attempt.")
@@ -621,6 +622,10 @@ class Store:
 
     def _ticket(self, row, path):
         job, n, machine = row["id"], row["attempt"], row["machine"]
+        expires = int(self.clock()) + 600
+        self._run("INSERT OR REPLACE INTO keeps VALUES(?,?,?)", job, path, expires)
+        if row["state"] not in wire.FINAL:
+            return None
         report = row["report"] or {}
         if path in report.get("not_kept", {}):
             fail(410, "gone", report["not_kept"][path])
@@ -630,8 +635,6 @@ class Store:
         serve = (m["facts"] or {}).get("serve")
         if not serve or m["config"]["state"] == "out":
             fail(410, "gone", f"{machine} is not serving outputs.")
-        expires = int(self.clock()) + 600
-        self._run("INSERT OR REPLACE INTO keeps VALUES(?,?,?)", job, path, expires)
         if path not in report.get("outputs", []):
             return None
         output = f"{job}-{n}/{path}"
@@ -645,24 +648,28 @@ class Store:
 
     def _dependencies(self, j):
         s = j.submission
+        waiting = None
         if s.get("in"):
             prev = self._row(s["in"])
             if prev["state"] not in wire.FINAL:
-                return reason("workspace", "Waiting for its workspace.", prev["machine"], [prev["id"]])
-            j.machine, j.workspace = prev["machine"], self._workspace(prev)
-            if not j.workspace or prev["submission"]["project"] != s["project"]:
-                fail(410, "gone", f"Job {prev['id']}'s workspace is not available to this project.")
+                waiting = reason("workspace", "Waiting for its workspace.", prev["machine"], [prev["id"]])
+            else:
+                j.machine, j.workspace = prev["machine"], self._workspace(prev)
+                if not j.workspace or prev["submission"]["project"] != s["project"]:
+                    fail(410, "gone", f"Job {prev['id']}'s workspace is not available to this project.")
+        # Claim *all* the named outputs now. Another predecessor may take longer than their retention.
         for dep in s.get("after", []):
             prev = self._row(dep["job"])
             if prev["state"] not in wire.FINAL:
-                return reason("input", "Waiting for the earlier job.", prev["machine"], [prev["id"]])
-            if prev["state"] != "finished" or prev["end"]["exit"] != 0:
+                waiting = waiting or reason("input", "Waiting for the earlier job.", prev["machine"], [prev["id"]])
+            elif prev["state"] != "finished" or prev["end"]["exit"] != 0:
                 fail(410, "gone", f"Job {prev['id']} did not succeed.")
             if dep.get("path") is not None:
                 ticket = self._ticket(prev, dep["path"])
                 if not ticket:
-                    return reason("input", f"Keeping {dep['path']}.", prev["machine"], [prev["id"]])
+                    waiting = waiting or reason("input", f"Keeping {dep['path']}.", prev["machine"], [prev["id"]])
                 j.inputs.append(dict(machine=prev["machine"], job=prev["id"], path=dep["path"]))
+        return waiting
 
     def _holds(self):
         """A queued continuation and a requested copy both claim the workspace until it is safe to reuse."""
@@ -767,6 +774,9 @@ class Store:
                     r["machine"], self._assigned(r), (r["grant_body"] or {}).get("gpu"),
                     (r["report"] or {}).get("began"), r["use"] or {})
             if r["state"] == "queued":
+                if r["attempt"] and (why := self._failed(j.id)):
+                    self._finish(j.id, "lost", why)
+                    continue
                 if r["missing"]:
                     self._finish(j.id, "lost", "Its source state was not in the copy; submit it again.")
                     continue

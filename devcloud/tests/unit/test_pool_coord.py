@@ -364,3 +364,51 @@ class TestRecord(Pool):
             with self.assertRaises(wire.WireError):
                 self.store.submit(self.submission(commit=sha), pack)
             self.assertEqual(self.store.jobs(), [])
+
+    def test_order_alone_does_not_delay_the_other_requested_copies(self):
+        g = self.grant(needs={"cores": 1, "gb": 2})
+        h = self.grant(needs={"cores": 1, "gb": 2})
+        ws = dict(id="ws1", project="test", worktree="work", commit=self.sha,
+                  job=g["job"], attempt=1, busy=False)
+        self.report(ended(g), attempt(h), workspaces=[ws])
+        j = self.submit(after=[dict(job=h["job"], path=None), dict(job=g["job"], path="out")])
+        self.assertEqual(self.wait()["keep"], [dict(job=g["job"], attempt=1, path="out")])
+        self.report(ended(g, outputs=["out"]), ended(h), workspaces=[ws])
+        self.assertEqual(self.states(j), ["granted"])
+        [granted] = self.wait()["grants"]
+        self.assertEqual([x["job"] for x in granted["inputs"]], [g["job"]])
+
+    def test_recovery_processes_every_attempt_before_settling_a_pending_cancel(self):
+        g = self.grant()
+        backup = self.store.backup()
+        refusal = attempt(g, "refused")
+        self.report(refusal)
+        [h] = self.wait()["grants"]
+        self.open("copy", backup)
+        self.store.cancel(g["job"])
+        self.report(refusal, attempt(h))
+        self.assertEqual(self.wait()["stop"], [[h["job"], h["attempt"]]])
+        self.report(ended(h, why="cancelled"))
+        self.assertEqual(self.store.job(h["job"])["end"]["why"], "cancelled")
+
+    def test_final_end_does_not_make_a_restored_log_whole(self):
+        g = self.grant()
+        j = g["job"]
+        e = ended(g, 3)
+        self.store.append("one", j, 1, 0, b"abc")
+        self.assertEqual(self.report(e)["acked"], [[j, 1]])
+        self.open("copy", self.store.backup())
+        self.assertEqual(self.report(e)["gaps"], [dict(job=j, attempt=1, at=0)])
+        self.store.append("one", j, 1, 0, b"abc")
+        self.assertEqual(self.report(e)["acked"], [[j, 1]])
+
+    def test_opening_an_unreported_machine_cannot_bypass_recovery(self):
+        self.store.machine(dict(name="two", projects="all", state="out"))
+        self.store.recover()
+        self.generation = self.store.top()["generation"]
+        self.store.machine({"state": "open"}, "two")
+        j = self.submit()
+        self.report()
+        self.assertEqual(self.states(j), ["queued"])
+        self.report(machine="two")
+        self.assertEqual(self.states(j), ["granted"])
