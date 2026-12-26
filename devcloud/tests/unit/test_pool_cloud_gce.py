@@ -335,7 +335,7 @@ class Look(GceCase):
         self.assertIsNone(self.account.get("m", ZONE))
         i = self.cloud.instance("m")
         for status, power in dict(PROVISIONING="starting", STAGING="starting", REPAIRING="starting", RUNNING="on", PENDING_STOP="stopping", STOPPING="stopping",
-                                  TERMINATED="off", STOPPED="off", SUSPENDED="off").items():
+                                  TERMINATED="off", STOPPED="off", SUSPENDING="suspended", SUSPENDED="suspended").items():
             i["status"] = status
             self.assertEqual(self.account.get("m", ZONE).power, power)
         i["status"] = "NEW_WORD"
