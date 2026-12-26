@@ -290,7 +290,11 @@ class rest:
                 return {"at_rest": False, "waits_for": [{"id": "main", "state": "writing"}]}
             if w["scenario"].get("until_cancelled") and J.word(op, "cancel") is None:   # however slow the verb's process is
                 return {"at_rest": False}
-            return {"at_rest": bool(hold) and hold["until"] > time.time() and w["looks"] > 1, "commands": [{"task": "one"}]}
+            rests = bool(hold) and hold["until"] > time.time() and w["looks"] > 1
+            if rests and w.get("rested") and goes_wrong(w, "moves_on"):   # at rest, and then given something to read
+                rests = False
+            w["rested"] = w.get("rested") or rests
+            return {"at_rest": rests, "commands": [{"task": "one"}]}
 
     @staticmethod
     def release(session, op):
@@ -311,6 +315,9 @@ class rest:
                 return w["stopped"]
             if goes_wrong(w, "stop") or not a["proc"]:
                 raise Refused("the session would not stop")
+            if goes_wrong(w, "seal_over"):   # and the hold with it
+                a["hold"] = None
+                raise Refused("the session was not stopped while its hold was sealed")
             if not a["hold"] or a["hold"]["until"] < time.time():
                 raise Refused("the session went on again")
             a["proc"] = a["hold"] = None

@@ -34,6 +34,8 @@ when a renewal began later than the hold's life after the last one, by either
 clock (a sleeping machine stops one of them), and a lost lease undoes: the
 loops may have gone on. The stop itself compares the last rows once more
 (rest.stop), so a worker paused between the two cannot stop a session at work.
+A session that moved again before the stop, or that the stop let run on, is
+waited for again (`Source.stop`): that alone is no reason to undo.
 
 **The destination** (`Destination`) reads what is there and does the next
 thing: placed and started once A's `place` lies there, proven and `ready`,
@@ -118,6 +120,7 @@ TIMES.update(json.loads(os.environ.get("SMINOS_MOVE_TIMES") or "{}"))
 PASS_BYTES = 64 << 20
 PASSES = 6
 HOLDS = 3                    # times the session is brought to rest before its unwritten rows call the move off
+STOPS = 3                    # times the stop is begun before its refusal calls the move off
 STUCK_AT = 5                 # the failed rounds of a way back after which its asker is told
 LOCK_FD = 3                  # the journal's lock as `duty` hands it over
 
@@ -532,14 +535,7 @@ class Source(Worker):
         j.to("resting")
         asked = Aside(self.again)   # beside the coming to rest: a busy B takes its time to answer, and the session stands still
         self.rest()
-        asked.end(TIMES["proof_age"])
-        self.cancelled()
-        launch, options = self.call("engine.launch", s), self.call("rest.options", s)
-        self.wake = self.call("engine.hold_wake", j.rec["thread"], s)
-        J.put(J.files(op, "rest.json"), self.at_rest())
-        j.to("stopping", process=self.P.engine.running(s), launch=launch, options=options)
-        self.lease.check()
-        self.call("rest.stop", s, op)
+        launch, options = self.stop(asked)
         self.lease.end()
         self.stopped()
         j.to("stopped")
@@ -579,43 +575,47 @@ class Source(Worker):
             one()
 
     def rest(self):
-        j, s, op, limit = self.j, self.s, self.op, self.rec["limit"]
-        self.call("home.hold", s, op, to={"machine": j.rec["peer"]["machine"], "ref": j.rec["peer"]["ref"]})
-        there = j.rec["peer"]["machine"]
+        j, limit = self.j, self.rec["limit"]
+        self.call("home.hold", self.s, self.op, to={"machine": j.rec["peer"]["machine"], "ref": j.rec["peer"]["ref"]})
+        self.until = time.time() + limit + TIMES["rest_grace"]
+        self.hold()
+        self.come_to_rest()
+        J.fault("a.call.rest.state")
+
+    def hold(self):
+        """The session's hold, and the lease that renews it: begun, or begun anew where it may be over."""
+        s, op, there, limit = self.s, self.op, self.rec["peer"]["machine"], self.rec["limit"]
+        if self.lease is not None:
+            self.lease.end()
         lease = Lease(lambda: self.P.rest.hold(s, op, there, limit, TIMES["ttl"]))
         self.call("rest.hold", s, op, there, limit, TIMES["ttl"])
         self.lease = lease
         lease.start()
-        until, tries, still = time.time() + limit + TIMES["rest_grace"], 1, None
+
+    def come_to_rest(self):
+        """Until every loop is at rest, and at most until the time is over that `rest` gave it."""
+        tries, still = 1, None
         while True:
             self.cancelled()
-            got = self.at_rest(wait=True)
-            if got:
-                break
+            if time.time() > self.until:
+                raise Refused("the session did not come to rest in %d minutes" % ((self.rec["limit"] + TIMES["rest_grace"]) // 60))
+            if self.at_rest():
+                return
             # The engine keeps a last row to itself at times, until something later is written: nothing but a step of the
             # session's brings it out, and a session held for it would stand still for as long as it is.
             still = (still or time.monotonic()) if self.unwritten else None
             if still and time.monotonic() - still > TIMES["write_wait"]:
                 if tries == HOLDS:
                     raise Refused("the last rows of its conversation did not reach the disk")
-                lease.end()
-                self.call("rest.release", s, op)
+                self.lease.end()
+                self.call("rest.release", self.s, self.op)
                 time.sleep(TIMES["again"])
-                lease = Lease(lease.renew)
-                self.call("rest.hold", s, op, there, limit, TIMES["ttl"])
-                self.lease, tries, still = lease, tries + 1, None
-                lease.start()
-            if time.time() > until:
-                raise Refused("the session did not come to rest in %d minutes" % ((limit + TIMES["rest_grace"]) // 60))
+                self.hold()
+                tries, still = tries + 1, None
             time.sleep(TIMES["poll"])
-        standing = got.get("commands") or []
-        if standing and not j.rec["peer"].get("back"):
-            raise Refused("%d background command%s would go on running here, and %s cannot reach this machine by ssh to "
-                          "follow %s" % (len(standing), "" if len(standing) == 1 else "s", j.rec["peer"]["machine"],
-                                         "it" if len(standing) == 1 else "them"))
-        J.fault("a.call.rest.state")
 
-    def at_rest(self, wait=False):
+    def at_rest(self):
+        """The session as it stands at rest, or None while it does not."""
         self.lease.check()
         got = self.P.rest.state(self.s, self.op) or {}
         waits = got.get("waits_for") or ()
@@ -623,10 +623,49 @@ class Source(Worker):
         if got.get("cannot"):
             raise Refused(got["cannot"])
         if not got.get("at_rest"):
-            if wait:
-                return None
-            raise Refused("the session went on again before it could be stopped")
+            return None
+        standing, peer = got.get("commands") or [], self.rec["peer"]
+        if standing and not peer.get("back"):
+            raise Refused("%d background command%s would go on running here, and %s cannot reach this machine by ssh to "
+                          "follow %s" % (len(standing), "" if len(standing) == 1 else "s", peer["machine"],
+                                         "it" if len(standing) == 1 else "them"))
         return got
+
+    def stop(self, asked):
+        """The session stopped as it stands at rest: {its launch, its options}. A loop at rest is let make another step for
+        what it is given (a command's end, a report), which is right at any moment until the stop seals the hold, also in
+        the seconds that the questions before it take. So one that moved again is waited for again, within the same time,
+        and what was asked is asked again where it grew old; the stop itself, which lets the session run on where it
+        refuses, is begun `STOPS` times."""
+        j, s, op, tries = self.j, self.s, self.op, 0
+        while True:
+            asked.end(TIMES["proof_age"])
+            self.cancelled()
+            launch, options = self.call("engine.launch", s), self.call("rest.options", s)
+            if self.wake is None:
+                self.wake = self.call("engine.hold_wake", j.rec["thread"], s)
+            got = self.at_rest()
+            if got is None:
+                print("%s it moved again before the stop: waited for" % time.strftime("%H:%M:%S"), flush=True)
+                self.come_to_rest()
+                continue
+            J.put(J.files(op, "rest.json"), got)
+            now = {"process": self.P.engine.running(s), "launch": launch, "options": options}
+            if j.state == "resting":
+                j.to("stopping", **now)
+            else:
+                j.save("stopping", at={**j.rec["at"], "stopping": time.time()}, **now)
+            self.lease.check()
+            tries += 1
+            try:
+                self.call("rest.stop", s, op)
+                return launch, options
+            except Refused as e:
+                if tries == STOPS or not self.P.engine.running(s):
+                    raise
+                print("%s the stop is begun again: %s" % (time.strftime("%H:%M:%S"), words_of(e)), flush=True)
+            self.hold()   # the seal that ran out may have taken the hold with it
+            self.come_to_rest()
 
     def stopped(self):
         """What the stop found and left: how each loop stood, the commands still running, main's last row. The part
