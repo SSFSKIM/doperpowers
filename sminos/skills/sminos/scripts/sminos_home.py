@@ -757,11 +757,30 @@ def _last(project, writer):
     return max((e["seq"] for e in events), default=0)
 
 
-def _moved_event(project, session, home):
-    """The `moved` that made this home, as the log here holds it, or None."""
-    threads = S.threads_module()
-    return next((e for e in S.log_read(project, kinds=("moved",)) if e.get("session") == session
-                 and S.writer_session(e["writer"]) == session and threads.home_of(e) >= home), None)
+def awaiting():
+    """[(session, marker)] of those whose own events wait for the `moved` that made this machine their home."""
+    out = []
+    for sid in marker.any_here():
+        with contextlib.suppress(OSError):
+            m = marker.read(sid)
+            if m.get("awaits") and m.get("project"):
+                out.append((sid, m))
+    return out
+
+
+def heard(project, session, m):
+    """Whether this machine's log of the project holds the `moved` the marker awaits."""
+    events = S._store_whole(project, "log", shared=True)[1]
+    return S.log_memo(events, "moved", _moved_homes).get(session, 0) >= m["awaits"]
+
+
+def _moved_homes(events):
+    out = {}
+    for e in events:
+        sid = e.get("session")
+        if e["kind"] == "moved" and isinstance(sid, str) and S.writer_session(e["writer"]) == sid:
+            out[sid] = max(out.get(sid, 0), S.threads_module().home_of(e))
+    return out
 
 
 def upload_waits(project, session):
@@ -781,7 +800,7 @@ def moved_seen(session, op=None):
         if not m.get("awaits"):
             return {"seen": bool(m)}
         project = S.known_project(m["project"]) if m.get("project") else None
-        if project is None or _moved_event(project, session, m["awaits"]) is None:
+        if project is None or not heard(project, session, m):
             return {"seen": False}
         late = m.pop("late", None)
         m.pop("awaits")
@@ -820,9 +839,10 @@ def transfer(session, op):
             b = bundle(op)
             home = b.get("home") or m["home"] + 1
             project = S.known_project(m["project"]) if m.get("project") else None
+            member = m.get("member") or _member_frame(project, session)
             at = _moves(project, session, m, home) if project else None
             m = _mark(session, {**{k: v for k, v in m.items() if k not in ("before", "cut", "started")},
-                                "state": "away", "home": home, "moved": at, "taken": project is None or not project.hub,
+                                "state": "away", "home": home, "moved": at, "member": member, "taken": project is None or not project.hub,
                                 "tasks": b.get("tasks") or []})
         elif not _of(m, op, "away"):
             raise Refused("the session is not held for this move")
@@ -854,6 +874,20 @@ def _moves(project, session, m, home, again=False):
     return {"writer": e["writer"], "seq": e["seq"]}
 
 
+def _member_frame(project, session):
+    """The session's member frame (sminos_uplink.member_frame) as it leaves: what the endpoint here is told of it
+    until the hub has taken its move."""
+    if project is None or not project.hub:
+        return None
+    row = S.member_row(project, session)
+    if row is None:
+        return None
+    thread = S.threads_module().thread_of(session, ended=False, fresh=True)
+    channels = S.channels_module().frame_channels(session, {session: thread}) if thread else ()
+    return S.sibling_module("sminos_uplink").member_frame(
+        project.id, row._replace(record=S.session_record(session)), None, True, channels)
+
+
 def _refused(m):
     """Whether the hub withheld the `moved`."""
     at, project = m.get("moved"), S.known_project(m.get("project") or "")
@@ -880,20 +914,56 @@ def transferred(session, op):
         return {"state": "waiting", "why": "the hub has not confirmed the session's move yet"}
 
 
-def untaken(project_id=None):
+def untaken():
     """[(session, marker)] of the sessions that left this machine for another one the hub has not confirmed: they stay
     among this machine's members there until it has (X1)."""
     out = []
     for sid in marker.all_elsewhere():
         with contextlib.suppress(OSError):
             m = marker.read(sid)
-            if m.get("state") == "away" and not m.get("taken") and m.get("moved") \
-                    and project_id in (None, m.get("project")):
+            project = S.known_project(m["project"]) if m.get("state") == "away" and not m.get("taken") \
+                and m.get("moved") else None
+            if project is not None and not S.daemon_module()._admitted(project)(m["moved"]):
                 out.append((sid, m))
     return out
 
 
 # ------------------------------------------------------------------ who asks after it from this machine
+
+
+def left_for(session):
+    """The marker of a session that lives on another machine since it was moved from this one; None for any other."""
+    try:
+        m = marker.read(str(session or ""))
+    except marker.Unreadable:
+        return None
+    return m if m.get("state") == "away" else None
+
+
+PASSED = "passed_on"   # a log event's field: {"key", "at"} of the reply it carries to the machine its session moved to
+
+
+def pass_on(project, r, word):
+    """A person's reply taken here for a session that lives elsewhere, sent on to it by the log, under the endpoint's
+    verdict on it here: their own words (`words`) as the person's message, which that machine's endpoint attests as it
+    does any; else (`peer`) as a peer's. Once a reply: one the log holds is not sent again. `sent`, or why not. The
+    caller (sminos.deliver_reply) holds the session's locks."""
+    session, key = r["session"], r["key"]
+    e = r["event"]
+    if any(isinstance(x.get(PASSED), dict) and x[PASSED].get("key") == key
+           and S.writer_base(x["writer"]) == S.writer_id() for x in S.log_read(project, kinds=("human", "say"))):
+        return "sent"
+    to = now_at(session)
+    alias = str((e.get("to") or [{}])[0].get("alias") or "")
+    kind, sender = ("human", "human") if word == "words" else ("say", S.REPLY_PEER_SENDER)
+    au = S.audience_module()
+    try:
+        S.say_appends(project, "", kind, [{"session": to, "alias": alias}], e["text"], None, sender,
+                      extra={PASSED: {"key": key, "at": r["press"]["at"]}})
+    except (au.Unreachable, au.StreamUnknown, OSError) as err:
+        return "held:it could not be passed on yet: %s" % (err or type(err).__name__)
+    S.nudge_daemon()
+    return "sent"
 
 
 def now_at(session):

@@ -10707,6 +10707,10 @@ def reply_end(r):
     if at is None or doors.clock() - at > doors.KEPT:
         return "expired"
     session = r["session"]
+    move = marker_module().moving(session)
+    if move:   # it waits for the move's end (sminos_marker), or is passed on to the machine it went to
+        there = home_module().left_for(session)
+        return "" if there is None or there["project"] == r["project"] else "ended"
     if moving_to(session):
         return "ended"   # the press proof binds this session alone, not its successor (H6 G7)
     try:
@@ -10785,6 +10789,8 @@ def deliver_reply(key, word=None, asked=None):
         elif word == "refuse":
             daemon_log(REPLY_REFUSED_SAID % (key, project.name, session))
             outcome = sibling_module("sminos_outcomes").REFUSED_WORDS
+        elif home_module().left_for(session) is not None:
+            outcome = home_module().pass_on(project, r, word)
         elif (hold := hold_now(session)):
             outcome = hold_outcome(hold)
         else:
