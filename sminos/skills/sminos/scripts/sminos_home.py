@@ -48,7 +48,7 @@ from sminos_move_journal import Refused
 
 LOCK_WAIT = 20.0          # s a step waits for a delivery in flight, or for another writer of the session's records
 FRONTIER_WAIT = 30 * 60.0 # s B waits for its log to hold what A's held at the cut, before it delivers all the same
-KEPT = ("awaits", "late", "left", "instances", "tasks")   # what of one stay's marker the next one's still says
+KEPT = ("awaits", "cuts", "late", "left", "instances", "tasks")   # what of one stay's marker the next one's still says
 RELEASED = "released"     # moves/<op>/released: the session was let go of here
 HAVE_ASKED = ".have"      # moved/.have/<project>: the hub's word of what it holds is wanted (_ask_have)
 HAVE_WAIT = 6.0           # s a check waits for that word
@@ -169,7 +169,8 @@ def _here_only(session, thread):
     looked up, what was reported of it to the hub. No bundle names them."""
     out = ["arrivals/%s.json" % session, "launch/%s.json" % session]
     for pid in _logs_here():
-        out += ["projects/%s/pushes/%s.jsonl" % (pid, session), "projects/%s/recorded/%s.json" % (pid, session)]
+        out += ["projects/%s/pushes/%s%s" % (pid, session, ext) for ext in (".jsonl", ".agents.jsonl")]
+        out.append("projects/%s/recorded/%s.json" % (pid, session))
         out += ["projects/%s/delivered/%s.json" % (pid, k) for k in {session, thread} if k]
     return out
 
@@ -280,7 +281,7 @@ class _Log:
         for e in self.events:
             at = (e["writer"], e["seq"])
             source = carried.get(at)
-            if source and source != self.session and (self.thread or S.addressed_to(e, source)):
+            if source and source != self.session and (self.thread or S.addressed_to(e, source, carried=True)):
                 out.append(S.CarriedEvent(e, source))
             elif at in mine:
                 out.append(e)
@@ -675,6 +676,8 @@ def _bundled(session, op, m, thread, transcripts):
             agent = log.agent(e)
             owed.append({"project": log.p.id, "writer": e["writer"], "seq": e["seq"], **({"agent": agent} if agent
                                                                                         else {})})
+        for w, n in _unmet(log, m.get("before") or {}).items():
+            frontier[w] = max(frontier.get(w, 0), n)   # this machine never came to hold it: the next one waits too
         logs[log.p.id] = {"name": log.p.name, "channel": bool(log.thread), "record": landing.dumps(record),
                           "frontier": frontier}
     taken = _present(_records(session, m.get("thread")))
@@ -822,7 +825,7 @@ def install(session, op):
             m = _mark(session, {
                 "op": op, "state": "gated", "home": b["home"] - 1, "machine": b["machine"], "thread": b["thread"],
                 "project": b["project"], "instances": b["instances"], "tasks": b["tasks"], "cut": b["cut"],
-                "after": b["after"], **{k: m[k] for k in ("awaits", "late") if m.get(k)},
+                "after": b["after"], **{k: m[k] for k in ("awaits", "cuts", "late") if m.get(k)},
                 **({"left": _leavings(m)} if _leavings(m) else {}),
                 "frontier": {pid: x["frontier"] for pid, x in b["logs"].items() if x["frontier"]},
                 **({"before": before} if before else {})})
@@ -899,7 +902,12 @@ def arrived(session, op, mail=True):
         if m["state"] == "gated":
             home = m["home"] + 1
             m = {k: v for k, v in m.items() if k not in ("before", "placed", "cut")}
+            was = {}   # where each of its own streams stood before it wrote anything at this home (held_from)
+            known = S.known_project(m["project"]) if m.get("project") else None
+            for e in S._own_events(known, session) if known else ():
+                was[e["writer"]] = max(was.get(e["writer"], 0), e["seq"])
             m = _mark(session, {**m, "state": "here", "home": home, "awaits": [*m.get("awaits", ()), home],
+                                "cuts": {**m.get("cuts", {}), str(home): was},
                                 "since": time.time(), "mail": bool(mail)})
         elif mail and m.get("mail") is False:
             m = _mark(session, {**m, "mail": True})
@@ -920,6 +928,29 @@ def _children(session):
         S.records_module().spawner_went(session)
     except (S.LockBusy, OSError) as e:
         S.daemon_log("move: what %s started here says still that it lives where it did: %s" % (session[:8], e))
+
+
+def went_on(project, session, joined):
+    """The reconciliation's look at a session that left this machine: where its log says it moved on since from the
+    machine it went to, that is where it lives, and what it started here says so."""
+    try:
+        m = marker.read(session)
+    except marker.Unreadable:
+        return
+    home, there = S.threads_module().home_of(joined), str(joined.get("machine") or "")
+    if m.get("state") != "away" or m.get("project") != project.id or home <= m["home"] or not there \
+            or S.is_self(there) or not m.get("taken") and _verdict(m, session) != "taken":
+        return
+    try:
+        with _step(session, m["op"]) as m:
+            if m.get("state") != "away" or home <= m["home"]:
+                return
+            if there != _where(m):
+                m = {**m, "machine": {"name": there, "ref": ""}}
+            _mark(session, {**m, "home": home, "taken": True})
+            _children(session)
+    except Refused as e:
+        S.daemon_log("move: that %s lives on %s now is not noted yet: %s" % (session[:8], there, e))
 
 
 def _touch(path):
@@ -970,6 +1001,16 @@ def rejoin(project, session, joined):
 
 
 # ------------------------------------------------------------------ at the destination, until the logs have caught up
+
+
+def _unmet(log, m):
+    """{writer: seq} the session's mail from this log still waits for here, by its marker `m`; {} once it does not. By
+    the log as it was read for the comparison: what came since is in neither."""
+    want = (m.get("frontier") or {}).get(log.p.id) or {}
+    if time.time() - float(m.get("since") or 0) >= FRONTIER_WAIT:
+        return {}
+    held = {(e["writer"], e["seq"]) for e in log.events if e["writer"] in want}
+    return {w: n for w, n in want.items() if (w, n) not in held}
 
 
 _CAUGHT = {}   # (session, op, project) → True once its log held what the source's held at the cut
@@ -1032,16 +1073,17 @@ def _moved_homes(events):
 
 
 def held_from(project, session):
-    """The number of the first home here whose events are not to go up yet, 0 for none: the hub knows the session as
-    another machine's until that machine's `moved` is taken, and refuses them (D7). What the session's file holds of
-    earlier homes, its own `moved` among it, goes."""
+    """{writer: the last seq that may go up} of the session's own streams, a stream it does not name at 0; None where
+    all of it may: the hub knows the session as another machine's until that machine's `moved` is taken, and refuses
+    its state (D7). What the session wrote at earlier homes here, its own `moved` among it, goes."""
     try:
         m = marker.read(session)
     except marker.Unreadable:
-        return 1
+        return {}
     if not m.get("awaits") or m.get("project") != project.id:
-        return 0
-    return min((h for h in m["awaits"] if h not in m.get("late", ())), default=0)
+        return None
+    first = min((h for h in m["awaits"] if h not in m.get("late", ())), default=None)
+    return None if first is None else m.get("cuts", {}).get(str(first), {})
 
 
 def moved_seen(session, op=None):
@@ -1058,8 +1100,9 @@ def moved_seen(session, op=None):
         if came:
             late = [h for h in came if h in m.get("late", ())]
             m = {**m, "awaits": [h for h in m["awaits"] if h not in came],
+                 "cuts": {h: at for h, at in m.get("cuts", {}).items() if int(h) not in came},
                  "late": [h for h in m.get("late", ()) if h not in came]}
-            m = _mark(session, {k: v for k, v in m.items() if v or k not in ("awaits", "late")})
+            m = _mark(session, {k: v for k, v in m.items() if v or k not in ("awaits", "cuts", "late")})
             if late and m["state"] == "here":
                 _state_again(project, session, m)
             S.nudge_daemon(project.id)
@@ -1159,8 +1202,14 @@ def _verdict(x, session):
     project = S.known_project(x.get("project") or "")
     if x.get("taken") or project is None:
         return "taken"
-    return _judged(project, [e for e in S._own_events(project, session)
-                             if e["kind"] == "moved" and e.get("op") == x["op"]])
+    return _judged(project, _said(x, session))
+
+
+def _said(x, session):
+    """The `moved` events of a leaving the project's log holds, one for each time the hub refused it."""
+    project = S.known_project(x.get("project") or "")
+    return [e for e in S._own_events(project, session) if e["kind"] == "moved" and e.get("op") == x["op"]] \
+        if project else []
 
 
 def _leavings(m):
@@ -1200,12 +1249,17 @@ def transferred(session, op):
 
 def untaken():
     """[(session, leaving, whether it lives here again)] of the sessions that left this machine for another one the
-    hub has not confirmed: they stay among this machine's members there until it has (X1)."""
+    hub has not confirmed: they stay among this machine's members there until it has (X1). A leaving's `moved` is the
+    last the log holds of it, one written again and not noted in the marker included."""
     out = []
     for sid in marker.any_here():
         with contextlib.suppress(OSError):
             m = marker.read(sid)
-            out += [(sid, x, m["state"] == "here") for x in _leavings(m) if _verdict(x, sid) != "taken"]
+            for x in _leavings(m):
+                if _verdict(x, sid) != "taken":
+                    said = _said(x, sid)
+                    out.append((sid, {**x, "moved": {k: said[-1][k] for k in ("writer", "seq")}} if said else x,
+                                m["state"] == "here"))
     return out
 
 

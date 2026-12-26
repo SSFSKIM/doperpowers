@@ -437,6 +437,7 @@ def deliver_agent(session, agent, text, project=None, event=None, thread=None):
             return True
         why = agent_refusal(status, out)
         if why is None:
+            _noted_agent(project, session, event)
             raise S.SendFailed("after", "the bridge's answer about subagent %s says nothing of whether it was sent "
                                "(status %d%s)" % (agent, status, ": %s" % out["error"] if isinstance(out, dict)
                                                   and isinstance(out.get("error"), str) else ""))

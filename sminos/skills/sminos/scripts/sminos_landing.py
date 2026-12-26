@@ -125,8 +125,9 @@ def _matched(rows, events):
             fits = [(max(len(t) for t in texts if _opens(body, t)), i, log) for i, log, texts in mine
                     if any(_opens(body, t) for t in texts)]
             if not fits:
-                if bounded and len(mine) == 1 and name in ("", mine[0][1]):
-                    got.add(mine[0][0])   # its only event of that name: a text the engine or a verb worded otherwise
+                if bounded and len(mine) == 1 and key.startswith("id="):
+                    got.add(mine[0][0])   # a message's own id names it alone, however its text was worded; a short
+                    #                       reference may be another's (each audience stream numbers its own)
                 continue
             longest = max(n for n, _, _ in fits)
             fits = [(i, log) for n, i, log in fits if n == longest]
