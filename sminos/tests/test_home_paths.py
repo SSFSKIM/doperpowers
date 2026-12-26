@@ -26,6 +26,7 @@ import sminos_audience as audience  # noqa: E402
 import sminos_channels as channels  # noqa: E402
 import sminos_control as control  # noqa: E402
 import sminos_doors as doors  # noqa: E402
+import sminos_handoff as handoff  # noqa: E402
 import sminos_home as H  # noqa: E402
 import sminos_hublog as hublog  # noqa: E402
 import sminos_marker as marker  # noqa: E402
@@ -147,16 +148,16 @@ class Mail(Two):
         os.makedirs(folder)
         to = [{"session": self.sid, "alias": "alpha", "agent": AGENT}]
         w = S.writer_id(self.sender)
-        held, by_main, lost = (S.log_append(self.p, w, "say", **{"from": "peer", "to": to, "text": t})
-                               for t in ("m-0", "m-1", "m-2"))
+        held, by_main, lost = (S.log_append(self.p, w, "say", **{
+            "from": "peer", "to": to, "text": S.agent_label(AGENT) + "\n" + t}) for t in ("m-0", "m-1", "m-2"))
         with open(os.path.join(folder, "agent-%s.jsonl" % AGENT), "w") as f:
             f.write(json.dumps({"type": "user", "isSidechain": True, "agentId": AGENT, "sessionId": self.sid,
                                 "origin": {"kind": "peer"}, "message": {"role": "user", "content": frame(
-                                    self.p, held)}}) + "\n")
+                                    self.p, dict(held, text="m-0"))}}) + "\n")
         with open(S.transcript_now(self.sid), "a") as f:
             f.write(json.dumps({"type": "attachment", "sessionId": self.sid, "attachment": {
                 "type": "queued_command", "prompt": "x", "origin": {"kind": "peer", "body": frame(
-                    self.p, dict(by_main, text=S.agent_label(AGENT) + "\n" + by_main["text"]))}}}) + "\n")
+                    self.p, by_main)}}}) + "\n")
         S.write_json(S.project_path(self.p, "delivered", self.sid + ".json"), {w: {"settled": 3, "pending": None,
                                                                                   "attempts": 0}})
         H.hold(self.sid, OP, {"machine": "mb", "ref": "r"})
@@ -175,6 +176,24 @@ class Mail(Two):
         self.tick()
         self.assertEqual(self.got(), [])
         self.assertTrue(H.behind(self.p, self.sid))
+        with open(S.writer_path(self.p, FAR), "a") as f:
+            f.write(json.dumps(first) + "\n")
+        self.tick()
+        self.assertEqual(self.got(), ["m-0", "m-1"])
+
+    def test_the_next_home_waits_for_what_the_last_one_never_came_to_hold(self):
+        self.begin()
+        self.sync()
+        first = self.say_to(self.sid, "m-0", writer=FAR, verified={"signer": {"kind": "machine", "keyId": "k"}})
+        self.move()
+        self.sync()
+        with self.on("ma"):               # what the first one held is gone from it too
+            os.unlink(S.writer_path(self.p, FAR))
+        self.move("op-2", "mb", "ma")
+        self.sync()
+        self.say_to(self.sid, "m-1")
+        self.tick()
+        self.assertEqual(self.got(), [])
         with open(S.writer_path(self.p, FAR), "a") as f:
             f.write(json.dumps(first) + "\n")
         self.tick()
@@ -241,7 +260,7 @@ class Hub(Two):
         with self.on("ma"):
             self.assertEqual(H.transferred(self.sid, OP)["state"], "refused")
         self.at("mb")
-        self.assertEqual(H.held_from(self.p, self.sid), 1)
+        self.assertEqual(H.held_from(self.p, self.sid), {})
         self.assertFalse(H.moved_seen(self.sid, OP)["seen"], "what the hub refused is nowhere but at the source")
         self.bound[self.sid] = ("ma", 0)
         with self.on("ma"):
@@ -253,7 +272,7 @@ class Hub(Two):
             self.assertEqual(H.transferred(self.sid, OP)["state"], "taken")
         self.sync()
         self.assertTrue(H.moved_seen(self.sid, OP)["seen"])
-        self.assertEqual(H.held_from(self.p, self.sid), 0)
+        self.assertIsNone(H.held_from(self.p, self.sid))
         self.sync()
         mine = self.hub[self.p.id, "mb/" + self.sid]
         self.assertEqual((mine[0]["kind"], mine[0]["home"]), ("joined", 1))
@@ -292,6 +311,36 @@ class Hub(Two):
         self.sync()
         H.moved_seen(self.sid, OP)
         self.assertIn(w, drawn())
+
+    def test_what_it_says_to_an_audience_waits_too_though_it_names_no_home(self):
+        self.begin()
+        self.sync()
+        self.move()
+        self.at("mb")
+        private = S.stream_writer("mb/" + self.sid, ["m1"])
+        S.keep_stream(self.p, private, ["m1"])
+        for w in (private, "mb/" + self.sid):
+            S.log_append(self.p, w, "say", **{"from": "alpha", "text": "x", "to": [
+                {"session": self.sender, "alias": "peer"}]})
+        hl = hublog.HubLog(self.p, {"key": None, "machine": "mb"})
+        hl.on_have({"t": "have", "project": self.p.id, "have": {}, "stream": "s"})
+        hl.sent[private] = 0
+        self.assertEqual([e["writer"] for f, _ in hl.uploads() for e in f["events"]], [])
+        self.assertFalse(hl.owes_upload())
+        self.move("op-2", "mb", "ma")     # on, and back, before the hub heard of either: each stay waits for its own
+        self.move("op-3", "ma", "mb")
+        S.log_append(self.p, private, "say", **{"from": "alpha", "text": "y", "to": []})
+        plain = [(e["writer"], e["seq"]) for e in self.own(self.sid)
+                 if e["writer"] == "mb/" + self.sid and threads.home_of(e) < 3]
+        path = marker.path_of(self.sid)
+        S.write_json(path, dict(marker.read(self.sid), awaits=[3]))
+        audience.keep_capabilities(["moved"])
+        os.makedirs(os.path.dirname(S.org_path()), exist_ok=True)
+        S.write_json(S.org_path(), {"hub_takes_moved": True})
+        S.forget_caches()
+        hl.undraw()
+        self.assertEqual(sorted((e["writer"], e["seq"]) for f, _ in hl.uploads() for e in f["events"]),
+                         sorted([*plain, (private, 1)]), "all of the first stay, and none of this one")
 
     def test_a_moved_stays_here_until_the_endpoint_and_the_hub_say_they_take_one(self):
         self.begin()
@@ -370,6 +419,59 @@ class Judged(Two):
         self.sync()
         self.tick()
         self.assertEqual(self.got(), ["m-0"])
+
+    def test_one_inherited_and_bound_to_the_machine_it_was_sent_on_comes_along(self):
+        self.begin()
+        old = str(uuid.uuid4())
+        e = S.log_append(self.p, S.writer_id(self.sender), "say", **{
+            "from": "peer", "to": [{"session": old, "alias": "alpha", "instance": S.instance_id()}], "text": "m-0"})
+        S.write_json(S.project_path(self.p, "delivered", self.sid + ".json"),
+                     {S.carry_slot(old, e): S._entry(0, e["seq"])})
+        H._carry(self.sid)
+        self.sync()
+        self.move()
+        self.sync()
+        record = S.delivered_load(self.p, self.sid)
+        logs = members.Logs()
+        logs.sync(self.p)
+        self.assertEqual([x["text"] for x in logs.delivery(self.p.home, self.sid, {old}).owed(self.sid, record)], ["m-0"])
+        self.assertEqual([x["text"] for x in S.delivery_addressees(self.p, S.log_read(self.p))[self.sid]], ["m-0"])
+        self.tick()
+        self.assertEqual(self.got(), ["m-0"])
+        self.move("op-2", "mb", "ma")
+        self.sync()
+        self.tick()
+        self.assertEqual(self.got(), ["m-0"], "not read there: owed again back here")
+
+    def test_a_message_that_shares_its_short_name_with_another_is_not_settled_by_it(self):
+        """Each audience stream of a writer numbers its own."""
+        self.begin()
+        w = S.writer_id(self.sender)
+        e = self.say_to(self.sid, "m-0")
+        with open(S.transcript_now(self.sid), "a") as f:
+            f.write(json.dumps({"type": "attachment", "sessionId": self.sid, "attachment": {
+                "type": "queued_command", "prompt": "x", "origin": {
+                    "kind": "peer", "body": frame(self.p, dict(e, text="said to others"))}}}) + "\n")
+        S.write_json(S.project_path(self.p, "delivered", self.sid + ".json"), {w: S._entry(1)})
+        self.assertEqual(self.owed(), [1])
+
+    def test_what_a_bridge_may_have_taken_for_a_subagent_is_noted_and_takes_no_place_of_other_notes(self):
+        self.begin()
+        os.makedirs(os.path.dirname(control.B.endpoint(self.sid)), exist_ok=True)
+        open(control.B.endpoint(self.sid), "w").close()
+        first = self.say_to(self.sid, "m-0")
+        handoff.note(self.p, self.sid, [first])
+        to = [{"session": self.sid, "alias": "alpha", "agent": AGENT}]
+        e = self.say_to(self.sid, "m-1", to=to)
+        with mock.patch.object(control, "post_command", lambda *a: (504, {"error": "no answer"})), \
+                self.assertRaises(S.SendFailed):
+            control.deliver_agent(self.sid, AGENT, "m-1", project=self.p, event=e)
+        self.assertIn((e["writer"], e["seq"]), handoff.handed(self.p, self.sid))
+        for n in range(3000):
+            handoff.note_agent(self.p, self.sid, {"writer": e["writer"], "seq": 100 + n})
+        self.assertTrue(handoff.pushed(self.p, self.sid, first))
+        self.assertIn((e["writer"], 3099), handoff.handed(self.p, self.sid))
+        self.assertLess(os.path.getsize(handoff._agents_path(self.p, self.sid)), 70000)
 
     def test_a_subagents_message_its_queue_lost_is_told_it_again_where_the_session_lives_now(self):
         self.begin()
@@ -495,7 +597,11 @@ class CutAgain(Two):
         self.bound[self.sid] = ("ma", 0)
         with mock.patch.object(H, "_mark", side_effect=OSError("ended here")), self.assertRaises(OSError):
             H.transfer(self.sid, OP)
+        self.assertEqual([x["moved"]["seq"] for _, x, _ in H.untaken()],
+                         [e["seq"] for e in self.own(self.sid) if e["kind"] == "moved"][-1:], "what is asked after")
         self.up("ma")
+        last = [e["seq"] for e in self.own(self.sid) if e["kind"] == "moved"][-1]
+        self.assertNotEqual(marker.read(self.sid)["moved"]["seq"], last)
         H.transfer(self.sid, OP)
         self.assertEqual([e["kind"] for e in self.own(self.sid)].count("moved"), 2)
         self.assertEqual(H.transferred(self.sid, OP)["state"], "taken")
@@ -672,6 +778,26 @@ class Family(Two):
         self.at("ma")
         self.tick()
         self.assertEqual(self.edge(self.other), (self.sid, None), "back beside it, as it was")
+
+    def test_a_child_that_stays_names_the_machine_its_parent_went_on_to_from_there(self):
+        self.started(self.other, self.sid)
+        self.sync()
+        self.move()
+        self.sync()
+        self.sync()
+        self.at("ma")
+        self.tick()
+        joined = next(e for e in S.log_read(self.p) if e["writer"] == "mb/" + self.sid)
+        with open(S.writer_path(self.p, "mb/" + self.sid), "a") as f:
+            f.write(json.dumps({**{k: joined[k] for k in ("session", "verified", "writer", "v") if k in joined},
+                                "kind": "moved", "seq": joined["seq"] + 1, "home": 2, "ts": S.now(ms=True),
+                                "id": str(uuid.uuid4()), "op": "op-2", "to": {"machine": "mc", "ref": "r"}}) + "\n")
+        S.forget_caches()
+        self.tick()
+        self.assertEqual(self.edge(self.other), (self.sid, "mc"))
+        self.assertIn("lives on mc", marker.silent(self.sid))
+        last = [e for e in self.own(self.other) if e["kind"] == "joined"][-1]
+        self.assertEqual((last["origin"]["spawnerSession"], last["by_machine"]), (self.sid, "mc"))
 
     def test_a_child_that_moved_names_the_machine_its_parent_stayed_on(self):
         self.started(self.sid, self.other)

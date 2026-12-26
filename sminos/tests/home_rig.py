@@ -94,9 +94,9 @@ class Two(Rig):
                     w = events[0]["writer"]
                     sid = S.writer_session(w)
                     held = self.hub.setdefault((p.id, w), [])
-                    waits = H.held_from(p, sid) if sid else 0
+                    waits = H.held_from(p, sid) if sid else None
                     for e in events[len(held):][:most]:
-                        if waits and threads.home_of(e) >= waits:
+                        if waits is not None and e["seq"] > waits.get(w, 0):
                             break
                         held.append(e if self.takes(name, sid, e) else dict(e, kind="void"))
                     if held:

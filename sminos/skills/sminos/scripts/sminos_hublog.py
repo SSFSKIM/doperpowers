@@ -1375,7 +1375,7 @@ class HubLog:
             waits = self.awaits_move(writer)
             voids = voided.get(writer, ())
             for e in sorted(self.events_past(path, self.sent.get(writer, 0)), key=lambda e: e["seq"]):
-                if waits and sminos.threads_module().home_of(e) >= waits:
+                if waits is not None and e["seq"] > waits.get(writer, 0):
                     break
                 if e["kind"] == "moved" and not sminos.home_module().hub_takes_moved():
                     break   # an older endpoint or hub would store it and move nothing: it goes once they say they do
@@ -1436,19 +1436,17 @@ class HubLog:
             if writer in dead and (dead[writer].get("final") or last <= dead[writer]["last"]):
                 continue
             waits = self.awaits_move(writer)
-            if waits:
-                past = self.events_past(self.writers(own=True)[writer][1], self.sent.get(writer, 0))
-                if not past or sminos.threads_module().home_of(min(past, key=lambda e: e["seq"])) >= waits:
-                    continue
+            if waits is not None and waits.get(writer, 0) <= self.sent.get(writer, 0):
+                continue
             return True
         return False
 
     def awaits_move(self, writer):
-        """The number of the home from which on the writer's events wait here, 0 for none: its session moved to this
-        machine and the hub may not know it yet, so what it writes here is kept until this log holds the `moved` of
-        the machine it left, since the hub refuses what comes before it."""
+        """{writer: the last seq that goes up} where the rest waits here, None where nothing does: its session moved to
+        this machine and the hub may not know it yet, so what it writes here is kept until this log holds the `moved`
+        of the machine it left, since the hub refuses what comes before it."""
         sid = sminos.writer_session(writer)
-        return sminos.home_module().held_from(self.project, sid) if sid else 0
+        return sminos.home_module().held_from(self.project, sid) if sid else None
 
     def undraw(self):
         """The draw dropped: a frame drawn and not sent is drawn again, from
