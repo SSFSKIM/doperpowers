@@ -280,6 +280,9 @@ def walk(unit, root, unread=None):
                     out[rel] = ("f", st)
                 elif stat.S_ISDIR(st.st_mode):
                     out[rel] = ("d", stat.S_IMODE(st.st_mode))
+            except PermissionError:
+                if unread is not None:
+                    unread.append(rel)
             except OSError:
                 pass
         return out
@@ -489,7 +492,7 @@ def remove(path):
 
 
 def state_root():
-    return os.environ.get("SMINOS_HOME") or os.path.join(os.path.expanduser("~"), ".claude", "sminos")
+    return os.environ.get("SMINOS_HOME") or os.environ.get("DAEMON_HOME") or os.path.join(os.path.expanduser("~"), ".claude", "sminos")
 
 
 def cargo_dir(op):

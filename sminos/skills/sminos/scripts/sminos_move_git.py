@@ -20,7 +20,8 @@ TIMEOUT = 600
 OID = re.compile(r"\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b")
 ZERO = re.compile(r"0+")
 # What a git command that changes nothing rewrites in a worktree's own folder: no sign that somebody worked there.
-IDLE = ("index", "FETCH_HEAD", "COMMIT_EDITMSG", "gc.log")
+IDLE = ("index", "FETCH_HEAD", "gc.log")
+EMPTY = (b"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", b"473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813")
 KEPT = ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_EXEC_PATH")
 
 
@@ -216,7 +217,12 @@ def staged_blobs(top):
 
 def index_digest(top, env=None):
     """What the index says, its flags included, whatever its stat data."""
-    return hashlib.sha256(git(top, "ls-files", "-s", "-v", "-z", env=env)).hexdigest()
+    said = git(top, "ls-files", "-s", "-v", "-z", env=env)
+    if any(b" " + empty + b" " in said for empty in EMPTY):
+        # An empty file staged and one only intended to be added read the same but for a flag.
+        flags = re.findall(rb"\tflags: ([0-9a-f]+)\n", git(top, "ls-files", "-s", "--debug", "-z", env=env))
+        said += b"".join(b"%d\0" % i for i, f in enumerate(flags) if int(f, 16) & 1 << 29)
+    return hashlib.sha256(said).hexdigest()
 
 
 def status(top):

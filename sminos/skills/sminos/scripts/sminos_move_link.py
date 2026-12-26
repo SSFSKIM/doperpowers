@@ -49,7 +49,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import sminos_move_journal as J  # noqa: E402
 from sminos_move_journal import Refused  # noqa: E402,F401 — a caller's `link.Refused`
 
-FAR = '"${SMINOS_HOME:-$HOME/.claude/sminos}"/moves/far'
+FAR = '"${SMINOS_HOME:-${DAEMON_HOME:-$HOME/.claude/sminos}}"/moves/far'
 CONNECT = 90          # seconds for a new connection (over 40 were measured to a machine at load 230)
 SOCKET_MAX = 103      # a Unix socket's name on macOS
 MARK = "sminos-move: "    # ahead of the answer's line, so that a login shell's own words are not taken for it

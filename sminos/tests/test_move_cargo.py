@@ -12,6 +12,7 @@ import os
 import random
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -847,7 +848,7 @@ class Worktrees(Case):
         with self.A.here():
             said = cargo.place(OP2)
             self.assertEqual([alone], said["kept"])
-            kept = os.path.join(self.A.state, "moves", OP2, "kept/1")
+            kept = os.path.join(self.A.state, "moves/kept", OP2, "1")
             self.assertEqual(sorted([p, kept + p] for p in (log, log + ".link", both)), sorted(said["aside"]))
             proof = cargo.verify(OP2)
             self.assertTrue(proof["equal"])
@@ -1473,6 +1474,335 @@ class Failures(Case):
         with self.B.here():
             cargo.clean(OP)
         self.assertTrue(os.path.exists(self.rig.there(self.path)))
+
+
+class Shared(Case):
+    """What several sessions, a person or a start have a part in, and what may be removed of it."""
+
+    def setUp(self):
+        super().setUp()
+        self.rig.clones()
+        self.w = self.rig.worktree("one")
+        self.path = self.rig.session(self.w)
+        self.job = os.path.join(self.A.config, "jobs", SESSION[:8])
+
+    def other(self, session="33333333-2222-4333-8444-555555555555", links=()):
+        """Another session at A, in the same folder."""
+        write(os.path.join(self.rig.folder, session + ".jsonl"), json.dumps({"type": "user", "cwd": self.A.home, "sessionId": session}) + "\n")
+        return session
+
+    def test_another_sessions_move_removes_nothing_of_this_one(self):
+        shared = os.path.join(self.A.home, ".local/share/shared")
+        for name in ("one", "two"):
+            write(os.path.join(shared, name), name)
+        self.copy(options={"with": [shared]})
+        self.depart()
+        self.arrive()
+        self.settle()
+        os.unlink(os.path.join(shared, "two"))
+        other = self.other()
+        with self.A.here():
+            said = cargo.plan(other, Link(self.B), options={"with": [self.w]})
+            self.assertIn("put there by another session's move", " ".join(r["why"] for r in said["refused"]))
+            cargo.copy(other, OP2, Link(self.B), options={"with": [shared]})
+            cargo.fence(other, OP2)
+            cargo.final(other, OP2, Link(self.B))
+        self.arrive(OP2)
+        self.settle(OP2)
+        self.assertEqual(b"two", read(self.rig.there(os.path.join(shared, "two"))))
+        with self.B.here():
+            for session in (SESSION, other):
+                self.assertIn(self.rig.there(shared), cargo.finding.brought(session))
+                self.assertIsNone(landing.known_of({"shape": "tree", "path": self.rig.there(shared)}, session))
+
+    def test_all_a_start_made_in_a_new_folder_is_kept(self):
+        self.copy()
+        self.depart()
+        self.arrive()
+        job = self.rig.there(self.job)
+        wt, log = os.path.join(job, "tmp/wt"), write(os.path.join(job, "build.lock"), "held for good\n")
+        with self.B.here():
+            git(self.B.repo, "worktree", "add", "-q", "-b", "made", wt)
+            write(os.path.join(wt, "new"), "work\n")
+            write(os.path.join(job, "adopt.json"), "{}")
+            write(os.path.join(job, "run.pid"), "4711\n")
+            said = dict(cargo.take_back(OP)["aside"])
+            cargo.clean(OP)
+            shutil.rmtree(os.path.join(self.B.state, "moves", OP), ignore_errors=True)   # what expires with the journal
+            self.assertEqual({wt, log}, set(said))
+            self.assertEqual((b"work\n", b"held for good\n"), (read(os.path.join(said[wt], "new")), read(said[log])))
+            cargo.clean(OP, kept=True)
+            self.assertFalse(os.path.lexists(said[wt]))
+
+    def test_a_folder_two_sessions_left_is_nobodys_to_empty(self):
+        shared = os.path.join(self.A.home, ".local/share/shared")
+        write(os.path.join(shared, "one"), "one")
+        self.copy(options={"with": [shared]})
+        self.depart()
+        self.arrive()
+        self.settle()
+        write(os.path.join(shared, "two"), "two")
+        other = self.other()
+        with self.A.here():
+            cargo.copy(other, OP2, Link(self.B), options={"with": [shared]})
+            cargo.fence(other, OP2)
+            cargo.final(other, OP2, Link(self.B))
+        self.arrive(OP2)
+        self.settle(OP2)
+        os.unlink(self.rig.there(os.path.join(shared, "two")))
+        self.move(OP3, back=True)
+        self.assertEqual(b"two", read(os.path.join(shared, "two")))
+
+    def test_whatever_a_start_wrote_is_kept(self):
+        self.copy()
+        self.depart()
+        self.arrive()
+        job = self.rig.there(self.job)
+        made = {write(os.path.join(job, rel), text): text.encode() for rel, text in (
+            ("count.txt", "123\n"), ("tmp/deep/answer", "0"), ("tmp/deep/adopt.json-results", "text"), ("tmp/marker", ""))}
+        links = os.path.join(job, "tmp/links")
+        os.makedirs(links)
+        os.symlink("/usr", os.path.join(links, "usr"))
+        with self.B.here():
+            w = self.rig.there(self.w)
+            write(os.path.join(w, "README"), "only ever staged\n")
+            git(w, "add", "README")
+            git(w, "restore", "--source=HEAD", "--worktree", "README")
+            cut = os.path.join(landing.kept_root(OP), "list")
+            write(cut, '["half a')   # of a try that was cut
+            said = dict(cargo.take_back(OP)["aside"])
+        self.assertEqual(made, {p: read(to) for p, to in said.items() if p in made})
+        self.assertEqual("/usr", os.readlink(os.path.join(said[links], "usr")))
+        self.assertIn(self.rig.there(self.A.at("repo/.git/worktrees/one/index")), said)
+
+    def test_a_branch_somebody_made_meanwhile_is_theirs(self):
+        with self.A.here():
+            git(self.w, "config", "branch.b-one.merge", "refs/heads/main")
+        self.copy()
+        self.depart()
+        do = landing.do
+
+        def late(op):
+            if op[0] == "ref" and op[2] == "refs/heads/b-one":
+                git(self.B.repo, "branch", "b-one", op[3])
+            if op[0] == "swap":
+                raise OSError(5, "no")
+            return do(op)
+        with self.B.here():
+            with mock.patch.object(landing, "do", late), self.assertRaises(cargo.Refused):
+                cargo.place(OP)
+            self.assertTrue(git(self.B.repo, "branch", "--list", "b-one"))
+            git(self.B.repo, "branch", "-D", "b-one")
+        with self.A.here():
+            cargo.final(SESSION, OP, Link(self.B))
+        self.arrive()
+        with self.B.here():   # and one the move made that another checkout went on since
+            git(self.rig.there(self.w), "checkout", "-q", "--detach")
+            git(self.B.repo, "checkout", "-q", "b-one")
+            cargo.take_back(OP)
+            self.assertEqual("b-one", git(self.B.repo, "rev-parse", "--abbrev-ref", "HEAD"))
+            self.assertEqual("refs/heads/main", git(self.B.repo, "config", "branch.b-one.merge"))
+
+    def test_a_left_copy_that_leads_elsewhere_is_not_followed(self):
+        self.move()
+        folder, elsewhere = os.path.join(self.rig.folder, SESSION), self.A.at("elsewhere")
+        os.rename(folder, elsewhere)
+        os.symlink(elsewhere, folder)
+        before = snapshot(elsewhere)
+        with self.A.here():
+            said = cargo.clean(OP)
+        self.assertIn([folder, "leads to another place now"], said["stays"])
+        self.assertEqual(before, snapshot(elsewhere))
+
+    def test_what_may_not_be_read_refuses(self):
+        shut = write(os.path.join(self.job, "tmp/shut"), "x")
+        write(self.rig.there(shut), "y")   # and what is there cannot be held against it
+        os.chmod(shut, 0)
+        self.assertEqual([[shut, "may not be read"]], [[r["path"], r["why"]] for r in self.plan()["refused"]])
+        os.chmod(shut, 0o600)
+        os.unlink(self.rig.there(shut))
+        self.copy()
+        for path, mode in ((shut, 0o600), (os.path.dirname(shut), 0o700)):
+            os.chmod(path, 0)
+            with self.assertRaisesRegex(cargo.Refused, path + " may not be read"):
+                self.depart()
+            os.chmod(path, mode)
+
+    def test_a_plugin_of_the_destination_stays_its_own(self):
+        plugin = self.A.at("plugin")
+        for name in ("one", "two"):
+            write(os.path.join(plugin, name), "A's\n")
+        flags = lambda path: json.dumps({"sessionId": SESSION, "cwd": self.w, "respawnFlags": ["--plugin-dir", path]})
+        write(os.path.join(self.job, "state.json"), flags(plugin))
+        self.move()
+        there = self.rig.there(plugin)
+        write(os.path.join(self.rig.there(self.job), "state.json"), flags(there))
+        write(os.path.join(there, "one"), "B's\n")
+        os.unlink(os.path.join(there, "two"))
+        before = snapshot(plugin)
+        self.assertIn(there, [i["path"] for i in self.plan(back=True)["items"]])
+        self.move(OP2, back=True)
+        self.assertEqual(before, snapshot(plugin))
+
+    def test_staging_an_empty_file_is_work(self):
+        write(os.path.join(self.w, "empty"), "")
+        with self.A.here():
+            git(self.w, "add", "-N", "empty")
+        self.move()
+        self.assertEqual([], self.plan(back=True)["refused"])
+        with self.A.here():
+            git(self.w, "add", "empty")
+        self.assertEqual([self.rig.there(self.A.at("repo/.git/worktrees/one/index"))], [r["path"] for r in self.plan(back=True)["refused"]])
+        with self.A.here():
+            git(self.w, "rm", "-q", "--cached", "empty")
+            git(self.w, "add", "-N", "empty")
+        self.assertEqual([], self.plan(back=True)["refused"])
+
+    def test_a_commit_draft_is_work(self):
+        self.move()
+        draft = write(self.A.at("repo/.git/worktrees/one/COMMIT_EDITMSG"), "half a message\n")
+        self.assertEqual([self.rig.there(draft)], [r["path"] for r in self.plan(back=True)["refused"]])
+
+    def test_a_row_written_behind_the_fence_is_not_removed(self):
+        with open(self.path, "a") as held:
+            self.move()
+            held.write("a last row\n")
+        fenced = os.path.join(self.A.state, "moved", SESSION, OP, "projects", self.rig.slug, SESSION + ".jsonl")
+        with self.A.here():
+            said = cargo.clean(OP)
+        self.assertEqual([[fenced, "was written to after the last pass read it"]], said["stays"])
+        self.assertTrue(read(fenced).endswith(b"a last row\n"))
+
+    def test_a_fence_that_cannot_be_looked_through_stays(self):
+        self.move()
+        shut = os.path.join(self.A.state, "moved", SESSION, OP, "shut")
+        write(os.path.join(shut, "x"), "whose?\n")
+        os.chmod(shut, 0)
+        with self.A.here():
+            said = cargo.clean(OP)
+        os.chmod(shut, 0o700)
+        self.assertEqual([[shut, "could not be looked through"]], said["stays"])
+        self.assertTrue(os.path.exists(os.path.join(shut, "x")))
+
+    def test_a_workflows_link_into_the_left_copy_keeps_it(self):
+        self.move()
+        folder = os.path.join(self.rig.folder, SESSION)
+        nested = os.path.join(self.rig.folder, self.other(), "subagents/workflows/w1")
+        os.makedirs(nested)
+        os.symlink(os.path.join(folder, "subagents/agent-a1.jsonl"), os.path.join(nested, "agent-a1.jsonl"))
+        with self.A.here():
+            said = cargo.clean(OP)
+        self.assertIn([folder, "another session goes on from it"], said["stays"])
+        self.assertTrue(os.path.exists(os.path.join(nested, "agent-a1.jsonl")))
+
+    def test_a_file_nobody_can_explain_is_not_equal(self):
+        self.move()
+        self.copy(OP2, back=True)
+        write(os.path.join(self.w, "x.ign"), "ignored, and made here\n")
+        self.depart(OP2, back=True)
+        with self.A.here():
+            cargo.place(OP2)
+            self.assertTrue(cargo.verify(OP2)["equal"])
+            new = write(os.path.join(self.w, "new"), "from nowhere\n")
+            write(os.path.join(self.job, "tmp/deep/note"), "a start's\n")
+            said = cargo.verify(OP2)
+        self.assertFalse(said["equal"])
+        self.assertEqual([new], [p for p, _ in said["outside"]])
+        self.assertEqual(2, len(said["differences"]))
+
+    def test_nothing_is_written_beside_the_stage(self):
+        outside = self.B.at("outside")
+        os.makedirs(outside)
+        units = [{"key": "t", "kind": "outside", "shape": "tree", "path": self.B.at("t"), "rule": "own"},
+                 {"key": "f", "kind": "outside", "shape": "files", "path": self.B.at("f"), "rule": "own", "only": ["a"]}]
+        row = lambda rel: {"files": [[rel, 0o600, 1, 1, wire.blob_id(b"x")]]}
+        with self.B.here():
+            there = landing.Landing(OP, SESSION, create=True)
+            there.units(units)
+            for key, rel in (("t", "../../../out"), ("t", "/tmp/smv-out"), ("t", ""), ("f", "b")):
+                with self.assertRaises(cargo.FarError):
+                    there.put(dict(row(rel), key=key), b"x")
+                with self.assertRaises(cargo.FarError):
+                    there.open({"key": key, "rel": rel, "rebuild": False})
+            there.tree({"key": "t", "dirs": [], "links": [["way", outside]]})
+            there.put(dict(row("way/x"), key="t"), b"x")
+            there.end()
+        self.assertEqual([], os.listdir(outside))
+
+    def test_a_folders_permissions_come_back_and_go_again(self):
+        deep = os.path.join(self.job, "tmp/deep")
+        os.chmod(deep, 0o775)
+        mode = lambda path: os.stat(path).st_mode & 0o777
+        self.move()
+        self.assertEqual(0o775, mode(self.rig.there(deep)))
+        os.chmod(self.rig.there(deep), 0o700)
+        self.copy(OP2, back=True)
+        self.depart(OP2, back=True)
+        self.arrive(OP2, back=True)
+        self.assertEqual(0o700, mode(deep))
+        with self.A.here():
+            cargo.take_back(OP2)
+        self.assertEqual(0o775, mode(deep))
+        with self.B.here():
+            cargo.unfence(SESSION, OP2)
+        os.chmod(self.job, 0o755)
+        os.chmod(deep, 0o711)   # and changed at both ends: it stays as it is here
+        self.copy(OP3, back=True)
+        self.depart(OP3, back=True)
+        self.arrive(OP3, back=True)
+        self.assertEqual(0o711, mode(deep))
+
+    def test_permissions_of_the_folder_itself(self):
+        mode = lambda path: os.stat(path).st_mode & 0o777
+        os.chmod(self.job, 0o755)
+        self.move()
+        os.chmod(self.rig.there(self.job), 0o700)
+        self.move(OP2, back=True)
+        self.assertEqual(0o700, mode(self.job))
+        self.copy(OP3)
+        self.depart(OP3)
+        with self.B.here():
+            cargo.place(OP3)
+            os.chmod(self.rig.there(self.job), 0o750)
+            self.assertEqual([[self.rig.there(self.job), "has other permissions"]], cargo.verify(OP3)["differences"])
+
+    def test_a_folder_closed_to_writing_is_updated(self):
+        deep, mode = os.path.join(self.job, "tmp/deep"), lambda path: os.stat(path).st_mode & 0o777
+        for name in ("gone", "note"):
+            write(os.path.join(deep, name), "work\n")
+        os.chmod(deep, 0o500)
+        self.move()
+        os.chmod(self.rig.there(deep), 0o700)
+        write(self.rig.there(os.path.join(deep, "note")), "B's\n")
+        os.unlink(self.rig.there(os.path.join(deep, "gone")))
+        self.copy(OP2, back=True)
+        self.depart(OP2, back=True)
+        for back in (True, False):
+            self.arrive(OP2, back=True)
+            self.assertEqual((0o700, ["note"], b"B's\n"), (mode(deep), os.listdir(deep), read(os.path.join(deep, "note"))))
+            if back:
+                with self.A.here():
+                    cargo.take_back(OP2)
+                self.assertEqual((0o500, ["gone", "note"]), (mode(deep), sorted(os.listdir(deep))))
+                with self.B.here():
+                    cargo.final(SESSION, OP2, Link(self.A))
+
+    def test_a_linked_transcript_out_of_reach_refuses(self):
+        old = write(os.path.join(self.A.config, "projects", "-old", OLDER, "subagents", "agent-o.jsonl"), "older\n")
+        os.symlink(old, os.path.join(self.rig.folder, SESSION, "subagents", "agent-o.jsonl"))
+        self.copy()
+        os.chmod(os.path.dirname(old), 0)
+        with self.assertRaisesRegex(cargo.Refused, "agent-o.jsonl may not be read"):
+            self.depart()
+        os.chmod(os.path.dirname(old), 0o700)
+
+    def test_the_older_name_of_the_state_root(self):
+        with self.B.here(), mock.patch.dict(os.environ, {"DAEMON_HOME": self.B.at("state")}):
+            del os.environ["SMINOS_HOME"]
+            write(self.B.at("state/moves/far"), "#!/bin/sh\necho reached $1\n")
+            os.chmod(self.B.at("state/moves/far"), 0o755)
+            self.assertEqual(self.B.at("state"), wire.state_root())
+            self.assertEqual("reached cargo\n", subprocess.run(["sh", "-c", cargo.FAR], capture_output=True, text=True).stdout)
 
 
 class Wire(unittest.TestCase):

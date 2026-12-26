@@ -138,6 +138,16 @@ class Scan:
         return {p: rels[p.split(TREES, 1)[1]] for p in paths if TREES in p}
 
 
+def is_file(path):
+    """Whether a file is there, or would be if the way to it could be looked at: then the copy says so."""
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
 def tree_name(path):
     """The first parts of what follows TREES in a path, or None."""
     rest = path.partition(TREES)[2].rstrip("./")
@@ -153,7 +163,7 @@ def brought(session):
                 rec = json.loads(f.read(1 << 14).partition(',"entries":')[0] + "}")
         except (OSError, ValueError):
             continue
-        if rec.get("session") == session and rec.get("side") == "put" and rec.get("kind") in ("worktree", "outside"):
+        if session in (rec.get("sessions") or [rec.get("session")]) and rec.get("side") == "put" and rec.get("kind") in ("worktree", "outside"):
             out[rec["path"]] = rec["kind"]
     return out
 
@@ -291,11 +301,11 @@ class Finder:
                     if os.path.islink(path):
                         real = os.path.realpath(mapped(os.path.join(base, os.readlink(path))))
                         rel = os.path.relpath(real, projects).split("/", 2)
-                        if len(rel) == 3 and rel[0] != ".." and os.path.isfile(real) and rel[1] != self.session:
+                        if len(rel) == 3 and rel[0] != ".." and is_file(real) and rel[1] != self.session:
                             roots.setdefault(os.path.join(projects, rel[0], rel[1]), set()).add(rel[2])
         for root, rels in sorted(roots.items()):
             old = os.path.basename(root)
-            rels |= {r for r in self.scan.results.get(old, ()) if os.path.isfile(os.path.join(root, r))}
+            rels |= {r for r in self.scan.results.get(old, ()) if is_file(os.path.join(root, r))}
             add("linked:" + old, "linked", "files", root, only=sorted(rels), clamp=True)
 
     def aliases(self, add, paths):
@@ -399,7 +409,7 @@ class Finder:
                     continue
                 if any(inside(common, h) for h in homes):
                     continue   # the clone itself travels, and this with it
-                chosen.append({"path": path, "repo": common, "why": why, "branch": w["branch"], "head": w["head"], "locked": w["locked"]})
+                chosen.append({"path": path, "session": self.session, "repo": common, "why": why, "branch": w["branch"], "head": w["head"], "locked": w["locked"]})
         return chosen, left, sorted(checkouts)
 
     def folders(self, units, chosen):
