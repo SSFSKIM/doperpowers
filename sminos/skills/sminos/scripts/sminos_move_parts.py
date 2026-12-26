@@ -125,8 +125,20 @@ class gate(metaclass=_Part):
 
     @staticmethod
     def write(session, op, plan):
+        plan = {**plan, "rest": gate._not_sminos(plan["rest"])}
         reach = plan.get("reach") or (["/bin/bash", "-c"] if plan.get("undone") else None)
         return _module("sminos_move_gate").write(session, op, {**plan, "undone": bool(plan.get("undone")), "reach": reach})
+
+    @staticmethod
+    def _not_sminos(rest):
+        """`rest` without the messages of sminos's that reached the engine and no conversation holds: those are owed
+        again by the delivery records (home.export, home.retake), and would be read twice."""
+        ours = _module("sminos_landing").is_frame
+
+        def left(items):
+            return [i for i in items or () if not ours(i.get("text") or "")]
+        return {**rest, "caught": left(rest.get("caught")), "unread": left(rest.get("unread")),
+                "loops": [{**x, "unread": left(x.get("unread"))} for x in rest["loops"]]}
 
     @staticmethod
     def prove(cwd, options):

@@ -40,6 +40,15 @@ def _same(text):
     return S.CLOSING_TAG_RE.sub("<\\\\", text).rstrip()
 
 
+def is_frame(text):
+    """Whether what reached the engine is a message of sminos's (one push, however wrapped): compared with the
+    conversations, it is owed again by itself where none holds it."""
+    opened = re.match(r"(?:[^\n<]*\n)?<%s[^>\n]*>\n" % S.PEER_TAG, text)
+    text = text[opened.end():] if opened else text
+    marked = S.DELIVERED_MARKER_RE.match(text)
+    return bool(FRAME_RE.match(text[marked.end():] if marked else text))
+
+
 def _agent_text(row):
     """The text a subagent's row delivers when sminos handed it over (sminos_control.deliver_agent), else ""."""
     queued = row.get("attachment") if row.get("type") == "attachment" else None

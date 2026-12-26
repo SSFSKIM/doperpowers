@@ -706,9 +706,10 @@ class Source(Worker):
 
 
 def missing_of(revival):
-    """The agents that show no sign of going on, as a person reads them; "" for none."""
-    return ", ".join("%s (%s)" % (a.get("description") or a["id"], a.get("why") or "no sign of it")
-                     for a in (revival or {}).get("agents") or () if a.get("state") == "missing")
+    """The loops that show no sign of going on, as a person reads them; "" for none."""
+    main = ["its main agent (it did not take in the word to go on)"] if (revival or {}).get("main") == "failed" else []
+    return ", ".join(main + ["%s (%s)" % (a.get("description") or a["id"], a.get("why") or "no sign of it")
+                             for a in (revival or {}).get("agents") or () if a.get("state") == "missing"])
 
 
 # What a move's state is called where a sentence needs it.

@@ -168,6 +168,18 @@ class Flags(unittest.TestCase):
         self.assertIsInstance(e.exception, J.Refused)
 
 
+class Unread(unittest.TestCase):
+    def test_what_sminos_owes_is_not_given_by_the_gate_as_well(self):
+        frame = "[sminos chat app ad2839fd:91 from writer \u2192 @you]\nnumber 13"
+        peer = "<cross-session-message from-name=\"writer\">\n%s\n</cross-session-message>" % frame
+        typed, quoted = "The person's own words", "It said:\n%s" % frame
+        given = [{"text": t, "to": "main"} for t in (peer, typed, frame, quoted)]
+        rest = parts.gate._not_sminos({"caught": given, "unread": [{"loop": "a", "text": frame}],
+                                       "loops": [{"id": "a", "unread": [{"text": frame}, {"text": "a report"}]}, {"id": "main"}]})
+        self.assertEqual([c["text"] for c in rest["caught"]], [typed, quoted])
+        self.assertEqual((rest["unread"], [x["unread"] for x in rest["loops"]]), ([], [[{"text": "a report"}], []]))
+
+
 class Moves(Machine):
     """A machine with a session that moves (`sid`) and one that asked for it (`asked`)."""
 
