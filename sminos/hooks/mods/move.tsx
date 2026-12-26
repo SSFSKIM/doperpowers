@@ -7,7 +7,7 @@ import type { Answer, Command } from './bridge-state'
 import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, owners, readList, textOf, waitForWord, wakeAll } from './move-state'
 import type { Caught, MoveCall, Rest } from './move-state'
 import { NOT_REPORTED, STALL_MS, cutWaiting, fileCaught, firstHeld, hold, inTurn, isHand, letGo, limitOf, mustRead, notRun, owe, rowShows, viewLoops } from './move-rest'
-import { gateNow, gateStand, giveLeft, gating, isHeld, isShut, isWaitWord, keepCaught, knowGate, lookAtGate, mainOver, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished } from './move-gate'
+import { ORPHAN, gateNow, gateStand, giveLeft, gating, isHeld, isShut, isWaitWord, keepCaught, knowGate, lookAtGate, mainOver, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished, tookIn } from './move-gate'
 
 /**
  * The session's move to another machine, on this side of the engine (docs/doperpowers/specs/2026-12-26-session-move-design.md,
@@ -461,7 +461,11 @@ export function registerMove(on: On) {
       if (e.door === 'response') {
         loop.responses++
       }
-      rowShows(loop, e.door, text, e.door === 'tool-result' && loop.owed.length > 0 ? textOf(e.message.content, true) : '')
+      const shown = rowShows(loop, e.door, text, e.door === 'tool-result' && loop.owed.length > 0 ? textOf(e.message.content, true) : '')
+      if (e.door !== 'response') {
+        const ends = (text.match(NOTIFICATION) ?? []).filter((n) => !ORPHAN.test(n))
+        await tookIn($, [...shown, ...ends.flatMap((n) => /<task-id>([^<]+)<\/task-id>/.exec(n)?.[1] ?? [])])
+      }
     }
     return stored
   }).catch((_, e, next) => next(e))

@@ -367,11 +367,28 @@ class Bare(Rig):
     extra = ("exec sleep 67", "read:exec sleep 68")
 
     def test_what_nothing_tells_stays_and_is_named(self):
-        got = R.stop(self.session, self.op)
+        jobs = [{"taskId": "b7", "kind": "shell", "status": "running", "description": "the server", "command": "exec sleep 67 >x 2>&1"}]
+        ledger = mock.Mock(jobs_body=lambda _: jobs)
+        with mock.patch.object(R.A, "LoopLedger", lambda path: mock.Mock(read=lambda: ledger if path == self.agent else None)):
+            got = R.stop(self.session, self.op)
+        self.assertEqual([c["task"] for c in got["rest"]["lost"]], ["b7"])
         self.assertEqual([p["command"] for p in got["rest"]["unknown"]], ["sleep 67"])
         self.assertIn("sleep 67", [p["command"] for p in got["left"]])
         self.assertIn("67", self.alive())
         self.assertFalse({"61", "68"} & self.alive(), "what the engine reads is its own")
+
+
+class Again(unittest.TestCase):
+    def test_a_pid_given_to_another_is_no_helper(self):
+        """A helper that ended between the two looks, its pid now a process of a command that runs on."""
+        note = {"session": "s", "record": "/nowhere/1.json", "rest": {"helpers": [{"pid": 5, "start": "then"}, {"pid": 7, "start": "then"}]},
+                "tree": [{"pid": 5, "parent": 4, "start": "later", "command": "make"}, {"pid": 6, "parent": 5, "start": "later", "command": "cc"},
+                         {"pid": 7, "parent": 1, "start": "then", "command": "server"}, {"pid": 8, "parent": 7, "start": "then", "command": "child"}]}
+        sent = set()
+        with mock.patch.object(R, "runs", lambda p: p["pid"] not in sent), mock.patch.object(R, "_signal", lambda p, sig: sent.add(p["pid"])), \
+                mock.patch.object(R, "HELPERS_S", 0):
+            R._after(note)
+        self.assertEqual(sent, {7, 8})
 
 
 class Told(Rig):

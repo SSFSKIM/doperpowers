@@ -109,6 +109,11 @@ def compose(session, op, plan, here):
     for p in rest.get("unknown") or []:
         theirs.setdefault(MAIN, []).append("a process this session had started still runs%s, and nothing here follows it: pid %d, %s."
                                            % ("" if undone else " on %s" % source, p["pid"], p["command"]))
+    for c in rest.get("lost") or []:
+        theirs.setdefault(c["loop"] if c["loop"] in going else MAIN, []).append(
+            'your background command "%s" (%s) may still run%s, as one of the processes that nothing here follows (pid %s): its end will not be told to you. '
+            "Look for yourself whether it runs before you wait for it." % (c["description"] or c["command"][:80] or c["task"], c["task"], "" if undone else " on %s" % source,
+                                                                          ", ".join(str(p["pid"]) for p in rest["unknown"])))
     for m in rest.get("monitors") or []:
         loop = m["loop"] if m["loop"] in going else MAIN
         theirs.setdefault(loop, []).append(
@@ -150,7 +155,7 @@ def compose(session, op, plan, here):
         orders["report-" + i] = {"kind": "report", "task": "report-" + i, "op": op, "agent": i, "description": x.get("description") or ""}
     m, mine = loops[MAIN], unread.get(MAIN, [])
     # What it waits for and ended with the process would never wake it: it is told in a turn, not in a note.
-    ended = bool(rest.get("workflows")) or any(x["loop"] not in going for x in rest.get("monitors") or [])
+    ended = bool(rest.get("workflows")) or any(x["loop"] not in going for x in [*(rest.get("monitors") or []), *(rest.get("lost") or [])])
     goes = m["state"] != "idle" or bool(mine) or ended
     more = ["%d subagent%s of this session at work or waiting then go%s on here too: %s report comes to whoever waits for it. Nobody need be started again." % (
         len(going), *(("", "es", "its") if len(going) == 1 else ("s", "", "each one's")))] if going else []

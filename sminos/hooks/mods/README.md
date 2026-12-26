@@ -1209,7 +1209,8 @@ response is tried again, once by another way, and is otherwise named missing to
 main. Main's own word to go on is given again for some ten minutes where it is not taken in; the
 revival is done once it is in, or given up (`main: "failed"`), and then the session's next process gives it.
 `revival.json` is the word of one engine process and names it (`pid`): a process that finds another's starts
-again every agent that had not reported, since all that ran, whatever it had shown, ended with that one. A gate or a marker that is there and cannot be read is a closed one,
+again every agent that had not reported, since all that ran, whatever it had shown, ended with that one, and
+gives a report or a command's end again only where the loop that waited for it had not read it (`read`). A gate or a marker that is there and cannot be read is a closed one,
 read again until it can.
 
 **The guard.** A session whose marker (`$SMINOS_HOME/moved/<session>.json`) says it lives on

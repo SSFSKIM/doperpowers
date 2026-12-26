@@ -105,6 +105,12 @@ class Compose(Home):
         plan = self.plan([MAIN])
         plan["rest"]["unknown"] = [{"pid": 9, "start": "then", "command": "serve --port 1"}]
         self.assertIn("still runs on ay, and nothing here follows it: pid 9, serve --port 1.", G.compose(self.session, "op1", plan, "/g")[0]["main"]["text"])
+        self.assertFalse(G.compose(self.session, "op1", plan, "/g")[0]["main"]["go"])
+        # What main waits for may be that one: nothing else would wake it.
+        plan["rest"]["lost"] = [{"task": "b9", "loop": "main", "description": "the server", "command": "serve"}]
+        main = G.compose(self.session, "op1", plan, "/g")[0]["main"]
+        self.assertTrue(main["go"])
+        self.assertIn('"the server" (b9) may still run on ay, as one of the processes that nothing here follows (pid 9)', main["text"])
 
     def test_a_command_whose_agent_had_finished_is_mains(self):
         gate, _, _ = self.composed([MAIN], commands=[COMMAND])

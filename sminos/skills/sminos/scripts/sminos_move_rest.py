@@ -136,16 +136,19 @@ def _pinned(table, pids):
 
 
 def _stdio(pids):
-    """{pid: {0, 1, 2: (whether it is a socket, name)}}: what each process reads from and writes to."""
+    """{pid: {0, 1, 2: (whether it is a unix socket, name)}}: what each process reads from and writes to."""
     found = {}
     if not pids:
         return found
     if sys.platform.startswith("linux"):
+        local = set()
+        with contextlib.suppress(OSError), open("/proc/net/unix") as f:   # one to another machine, or a port, is no engine's
+            local = {"socket:[%s]" % x[6] for x in map(str.split, f) if len(x) > 6}
         for pid in pids:
             for fd in (0, 1, 2):
                 with contextlib.suppress(OSError):
                     path = os.readlink("/proc/%d/fd/%d" % (pid, fd))
-                    found.setdefault(pid, {})[fd] = (path.startswith("socket:"), path)
+                    found.setdefault(pid, {})[fd] = (path in local, path)
         return found
     out = subprocess.run(["lsof", "-nP", "-a", "-p", ",".join(map(str, pids)), "-d", "0,1,2", "-Fpftn"],
                          capture_output=True, text=True, errors="replace").stdout
@@ -374,7 +377,7 @@ def _work(session, transcript, loops, agents):
     """What the loops started that runs beside them: `commands` (left to run at the stop), `monitors` and `workflows`
     (which end with the process), and `queued`: a command's end the engine has queued and the loop has not read. And, of the
     engine's own children, `helpers`: those that are surely a monitor's or the engine's, ended at the stop; and `unknown`,
-    those that are neither, which are left and named.
+    those that are neither, which are left and named, with `lost`: the commands said to run that one of those may be.
 
     A command that stands for one an earlier move left on another machine goes by that one's task, and carries its order as
     `stands_for`. Which command runs is the process table's word, whose is the loops' transcripts'. A shell of the engine's that no output
@@ -391,7 +394,7 @@ def _work(session, transcript, loops, agents):
     shells = [p for p in kids if SHELL in table[p][1] and p not in told and p not in helpers]
     each = list(shells)
     main = A.LoopStops(transcript).reach(0)
-    commands, monitors, queued, owned = [], [], [], set()
+    commands, monitors, queued, owned, lost = [], [], [], set(), []
     for task, (loop, order) in _stand_ins(session).items():   # no row of the agent's tells of these: the module started them
         if task in running:
             owned.add(task)
@@ -440,6 +443,9 @@ def _work(session, transcript, loops, agents):
             elif j["status"] == "running" and task not in owned and (pid := shell_of(about["command"])):
                 owned.add(task)
                 commands.append({**about, "output": "", "pid": pid, "start": start[pid]})
+            elif j["status"] == "running" and task not in owned:
+                owned.add(task)
+                lost.append(about)
     alive = {x["id"]: x["transcript"] for x in loops if x["transcript"]}
     for agent, path in alive.items():
         look(agent, path)
@@ -459,16 +465,16 @@ def _work(session, transcript, loops, agents):
     for pid in shells:
         commands.append({"task": "pid-%d" % pid, "loop": MAIN, "description": "", "command": table[pid][1][-300:],
                          "output": "", "pid": pid, "start": start[pid]})
-    known = {c["pid"] for c in commands} | set(helpers)
-
     def brief(pids):
         return [{"pid": p, "start": start[p], "command": _name(table[p][1])} for p in sorted(p for p in pids if p)]
+    known = {c["pid"] for c in commands} | set(helpers)
+    unknown = brief(set(kids) - known)
     runs_ = {}
     for x in loops:
         if x.get("workflow"):
             runs_.setdefault(x["workflow"], []).append(x["id"])
     return {"commands": sorted(commands, key=lambda c: c["task"]), "monitors": monitors, "queued": queued,
-            "helpers": brief(set(helpers)), "unknown": brief(set(kids) - known),
+            "helpers": brief(set(helpers)), "unknown": unknown, "lost": lost if unknown else [],
             "workflows": [{"run": r, "agents": sorted(a)} for r, a in sorted(runs_.items())]}
 
 
@@ -716,7 +722,8 @@ def thaw(session, op):
 def _after(note):
     """What the engine's own shutdown would have done of what is needed: its helpers ended with all beneath them, its record of
     the process removed. Everything else stays: the background commands, and what nothing tells."""
-    end = {h["pid"] for h in note["rest"].get("helpers") or []}
+    known = {(h["pid"], h["start"]) for h in note["rest"].get("helpers") or []}
+    end = {p["pid"] for p in note["tree"] if (p["pid"], p["start"]) in known}
     grown = True
     while grown:   # what a helper started, in whatever order the table listed it
         more = {p["pid"] for p in note["tree"] if p["parent"] in end} - end

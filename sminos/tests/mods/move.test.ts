@@ -600,6 +600,41 @@ describe('behind the gate', () => {
       expect(h.shells.map((s) => [s.loop, s.command])).toEqual(expect.arrayContaining([[D, 'follow b1'], [B, 'follow report-C']]))
     })
 
+    test('what was reported or ended is given to the next process where the loop that waits had not read it, and only there', async () => {
+      const told = (id: string) => `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n<summary>x</summary>\n</task-notification>`
+      for (const isRead of [false, true]) {
+        const one = moveHarness({ files: gated() })
+        await one.start()
+        await open(one)
+        // By the engine itself, and it dies as the parent has it or has it not.
+        expect(await one.raise('agent.report', { agentId: C, parentAgentId: B, status: 'completed' }, () => ({ text: 'C is done' }))).toEqual({ text: 'C is done' })
+        if (isRead) {
+          await one.append('prompt', `<agent-message from="${C}">C is done</agent-message>`, B)
+          await one.append('prompt', told('bg1'), D)
+        }
+        expect(revivalOf(one).read ?? []).toEqual(isRead ? [C, 'b1'] : [])
+        const two = moveHarness({ files: Object.fromEntries(one.files), pid: 4001 })
+        await two.start()
+        await two.pass(2_000)
+        expect(two.spawned.map((s) => s.id)).not.toContain(C)
+        const runs = two.shells.map((s) => s.command)
+        expect([runs.includes('follow report-C'), runs.includes('follow b1')]).toEqual([!isRead, !isRead])
+        expect(JSON.parse(two.files.get(gateFile(`reports/${C}.json`)) as string)).toMatchObject({ result: 'C is done' })
+      }
+    })
+
+    test('what the process before let speak, and said of one tried again, is gone before the stand-ins of this one start', async () => {
+      const h = taken(half({ agents: { ...half().agents, [C]: { state: 'missing', tries: 3, isNamed: true } }, read: [C] }), 4001)
+      h.files.set(gateFile('live'), '')
+      h.failing.add(gateFile('live'))
+      await h.start()
+      await h.pass(1_000)
+      expect(h.spawned.map((s) => s.id)).toEqual([A, D, B, C])
+      expect(h.files.has(gateFile('live'))).toBe(false)
+      expect(h.files.has(gateFile(`reports/${C}.json`))).toBe(false)
+      expect(revivalOf(h).read).toEqual([])
+    })
+
     test('main is given its word again where the process ended in the turn of it, and only there', async () => {
       for (const [isMainOver, submits] of [[undefined, ['main: moved']], [true, []]] as const) {
         const h = taken(half({ isMainOver }), 4001)
@@ -617,7 +652,8 @@ describe('behind the gate', () => {
     })
 
     test('by the same process, its module loaded anew: what goes on goes on', async () => {
-      const h = taken(half(), 4000)
+      // C reported a moment before, and was not looked at since.
+      const h = taken(half({ agents: { ...half().agents, [C]: { state: 'released', tries: 1, hasReported: true } } }), 4000)
       await h.start()
       await h.pass(2_000)
       expect(h.spawned).toEqual([])
@@ -656,7 +692,7 @@ describe('behind the gate', () => {
     // Its parent has it from there, and is not told twice.
     expect(h.calls.filter((c) => c.op === 'send' && (c.args as { text: string }).text.includes('did not go on'))).toEqual([])
     // Brought back, its report is its caller's.
-    expect(revivalOf(h).agents[C]?.detour).toBeUndefined()
+    expect(await h.raise('agent.report', { agentId: C, status: 'completed' }, () => ({ text: 'C is done' }))).toEqual({ text: 'C is done' })
   })
 
   test("the engine's words about agents and stand-ins are put right in the row", async () => {
