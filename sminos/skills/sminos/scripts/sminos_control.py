@@ -361,7 +361,7 @@ def _routes(peer, session, text, event, project, words, marker, thread=None, car
     # Held back while the session reads nothing (its PushHeld), else noted until it is seen to arrive. A receipt's
     # delivery is settled by its own admission.
     handover = S.sibling_module("sminos_arrival").Handover(
-        session, peer, project, [] if marker is not None or event is None else carried or [event], text, thread)
+        session, peer, project, [] if marker is not None or event is None else carried or [event], text, thread, sender)
     if member_reply:
         # A channel's message from a member (CH2's M3): answered in the channel, to the sender's thread, whatever
         # session it holds by then; a subagent's message is answered into that subagent (writer UUID + from_agent).

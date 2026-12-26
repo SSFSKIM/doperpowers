@@ -7,17 +7,21 @@ knows shows in its own script, since every loop ends with its codeword. `--at` i
 moment a move began (its journal's), for the judges that compare before and after; `--cut` names commands that were
 rightly ended by the limit.
 
+    legs        every move that was asked for came out as `run.py --expect` said, both ends' journals say so, the fault
+                asked for was there while it was under way, and the session is where those moves put it
     agents      every loop went on: each logged step ran once, whole, somewhere, in order; each said its codeword at its
                 end; each report stands once in the conversation of the agent that launched it, and in no other
     messages    every message is in the conversation of the loop it was sent to, once, and each writer's in order
     copies      no two processes held the session at once, or only one of them did anything (commands, model steps)
     standstill  the longest time in which no loop did anything, and each loop's own
     steps       model steps a loop, calls answered as not run, compactions
-    cache       whether each loop's first request on the new machine begins as its last on the old one, and what it read from the cache
+    cache       whether each loop's first request on the new machine begins as its last on the old one, and what it read
+                from the cache
     history     the conversation at A, kept, is byte for byte the beginning of the one at B, for every loop
     trees       the run's worktrees are equal at both ends
     views       what `sminos list` of all three machines says of where the session lives
-    asks        the question answered once, the scheduled prompt fired once a slot and on one machine
+    asks        the question answered once, what became of the task told once to the agent that gave it, the scheduled
+                prompt fired once each time it was due
 """
 import argparse
 import datetime
@@ -26,6 +30,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import time
 
@@ -51,7 +56,7 @@ def collect(d, dest=None):
         m = C.machines()[key]
         sid = d["session"]
         listing = m.sh("cd %s && ls -d h/.claude/projects/*/%s.jsonl h/.claude/projects/*/%s s/moved/%s acts/%s.jsonl "
-                       "run/samples.jsonl run/writers/%s.jsonl 2>/dev/null; true" % (m.root, sid, sid, sid, sid, d["run"]))
+                       "run/samples.jsonl run/writers/%s.jsonl 2>/dev/null; true" % (shlex.quote(m.root), sid, sid, sid, sid, d["run"]))
         here = os.path.join(out, m.name)
         m.fetch([os.path.join(m.root, p) for p in listing.split("\n") if p], here)
         ts = [p for p in glob.glob(os.path.join(here, "h/.claude/projects/*/%s.jsonl" % sid))]
@@ -283,6 +288,43 @@ class Case:
             facts[name] = {"steps": x["steps"], "answered not run": again, "compactions": x["compactions"]}
         return [], facts
 
+    def legs(self):
+        """Every move that was asked for came out as it should have, by both ends' journals; what was to be broken was
+        broken while it was under way; and the session is where those moves, not what is seen, put it."""
+        why, facts, at, legs = [], {}, self.d["on"], self.d.get("legs") or []
+        if len(legs) != len(self.d.get("asked") or legs) or not legs:
+            why.append("%d of %d moves were asked for" % (len(legs), len(self.d.get("asked") or [1])))
+        for i, leg in enumerate(legs):
+            name = "%s to %s%s" % (leg["from"], leg["to"], " (%d)" % (i + 1) if i else "")
+            if leg["from"] != at:
+                why.append("%s began at %s, where it did not live" % (name, leg["from"]))
+            where = os.path.join(C.LIVE, "out", self.d["run"] + "-move" + (str(i + 1) if i else ""))
+            ends = {k: C.read(os.path.join(where, C.machines()[leg[k]].name, "s/moves", "%s.json" % leg.get("op"))) or {}
+                    for k in ("from", "to")}
+            states = [ends[k].get("state") for k in ("from", "to")]
+            facts[name] = "%s, %s" % (" and ".join(str(x) for x in states), ends["from"].get("why") or "no reason to say")
+            if leg["expect"] == "done":
+                good, at = leg.get("code") == 0 and states == ["done", "live"], leg["to"]
+            else:
+                good = leg.get("code") not in (0, None) and states[0] == "undone" and "committed" not in ends["from"].get("at", {})
+            if not good:
+                why.append("%s should have been %s: exit %s, %s" % (name, leg["expect"], leg.get("code"), states))
+            f = leg.get("fault")
+            if f:
+                facts[name + ", broken"] = {k: v for k, v in f.items() if k not in ("on", "off")}
+                span = (min(ends["from"].get("at", {}).values(), default=0), leg.get("until") or 0)
+                if f.get("error") or f.get("fired") is False or ("fired" not in f and not span[0] - 60 <= (f.get("on") or 0) < span[1]) \
+                        or f.get("free_mb", 0) > 100:
+                    why.append("%s: what was to be broken was not: %s" % (name, json.dumps(f)))
+        self.should = C.machines()[at].name
+        if self.home != self.should:
+            why.append("its conversation is at %s, not at %s" % (self.home, self.should))
+        elsewhere = [m.name for m in C.machines().values() if m.name != self.should and m.name in self.got
+                     and m.local("look", self.d["session"])["pid"]]
+        if elsewhere:
+            why.append("a process of it runs at %s" % ", ".join(elsewhere))
+        return why, facts
+
     def moved(self):
         """The journals of this session's committed moves, the first one first."""
         got = [r for p in glob.glob(os.path.join(C.LIVE, "out", self.d["run"] + "-move*", "*", "s/moves/*.json"))
@@ -363,7 +405,7 @@ class Case:
                 row = {"machine": "?", "state": out[-200:]}
             facts[m.name] = "%s, %s, %s" % (row["alias"], row["machine"], row["state"]) if row else "not listed"
         homes = {v.split(", ")[1] if ", " in v else v for v in facts.values()}
-        want = self.home
+        want = getattr(self, "should", self.home)
         return (["the machines do not agree on where it lives: %s" % json.dumps(facts)] if homes != {want} else []), facts
 
     def asks(self):
@@ -378,14 +420,22 @@ class Case:
                        and "<agent-message from" not in t)     # not a report that quotes it
                 for n, x in self.names.items()}
         facts["the task's answer read by"] = {n: c for n, c in task.items() if c}
-        if sum(task.values()) != 1:
-            why.append("what became of the task was read %d times" % sum(task.values()))
+        if facts["the task's answer read by"] != {"B": 1}:
+            why.append("what became of the task was not read once by B, which gave it")
+        # `*/3`: one firing in each three minutes, a little late as the engine spreads them, from its creation to the last row.
+        made = next((epoch(r["timestamp"]) for r in self.rows["main"] if r.get("type") == "assistant"
+                     and any(b.get("name") == "CronCreate" for b in look.content(r))), None)
+        end = max((epoch(r["timestamp"]) for rs in self.rows.values() for r in rs if r.get("timestamp")), default=0)
         fired = sorted((r["begun"], r["host"]) for r in sum(self.acts.get("cron", {}).values(), []))
         facts["scheduled prompt"] = ["%s on %s" % (hm(t), h) for t, h in fired]
-        if any(u - t < 100 for (t, _), (u, _) in zip(fired, fired[1:])):
-            why.append("the scheduled prompt fired twice in a slot")
-        if fired and max(y - x for (x, _), (y, _) in zip(fired, fired[1:] + [(time.time(), "")])) > 400:
-            why.append("the scheduled prompt missed a slot")
+        due = [t for t in range(int((made or end) // 180 + 1) * 180, int(end) - 60, 180)]
+        facts["it was due"] = [hm(t) for t in due]
+        if not due:
+            why.append("the scheduled prompt was never due while it was watched")
+        for t in due:
+            n = sum(1 for x, _ in fired if t <= x < t + 180)
+            if n != 1:
+                why.append("the scheduled prompt due at %s fired %d times" % (hm(t), n))
         return why, facts
 
 
@@ -421,7 +471,7 @@ ALL = ("agents", "messages", "copies", "standstill", "steps", "cache", "history"
 
 def judge(d, at=None, only=None, cut=()):
     case, out = Case(d, at, cut), {}
-    todo = only or ["agents", "copies", "standstill", "steps", "views"] + (["messages"] if d.get("writers") else []) \
+    todo = only or (["legs"] if d.get("legs") else []) + ["agents", "copies", "standstill", "steps", "views"] + (["messages"] if d.get("writers") else []) \
         + (["asks"] if d["scenario"] == "asks" else []) + (["cache"] if at else []) \
         + (["history"] if d.get("moves") else []) + (["trees"] if d.get("moves") and d["scenario"] == "trees" else [])
     for name in todo:
