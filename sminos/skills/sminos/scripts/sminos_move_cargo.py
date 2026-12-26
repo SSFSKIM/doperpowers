@@ -286,9 +286,9 @@ class Source:
     def known(self, unit):
         if not hasattr(self, "_known"):
             self._known = {}
-        if unit["path"] not in self._known:
-            self._known[unit["path"]] = (landing.known_of(unit["path"]) or {}).get("entries") or {}
-        return self._known[unit["path"]]
+        if unit["key"] not in self._known:
+            self._known[unit["key"]] = (landing.known_of(unit) or {}).get("entries") or {}
+        return self._known[unit["key"]]
 
 
 def src_of(unit):
@@ -336,7 +336,7 @@ class Pass:
         """What git holds of a worktree beside its files. `wants` is every object it needs that a clone may lack."""
         common, gitdir, top = w["repo"], w["gitdir"], w["path"]
         own, side = gitside.branches_of(gitdir)
-        known = ((landing.known_of(top) or {}).get("git") or {}).get("branches") or {}
+        known = landing.known_git(top).get("branches") or {}
         checked = {o["branch"] for o in gitside.worktrees(common) if o["path"] != top}
         main = (gitside.slurp(os.path.join(common, "HEAD")) or "").strip()
         checked.add(main[5:])
@@ -1091,7 +1091,7 @@ def clean(op):
         for unit in kept["units"].values():
             if unit["kind"] not in ("folder", "job", "tmp", "env", "history", "tasks", "images") or not lexists(unit["path"]):
                 continue
-            rec = landing.known_of(unit["path"])
+            rec = landing.known_of(unit)
             why = None
             if rec is None or rec["op"] != op or rec["side"] != "left":
                 why = "is no longer what this move left"
@@ -1103,7 +1103,7 @@ def clean(op):
                 out["stays"].append([unit["path"], why])
                 continue
             remove(unit["path"])
-            remove(landing.known_file(unit["path"]))
+            remove(landing.known_file(unit))
             out["removed"].append(unit["path"])
         remove(os.path.dirname(fenced))
         out["removed"].append(os.path.dirname(fenced))

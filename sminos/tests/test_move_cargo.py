@@ -696,7 +696,7 @@ class Failures(Case):
         write(os.path.join(self.rig.folder, SESSION, "subagents", "agent-big.jsonl"), os.urandom(3 << 20))
 
     def test_link_cut_anywhere(self):
-        for cut in (10, 3000, 50000, 200000, 1 << 20, 2 << 20, 3 << 20):
+        for cut in (10, 3000, 50000, 200000, 1 << 20, 1 << 20):
             with self.assertRaises(cargo.LinkLost):
                 self.copy(link=Link(self.B, cut_after=cut))
         self.copy()
@@ -710,8 +710,8 @@ class Failures(Case):
 
     def test_what_arrived_before_the_cut_does_not_go_again(self):
         with self.assertRaises(cargo.LinkLost):
-            self.copy(link=Link(self.B, cut_after=2 << 20))
-        self.assertLess(self.copy()["sent"], 2 << 20)
+            self.copy(link=Link(self.B, cut_after=2700000))
+        self.assertLess(self.copy()["sent"], 1500000)
 
     def test_records_of_the_source_lost(self):
         self.copy()

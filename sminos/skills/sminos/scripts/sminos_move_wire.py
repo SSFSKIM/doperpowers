@@ -128,16 +128,20 @@ def file_id(path):
     """(id, grid or None) of a file's content now."""
     with open(path, "rb") as f:
         data = f.read(BLOCK + 1)
-        if len(data) <= BLOCK:
-            return blob_id(data), None
-        f.seek(0)
-        grid, size = [], 0
+    if len(data) <= BLOCK:
+        return blob_id(data), None
+    grid = grid_of(path)
+    return grid_id(grid, os.path.getsize(path)), grid
+
+
+def grid_of(path):
+    grid = []
+    with open(path, "rb") as f:
         while True:
             data = f.read(BLOCK)
             if not data:
-                return grid_id(grid, size), grid
+                return grid
             grid.append(block_id(data))
-            size += len(data)
 
 
 def anchors_of(path, size):

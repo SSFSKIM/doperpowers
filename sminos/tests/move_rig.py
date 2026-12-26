@@ -71,6 +71,21 @@ class Machine:
         return os.path.join(self.root, *parts)
 
 
+CUT = """
+import os, subprocess, sys
+left, p = int(sys.argv[1]), subprocess.Popen(sys.argv[2:], stdin=subprocess.PIPE)
+while left:
+    data = os.read(0, min(left, 65536))
+    if not data:
+        break
+    p.stdin.write(data)
+    p.stdin.flush()
+    left -= len(data)
+p.stdin.close()
+sys.exit(p.wait())
+"""
+
+
 class Link:
     """What the mover gives the cargo: how to run something on the other machine. `cut_after` ends the connection once
     the far end was sent that many bytes."""
@@ -83,7 +98,7 @@ class Link:
         far = ["env", *env, sys.executable, "-B", os.path.join(SCRIPTS, "sminos_cli.py"), "move-cargo"]
         if self.cut_after is None:
             return far
-        return ["bash", "-c", 'head -c "$0" | "$@"', str(self.cut_after), *far]
+        return [sys.executable, "-B", "-c", CUT, str(self.cut_after), *far]
 
 
 class Rig:

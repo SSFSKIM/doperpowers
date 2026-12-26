@@ -41,7 +41,7 @@ import zlib
 
 import sminos_move_git as gitside
 from sminos_move_wire import (BLOCK, V, FarError, Lock, Refused, LinkLost, anchors_of, at, bad_rel, blob_id, block_id,
-                              cargo_dir, clone, digest, entry_of, file_id, grid_id, lexists, mapped, nearest, read_frame,
+                              cargo_dir, clone, digest, entry_of, file_id, grid_id, grid_of, lexists, mapped, nearest, read_frame,
                               read_json, remove, same, state_root, tells, walk, write_frame, write_json)
 
 OPEN = ("receiving", "sealed", "back")   # nothing of it is in place
@@ -50,13 +50,20 @@ FREE_KEEP = 2 << 30   # what a disk keeps free whatever a move needs
 
 # -------------------------------------------------------------------- known
 
-def known_file(path):
-    return os.path.join(state_root(), "moves", "known", hashlib.sha1(os.fsencode(path)).hexdigest()[:20] + ".json")
+def known_file(unit):
+    """One record a root and way of taking it: a job's folder and the record in it are two units of one root."""
+    name = ("files " if unit["shape"] == "files" else "") + unit["path"]
+    return os.path.join(state_root(), "moves", "known", hashlib.sha1(os.fsencode(name)).hexdigest()[:20] + ".json")
 
 
-def known_of(path):
-    rec = read_json(known_file(path))
-    return rec if rec and rec.get("path") == path else None
+def known_of(unit):
+    rec = read_json(known_file(unit))
+    return rec if rec and rec.get("path") == unit["path"] else None
+
+
+def known_git(path):
+    """What the last move said of the git side of the worktree at `path`."""
+    return (known_of({"shape": "tree", "path": path}) or {}).get("git") or {}
 
 
 def keep_known(unit, entries, side, op, session, git=None):
@@ -67,10 +74,10 @@ def keep_known(unit, entries, side, op, session, git=None):
     if git:
         rec["git"] = git
     if unit["shape"] == "files":
-        old = known_of(unit["path"])
+        old = known_of(unit)
         if old:
             rec["entries"] = dict(old["entries"], **entries)
-    write_json(known_file(unit["path"]), rec)
+    write_json(known_file(unit), rec)
 
 
 def fenced(session):
@@ -96,7 +103,7 @@ class Here:
 
     def __init__(self, unit):
         self.unit = unit
-        self.rec = known_of(unit["path"])
+        self.rec = known_of(unit)
         self.known = (self.rec or {}).get("entries") or {}
         self.there = lexists(unit["path"]) if unit["shape"] != "files" else True
         self.found = walk(unit, unit["path"]) if self.there else {}
@@ -594,9 +601,8 @@ class Landing:
         e = self.holds(unit, rel)
         if e and e[5]:
             return path, e, "s"
-        if os.path.isfile(path) and not os.path.islink(path) and os.path.getsize(path) > BLOCK:   # cut in the middle
-            ident, grid = file_id(path)
-            return path, entry_of(os.lstat(path), ident, grid), "s"
+        if os.path.isfile(path) and not os.path.islink(path) and os.path.getsize(path):   # cut in the middle
+            return path, entry_of(os.lstat(path), None, grid_of(path)), "s"
         here = self.local(unit)
         found = here.found.get(rel)
         if found and found[0] == "f" and found[1].st_size > BLOCK:
@@ -913,13 +919,9 @@ def fit_worktree(unit):
         unit["except"] = sorted(set(unit.get("except", [])) | set(inside))
 
 
-def known_git(w):
-    return ((known_of(w["path"]) or {}).get("git")) or {}
-
-
 def branch_conflicts(w):
     """Branches of the worktree this clone has elsewhere: [(name, why)]. One that is where a move left it is not one."""
-    out, now, known = [], gitside.refs(w["repo"], *w["branches"]), known_git(w).get("branches") or {}
+    out, now, known = [], gitside.refs(w["repo"], *w["branches"]), known_git(w["path"]).get("branches") or {}
     for name, oid in w["branches"].items():
         have = now.get(name)
         if have and have != oid and have != known.get(name):
