@@ -50,7 +50,7 @@ import sminos_move_journal as J  # noqa: E402
 from sminos_move_journal import Refused  # noqa: E402,F401 — a caller's `link.Refused`
 
 FAR = '"${SMINOS_HOME:-$HOME/.claude/sminos}"/moves/far'
-CONNECT = 40          # seconds for a new connection (20 s were measured to a busy machine)
+CONNECT = 90          # seconds for a new connection (over 40 were measured to a machine at load 230)
 SOCKET_MAX = 103      # a Unix socket's name on macOS
 MARK = "sminos-move: "    # ahead of the answer's line, so that a login shell's own words are not taken for it
 
@@ -82,7 +82,7 @@ class Link:
                    "ServerAliveCountMax=6"]
         socket = os.path.join(J.folder(), "cm-%C")
         if len(socket) - 2 + 40 + 17 <= SOCKET_MAX:   # %C is 40 characters; ssh first binds a name 17 longer
-            options += ["ControlMaster=auto", "ControlPath=" + socket, "ControlPersist=120"]
+            options += ["ControlMaster=auto", "ControlPath=" + socket, "ControlPersist=600"]
         return ["ssh"] + [x for o in options for x in ("-o", o)] + ["--", self.host, command]
 
     def _run(self, verb, args, stdin, timeout):
@@ -176,7 +176,7 @@ def remember(ref, host):
     J.put(_hosts(), {**held, ref: host}, durable=False)
 
 
-def reach(ref, candidates, connect=CONNECT, timeout=60):
+def reach(ref, candidates, connect=CONNECT, timeout=120):
     """(Link, its hello) of the first name behind which machine `ref` answers, remembered; NoRoute with what each
     name came to. NoFar, or a refusal, only when no name did better."""
     tried, better = [], None
@@ -226,7 +226,7 @@ def own_names(machine):
     return [n for n in dict.fromkeys(names) if n]
 
 
-def back(link, ref, machine, given="", timeout=120):
+def back(link, ref, machine, given="", timeout=240):
     """The ssh name by which the other end reaches this machine, "" when none does: it tries the name given, then
     those this machine offers."""
     got = link.call("back", {"ref": ref, "candidates": [given] * bool(given) + own_names(machine)}, timeout=timeout)
@@ -273,7 +273,7 @@ def reached_back(ref, candidates):
     """The far half of back."""
     client = (os.environ.get("SSH_CONNECTION") or "").split(" ")[0]
     try:
-        link, _ = reach(ref, [*candidates, client], connect=30, timeout=45)
+        link, _ = reach(ref, [*candidates, client], connect=60, timeout=75)
     except (NoRoute, NoFar, Broken, Refused) as e:
         return {"host": "", "why": str(e)}
     return {"host": link.host}
