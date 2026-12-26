@@ -412,12 +412,16 @@ def parse_toml(text):
     return found
 
 
-def pool_toml(tree):
-    path = tree / "devenv/pool.toml"
-    if not path.is_file():
+def pool_toml(tree, otherwise=None):
+    """What the checkout says of its jobs, or what the pool holds for a project's checkouts that say nothing."""
+    path, where = tree / "devenv/pool.toml", "devenv/pool.toml"
+    text = path.read_text() if path.is_file() else otherwise
+    if text is None:
         return {"wrap": [], "prepare": None, "prepare_on": [], "outputs": [], "env": {}}
+    if not path.is_file():
+        where = "the pool's devenv/pool.toml for this project"
     try:
-        said = parse_toml(path.read_text())
+        said = parse_toml(text)
         found = {"wrap": said.get("wrap", []), "prepare": said.get("prepare"), "prepare_on": said.get("prepare_on", []),
                  "outputs": said.get("outputs", []), "env": said.get("env", {})}
         if isinstance(found["wrap"], str):
@@ -433,7 +437,7 @@ def pool_toml(tree):
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
                 raise ValueError(f"env: {name!r} is no variable's name")
     except ValueError as error:
-        raise Refused(f"devenv/pool.toml: {error}", job_fault=True) from None
+        raise Refused(f"{where}: {error}", job_fault=True) from None
     if found["wrap"] and "/" in found["wrap"][0] and (tree / found["wrap"][0]).exists():
         found["wrap"][0] = str(tree / found["wrap"][0])       # the job may start in a directory below
     return found
@@ -443,7 +447,7 @@ def preparation(tree, command, patterns):
     """What a workspace has to have been prepared with: the command and the files it goes by."""
     said = hashlib.sha256(command.encode())
     for pattern in sorted(patterns):
-        for path in sorted(tree.glob(pattern)):
+        for path in sorted(p for found in tree.glob(pattern) for p in ([found] if found.is_file() else found.rglob("*"))):
             if path.is_file():
                 said.update(f"\0{path.relative_to(tree)}\0".encode())
                 said.update(hashlib.sha256(path.read_bytes()).digest())

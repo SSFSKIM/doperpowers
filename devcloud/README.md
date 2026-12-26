@@ -89,6 +89,9 @@ outputs = ["build/report"]         # kept from every job, like --out
 MY_DAEMON_DIR = "$DEVCLOUD_RUNTIME"   # a directory of the job's own, gone at its end
 ```
 
+For branches that don't have the file yet, `devcloud pool project <owner/repo>
+--toml <file>` has the pool use one in its place.
+
 ## The secrets guard (`hooks/mods/secrets.tsx`)
 
 A mod (a function hooks module, loaded under

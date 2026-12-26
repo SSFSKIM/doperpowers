@@ -151,6 +151,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return 200, store.machine(body, match[1]), {}
             if path == "/v1/backup":
                 return 200, store.copy_is_safe(body["copy"]) or {}, {}
+            if path == "/v1/projects":
+                return 200, store.project(body), {}
             if path == "/v1/first":
                 return 200, store.first(body), {}
         fail(404, "not-known", "No such request.")

@@ -475,7 +475,7 @@ class Runner:
     def plan(self, a):
         """What the supervisor is to do, all of it: it asks nobody."""
         asked, tree = a.asked, a.workspace.tree
-        said = pool_toml(tree)
+        said = pool_toml(tree, a.grant.get("pool_toml"))
         cwd = below(asked.get("cwd"))
         if cwd is None:
             raise Refused(f"the directory {asked['cwd']!r} is not below the checkout", job_fault=True)

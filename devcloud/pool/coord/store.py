@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS attempts(
  grant_body JSON, state TEXT, report JSON, use JSON, end JSON, PRIMARY KEY(job, attempt));
 CREATE INDEX IF NOT EXISTS owned ON attempts(machine, state);
 CREATE TABLE IF NOT EXISTS keeps(job INTEGER, path TEXT, until REAL, PRIMARY KEY(job, path));
+CREATE TABLE IF NOT EXISTS projects(project TEXT PRIMARY KEY, pool_toml TEXT);
 CREATE TABLE IF NOT EXISTS first_windows(project TEXT, until REAL, why TEXT, by TEXT);
 CREATE TABLE IF NOT EXISTS use_history(
  job INTEGER PRIMARY KEY, project TEXT, name TEXT, seconds REAL, machine TEXT, cores REAL, gb REAL, gpu REAL, gpu_gb REAL);
@@ -304,6 +305,17 @@ class Store:
             token = self._token("runner", name) if renew else None
             self._plan()
             return {"token": token} if token else cfg
+
+    def project(self, body):
+        """What stands in for `devenv/pool.toml` in this project's checkouts that have none; null: nothing."""
+        with self._tx():
+            if body["pool_toml"] is None:
+                self._run("DELETE FROM projects WHERE project=?", body["project"])
+            elif isinstance(body["pool_toml"], str) and isinstance(body["project"], str):
+                self._run("INSERT OR REPLACE INTO projects VALUES(?,?)", body["project"], body["pool_toml"])
+            else:
+                raise ValueError("expected a project and a text")
+        return {}
 
     def first(self, body):
         with self._tx():
@@ -972,6 +984,8 @@ class Store:
                 grant = dict(job=j.id, attempt=row["attempt"] + 1, generation=self._meta()["generation"],
                              incarnation=m["incarnation"], submission=row["submission"], inputs=inputs,
                              workspace=d.workspace, gpu=d.gpu, submitted=row["submitted"], granted=now)
+                if known := self._one("SELECT pool_toml FROM projects WHERE project=?", row["submission"]["project"]):
+                    grant["pool_toml"] = known["pool_toml"]
                 if s_in := row["submission"].get("in"):
                     canonical = self._row(s_in)["id"]
                     if canonical != s_in:
