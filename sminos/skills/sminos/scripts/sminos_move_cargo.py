@@ -49,8 +49,8 @@ import sminos_move_git as gitside
 import sminos_move_landing as landing
 from sminos_move_landing import fresh, place, take_back, verify  # noqa: F401  (the destination's part of X4)
 from sminos_move_wire import (ANCHOR, BLOCK, V, Cancelled, FarError, LinkLost, Lock, Refused, at, blob_id, block_id, cargo_dir,
-                              digest, entry_of, file_id, grid_id, lexists, read_frame, read_json, remove, squeeze,
-                              state_root, tells, walk, write_frame, write_json)
+                              clone, digest, entry_of, file_id, grid_from, grid_id, lexists, read_frame, read_json, remove,
+                              squeeze, state_root, tells, unchanged, walk, write_frame, write_json)
 
 FAR = '"${SMINOS_HOME:-$HOME/.claude/sminos}"/moves/far cargo'
 WINDOW = 64 << 20       # bytes read and not yet gone
@@ -136,9 +136,10 @@ class Far:
                     self.fail(Refused(head["error"]) if kind in ("refused", "full") else FarError(head["error"]))
                     return
                 with self.cond:
-                    then = self.waiting.pop(head["n"])
+                    then = self.waiting[head["n"]]
                 then(head)
-                with self.cond:
+                with self.cond:   # only now: whoever waits for the answer waits for what it does
+                    del self.waiting[head["n"]]
                     self.cond.notify_all()
         except (OSError, ValueError, LinkLost):
             self.fail(self.lost())
@@ -239,7 +240,7 @@ class Source:
         if kept and kept["session"] != session:
             raise Refused("the move %s is of another session" % op)
         self.kept = kept or {"session": session, "op": op, "options": options or {}, "config": config, "began": time.time(),
-                             "scan": None, "units": {}, "gen": None, "next": 0, "looked": [], "final": None}
+                             "scan": None, "units": {}, "gen": None, "whole": False, "next": 0, "looked": [], "final": None}
         if options is not None:
             self.kept["options"] = options
         self.scan = finding.Scan(self.kept["scan"])
@@ -284,7 +285,7 @@ class Source:
         """What the file at `rel` holds, where that is known without reading it: from this move's last pass, or from
         the move that brought it here."""
         e = self.entries(unit["key"]).get(rel)
-        if e and tells(found, e, change_time=True):
+        if e and tells(found, e):
             return e
         k = self.known(unit).get(rel)
         if k and k[0] == "f" and tells(found, k):
@@ -312,8 +313,7 @@ def wanted_time(unit, mtime, began):
 
 
 def read_small(path):
-    """(stat, bytes) of a file read whole while nothing changed it, or None where it is gone. The last reading stands
-    where it is written without a pause."""
+    """(stat, bytes, whether nothing changed it meanwhile) of a file read whole, or None where it is gone."""
     for turn in range(ROUNDS):
         try:
             with open(path, "rb") as f:
@@ -322,12 +322,34 @@ def read_small(path):
                 end = os.fstat(f.fileno())
         except FileNotFoundError:
             return None
-        if len(data) == st.st_size and end.st_mtime_ns == st.st_mtime_ns:
-            break
-        if len(data) > st.st_size and turn == ROUNDS - 1:
-            data = data[:st.st_size]
+        if len(data) == min(st.st_size, BLOCK + 1) and end.st_ctime_ns == st.st_ctime_ns:
+            return st, data, True
         time.sleep(0.02 * turn)
-    return st, data
+    return st, data, False
+
+
+def git_state(w):
+    """What git holds of a worktree beside its files. `wants` is every object it needs that a clone may lack."""
+    common, gitdir, top = w["repo"], w["gitdir"], w["path"]
+    own, side = gitside.branches_of(gitdir)
+    reserved = own
+    known = landing.known_git(top).get("branches") or {}
+    checked = gitside.occupied(common, gitdir)
+    side = [b for b in side if b not in checked]
+    own = list(dict.fromkeys(own + [b for b in known if b not in checked]))
+    now = gitside.refs(common, *own, *side)
+    named = gitside.existing(common, gitside.named_objects(gitdir) | set(now.values()))
+    upstream = {b: gitside.upstream(common, b) for b in now if b in own}
+    behind = [said["remote"] for said in upstream.values() if said.get("remote", ".") != "."]
+    remote = gitside.refs(common, *["refs/remotes/%s/%s" % (r, said["merge"][11:]) for said in upstream.values()
+                                    for r in [said.get("remote")] if r in behind and said.get("merge", "").startswith("refs/heads/")])
+    return {"key": top, "path": top, "repo": common, "repo_there": common, "gitdir": gitdir,
+            "head": (gitside.slurp(os.path.join(gitdir, "HEAD")) or "").strip(), "reserved": reserved,
+            "branches": {b: o for b, o in now.items() if b in own}, "side": {b: o for b, o in now.items() if b not in own},
+            "upstream": upstream, "remote_refs": remote,
+            "wants": sorted(set(named) | gitside.staged_blobs(top) | set(remote.values())),
+            "own_settings": lexists(os.path.join(gitdir, "config.worktree")),
+            "index": gitside.index_digest(top)}
 
 
 class Pass:
@@ -340,30 +362,6 @@ class Pass:
         self.lock, self.opened, self.stale = threading.Lock(), False, set()
 
     # commits
-
-    def worktree_state(self, w):
-        """What git holds of a worktree beside its files. `wants` is every object it needs that a clone may lack."""
-        common, gitdir, top = w["repo"], w["gitdir"], w["path"]
-        own, side = gitside.branches_of(gitdir)
-        known = landing.known_git(top).get("branches") or {}
-        checked = {o["branch"] for o in gitside.worktrees(common) if o["path"] != top}
-        main = (gitside.slurp(os.path.join(common, "HEAD")) or "").strip()
-        checked.add(main[5:])
-        side = [b for b in side if b not in checked]
-        own = list(dict.fromkeys(own + [b for b in known if b not in checked]))
-        now = gitside.refs(common, *own, *side)
-        named = gitside.existing(common, gitside.named_objects(gitdir) | set(now.values()))
-        upstream = {b: gitside.upstream(common, b) for b in now if b in own}
-        behind = [said["remote"] for said in upstream.values() if said.get("remote", ".") != "."]
-        remote = gitside.refs(common, *["refs/remotes/%s/%s" % (r, said["merge"][11:]) for said in upstream.values()
-                                        for r in [said.get("remote")] if r in behind and said.get("merge", "").startswith("refs/heads/")])
-        return {"key": top, "path": top, "repo": common, "repo_there": common, "gitdir": gitdir,
-                "head": (gitside.slurp(os.path.join(gitdir, "HEAD")) or "").strip(),
-                "branches": {b: o for b, o in now.items() if b in own}, "side": {b: o for b, o in now.items() if b not in own},
-                "upstream": upstream, "remote_refs": remote,
-                "wants": sorted(set(named) | gitside.staged_blobs(top) | set(remote.values())),
-                "own_settings": lexists(os.path.join(gitdir, "config.worktree")),
-                "index": gitside.index_digest(top)}
 
     def commits(self, w):
         """The objects of a worktree that the other clone lacks, sent as one pack."""
@@ -417,7 +415,7 @@ class Pass:
                 if full or not (rel in have and tells(what, have[rel])):
                     (dirs if what[0] == "d" else links).append([rel, what[1]])
                 continue
-            if not full and rel in have and tells(what, have[rel], change_time=True):
+            if not full and rel in have and tells(what, have[rel]):
                 continue
             (small if what[1].st_size <= BLOCK else big).append(rel)
         gone = [rel for rel in have if rel not in found]
@@ -457,14 +455,15 @@ class Pass:
             self.s.entries(u["key"])[rel] = entry
             self.s.dirty.add(u["key"])
 
-    def small(self, u, root, found, rels, read=False):
+    def small(self, u, root, found, rels, read=False, copy=None):
+        """`copy`: where the one file is read, when that is a copy of it."""
         batch, size = [], 0
         for rel in sorted(rels):
             e = None if read else self.s.cached(u, rel, found[rel])
             if e:
                 item = [rel, e, None]
             else:
-                got = self.small_file(at(root, rel))
+                got = self.small_file(u, rel, copy or at(root, rel))
                 if got is None:
                     continue
                 item = [rel] + got
@@ -479,7 +478,7 @@ class Pass:
         if batch:
             self.offer(u, batch, size)
 
-    def small_file(self, path):
+    def small_file(self, u, rel, path):
         started = time.time_ns()
         try:
             got = read_small(path)
@@ -488,10 +487,13 @@ class Pass:
             return None
         if got is None:
             return None
-        st, data = got
+        st, data, whole = got
+        if max(st.st_size, len(data)) > BLOCK or self.last and not whole:   # large by now, or to be read again
+            self.again.append((u, rel))
+            return None
         e = entry_of(st, blob_id(data), None)
         e[2] = len(data)
-        if started - st.st_mtime_ns < NOW:
+        if not whole or started - st.st_mtime_ns < NOW:
             e[7] = 0
         return [e, data]
 
@@ -537,9 +539,17 @@ class Pass:
             st = os.fstat(f.fileno())
             size = st.st_size
             times = {"mode": stat.S_IMODE(st.st_mode), "mtime": wanted_time(u, st.st_mtime_ns, self.s.kept["began"])}
+
+            def answered(entry, torn):
+                def then(answer):
+                    if not answer.get("torn"):
+                        self.taken(u, rel, entry)
+                    if torn or answer.get("torn"):
+                        self.torn.append((u, rel))
+                return then
             e = self.s.cached(u, rel, ("f", st))
             if e and has and has[0] == size and has[1] == e[5]:
-                far.post(dict(head, do="equal", **times), then=lambda _: self.taken(u, rel, e))
+                far.post(dict(head, do="equal", **times), then=answered(e, False))
                 return
             if size <= BLOCK:   # cut short since it was listed
                 self.again.append((u, rel))
@@ -548,7 +558,7 @@ class Pass:
             shift = any(os.pread(f.fileno(), ANCHOR, i * BLOCK).hex() != a for i, a in enumerate(anchors)
                         if i * BLOCK + ANCHOR <= min(size, old_size))
             if shift:
-                grid = self.rebuilt(f, size, head, old_size, old_grid, anchors)
+                grid = self.rebuilt(path, size, head, old_size, old_grid, anchors)
             else:
                 grid = self.grown(f, size, head, old_size, old_grid)
             if grid is None:   # it became shorter while it was read
@@ -561,16 +571,13 @@ class Pass:
             self.read += size
             self.files += 1
             self.touched.append((path, entry))
-            # Written to while it was read: whole where it only grew, else to be read again.
-            torn = end.st_mtime_ns != st.st_mtime_ns and end.st_size <= size
-
-        def then(answer):
-            if answer.get("torn"):
-                self.torn.append((u, rel))
-                return
-            self.taken(u, rel, entry)
-            if torn:
-                self.torn.append((u, rel))
+            # Written to while it was read: the same bytes a second time, as where it only grew, were all there at one
+            # moment between the two readings. Else it is to be read again.
+            torn = False
+            if end.st_ctime_ns != st.st_ctime_ns:
+                f.seek(0)
+                torn = grid_from(f, size)[0] != grid
+        then = answered(entry, torn)
         if size == old_size and grid == old_grid:
             far.post(dict(head, do="equal", **times), then=then)
         else:
@@ -604,8 +611,27 @@ class Pass:
             pos += len(data)
         return grid
 
-    def rebuilt(self, f, size, head, old_size, old_grid, anchors):
-        """A file something was cut out of, or put into: old blocks are found again by how they begin."""
+    def rebuilt(self, path, size, head, old_size, old_grid, anchors):
+        """A file something was cut out of, or put into: old blocks are found again by how they begin. Looked for in a
+        copy: a mapped file that is cut short meanwhile ends the process that reads it."""
+        copy = self.copy_to()
+        try:
+            clone(path, copy)
+            if os.path.getsize(copy) != size:
+                return None
+            with open(copy, "rb") as f:
+                return self.pieced(f, size, head, old_size, old_grid, anchors)
+        except FileNotFoundError:
+            return None
+        finally:
+            remove(copy)
+
+    def copy_to(self):
+        path = os.path.join(self.s.dir, "copy")
+        remove(path)
+        return path
+
+    def pieced(self, f, size, head, old_size, old_grid, anchors):
         far = self.far
         far.post(dict(head, do="open", rebuild=True))
         self.opened = True
@@ -644,15 +670,17 @@ class Pass:
                     u["mode"] = stat.S_IMODE(os.stat(src_of(u)).st_mode)
         s.take_units(found["units"])
         gen = far.call({"do": "units", "units": list(s.kept["units"].values())})["gen"]
-        full = gen != s.kept["gen"]
-        if full:   # the far end is not the one these records are of
-            s.kept["gen"], s.kept["delivered"] = None, {}
+        if gen != s.kept["gen"]:   # the far end is not the one these records are of
+            s.kept.update(gen=gen, whole=False, delivered={})
             self.delivered = s.kept["delivered"]
+        # A pass that was cut short may have told the far end more than is written down here: the next names everything.
+        full, s.kept["whole"] = not s.kept.get("whole"), False
+        s.save()
         trees = found["worktrees"]
         if self.last:
             for w in trees:
                 self.settled_git(w)
-        states = dict(zip([w["path"] for w in trees], landing.many(self.worktree_state, trees)))
+        states = dict(zip([w["path"] for w in trees], landing.many(git_state, trees)))
         for w in trees:
             self.commits(states[w["path"]])
         units = list(s.kept["units"].values())
@@ -663,8 +691,7 @@ class Pass:
                 states[w["path"]] = dict(states[w["path"]], status=status[0]) if status else self.held_still(w)
         elif trees:
             far.call({"do": "warm", "worktrees": list(states.values())})
-        if full:
-            s.kept["gen"] = gen
+        s.kept["whole"] = True
         return states
 
     def files_of(self, units, full=False):
@@ -690,11 +717,36 @@ class Pass:
                     has = far.call({"do": "ask", "key": key, "files": [[rel, found[rel][1].st_size, None]]})["has"][0]
                     self.big_file(u, rel, at(src_of(u), rel), found[rel], has)
             far.drain()
-        self.notes += [[at(src_of(u), rel), "was being written all the time it was read"] for u, rel in self.torn if self.last]
+        if self.last:
+            rest, self.again, self.torn = self.again + self.torn, [], []
+            for key, rel in sorted({(u["key"], rel) for u, rel in rest}):
+                self.at_once(self.s.kept["units"][key], rel)
         if full:
             for u in units:
                 far.post({"do": "sweep", "key": u["key"]}, then=lambda _: None)
             far.drain()
+
+    def at_once(self, u, rel):
+        """The last pass takes no half of two versions: a file that never holds still is sent as it was at one moment."""
+        path, copy = at(src_of(u), rel), self.copy_to()
+        try:
+            clone(path, copy, whole=True)
+            st = os.lstat(copy)
+            if st.st_size <= BLOCK:
+                self.small(u, src_of(u), {rel: ("f", st)}, [rel], read=True, copy=copy)
+            else:
+                has = self.far.call({"do": "ask", "key": u["key"], "files": [[rel, st.st_size, None]]})["has"][0]
+                self.big_file(u, rel, copy, ("f", st), has)
+            self.far.drain()
+        except FileNotFoundError:
+            return
+        except OSError:
+            self.again.append((u, rel))
+        finally:
+            remove(copy)
+        if self.again or self.torn:
+            raise Refused("%s changes faster than it can be read" % path)
+        self.notes.append([path, "was being written all the time: it comes as it was at one moment of the last pass"])
 
     def settled_git(self, w):
         """No git command holds this worktree's state. A lock nobody has touched for long is a dead one's: it stays."""
@@ -718,20 +770,21 @@ class Pass:
         """(git status,) where the worktree's git state was read at one moment: its folder as it was sent is what git
         says it is now. None where a command left running here changed it meanwhile."""
         unit = self.s.kept["units"]["git:" + w["path"]]
-        if (self.worktree_state(w) == state and self.as_sent(unit)
+        if (git_state(w) == state and self.as_sent(unit)
                 and gitside.held_lock(w["gitdir"]) in self.stale | {None}):
             return (self.status_of(w),)
         return None
 
     def as_sent(self, unit):
-        found, have = walk(unit, src_of(unit)), self.s.entries(unit["key"])
-        return set(found) == set(have) and all(tells(what, have[rel]) for rel, what in found.items())
+        root, have = src_of(unit), self.s.entries(unit["key"])
+        found = walk(unit, root)
+        return set(found) == set(have) and all(unchanged(at(root, rel), what, have[rel]) for rel, what in found.items())
 
     def held_still(self, w):
         for turn in range(ROUNDS):
             time.sleep(0.2 * turn)
             self.settled_git(w)
-            state = self.worktree_state(w)
+            state = git_state(w)
             self.commits(state)
             self.files_of([self.s.kept["units"]["git:" + w["path"]]])
             status = self.still(w, state)
@@ -775,15 +828,23 @@ def counted(progress, started):
     return tell
 
 
-def ask_look(far, found, only=None):
+def ask_look(source, far, found, only=None):
     units = [u for u in found["units"] if only is None or u["key"] in only]
     worktrees = [w for w in found["worktrees"] if only is None or "wt:" + w["path"] in only]
     states = []
     for w in worktrees:
         own, _ = gitside.branches_of(w["gitdir"])
         states.append({"key": w["path"], "path": w["path"], "repo": w["repo"], "branches": gitside.refs(w["repo"], *own),
-                       "head": (gitside.slurp(os.path.join(w["gitdir"], "HEAD")) or "").strip()})
-    return far.call({"do": "look", "units": units, "worktrees": states, "checkouts": found["checkouts"]})
+                       "reserved": own})
+    said, unsure = far.call({"do": "look", "units": units, "worktrees": states, "checkouts": found["checkouts"]}), {}
+    for u in units:
+        if u["rule"] == "own":   # the same size at both ends: whether it is the same file only its content says
+            for rel, (_, _, now) in (said["units"][u["key"]].get("drift") or {}).items():
+                with contextlib.suppress(OSError):
+                    if now and now[0] == "f" and os.lstat(at(src_of(u), rel)).st_size == now[1]:
+                        unsure.setdefault(u["key"], (u["path"], []))[1].append(rel)
+    said["ids"] = far.call({"do": "ids", "files": unsure})["ids"] if unsure else {}
+    return said
 
 
 def weigh(source, found, said, only=None):
@@ -811,7 +872,7 @@ def weigh(source, found, said, only=None):
                 if u["rule"] == "strict":
                     bad.append((path, {"new": "was made there since the last move", "gone": "was deleted there since the last move"}
                                 .get(what, "changed there since the last move")))
-                elif u["rule"] == "own" and now and not ours_unchanged(source, u, rel, base, now):
+                elif u["rule"] == "own" and now and not ours_yields(source, u, rel, base, now, said["ids"].get(u["key"], {}).get(rel)):
                     bad.append((path, "is there with other content" if base is None else "changed at both ends since the last move"))
         if bad and u["kind"] in ("outside", "tmp"):
             dropped.append((u, "%s %s" % bad[0]))
@@ -838,9 +899,9 @@ def weigh(source, found, said, only=None):
     return refused, dropped
 
 
-def ours_unchanged(source, unit, rel, base, now):
+def ours_yields(source, unit, rel, base, now, there):
     """Whether what this machine has at `rel` leaves the other end's own change alone: it is what the last move left
-    there, or the same as what is there, or nothing."""
+    there, or the same as what is there (`there`, its id), or nothing."""
     path = at(src_of(unit), rel)
     try:
         st = os.lstat(path)
@@ -850,10 +911,10 @@ def ours_unchanged(source, unit, rel, base, now):
         return os.readlink(path) in (base, now[1])
     if not stat.S_ISREG(st.st_mode):
         return now[0] == "d"
-    if base is None:   # known only by its size: the copy compares the contents
-        return now[0] == "f" and now[1] == st.st_size
+    if there is None and (base is None or landing.spoken(unit, rel)):
+        return False
     e = source.cached(unit, rel, ("f", st))
-    return (e[4] if e else file_id(path)[0]) == base
+    return (e[4] if e else file_id(path)[0]) in ((there,) if landing.spoken(unit, rel) else (there, base))
 
 
 def plan(session, link, config=None, options=None):
@@ -869,7 +930,7 @@ def plan(session, link, config=None, options=None):
     if not any(u["key"] == "transcript" for u in found["units"]):
         raise Refused("there is no conversation of %s on this machine" % session)
     with far_end(link) as far:
-        said = ask_look(far, found)
+        said = ask_look(source, far, found)
     refused, dropped = weigh(source, found, said)
     left = found["left"] + [{"path": u["path"], "kind": u["kind"], "why": why} for u, why in dropped]
     out, items, need = {u["key"] for u, _ in dropped}, [], {}
@@ -894,7 +955,9 @@ def plan(session, link, config=None, options=None):
         if u.get("why"):
             row["why"] = u["why"]
         items.append(row)
-    worktrees = []
+    worktrees, needed = [], {}
+    wanted = [w for w in found["worktrees"] if said["worktrees"][w["path"]].get("clone")]
+    states = dict(zip([w["path"] for w in wanted], landing.many(git_state, wanted)))
     for w in found["worktrees"]:
         there = said["worktrees"][w["path"]]
         row = {"path": w["path"], "branch": w["branch"], "commit": w["head"], "why": w["why"], "clone": gitside.checkout_of(w["repo"])}
@@ -903,14 +966,16 @@ def plan(session, link, config=None, options=None):
         if w["others"]:
             row["others"] = w["others"]
         if there.get("clone"):
-            wants = set(gitside.existing(w["repo"], [w["head"]] if w["head"] else [])) | gitside.staged_blobs(w["path"])
-            haves = gitside.existing(w["repo"], there["tips"])
+            wants, haves = set(states[w["path"]]["wants"]), gitside.existing(w["repo"], there["tips"])
+            needed.setdefault(w["repo"], [there["device"], set(), haves])[1].update(wants)
             row["commits_bytes"] = gitside.lacking(w["repo"], wants, haves) if wants else 0
             edge = gitside.severed(w["repo"], wants, haves) if wants else []
             if edge:
                 refused.append({"key": "wt:" + w["path"], "path": row["clone"], "why": "is a shallow clone, and the history behind %s is in neither" % edge[0][:9],
                                 "fix": "git -C %s fetch --unshallow" % row["clone"]})
         worktrees.append(row)
+    for repo, (device, wants, haves) in needed.items():   # once for all its worktrees
+        need[device] = need.get(device, 0) + (gitside.lacking(repo, wants, haves) if wants else 0)
     for device, n in need.items():
         if n + landing.FREE_KEEP > said["free"][device]:
             refused.append({"key": "disk", "path": "", "why": "needs %.1f GB there and %.1f GB are free, of which %d GB stay free"
@@ -972,7 +1037,7 @@ def look_again(source, far, found):
     found["units"] = [u for u in found["units"] if u["key"] not in dropped]
     new = {u["key"] for u in found["units"]} - looked
     if new:
-        said = ask_look(far, found, new)
+        said = ask_look(source, far, found, new)
         refused, more = weigh(source, found, said, new)
         if refused:
             raise Refused("%s %s%s" % (refused[0]["path"], refused[0]["why"],
