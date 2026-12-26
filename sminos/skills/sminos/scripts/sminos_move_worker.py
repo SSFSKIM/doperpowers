@@ -808,7 +808,10 @@ class Destination(Worker):
     def revived(self):
         """The tree first, then the mail (D9)."""
         self.revival("tree")
-        self.call("home.arrived", self.s, self.op)
+        behind = (self.call("home.arrived", self.s, self.op) or {}).get("behind")
+        if behind:
+            self.j.problem("what is written to it in %s waits until this machine has all that the other one had of it"
+                           % ", ".join(behind))
         self.j.rec["revival"] = self.revival("done")
         self.settled({"name": self.rec["peer"]["machine"], "host": self.rec["peer"].get("ssh") or ""})
 

@@ -853,10 +853,12 @@ def parts_here():
     return sminos.sibling_module("sminos_move_worker").load_parts()
 
 
-def home_state():
-    """What sminos's own part says of this machine as a destination, for its `check_there` at the other end."""
-    fn = getattr(parts_here().home, "there", None)
-    return fn() if callable(fn) else None
+def takes(facts):
+    """Whether this machine can be the session's home, from what `home.check` found at its present one."""
+    try:
+        return part_of(parts_here(), "home", "check_there")(facts)
+    except (Missing, NotImplementedError) as e:
+        return {"missing": str(e)}
 
 
 def trial(req):
@@ -877,7 +879,7 @@ def there(req):
     """The destination's answer about itself: what it is always, unless
     `req["only"]` names parts, and what it was asked for: `paths` (free disk),
     `trust` ([{path, top, main}]), `hosts`, `tools`, `secrets`, `mounts`, `dirs` (their
-    MCP servers), `prove` (trial). A part that could not be read is named in `unread`."""
+    MCP servers), `prove` (trial), `takes` (home.check's facts). A part that could not be read is named in `unread`."""
     began = time.time()
     req = req if isinstance(req, dict) else {}
     settings = settings_here()
@@ -920,7 +922,6 @@ def there(req):
         "plugins": lambda: plugins(settings),
         "route": lambda: route(settings, config),
         "mcp": lambda: mcp_servers(config, [d for d in req.get("dirs") or () if isinstance(d, str)]),
-        "home_state": home_state,
     }
     asked = {
         "trust": lambda: {t["path"]: trusted(t, config.get("projects") or {}) for t in req["trust"][:ASKED]},
@@ -930,6 +931,7 @@ def there(req):
         "secrets": lambda: {k: secret_here(k) for k in req["secrets"][:ASKED] if isinstance(k, str)},
         "mounts": lambda: {m: m in mounts_here() for m in req["mounts"][:ASKED]},
         "prove": lambda: trial(req["prove"]),
+        "takes": lambda: takes(req["takes"]),
     }
     only = req.get("only")
     wanted = {k: fn for k, fn in looks.items() if only is None or k in only}
@@ -1189,21 +1191,27 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None):
         local = try_hosts(odd, timeout=min(12, max(1, looks.left())))
         return asked, got, local, got.get("gh") is False and gh_signed_in() is not False
 
+    def there_says(verb, req):
+        got = link.call("facts", {"only": [], verb: req}, looks.left())
+        said = got.get(verb)
+        if not isinstance(said, dict):
+            raise RuntimeError((got.get("unread") or {}).get(verb) or "no answer")
+        if said.get("missing"):
+            raise Missing("%s at %s" % (said["missing"], to))
+        return said
+
     def gate():
         cwds = [d for p in places for d in (p["path"], p["main"]) if d]
-        got = link.call("facts", {"only": [], "prove": {"cwds": cwds, "options": options_of(looks.value("rest"))}},
-                        looks.left())
-        proved = got.get("prove")
-        if not isinstance(proved, dict):
-            raise RuntimeError((got.get("unread") or {}).get("prove") or "no answer")
-        if proved.get("missing"):
-            raise Missing("%s at %s" % (proved["missing"], to))
-        return proved
+        return there_says("prove", {"cwds": cwds, "options": options_of(looks.value("rest"))})
+
+    def home_there():
+        facts = looks.value("home").get("facts")
+        return there_says("takes", facts) if facts else {}
 
     looks.start("there", ask)
     looks.start("home", lambda: part_of(parts, "home", "check")(session, to))
     looks.start("rest", lambda: part_of(parts, "rest", "facts")(session))
-    looks.start("home_there", lambda: part_of(parts, "home", "check_there")(looks.value("there")[2]))
+    looks.start("home_there", home_there)
     looks.start("cargo", lambda: part_of(parts, "cargo", "plan")(session, link, folders))
     looks.start("gate", gate)
     looks.start("used", lambda: used(session, min(SCAN_S, limit / 3), mine["transcript"]))
@@ -1213,6 +1221,8 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None):
 
     for name, what in NEEDED.items():
         state = got[name]
+        if name == "home_there" and got["home"][0] != "ok":
+            continue   # it rests on that one, which is said
         if state[0] == "missing":
             f.refuse("part", "This sminos cannot move sessions yet: %s." % state[1])
         elif state[0] == "failed":
@@ -1287,7 +1297,7 @@ def again(session, op, link, parts):
     f = Findings()
     rec = sminos.sibling_module("sminos_move_journal").read(op) or {}
     to = (rec.get("peer") or {}).get("machine") or link.host
-    looks.start("home", lambda: part_of(parts, "home", "check")(session, to))
+    looks.start("home", lambda: part_of(parts, "home", "check")(session, to, op))
     looks.start("there", lambda: link.call("facts", {"only": ["policy", "disk", "daemon"]}, looks.left()))
     got = looks.settle()
     for name, state in got.items():

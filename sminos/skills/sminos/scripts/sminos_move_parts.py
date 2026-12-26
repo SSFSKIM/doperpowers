@@ -253,6 +253,21 @@ def _clone(src, dst):
 class home(metaclass=_Part):
     module = "sminos_home"
 
+    @staticmethod
+    def check(session, to, op=None):
+        """The check's part of it. `op`: asked again by this move, whose own mark is on the session by then."""
+        got = _module("sminos_home").check(session, {"machine": to}, op=op)
+        return {**home._said(got), "facts": got.get("facts") or {}}
+
+    @staticmethod
+    def check_there(facts):
+        return home._said(_module("sminos_home").check_there(facts))
+
+    @staticmethod
+    def _said(got):
+        return {key: [{"code": "home", "text": t[:1].upper() + t[1:].rstrip(".") + "."} for t in got.get(said) or ()]
+                for key, said in (("refusals", "refuse"), ("warnings", "warn"))}
+
 
 class check(metaclass=_Part):
     module = "sminos_move_check"

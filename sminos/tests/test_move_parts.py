@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""A session's move where the worker (test_move_worker's model) meets the rest of sminos: the engine part of
+sminos_move_parts against the test engine (wake_engine.py), the telling of whoever asked, `sminos move` and `moves`,
+and the daemon's part.
+
+Hermetic: HOME and SMINOS_HOME are temporary, fresh for each test (test_threads.Machine).
+Run: python3 -B sminos/tests/test_move_parts.py
+"""
+import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import argparse
+import contextlib
+import io
+import json
+import os
+import sys
+import threading
+import time
+import types
+import unittest
+import uuid as uuidlib
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from test_threads import Machine, sminos, threads  # noqa: E402
+from test_wake_seat import Wakers  # noqa: E402
+import sminos_agent_threads as agent_threads  # noqa: E402
+import sminos_daemon  # noqa: E402
+import sminos_move as verbs  # noqa: E402
+import sminos_move_journal as J  # noqa: E402
+import sminos_move_link as L  # noqa: E402
+import sminos_move_parts as parts  # noqa: E402
+import sminos_move_worker as W  # noqa: E402
+import sminos_wake as wake  # noqa: E402
+
+OP = "0123456789abcdef"
+PEER = {"machine": "far", "ref": "ref-far", "ssh": "far", "back": "near"}
+engine = parts.engine
+
+
+def load_tests(loader, _tests, _pattern):
+    """This file's classes alone: Wakers is a base here."""
+    return unittest.TestSuite(loader.loadTestsFromTestCase(c) for c in (Engine, Flags, Tell, Verbs, Daemon))
+
+
+class Engine(Wakers):
+    """What the move does to the session's process, on the engine's stand-in."""
+
+    def stopped(self):
+        """A thread whose process was stopped, its row there."""
+        tid, sid = self.human_thread()
+        code, _, err = self.wake_flags(sid, "--permission-mode", "auto", "--model", "haiku")
+        self.assertEqual(code, 0, err)
+        engine.end(sid)
+        return tid, sid
+
+    def test_it_starts_again_under_its_own_id(self):
+        tid, sid = self.stopped()
+        self.assertIsNone(engine.running(sid))
+        got = engine.launch(sid)
+        self.assertEqual(got, {"cwd": self.root, "settings": "", "wakeup": None})
+        self.assertEqual(engine.start(sid, got["cwd"], got["settings"])["session"], sid)
+        runs = engine.running(sid)
+        self.assertEqual(runs["pid"], self.record(sid)["pid"])
+        self.assertTrue(runs["start"])
+
+    def test_a_start_beside_a_process_of_it_makes_a_copy_that_is_stopped_and_kept(self):
+        tid, sid = self.stopped()
+        engine.start(sid, self.root, "")
+        was = engine.running(sid)
+        got = engine.start(sid, self.root, "")
+        self.assertEqual(got["session"], "")
+        self.assertNotEqual(got["short"], sid[:8])
+        copy = self.job(got["short"])
+        self.assertIsNotNone(copy, "stopped, not removed: removing a job removes its worktree")
+        self.assertIsNone(engine.running(copy["sessionId"]))
+        self.assertEqual(engine.running(sid), was)
+
+    def test_the_options_of_the_stop_are_what_it_starts_with(self):
+        tid, sid = self.stopped()
+        before = wake.row_of(sid)
+        with open(engine._job(sid, ".pending-wakeup"), "w") as f:
+            f.write("{\"at\": 1}")
+        launch = engine.launch(sid)
+        os.unlink(engine._job(sid, ".pending-wakeup"))
+        engine.prepare(sid, {"model": "opus", "effort": "high", "permission_mode": "plan"}, launch["wakeup"])
+        after = wake.row_of(sid)
+        self.assertEqual(sorted(after["respawnFlags"]), sorted(["--permission-mode", "plan", "--model", "opus", "--effort", "high"]))
+        self.assertEqual({k: v for k, v in after.items() if k != "respawnFlags"},
+                         {k: v for k, v in before.items() if k != "respawnFlags"})
+        with open(engine._job(sid, ".pending-wakeup")) as f:
+            self.assertEqual(f.read(), "{\"at\": 1}")
+        engine.start(sid, self.root, "")
+        self.assertEqual(parts.options_of({}, wake.row_of(sid)["respawnFlags"]), {"effort": "high"})
+
+    def test_a_start_that_fails_says_what_the_engine_said(self):
+        tid, sid = self.stopped()
+        with self.assertRaisesRegex(J.Refused, "its folder /not/there is not there"):
+            engine.start(sid, "/not/there", "")
+        self.switch("fail-before-start")
+        with self.assertRaises(J.Refused):
+            engine.start(sid, self.root, "")
+        self.assertIsNone(engine.running(sid))
+
+    def test_nothing_else_starts_it_while_the_move_holds_its_wake(self):
+        tid, sid = self.stopped()
+        hold = engine.hold_wake(tid, sid)
+        got = []
+        t = threading.Thread(target=lambda: got.append(self.wake(sid)))
+        with mock.patch.dict(os.environ, {"SMINOS_WAKE_LOCK_POLL": "2"}):
+            t.start()
+            t.join(60)
+        self.assertFalse(got[0].live, got)
+        self.assertIsNone(engine.running(sid))
+        engine.start(sid, self.root, "")   # the move's own does
+        hold.release()
+        self.assertTrue(self.wake(sid).live)
+
+    def test_a_process_that_does_not_stop_is_ended(self):
+        tid, sid = self.stopped()
+        engine.start(sid, self.root, "")
+        with mock.patch.object(sminos, "claude_stop", lambda short: False), mock.patch.object(parts, "END_WAIT", 0.3):
+            engine.end(sid)
+        self.assertIsNone(engine.running(sid))
+        engine.end(sid)   # and again, with none
+
+
+class Flags(unittest.TestCase):
+    def test_a_flag_is_there_once_whatever_form_it_had(self):
+        for before in ([], ["--model", "a"], ["--model=a"], ["--model", "a", "--model=b"]):
+            with self.subTest(before):
+                self.assertEqual(parts.with_flag(["--x", *before, "--effort", "low"], "--model", "c"),
+                                 ["--x", "--effort", "low", "--model", "c"])
+
+    def test_the_options_in_effect(self):
+        who = {"model": "opus", "permissionMode": "auto"}
+        self.assertEqual(parts.options_of(who, ["--effort", "low"]), {"model": "opus", "permission_mode": "auto", "effort": "low"})
+        self.assertEqual(parts.options_of({**who, "override": {"effort": "max"}}, ["--effort", "low"])["effort"], "max")
+
+    def test_what_a_part_answers_reads_the_same_for_the_check(self):
+        fake = types.SimpleNamespace(check=lambda s, to, op=None: {"refuse": ["it is %s" % op], "warn": [], "facts": {"to": to}},
+                                     check_there=lambda facts: {"refuse": [], "warn": ["not told."]})
+        with mock.patch.dict(sys.modules, {"sminos_home": fake}):
+            self.assertEqual(parts.home.check("s", "far", OP), {"refusals": [{"code": "home", "text": "It is %s." % OP}],
+                                                               "warnings": [], "facts": {"to": {"machine": "far"}}})
+            self.assertEqual(parts.home.check_there({})["warnings"], [{"code": "home", "text": "Not told."}])
+
+    def test_a_part_that_is_not_there_is_a_refusal(self):
+        class odd(metaclass=parts._Part):
+            module = "sminos_move_nosuch"
+        with self.assertRaises(parts.Missing) as e:
+            odd.anything("s")
+        self.assertIsInstance(e.exception, J.Refused)
+
+
+class Moves(Machine):
+    """A machine with a session that moves (`sid`) and one that asked for it (`asked`)."""
+
+    def setUp(self):
+        super().setUp()
+        self.sid, self.proc = self.session(kind="bg", name="mover")
+        self.asked, asking = self.session(name="asker")
+        for proc in (self.proc, asking):
+            self.peer_set(proc, nameSource="user")
+        self.reconcile()
+
+    def rec(self, **fields):
+        return J.create(OP, J.SOURCE, **{
+            "session": self.sid, "thread": threads.thread_of(self.sid)["thread"], "alias": "mover", "project": self.p.id,
+            "peer": PEER, "self": {"machine": "near", "ref": "r"}, "asker": {"session": self.asked, "project": self.p.id},
+            "limit": 600, "folders": {}, **fields})
+
+
+class Tell(Moves):
+    def said(self):
+        return [e for e in sminos.log_read(self.p) if e["kind"] == "say" and "[sminos: move %s]" % OP in e.get("text", "")]
+
+    def board(self):
+        state = sminos.sibling_module("sminos_tasks").read_state()
+        return [(t["title"], t["askers"][0]["session"]) for t in (state or {"tasks": {}})["tasks"].values()]
+
+    def test_the_asker_is_told_once_whatever_broke_in_between(self):
+        rec = self.rec()
+        real = agent_threads.deliver_outcome
+
+        def cut(*a, **k):
+            real(*a, **k)
+            raise KeyboardInterrupt
+        with mock.patch.object(agent_threads, "deliver_outcome", cut), self.assertRaises(KeyboardInterrupt):
+            verbs.tell(rec, "done", "mover goes on on far.")
+        self.assertFalse(J.get(J.files(OP, "told-done.json")).get("done"))
+        self.assertTrue(verbs.tell(rec, "done", "mover goes on on far."))
+        self.assertTrue(verbs.tell(rec, "done", "mover goes on on far."))
+        [e] = self.said()
+        self.assertTrue(e["text"].startswith("sminos: mover goes on on far."))
+        self.assertEqual([t["session"] for t in e["to"]], [self.asked])
+
+    def test_the_board_where_no_session_asked_or_none_can_be_told(self):
+        rec = self.rec(asker=None)
+        self.assertTrue(verbs.tell(rec, "done", "mover goes on on far."))
+        self.assertEqual(self.board(), [], "nobody waits for good news there")
+        for _ in range(2):
+            self.assertTrue(verbs.tell(rec, "undone", "mover was not moved to far: the link."))
+        self.assertEqual(self.board(), [("mover was not moved", self.sid)])
+        gone = {**rec, "asker": {"session": str(uuidlib.uuid4()), "project": self.p.id}}
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(verbs.tell(gone, "stuck", "it does not run"))
+        self.assertEqual(len(self.board()), 2)
+        self.assertEqual(self.said(), [])
+
+    def test_a_session_that_moved_itself_reads_it_in_its_notice(self):
+        rec = self.rec(asker={"session": self.sid, "project": self.p.id})
+        self.assertTrue(verbs.tell(rec, "done", "x"))
+        self.assertTrue(verbs.tell({**rec, "did": ["opened"]}, "undone", "x"))
+        self.assertEqual((self.said(), self.board()), ([], []))
+        self.assertTrue(verbs.tell(rec, "undone", "nothing was changed"))   # it never stopped: no notice was read
+        self.assertEqual(len(self.said()), 1)
+
+
+class Verbs(Moves):
+    def setUp(self):
+        super().setUp()
+        self.refusals = []
+        self.parts = types.SimpleNamespace(
+            check=types.SimpleNamespace(run=self.check, words=lambda r: "the check's words"),
+            cargo=types.SimpleNamespace(clean=lambda op: {"stays": [["/x", "changed since"]]}))
+        for obj, name, fn in ((W, "load_parts", lambda: self.parts), (L, "back", lambda link, ref, machine, given="": given or "near"),
+                              (L, "reach", self.reach), (verbs, "BEGIN_WAIT", 0.3),
+                              (verbs, "machines", lambda: ({"machine": "near", "ref": "r"}, {"far": "ref-far", "off": "ref-off"}))):
+            p = mock.patch.object(obj, name, fn)
+            p.start()
+            self.addCleanup(p.stop)
+        env = mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": self.asked})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)   # the asker has no transcript to say where it was launched
+
+    def reach(self, ref, names):
+        if ref != "ref-far":
+            raise L.NoRoute("no answer")
+        return L.Link("far"), {}
+
+    def check(self, session, to, link, parts, say, folders):
+        self.looked = (session, to, folders)
+        return {"refusals": self.refusals, "warnings": [], "differs": ["d"], "cargo": {}, "facts": {}}
+
+    def run_verb(self, *argv):
+        """(exit code, what it printed, what it said on stderr) through sminos's own parser."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"SMINOS_MOVE_PREVIEW": "1"}), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            try:
+                sminos.main(list(argv))
+                code = 0
+            except SystemExit as e:
+                code = e.code or 0
+        return code, out.getvalue(), err.getvalue()
+
+    def taken_up(self):
+        """A daemon that takes a move up as soon as its journal lies there."""
+        def go():
+            until = time.monotonic() + 20
+            while time.monotonic() < until:
+                for r in J.records():
+                    j = J.Journal.take(r["op"])
+                    if j is not None:
+                        j.begin()
+                        return j.close()
+                time.sleep(0.01)
+        t = threading.Thread(target=go)
+        t.start()
+        self.addCleanup(t.join)
+
+    def test_a_move_begins_once_the_daemon_has_it(self):
+        self.taken_up()
+        code, out, err = self.run_verb("move", "mover", "--to", "FAR", "--limit", "90s", "--with", "/a", "--json")
+        self.assertEqual(code, 0, err)
+        rec = J.read(json.loads(out)["op"])
+        self.assertEqual((rec["session"], rec["limit"], rec["asker"], rec["peer"], rec["differs"], rec["thread"]), (
+            self.sid, 90, {"session": self.asked, "project": self.p.id}, PEER, ["d"], threads.thread_of(self.sid)["thread"]))
+        self.assertEqual(self.looked, (self.sid, "far", {"with": ["/a"], "without": []}))
+        code, _, err = self.run_verb("move", "mover", "--to", "far")
+        self.assertEqual(code, 1)
+        self.assertIn("is being moved already", err)
+        code, out, _ = self.run_verb("moves", "--json")
+        [row] = json.loads(out)
+        self.assertEqual((row["op"], row["from"], row["to"], row["state"]), (rec["op"], "near", "far", "checking"))
+        self.assertIn("about to start", self.run_verb("moves")[1])
+        self.assertIn("goes on here", self.run_verb("moves", "cancel", rec["op"])[1])
+        self.assertIsNotNone(J.word(rec["op"], "cancel"))
+
+    def test_with_no_daemon_nothing_was_begun(self):
+        code, _, err = self.run_verb("move", "mover", "--to", "far")
+        self.assertEqual(code, 1)
+        self.assertIn("did not take the move up, so nothing was moved", err)
+        self.assertEqual(J.records(), [])
+
+    def test_a_check_changes_nothing(self):
+        self.assertEqual(self.run_verb("move", "mover", "--to", "far", "--check")[:2], (0, "the check's words\n"))
+        self.refusals = [{"code": "x", "text": "No."}]
+        self.assertEqual(self.run_verb("move", "mover", "--to", "far")[0], 1)
+        self.assertEqual(J.records(), [])
+
+    def test_what_is_refused_before_a_look(self):
+        for argv, why in ((("mover", "--to", "near"), "near is this machine"), (("mover", "--to", "moon"), "no machine of the org"),
+                          (("nobody", "--to", "far"), "no session is named"), (("mover", "--to", "off"), "is not reached by ssh"),
+                          (("mover", "--to", "far", "--limit", "soon"), "--limit is a time")):
+            with self.subTest(argv):
+                code, _, err = self.run_verb("move", *argv)
+                self.assertEqual(code, 1)
+                self.assertIn(why, err)
+
+    def test_the_kept_copy_goes_after_its_week_and_no_sooner(self):
+        self.rec()
+        j = J.Journal.take(OP)
+        while j.state != "done":
+            j.to(J.NEXT[J.SOURCE][j.state])
+        self.assertIn("is kept here for 7 days", self.run_verb("moves", "clean", OP)[2])
+        j.rec["at"]["committed"] -= 8 * 86400
+        j.save("t")
+        self.assertIn("a worker is at that move", self.run_verb("moves", "clean", OP)[2])
+        j.close()
+        code, out, err = self.run_verb("moves", "clean", OP)
+        self.assertEqual((code, out), (0, "the copy of mover is gone; left where it is: /x changed since\n"), err)
+        self.assertIsNone(J.read(OP))
+
+    def test_elsewhere_sminos_has_no_such_verb(self):
+        for verb in ("move", "moves"):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as e:
+                sminos.main([verb])
+            self.assertEqual(e.exception.code, 2)
+            self.assertIn("unknown verb %r" % verb, err.getvalue())
+
+
+class Daemon(Moves):
+    def test_a_move_with_something_to_do_gets_its_worker(self):
+        sminos_daemon.move_starts()   # no moves yet
+        self.rec()
+        standin = os.path.join(os.path.dirname(os.path.realpath(__file__)), "move_parts_standin.py")
+        env = {"SMINOS_MOVE_PARTS": standin, "MODEL_WORLD": self.home, "SMINOS_MOVE_TIMES": "{}"}
+        with mock.patch.dict(os.environ, env):   # its world is not there: every call of a part fails, and the move is undone
+            sminos_daemon.move_starts()
+            until = time.monotonic() + 20
+            while not (J.read(OP)["undo"] or time.monotonic() > until):
+                time.sleep(0.05)
+        self.assertIsNotNone(J.read(OP)["undo"])
+        for pid in list(W._STARTED):
+            os.kill(pid, 9)
+            os.waitpid(pid, 0)
+            W._STARTED.discard(pid)
+
+    def test_what_a_move_that_is_no_more_held_back_is_let_go(self):
+        let = []
+        home = types.SimpleNamespace(release=lambda s, op: let.append(("release", s, op)),
+                                     uninstall=lambda s, op: let.append(("uninstall", s, op)))
+        d = os.path.join(sminos.root(), "moved")
+        os.makedirs(d)
+        gated, away = str(uuidlib.uuid4()), str(uuidlib.uuid4())
+        for session, state in ((self.sid, "moving"), (gated, "gated"), (away, "away")):
+            with open(os.path.join(d, session + ".json"), "w") as f:
+                json.dump({"v": 1, "session": session, "state": state, "op": OP}, f)
+        with mock.patch.object(W, "load_parts", lambda: types.SimpleNamespace(home=home)):
+            W.strays()
+            self.assertEqual(sorted(let), sorted([("release", self.sid, OP), ("uninstall", gated, OP)]))
+            del let[:]
+            self.rec()   # the move is there after all, and has its worker
+            W.strays()
+            self.assertEqual(let, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
