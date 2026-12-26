@@ -1,0 +1,160 @@
+# devcloud pool, phase 1: the parts, the record and the wire
+
+The contract between the coordinator, the runner and the client, under
+`2026-12-27-devcloud-pool-design.md` (the **pool spec**; its §3 rules are what this makes concrete). What is written as a
+table, a JSON shape, a file name on a worker's disk or a rule binds, since three programs built apart meet there and workers
+run older copies than the coordinator. The rest is advice.
+
+## Parts
+
+All of it is standard-library Python under `devcloud/pool/`, one package each, 3.10 or later on workers (Ubuntu 22.04).
+
+| Part | Where it runs | Is |
+|---|---|---|
+| `coord/` | the coordinator's machine, a systemd service | an HTTP server over one SQLite file, bare git repositories and log files. `store.py` holds every state change as one transaction; `plan.py` is a pure function; `server.py` only translates |
+| `runner/` | each worker, as the machine's ordinary user, a user service with lingering on; a plain process where there is no systemd | takes grants, prepares, launches, measures, reports, keeps workspaces and outputs |
+| `runner/supervise.py` | each attempt, in the attempt's own unit | runs the command, outlives the runner, commits the end |
+| `client/` | the Macs (`devcloud run …`) | the commands |
+| `wire.py` | all | names, shapes and version shared by the three |
+
+The runner and its jobs are the same user on purpose: jobs use the toolchains and caches already in that home, nothing needs root,
+and a job that reads the runner's token can only speak for that machine (pool spec §7).
+
+## Transport
+
+HTTP/1.1 with JSON over the tailnet. Every request carries `Authorization: Bearer <token>` and `X-Devcloud-Wire: 1`. Two kinds of
+token, only their SHA-256 in the record: a **client** token per Mac and a **runner** token per machine; a runner's reaches only the
+`/v1/runner/` paths and only its own machine. Errors are `{"error": "<sentence>", "code": "<word>"}` with a 4xx or 5xx. A field a
+reader doesn't know is ignored; a wire version it doesn't know is refused with the version it wants.
+
+### Client
+
+| Request | Answer |
+|---|---|
+| `POST /v1/jobs` — body: one line of JSON (`Submission`), then the pack's bytes | `{"id": 412}`; `409 {"code": "need-source", "have": [<commit>…]}` when objects are missing: `have` is what the coordinator holds of that project, newest first |
+| `GET /v1/jobs?state=&project=&limit=`, `GET /v1/jobs/<id>` | `Job` objects |
+| `GET /v1/jobs/<id>/log?from=<byte>&wait=<s>` | the bytes from there, with `X-Next: <byte>`, `X-State: <state>` and, once final, `X-End: <json>`. Held up to `wait` seconds while nothing is new. Before the job runs, `X-Reason` says why it waits |
+| `POST /v1/jobs/<id>/cancel` | the `Job` |
+| `POST /v1/jobs/<id>/ticket` `{"path": …}` | `{"url": …, "ticket": …}` for one output on its worker |
+| `GET /v1/top`, `GET /v1/machines` | the pool as it stands; `machines` in short |
+| `POST /v1/machines`, `POST /v1/machines/<name>` | add; change `projects`, `permissions`, `state` (`open`, `draining`, `out`) |
+| `POST /v1/first` `{"project", "seconds", "why", "by"}` | the window, or `409` naming the one in force |
+| `GET /v1/backup` | the record as one SQLite file |
+
+`Submission`:
+
+    {"key": "<128 random bits, hex>", "project": "owner/repo", "worktree": "<name>", "commit": "<sha>", "base": "<HEAD's sha>",
+     "dirty": true, "command": "<shell line>", "cwd": "<path below the checkout>", "name": "<text>", "by": "<session>",
+     "needs": {"cores": 8, "gb": 16, "gpu": false, "gpu_gb": null, "alone": false, "risky": false, "os": "linux"},
+     "limit_s": null, "background": false, "once": false, "on": null, "after": [{"job": 412, "path": "build/bin"}], "in": null,
+     "out": ["build/report"], "env": {"NAME": "value"}}
+
+A figure not given is null: the coordinator fills it from history and the job's record says so. The same `key` always answers with
+the job it first made, and with `409 key-reused` if the rest differs.
+
+### Runner
+
+The runner holds one `wait` open and posts a `report` whenever something of its own changed, and at least every 5 s.
+
+| Request | Meaning |
+|---|---|
+| `POST /v1/runner/report` (`Report`) | `{"generation": 7, "acked": [[412, 1]]}`: attempts whose end the coordinator has committed |
+| `POST /v1/runner/wait` `{"incarnation", "seen": <n>, "wait": 25}` | `{"generation": 7, "n": <n>, "grants": [Grant…], "stop": [[411, 1]…], "keep": [{"job", "attempt", "path"}…], "reserved": ["<workspace>"…]}`. The whole list as it stands, sent at once when it is not the one `seen`: nothing depends on a message having arrived |
+| `POST /v1/runner/source` `{"project", "commit", "have": [<commit>…]}` | a pack |
+| `POST /v1/runner/log?job=&attempt=&at=<byte>` + bytes | `{"at": <next byte>}`; bytes the coordinator has already are dropped, a gap is refused with where it stands |
+
+`Grant`: `{"job", "attempt", "generation", "incarnation", "submission": Submission with every figure filled, "workspace": "<id or null>",
+"gpu": <index or null>, "inputs": [{"job", "attempt", "path", "url", "ticket"}]}`.
+
+`Report`:
+
+    {"incarnation": "<boot id>/<store id>", "full": true, "generation": 7,
+     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "gpus": [{"index": 0, "name": "…", "gb": 24}]},
+     "now": {"open": true, "why": "", "busy_cores": 9.1, "pool_cores": 6.0, "free_gb": 31.0, "disk_free_gb": 54, "gpus": [{"index": 0, "use": 0.2, "used_gb": 5.1, "pool_gb": 4.0}],
+             "people": 1},
+     "workspaces": [{"id": "ws7", "project": "…", "worktree": "…", "commit": "…", "job": 412, "attempt": 1, "busy": false}],
+     "attempts": [{"job": 412, "attempt": 1, "state": "preparing|running|ended|refused", "doing": "copying build/bin", "began": <unix>,
+                   "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1}, "why": "", "end": End or null, "outputs": ["build/report"]}]}
+
+`End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
+"gpu_gb", "log_bytes"}`. `interrupted` means the machine restarted or the supervisor died: the command is over and its status is not known.
+
+`full` reports list every attempt in the runner's store that is not acknowledged and every one of the last 7 days, and are what
+`recover` waits for. The first report of an incarnation, and the first after a new generation, is full.
+
+## The grant's life, exactly
+
+1. The coordinator commits (job, attempt, machine, incarnation, generation) and state `granted`; only then does `wait` carry it. It
+   stays in `wait`'s list until a report names the attempt.
+2. The runner takes a grant only if its generation is not lower than the highest it has stored, its incarnation is the runner's own,
+   and it has no record of (job, attempt). It writes the record (`attempts/<job>-<attempt>/grant.json`, state `preparing`), synced
+   to disk, before any work. Otherwise it writes a `refused` record, synced, and reports it.
+3. The final check comes after preparing and before launching: the machine's own rule, memory, disk, the GPU's room. A no is a
+   `refused` with the reason in words.
+4. Launching is starting `supervise.py` for the attempt's directory. **The supervisor creates `began` with `O_CREAT|O_EXCL`, synced, holds a lock on
+   it for its life, and runs the command only if it was the one to create it.** So launching may be repeated after any crash.
+5. The supervisor commits `end.json` (written aside, synced, renamed, directory synced), then ends what is left of the job's processes.
+   `began` without `end.json` and with its lock free is `interrupted`.
+6. The runner reports the end until it is in `acked`, and keeps the record 7 days after.
+
+A **stop** (cancel, or a grant withdrawn) reaches the runner by name. No record of it: it writes `refused`. Preparing: it stops and
+writes `refused`. Running: the supervisor is told, ends the processes, and commits `cancelled`. The coordinator calls the
+attempt over only on the report of that.
+
+The coordinator moves a `granted` job back to `queued` when a report shows the attempt `refused`, or when a **full** report of a **different** incarnation of
+that machine doesn't name the attempt. Nothing else does. Three refusals for a reason of the job's own (not the machine's) end it as
+`lost` with the reason. `unknown` is not stored: it is what a job is called whose machine has not been heard for 45 s.
+
+A different incarnation whose record has the attempt with `began` and no `end.json` reports `interrupted`; phase 1 makes that `lost`.
+
+## The record
+
+One SQLite file, WAL, `synchronous=FULL`, one writer. Tables: `meta` (generation, disk id), `tokens`, `machines`, `jobs`, `attempts`
+(one row per grant, with machine, incarnation, generation, state, use, end), `first_windows`, `use_history` (project, job name or
+command, seconds, peaks, machine), `decisions` (when, job, what was chosen, what else was possible with its estimated finish: what
+`report` needs later and cannot be had afterwards), `samples` (per machine per minute). Ids are never used twice, across
+generations too.
+
+`meta.disk_id` equals a file beside the record that no backup carries. When it doesn't, or on request, the coordinator starts a new
+generation in `recover`: it accepts submissions and answers questions, grants nothing, and leaves when every machine not `out` has sent a
+full report under the new generation. An attempt a report names that the record doesn't have is entered from its grant, job included.
+
+## Planning
+
+`plan(now, jobs, machines, history) -> [Decision]`, pure, called on every change and every 5 s. Each waiting job gets exactly one
+of: *start now on M*, or *wait*, with its reason and estimate. Advice that has been thought through:
+
+- Conservative backfill over a timeline per machine. In order, each job takes the place and time that finish it first, counting its wait, the
+  copy of its inputs, a cold or warm start and its expected length; a place in the future is a reservation, and a later job starts now
+  only where it delays none. Reservations come out as the reasons and estimates, an exclusive job empties one machine this way
+  and short jobs fill it, and nothing starves.
+- Order: jobs of a `first` window, foreground, background; within each by arrival, a job expected to take under two minutes counting as arrived
+  ten minutes earlier.
+- Running jobs count for processors and GPU time by measured use with a margin once they have run 20 s, by their figure before; for
+  memory and GPU memory always by their limit. Load not from the pool is taken off first.
+- Expected length: the job's history, else its limit, else the project's median. A reservation behind a job that outlives its expectation moves,
+  and the estimate says "about".
+- Among places that finish within a tenth of each other, the one whose machine other waiting or usual work needs least.
+
+A reason is `{"kind": "cores|memory|gpu|gpu-memory|disk|alone|workspace|input|local-rule|unreachable|recover|project|none-fits", "machine", "holders": [<job>…],
+"until": <unix or null>, "text": "<one sentence>"}`. `none-fits` never waits: such a job is refused when it is submitted.
+
+## On a worker's disk
+
+`~/.local/share/devcloud-pool/`: `config.json` (coordinator, name, token, `lock`, `rule`), `store/` (`id`, `generation`, `attempts/<job>-<attempt>/`
+with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `repos/<owner>/<repo>.git`, `ws/<id>/`.
+
+- An output is a copy (reflinked where the file system can) made when the job ends, or when a consumer first names it while the workspace
+  is still as the job left it. Never a hard link: some tools rewrite files in place.
+- A runner serves `out/` on its tailnet address, read only, one output per ticket: `<attempt>/<path>`, an expiry, and an HMAC with the
+  runner's own token as key.
+- Ignored files stay in a workspace between jobs (build trees); tracked and untracked files become exactly the source state's.
+- Room is made when less than a tenth or 30 GB is free: outputs past retention first, then workspaces least recently used, never a busy
+  or reserved one.
+- `lock`: a file of the predecessor's queue that a unit of its own keeps locked while the machine is in the pool, also while the
+  runner restarts. `rule`: a command that says by its exit status whether a job may start now, and why not on its output.
+
+A repository's `devenv/pool.toml` (optional): `wrap` (a command prefix the shell line runs under), `prepare` (a command run in a workspace before the
+job when one of `prepare_on`'s files changed), `outputs` (kept from every job). The job's environment has `DEVCLOUD_JOB`,
+`DEVCLOUD_CORES`, `DEVCLOUD_GB`, and the same number as `CMAKE_BUILD_PARALLEL_LEVEL`, `CARGO_BUILD_JOBS` and `PYTEST_XDIST_AUTO_NUM_WORKERS`,
+since a tool that counts the machine's processors instead starts too much.
