@@ -81,9 +81,12 @@ def until(pred, bound, every=0.5):
 # ------------------------------------------------------------ processes
 
 
+PLAIN = {**os.environ, "LC_ALL": "C"}     # ps writes a process's start in the caller's language
+
+
 def started(pid):
     """When the process began, as ps says it; "" for none, and for a zombie. With the pid it names one process."""
-    p = subprocess.run(["/bin/ps", "-o", "stat=,lstart=", "-p", str(pid)], capture_output=True, text=True)
+    p = subprocess.run(["/bin/ps", "-o", "stat=,lstart=", "-p", str(pid)], capture_output=True, text=True, env=PLAIN)
     stat, _, at = p.stdout.strip().partition(" ")
     return "" if not stat or stat.startswith("Z") else " ".join(at.split())
 

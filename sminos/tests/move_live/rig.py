@@ -152,8 +152,10 @@ def down(ms, wipe):
         return said
     out = each(ms, one)
     for m in ms:
-        if m.host and wipe:
-            m.sh("rmdir %s 2>/dev/null || true" % shlex.quote(m.live))
+        if m.host:
+            if wipe:
+                m.sh("rmdir %s 2>/dev/null || true" % shlex.quote(m.live))
+            subprocess.run(m.argv("")[:-2] + ["-O", "exit", m.host], capture_output=True)     # the kept connection
     return out
 
 
