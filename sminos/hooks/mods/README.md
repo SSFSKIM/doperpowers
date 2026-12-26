@@ -1186,7 +1186,8 @@ mover does.
 
 **The hold** (`move-rest` over the bridge). Each loop stops before its next
 model request, which waits inside the hook with no budget running; a call
-not begun is answered as not run and one that runs goes on until the limit,
+not begun is answered as not run (one put to the person has not; one of an MCP tool else has, since a hook may
+do its work before the engine runs anything) and one that runs goes on until the limit,
 then is answered as ended, so that no transcript holds an open call. An answer
 the loop must have read before it counts as at rest (a hand-back, a queued end)
 lets one more request through. The hold is a lease: a mover that goes silent
@@ -1205,8 +1206,11 @@ report goes where it would have gone, starts a stand-in where a background
 command still runs on the machine left, puts an agent that only waited back
 to waiting without a model request, and tells each what changed. An agent that shows no
 response is tried again, once by another way, and is otherwise named missing to
-main. Main's own word to go on is given again for some minutes where it is not taken in, and
-the revival is not done before. A gate or a marker that is there and cannot be read is a closed one,
+main. Main's own word to go on is given again for some ten minutes where it is not taken in; the
+revival is done once it is in, or given up (`main: "failed"`), and then the session's next process gives it.
+`revival.json` is the word of one engine process and names it (`pid`): a process that finds another's starts
+again every agent that had not reported, since all that ran, whatever it had shown, ended with that one, and
+gives a report or a command's end again only where the loop that waited for it had not read it (`read`). A gate or a marker that is there and cannot be read is a closed one,
 read again until it can.
 
 **The guard.** A session whose marker (`$SMINOS_HOME/moved/<session>.json`) says it lives on

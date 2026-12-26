@@ -106,6 +106,14 @@ def compose(session, op, plan, here):
         theirs.setdefault(loop, []).append(
             'your background command "%s" (%s) goes on running%s. A background command of yours follows it, shows its output and ends '
             "when it ends; stopping that one stops only the following." % (name, c["task"], "" if undone else " on %s" % on))
+    for p in rest.get("unknown") or []:
+        theirs.setdefault(MAIN, []).append("a process this session had started still runs%s, and nothing here follows it: pid %d, %s."
+                                           % ("" if undone else " on %s" % source, p["pid"], p["command"]))
+    for c in rest.get("lost") or []:
+        theirs.setdefault(c["loop"] if c["loop"] in going else MAIN, []).append(
+            'your background command "%s" (%s) may still run%s, as one of the processes that nothing here follows (pid %s): its end will not be told to you. '
+            "Look for yourself whether it runs before you wait for it." % (c["description"] or c["command"][:80] or c["task"], c["task"], "" if undone else " on %s" % source,
+                                                                          ", ".join(str(p["pid"]) for p in rest["unknown"])))
     for m in rest.get("monitors") or []:
         loop = m["loop"] if m["loop"] in going else MAIN
         theirs.setdefault(loop, []).append(
@@ -147,7 +155,7 @@ def compose(session, op, plan, here):
         orders["report-" + i] = {"kind": "report", "task": "report-" + i, "op": op, "agent": i, "description": x.get("description") or ""}
     m, mine = loops[MAIN], unread.get(MAIN, [])
     # What it waits for and ended with the process would never wake it: it is told in a turn, not in a note.
-    ended = bool(rest.get("workflows")) or any(x["loop"] not in going for x in rest.get("monitors") or [])
+    ended = bool(rest.get("workflows")) or any(x["loop"] not in going for x in [*(rest.get("monitors") or []), *(rest.get("lost") or [])])
     goes = m["state"] != "idle" or bool(mine) or ended
     more = ["%d subagent%s of this session at work or waiting then go%s on here too: %s report comes to whoever waits for it. Nobody need be started again." % (
         len(going), *(("", "es", "its") if len(going) == 1 else ("s", "", "each one's")))] if going else []
@@ -277,16 +285,21 @@ def open(session, op):   # noqa: A001 — the op's name in X3
 def revival(session, op):
     """What became of the session's agents: {open, running, tree: every agent is started under its parent and the stand-ins run (mail
     may flow), done: each showed that it goes on or is named missing, main, agents: [{id, description, parent, state, why}], missing:
-    [id], commands: {task: {loop, id | why}}}. `main` is `failed` while main has not taken in its word to go on; it is given again for
-    some minutes, and `done` stays false until it is in. An agent's `state` ends as `on` (a model response since), `waiting` (the engine says it
-    waits on work that is alive) or `missing`."""
+    [id], commands: {task: {loop, id | why}}}. `main` is `failed` while main has not taken in its word to go on: it is given again for
+    some ten minutes, and `done` waits for that; `done` beside `failed` says that it was given up, until the session's next process
+    gives it. All of it is the word of the process that runs now: where that has said nothing yet, the agents are `held`. An
+    agent's `state` ends as `on` (a model response since), `waiting` (the engine says it waits on work that is alive) or
+    `missing`."""
     gate, now = _read(session, "gate.json"), _read(session, "revival.json") or {}
     if not gate or gate.get("op") != op:
         raise Refused("the session has no gate of this move here")
+    rec = S.running_now(session)
+    if not rec or now.get("pid") != rec.get("pid"):   # what a process before this one had come to says nothing of this one
+        now = {}
     fates = now.get("agents") or {}
     agents = [{"id": a["id"], "description": a["description"], "parent": a["parent"],
                "state": (fates.get(a["id"]) or {}).get("state") or "held", "why": (fates.get(a["id"]) or {}).get("why") or ""} for a in gate["agents"]]
-    return {"open": not is_closed(session), "running": S.running_now(session) is not None, "tree": bool(now.get("tree")), "done": bool(now.get("done")),
+    return {"open": not is_closed(session), "running": rec is not None, "tree": bool(now.get("tree")), "done": bool(now.get("done")),
             "main": now.get("main") or "held", "agents": agents, "missing": [a["id"] for a in agents if a["state"] == "missing"],
             "commands": now.get("commands") or {}}
 

@@ -83,6 +83,13 @@ function cutCall(call: MoveCall, how: 'not-run' | 'ended', words: string) {
   }
 }
 
+/** A call found to wait for a person, or the classifier, while the session is held: it has not begun, and is answered so. */
+export function cutWaiting(call: MoveCall) {
+  if (moving.rest !== undefined && !isHand(call.tool)) {
+    cutCall(call, 'not-run', notRun(moving.rest.to))
+  }
+}
+
 /** Once a second while the session is held: the lease, and the limit of the calls that run on. */
 async function tick($: EngineInterface) {
   const rest = moving.rest
@@ -215,11 +222,11 @@ function showsReport(row: string, o: Owed): number {
 /**
  * A row a loop was given (never one of its own responses): what it shows is owed no more, one thing for each time it is
  * there. `result` is what a tool's result holds: a report may come that way, and nothing else is read there, since a
- * command's output can quote anything.
+ * command's output can quote anything. Answers with the ids of what the row brought.
  */
-export function rowShows(loop: Loop, door: string, text: string, result = '') {
+export function rowShows(loop: Loop, door: string, text: string, result = ''): string[] {
   if (loop.owed.length === 0 || (text === '' && result === '') || door === 'response') {
-    return
+    return []
   }
   const times = (o: Owed) =>
     o.kind === 'report'
@@ -230,11 +237,16 @@ export function rowShows(loop: Loop, door: string, text: string, result = '') {
           ? 0
           : standsIn(text, o.mark, o.text.length > o.mark.length)
   const left = new Map<string, number>()
+  const shown: string[] = []
   loop.owed = loop.owed.filter((o) => {
     const n = left.get(o.mark) ?? times(o)
     left.set(o.mark, n - 1)
+    if (n > 0 && o.from !== undefined) {
+      shown.push(o.from)
+    }
     return n <= 0
   })
+  return shown
 }
 
 /** What an answer says of one loop. */
