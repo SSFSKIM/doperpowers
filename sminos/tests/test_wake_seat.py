@@ -876,18 +876,17 @@ class OneLauncher(unittest.TestCase):
     def test_only_the_wake_and_a_fresh_spawn_call_the_launch(self):
         with open(SCRIPT) as f:
             tree = ast.parse(f.read())
-        callers = set()
-        for fn in ast.walk(tree):
-            if isinstance(fn, ast.FunctionDef):
-                for node in ast.walk(fn):
-                    if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "run_claude_bg":
-                        callers.add(fn.name)
-        self.assertEqual(callers, {"_wake_held", "spawn_fresh"})
+        def callers(name):
+            return {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef) for node in ast.walk(fn)
+                    if isinstance(node, ast.Call) and getattr(node.func, "id", None) == name}
+        self.assertEqual(callers("run_claude_bg"), {"_wake_held", "spawn_fresh", "trusted_launch"})
+        self.assertEqual(callers("trusted_launch"), {"spawn_fresh"}, "the same fresh launch, its folder trusted")
         with open(SCRIPT) as f:
             text = f.read()
-        src = ast.get_source_segment(text, next(
-            n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "spawn_fresh"))
-        self.assertNotIn('"--resume"', src, "a fresh spawn resumes nothing")
+        for name in ("spawn_fresh", "trusted_launch"):
+            src = ast.get_source_segment(text, next(
+                n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name))
+            self.assertNotIn('"--resume"', src, "a fresh spawn resumes nothing")
 
 
 
