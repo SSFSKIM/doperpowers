@@ -106,8 +106,9 @@ def start(run, froms, loops, channel, every):
                 raise RuntimeError("channel %s: %s" % (" ".join(args), out[-500:]))
         targets.append({"name": "main-by-channel", "loop": "main", "to": "@%s/%s" % (ch, sid[:8])})
         d["channel"] = ch
-        for k in froms:
-            C.until(lambda k=k: ch in ms[k].run(["sminos", "channel", "show", ch])[1], 90, 2)
+        for k in froms:     # the subject a member of it, as that machine's copy has it
+            C.until(lambda k=k: sid in ms[k].run(["sminos", "list", "--channel", ch, "--json"],
+                                                 cwd=os.path.join(ms[k].root, "w", "app"))[1], 90, 2)
     for k in froms:
         print(ms[k].name, ms[k].local("writer", "start", run, json.dumps({"targets": targets, "every": every})))
     d["writers"] = {"from": froms, "targets": targets, "every": every, "at": time.time()}

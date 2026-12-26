@@ -40,7 +40,7 @@ engine = parts.engine
 
 def load_tests(loader, _tests, _pattern):
     """This file's classes alone: Wakers is a base here."""
-    return unittest.TestSuite(loader.loadTestsFromTestCase(c) for c in (Engine, Flags, Tell, Verbs, Daemon))
+    return unittest.TestSuite(loader.loadTestsFromTestCase(c) for c in (Engine, Flags, Unread, Tell, Verbs, Daemon))
 
 
 class Engine(Wakers):

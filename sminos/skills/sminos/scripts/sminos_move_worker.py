@@ -196,6 +196,30 @@ class Lease(threading.Thread):
             raise Refused(self.lost + (" (%s)" % self.why if getattr(self, "why", "") else ""))
 
 
+class Asked:
+    """A question put aside of the work, its answer (or what it raised) taken later, and put again where it is older than
+    a proof may be."""
+
+    def __init__(self, fn):
+        self.fn, self.at, self.failed = fn, None, None
+        self.thread = threading.Thread(target=self._ask, name="asked", daemon=True)
+        self.thread.start()
+
+    def _ask(self):
+        self.at = time.monotonic()
+        try:
+            self.fn()
+        except (Exception, SystemExit) as e:  # noqa: BLE001 — raised where the answer is taken
+            self.failed = e
+
+    def answer(self):
+        self.thread.join()
+        if self.failed is None and time.monotonic() - self.at > TIMES["proof_age"]:
+            self._ask()
+        if self.failed is not None:
+            raise self.failed
+
+
 # ------------------------------------------------------------ what both ends do
 
 
@@ -392,8 +416,9 @@ class Source(Worker):
         j.to("copying")
         self.ahead()
         j.to("resting")
+        asked = Asked(self.again)   # beside the coming to rest: a busy B takes its time to answer, and the session stands still
         self.rest()
-        self.again()
+        asked.answer()
         self.cancelled()
         launch, options = self.call("engine.launch", s), self.call("rest.options", s)
         self.wake = self.call("engine.hold_wake", j.rec["thread"], s)
