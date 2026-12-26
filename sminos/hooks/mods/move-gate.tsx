@@ -438,7 +438,7 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
   }
   const commands = [
     ...plan.commands,
-    ...agents.flatMap((a) => (gating.detours.has(a.id) && isUp(a.id) ? [{ task: `report-${a.id}`, loop: gating.detours.get(a.id) as string, description: `the report of agent ${a.description ?? a.id}`, run: a.reportWait }] : [])),
+    ...agents.flatMap((a) => (isUp(a.id) && isUp(gating.detours.get(a.id) ?? '') ? [{ task: `report-${a.id}`, loop: gating.detours.get(a.id) as string, description: `the report of agent ${a.description ?? a.id}`, run: a.reportWait }] : [])),
   ]
   for (const c of commands) {
     if (!isOurs()) {
