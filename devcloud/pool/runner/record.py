@@ -1,8 +1,9 @@
 """An attempt's directory (`store/attempts/<job>-<attempt>/`), where the runner and the attempt's supervisor meet.
 
 Two things exclude each other for good, whoever dies when: `refused.json` (the command never starts) and `began` (it was
-started, once). Both are made under the lock of `claim`, each only where the other is not. `began` is locked by the
-supervisor from before it has its name, so `began` with its lock free means the supervisor is gone."""
+started, once). Both are made under the lock of `claim`, each only where the other is not, and `began` only where
+`launch.json` says what to run. `began` is locked by the supervisor from before it has its name, so `began` with its lock
+free means the supervisor is gone."""
 
 import contextlib
 import fcntl
@@ -39,12 +40,24 @@ def refuse(at, why, job_fault, now):
         return True
 
 
-def begin(at, now):
-    """The locked file `began`, made by this call, or None: the attempt was refused or begun before. The lock is held
-    until the file is closed, so for the life of the process that keeps it."""
+def withdraw(at):
+    """No supervisor on its way finds anything to run any more, so the workspace may be prepared (again); False when the
+    command was started."""
     at = pathlib.Path(at)
     with claim(at):
-        if (at / "refused.json").exists() or (at / "began").exists():
+        if (at / "began").exists():
+            return False
+        (at / "launch.json").unlink(missing_ok=True)
+        return True
+
+
+def begin(at, now):
+    """(the locked file `began`, made by this call; what to run), or None: the attempt was refused, withdrawn or begun
+    before. The lock is held until the file is closed, so for the life of the process that keeps it."""
+    at = pathlib.Path(at)
+    with claim(at):
+        plan = read(at / "launch.json")
+        if not plan or (at / "refused.json").exists() or (at / "began").exists():
             return None
         aside = at / f".began.{os.getpid()}"
         f = open(aside, "w")
@@ -55,7 +68,7 @@ def begin(at, now):
         os.link(aside, at / "began")   # fails where the name exists, as O_EXCL does
         os.unlink(aside)
         wire.sync_dir(at)
-        return f
+        return f, plan
 
 
 @contextlib.contextmanager

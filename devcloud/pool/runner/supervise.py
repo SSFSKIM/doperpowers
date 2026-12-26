@@ -5,7 +5,6 @@ job left running. It needs neither the runner nor the network. The job is held b
 attempt has a systemd unit; elsewhere it is watched, and an overrun is ended when a look finds it."""
 
 import ctypes
-import json
 import os
 import pathlib
 import select
@@ -141,7 +140,7 @@ class Watched:
 
 
 class Supervisor:
-    def __init__(self, at, plan, began):
+    def __init__(self, at, began, plan):
         self.at, self.plan, self.began = at, plan, began
         self.start = time.time()
         self.peak, self.cpu, self.recent = 0.0, 0.0, []
@@ -297,12 +296,11 @@ class Supervisor:
         why = self.told or "exit"
         try:
             self.cpu = max(self.cpu, self.box.cpu_s())
-            if self.box.over(self.plan["gb"]) and why == "exit" and status:
-                why = "memory"
+            if self.box.over(self.plan["gb"]):
+                self.peak = max(self.peak, self.plan["gb"])
+                why = "memory" if why == "exit" and status else why
         except OSError:
             pass
-        if why == "memory":
-            self.peak = max(self.peak, self.plan["gb"])
         os.fsync(self.log.fileno())       # the end says how long the log is
         gone = status is None
         gpu = record.read(self.at / "gpu.json") or {}
@@ -333,11 +331,9 @@ def main(argv):
     os.dup2(out, 2)
     if "--detach" in argv[1:] and os.fork():
         os._exit(0)
-    plan = json.loads((at / "launch.json").read_bytes())
-    began = record.begin(at, time.time())
-    if began is None:
-        return 0
-    Supervisor(at, plan, began).main()
+    given = record.begin(at, time.time())
+    if given:
+        Supervisor(at, *given).main()
     return 0
 
 

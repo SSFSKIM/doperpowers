@@ -157,11 +157,10 @@ class Runner:
                 self.ship(a)
             elif a.state != "refused":
                 w = self.spaces.all.get(plan.get("workspace"))
-                if a.begun and w:
+                if w:         # begun there, or about to be by a supervisor on its way
                     a.workspace, w.holder = w, a.key
+                if a.begun:
                     a.state, a.placed = "running", True
-                if not a.begun and self.stale(a.grant):
-                    self.refuse(a, self.stale(a.grant))
         for a in list(self.attempts.values()):
             if a.active:
                 self.thread(self.live, a)
@@ -225,9 +224,6 @@ class Runner:
             wire.write_durably(at / "grant.json", grant)
             wire.sync_dir(self.attempts_at)
             a = self.attempts[key] = Attempt(at)
-            if self.stale(grant):
-                self.refuse(a, self.stale(grant))
-                return
             self.changed(a)
         self.thread(self.live, a)
 
@@ -305,6 +301,13 @@ class Runner:
                 time.sleep(2)
 
     def prepare(self, a):
+        if self.stale(a.grant):
+            raise Refused(self.stale(a.grant))
+        if not record.withdraw(a.at):       # a supervisor that a runner before this one had started was still on its way
+            return
+        with self.lock:
+            if a.workspace:
+                a.workspace.holder = a.workspace = None
         self.awake(True)
         grant, asked = a.grant, a.asked
         self.changed(a, "fetching the source")
@@ -334,10 +337,11 @@ class Runner:
             if given.get("path") is not None:
                 self.input(a, given)
         self.changed(a, "")
-        wire.write_durably(a.at / "launch.json", self.plan(a))
+        plan = self.plan(a)
         self.check(a)
         if not repo:
             w.save(**mine)          # only now: a refusal leaves it as its job left it, for the next try
+        wire.write_durably(a.at / "launch.json", plan)
 
     def source(self, a, have):
         """A pack of what is missing. The coordinator may be away for as long as it likes."""
@@ -457,6 +461,8 @@ class Runner:
         return None
 
     def launch(self, a):
+        if a.begun:
+            return
         plan = record.read(a.at / "launch.json")
         unit = launch.unit(self.id, a.key) if plan["unit"] else None
         error = "it did not come up"

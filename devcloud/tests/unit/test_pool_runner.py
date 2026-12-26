@@ -16,7 +16,7 @@ from unittest import mock
 
 import pool_runner_standin as standin
 from pool import wire
-from pool.runner import gpu, launch, loop, machine, record, workspace
+from pool.runner import gpu, launch, loop, machine, procs, record, workspace
 
 HOG = "python3 -c 'x = bytearray(%d * 2**20); x[::4096] = b\"1\" * len(x[::4096]); import time; time.sleep(%s)'"
 
@@ -331,6 +331,11 @@ class JobsInUnits(Jobs):
     systemd = True
 
 
+def begin(at, now):
+    (at / "launch.json").write_text(json.dumps({"mark": "DEVCLOUD_ATTEMPT=nobody/", "root": str(at), "outputs": [], "workspace": "ws9"}))
+    return record.begin(at, now)[0]
+
+
 class Store(unittest.TestCase):
     """What a runner makes of a directory another one left, without starting anything."""
 
@@ -353,28 +358,61 @@ class Store(unittest.TestCase):
         r = self.runner()
         r.take(self.grant(r, 1))
         r.take(self.grant(r, 2))
-        record.begin(r.attempts_at / "2-1", 5.0).close()
+        begin(r.attempts_at / "2-1", 5.0).close()
         (r.attempts_at / "3-1").mkdir()                  # killed before the grant was written
         seq = r.next_seq()
         r.alone.close()
         with mock.patch.object(machine, "boot_id", lambda: "another-boot"):
             r = self.runner()
             r.load_attempts()
-        self.assertEqual({k: a.state for k, a in r.attempts.items()}, {"1-1": "refused", "2-1": "preparing"})
+        self.assertEqual({call.args for call in r.thread.call_args_list}, {(r.live, r.attempts["1-1"]), (r.live, r.attempts["2-1"])})
+        for a in r.attempts.values():
+            r.live(a)
+        self.assertEqual((r.attempts["1-1"].state, r.attempts["1-1"].job_fault), ("refused", False))
         self.assertIn("restarted", r.attempts["1-1"].why)
-        r.thread.assert_called_once_with(r.live, r.attempts["2-1"])
-        r.live(r.attempts["2-1"])
         self.assertEqual((r.attempts["2-1"].state, r.attempts["2-1"].end["why"], r.attempts["2-1"].end["began"]), ("ended", "interrupted", 5.0))
         self.assertGreater(r.next_seq(), seq)
+
+    def test_a_supervisor_still_on_its_way(self):
+        """The runner died after it had started one: the next runner prepares again, and must not do so under the command."""
+        r = self.runner()
+        r.take(self.grant(r, 1))
+        w = r.spaces.make(self.grant(r, 1), None, 1)
+        w.save(job=1, attempt=1, origin=None)
+        r.alone.close()
+        for late in (True, False):
+            r = self.runner()
+            launch_json = {"mark": "DEVCLOUD_ATTEMPT=nobody/", "root": "/nowhere", "outputs": [], "workspace": "ws1"}
+            (r.attempts_at / "1-1/launch.json").write_text(json.dumps(launch_json))
+            r.load_attempts()
+            a = r.attempts["1-1"]
+            self.assertEqual((a.state, r.spaces.all["ws1"].holder), ("preparing", "1-1"))
+            if late:             # it comes after the next runner has looked: it finds nothing to run
+                a.asked["commit"] = "0" * 40
+                with mock.patch.object(r.repos, "ensure", side_effect=workspace.Stopped), self.assertRaises(workspace.Stopped):
+                    r.prepare(a)
+                self.assertIsNone(record.begin(a.at, 1))
+                r.alone.close()
+            else:                # it was quicker: it is taken up
+                record.begin(a.at, 1)[0].close()
+                with mock.patch.object(r.repos, "ensure", side_effect=AssertionError):
+                    r.live(a)
+                self.assertEqual((a.state, a.end["why"], r.spaces.all["ws1"].holder), ("ended", "interrupted", None))
 
     def test_a_refusal_and_a_start_exclude_each_other(self):
         at = self.base / "1-1"
         at.mkdir()
+        (at / "launch.json").write_text("{\"a\": 1}")
         self.assertTrue(record.refuse(at, "no", False, 1))
         self.assertIsNone(record.begin(at, 2))
         at = self.base / "2-1"
         at.mkdir()
-        with record.begin(at, 1):
+        self.assertIsNone(record.begin(at, 1), "begun with nothing to run")
+        (at / "launch.json").write_text("{\"a\": 1}")
+        self.assertTrue(record.withdraw(at))
+        self.assertIsNone(record.begin(at, 1), "begun although it was withdrawn")
+        with begin(at, 1):
+            self.assertFalse(record.withdraw(at))
             self.assertTrue(record.locked(at / "began"))
             self.assertFalse(record.refuse(at, "no", False, 2))
             self.assertIsNone(record.begin(at, 2))
@@ -437,7 +475,7 @@ class Store(unittest.TestCase):
         for job in (1, 2):
             r.take(self.grant(r, job, gpu=0))
             r.attempts[f"{job}-1"].state = "running"
-            record.begin(r.attempts_at / f"{job}-1", 1).close()
+            begin(r.attempts_at / f"{job}-1", 1).close()
         (r.attempts_at / "2-1/pids").write_text("4000001\n4000002\n")
         with mock.patch.object(loop.time, "sleep"):
             r.fault(13, 4000009, "nobody's")
@@ -468,6 +506,20 @@ class Cards(unittest.TestCase):
         self.assertEqual(gpu.fault("NVRM: Xid (PCI:0000:00:04): 13, pid='4242', name=x, Graphics Exception")[:2], (13, 4242))
         self.assertEqual(gpu.fault("NVRM: Xid (PCI:0000:01:00): 79, pid='<unknown>', name=<unknown>, GPU has fallen off the bus.")[:2], (79, None))
         self.assertIsNone(gpu.fault("NVRM: loading"))
+
+
+class Processes(unittest.TestCase):
+    def test_a_mark_is_looked_for_in_the_environment_alone(self):
+        mark, script = "DEVCLOUD_ATTEMPT=test/1-1/", "import time; time.sleep(60)"
+        quoting = standin.subprocess.Popen([standin.sys.executable, "-c", script, mark])
+        marked = standin.subprocess.Popen([standin.sys.executable, "-c", script], start_new_session=True,
+                                          env={**os.environ, "DEVCLOUD_ATTEMPT": "test/1-1/"})
+        self.addCleanup(lambda: [(p.kill(), p.wait()) for p in (quoting, marked)])
+        family = procs.Family(mark, "/nowhere", time.time())
+        end = time.monotonic() + 10
+        while marked.pid not in (found := family.scan(again=True)) and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertEqual(list(found), [marked.pid])
 
 
 class Commands(unittest.TestCase):

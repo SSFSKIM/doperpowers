@@ -148,13 +148,15 @@ def _mac_gb(pid):
 
 
 def _mac_environ(pid):
-    """The arguments and environment. macOS leaves the environment of its own programs (/bin/sleep) out."""
+    """macOS leaves the environment of its own programs (/bin/sleep) out."""
     mib = (ctypes.c_int * 3)(1, 49, pid)
     size = ctypes.c_size_t(1 << 20)
     data = ctypes.create_string_buffer(1 << 20)
     if _lib().sysctl(mib, 3, data, ctypes.byref(size), None, 0):
         raise ProcessLookupError(pid)
-    return data.raw[:size.value]
+    count, words = struct.unpack_from("=i", data.raw)[0], data.raw[4:size.value]
+    words = words[words.index(b"\0"):].lstrip(b"\0").split(b"\0")      # after the program's path
+    return b"\0".join(words[count:])       # the arguments come first, and may quote anything
 
 
 def _mac_cwd(pid):
@@ -220,7 +222,7 @@ class Family:
             return False
         self.looked.add(key)
         try:
-            if self.mark in environ(p.pid):
+            if b"\0" + self.mark in b"\0" + environ(p.pid):
                 return True
             return p.parent == 1 and (cwd(p.pid) + "/").startswith(self.root)
         except (OSError, IndexError):
