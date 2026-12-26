@@ -80,9 +80,11 @@ export type MoveState = {
   effort?: string | null
   /** The keys of the notices queued already, so that the engine's record of one leaving the queue is no second. */
   noticed: Set<string>
+  /** What was caught in a hold that was let go, and is not given yet. */
+  due: Caught[]
 }
 
-const fresh = (): MoveState => ({ loops: new Map(), noticed: new Set() })
+const fresh = (): MoveState => ({ loops: new Map(), noticed: new Set(), due: [] })
 
 export let moving: MoveState = fresh()
 
@@ -160,6 +162,12 @@ export async function writeList($: EngineInterface, path: string, list: readonly
   } while (list.length !== n)
 }
 
+/** A list writeList kept; empty where there is none, or none that can be read. */
+export async function readList<T>($: EngineInterface, path: string): Promise<T[]> {
+  const kept = await $.fs.read(path).then((t) => JSON.parse(t) as unknown, () => undefined)
+  return Array.isArray(kept) ? (kept as T[]) : []
+}
+
 /** Where what is caught while the session is held is kept beside the module's memory. */
 export const caughtFile = (home: string, op: string) => `${home}/moves/${op}/rest/caught.json`
 
@@ -182,6 +190,30 @@ export async function waitForWord($: EngineInterface, loop: Loop, signal: AbortS
   const isSo = await Promise.race([woken.then(() => true), slept])
   loop.wake = undefined
   return isSo
+}
+
+/** How often words that were not taken in are given again, two seconds after the first time, then each time twice as long after, 30 at most. */
+export const GIVE_TRIES = 8
+
+/** Words given to a loop as a prompt, or a message, until it takes them in, while `isStill` holds: whether it did. */
+export async function given($: EngineInterface, to: string, text: string, isStill: () => boolean): Promise<boolean> {
+  for (let tries = 0; ; tries++) {
+    if (!isStill()) {
+      return false
+    }
+    const why = await (to === MAIN
+      ? $.prompt.submit({ text, wait: false }).then((r) => r.drop)
+      : $.session.send({ to: { agentId: to }, text }).then((r) => (r.isDelivered ? undefined : r.reason))
+    ).catch((error: unknown) => errorText(error))
+    if (why === undefined) {
+      return true
+    }
+    if (tries === GIVE_TRIES) {
+      $.ui.log(`sminos: what came for this session during its move was not taken in (${why}): ${text}`)
+      return false
+    }
+    await $.clock.sleep(Math.min(30_000, 2_000 * 2 ** tries))
+  }
 }
 
 /** The text blocks of a row, joined; `isDeep`, those inside its tool results too. */

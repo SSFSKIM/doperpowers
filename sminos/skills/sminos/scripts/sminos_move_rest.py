@@ -44,9 +44,12 @@ LEASE_S = 60
 LIMIT_S = 600
 SEAL_S = 90              # a stop: the freeze, the look at the rows, `claude stop` (STOP_S), the end
 STOP_S = 30
+TOLD_TRIES = 3           # how often the supervisor is told where its answer does not say
+DRAWN_S = 3              # how long main's last rows get to reach the disk once the session is made to draw
 HELPERS_S = 4            # how long what the engine started gets to end by itself, its pipes closed
 # How the engine starts a shell command, a background one and a monitor's alike (2.1.358): what else is under it is a helper.
 SHELL = "shell-snapshots/snapshot-"
+NOT_KNOWN = "No session matching"   # what `claude stop` says of a job the supervisor has not (2.1.358)
 OUTPUT = re.compile(r"/tasks/([A-Za-z0-9_-]+)\.output$")
 TAIL = 1 << 22
 MODEL_ROWS = ("user", "assistant")
@@ -99,7 +102,7 @@ def _stat(pid):
 
 def _table():
     """{pid: (ppid, command)} of every process."""
-    out = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True, errors="replace").stdout
+    out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="], capture_output=True, text=True, errors="replace").stdout
     table = {}
     for line in out.splitlines():
         f = line.split(None, 2)
@@ -218,7 +221,15 @@ def state(session, op, lease_s=None, seal_s=None):
         body["leaseMs"] = int(lease_s * 1000)
     if seal_s is not None:
         body["sealMs"] = int(seal_s * 1000)
-    return _shown(session, op, ask(session, "move-state", body), sealing=seal_s is not None)
+    out = _shown(session, op, ask(session, "move-state", body))
+    main = next((x for x in out["loops"] if x["id"] == MAIN), None)
+    if main is None or main["on_disk"] or main["state"] not in ("held", "idle"):
+        return out
+    # The engine keeps main's last rows to itself until it draws the conversation again (2.1.358), which one held in the
+    # middle of a turn may not do for as long as it is held: the module makes it.
+    answer = ask(session, "move-state", {**body, "unwritten": True})
+    _until(lambda: _holds(main["transcript"], main["last_row"]), DRAWN_S, 0.1)
+    return _shown(session, op, answer)
 
 
 def release(session, op):
@@ -289,7 +300,7 @@ def _holds(path, uuid):
         return False
 
 
-def _shown(session, op, answer, sealing=False):
+def _shown(session, op, answer):
     transcript = _transcript(session)
     agents = Agents(transcript)
     loops, late = [], []
@@ -343,13 +354,13 @@ def _work(session, transcript, loops, agents):
     main = A.LoopStops(transcript).reach(0)
     commands, monitors, queued, owned = [], [], [], set()
 
-    def shell_of(command):
-        """The shell among those no output names that runs this text, taken from them."""
-        text = _plain(command)
-        pid = next((p for p in shells if text and text in _plain(table[p][1])), None)
-        if pid is not None:
-            shells.remove(pid)
-        return pid
+    def shell_of(command, alone=False):
+        """The shell among those no output names that runs this text and no more, taken from them; `alone`: only where one does."""
+        found = [p for p in shells if _runs_text(table[p][1], command)]
+        if not found or alone and len(found) > 1:
+            return None
+        shells.remove(found[0])
+        return found[0]
 
     def look(agent, path):
         ledger = A.LoopLedger(path).read()
@@ -360,8 +371,8 @@ def _work(session, transcript, loops, agents):
                 if j["status"] == "running" and not main.ended(task, True) and task not in owned:
                     owned.add(task)
                     monitors.append(about)
-                    if task not in running:
-                        shell_of(about["command"])
+                    if task not in running:   # ended at the stop: where it might be a command of the same text, neither is
+                        shell_of(about["command"], alone=True)
             elif task in running and task not in owned:
                 owned.add(task)
                 pid, output = running[task]
@@ -397,8 +408,16 @@ def _work(session, transcript, loops, agents):
 
 
 def _plain(text):
-    """A command's text without what quoting it adds: the engine hands it to the shell quoted."""
-    return re.sub(r"[\\'\"\s]+", "", text or "")
+    """A command's text without what quoting it adds, a listing's word for a line break (\\012) with it."""
+    return re.sub(r"\\01[12]|[\\'\"\s]+", "", text or "")
+
+
+def _runs_text(shell, command):
+    """Whether a shell of the engine's runs this command and no other, told by the text it was given (2.1.358): what readies
+    the shell, `eval` and the command quoted, and where the shell stands then written to a file."""
+    _, found, rest = shell.partition(" && eval ")
+    text = rest.rpartition(" && pwd -P >| ")[0]
+    return bool(found and _plain(command)) and _plain(command) in (_plain(text), _plain(text.removesuffix(" < /dev/null")))
 
 
 def _ended_unread(transcript, task):
@@ -485,7 +504,7 @@ def stop(session, op):
     the move goes on with. It is kept in `moves/<op>/rest/stop.json` before the first signal: a caller that dies meanwhile calls
     this again, or thaw(), which reads it; nothing need be journaled but that the stop was begun. Refused, and
     the session thawed, where a loop wrote meanwhile, the seal ran out before the freeze (hold it again) or the
-    supervisor did not stop the job."""
+    supervisor was surely not told to stop the job."""
     note = _note(session, op)
     if note.get("done"):
         return note["done"]
@@ -528,16 +547,24 @@ def stop(session, op):
                 _thaw(op, note)
                 raise Refused("loop %s wrote after it was at rest" % wrote)
             # Told, the engine has its order to shut down and may not run again: from here on the stop is finished.
+            isnew, told = not note.get("telling"), None
             note["telling"] = True
             _keep(op, note)
-            if not _claude_stop(note):
+            for n in range(TOLD_TRIES):
+                told = _claude_stop(note)
+                if told is not None:
+                    isnew = isnew and n == 0
+                    break
+            if told is False and isnew:   # no earlier word of this move's may have reached it
                 _thaw(op, note)
-                raise Refused("the engine's supervisor did not stop the job")
-            note["told"] = True
+                raise Refused("the engine's supervisor could not be told to stop the job")
+            note["told"] = bool(told)
             _keep(op, note)
         _signal(engine, signal.SIGKILL)
         if not _until(lambda: _gone(engine), 10):
             raise Refused("the session's process did not end")
+        if not note["told"]:   # whatever it did with what it was told, there is nothing left of the process to run on
+            note["told"] = bool(_claude_stop(note))
     elif not _gone(engine):
         raise Refused("the session's process could not be looked at")
     note["rest"]["caught"] = _caught(op, note["rest"]["caught"])
@@ -558,12 +585,16 @@ def _is_listed(note):
 
 def _claude_stop(note):
     """The supervisor told to end the job, by the command's own answer: the job's state says nothing of it, an idle
-    session's being `done` while its process runs on."""
+    session's being `done` while its process runs on. False where it surely was not told, None where that cannot be known:
+    the order may be waiting for the process then, which is not to run again."""
     try:
-        return subprocess.run(["claude", "stop", note["short"]], capture_output=True, timeout=STOP_S,
-                              env={**os.environ, "CLAUDE_CONFIG_DIR": note["config"]}).returncode == 0
-    except (OSError, subprocess.SubprocessError):
+        r = subprocess.run(["claude", "stop", note["short"]], capture_output=True, text=True, errors="replace", timeout=STOP_S,
+                           env={**os.environ, "CLAUDE_CONFIG_DIR": note["config"]})
+    except OSError:
         return False
+    except subprocess.SubprocessError:
+        return None
+    return True if r.returncode == 0 else False if NOT_KNOWN in r.stdout + r.stderr else None
 
 
 def _thaw(op, note):

@@ -138,6 +138,22 @@ class Files(Home):
         self.assertTrue(G.clear(self.session, "op2")["cleared"])
         self.assertFalse(os.path.exists(d))
 
+    def test_a_writing_cut_short_is_taken_up_with_what_was_caught_since(self):
+        plan, caught = self.plan([MAIN]), os.path.join(G.folder(self.session), "caught.json")
+        G.write(self.session, "op1", plan)
+        os.unlink(os.path.join(G.folder(self.session), "closed"))
+        S.write_json(caught, [{"text": "of the move before"}])
+        with mock.patch.object(G, "compose", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            G.write(self.session, "op2", plan)
+        self.assertTrue(G.is_closed(self.session))
+        self.assertFalse(os.path.exists(caught))
+        S.write_json(caught, [{"text": "of this one"}])
+        G.write(self.session, "op2", plan)
+        self.assertEqual(S.json_at(caught), [{"text": "of this one"}])
+        with mock.patch.object(G, "compose", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            G.write(self.session, "op3", plan)
+        self.assertTrue(G.clear(self.session, "op3")["cleared"], "one that was only begun is this move's to clear")
+
     def test_a_plan_of_another_session(self):
         with self.assertRaisesRegex(G.Refused, "another session's"):
             G.write(str(uuid.uuid4()), "op1", self.plan([MAIN]))

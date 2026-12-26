@@ -17,7 +17,7 @@ type Handler = (...args: unknown[]) => unknown
 type Hook = { event: string; matcher: Record<string, unknown> | undefined; handler: Handler; onError?: Handler }
 type Row = { door: string; agentId?: string; text: string; uuid: string }
 
-export function moveHarness(options: { files?: Record<string, string>; env?: Record<string, string>; state?: Map<string, unknown>; noSend?: string[]; unreadable?: boolean; noProcess?: boolean; drops?: string[] } = {}) {
+export function moveHarness(options: { files?: Record<string, string>; env?: Record<string, string>; state?: Map<string, unknown>; noSend?: string[]; unreadable?: boolean; noProcess?: boolean; drops?: string[]; failing?: string[] } = {}) {
   resetMoving()
   resetGate()
   resetMoveHooks()
@@ -179,6 +179,8 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
   const gone = new Set<string>()
   /** The prompts another hook drops, each once. */
   const drops = [...(options.drops ?? [])]
+  /** The paths that cannot be looked at. */
+  const failing = new Set(options.failing ?? [])
   let id = SID
   const $ = {
     plugin: { name: 'sminos', root: '/plug' },
@@ -248,13 +250,13 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
     },
     fs: {
       exists: async (path: string) => {
-        if (options.unreadable === true) {
+        if (options.unreadable === true || failing.has(path)) {
           throw new Error('EPERM')
         }
         return files.has(path) || [...files.keys()].some((f) => f.startsWith(`${path}/`))
       },
       read: async (path: string) => {
-        const text = files.get(path)
+        const text = failing.has(path) ? undefined : files.get(path)
         if (text === undefined) {
           throw new Error(`ENOENT: ${path}`)
         }
@@ -318,7 +320,7 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
     await settle()
   }
   const submit = (text: string, kind = 'composer') => raise('prompt.submit', { text, origin: { kind } }, (e) => ({ text: e.text }))
-  return { $, answers, append, call, calls, files, gone, listed, logs, noShell, now: () => now, op, parents, pass, raise, reports, requests, resume, rows, settle, shells, spawned, start, state, submit, switchTo, toasts, turn }
+  return { $, answers, append, call, calls, failing, files, gone, listed, logs, noShell, now: () => now, op, parents, pass, raise, reports, requests, resume, rows, settle, shells, spawned, start, state, submit, switchTo, toasts, turn }
 }
 
 export const gateFile = (name: string) => `${HOME}/gate/${SID}/${name}`

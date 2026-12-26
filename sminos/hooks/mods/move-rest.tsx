@@ -1,7 +1,7 @@
 import type { AgentInfo, EngineInterface } from 'claude-code'
 
-import { MAIN, caughtFile, homeOf, loopOf, moving, wakeAll, wakeLoop } from './move-state'
-import type { Loop, MoveCall, Owed, Rest } from './move-state'
+import { MAIN, caughtFile, given, homeOf, loopOf, moving, wakeAll, wakeLoop } from './move-state'
+import type { Caught, Loop, MoveCall, Owed, Rest } from './move-state'
 
 /**
  * A session brought to rest for its move, with nothing cut in the middle (the session-move spec, D3).
@@ -47,7 +47,7 @@ export function hold($: EngineInterface, now: number, ask: { op: string; to: str
     held.leaseMs = ask.leaseMs
     return held
   }
-  const rest: Rest = { op: ask.op, to: ask.to, until: now + ask.leaseMs, leaseMs: ask.leaseMs, limitAt: now + ask.limitMs, stallMs: ask.stallMs, sealedUntil: 0, since: now, caught: [] }
+  const rest: Rest = { op: ask.op, to: ask.to, until: now + ask.leaseMs, leaseMs: ask.leaseMs, limitAt: now + ask.limitMs, stallMs: ask.stallMs, sealedUntil: 0, since: now, caught: moving.due.splice(0) }
   moving.rest = rest
   for (const loop of moving.loops.values()) {
     for (const call of loop.calls) {
@@ -120,13 +120,24 @@ export function letGo($: EngineInterface) {
   $.state.set({ plugin: 'sminos', key: 'move' }, null).catch(() => undefined)
   wakeAll()
   if (rest !== undefined && rest.caught.length > 0) {
-    void homeOf($)
-      .then((home) => $.fs.remove(caughtFile(home, rest.op)))
-      .catch(() => undefined)
+    moving.due.push(...rest.caught)
+    void giveDue($, rest.op).catch(() => undefined)
   }
-  for (const c of rest?.caught ?? []) {
-    const given = c.to === MAIN ? $.prompt.submit({ text: c.text }) : $.session.send({ to: { agentId: c.to }, text: c.text })
-    void given.catch((error: unknown) => $.ui.log(`move: what came during the hold was not given: ${String(error)}`, { to: 'debug' }))
+}
+
+/** One after the other. The file that holds them goes once all are taken in; a hold begun meanwhile takes the others over. */
+async function giveDue($: EngineInterface, op: string) {
+  const mine = moving
+  const isStill = () => moving === mine && mine.rest === undefined
+  while (isStill() && mine.due.length > 0) {
+    const c = mine.due.shift() as Caught
+    if (!(await given($, c.to, c.text, isStill))) {
+      ;(mine.rest?.caught ?? mine.due).unshift(c)
+      return
+    }
+  }
+  if (isStill()) {
+    await $.fs.remove(caughtFile(await homeOf($), op))
   }
 }
 
@@ -157,17 +168,36 @@ export function owe(loop: Loop, item: Omit<Owed, 'steps'>) {
   }
 }
 
-/** A prompt shorter than this is known by its whole row: its words stand in other rows too. */
-const SHORT = 40
+/** Whether the words stand in the text by themselves: from the start of a line to the end of one, or to where the mark was cut. */
+function standsIn(text: string, mark: string, isCut: boolean): number {
+  let n = 0
+  for (let at = text.indexOf(mark); at >= 0; at = text.indexOf(mark, at + mark.length)) {
+    const end = text[at + mark.length]
+    n += Number((at === 0 || text[at - 1] === '\n') && (isCut || end === undefined || end === '\n'))
+  }
+  return n
+}
 
-/** A row a loop was given (never one of its own responses): what it shows is owed no more, one thing for each time it is there. */
-export function rowShows(loop: Loop, door: string, text: string) {
-  if (loop.owed.length === 0 || text === '' || door === 'response') {
+/**
+ * A row a loop was given (never one of its own responses): what it shows is owed no more, one thing for each time it is
+ * there. `deep` is what a tool's result holds besides: a report may come that way, and nothing else is read there, since a
+ * command's output can quote anything.
+ */
+export function rowShows(loop: Loop, door: string, text: string, deep = '') {
+  if (loop.owed.length === 0 || (text === '' && deep === '') || door === 'response') {
     return
   }
+  const times = (o: Owed) =>
+    o.kind === 'report'
+      ? text.split(o.mark).length + deep.split(o.mark).length - 2
+      : o.kind !== 'prompt'
+        ? text.split(o.mark).length - 1
+        : door === 'tool-result'
+          ? 0
+          : standsIn(text, o.mark.trim(), o.text.length > o.mark.length)
   const left = new Map<string, number>()
   loop.owed = loop.owed.filter((o) => {
-    const n = left.get(o.mark) ?? (o.kind === 'prompt' && o.mark.length < SHORT && door === 'prompt' ? Number(text.trim() === o.mark.trim()) : text.split(o.mark).length - 1)
+    const n = left.get(o.mark) ?? times(o)
     left.set(o.mark, n - 1)
     return n <= 0
   })

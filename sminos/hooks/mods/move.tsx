@@ -4,8 +4,8 @@ import type { MoveKept } from '../../types/sminos'
 import { PLUGIN } from './ask'
 import { state } from './bridge-state'
 import type { Answer, Command } from './bridge-state'
-import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, textOf, waitForWord, wakeAll, writeList } from './move-state'
-import type { MoveCall } from './move-state'
+import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, readList, textOf, waitForWord, wakeAll, writeList } from './move-state'
+import type { Caught, MoveCall } from './move-state'
 import { NOT_REPORTED, STALL_MS, firstHeld, hold, inTurn, isHand, letGo, limitOf, mustRead, notRun, owe, rowShows, viewLoops } from './move-rest'
 import { gateNow, gateStand, giveLeft, gating, isHeld, isShut, isWaitWord, keepCaught, knowGate, lookAtGate, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished } from './move-gate'
 
@@ -35,6 +35,7 @@ let isAdopted = false
 /** Forgets that the kept hold was looked for (tests). */
 export function resetMoveHooks() {
   isAdopted = false
+  looking = undefined
 }
 
 /** Everything a hook rests on, known: the gate, and a hold the module before this one had. */
@@ -50,8 +51,43 @@ async function known($: EngineInterface) {
         const now = await $.clock.now()
         const rest = hold($, now, { op: kept.op, to: kept.to, leaseMs: kept.leaseMs, limitMs: Math.max(0, kept.limitAt - now), stallMs: await stallOf($) })
         rest.sealedUntil = kept.sealedUntil
+        rest.caught.unshift(...(await readList<Caught>($, caughtFile(await homeOf($), kept.op))))
       }
     }
+  }
+}
+
+/** `known`, waited for where the first look failed: whether the session may act is then settled one way or the other (knowGate). */
+async function settled($: EngineInterface) {
+  await known($)
+  while (gating.gate === undefined && (await $.process.run(['/bin/sleep', '1'], { cwd: '/', timeoutMs: 10_000 }).then(() => true, () => false))) {
+    await known($)
+  }
+}
+
+let looking: { cancel: () => void } | undefined
+/** What the session is to do once its gate says so: looked at until it is live, or lives elsewhere. */
+function follow($: EngineInterface) {
+  looking?.cancel()
+  looking = undefined
+  const gate = gateNow()
+  if (gate?.kind === 'away') {
+    $.ui.log(gate.words)
+    $.ui.toast(gate.words)
+  } else if (gate === undefined || (gate.kind === 'gated' && gate.phase !== 'live')) {
+    const look = () => {
+      const now = gateNow()
+      if (now !== undefined && (now.kind !== 'gated' || now.phase === 'live')) {
+        looking?.cancel()
+        looking = undefined
+        return
+      }
+      void lookAtGate($).catch((error: unknown) => $.ui.log(`move: the agents were not started again: ${errorText(error)}`, { to: 'debug' }))
+    }
+    looking = $.clock.every(GATE_LOOK_MS, look)
+    $.clock.after(0, look)
+  } else if (gate.kind === 'gated') {
+    $.clock.after(0, () => void giveLeft($).catch((error: unknown) => $.ui.log(`move: what came during it was not given: ${errorText(error)}`, { to: 'debug' })))
   }
 }
 
@@ -102,6 +138,11 @@ export async function beforeRequest($: EngineInterface, e: Pick<TurnStepInput, '
       if (stand.kind === 'wait') {
         loop.phase = 'turn'
         return { kind: 'end', text: `Nothing was done here: ${shutReason() ?? GATE_UNREAD}, and this process cannot wait for it.` }
+      }
+      // A stop may be under way: the turn ends rather than ask. The mover sees the row, and the stop does not come about.
+      if (moving.rest !== undefined && moving.rest.sealedUntil !== 0) {
+        loop.phase = 'turn'
+        return { kind: 'end', text: `Nothing more was done here: this session is being moved to ${moving.rest.to}, and this process cannot wait for it.` }
       }
       $.ui.log('move: no process can be started to wait on: the hold is let go', { to: 'debug' })
       letGo($)
@@ -210,39 +251,24 @@ export function registerMove(on: On) {
     // Before what is beneath starts: the sheet's start and the bridge's go by it.
     await known($)
     const started = await next(e)
-    const gate = gateNow()
-    if (gate?.kind === 'away') {
-      $.ui.log(gate.words)
-      $.ui.toast(gate.words)
-    }
-    if (gate === undefined || (gate.kind === 'gated' && gate.phase !== 'live')) {
-      let looking: { cancel: () => void } | undefined
-      const look = () => {
-        const now = gateNow()
-        if (now !== undefined && (now.kind !== 'gated' || now.phase === 'live')) {
-          looking?.cancel()
-          return
-        }
-        void lookAtGate($).catch((error: unknown) => $.ui.log(`move: the agents were not started again: ${errorText(error)}`, { to: 'debug' }))
-      }
-      looking = $.clock.every(GATE_LOOK_MS, look)
-      $.clock.after(0, look)
-    } else if (gate.kind === 'gated') {
-      $.clock.after(0, () => void giveLeft($).catch((error: unknown) => $.ui.log(`move: what came during it was not given: ${errorText(error)}`, { to: 'debug' })))
-    }
+    follow($)
     return started
   })
 
   on('classic.SessionStart', { hook_event_name: 'SessionStart' }, async ($, e, next) => {
     if (e.agent_id === undefined && typeof e.session_id === 'string') {
-      sessionIs($, e.session_id)
+      const isAnother = sessionIs($, e.session_id)
       await known($)
+      if (isAnother) {
+        follow($)
+      }
     }
     return next(e)
   }).catch((_, e, next) => next(e))
 
   on('agent.spawn', { description: /^/ }, async ($, e, next) => {
-    await known($)
+    // The engine asks once: refused only because the gate was not read yet, its agent would never be started again.
+    await settled($)
     const resumed = e.resume?.agentId
     // The engine's own restart, which alone carries no message: under a gate every agent is started by the revival. While
     // the gate cannot be read, nothing starts either.
@@ -385,8 +411,6 @@ export function registerMove(on: On) {
 
   on('session.append', { door: /^/ }, async ($, e, next) => {
     const text = textOf(e.message.content)
-    // What a tool's result holds is read only while something is owed: a report may come that way.
-    const shown = e.door === 'tool-result' && loopOf(e.agentId).owed.length > 0 ? textOf(e.message.content, true) : text
     if (e.door === 'queue') {
       noteQueued(text)
       return next(e)
@@ -407,7 +431,7 @@ export function registerMove(on: On) {
       if (e.door === 'response') {
         loop.responses++
       }
-      rowShows(loop, e.door, shown)
+      rowShows(loop, e.door, text, e.door === 'tool-result' && loop.owed.length > 0 ? textOf(e.message.content, true) : '')
     }
     return stored
   }).catch((_, e, next) => next(e))
@@ -491,6 +515,11 @@ export async function moveAnswer($: EngineInterface, command: Command): Promise<
         rest.leaseMs = Math.min(LEASE_MAX_MS, ms(command.leaseMs, rest.leaseMs))
       }
       rest.until = now + rest.leaseMs
+      if (command.unwritten === true) {
+        // The engine writes main's last rows as it draws the conversation's next one, and a held session draws none (2.1.358):
+        // a line of the log is one.
+        $.ui.log(`sminos: this session is being moved to ${rest.to}, and is held until then.`)
+      }
       if (command.sealMs === undefined) {
         return { ok: true, result: await restNow($, now) }
       }

@@ -109,8 +109,9 @@ class Rig(unittest.TestCase):
     def run_(self, argv, **kw):
         if argv[0] == "claude":
             self.assertEqual(argv, ["claude", "stop", self.session[:8]])
-            self.assertEqual(R._stat(self.engine.pid)[:1], "T", "the supervisor is told of a frozen process only")
-            return subprocess.CompletedProcess(argv, self.during_stop())
+            self.assertIn(R._stat(self.engine.pid)[:1], "TZ", "the supervisor is told of a frozen process only, or of none")
+            code = self.during_stop()
+            return subprocess.CompletedProcess(argv, code, "", "No session matching 'x'." if code else "")
         return REAL_RUN(argv, **kw)
 
     def alive(self):
@@ -165,7 +166,7 @@ class Stop(Rig):
 
     def test_a_supervisor_that_does_not_stop_the_job_leaves_the_session_running(self):
         self.during_stop = lambda: 1
-        with self.assertRaisesRegex(R.Refused, "supervisor did not stop"):
+        with self.assertRaisesRegex(R.Refused, "could not be told"):
             R.stop(self.session, self.op)
         self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
 
@@ -250,18 +251,43 @@ class Stop(Rig):
             with mock.patch.object(R, "ask", lambda *a, **k: {**ask(*a, **k), "unread": [said]}):
                 self.assertEqual(R.state(self.session, self.op)["unread"], [said])
 
-    def test_a_supervisor_that_could_not_be_told_twice(self):
+    def test_one_that_may_have_been_told_never_runs_again(self):
         self.frozen("_claude_stop")
         self.during_stop = lambda: 1
-        self.assertEqual(R.thaw(self.session, self.op), {"process": "running"})
-        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+        self.assertEqual(R.thaw(self.session, self.op), {"process": "gone"})
+
+    def test_a_supervisor_that_gives_no_answer_may_have_been_told(self):
+        def mute():
+            raise subprocess.TimeoutExpired("claude", 30)
+        self.during_stop = mute
+        self.assertTrue(R.stop(self.session, self.op)["stopped"])
+        self.assertIn("60", self.alive())
+
+    def test_last_rows_the_engine_keeps_to_itself_are_asked_for(self):
+        late, ask = row("user"), self.ask
+        self.rows[self.transcript] = late
+
+        def drawn(session, op, body, **kw):
+            if body.get("unwritten"):
+                threading.Timer(0.3, self.write, (self.transcript, late)).start()
+            return ask(session, op, body)
+        with mock.patch.object(R, "ask", drawn):
+            self.assertTrue(R.state(self.session, self.op)["at_rest"])
+        self.assertEqual([b.get("unwritten") for _, b in self.asked], [None, True])
+
+    def test_a_shell_is_known_by_the_whole_of_its_command(self):
+        shell = "/bin/zsh -c source /h/shell-snapshots/snapshot-zsh-x.sh 2>/dev/null || true && eval '%s' < /dev/null && pwd -P >| /tmp/claude-1-cwd"
+        for text, shown in (("make", "make"), ("a\nb 'c'", "a\\012b '\"'\"'c'\"'\"'"), ("cat < /dev/null", "cat < /dev/null"), ("x && eval 'y'", "x && eval 'y'")):
+            self.assertTrue(R._runs_text(shell % shown, text), text)
+        for text in ("mak", "ake", "make x", "eval", "", "true"):
+            self.assertFalse(R._runs_text(shell % "make", text), text)
 
 
 class Quiet(Rig):
     """Commands that sent their output elsewhere: known by the shell the engine starts them in, and never ended."""
-    extra = ("true shell-snapshots/snapshot-x && eval 'exec >/dev/null 2>&1; sleep 62; echo \"done\"'",
-             "true shell-snapshots/snapshot-x && eval 'exec >/dev/null 2>&1; sleep 63; true'",
-             "true shell-snapshots/snapshot-x && eval 'exec >/dev/null 2>&1; sleep 64; true'")
+    extra = ("true shell-snapshots/snapshot-x && eval 'exec >/dev/null 2>&1; sleep 62; echo \"done\"' && pwd -P >| /dev/null",
+             "true shell-snapshots/snapshot-x && eval 'exec >/dev/null 2>&1; sleep 63; true' && pwd -P >| /dev/null",
+             "true shell-snapshots/snapshot-x && eval 'exec >/dev/null 2>&1; sleep 64; true' && pwd -P >| /dev/null")
 
     def test_they_run_on(self):
         jobs = [{"taskId": "b2", "kind": "shell", "status": "running", "description": "quiet", "command": 'exec >/dev/null 2>&1; sleep 62; echo "done"'},
