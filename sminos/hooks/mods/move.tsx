@@ -151,7 +151,7 @@ export function registerMoveCalls(on: On) {
       }
     }).catch((_, e, next) => (next.called || !isHeld() ? next(e) : { deny: '[sminos] This call was not run: the session is being moved. Make it again.' }))
 
-    on('tool.run', { tool }, async (_$, e, next) => {
+    on('tool.run', { tool }, async ($, e, next) => {
       if (next.origin?.plugin === PLUGIN && e.tool !== 'AskUserQuestion') {
         return next(e)
       }
@@ -161,6 +161,7 @@ export function registerMoveCalls(on: On) {
       for (const call of loopOf(e.agentId).calls) {
         if (call.id === e.tool_use_id) {
           call.begun = true
+          void $.clock.now().then((at) => (call.since = at)).catch(() => undefined)
         }
       }
       return next(e)
@@ -505,6 +506,7 @@ export async function moveAnswer($: EngineInterface, command: Command): Promise<
           launch: state.launch ?? null,
           permissionMode: state.permissionMode?.mode ?? null,
           override: state.override ?? null,
+          effort: moving.effort ?? null,
           gate: gateView(),
           held: [...moving.loops.values()].filter((l) => l.phase === 'held').map((l) => l.id),
           loops: viewLoops(await $.agent.list(), state.isTurnUnknown === false),

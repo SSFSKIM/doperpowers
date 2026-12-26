@@ -39,6 +39,7 @@ import { abandonedStep, admission, enterStep, holderLoaded, isHolderLoaded, leav
 import { receiptRow, receiptsCarried } from './bridge-receipts'
 import { lookUpOnSend, movedReason, noteMoved, settleDelivery } from './bridge-moved'
 import { MOVE_OPS, beforeRequest, moveAnswer, movingRefusal, requestOver } from './move'
+import { moving } from './move-state'
 import { gateNow, knowGate } from './move-gate'
 import { sheetNudge } from './sheet'
 import type { Carried } from './bridge-receipts'
@@ -2472,6 +2473,7 @@ export function registerBridge(on: On) {
         emit({ type: 'step', phase: 'start', ...tag, model: input.model, effort: input.effort ?? null, messageCount: e.messageCount })
       }
       if (isMain) {
+        moving.effort = typeof input.effort === 'string' ? input.effort : null
         state.steps++
       }
       // Only a step that makes a request reads what was appended before it.

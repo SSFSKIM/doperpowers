@@ -4,6 +4,7 @@ import { movingRefusal } from '../../hooks/mods/move'
 import { PARKED } from '../../hooks/mods/move-gate'
 import type { Plan, Revival } from '../../hooks/mods/move-gate'
 import { NOT_REPORTED, ended, notRun } from '../../hooks/mods/move-rest'
+import { moving } from '../../hooks/mods/move-state'
 import { HOME, OP, SID, gateFile, markerFile, moveHarness } from './move-harness'
 
 tier('user')
@@ -29,7 +30,8 @@ describe('coming to rest', () => {
     expect(hand.isRunning()).toBe(true)
     await hand.end()
     await h.pass(20_000)
-    await h.op('move-state')
+    const asks = await h.op('move-state')
+    expect(asks.result?.waitsFor).toMatchObject([{ id: 'main', calls: [{ what: 'sleep 60', begun: true, since: 1_000_000 }] }])
     expect(running.outcome.result).toBeUndefined()
     await h.pass(12_000)
     expect(running.outcome.result).toEqual({ deny: ended('bee') })
@@ -180,8 +182,9 @@ describe('behind the gate', () => {
     expect(movingRefusal('sheet')).toMatchObject({ code: 'moving' })
     await h.pass(30_000)
     expect(h.requests).toEqual([])
+    moving.effort = 'low'
     const who = await h.op('move-who')
-    expect(who.result).toMatchObject({ session: SID, gate: { kind: 'gated', phase: 'closed', op: OP, isHolding: true }, held: ['main'] })
+    expect(who.result).toMatchObject({ session: SID, effort: 'low', gate: { kind: 'gated', phase: 'closed', op: OP, isHolding: true }, held: ['main'] })
   })
 
   test('opened: from the top down each by its parent, stand-ins next, the waiting put back to waiting, then those that worked, main last', async () => {
