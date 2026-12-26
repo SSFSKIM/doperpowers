@@ -52,6 +52,15 @@ reader doesn't know is ignored; a wire version it doesn't know is refused with t
 A figure not given is null: the coordinator fills it from history and the job's record says so. The same `key` always answers with
 the job it first made, and with `409 key-reused` if the rest differs.
 
+What a submission and a stream may count on:
+
+- `POST /v1/jobs` answers the whole `Job`. An empty pack is a question, not an error: `need-source` with `have`, `[]` for a new project. A key known
+  already is answered with its job before the source is looked at; `key-reused` carries its `id`.
+- `X-Reason` is the `Reason` as one line of ASCII JSON, and `X-Machine` names the machine once granted. `GET …/log` takes `state=<the X-State last seen>`
+  too, and an answer held open is sent at once when the state, the reason or the machine is another one.
+- Connections are kept alive. A body is read to its end, or the connection closed, before an error is answered.
+- `after` with `"path": null` is the order alone, without a copy.
+
 Answers the client reads:
 
     Job      {"id", "state", "unknown": <bool>, "project", "worktree", "commit", "dirty", "name", "command", "by", "asked": <needs as submitted>,
@@ -145,6 +154,10 @@ generations too.
 
 The coordinator starts as `python3 -m pool.coord --dir <state> --listen <address>:<port>`; `python3 -m pool.coord admin --dir <state>` with `token client
 <name>` prints a client's token, with `lost <machine>` declares a machine's attempts over, with `recover` starts a new generation.
+
+Both long-running programs install themselves, since they know their own system: the package at `<dir>/app/pool`, then in `<dir>/app` `python3 -m
+pool.runner install`, or `python3 -m pool.coord install --dir <state> --listen <address>:<port>`: the user service with lingering, or a plain process
+where there is none; repeating it updates and restarts; it says one sentence and exits other than 0 when it cannot.
 
 `meta.disk_id` equals a file beside the record that no backup carries. When it doesn't, or on request, the coordinator starts a new
 generation in `recover`: it accepts submissions and answers questions, grants nothing, and leaves when every machine not `out` has sent a
