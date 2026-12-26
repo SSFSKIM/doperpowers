@@ -277,7 +277,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         previous = None
         with store.changed:
             while True:
-                view, data, total = store.log(job, start)
+                view, data, after, total = store.log(job, start)
                 state = view["state"]
                 news = state, view["reason"], view["machine"]
                 left = deadline - time.monotonic()
@@ -286,7 +286,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     break
                 previous = news
                 store.changed.wait(left)
-        headers = {"X-Next": start + len(data), "X-State": state}
+        headers = {"X-Next": after, "X-State": state}
         if view["reason"]:
             headers["X-Reason"] = encode(view["reason"])
         if view["machine"]:

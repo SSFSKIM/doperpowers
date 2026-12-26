@@ -320,7 +320,7 @@ is committed before the first request, a machine has at most one open, and it st
   one, since it costs nothing until then. A cloud where a stopped machine costs the same deletes instead of stopping.
 - **Deleting a disk.** A disk may hold what nobody else has: an end not told, an output still in its days. So it is deleted only on its runner's word, the yes to a
   `leave`, kept as `power.consent {kept_until}` until the machine is on again or the record is restored. An `off` machine unused for `delete_after`, counted from its last work (`power.worked`), is deleted if
-  the pool may, it has that consent and `kept_until` has passed. One that went off without it is started "to hand over what is on its disk" (which counts as no work) and asked, and so is one whose output a queued job waits for. By hand,
+  the pool may, it has that consent and `kept_until` has passed. One that went off without it is started "to hand over what is on its disk" (which counts as no work) and asked, and so is one whose output a queued job waits for that some machine there could run. By hand,
   `down --delete --force` skips the consent.
 
 **A confirmed loss**: the machine has not been heard for 45 s and the cloud has said twice, 15 s apart, that it is off or not there; or a full report with another boot id does not carry the attempt on. A suspended machine is
@@ -328,6 +328,7 @@ not off: its jobs may go on. Each open attempt there gets state `lost`, and the 
 If the machine comes back while the job still waits and reports a real end, that is the job's end. If it reports a running attempt whose job has moved on, `wait` stops it by name.
 `interrupted` under the same boot id is no loss of the machine: the job ends as `lost`.
 A job that ran twice has one log: `jobs.before` lists `[attempt, bytes (null until the next grant settles it), why it ended]`, what those printed comes first, and `X-End.log_bytes` is the total to come.
+A place in it never changes: where bytes are missing, as after a restore, one line says so and `X-Next` is the place after them.
 
 **Recovery** also waits until every account has listed its machines once. A machine with this pool's labels that the record lacks is entered from its labels and has to report. One that is off, and was started since
 the copy or may have been, counts as a missing report.

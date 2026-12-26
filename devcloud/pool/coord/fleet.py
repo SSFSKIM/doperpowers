@@ -373,6 +373,8 @@ class Fleet:
                 if what == "gone" or what == "on" and heard and m["config"]["cloud"].get("type") and power.get("made") or what == "starting" and not (
                         power.get("found") or m["waiting"]):
                     continue
+                if m["waiting"] and self._one("SELECT 1 FROM due_accounts WHERE account=?", account):
+                    continue            # the list comes first: it may be in another place than the copy says
                 every = AGAIN_S if change or m["waiting"] or what == "on" and not power.get("quiet") else 300
                 if now - power.get("looked", 0) >= every - 1:
                     found.append((m["name"], m["config"]["cloud"]["name"], m["config"]["cloud"]["place"]))
@@ -401,8 +403,8 @@ class Fleet:
             self._config(m, type=seen["type"], spot=seen["spot"])
             m = self._machine(m["name"])
         if m["waiting"]:        # recovery: only a report, or the cloud's word that it is down, says what it did since the copy
-            if down and sure and not self._one("SELECT 1 FROM due_accounts WHERE account=?", m["config"]["cloud"]["account"]):
-                self._down_since_the_copy(m, seen)      # the list came first: it may be in another place than the copy says
+            if down and sure:
+                self._down_since_the_copy(m, seen)
             return
         if what in ("stopping", "deleting"):
             if down and sure and (seen is None or what == "stopping"):
@@ -499,8 +501,11 @@ class Fleet:
             self._finish(row["id"], "lost", why + (" for the fourth time" if row["reruns"] >= RERUNS else "") + ".")
         else:
             # What it printed so far stays the beginning of its log, whose bytes a reader counts.
-            before = [*(row["before"] or []), [row["attempt"], None, why]]       # how much that is, is settled by the next grant
-            self._run("UPDATE jobs SET state='queued',reruns=reruns+1,reason=NULL,estimate=NULL,before=? WHERE id=?", encode(before), row["id"])
+            before = row["before"] or []
+            again = bool(before) and before[-1][0] == row["attempt"]        # said of this attempt already, and it had come back since
+            if not again:
+                before = [*before, [row["attempt"], None, why]]             # how much that is, is settled by the next grant
+            self._run("UPDATE jobs SET state='queued',reruns=reruns+?,reason=NULL,estimate=NULL,before=? WHERE id=?", int(not again), encode(before), row["id"])
 
     # --- the listing: machines the record doesn't know -------------------------------
 
@@ -558,7 +563,7 @@ class Fleet:
             return "jobs"
         if any(host == name for host, _ in held):
             return "a workspace that is waited for"
-        if self._waited_output(name):
+        if self._waited_output(name, soon=True):
             return "an output that is waited for"
         for r in self._run("SELECT a.grant_body FROM attempts a JOIN jobs j ON j.id=a.job AND j.attempt=a.attempt WHERE "
                            "j.state='granted' AND a.state IN ('granted','preparing')"):
@@ -572,11 +577,15 @@ class Fleet:
             return "work from outside the pool"
         return None
 
-    def _waited_output(self, name):
-        """The first queued job that needs an output only this machine has."""
+    def _waited_output(self, name, soon=False):
+        """The first queued job that needs an output only this machine has. `soon`: and that this machine or one that is on could run;
+        no machine is made for background work, so that may wait for long."""
+        up = [Machine(m["name"], m["facts"] or {}, {}, ["*"] if m["config"]["projects"] == "all" else m["config"]["projects"], kind=m["config"]["kind"])
+              for m in self._run("SELECT * FROM machines") if m["name"] == name or self._is(m) == "on" and m["config"]["state"] == "open"] if soon else None
         for r in self._run("SELECT id,submission FROM jobs WHERE state='queued' ORDER BY id"):
             for dep in r["submission"].get("after") or []:
-                if dep.get("path") is not None and self._row(dep["job"])["machine"] == name and not self._kept(dep["job"], dep["path"]):
+                if dep.get("path") is not None and self._row(dep["job"])["machine"] == name and not self._kept(dep["job"], dep["path"]) and (
+                        not soon or not r["submission"].get("background") or eligible(r["submission"], None, up)[0]):
                     return r["id"]
 
     def _let_go(self):
@@ -591,7 +600,7 @@ class Fleet:
                 if now - power.get("worked", power["since"]) >= (spec.get("delete_after") or DELETE_S):
                     if not self._disk_holds(m):
                         self._begin(m["name"], "delete", "unused", step=dict(yes=True, was="off"))
-                    elif (not power.get("consent") or self._waited_output(m["name"])) and may.get("start") and account_there(m, self.accounts) and (
+                    elif (not power.get("consent") or self._waited_output(m["name"], soon=True)) and may.get("start") and account_there(m, self.accounts) and (
                             may.get("stop") or (power.get("price") or {}).get("stops") is False):       # else it would stay on
                         self._start(m, "to hand over what is on its disk before it is deleted")
                         self._power(self._machine(m["name"]), handing=True)

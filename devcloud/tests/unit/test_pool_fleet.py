@@ -340,12 +340,25 @@ class Life(Fleet):
         self.report(attempt(h), machine=name, facts=UP, incarnation="boot2/store")
         self.store.append(name, h["job"], 2, 0, b"second\n")
         for start in range(len(whole) + 8):
-            _, data, total = self.store.log(g["job"], start)
-            self.assertEqual((data, total), ((whole + b"second\n")[start:], len(whole) + 7))
+            _, data, after, total = self.store.log(g["job"], start)
+            self.assertEqual((data, after, total), ((whole + b"second\n")[start:], len(whole) + 7, len(whole) + 7))
         self.report(ended(h, log_bytes=12), machine=name, facts=UP, incarnation="boot2/store")
-        self.assertEqual(self.store.log(g["job"], 0)[2], len(whole) + 12)     # five are still to come
+        self.assertEqual(self.store.log(g["job"], 0)[2:], (len(whole) + 7, len(whole) + 12))     # five are still to come
         (self.store.logs / f"{g['job']}-1").unlink()                          # as after a restore
-        self.assertRegex(self.store.log(g["job"], 0)[1], rb"^\n\[devcloud: .* went down and 11 bytes of its log are lost; the job runs again\]\nsecond\n$")
+        _, data, after, _ = self.store.log(g["job"], 0)
+        self.assertRegex(data, rb"^\n\[devcloud: 11 bytes of the log are not here\]\n\n\[devcloud: .* went down; the job runs again\]\nsecond\n$")
+        self.assertEqual((after, self.store.log(g["job"], len(whole))[1]), (len(whole) + 7, b"second\n"))       # no place moved
+
+    def test_a_machine_that_comes_back_and_ends_its_job_as_interrupted_counts_once(self):
+        name, g = self.brought_up()
+        self.go(5, attempt(g))
+        self.cloud.machines[name].power = "off"
+        self.go(70, up=False)
+        self.store.machine(dict(state="draining"), name)
+        for said in (attempt(g), ended(g, why="interrupted")):
+            self.report(said, machine=name, facts=UP, incarnation="boot2/store")
+        row = self.store._row(g["job"])
+        self.assertEqual((row["state"], row["reruns"], len(row["before"])), ("queued", 1, 1))
 
     def test_a_yes_does_not_outlive_the_work_that_came_after_it(self):
         name, g = self.brought_up()
@@ -364,7 +377,7 @@ class Life(Fleet):
 
     def test_a_kind_that_comes_up_without_its_card_is_not_made_again_and_again(self):
         self.manage(gpus=[dict(name="L4", gb=24)], most=None)
-        self.submit(needs=dict(cores=1, gb=1, gpu_gb=8), on=None)
+        self.submit(needs=dict(cores=1, gb=1, gpu=True, gpu_gb=8), on=None)
         self.go(900)
         self.assertLessEqual(len([a for a in self.cloud.asked if a[0] == "create"]), 3)
         self.assertIn("without its GPU", self.store.top()["kinds"][0]["error"])
@@ -471,6 +484,8 @@ class Restored(Fleet):
         self.go(10, attempt(g))
         self.restore(self.store.backup())
         there = self.cloud.machines.pop(name)
+        self.clouds.step("a")
+        self.now += 20
         self.clouds.step("a")
         self.cloud.machines[name] = there
         for _ in range(4):
@@ -609,6 +624,16 @@ class Outputs(Fleet):
         self.go(7300, end, incarnation="boot2/store")               # its day unused is over: it is started, and the job gets it
         self.assertNotIn(("delete", name), self.cloud.asked)
         self.assertEqual(self.states(job), ["granted"])
+
+    def test_a_background_job_that_nothing_there_can_run_keeps_no_machine_on(self):
+        name, g = self.brought_up()
+        end = ended(g, outputs=["tree"])
+        self.go(10, end)
+        self.clouds.set(dict(ssh_keys=[], tailnet="s", accounts=[dict(name="a", provider="p", secret="hidden")],
+                             kinds=[KIND, KIND | dict(name="card", gpus=[dict(name="L4", gb=24)])]))
+        self.submit(after=[dict(job=g["job"], path="tree")], needs=dict(cores=1, gb=1, gpu=True, gpu_gb=8), on=None, background=True)
+        self.go(620, end)
+        self.assertEqual(self.machine()["power"]["is"], "leaving")
 
     def test_machines_left_by_a_profile_without_kinds_still_join(self):
         self.clouds.set(dict(ssh_keys=[], tailnet="", accounts=[dict(name="a", provider="p", secret="hidden")], kinds=[]))

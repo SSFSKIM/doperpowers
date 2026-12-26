@@ -17,6 +17,7 @@ import threading
 import time
 import urllib.parse
 from contextlib import closing, contextmanager
+from functools import partial
 
 from .. import wire
 from . import fleet
@@ -1084,32 +1085,37 @@ class Store(fleet.Fleet):
             return {"at": size + len(data)}
 
     def log(self, job, start):
-        """(the job, its bytes from `start` on, how many there are or will be in all): what earlier attempts printed before their machine
-        went down comes first."""
+        """(the job, bytes of its log, the place after them, how long the log is or will be). What earlier attempts printed before
+        their machine went down comes first. A place in the log stays what it is: where bytes are missing, as in a restored record
+        until their machine has sent them again, a line says so and the reader goes on after them."""
         with self._tx(False):
             row = self._row(job)
             view = self._job(job)
-            parts = []
+            parts = []          # (its length, its bytes from a place on)
             for n, size, why in row["before"] or []:
                 if n < row["attempt"]:
-                    there = min(size, self._size(view["id"], n))        # a restored record has no logs
-                    lost = f" and {size - there} bytes of its log are lost" if there < size else ""
-                    parts += [(n, there), f"\n[devcloud: {why}{lost}; the job runs again]\n".encode()]
+                    text = f"\n[devcloud: {why}; the job runs again]\n".encode()
+                    parts += [(size, partial(self._piece, view["id"], n)), (len(text), lambda at, most, text=text: text[at:at + most])]
             if row["attempt"]:
-                parts.append((row["attempt"], self._size(view["id"], row["attempt"])))
-            data, total = b"", 0
-            for part in parts:
-                if isinstance(part, tuple):
-                    size = part[1]
-                    if size and start < total + size and len(data) < LOG_PIECE:
-                        with open(self.logs / f"{view['id']}-{part[0]}", "rb") as f:
-                            f.seek(max(0, start - total))
-                            data += f.read(min(LOG_PIECE - len(data), total + size - max(start, total)))
-                else:
-                    size = len(part)
-                    if len(data) < LOG_PIECE and (data or start < total + size) and start + len(data) == max(start, total):
-                        data += part[max(0, start - total):]
+                parts.append((self._size(view["id"], row["attempt"]), partial(self._piece, view["id"], row["attempt"])))
+            data, at, total = b"", start, 0
+            for size, read in parts:
+                while total <= at < total + size and len(data) < LOG_PIECE:
+                    piece = read(at - total, min(LOG_PIECE - len(data), total + size - at))
+                    if not piece:
+                        data += f"\n[devcloud: {total + size - at} bytes of the log are not here]\n".encode()
+                        at = total + size
+                    data += piece
+                    at += len(piece)
                 total += size
             if view["state"] in wire.FINAL and view["end"] and parts:       # its runner may still be sending the last of it
-                total += max(0, view["end"].get("log_bytes", 0) - parts[-1][1])
-            return view, data, total
+                total += max(0, view["end"].get("log_bytes", 0) - parts[-1][0])
+            return view, data, at, total
+
+    def _piece(self, job, n, at, most):
+        try:
+            with open(self.logs / f"{job}-{n}", "rb") as f:
+                f.seek(at)
+                return f.read(most)
+        except FileNotFoundError:
+            return b""
