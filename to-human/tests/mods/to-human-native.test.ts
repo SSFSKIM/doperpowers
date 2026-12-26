@@ -92,8 +92,9 @@ describe('MAWS native to-human', () => {
       }))
     }
     expect(calls).toEqual([])
-    // Every hook but the view's five, the run tracker's five and the inbox's
-    // seven draws or answers the view's command, so every one is gated. These
+    // Every hook but the view's five, the run tracker's five, the inbox's
+    // seven and the compaction line's four draws or answers the view's
+    // command, so every one is gated. These
     // draw nothing: the view's learn whether a mark was sent, where each row
     // stands in the transcript (a subagent's relayed message from its call),
     // which rows are API errors and where a step ends, for the terminal's
@@ -102,11 +103,13 @@ describe('MAWS native to-human', () => {
     // message sent and the prompts that read them, take a prompt or a key
     // only while the prompt replies to a subagent, which only a press on the
     // terminal starts, and Enter and ctrl+L on an empty prompt, keys only the
-    // terminal raises (inbox.tsx).
+    // terminal raises (inbox.tsx); the compaction line's say nothing under a
+    // MAWS (compacted.tsx).
     expect(hooks.map((hook) => hook.event).filter((event) => !gated(event))).toEqual([
       'session.start', 'classic.SessionStart', 'session.append', 'tool.call', 'turn.complete',
       'session.start', 'session.append', 'tool.call', 'turn.complete', 'classic.SessionStart',
       'session.start', 'classic.SessionStart', 'tool.call', 'prompt.submit', 'ui.key', 'ui.key', 'ui.key',
+      'session.compact', 'session.append', 'classic.SessionStart', 'session.append',
     ])
     expect(envReads).toEqual(['MAWS_NATIVE_TO_HUMAN'])
   })

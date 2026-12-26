@@ -2079,22 +2079,87 @@ function drawnTexts(message: { role: string; content: unknown }): string[] {
 
 /** What a row reads of the sheet beyond its own call: the view while the record lives, and the deliveries' blocks. */
 export type RowFacts = {
-  view?: { open: readonly { id: string; revision: number }[]; closed: Readonly<Record<string, { how: string; revision: number; receipt?: string }>> }
+  view?: { open: readonly { id: string; revision: number }[]; closed: Readonly<Record<string, { how: string; revision: number; header?: string; receipt?: string }>> }
   delivered: ReadonlyMap<string, Delivered>
 }
 
 /** The receipt's text of an answer: one line, its first 200 characters at most. */
 const receiptText = (text: string) => [...text.replace(/\s+/g, ' ').trim()].slice(0, 200).join('')
 
+/** The question's own words in a settled line that has no header to name it: this many cells of its sentence, so the receipt after it stays in view. */
+const UNHEADED_CELLS = 36
+
+/** The start of a text that fits in `cells` of the terminal, `…` past it; East Asian characters and emoji take two. */
+function cutToCells(text: string, cells: number): string {
+  let used = 0
+  let kept = ''
+  for (const char of text) {
+    used += /[\u1100-\u115f\u2e80-\ua4cf\ua960-\ua97f\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u.test(char) ? 2 : 1
+    if (used > cells) return `${kept.trimEnd()}…`
+    kept += char
+  }
+  return text
+}
+
+const counted = (n: number) => `${n} ${n === 1 ? 'question' : 'questions'}`
+/** The questions a call revised or withdrew, by id while few enough to read. */
+const named = (ids: readonly string[]) => (ids.length <= 3 ? ids.join(', ') : counted(ids.length))
+
 /**
- * A call's row (§8.3, §8.1; I11): from its input and its result's first line
- * alone, one line a question it added or revised, in its entries' order
- * (`q7 Auth method — <its line>`), then one for each withdrawal it made. A
- * question that has left the sheet reads its receipt in the line's place
- * (`→ OAuth`, `· Dismissed`, `· Withdrawn`), and one a later call revised
- * `· Revised below`: from the view while the record holds it, else from the
- * blocks the conversation holds, the labels read by place from this call's
- * own input. A question neither knows is its line bare.
+ * What a call's row is headed by (§8.3): what it did, as its result says it
+ * (`Asked 2 questions, withdrew q4 Deploy`, a withdrawn question by its header
+ * where the view still has it), or what it set out to do, from its input, while
+ * it runs (`Asking 1 question…`) and where it was refused or cut (`Withdrawing
+ * q4 · interrupted`). `Question sheet` where that says nothing.
+ */
+export function rowHead(input: unknown, outcome: Parsed | 'running' | 'failed' | 'interrupted', facts?: RowFacts): string {
+  const said = (parts: [string, string][]) => {
+    const text = parts.map(([verb, what], i) => `${i === 0 ? verb : verb.toLowerCase()} ${what}`).join(', ')
+    return text === '' ? 'Question sheet' : text
+  }
+  if (typeof outcome === 'string') {
+    const { ask, withdraw } = isRecord(input) ? input : {}
+    const entries: unknown[] = Array.isArray(ask) ? ask : []
+    const revised = entries.flatMap((entry) => (isRecord(entry) && typeof entry.id === 'string' ? [entry.id] : []))
+    const withdrawn: unknown[] = Array.isArray(withdraw) ? withdraw : []
+    const head = said([
+      ...(entries.length > revised.length ? [['Asking', counted(entries.length - revised.length)] as [string, string]] : []),
+      ...(revised.length > 0 ? [['Revising', named(revised)] as [string, string]] : []),
+      ...(withdrawn.length > 0 ? [['Withdrawing', named(withdrawn.map(String))] as [string, string]] : []),
+    ])
+    return terminalText(`${head}${{ running: '…', failed: ' · not done', interrupted: ' · interrupted' }[outcome]}`)
+  }
+  if (outcome.form !== 'sentences') return 'Question sheet'
+  const withdrawn = outcome.withdrew.map((id) => [id, facts?.view?.closed[id]?.header].filter((part) => part !== undefined).join(' '))
+  const head = said([
+    ...(outcome.added.length > 0 ? [['Asked', counted(outcome.added.length)] as [string, string]] : []),
+    ...(outcome.revised.length > 0 ? [['Revised', named(outcome.revised.map((item) => item.id))] as [string, string]] : []),
+    ...(outcome.withdrew.length > 0 ? [['Withdrew', named(withdrawn)] as [string, string]] : []),
+  ])
+  return terminalText(head)
+}
+
+/** The questions a call of either form asks, where no result has given them ids: each header and line, as its input has them. */
+export function askedLines(input: unknown): string[] {
+  const asked = isRecord(input) ? (input.ask ?? input.questions) : undefined
+  const entries: unknown[] = Array.isArray(asked) ? asked : []
+  return entries.flatMap((entry) => {
+    if (!isRecord(entry) || typeof entry.question !== 'string') return []
+    const name = [entry.id, entry.header].filter((part) => typeof part === 'string' && part !== '').join(' ')
+    return [terminalText(name === '' ? questionSentence(entry.question) : `${name} — ${questionSentence(entry.question)}`)]
+  })
+}
+
+/**
+ * The lines under a call's head (§8.3, §8.1; I11): from its input and its
+ * result's first line alone, one line a question it added or revised, in its
+ * entries' order (`q7 Auth method — <its line>`); what it withdrew is the
+ * head's. A question that has left the sheet reads its receipt in the line's
+ * place (`→ OAuth`, `· Dismissed`, `· Withdrawn`), and one a later call
+ * revised `· Revised below`, after its header, or after the start of its line
+ * where it has none: from the view while the record holds it, else from the
+ * blocks the conversation holds, the labels read by place from this call's own
+ * input. A question neither knows is its line bare.
  */
 export function rowLines(input: SheetInput, parsed: Parsed, facts: RowFacts): string[] {
   if (parsed.form === 'nothing') return ['Nothing done.']
@@ -2119,8 +2184,9 @@ export function rowLines(input: SheetInput, parsed: Parsed, facts: RowFacts): st
     ;[...added, ...revised].forEach((item) => placed.push({ id: item.id, revision: item.revision }))
   }
   const lines = placed.map(({ id, entry, revision }) => {
-    const name = entry?.header === undefined ? id : `${id} ${entry.header}`
-    const open = entry === undefined ? name : `${name} — ${questionSentence(entry.question)}`
+    const sentence = entry === undefined ? '' : questionSentence(entry.question)
+    const open = [entry?.header === undefined ? id : `${id} ${entry.header}`, ...(entry === undefined ? [] : [sentence])].join(' — ')
+    const name = entry === undefined ? id : `${id} ${entry.header ?? cutToCells(sentence, UNHEADED_CELLS)}`
     const view = facts.view
     const isOpen = view?.open.find((q) => q.id === id)
     const closed = view?.closed[id]
@@ -2138,5 +2204,5 @@ export function rowLines(input: SheetInput, parsed: Parsed, facts: RowFacts): st
     const labels = delivered.picks.map((place) => entry?.options?.[place - 1]?.label ?? `option ${place}`)
     return `${name} → ${labels.length > 0 ? receiptText(labels.join(', ')) : receiptText([...delivered.text].slice(0, 80).join(''))}`
   })
-  return [...lines, ...parsed.withdrew.map((id) => `${id} · Withdrawn`)].map(terminalText)
+  return lines.map(terminalText)
 }

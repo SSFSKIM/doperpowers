@@ -379,8 +379,8 @@ describe('the ask yields (I11)', () => {
   test("yielded, the ask passes a stored call of the sheet's form on (the sheet's row draws it, M5); one of today's form is still the ask's", async () => {
     const h = sheetOn()
     await h.start()
-    // The sheet's own row draws the engine's head (what passed beneath) and its lines; its result block stands aside.
-    expect(linesOf(await h.render('ToolUse', { tool: SHEET_TOOL, tool_use_id: 't1', input: { ask: [{ question: 'a' }] }, output: 'Added q1.', isRunning: false, isErrored: false }))).toEqual(['  ⎿  ', 'q1 — a'])
+    // The sheet's own row, head and lines; its result block stands aside.
+    expect(linesOf(await h.render('ToolUse', { tool: SHEET_TOOL, tool_use_id: 't1', input: { ask: [{ question: 'a' }] }, output: 'Added q1.', isRunning: false, isErrored: false }))).toEqual(['⏺ ', 'Asked 1 question', '  ⎿  ', 'q1 — a'])
     expect(await h.render('ToolResult', { tool: SHEET_TOOL, tool_use_id: 't1', output: 'Added q1.\nNot done: entry 2, multiSelect needs options.', isErrored: false })).toMatchObject({ type: 'Box' })
     expect(await h.render('ToolResult', { tool: SHEET_TOOL, tool_use_id: 't2', output: 'Outcome not known yet.\nThe sheet did not answer.', isErrored: false })).toMatchObject({ type: 'Box' })
     // Today's form, answered: the ask draws it.

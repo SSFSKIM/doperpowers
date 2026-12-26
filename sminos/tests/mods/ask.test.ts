@@ -1675,7 +1675,7 @@ describe('the rows', () => {
     expect(askRow(props({ isErrored: true, output: CHAT }))).toEqual({ kind: 'declined', questions: [BACKEND, FEATURES], isDelivered: true })
   })
 
-  test("other errors, an interruption, and an async call the mod does not know draw as the engine's", async () => {
+  test("other errors, an interruption, and an async call the mod does not know keep the engine's result", async () => {
     expect(askRow(props({ isErrored: true, output: `<tool_use_error>${SUBAGENT_REFUSAL}</tool_use_error>` }))).toEqual({ kind: 'engine' })
     expect(askRow(props({ isInterrupted: true }))).toEqual({ kind: 'engine' })
     expect(askRow(props({ output: ASYNC_RESULT }))).toEqual({ kind: 'engine' })

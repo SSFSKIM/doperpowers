@@ -2513,13 +2513,15 @@ the view, I6's grammar and its published examples, I5's `start.today`.
 - A row, from the stored call alone (I11): one line a question the call
   added or revised, `q7 Auth method — <the question's first sentence
   that ends in "?", else its first sentence>` (§8.1's rule, so a
-  question reads the same in the terminal and in the app); no head line
-  of the sheet's own: the engine's tool row has its head and its fold
-  (the composite's writer's ruling of 2026-11-24 on §8.3). Then the
+  question reads the same in the terminal and in the app), under a head
+  of the sheet's own, `Asked 3 questions` (the owner's request of
+  2026-12-26: the engine's head is the call's raw JSON, which had stood
+  under the composite's writer's ruling of 2026-11-24 on §8.3). Then the
   receipt in the line's place: `q7 Auth method → OAuth`, `q7 Auth method
   · Dismissed`, `· Withdrawn`, and `· Revised below` when the question's
-  revision is past the one this call set. A withdrawal the call made
-  draws `q2 · Withdrawn`. A stored call whose first line is `Nothing
+  revision is past the one this call set. A withdrawal the call made is
+  in the head, `withdrew q2 Deploy`, by its id alone where the view no
+  longer names the question. A stored call whose first line is `Nothing
   done.` draws that; one whose first line is `Outcome not known yet.`
   draws `outcome not known` and no id, and is not matched to the notice
   that followed.
@@ -2574,9 +2576,11 @@ the view, I6's grammar and its published examples, I5's `start.today`.
   session with a record: a `sheet` verb's `<who>` that matches no member
   resolves a unique prefix (8 to 35 characters) of a record under
   `sheet/`, two records sharing it exit 4.
-- *Rows.* The engine's own head with the sheet's lines under it; the
-  result row hidden; ctrl+o, running, errored and interrupted calls
-  drawn as the engine draws them. In a session whose choice is 'today',
+- *Rows.* A head of the sheet's own (`rowHead`) in every state, with the
+  sheet's lines under it, or the questions as the input has them while
+  the call runs and where it was refused or cut (the engine's error block
+  under those); the result row hidden once it reads; ctrl+o the engine's
+  whole row. In a session whose choice is 'today',
   `ask.tsx`'s row hooks pass a stored sheet-form call on to `next`. A
   receipt read from a delivery block is its labels by place from the
   call's own input, or the text's first 80 characters; blocks are read in
