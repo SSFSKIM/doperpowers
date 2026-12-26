@@ -59,7 +59,7 @@ def waits(d, name):
 
 def make(kind, S=1.0, seed=None):
     r = random.Random(seed)
-    w = dict(zip(("main", "A", "B", "C", "D", "E", "F", "N"), r.sample(WORDS, 8)))
+    w = dict(zip(("main", "A", "B", "C", "D", "E", "F", "O"), r.sample(WORDS, 8)))
     return {**globals()["s_" + kind](w, S), "words": w, "kind": kind, "scale": S}
 
 
@@ -72,9 +72,9 @@ def s_plain(w, S):
 
 def s_plain_agent(w, S):
     """The older session a large one links into: one subagent, quickly done."""
-    d = worker("D", w["D"], 2, 1)
     return {"prompt": HEAD + "You are the main agent. Make this call: %s\nWhen it has reported, reply: main-finished." %
-            agent_call("D", d), "ready": lambda x: named(x, "D") is not None, "loops": {"D": "main"}, "acts": {"D": 2}}
+            agent_call("O", worker("O", w["O"], 2, 1)), "ready": lambda x: named(x, "O") is not None,
+            "loops": {"O": "main"}, "acts": {"O": 2}}
 
 
 def s_mixed(w, S):
@@ -184,8 +184,8 @@ def s_dialog(w, S):
                              "\"Which fruit?\" with the options \"%s\" and \"%s\", and wait for the answer. Then reply: "
                              "answered, and the fruit." % (w["main"], w["D"], w["E"]),
             "settings": "h/no-sheet.json",
-            "ready": lambda x: bool(x["loops"]) and any("AskUserQuestion" in (c["tool"] or "")
-                                                        for c in x["loops"]["main"]["open"].values()),
+            # the engine writes the call's row only once it is answered: its record says that it waits
+            "ready": lambda x: x["status"] == "waiting",
             "loops": {}, "acts": {}}
 
 

@@ -187,7 +187,7 @@ class Case:
         return why, facts
 
     def doings(self, name=None):
-        """[(time, loop, what)]: every step of a model and every logged command of every loop."""
+        """[(time, loop, what)]: every step of a model and every logged command of the run's loops, since it began."""
         out = []
         for loop, rows in self.rows.items():
             for r in rows:
@@ -198,7 +198,8 @@ class Case:
             for runs in st.values():
                 for x in runs:
                     out += [(x[k], self.names.get(who, who), "%s on %s" % (k, x["host"])) for k in ("begun", "ended") if x[k]]
-        return sorted((t, by.get(a, a), w) for t, a, w in out if name is None or by.get(a, a) == name)
+        return sorted((t, by.get(a, a), w) for t, a, w in out
+                      if t >= self.d["started"] and (a in by or a in self.names) and (name is None or by.get(a, a) == name))
 
     def copies(self):
         why, facts, spans = [], {}, []
@@ -342,7 +343,8 @@ class Case:
         facts["the answer read"] = len(got)
         if len(got) != 1:
             why.append("main read the answer to its question %d times" % len(got))
-        task = {n: sum(1 for _, _, t in self.read_by(x) if "Rig task" in t and "Seen by the person." in t)
+        task = {n: sum(1 for _, _, t in self.read_by(x) if "Rig task" in t and "Seen by the person." in t
+                       and "<agent-message from" not in t)     # not a report that quotes it
                 for n, x in self.names.items()}
         facts["the task's answer read by"] = {n: c for n, c in task.items() if c}
         if sum(task.values()) != 1:

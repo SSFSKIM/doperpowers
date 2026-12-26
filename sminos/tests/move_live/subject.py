@@ -86,7 +86,7 @@ def start(kind, on, scale=1.0, model="haiku", wait=300, say=print):
         elif what == "say":
             tell(m, sid, arg)
     got = reach(m, sid, sc["ready"], wait)
-    d.update(agents={x["name"]: a for a, x in got["loops"].items() if a != "main"}, ready=time.time(), launched=short,
+    d.update(agents={x["name"]: a for a, x in got["loops"].items() if x["name"] in sc["loops"]}, ready=time.time(), launched=short,
              flags=(got["job"] or {}).get("respawnFlags"))
     save(d)
     say("%s: ready after %.0f s: %s" % (run, d["ready"] - at, ", ".join(sorted(d["agents"])) or "main alone"))
