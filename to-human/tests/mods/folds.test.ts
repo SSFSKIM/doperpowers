@@ -292,6 +292,34 @@ describe('follow: the runs the rows make', () => {
     })
   })
 
+  test('a thread that started closes the run before it, once its call answers; one refused stands in the run it was asked in', () => {
+    const spawn = (uuid: string, ...ids: string[]) => response(uuid, ...ids.map((id) => use(id, 'SpawnThread', { name: 'worker', host: 'mini', prompt: 'go' })))
+    const answer = (uuid: string, id: string, isRefused = false): KeptRow => {
+      const kept = result(uuid, id, 'SpawnThread', isRefused ? 'SpawnThread refused: mini is offline' : 'Started thread worker (session 1a2b3c4d on mini)')
+      return isRefused ? { ...kept, message: { ...kept.message, content: [{ ...kept.message.content[0]!, is_error: true }] } } as KeptRow : kept
+    }
+    const before = [call('a1', 'toolu_1', 'List the files'), result('u1', 'toolu_1')]
+    const asked = tracked(...before, spawn('a2', 'toolu_t'))
+    expect(published(asked).fold).toEqual({ first: 'toolu_1', line: 'List the files', isLive: true })
+    expect(published(tracked(...before, spawn('a2', 'toolu_t', 'toolu_t2'), answer('u2', 'toolu_t'), answer('u3', 'toolu_t2'), call('a3', 'toolu_3', 'Run the tests')))).toEqual({
+      folds: { shape: 1, runs: [{ first: 'toolu_1', last: 'toolu_1' }] }, fold: { first: 'toolu_3', line: 'Run the tests', isLive: true }, foldLast: 'toolu_3',
+    })
+    // The view draws the refused call and the work around it as one fold: one run holds them all, its button reading the newest call.
+    const refused = tracked(...before, spawn('a2', 'toolu_t'), answer('u2', 'toolu_t', true))
+    expect(published(refused).foldLast).toBe('toolu_t')
+    follow(refused, stepsOf(call('a3', 'toolu_3', 'Run the tests'), refused.spawns))
+    expect(published(refused)).toEqual({ folds: { shape: 1, runs: [] }, fold: { first: 'toolu_1', line: 'Run the tests', isLive: true }, foldLast: 'toolu_3' })
+  })
+
+  test('a call beside a thread in one response keeps its run open, whatever came of the thread', () => {
+    const beside = response('a1', use('toolu_t', 'SpawnThread', { name: 'worker', prompt: 'go' }), use('toolu_b', 'Bash', { command: 'make', description: 'Build it' }))
+    const started = tracked(beside, result('u1', 'toolu_t', 'SpawnThread', 'Started thread worker (session 1a2b3c4d)'))
+    expect(published(started)).toEqual({ folds: { shape: 1, runs: [] }, fold: { first: 'toolu_b', line: 'Build it', isLive: true }, foldLast: 'toolu_b' })
+    const kept = result('u1', 'toolu_t', 'SpawnThread', 'SpawnThread refused: mini is offline')
+    const refused = tracked(beside, { ...kept, message: { ...kept.message, content: [{ ...kept.message.content[0]!, is_error: true }] } } as KeptRow)
+    expect(published(refused).foldLast).toBe('toolu_b')
+  })
+
   test("a run closed while one of its calls runs stays live on that call's line until its result is kept, which joins it", () => {
     // One response, a call beside a message: the message is kept, and closes the run, before the call has run.
     const tracker = tracked(response('a1', use('toolu_b', 'Bash', { command: 'make', description: 'Build it' }), use('toolu_m', MESSAGE_TOOL, { text: 'Building.' })))

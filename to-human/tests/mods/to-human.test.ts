@@ -2357,7 +2357,7 @@ describe('file links', () => {
 
 describe('isRead', () => {
   test('questions, agent spawns and the message tool stay visible while other messaging is working record', async () => {
-    expect(['AskUserQuestion', 'mcp__doperpowers__AskUserQuestion', 'mcp__sminos__AskUserQuestion', 'Agent', 'Workflow', MESSAGE_TOOL].map(isRead)).toEqual([true, true, true, true, true, true])
+    expect(['AskUserQuestion', 'mcp__doperpowers__AskUserQuestion', 'mcp__sminos__AskUserQuestion', 'Agent', 'Workflow', 'SpawnThread', MESSAGE_TOOL].map(isRead)).toEqual([true, true, true, true, true, true, true])
     expect(['SendMessage', 'Bash', 'Read', 'Monitor', 'TaskOutput'].map(isRead)).toEqual([false, false, false, false, false])
   })
 })
