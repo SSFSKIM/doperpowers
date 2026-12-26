@@ -22,6 +22,7 @@ import urllib.parse
 
 import _path  # noqa: F401
 from pool import wire
+from pool.runner import record
 
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
        "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
@@ -220,6 +221,17 @@ class Machine:
         self.process.kill()
         self.process.wait()
 
+    def end(self):
+        """Nothing of a test runs on, jobs that wait for ever included."""
+        if self.process:
+            self.kill()
+        begun = [at.parent for at in self.attempts.glob("*/began")]
+        for at in begun:
+            record.stop(at, "cancelled")
+        for at in begun:
+            with record.when_over(at):
+                pass
+
     def said(self):
         return (self.home / "runner.log").read_text()
 
@@ -238,7 +250,7 @@ class Case(unittest.TestCase):
 
     def machine(self, name="m", start=True, **config):
         m = Machine(self.c, self.base, name, **{"systemd": self.systemd, **config})
-        self.addCleanup(lambda: m.process and m.kill())
+        self.addCleanup(m.end)
         return m.start() if start else m
 
     def alive(self, pid):
@@ -270,7 +282,7 @@ def dying(count):
 
 
 def main(what, count, *given):
-    from pool.runner import launch, record, supervise
+    from pool.runner import launch, supervise
     around = dying(count)
     if what == "runner":
         from pool.runner import loop

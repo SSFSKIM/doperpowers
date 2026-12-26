@@ -275,7 +275,7 @@ class Supervisor:
                 self.log.write(b"devcloud: devenv/pool.toml's prepare command failed, so the job was not started\n")
         if status == 0:
             status = self.run(self.plan["argv"], self.plan["cwd"], self.plan["limit_s"])
-        while True:
+        while self.at.exists():       # where the whole directory was deleted there is nobody to tell
             try:
                 self.commit(status)
                 break
@@ -283,9 +283,9 @@ class Supervisor:
                 print(f"the end cannot be written: {error}", file=sys.stderr, flush=True)
                 time.sleep(1)
         clean = self.box.end()
-        if clean:
+        if clean and self.at.exists():
             (self.at / "clean").touch()
-        else:
+        elif not clean:
             print("processes of the job outlived every signal", file=sys.stderr, flush=True)
 
     def commit(self, status):

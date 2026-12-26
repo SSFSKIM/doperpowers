@@ -31,7 +31,7 @@ class Killed(standin.Case):
         self.addCleanup(c.server_close)
         self.addCleanup(c.shutdown)
         m = standin.Machine(c, base, systemd=self.systemd)
-        self.addCleanup(lambda: m.process and m.kill())
+        self.addCleanup(m.end)
         return c, m, base / "counts"
 
     def starts(self, counts, n):
