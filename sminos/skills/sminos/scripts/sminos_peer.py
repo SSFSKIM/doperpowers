@@ -631,14 +631,51 @@ def _directory():
             and isinstance(p.get("id"), str) and not p.get("retired")}
 
 
-def _resolve_spawn_cwd(raw, project_id, remote, org):
+def _callers_project(by, org, directory):
+    """The hub project the calling session is in, as the request names it
+    (hold_to_spawner proves it before anything is claimed), or None."""
+    pid = by.get("project") if isinstance(by, dict) else None
+    project = sminos.known_project(pid) if isinstance(pid, str) and not sminos.is_channel_id(pid) else None
+    entry = directory.get(pid) if project is not None else None
+    return project if entry and entry.get("kind") == "hub" and not sminos.not_carried(project, org) else None
+
+
+def _scratch_project(real, raw, caller):
+    """The project a session in a folder of no project is placed in: its
+    caller's. Refused, naming the folder, where there is none to place it in
+    or the folder is no scratch folder."""
+    trust = sminos.sibling_module("sminos_trust")
+    if trust.holds(real, os.path.realpath(sminos.home_dir())):
+        why = "it is the home folder"
+    elif caller is None:
+        why = "it is in no project (no .smns and no project's git remote decides it), and the calling session is in " \
+              "none of the org's projects either, so the thread would belong to none"
+    else:
+        held = trust.held_project(real)
+        if held is None:
+            return caller
+        why = "it is in no project, and it holds the checkout of one (%s)" % held.name
+    raise PeerRefusal("unknown-project", "spawn: %s on this machine cannot take the session: %s" % (raw, why))
+
+
+def _resolve_spawn_cwd(raw, project_id, remote, org, by=None):
+    """(the directory a peer's spawn runs in, the project it is placed in or
+    None for the directory's own). An explicit `raw` is a known checkout of
+    any hub project, any folder of the caller's own project, or a folder of
+    no project, whose session is placed in the caller's."""
     directory = _directory()
-    real = None
+    real, caller = None, _callers_project(by, org, directory)
     if raw:
         path = expand_home(raw)
-        if not policy.safe_peer_path(path):
-            raise PeerRefusal("unknown-checkout", "spawn: not a safe checkout: %s" % raw)
+        why = policy.unsafe_peer_path(path)
+        if not why and policy.under_any(os.path.realpath(path), policy.plugin_installs()):
+            why = "Claude Code installs plugins there"
+        if why:
+            raise PeerRefusal("unknown-checkout", "spawn: %s on this machine cannot take a session: %s" % (raw, why))
         real = os.path.realpath(path)
+        found = sminos.decision(real, fresh=True)
+        if found.by == "machine":
+            return real, _scratch_project(real, raw, caller)
         hint = sminos.resolve_project(real, fresh=True)
         project_id = hint.id if hint and not sminos.guessed(hint) else ""
     # Never let an unregistered explicit cwd supply Project.root to known_checkouts():
@@ -646,6 +683,12 @@ def _resolve_spawn_cwd(raw, project_id, remote, org):
     project = sminos.known_project(project_id) if project_id else None
     entry = directory.get(project_id)
     if not entry or entry.get("kind") != "hub" or sminos.is_channel_id(project_id) or not sminos.valid_name(project_id):
+        if real:
+            names = "%s (%s)" % (hint.name, project_id) if project_id else "none this machine can tell"
+            said = " by its git remote" if found.by == "remote" else " by the .smns in %s" % found.at \
+                if found.by == "smns" else ""
+            raise PeerRefusal("unknown-project", "spawn: %s on this machine belongs to the project %s%s, which is not an "
+                              "active project of the org %s" % (raw, names, said, org))
         raise PeerRefusal("unknown-project", "spawn: no active hub project %s on this machine" % project_id)
     if project is None:
         # A fresh checkout need not have a project.json yet. The candidate must
@@ -665,16 +708,25 @@ def _resolve_spawn_cwd(raw, project_id, remote, org):
             choices = [preferred]
     if len(choices) > 1:
         raise PeerRefusal("ambiguous-checkout", "spawn: specify --cwd; several checkouts match: %s" % ", ".join(choices))
+    if not choices and real:
+        if caller is None or caller.id != project_id:
+            raise PeerRefusal("unknown-checkout", "spawn: %s on this machine belongs to %s but is no checkout of it this "
+                              "machine knows (a registered one, or a folder directly in %s), and the calling session is "
+                              "in %s: a new folder can take a session only from its own project's"
+                              % (raw, project.name, policy.peer_base(), caller.name if caller else "no project it named"))
+        choices = [real]
     if not choices:
-        raise PeerRefusal("unknown-checkout", "spawn: no matching checkout of %s on this machine" % project_id)
+        raise PeerRefusal("unknown-checkout", "spawn: %s (%s) has no checkout on this machine that matches the caller's: "
+                          "pass --cwd (a folder there; one in no project does)" % (project.name, project_id))
     cwd = choices[0]
     resolved = sminos.resolve_project(cwd, fresh=True)
     if resolved is None or resolved.id != project_id or sminos.not_carried(resolved, org):
-        raise PeerRefusal("unknown-project", "spawn: checkout is not a carried hub project")
-    return cwd
+        raise PeerRefusal("unknown-project", "spawn: %s on this machine is of a project it does not carry: %s"
+                          % (cwd, sminos.not_carried(project, org) or "it resolves to another now"))
+    return cwd, None
 
 
-def hold_to_spawner(by, channels, org, cwd, alias):
+def hold_to_spawner(by, channels, org, cwd, alias, placed=None):
     """Validate the address the child will actually use, including the subagent suffix."""
     if by is None:
         return
@@ -692,7 +744,7 @@ def hold_to_spawner(by, channels, org, cwd, alias):
         valid = report in (prefix + short, "@" + short)
     if not valid or by.get("short", short) != short:
         raise PeerRefusal("spawner-shadowed", "spawn: reply address does not match the calling session")
-    project = sminos.resolve_project(cwd)
+    project = placed or sminos.resolve_project(cwd)
     tag = report
     if not agent and alias == short and (tag == "@" + short or project.id == pid):
         raise PeerRefusal("spawner-shadowed", "spawn: the requested alias would shadow the spawner")
@@ -764,7 +816,8 @@ def _exec_spawn(payload, check=False):
         else:
             asked_channels = []
         channels = hold_to_channels(asked_channels, org)
-        cwd = _resolve_spawn_cwd(args.get("cwd"), payload.get("project"), args.get("remote") or args.get("origin"), org)
+        cwd, placed = _resolve_spawn_cwd(args.get("cwd"), payload.get("project"),
+                                         args.get("remote") or args.get("origin"), org, args.get("by"))
         alias = args.get("alias") or sminos.auto_alias(args.get("brief") or "", group=sminos.derive_group(cwd), cwd=cwd)
         by = args.get("by")
         if isinstance(by, dict) and isinstance(args.get("thread"), dict):
@@ -774,7 +827,7 @@ def _exec_spawn(payload, check=False):
         deadline = time.monotonic() + (payload.get("wait", 0) if check else 0)
         while True:
             try:
-                hold_to_spawner(by, channels, org, cwd, alias)
+                hold_to_spawner(by, channels, org, cwd, alias, placed)
                 break
             except PeerRefusal as r:
                 remaining = deadline - time.monotonic()
@@ -795,7 +848,8 @@ def _exec_spawn(payload, check=False):
     def launched(sid, seat):
         write_phase(op, "peer.spawn", "launched", session=sid, seat=seat, channels_requested=requested)
 
-    asked = {"nonce": op, "org": org, "by": by, "channels": channels, "on_launch": launched}
+    asked = {"nonce": op, "org": org, "by": by, "channels": channels, "on_launch": launched,
+             "project": placed}
     err = io.StringIO()
     try:
         write_phase(op, "peer.spawn", "launching", channels_requested=requested)

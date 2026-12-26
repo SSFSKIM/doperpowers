@@ -126,7 +126,7 @@ shared log, optional lead, and machine pool.
     sminos bridge   --session <id>                        # the bridge mod's child (not for a person to run)
     sminos project  init [--name N] [--remote URL] [--hub] | show [DIR] | attach [DIR]
                    # --hub: the project syncs through the desk hub of this machine's org, never git
-    sminos daemon   run [--interval 5] | tick | install | status | owed | policy [--read-only on|off] [--ceiling M] [--peer-rpc on|off]
+    sminos daemon   run [--interval 5] | tick | install | status | owed | policy [--read-only on|off] [--ceiling M] [--peer-rpc on|off] [--auto-trust on|off]
     sminos hub      show                                  # this machine's name, hub and org from its endpoint
     sminos rpc-query [--created T] -- <opId>              # diagnostic read of the daemon's RPC ledger
     sminos sync     [<thread>] [--all]                    # reconcile status from the harness
@@ -19648,7 +19648,8 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
 
     Prints the frozen `seat spawned: <group>/<alias>  [<short> / <uuid>]  status=...` banner
     (parsed by MAWS deployment scripts and sminos_rpc.py) and returns its dict."""
-    project = seat_project({"cwd": cwd, "group": group})
+    placed_in = (asked or {}).get("project")   # a scratch folder's thread, filed in its spawner's project
+    project = placed_in or seat_project({"cwd": cwd, "group": group})
     if project is None:   # its repository is in a protected folder this process may not read (read_refused)
         die("spawn: the project of %s is not read from here: its repository is in a folder macOS asks the person "
             "about; run sminos spawn from inside that folder" % cwd, EXIT_USAGE)
@@ -19713,11 +19714,16 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
         launch_id = records.new_launch()
         merged = launch_settings(settings, launch_id)
         records.write_pending(launch_id, spawn_provenance(settings, merged, terminal=asked is not None,
-                                                          spawner=(asked or {}).get("by")))
+                                                          spawner=(asked or {}).get("by")),
+                              joins=placed_in.id if placed_in else "")
         if track is not None:
             track["launching"] = True
-        short, banner = run_claude_bg(claude_args(alias, model, merged, effort, engine_worktree,
-                                                  permission_mode, agent=agent) + [task_text], launch_cwd, settings)
+        argv = claude_args(alias, model, merged, effort, engine_worktree, permission_mode, agent=agent) + [task_text]
+        short, banner = run_claude_bg(argv, launch_cwd, settings)
+        untrusted = ""
+        if not short and NOT_TRUSTED in banner:
+            launch_cwd, short, banner, untrusted = trusted_launch(argv, launch_cwd, settings, project,
+                                                                  scratch=placed_in is not None)
         if not short:
             records.drop_pending(launch_id)
             if isinstance(banner, NoLaunchDir):
@@ -19728,10 +19734,10 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
                 die("spawn: the launcher (claude --bg) was started here and named no job (%s): a session may have "
                     "started all the same; no outcome is reported for it, so the machine that asked says it is not "
                     "known: sminos list here shows whether one runs" % why, 1)
-            if "Workspace not trusted" in banner:
-                die("spawn: no session was started: Claude Code on this machine (%s) has not been told to trust %s. "
-                    "Run `claude` in that directory there once and accept its trust prompt, then spawn again"
-                    % (host_name(), launch_cwd), 1)
+            if NOT_TRUSTED in banner:
+                die("spawn: no session was started: Claude Code on this machine (%s) has not been told to trust %s, "
+                    "and sminos did not do so itself (%s). Run `claude` in that directory there once and accept its trust prompt, "
+                    "then spawn again" % (host_name(), launch_cwd, untrusted), 1)
             sys.stderr.write("sminos: %s failed — could not parse background id from:\n%s\n" % (verb, banner))
             sys.exit(1)
         if asked is not None:
@@ -19770,6 +19776,8 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
             sys.exit(1)
         uuid, state_val, runcwd = polled
         final_cwd = runcwd or launch_cwd
+        if placed_in is not None:
+            write_override(uuid, placed_in.id)   # its own first hook did (sminos_records.claim), where one ran
         with open(os.path.join(root(), ".metalock"), "a") as _lf:
             fcntl.flock(_lf, fcntl.LOCK_EX)
             try:
@@ -19789,7 +19797,8 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
     finally:
         if wt_cm is not None:
             wt_cm.__exit__(None, None, None)
-    project = seat_project({"cwd": final_cwd, "group": group})
+    placed_seat = {"cwd": final_cwd, "group": group, **({"current": uuid} if placed_in is not None else {})}
+    project = seat_project(placed_seat)
     journaled = project is not None and not guessed(project)
     try:
         if records.bind(launch_id, uuid) == uuid:
@@ -19853,7 +19862,7 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
         if asked and asked.get("on_launch"):
             asked["on_launch"](uuid, rec_id)
         placed, carriage = channels_module().place_spawned(
-            rec_id, uuid, {"cwd": final_cwd, "group": group} if asked is not None else None,
+            rec_id, uuid, placed_seat if asked is not None else None,
             placing["channels"], placing["org"])
     wt = ("  worktree=%s (branch worktree-%s)" % (final_cwd, wt_safe)) if worktree else ""
     placed_warnings = []
@@ -19873,6 +19882,37 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
     return {"verb": verb, "group": group, "alias": alias, "short": short, "seat": rec_id, "session": uuid,
             "status": status, "cwd": final_cwd, "project": project, "channels": placed,
             "carriage": carriage}
+
+
+NOT_TRUSTED = "Workspace not trusted"   # Claude Code's words for a folder it was not told to trust
+
+
+def trusted_launch(argv, cwd, settings, project, scratch=False):
+    """The launch `argv` made again in `cwd`, which Claude Code refused as
+    not trusted, once it was told to trust it (sminos_trust.trust: the
+    owner's rule and its limits). (cwd, short, banner, why): the folder's
+    real path, run_claude_bg's answer, and why sminos did not trust it ("":
+    it did). The trust is taken back where no session was started."""
+    trust = sibling_module("sminos_trust")
+    try:
+        real, undo = trust.trust(cwd, project, launch_env(settings), scratch=scratch)
+    except (trust.Refused, OSError, LockBusy) as e:
+        return cwd, "", LaunchOutput(NOT_TRUSTED, status=1), str(e)
+    short, banner = "", LaunchOutput("")
+    try:
+        for pause in (0, 2):   # a process holding the config from before the write reads it again within a second
+            time.sleep(pause)
+            short, banner = run_claude_bg(argv, real, settings)
+            if short or NOT_TRUSTED not in banner:
+                break
+    finally:
+        if not short and not banner.unanswered():   # an unanswered launch may have a session running there
+            try:
+                undo()
+            except (trust.Refused, OSError, LockBusy) as e:
+                warn("Claude Code was told to trust %s, no session was started there, and that trust could not be "
+                     "taken back: %s" % (real, e))
+    return real, short, banner, "it was told to, and Claude Code still did not start there"
 
 
 def spawn_provenance(settings, merged, terminal=False, spawner=None):
@@ -19994,7 +20034,7 @@ def spawn_here(a, asked=None, track=None, thread=None):
                     "or spawn under another alias" % (group, alias, live, addr), EXIT_UNKNOWN)
             die("a retired record for %s/%s still exists (%s) — choose another alias, or run "
                 "`sminos remove %s/%s` first" % (group, alias, live, group, alias), EXIT_UNKNOWN)
-        project = seat_project({"cwd": cwd, "group": group})
+        project = (asked or {}).get("project") or seat_project({"cwd": cwd, "group": group})
         held = next((m for m in (members(project) if project is not None else [])
                      if m.alias == alias and (m.opened == "human" or m.local and opened_by_human(m.session))),
                     None)
@@ -26159,7 +26199,7 @@ def tick(project):
 def cmd_daemon(a):
     if not a.op:
         die("usage: sminos daemon run [--interval N] | tick | install | status | owed | policy [--read-only on|off] "
-            "[--ceiling MODE|settings] [--peer-rpc on|off] | profile [--seconds S] [--of uplink|run]")
+            "[--ceiling MODE|settings] [--peer-rpc on|off] [--auto-trust on|off] | profile [--seconds S] [--of uplink|run]")
     daemon_module().cmd_daemon(a)
 
 
@@ -26507,6 +26547,7 @@ def build_parser():
     dp.add_argument("--read-only", dest="read_only", choices=("on", "off"), default=None)
     dp.add_argument("--ceiling", default=None)
     dp.add_argument("--peer-rpc", dest="peer_rpc", choices=("on", "off"), default=None)
+    dp.add_argument("--auto-trust", dest="auto_trust", choices=("on", "off"), default=None)
     dm.set_defaults(fn=cmd_daemon)
 
     # `hub` takes its words as `wake` does (no word is an option to argparse,

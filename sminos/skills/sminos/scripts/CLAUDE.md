@@ -41,7 +41,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_thin.py` — the CLI's half of the thin path (the events spec's M6, E7): `say`, `who`, `list`, `registry` and `record` handed to `daemon run`'s executor over `daemon/cli.sock`, today's path when refused; imports nothing of sminos.py.
 - `sminos_executor.py` — the thin path's server: the forkserver `daemon run` keeps (one child per call runs today's `sminos.main` in the caller's context), its `Layer` (the member layer kept read, which a child's listing draws every view from), and `Served` / `Queries`, a served say's resolution and delivery asked of the loop over `daemon/query.sock`. Its docstring states the acceptance boundary (`go`), what a child refuses, and the one intended difference (no reconciliation of its own).
 - `sminos_poke.py` — a writer's hint about its own write (the events spec's poke datagram, E8): its shape, a reader's rules, sending that never blocks.
-- `sminos_policy.py` — the machine's policy (read_only, ceiling) and its known checkouts.
+- `sminos_policy.py` — the machine's policy (read_only, ceiling, auto_trust) and its known checkouts.
 - `sminos_profile.py` — `daemon profile`: a live loop profiles itself on request.
 - `sminos_records.py` — each session's machine-held record: owners, origin, inference, access.
 - `sminos_release.py` — a lane B session MAWS released to save memory: `release`, `owed --lane`, its hold and the listing file MAWS watches.
@@ -58,6 +58,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_task_files.py` — the Task Board's files: the kinds, the copies beside the store, staging, a file's read and the hourly sweep, every reach beneath directory descriptors; its docstring states which lock each takes.
 - `sminos_task_links.py` — the Task Board's writer's reading: the links to files a text holds, held to `types/tasks/examples/links.json`, and the places and names never copied.
 - `sminos_threads.py` — lane A thread records, the lifecycle stamp, the membership reducer and its journal.
+- `sminos_trust.py` — a folder Claude Code was not told to trust, trusted for a spawn: the owner's limits, what a folder brings against its project's main checkout, and the one key changed in `~/.claude.json`.
 - `sminos_tui.py` — the org chart as a terminal screen.
 - `sminos_uplink.py` — `daemon uplink`: the endpoint connection, its writer lanes, the main-thread pump; on the projection's feed it reacts to facts and owes per scope (its docstring's "On the projection").
 - `sminos_visibility.py` — `access` and `share`: who may reach a session, as its owner sets it.
@@ -79,6 +80,7 @@ Each entry names an area where a plausible change breaks something across module
 - **Reach and who may push**: `sminos_audience.reach_capable`, `audience_of`, `deliver_reach` and the comment above `_REACH_PERMITS`. Read them before changing a push path.
 - **A session's policy**: `sminos_records.set_policy` and `add_owner` (both move `policyRev`, which the endpoint's audiences are matched by). Read the module docstring before writing a record.
 - **The uplink's consumer thread and channel verdicts**: `Link.on_reach`, `keep_channel_word` and `sminos_channels.carry_words`. A blocked consumer stalls the stream; read them before adding work there.
+- **`~/.claude.json`**: `sminos_trust.change` is its one writer here, under Claude Code's own lock; the module docstring says how that lock was established and when nothing is written. It holds the owner's sign-in, so no test names the real one.
 - **Remote RPCs**: the `sminos_rpc` module docstring (ordered checks, the `opId` ledger). Add an RPC there.
 - **Cutover and enrollment**: the `sminos_rl10` docstring and `sminos_daemon.UplinkSupervisor` (how to undo a cutover). A hub project's git remote is its archive: `sminos_archive`'s docstring.
 - **Thread records**: `sminos_threads`' module docstring, `Fold`, `begin` / `finish`, `set_channels`, and the lock order at `claim_holds` and `claims_held`. Read them before changing membership, a record or a lock.

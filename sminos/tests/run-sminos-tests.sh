@@ -638,6 +638,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_who_thread.py"; then
     pass "who --thread: the thread a name is, one JSON line for devcloud vm owner (test_who_thread.py)"
   else fail "who --thread: the thread a name is, one JSON line for devcloud vm owner (test_who_thread.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_trust.py"; then
+    pass "a folder trusted for a spawn, its limits, and Claude Code's config file (test_trust.py)"
+  else fail "a folder trusted for a spawn, its limits, and Claude Code's config file (test_trust.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_peer_rpc.py"; then
     pass "peer-machine RL2 RPC, hub-only ListEnv, composite peer ledger, and remote spawn/halt/retire recovery (test_peer_rpc.py)"
   else fail "peer-machine RL2 RPC, hub-only ListEnv, composite peer ledger, and remote spawn/halt/retire recovery (test_peer_rpc.py)"; fi

@@ -4,7 +4,9 @@
 launch a row of `agents`. A `--bg` job is named by its session id's first 8
 characters (2.1.304: one job per session). `bg-sleep` in the state directory
 holds every launch that many seconds; `bg-cwd` names the directory a job's
-row says it runs in (a --worktree's checkout), its own otherwise. Nothing the tests drive resumes a
+row says it runs in (a --worktree's checkout), its own otherwise.
+`trust-gate` holds launches to the config file's trust records, and with it
+`bg-fails` fails those it lets through. Nothing the tests drive resumes a
 session (`--bg --resume`), so the stand-in has no resume.
 
 A `-p` call (find's model call, test_find.py and test_visibility.py; a headless
@@ -102,6 +104,21 @@ if args[:1] == ["stop"]:
     print("stopped " + args[1])
     sys.exit(0)
 if "--bg" in args:
+    if os.path.exists(os.path.join(state, "trust-gate")):
+        # As the engine refuses a folder it was not told to trust: the record of the folder itself, or of one above it
+        # up to its repository's root.
+        config = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~"), ".claude.json")
+        with open(config) as f:
+            projects = json.load(f).get("projects", {})
+        d = os.getcwd()
+        while not projects.get(d, {}).get("hasTrustDialogAccepted"):
+            if d == "/" or os.path.exists(os.path.join(d, ".git")):
+                print("Workspace not trusted. Run `claude` in %s once and accept the trust prompt, then retry." % os.getcwd())
+                sys.exit(1)
+            d = os.path.dirname(d)
+        if os.path.exists(os.path.join(state, "bg-fails")):
+            print("the engine could not start")
+            sys.exit(1)
     try:
         with open(os.path.join(state, "bg-sleep")) as f:
             time.sleep(float(f.read()))
