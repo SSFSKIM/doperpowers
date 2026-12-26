@@ -7,6 +7,7 @@
     exec <JSON> | shell <cmd>  a program in the rig's environment
     trees make|snapshot <run>  trees.py
     writer start|stop <run> …  writers.py's half on this machine
+    big <session> <older> <MB> <agents> <MB>   that session made as large as the real ones (big.py)
     look <session>             that session as this machine's files show it (look.py)
     sampler | sampler-stop     which process holds which session, every second
 """
@@ -307,6 +308,7 @@ def main():
            "undisk": undisk, "init": init, "plugin": plugin, "start": start, "stop": stop, "status": status,
            "exec": lambda: run(json.loads(args[0])), "sampler": sampler,
            "trees": lambda: __import__("trees").main(ROOT, args),
+           "big": lambda: __import__("big").main(ROOT, args),
            "writer": lambda: __import__("writers").here(ROOT, args),
            "look": lambda: __import__("look").look(ROOT, args[0]),
            "sampler-stop": lambda: {"sampler": C.stop(ROOT, "sampler")}}[verb]()

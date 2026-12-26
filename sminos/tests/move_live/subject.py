@@ -55,8 +55,8 @@ def session_of(m, short):
 
 def start(kind, on, scale=1.0, model="haiku", wait=300, say=print):
     m = C.machines()[on]
-    sc = scenarios.make(kind, scale)
-    run = "%s-%s" % (kind, secrets.token_hex(3))
+    sc = scenarios.make(kind.replace("-", "_"), scale)
+    run = "%s-%s" % (kind.replace("-", ""), secrets.token_hex(3))
     cwd = os.path.join(m.root, "w", "app")
     if sc.get("trees"):
         got = m.local("trees", "make", run)
@@ -76,16 +76,33 @@ def start(kind, on, scale=1.0, model="haiku", wait=300, say=print):
             code, out = m.run(["sminos", "compact", sid], timeout=240)
             if code:
                 raise RuntimeError("compact: %s" % out[-400:])
+        elif what == "inflate":
+            older = start("plain-agent", on, 0.3, model, wait, say)
+            C.until(lambda: named_done(m, older), 120, 2)
+            say("%s" % stop(older))
+            say("%s" % stop(d))
+            say("%s" % m.local("big", sid, older["session"], *arg, timeout=1800))
+            say("%s" % resume(d))
+            C.until(lambda: m.local("look", sid, timeout=300)["pid"], 120, 2)
         elif what == "say":
-            code, out = m.run(["sminos", "steer", sid, arg], timeout=60)
-            if code:
-                raise RuntimeError("steer: %s" % out[-400:])
+            tell(m, sid, arg)
     got = reach(m, sid, sc["ready"], wait)
     d.update(agents={x["name"]: a for a, x in got["loops"].items() if a != "main"}, ready=time.time(), launched=short,
              flags=(got["job"] or {}).get("respawnFlags"))
     save(d)
     say("%s: ready after %.0f s: %s" % (run, d["ready"] - at, ", ".join(sorted(d["agents"])) or "main alone"))
     return d
+
+
+def named_done(m, d):
+    return m.local("look", d["session"])["loops"].get("main", {}).get("done")
+
+
+def tell(m, sid, text):
+    """Words of the person's at that machine, as sminos delivers them: read in a running turn, or a turn of their own."""
+    code, out = m.run(["sminos", "say", "--to", "@rig-app/" + sid[:8], "--", text], timeout=60)
+    if code:
+        raise RuntimeError("say: %s" % out[-400:])
 
 
 def reach(m, sid, pred, wait):

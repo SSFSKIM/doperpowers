@@ -2,7 +2,8 @@
 
     make <run>        .claude/worktrees/<run>/one and two in the rig's app: local-only commits, staged, unstaged, deleted,
                       renamed, untracked and ignored files, a link, a mode, odd names (one); a merge half done (two)
-    snapshot <run>    each worktree of that run as git and the file system hold it, comparable between machines
+    snapshot <run> <agent ids, by commas>   each worktree of that run and of those subagents as git and the file system
+                      hold it, comparable between machines
 """
 import hashlib
 import json
@@ -70,15 +71,13 @@ def make(root, run):
     return {"one": one, "two": two}
 
 
-def snapshot(root, run, at=None):
-    """Every worktree of the repository at the run's places and of its subagents."""
+def snapshot(root, run, agents):
     app = os.path.join(root, "w", "app")
     out = {}
     for ln in git(app, "worktree", "list", "--porcelain").splitlines():
         if ln.startswith("worktree "):
             d = ln[len("worktree "):]
-            if d != app and ("/%s/" % run in d or "/agent-" in d or os.path.basename(d).startswith("agent")) \
-                    and os.path.isdir(d):
+            if ("/%s/" % run in d or any(a in os.path.basename(d) for a in agents)) and os.path.isdir(d):
                 out[os.path.relpath(d, app)] = one_tree(d)
     return out
 
@@ -135,7 +134,8 @@ def differences(x, y, names=("a", "b")):
 
 
 def main(root, args):
-    return make(root, args[1]) if args[0] == "make" else snapshot(root, args[1])
+    return make(root, args[1]) if args[0] == "make" else \
+        snapshot(root, args[1], [a for a in "".join(args[2:]).split(",") if a])
 
 
 if __name__ == "__main__":

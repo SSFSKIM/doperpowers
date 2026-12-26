@@ -1,6 +1,6 @@
 """One run whole: a subject brought to its state, written to, something done to it, then judged (README.md).
 
-    run.py <scenario> --on <a|b> --do <none|restart|move> [--to b] [--writers] [--scale S] [--limit SECONDS]
+    run.py <scenario> --on <a|b> --do <none|restart|move> [--to b] [--writers] [--write-for 60] [--scale S] [--limit SECONDS]
            [--after SECONDS] [--fault cut-ssh|cut-log|disk|kill-mover:<state>] [--model M] [--keep]
 
 `restart` stops the session's process and starts it again on the same machine, as the engine does it: what a judge says
@@ -19,29 +19,35 @@ import writers
 
 
 def finished(d):
-    """Every loop said it was done, or nothing has moved for a while."""
+    """Every loop said it is done (with writers at it, the session is never quiet), or it does nothing any more."""
     ms = C.machines()
 
     def ask():
-        for k in ("a", "b"):
-            x = ms[k].local("look", d["session"])
-            if not x["loops"]:
-                continue
-            acts = x["acts"]
-            for h in ("a", "b"):
-                if h != k:
-                    for who, st in ms[h].local("look", d["session"])["acts"].items():
-                        for step, runs in st.items():
-                            acts.setdefault(who, {}).setdefault(step, []).extend(runs)
-            left = [w for w, n in d["acts"].items()
-                    if sum(1 for r in acts.get(w, {}).values() if any(y["ended"] for y in r)) < n]
-            still = max([e for e in (x["loops"][a]["to"] for a in x["loops"]) if e], default=None)
-            quiet = time.time() - judge.epoch(still) if still else 0
-            if not left and quiet > 12 and x["status"] != "busy":
-                return "done"
-            if quiet > 90 and x["status"] != "busy":
-                return "stopped short of: %s" % ", ".join(left)
+        seen = [ms[k].local("look", d["session"]) for k in ("a", "b")]
+        ended = {(w, i) for x in seen for w, st in x["acts"].items() for i, rs in st.items() if any(r["ended"] for r in rs)}
+        left = [w for w, n in d["acts"].items() if any((w, str(i)) not in ended for i in range(1, n + 1))]
+        home = max(seen, key=lambda x: sum(y["rows"] for y in x["loops"].values()))
+        loops = {x["name"]: x for x in home["loops"].values()}
+        open_ = [n for n in ["main", *d["loops"]] if n not in loops or not loops[n]["done"]]
+        if d["scenario"] in ("asks", "dialog") and open_ == ["main"]:
+            open_ = []       # it has no end of its own: its question is answered or not
+        if not left and not open_:
+            return "done"
+        still = max([x["to"] for x in loops.values() if x["to"]], default=None)
+        if still and time.time() - judge.epoch(still) > 100 and home["status"] != "busy":
+            return "at rest with %s not finished" % ", ".join(sorted(set(left + open_)))
         return None
+    return ask
+
+
+def settled(d):
+    """Nothing was written in any of its conversations for a while: what was sent last has been read."""
+    ms = C.machines()
+
+    def ask():
+        seen = [x for x in (ms[k].local("look", d["session"]) for k in ("a", "b")) if x["loops"]]
+        last = max((y["to"] for x in seen for y in x["loops"].values() if y["to"]), default=None)
+        return last and time.time() - judge.epoch(last) > 25
     return ask
 
 
@@ -82,6 +88,10 @@ def main():
     p.add_argument("--to")
     p.add_argument("--do", default="none", choices=("none", "restart", "move"))
     p.add_argument("--writers", action="store_true")
+    p.add_argument("--every", type=float, default=10)
+    p.add_argument("--write-for", type=float, default=60, help="seconds they go on writing afterwards; less than the "
+                                                               "agents' scripts last, since an agent written to after "
+                                                               "its end runs and reports again")
     p.add_argument("--scale", type=float, default=1.0)
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--after", type=float, default=15, help="seconds between the wanted state and what is done")
@@ -97,8 +107,8 @@ def main():
     at = None
     try:
         if a.writers:
-            leaf = [n for n in d["acts"] if n in d["agents"]][:2]
-            writers.start(d["run"], ["a", "b"], ["main"] + leaf, True, 6)
+            leaf = [n for n in d["acts"] if n in d["agents"]][:1]
+            writers.start(d["run"], ["a", "b"], ["main"] + leaf, True, a.every)
         time.sleep(a.after)
         if a.do == "restart":
             at = time.time()
@@ -107,11 +117,18 @@ def main():
         elif a.do == "move":
             to = a.to or ("b" if a.on == "a" else "a")
             at, code = move(d, to, a.limit, a.fault, say)
-        say("then: %s" % (C.until(finished(d), a.wait, 5) or "still at work after %d s" % a.wait))
+            d = subject.load(d["run"])
+            d["moves"] = d.get("moves", 0) + (code == 0)
+            subject.save(d)
+        if a.writers:
+            time.sleep(a.write_for)
     finally:
         if a.writers:
             writers.stop(d["run"])
-            time.sleep(20)     # the last ones on their way
+            d = subject.load(d["run"])
+    say("then: %s" % (C.until(finished(d), a.wait, 5) or "still at work after %d s" % a.wait))
+    if a.writers:
+        C.until(settled(d), 240, 5)     # the last messages on their way
     d.update(at=at)
     subject.save(d)
     out = judge.judge(d, at, cut=[c for c in a.cut.split(",") if c])

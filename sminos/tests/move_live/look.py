@@ -24,10 +24,11 @@ def text_of(block):
     return c if isinstance(c, str) else "\n".join(text_of(b) for b in c or [] if isinstance(b, (dict, str)))
 
 
-def loop(path):
-    """One loop's state from its transcript: rows, model steps, calls with no result, how its last step ended."""
+def loop(path, name="main"):
+    """One loop's state from its transcript: rows, model steps, calls with no result, how its last step ended, and
+    whether it said its script is done."""
     s = {"path": path, "rows": 0, "steps": 0, "open": {}, "last": None, "last_uuid": None, "end": None, "from": None,
-         "to": None, "compactions": 0, "not_run": 0}
+         "to": None, "compactions": 0, "done": False}
     seen = set()
     for row in C.lines(path):
         s["rows"] += 1
@@ -46,6 +47,9 @@ def loop(path):
                 s["steps"] += 1
             s["end"] = m.get("stop_reason") or s["end"]
             for b in content(row):
+                words = b.get("text") if b.get("type") == "text" else json.dumps(b.get("input")) \
+                    if b.get("name") == "SubagentHandback" else ""
+                s["done"] = s["done"] or name + "-finished" in (words or "")
                 if b.get("type") == "tool_use":
                     s["open"][b["id"]] = {"tool": b.get("name"), "input": json.dumps(b.get("input"))[:300], "at": at}
         if kind == "user":
@@ -64,7 +68,7 @@ def loops_of(transcript):
                           recursive=True):
         aid = os.path.basename(side)[len("agent-"):-len(".jsonl")]
         meta = C.read(side[:-len(".jsonl")] + ".meta.json", {})
-        out[aid] = {**loop(side), "name": meta.get("description") or aid, "parent": meta.get("parentAgentId") or "main",
+        out[aid] = {**loop(side, meta.get("description") or aid), "name": meta.get("description") or aid, "parent": meta.get("parentAgentId") or "main",
                     "depth": meta.get("spawnDepth"), "type": meta.get("agentType"), "finished": meta.get("finished"),
                     "tool_use": meta.get("toolUseId"), "cwd": meta.get("worktreePath")}
     return out

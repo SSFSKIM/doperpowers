@@ -7,8 +7,8 @@ knows shows in its own script, since every loop ends with its codeword. `--at` i
 moment a move began (its journal's), for the judges that compare before and after; `--cut` names commands that were
 rightly ended by the limit.
 
-    agents      every loop went on: each logged step ran once, whole, somewhere, in order; each report with its codeword
-                stands once in the conversation of the agent that launched it, and in no other
+    agents      every loop went on: each logged step ran once, whole, somewhere, in order; each said its codeword at its
+                end; each report stands once in the conversation of the agent that launched it, and in no other
     messages    every message is in the conversation of the loop it was sent to, once, and each writer's in order
     copies      no two processes held the session at once, or one of the two did nothing at all (acts, model steps)
     standstill  the longest time in which no loop did anything, and each loop's own
@@ -94,7 +94,7 @@ class Case:
 
     def said_by(self, loop):
         return ["\n".join(b.get("text") or "" for b in look.content(r) if b.get("type") == "text") + "\n" +
-                "\n".join(json.dumps(b.get("input"), ensure_ascii=False) for b in look.content(r)
+                "\n".join("SubagentHandback " + json.dumps(b.get("input"), ensure_ascii=False) for b in look.content(r)
                           if b.get("type") == "tool_use" and b.get("name") == "SubagentHandback")
                 for r in self.rows.get(loop, []) if r.get("type") == "assistant"]
 
@@ -135,10 +135,12 @@ class Case:
                 why.append("%s finished without its codeword" % name)
             if parent is None or not said:
                 continue
+            # An agent written to after its end runs again and reports again, so its reports are counted, not taken for one.
+            made = sum(1 for t in said if "SubagentHandback" in t) or 1
             for other_name, other in self.names.items():
-                n = sum(1 for _, _, t in self.read_by(other) if mark in t and word in t and self.reports(t, name))
-                if other_name == parent and n != 1:
-                    why.append("%s's report reached %s %d times" % (name, parent, n))
+                n = sum(1 for _, _, t in self.read_by(other) if mark in t and self.reports(t, name))
+                if other_name == parent and n != made:
+                    why.append("%s reported %d time(s), and %s read %d" % (name, made, parent, n))
                 if other_name not in (parent, name) and n and not self.above(other_name, parent):
                     why.append("%s's report reached %s, which did not launch it" % (name, other_name))
         return why, facts
@@ -228,7 +230,7 @@ class Case:
         turns = [h for _, h in sorted(hosts)]
         changes = sum(1 for p, q in zip(turns, turns[1:]) if p != q)
         facts["commands changed machine"] = changes
-        if changes > self.d.get("moves", 1):
+        if changes > self.d.get("moves", 0):
             why.append("commands were begun on both machines by turns (%d changes)" % changes)
         if not spans:
             why.append("no sample shows a process of it: was the sampler on?")
@@ -259,7 +261,8 @@ class Case:
             if x is None:
                 continue
             again = sum(1 for r in self.rows[loop] if r.get("type") == "user" for b in look.content(r)
-                        if b.get("type") == "tool_result" and re.search(r"was not run|not been run", look.text_of(b)))
+                        if b.get("type") == "tool_result" and len(look.text_of(b)) < 1500
+                        and re.search(r"was not run|not been run", look.text_of(b)))
             facts[name] = {"steps": x["steps"], "answered not run": again, "compactions": x["compactions"]}
         return [], facts
 
@@ -311,7 +314,8 @@ class Case:
 
     def trees(self):
         ms = C.machines()
-        a, b = ms["a"].local("trees", "snapshot", self.d["run"]), ms["b"].local("trees", "snapshot", self.d["run"])
+        ids = ",".join(self.d.get("agents", {}).values())
+        a, b = (ms[k].local("trees", "snapshot", self.d["run"], ids) for k in "ab")
         if not a or not b:
             return ["no worktree of the run at %s" % " and ".join(n for n, x in (("a", a), ("b", b)) if not x)], {}
         return trees.differences(a, b, (ms["a"].name, ms["b"].name)), {"compared": sorted(set(a) & set(b))}
@@ -371,14 +375,13 @@ def hm(t):
 
 
 ALL = ("agents", "messages", "copies", "standstill", "steps", "cache", "history", "trees", "views", "asks")
-# Which judges a scenario is for, before it is known whether it moved.
-FOR = {"trees": ("trees",), "asks": ("asks",)}
 
 
 def judge(d, at=None, only=None, cut=()):
     case, out = Case(d, at, cut), {}
     todo = only or ["agents", "copies", "standstill", "steps", "views"] + (["messages"] if d.get("writers") else []) \
-        + list(FOR.get(d["scenario"], ())) + (["cache", "history"] if at else [])
+        + (["asks"] if d["scenario"] == "asks" else []) + (["cache"] if at else []) \
+        + (["history"] if d.get("moves") else []) + (["trees"] if d.get("moves") and d["scenario"] == "trees" else [])
     for name in todo:
         why, facts = getattr(case, name)()
         out[name] = {"ok": not why, "why": why, "facts": facts}

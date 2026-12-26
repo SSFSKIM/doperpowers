@@ -1,0 +1,69 @@
+# The live rig for moving a session
+
+Real sessions, real machines, nobody's work: two isolated stacks at the same absolute path on two machines, each with its
+own HOME, engine config, sminos store, plugin tree and `sminos daemon run`, their project logs joined by a relay between
+two endpoint stand-ins (`tests/endpoint_standin.py`), and a third small home as a third machine. It spends model calls
+(Haiku at low effort), so it runs by hand and is in no gate. The spec is
+`docs/doperpowers/specs/2026-12-26-session-move-design.md`; its A1 to A11 are what the scenarios are for.
+
+Everything lies under `~/.local/share/session-move/live/` on each machine (`common.py` has the layout); each root is a
+small disk image, so that a disk can be filled for real. `machines.json` there names the machines; it is this person's
+and stays out of the repository:
+
+```json
+{"a": {"name": "rig-a", "ssh": null, "python": "<3.10+>", "claude": "<engine binary>", "disk_gb": 12, "hosts": {"rig-b": "<how a reaches b by ssh>"}},
+ "b": {"name": "rig-b", "ssh": "<how this machine reaches b>", "python": "…", "claude": "…", "disk_gb": 8, "hosts": {"rig-a": "<how b reaches a>"}},
+ "c": {"name": "rig-c", "ssh": null, "dir": "c", "python": "…", "claude": "…", "disk_gb": 0, "hosts": {}}}
+```
+
+`endpoint` in a machine's entry adds fields to its stand-in (`capabilities`, for one); `env` adds to its environment.
+A session signs in as any session of that machine does: the model route is read from the owner's settings when a process
+starts, and is written nowhere.
+
+## Commands
+
+```
+rig.py up                            both Macs and the third home; `down` ends all of it by pid, `down --wipe` removes it
+rig.py status
+rig.py sync-plugin <commit>          the sminos under test, installed on every machine as a plugin
+rig.py sync-rig                      after a change in this directory
+rig.py cut|restore log [a|b|c …]     the project log between the machines
+rig.py cut|restore ssh               ssh between the machines, for the mover and the sessions; the rig keeps its own
+rig.py disk b 40 | rig.py disk b free
+rig.py sh a '<command>'              in that machine's environment: `sminos list`, `claude agents`, …
+
+run.py <scenario> --on a --do none|restart|move [--to b] [--writers] [--limit 60] [--fault …]    one run, judged
+subject.py start <scenario> --on b ; subject.py look|stop|resume <run>
+writers.py start <run> --from a,b --to main,D --channel ; writers.py stop <run>
+judge.py <run> [--at <epoch>] [--only …]
+```
+
+`ssh rig-b` inside the rig reaches the other machine *in its rig environment* (`shim.py` stands first on PATH), so the
+mover needs no switch to be tested: git, rsync and `ssh` go the way they go for a person.
+
+## Which run shows what
+
+| Spec | Run |
+|---|---|
+| A1 | `run.py mixed --writers --do move`, from a and from b |
+| A2 | `run.py compacted --do move` |
+| A3 | `run.py commands --do move --limit 60 --cut D:1` |
+| A4 | `run.py trees --do move` |
+| A5 | `run.py mixed --writers --do move --scale 2`, `run.py asks --do move` |
+| A6 | `run.py big --do move`; `--scale` below 1 makes it smaller |
+| A7, live part | `--fault cut-ssh`, `cut-log`, `disk`, `kill-mover:<fault point>` with any of them |
+| A8 | `run.py … --keep`, then `sminos move` back by hand, `judge.py <run> --at …` |
+| A9, A10 | `--keep`, then `rig.py sh a 'claude --resume …'`; `judge.py <run> --only views` |
+| A11 | the `cache` judge of any moved run |
+
+`run.py … --do none` is the measure of a session left alone, `--do restart` of one the engine itself stopped and started:
+the judges are content with the first and not with the second, which is how they are known to see anything.
+
+## Limits
+
+- The stand-ins are no hub: they bind no session to a machine and admit everything, so the hub's part of the `moved`
+  contract (X1), MAWS's views and the app are not shown here.
+- One person's machines, one organisation, no guards of other plugins: only sminos is installed.
+- An agent that is written to after its end runs again and reports again, in any session. The writers are therefore
+  stopped before the agents' scripts end (`--write-for`).
+- A model may leave its script. A judge's complaint is read against the conversation before it is believed.
