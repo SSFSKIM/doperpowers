@@ -24,11 +24,13 @@ move is answered from there.
 
 - [x] (2026-12-26) Findings of five investigations gathered (ledger).
 - [x] (2026-12-27) Architectural spec review folded.
-- [ ] M1 MAWS: a session's binding can be transferred (hub, endpoint).
-- [ ] M2 sminos: a session's home, its transfer and its fence.
-- [ ] M3 sminos: cargo and worktrees.
-- [ ] M4 sminos: rest, gate, notice and revival.
-- [ ] M5 sminos: the mover, its journal, preflight and recovery.
+- [x] M1 MAWS: a session's binding can be transferred (hub, endpoint, app): MAWS PRs 1298 and 1299, reviewed, not yet landed.
+- [x] M2 sminos: a session's home, its transfer and its fence.
+- [x] M3 sminos: cargo and worktrees.
+- [x] M4 sminos: rest, gate, notice and revival.
+- [x] M5 sminos: the mover, its journal, preflight and recovery.
+- [x] (2026-12-27) First whole moves committed between the two Macs on the live rig; most of A1 to A8 seen once.
+- [ ] The assembled branch's review at xhigh (65 findings, triaged) mended, the scenarios passed twice on the final code.
 - [ ] Stage 1 proven on disposable sessions, both directions; independent review.
 - [ ] Stage 1 installed on both Macs; the owner's chosen session moved.
 - [ ] Stage 2: Linux.
@@ -326,7 +328,7 @@ ran, and by comparing files; never by asking an agent for its reasoning.
 | A8 | Moved back after new commits and uncommitted work at B; moved a second time before the logs have caught up; a worktree changed at A meanwhile is refused, not overwritten | live |
 | A9 | On A from the stop on, and afterwards: `claude --resume`, `attach`, `respawn`, a message, the agents view and MAWS start nothing; the transcript put back by hand starts a session that says where it lives | live |
 | A10 | `sminos list`, `who`, AgentRegistry from A, B and a third machine, StopThread from A, a spawner's and a channel's view, a scheduled prompt, MAWS's row, transcript and Peers tool are right after the move | live, on a hub with X1 |
-| A11 | The model request after the move reads the cache where both ends use one account; the cost is measured where they don't | live |
+| A11 | The model request after the move continues the last one before it, row for row, and reads the cache where both ends use one account; the cost is measured where they don't (each loop's whole prompt written once) | live |
 | A12 | Stage 2: A1 to A9 with a Linux host at B, then back | container or free host, then the owner's |
 
 Costs a person would feel are part of the result: how long the session stood still, how many extra model steps the move took, what was not carried.
