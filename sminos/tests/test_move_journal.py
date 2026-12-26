@@ -2,6 +2,8 @@
 """The journal of a session's move (sminos_move_journal: D1's tables, the two decisions, the words, what is due) and
 the way between the two ends (sminos_move_link, sminos_move_far) with a shell in ssh's place.
 Run: python3 -B sminos/tests/test_move_journal.py"""
+import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import json
 import os
 import shutil

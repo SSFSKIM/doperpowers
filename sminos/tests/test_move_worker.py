@@ -10,6 +10,8 @@ fail at are run too, and after every one of them the same must be true (`Case.ju
 the session is open where that says and nowhere else, no two were ever open at once, every message was read once and in
 order, nothing is owed or held, and the asker was told once.
 """
+import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import concurrent.futures
 import json
 import multiprocessing

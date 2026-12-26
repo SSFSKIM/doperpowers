@@ -495,7 +495,17 @@ export async function moveAnswer($: EngineInterface, command: Command): Promise<
       void lookAtGate($).catch((error: unknown) => $.ui.log(`move: the agents were not started again: ${errorText(error)}`, { to: 'debug' }))
       return { ok: true, result: { gate: gateView() } }
     case 'move-who': {
-      const [session, info, model, cwd] = await Promise.all([$.session.id(), $.session.info(), $.session.model(), $.session.cwd()])
+      const [session, info, model, cwd, mode] = await Promise.all([
+        $.session.id(),
+        $.session.info(),
+        $.session.model(),
+        $.session.cwd(),
+        // The engine's own word: the bridge knows a mode only once a switch or a prompt reported it, and a gated session has had neither.
+        $.state.get({ plugin: 'engine', key: 'mode' }).then(
+          (read) => (typeof read.value === 'string' ? read.value : undefined),
+          () => undefined,
+        ),
+      ])
       return {
         ok: true,
         result: {
@@ -504,7 +514,7 @@ export async function moveAnswer($: EngineInterface, command: Command): Promise<
           model,
           cwd,
           launch: state.launch ?? null,
-          permissionMode: state.permissionMode?.mode ?? null,
+          permissionMode: mode ?? state.permissionMode?.mode ?? null,
           override: state.override ?? null,
           effort: moving.effort ?? null,
           gate: gateView(),

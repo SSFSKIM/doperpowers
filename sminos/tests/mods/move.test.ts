@@ -173,7 +173,7 @@ const open = async (h: ReturnType<typeof moveHarness>) => {
 
 describe('behind the gate', () => {
   test('nothing goes, and the engine starts nobody again, until it is opened; it says so', async () => {
-    const h = moveHarness({ files: gated() })
+    const h = moveHarness({ files: gated(), state: new Map([['mode', 'auto']]) })
     await h.start()
     expect((await h.submit('hello', 'remote')).drop).toContain('held until the move is decided')
     await h.turn(undefined, 'from the engine')
@@ -184,7 +184,7 @@ describe('behind the gate', () => {
     expect(h.requests).toEqual([])
     moving.effort = 'low'
     const who = await h.op('move-who')
-    expect(who.result).toMatchObject({ session: SID, effort: 'low', gate: { kind: 'gated', phase: 'closed', op: OP, isHolding: true }, held: ['main'] })
+    expect(who.result).toMatchObject({ session: SID, effort: 'low', permissionMode: 'auto', gate: { kind: 'gated', phase: 'closed', op: OP, isHolding: true }, held: ['main'] })
   })
 
   test('opened: from the top down each by its parent, stand-ins next, the waiting put back to waiting, then those that worked, main last', async () => {
