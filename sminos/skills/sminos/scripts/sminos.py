@@ -19725,7 +19725,8 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
             launch_cwd, short, banner, untrusted = trusted_launch(argv, launch_cwd, settings, project,
                                                                   scratch=placed_in is not None)
         if not short:
-            records.drop_pending(launch_id)
+            if not (isinstance(banner, LaunchOutput) and banner.unanswered()):
+                records.drop_pending(launch_id)   # else a session may be starting, whose claim it still is (sweep_pending)
             if isinstance(banner, NoLaunchDir):
                 die(banner, EXIT_USAGE)
             why = banner.unanswered() if asked is not None and isinstance(banner, LaunchOutput) else ""

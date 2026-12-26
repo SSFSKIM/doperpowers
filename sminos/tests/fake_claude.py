@@ -128,6 +128,7 @@ if "--bg" in args:
     short = new[:8]
     name = args[args.index("-n") + 1]
     row(short, new, name)
-    print("backgrounded · %s · %s" % (short, name))
+    if not os.path.exists(os.path.join(state, "bg-silent")):   # it started one, and names no job
+        print("backgrounded · %s · %s" % (short, name))
     sys.exit(0)
 sys.exit(0)

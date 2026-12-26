@@ -571,6 +571,14 @@ class Spawns(Rig):
         self.assertEqual(self.config.read_bytes(), before)
         self.assertEqual(len(self.launches()), 1)
 
+    def test_a_launch_that_names_no_job_leaves_its_session_its_claim_and_its_trust(self):
+        new = self.checkout("alpha-new")
+        (self.state / "bg-silent").touch()
+        self.assertEqual(self.spawn(new).returncode, 1)
+        self.assertTrue(self.projects()[str(new)][KEY])
+        pending = Path(sminos.records_module().pending_path("0" * 32)).parent
+        self.assertEqual(len(list(pending.glob("*.json"))), 1)
+
     def test_a_launch_stopped_at_its_bound_is_no_refusal(self):
         said = sminos.LaunchOutput("Command '['claude', '--bg', 'why Workspace not trusted?']' timed out", timeout=300)
         self.assertFalse(sminos.refused_untrusted(said))
