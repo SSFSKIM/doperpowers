@@ -1,0 +1,194 @@
+"""The pool's commands (`devcloud run`, `ps`, …): their arguments and their endings."""
+
+import os
+import sys
+
+from .common import LEFT, NO_STATUS, REFUSED, UNREACHABLE, ClientError, Left, project_of
+
+HOST_MARKER = "/etc/devcloud/boot.env"
+VERBS = ("run", "ps", "logs", "get", "cancel", "top", "machines", "ssh", "first", "add", "pool")
+EXITS = f"""Exit: the job's own status, and of the tool's own
+  {REFUSED}  refused: nothing was submitted or changed
+  {UNREACHABLE}  the coordinator did not answer
+  {NO_STATUS}  the job ended without a status of its command: cancelled, lost, or over its memory or time
+  {LEFT}  stopped watching (Ctrl-C, SIGTERM); the job goes on"""
+RUN = """The job gets this worktree as it is now: tracked and untracked files, not ignored ones. Later edits don't
+reach it, and it goes on when this machine sleeps. Its output comes to stdout, what the tool says to stderr.
+
+  devcloud run --cores 8 --gb 16 -- 'cmake --build --preset release && ctest --preset release'
+  devcloud run --cores 16 --out build/bin --detach -- 'make -j16'        # prints 412
+  devcloud run --gpu --after 412:build/bin -- build/bin/render scene     # those very files, on any machine
+  devcloud run --in 412 -- 'ctest --rerun-failed'                        # in 412's tree, on its machine
+
+Without --cores, --gb or --gpu-gb a job gets what the same --name or command used before.
+"""
+
+
+def figure(text):
+    value = float(text)
+    return int(value) if value == int(value) else value
+
+
+def parser():
+    import argparse
+
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            raise ClientError(REFUSED, f"{message}. See: {self.prog} --help")
+
+    top = Parser(prog="devcloud", description="Jobs on the pool's machines.", epilog=EXITS,
+                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = top.add_subparsers(dest="verb", required=True, parser_class=Parser)
+
+    def verb(name, about, **more):
+        return sub.add_parser(name, help=about, description=about, **more)
+
+    def shows(p):
+        p.add_argument("--json", action="store_true", help="the coordinator's answer as one line of JSON")
+
+    p = verb("run", "run a command on the machine where it ends soonest", usage="devcloud run [options] -- <command>",
+             epilog=f"{RUN}\n{EXITS}", formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--cores", type=figure, metavar="N")
+    p.add_argument("--gb", type=figure, metavar="N", help="memory it may take; more ends it")
+    p.add_argument("--gpu", action="store_true")
+    p.add_argument("--gpu-gb", type=figure, metavar="N")
+    p.add_argument("--alone", action="store_true", help="nothing else on its machine, for timings")
+    p.add_argument("--risky", action="store_true", help="alone on its GPU: for a program not yet seen to run clean")
+    p.add_argument("--on", metavar="MACHINE|KIND")
+    p.add_argument("--after", action="append", default=[], metavar="JOB[:PATH]",
+                   help="once that job succeeded, with that output of it at the same path")
+    p.add_argument("--in", dest="within", type=int, metavar="JOB",
+                   help="in the tree that job left, as it left it; this worktree is not sent")
+    p.add_argument("--limit", metavar="DURATION", help="the longest it may run: 20m, 2h")
+    p.add_argument("--out", action="append", default=[], metavar="PATH",
+                   help="keep this file or directory, named from the checkout's root")
+    p.add_argument("--name", metavar="TEXT", help="what the same work is called next time")
+    p.add_argument("--background", action="store_true", help="give way to what someone waits for")
+    p.add_argument("--detach", action="store_true", help="print the job's number and return")
+    p.add_argument("--once", action="store_true", help="never run it a second time by itself")
+    p.add_argument("--env", action="append", default=[], metavar="NAME[=VALUE]")
+    p.add_argument("--project", metavar="OWNER/REPO", help="where origin doesn't say it")
+    p.add_argument("--key", metavar="HEX", help="ask again for a submission that got no answer")
+    shows(p)
+
+    p = verb("ps", "this project's jobs, or one job and why it waits")
+    p.add_argument("job", nargs="*", type=int)
+    p.add_argument("--all", action="store_true", help="every project's")
+    p.add_argument("--project", metavar="OWNER/REPO")
+    p.add_argument("--state", choices=("queued", "granted", "running", "finished", "cancelled", "lost"))
+    p.add_argument("--limit", type=int, default=20)
+    shows(p)
+    p = verb("logs", "a job's output so far, or with -f to its end")
+    p.add_argument("job", type=int)
+    p.add_argument("-f", "--follow", action="store_true", help="stay to the end and exit with the job's status")
+    p.add_argument("--from", dest="start", type=int, default=0, metavar="BYTE")
+    p.add_argument("--tail", type=int, metavar="LINES")
+    p = verb("get", "a file or directory a job made", usage="devcloud get <job>[:<path>] [--to PATH] [--force]")
+    p.add_argument("what", metavar="job[:path]")
+    p.add_argument("--to", metavar="PATH", help="else its own name here, or job-<n>/ for all of a job's outputs")
+    p.add_argument("--force", action="store_true", help="overwrite what is there")
+    shows(p)
+    p = verb("cancel", "end jobs, or take them out of the queue")
+    p.add_argument("job", nargs="+", type=int)
+    shows(p)
+    p = verb("top", "every machine with its load and jobs, and what waits for what")
+    shows(p)
+    p = verb("machines", "the machines, or a change to one")
+    p.add_argument("name", nargs="?")
+    p.add_argument("--state", choices=("open", "draining", "out"), help="draining: finish what runs, take nothing new")
+    p.add_argument("--projects", metavar="OWNER/REPO,…|all")
+    p.add_argument("--may", metavar="start,stop,delete|nothing", help="what the pool may do with the machine itself")
+    shows(p)
+    p = verb("ssh", "a shell or a command on a machine by hand", usage="devcloud ssh <machine> [-- <command>]")
+    p.add_argument("machine")
+    p = verb("first", "put this project's jobs ahead for a while", usage="devcloud first <duration> --why <text>")
+    p.add_argument("duration")
+    p.add_argument("--why", required=True)
+    p.add_argument("--project", metavar="OWNER/REPO")
+    shows(p)
+    p = verb("add", "put the runner on a Linux machine, or bring it up to date")
+    p.add_argument("target", metavar="ssh-target")
+    p.add_argument("--name", required=True)
+    p.add_argument("--projects", metavar="OWNER/REPO,…|all", help="whose jobs may go there; needed the first time")
+    p.add_argument("--may", metavar="start,stop,delete|nothing")
+    p.add_argument("--owner", metavar="TEXT")
+    p.add_argument("--renew", action="store_true", help="give it a new token")
+    p.add_argument("--wait", type=int, default=60, help="seconds to wait for its first report")
+    p = verb("pool", "set up the coordinator, and this Mac to use it")
+    p.add_argument("action", choices=("coordinator",))
+    p.add_argument("target", metavar="ssh-target")
+    p.add_argument("--listen", metavar="ADDRESS:PORT", help="else its tailnet address, port 8733")
+    return top
+
+
+def here(given):
+    """The project of the worktree the command runs in, or None."""
+    if given:
+        return given
+    import subprocess
+    done = subprocess.run(["git", "config", "--get", "remote.origin.url"], capture_output=True, text=True)
+    return project_of(done.stdout)
+
+
+def dispatch(argv):
+    # What follows -- is the command's, whatever it looks like.
+    cut = argv.index("--") if "--" in argv else len(argv)
+    argv, command = argv[:cut], argv[cut + 1:]
+    args = parser().parse_args(argv)
+    if command and args.verb not in ("run", "ssh"):
+        raise ClientError(REFUSED, f"devcloud {args.verb} takes no command after --")
+    if args.verb == "run":
+        from .run import run
+        return run(args, command)
+    if args.verb == "pool":
+        from .install import coordinator
+        return coordinator(args)
+    from .common import settings
+    from .link import Link
+    with Link(*settings()) as link:
+        return serve(link, args, command)
+
+
+def serve(link, args, command):
+    if args.verb == "add":
+        from .install import add
+        return add(link, args)
+    if args.verb == "ssh":
+        from .install import shell
+        return shell(link, args.machine, command)
+    if args.verb == "get":
+        from .outputs import get
+        return get(link, args)
+    from . import show
+    if args.verb == "ps":
+        return show.jobs(link, args, None if args.all or args.job else here(args.project))
+    if args.verb == "first":
+        project = here(args.project)
+        if not project:
+            raise ClientError(REFUSED, "no project here to put first. Name it: --project owner/repo")
+        return show.first(link, args, project)
+    if args.verb == "logs" and args.follow:
+        from .run import interruptible
+        interruptible()
+    return {"logs": show.logs, "cancel": show.cancel, "top": show.top, "machines": show.machines}[args.verb](link, args)
+
+
+def main(argv, host_marker=HOST_MARKER):
+    verb = f"devcloud {argv[0]}" if argv else "devcloud"
+    if os.path.exists(host_marker):
+        print(f"{verb}: the pool's commands are not on a devcloud host yet; run it here, or from a Mac", file=sys.stderr)
+        return REFUSED
+    try:
+        code = dispatch(argv) or 0
+        sys.stdout.flush()
+        return code
+    except ClientError as error:
+        print(f"{verb}: {error}", file=sys.stderr)
+        return error.code
+    except Left:
+        return LEFT
+    except KeyboardInterrupt:
+        return 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        return 0

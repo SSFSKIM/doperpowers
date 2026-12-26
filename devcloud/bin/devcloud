@@ -6,7 +6,14 @@
 # Builtins only until Python is found.
 here="$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)" || exit 1
 for py in python3.14 python3.13 python3.12 python3.11 python3; do
-  if command -v "$py" >/dev/null 2>&1 && "$py" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+  # A name that says its version needs no try, which costs one more start of Python; python3 does, and
+  # so does a version manager's shim, which answers to names it has nothing for.
+  found="$(type -P "$py")" || continue
+  case $py:$found in
+    python3:* | *shims/*) ;;
+    *) DEVCLOUD_BIN="$here/devcloud" exec "$found" "$here/../boot/devcloud" "$@" ;;
+  esac
+  if "$py" -ISc 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
     DEVCLOUD_BIN="$here/devcloud" exec "$py" "$here/../boot/devcloud" "$@"
   fi
 done

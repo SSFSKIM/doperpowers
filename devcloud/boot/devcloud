@@ -1,5 +1,10 @@
 #!/usr/bin/python3 -P
-"""devcloud: a host's status, its jobs, and its lifecycle.
+"""devcloud: jobs on the pool's machines, from a Mac; and a host's status, its jobs, and its lifecycle.
+
+  devcloud run [--cores N --gb N --gpu ...] -- <command>
+                             run a command on the pool, from this worktree as it is
+                             (devcloud run --help); ps, logs, get, cancel, top,
+                             machines, ssh, first, add, pool
 
   devcloud status            one line per boot step: name, state, when, detail;
                              a deferred provisioning and a departure, when there is
@@ -53,6 +58,14 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
+if sys.argv[1:2] and sys.argv[1] in ("run", "ps", "logs", "get", "cancel", "top", "machines", "ssh", "first", "add", "pool"):
+    # The pool's client (pool/client/cli.py), as the caller. A host has boot/ alone.
+    if not os.path.isdir(os.path.join(os.path.dirname(HERE), "pool")):
+        print(f"devcloud {sys.argv[1]}: the pool's commands are not on a devcloud host yet; run it from a Mac", file=sys.stderr)
+        sys.exit(240)
+    sys.path.insert(0, os.path.dirname(HERE))
+    from pool.client import cli
+    sys.exit(cli.main(sys.argv[1:]))
 if sys.argv[1:2] == ["vm"]:
     # The VM driver (its spec's §8.4), on a Mac. It keeps the caller's PATH:
     # hcloud and gcloud live under Homebrew and the user's SDK there, and a
