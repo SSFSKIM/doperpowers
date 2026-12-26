@@ -110,7 +110,8 @@ class Case:
                 if not r:
                     never.append(i)
                 elif len(r) > 1:
-                    why.append("%s ran %d times (%s)" % (key, len(r), ", ".join(x["host"] for x in r)))
+                    why.append("%s ran %d times (%s)" % (key, len(r), ", ".join(x["host"] + ("" if x["ended"] else ", cut")
+                                                                              for x in sorted(r, key=lambda x: x["begun"]))))
                 elif not r[0]["ended"] and key not in self.cut:
                     why.append("%s was cut on %s" % (key, r[0]["host"]))
                 else:
@@ -335,15 +336,23 @@ class Case:
 
     def asks(self):
         why, facts = [], {}
-        said = [t for t in self.said_by("main") if "answered" in t]
-        facts["answers"] = len(said)
-        if len(said) != 1:
-            why.append("main said %d times that it was answered" % len(said))
+        picked = self.d["words"]["D"]
+        got = [t for _, _, t in self.read_by("main") if "Which fruit?" in t and picked in t and "tool_use" not in t
+               and "scripted exercise" not in t]
+        facts["the answer read"] = len(got)
+        if len(got) != 1:
+            why.append("main read the answer to its question %d times" % len(got))
+        task = {n: sum(1 for _, _, t in self.read_by(x) if "Rig task" in t and "Seen by the person." in t)
+                for n, x in self.names.items()}
+        facts["the task's answer read by"] = {n: c for n, c in task.items() if c}
+        if sum(task.values()) != 1:
+            why.append("what became of the task was read %d times" % sum(task.values()))
         fired = sorted((r["begun"], r["host"]) for r in sum(self.acts.get("cron", {}).values(), []))
         facts["scheduled prompt"] = ["%s on %s" % (hm(t), h) for t, h in fired]
-        for (t, _), (u, _) in zip(fired, fired[1:]):
-            if u - t < 100:
-                why.append("the scheduled prompt fired twice within %.0f s" % (u - t))
+        if any(u - t < 100 for (t, _), (u, _) in zip(fired, fired[1:])):
+            why.append("the scheduled prompt fired twice in a slot")
+        if fired and max(y - x for (x, _), (y, _) in zip(fired, fired[1:] + [(time.time(), "")])) > 400:
+            why.append("the scheduled prompt missed a slot")
         return why, facts
 
 

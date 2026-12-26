@@ -123,6 +123,8 @@ def init():
             "SubagentHandback", "MessageAgent", "ToolSearch", "CronCreate", "CronList", "CronDelete", "Skill",
             "mcp__sminos__AskUserQuestion"]}})
     C.write(os.path.join(cfg, "settings.json"), settings)
+    # for a scenario that wants the engine's own dialog: a settings file its launch names, which a move has to bring
+    C.write(os.path.join(ROOT, "h", "no-sheet.json"), {"env": {"SMINOS_QUESTION_SHEET": "0"}})
     ident = {"org": C.ORG, "hub": "http://127.0.0.1:9", "name": me["name"], "former": {}, "ref": "ref-%s" % me["name"],
              "enrolled": "2026-11-05T00:00:00.000Z", "cutover": "2026-11-05T00:00:01.000Z", "build": "b"}
     C.write(os.path.join(ROOT, "s", "daemon", "identity.json"), ident)
@@ -163,13 +165,15 @@ def start():
             raise RuntimeError("the endpoint stand-in did not come up")
     if not C.running(ROOT, "daemon"):
         C.spawn(ROOT, "daemon", [os.path.join(ROOT, "bin", "sminos"), "daemon", "run", "--interval", "1"], env)
+    if not C.running(ROOT, "surface"):
+        C.spawn(ROOT, "surface", [py, "-B", os.path.join(SMINOS, "tests", "sheet_surface.py")], env)
     sampler()
     return status()
 
 
 def status():
     out = {"machine": C.me(ROOT).get("name"), **free(), "cut_ssh": os.path.exists(os.path.join(ROOT, "cut-ssh"))}
-    for name in ("endpoint", "daemon", "sampler"):
+    for name in ("endpoint", "daemon", "surface", "sampler"):
         out[name] = C.running(ROOT, name)
     out["sessions"] = [{k: r.get(k) for k in ("sessionId", "pid", "name", "kind", "status")}
                        for r, alive in C.sessions(ROOT) if alive]

@@ -164,7 +164,7 @@ def s_trees(w, S):
 def s_asks(w, S):
     """A5's questions: one on the sheet, a task a nested agent assigned, a scheduled prompt; main then waits."""
     b = ("You are B. Your codeword is %s. %sRun this command, once: printf 'Say yes when you have seen this.' | sminos "
-         "task assign needed 'Rig task %s' -. Then run %s. Then end with the report: B-finished, your codeword, and the "
+         "task assign --class needed --title 'Rig task %s' --body-file -. Then run %s. Then end with the report: B-finished, your codeword, and the "
          "task's number." % (w["B"], HEAD, w["B"], steps("B", max(4, int(20 * S)), 10)))
     a = launcher("A", w["A"], "B", b)
     return {"prompt": HEAD + "You are the main agent. Your codeword is %s: say it in your first message. Make these "
@@ -183,7 +183,7 @@ def s_dialog(w, S):
                              "tool AskUserQuestion (or mcp__sminos__AskUserQuestion if that is the one you have) to ask "
                              "\"Which fruit?\" with the options \"%s\" and \"%s\", and wait for the answer. Then reply: "
                              "answered, and the fruit." % (w["main"], w["D"], w["E"]),
-            "env": {"SMINOS_QUESTION_SHEET": "0"},
+            "settings": "h/no-sheet.json",
             "ready": lambda x: bool(x["loops"]) and any("AskUserQuestion" in (c["tool"] or "")
                                                         for c in x["loops"]["main"]["open"].values()),
             "loops": {}, "acts": {}}

@@ -9,6 +9,7 @@ its journals from both ends go to live/out/<run>/. Exit 0 when every judge is co
 import argparse
 import os
 import sys
+import threading
 import time
 
 import common as C
@@ -89,6 +90,7 @@ def main():
     p.add_argument("--do", default="none", choices=("none", "restart", "move"))
     p.add_argument("--writers", action="store_true")
     p.add_argument("--every", type=float, default=10)
+    p.add_argument("--answer", default="after", choices=("during", "after"), help="an `asks` subject: when the person does")
     p.add_argument("--write-for", type=float, default=60, help="seconds they go on writing afterwards; less than the "
                                                                "agents' scripts last, since an agent written to after "
                                                                "its end runs and reports again")
@@ -110,6 +112,10 @@ def main():
             leaf = [n for n in d["acts"] if n in d["agents"]][:1]
             writers.start(d["run"], ["a", "b"], ["main"] + leaf, True, a.every)
         time.sleep(a.after)
+        early = None
+        if a.scenario == "asks" and a.answer == "during":
+            early = threading.Timer(4, lambda: say("the person, meanwhile: %s" % subject.respond(d, say)))
+            early.start()
         if a.do == "restart":
             at = time.time()
             say("stop: %s" % subject.stop(d))
@@ -120,6 +126,10 @@ def main():
             d = subject.load(d["run"])
             d["moves"] = d.get("moves", 0) + (code == 0)
             subject.save(d)
+        if early:
+            early.join()
+        elif a.scenario == "asks":
+            say("the person: %s" % subject.respond(d, say))
         if a.writers:
             time.sleep(a.write_for)
     finally:
