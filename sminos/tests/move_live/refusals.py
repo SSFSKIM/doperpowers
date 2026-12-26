@@ -6,6 +6,7 @@ worktree it left is changed at the first machine, and the way back is refused an
 import argparse
 import json
 import os
+import shlex
 import sys
 import time
 
@@ -36,12 +37,14 @@ def main():
     d["home"] = a.on
     app, one = os.path.join(ms[a.on].root, "w", "app"), d["cwd"]
     branch = "rig/%s-one" % d["run"]
+    q_app, q_one = shlex.quote(app), shlex.quote(one)
     try:
         there = lambda: ms[a.to].sh("cd %s && git for-each-ref; git worktree list; git status --porcelain; "  # noqa: E731
-                                    "ls -laR .claude/worktrees/%s 2>/dev/null; true" % (app, d["run"]))
+                                    "ls -laR .claude/worktrees/%s 2>/dev/null; true" % (q_app, d["run"]))
         for name, make, unmake in (
-                (branch, "cd %s && git branch %s $(git commit-tree origin/main^{tree} -p origin/main -m other)" % (app, branch), "git -C %s branch -D %s" % (app, branch)),
-                (one, "mkdir -p %s && echo mine > %s/mine.txt" % (one, one), "rm -rf %s" % os.path.dirname(one))):
+                (branch, "cd %s && git branch %s $(git commit-tree origin/main^{tree} -p origin/main -m other)" % (q_app, branch),
+                 "git -C %s branch -D %s" % (q_app, branch)),
+                (one, "mkdir -p %s && echo mine > %s/mine.txt" % (q_one, q_one), "rm -rf %s" % shlex.quote(os.path.dirname(one)))):
             ms[a.to].sh(make)
             before = there()
             code, why = check(ms, a.on, a.to, d["session"])
@@ -51,10 +54,10 @@ def main():
         _, code = R.move(d, a.to, 0, None, say)
         must(code == 0, "with both gone it moves")
         if code == 0:
-            ms[a.on].sh("echo 'somebody worked here' >> %s/src/part09.txt" % one)
+            ms[a.on].sh("echo 'somebody worked here' >> %s/src/part09.txt" % q_one)
             code, why = check(ms, a.to, a.on, d["session"])
             must(code == 1 and any("part09.txt" in w for w in why), "the way back is refused: %s" % why)
-            must("somebody worked here" in ms[a.on].sh("tail -1 %s/src/part09.txt" % one), "and the file stands")
+            must("somebody worked here" in ms[a.on].sh("tail -1 %s/src/part09.txt" % q_one), "and the file stands")
     finally:
         for k in ("a", "b"):
             if ms[k].local("look", d["session"])["pid"]:

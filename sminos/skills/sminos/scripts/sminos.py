@@ -18239,14 +18239,19 @@ def subagent_reply_line(session, project="", agent=""):
 REPLY_CLI = threading.local()
 
 
+def envelope_name(sender):
+    """The sender's name as the envelope carries it, and as the engine's drop notice names it (cut to 20)."""
+    name = "".join(ch for ch in re.sub(r'["<>]', "", sender) if unicodedata.category(ch) not in NAME_DROP)
+    return name.strip()[:64].strip()  # the engine keeps 64 code points, trimmed
+
+
 def peer_envelope(text, sender="", reply_to="", project="", reply_agent=""):
     """The text wrapped as the engine's own SendMessage wraps a peer message
     (2.1.300 SPEC §38.23.1): `<cross-session-message from-name="…">`, the
     body, the closing tag. Preserves MAWS's single-line SMINOS_REPLY_LINE."""
     if reply_to:
         text = "%s\n%s" % (text, reply_line(reply_to, project, reply_agent))
-    name = "".join(ch for ch in re.sub(r'["<>]', "", sender) if unicodedata.category(ch) not in NAME_DROP)
-    name = name.strip()[:64].strip()  # the engine keeps 64 code points, trimmed
+    name = envelope_name(sender)
     body = CLOSING_TAG_RE.sub("<\\\\", text)
     return "<%s%s>\n%s\n</%s>" % (PEER_TAG, ' from-name="%s"' % name if name else "", body, PEER_TAG)
 
@@ -25292,8 +25297,12 @@ def guide_text(session, launch, source="", title="", tools=False):
         # When it fits is SPAWN_THREAD_USE too (hooks/mods/tools-schema.tsx), which most sessions are not shown.
         "  SpawnThread     (deferred) spawns a persistent agent thread on the machine of your choice (optional name,"
         " host, cwd, channel, model, effort). For an independent task that needs no report back to you, only"
-        " occasional coordination; or work that should go on after your task ends, run on another enrolled machine,"
-        " or carry on directly with your human partner.",
+        " occasional coordination; work that should go on after your task ends, run on another enrolled machine,"
+        " or carry on directly with your human partner; or long-horizon work that outgrows what one agent and its"
+        " subagents can manage — organize a team (in a sminos channel when spanning projects or scoping a roster)"
+        " and coordinate with peers each owning"
+        " long-term responsibilities for their subsystems, briefed with clear ownership and the root objective."
+        " Use subagents instead for bounded tasks with clear boundaries and contracts.",
         "  AgentRegistry   (replaces ListAgents) lists threads, subagents, channels, or inspects"
         " `@<tag>`/`self` with copyable @ addresses.",
         "  ListEnv         (deferred) lists spawnable machines and environments.",

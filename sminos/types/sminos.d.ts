@@ -249,8 +249,13 @@ export type MoveKept = { op: string; to: string; leaseMs: number; limitAt: numbe
  * hearing a call another hook of its plugin makes. Never stored, and answered
  * to sminos alone: another plugin's read gets the host's nothing.
  */
+/**
+ * `writtenSinceStop` (hooks/mods/stopped.tsx): whether the person has written
+ * since they last stopped the session; absent, or null after the process took up
+ * another conversation, while neither was seen. Kept for a module reload. Only sminos writes or reads it.
+ */
 declare module 'claude-code' {
   interface PluginState {
-    sminos: { move: MoveKept | null; moveLive: string; ask: AskSnapshot; btw: string[]; bridgeAsk: BridgeAskKept; media: MediaSnapshot; lane: LaneVerdictKept; launch: LaunchKept; mode: ModeKept; holder: HolderKept; bridgeSeat: Tier; sheet: SheetKept }
+    sminos: { move: MoveKept | null; moveLive: string; ask: AskSnapshot; btw: string[]; bridgeAsk: BridgeAskKept; media: MediaSnapshot; lane: LaneVerdictKept; launch: LaunchKept; mode: ModeKept; holder: HolderKept; bridgeSeat: Tier; sheet: SheetKept; writtenSinceStop: boolean | null }
   }
 }

@@ -98,7 +98,7 @@ def up(ms, commit="HEAD"):
                 boot = "import sys,types\nm=types.ModuleType('common');m.__file__='%s/common.py'\nsys.modules['common']=m\n" \
                        "exec(compile(%r,'common','exec'),m.__dict__)\n%s" % (m.root, g.read(), f.read())
             m.sh("RIG_ROOT=%s RIG_LIVE=%s %s -B - disk %s" % (shlex.quote(m.root), shlex.quote(m.live),
-                                                             shlex.quote(m.python), gb), stdin=boot)
+                                                             shlex.quote(m.python), int(gb)), stdin=boot)
         put_rig(m)
         said = m.local("init")
         if not os.environ.get("RIG_KEEP_PLUGIN") or m.sh("test -d %s/tree && echo yes || true" % shlex.quote(m.root)).strip() != "yes":

@@ -16,10 +16,13 @@ message to an agent with no link fails: no transcript found.
 
 A process restarted under the same id (`claude respawn`, a resume) leaves the
 transcripts where they are, so a message alone brings a subagent back. The
-engine starts those of the main loop again, or reports them, and says nothing
-of one whose parent had ended its turn to wait for it (measured on 2.1.358,
-`claude respawn`). So after a restart the notice names those alone: at work,
-under a parent that was not, or under one so named (`cut_off`).
+engine starts those of the main loop again, or reports them, going by the
+launches in the conversation it loads: it says nothing of one launched before
+the last compaction (`Before.in_sight`), whether or not it was sent a message
+or brought back since, and nothing of one whose parent had ended its turn to
+wait for it (measured on 2.1.358, `claude respawn`). So after a restart the
+notice names those alone: at work, and out of the engine's sight, under a
+parent that was not at work, or under one so named (`cut_off`).
 
 What a subagent at work is, read as of the move (`at_work`): its meta is not
 `finished` (the engine writes that at each turn's end, a turn that waits on
@@ -64,6 +67,10 @@ RECENT = 86400           # the transcripts it looks in were written this lately
 SETTLE_SECONDS = 4       # how long the notice waits for a link the engine may still be making
 ENDED_PROCESS = b'{"type":"cost-state"'   # a row the engine writes as a process leaves the session, no time on it
 SESSION_START = b'"hookEvent":"SessionStart"'
+COMPACTED = re.compile(rb'"subtype":"compact_boundary"')
+TOOL_USE = b'"type":"tool_use"'
+ROW_ID = re.compile(rb'"uuid":"([^"]+)"')
+EVERY = object()         # a conversation no compaction cut: each launch is in it
 
 
 def _folder(transcript):
@@ -173,12 +180,51 @@ class Before:
 
     def __init__(self, transcript, moved, offset):
         self.transcript, self.moved, self.offset = transcript, moved, offset
-        self._stops, self._processes = {}, None
+        self._stops, self._processes, self._calls = {}, None, None
 
     def stopped(self, loop, agent, since):
         """Whether the loop whose transcript is `loop` stopped the subagent (TaskStop) after `since`."""
         stops = self._stops.setdefault(loop, A.LoopStops(loop)).reach(since).stops
         return any(at is not None and since <= at <= self.moved for at in stops.get(agent, ()))
+
+    def in_sight(self, meta):
+        """Whether the engine, as it loads the conversation, finds the main loop's launch of the subagent there: after
+        the last compaction, or among the rows that one kept. One whose launch is not known counts as found."""
+        call = meta.get("toolUseId")
+        if not isinstance(call, str) or not call:
+            return True
+        if self._calls is None:
+            self._calls = self._loaded_calls()
+        return self._calls is EVERY or call in self._calls
+
+    def _loaded_calls(self):
+        """The main loop's calls in the conversation as the engine loads it; EVERY where no compaction cut it."""
+        mm = A._open_map(self.transcript)
+        if mm is None:
+            return EVERY
+        with contextlib.closing(mm):
+            for m in reversed(list(COMPACTED.finditer(mm, 0, self.offset))):
+                end, after = mm.rfind(b"\n", 0, m.start()) + 1, mm.find(b"\n", m.end())
+                boundary = A._row(mm, (end, after if after > 0 else len(mm))) or {}
+                if boundary.get("subtype") == "compact_boundary":
+                    break
+            else:
+                return EVERY
+            spans = A._lines_holding(mm, TOOL_USE, m.end(), self.offset)
+            kept = {u.encode() for u in _kept(boundary)}
+            while kept and end > 0:   # what it kept stands right before it: back until each is met
+                start = mm.rfind(b"\n", 0, end - 1) + 1
+                met = kept.intersection(m[1] for m in ROW_ID.finditer(mm, start, end))
+                kept -= met
+                spans += [(start, end)] if met else []
+                end = start
+            calls = set()
+            for at in spans:
+                message = (A._row(mm, at) or {}).get("message")
+                blocks = message.get("content") if isinstance(message, dict) else None
+                calls.update(b["id"] for b in (blocks if isinstance(blocks, list) else ())
+                             if isinstance(b, dict) and b.get("type") == "tool_use" and isinstance(b.get("id"), str))
+            return calls
 
     def process_since(self, since, until):
         """Whether another process took the session up between the two times (no further back than SILENT_SECONDS)."""
@@ -235,6 +281,14 @@ def at_work(before, agent, restart=False):
     return meta
 
 
+def _kept(boundary):
+    """The rows a compaction kept beside its summary, by its boundary row."""
+    about = boundary.get("compactMetadata")
+    kept = about.get("preservedMessages") if isinstance(about, dict) else None
+    rows = [kept.get(k) for k in ("allUuids", "uuids")] if isinstance(kept, dict) else []
+    return [u for r in rows if isinstance(r, list) for u in r if isinstance(u, str)]
+
+
 def _parent(meta):
     parent = meta.get("parentAgentId")
     return parent if isinstance(parent, str) and AGENT_ID.fullmatch(parent) else ""
@@ -259,19 +313,20 @@ def cut_off(transcript, since):
     working = {}
 
     def left(agent, seen=()):
-        """Its meta where it was at work and the engine speaks for no loop above it: its parent was not at work, or is
-        itself left."""
+        """Its meta where it was at work and the engine speaks neither for it nor for a loop above it: one of the main
+        loop's out of its sight, or one whose parent was not at work, or is itself left."""
         if agent not in working:
             working[agent] = at_work(before, agent, restart=True)
         meta = working[agent]
         parent = _parent(meta) if meta else ""
-        if not parent or agent in seen:
+        if meta is None or agent in seen:
             return None
+        if not parent:
+            return None if meta.get("parentAgentId") or before.in_sight(meta) else meta
         if parent not in working:
             working[parent] = at_work(before, parent, restart=True)
         return meta if working[parent] is None or left(parent, (*seen, agent)) else None
-    # Only a subagent's own subagents can be left: none other's transcript is opened, but as such a one's parent.
-    lost = [(a, m) for a in _agents(folder) if _parent(_meta(folder, a) or {}) and (m := left(a))]
+    lost = [(a, m) for a in _agents(folder) if (m := left(a))]
     return [(a, m) for a, m in lost if (_last_row(_file(folder, a)) or (0, 0, 0))[2] <= since
             and not _told(transcript, a, since)]
 

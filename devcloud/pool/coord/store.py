@@ -1,0 +1,1031 @@
+"""One writer, including when the administrator runs beside the service.
+
+The two writes outside SQLite are monotone. A commit's objects precede the job; log bytes precede
+acknowledgement. Losing the answer to either write just means that the next call finds it done.
+"""
+
+import dataclasses
+import hmac
+import json
+import math
+import os
+import pathlib
+import re
+import sqlite3
+import tempfile
+import threading
+import time
+import urllib.parse
+from contextlib import closing, contextmanager
+
+from .. import wire
+from .plan import eligible, plan
+from .plan_api import Decision, History, Job, Machine
+from .source import Sources
+
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+PRAGMA synchronous=FULL;
+CREATE TABLE IF NOT EXISTS meta(generation INTEGER, disk_id TEXT, signing_key TEXT, next_id INTEGER, copied REAL);
+CREATE TABLE IF NOT EXISTS tokens(role TEXT, name TEXT, digest TEXT UNIQUE, PRIMARY KEY(role, name));
+CREATE TABLE IF NOT EXISTS machines(
+ name TEXT PRIMARY KEY, config JSON, incarnation TEXT, seq INTEGER, heard REAL, facts JSON, load JSON,
+ workspaces JSON, waiting INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS retired(machine TEXT, incarnation TEXT, PRIMARY KEY(machine, incarnation));
+CREATE TABLE IF NOT EXISTS backups(started INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS pending_admission(machine TEXT PRIMARY KEY, change TEXT);
+CREATE TABLE IF NOT EXISTS jobs(
+ id INTEGER PRIMARY KEY, key TEXT UNIQUE, submission JSON, submitted REAL, state TEXT, attempt INTEGER DEFAULT 0,
+ cancelled INTEGER DEFAULT 0, ended REAL, why TEXT DEFAULT '', reason JSON, estimate JSON,
+ missing INTEGER DEFAULT 0, priority INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS live ON jobs(state, submitted);
+CREATE TABLE IF NOT EXISTS aliases(id INTEGER PRIMARY KEY, job INTEGER);
+CREATE TABLE IF NOT EXISTS before_recovery(job INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS missing_reports(machine TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS attempts(
+ job INTEGER, attempt INTEGER, machine TEXT, incarnation TEXT, generation INTEGER, granted REAL,
+ grant_body JSON, state TEXT, report JSON, use JSON, end JSON, PRIMARY KEY(job, attempt));
+CREATE INDEX IF NOT EXISTS owned ON attempts(machine, state);
+CREATE TABLE IF NOT EXISTS keeps(job INTEGER, path TEXT, until REAL, PRIMARY KEY(job, path));
+CREATE TABLE IF NOT EXISTS projects(project TEXT PRIMARY KEY, pool_toml TEXT);
+CREATE TABLE IF NOT EXISTS first_windows(project TEXT, until REAL, why TEXT, by TEXT);
+CREATE TABLE IF NOT EXISTS use_history(
+ job INTEGER PRIMARY KEY, project TEXT, name TEXT, seconds REAL, machine TEXT, cores REAL, gb REAL, gpu REAL, gpu_gb REAL);
+CREATE TABLE IF NOT EXISTS decisions(made REAL, job INTEGER, decision JSON);
+CREATE TABLE IF NOT EXISTS samples(machine TEXT, minute INTEGER, sample JSON, PRIMARY KEY(machine, minute));
+"""
+
+# The previous refusal belongs to the attempt, not to the queued job.
+_CURRENT = """SELECT j.*, a.machine, a.granted, a.generation, a.grant_body, a.report, a.use, a.end,
+ a.state AS phase, m.heard FROM jobs j LEFT JOIN attempts a ON j.id=a.job AND j.attempt=a.attempt
+ AND j.state!='queued' LEFT JOIN machines m ON m.name=a.machine """
+_LIVE = "j.state IN ('queued','granted','running')"
+_ACTIVE = "j.state IN ('granted','running')"
+
+sqlite3.register_converter("JSON", json.loads)
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def fail(status, code, message, **extra):
+    raise wire.WireError(status, dict(code=code, error=message, **extra))
+
+
+def reason(kind, text, machine=None, holders=()):
+    return dict(kind=kind, text=text, machine=machine, holders=list(holders), until=None)
+
+
+def reachable(heard, now):
+    return heard is not None and now - heard < wire.UNHEARD_S
+
+
+def positive(n):
+    return type(n) in (int, float) and math.isfinite(n) and n > 0
+
+
+def output_path(path):
+    if not isinstance(path, str) or any(p in ("", ".", "..") for p in path.split("/")) or "\0" in path:
+        raise ValueError("expected a relative output path")
+    return path
+
+
+def check_submission(body):
+    """A deferred job must be safe for the planner before it can wait for anything."""
+    if not re.fullmatch("[a-f0-9]{32}", body["key"]) or not body["project"] or not body["command"]:
+        raise ValueError("expected a key, project and command")
+    needs = body["needs"]
+    if not isinstance(needs, dict):
+        raise ValueError("expected resource figures")
+    for field in ("project", "worktree", "command", "name", "on"):
+        if field in ("name", "on") and body.get(field) is None:
+            continue
+        if not isinstance(body[field], str):
+            raise ValueError(f"expected text for {field}")
+    for record, fields in ((body, ("background", "once")), (needs, ("gpu", "alone", "risky"))):
+        for field in fields:
+            if field in record and not isinstance(record[field], bool):
+                raise ValueError(f"expected true or false for {field}")
+    if needs.get("os") is not None and not isinstance(needs["os"], str):
+        raise ValueError("expected an operating system name")
+    if body.get("limit_s") is not None and not positive(body["limit_s"]):
+        raise ValueError("expected positive seconds or null")
+    if not isinstance(body.get("after", []), list) or not isinstance(body.get("out", []), list):
+        raise ValueError("expected a list of dependencies and a list of outputs")
+    for path in body.get("out", []):
+        output_path(path)
+    for dep in body.get("after", []):
+        if type(dep["job"]) is not int:
+            raise ValueError("expected a job number")
+        if dep.get("path") is not None:
+            output_path(dep["path"])
+            if body.get("in") is not None:
+                raise ValueError("cannot copy inputs into a continuation's workspace")
+    if body.get("in") is not None and (type(body["in"]) is not int or body["in"] <= 0):
+        raise ValueError("expected a workspace's job number")
+
+
+def check_report(body):
+    """Bad measurements must not enter a later planning call for the whole pool."""
+    def figures(record, *keys):
+        for key in keys:
+            n = record.get(key)
+            if type(n) not in (int, float) or not math.isfinite(n) or n < 0:
+                raise ValueError(f"bad {key} measurement")
+
+    facts, live = body["facts"], body["now"]
+    figures(facts, "gb", "reserve_gb", "cores")
+    if not facts["cores"] or not facts.get("os") or not isinstance(live.get("open"), bool):
+        raise ValueError("missing machine capabilities")
+    figures(live, "busy_cores", "pool_cores", "free_gb", "disk_free_gb")
+    for key in ("load_cores", "disk_wanted_gb"):
+        if key in live:
+            figures(live, key)
+    if {g["index"] for g in facts["gpus"]} != {g["index"] for g in live["gpus"]}:
+        raise ValueError("missing card measurements")
+    for g in facts["gpus"]:
+        figures(g, "index", "gb")
+    for g in live["gpus"]:
+        figures(g, "index", "use", "used_gb", "pool_gb")
+    for w in body["workspaces"]:
+        if not all(isinstance(w.get(k), str) for k in ("id", "project", "worktree")) or not all(
+                k in w for k in ("job", "attempt", "busy")):
+            raise ValueError("invalid workspace")
+    for a in body["attempts"]:
+        if type(a["job"]) is not int or type(a["attempt"]) is not int:
+            raise ValueError("invalid attempt")
+        if a.get("began") is not None:
+            figures(a, "began")
+        if a.get("workspace") and not isinstance(a["workspace"]["id"], str):
+            raise ValueError("invalid workspace")
+        for key in ("cores", "gb", "gpu", "gpu_gb"):
+            if (a.get("use") or {}).get(key) is not None:
+                figures(a["use"], key)
+
+
+AWAY = ("out", "gone")       # a machine that is taken out for a time, and one that is not there any more
+
+
+class Store:
+    def __init__(self, path, planner=None, clock=time.time):
+        self.planner, self.clock = planner or plan, clock
+        self.changed = threading.Condition()
+        self.copying, self.copies = threading.Lock(), {}
+        self.path = pathlib.Path(path)
+        self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.sources = Sources(self.path)
+        self.logs = self.path / "logs"
+        self.logs.mkdir(exist_ok=True)
+        self.db = sqlite3.connect(self.path / "record.sqlite", detect_types=sqlite3.PARSE_DECLTYPES,
+                                  isolation_level=None, check_same_thread=False, timeout=30)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+        with self._tx():
+            disk = self.path / "disk_id"
+            if not disk.exists():
+                wire.write_durably(disk, wire.token())
+            identity = disk.read_text()
+            if not self._meta():
+                self._run("INSERT INTO meta VALUES(1,?,?,1,?)", identity, wire.token(), self.clock())
+            elif self._meta()["disk_id"] != identity:
+                self._recover(identity)
+
+    def close(self):
+        self.db.close()
+
+    @contextmanager
+    def _tx(self, write=True):
+        with self.changed:
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                yield
+            if write:
+                self.changed.notify_all()
+
+    def _run(self, sql, *args):
+        return self.db.execute(sql, args)
+
+    def _one(self, sql, *args):
+        return self._run(sql, *args).fetchone()
+
+    def _meta(self):
+        return self._one("SELECT * FROM meta")
+
+    def _row(self, job):
+        row = self._one(_CURRENT + "WHERE j.id=coalesce((SELECT job FROM aliases WHERE id=?),?)", job, job)
+        if not row:
+            fail(404, "not-known", f"Job {job} is not known.")
+        return row
+
+    def _machine(self, name):
+        row = self._one("SELECT * FROM machines WHERE name=?", name)
+        if not row:
+            fail(404, "not-known", f"Machine {name} is not known.")
+        return row
+
+    def authenticate(self, token, role):
+        with self._tx(False):
+            row = self._one("SELECT * FROM tokens WHERE digest=?", wire.digest(token))
+            if not row:
+                fail(401, "unauthorized", "A valid token is required.")
+            if row["role"] != role:
+                fail(403, "forbidden", "That token cannot do this.")
+            return row["name"]
+
+    def _runner(self, machine, token):
+        # A token can change while receiving a body or holding a wait open.
+        if token is not None and not self._one(
+                "SELECT 1 FROM tokens WHERE role='runner' AND name=? AND digest=?", machine, wire.digest(token)):
+            fail(401, "unauthorized", "The machine's token was renewed.")
+
+    def _token(self, role, name):
+        token = wire.token()
+        self._run("INSERT OR REPLACE INTO tokens VALUES(?,?,?)", role, name, wire.digest(token))
+        return token
+
+    def token(self, role, name):
+        with self._tx():
+            if role == "runner":
+                self._renew(self._machine(name))
+                self._plan()
+            return self._token(role, name)
+
+    def _admit(self, name):
+        if self._one("SELECT 1 FROM backups"):
+            self._run("INSERT OR REPLACE INTO pending_admission VALUES(?,?)", name, wire.token())
+
+    def _renew(self, m):
+        name = m["name"]
+        busy = self._one(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", name)
+        lost = self._one("SELECT 1 FROM missing_reports WHERE machine=?", name)
+        recent = m["config"]["state"] not in AWAY and reachable(m["heard"], self.clock())
+        if m["waiting"] or (busy and not lost) or recent:
+            fail(409, "machine-in-use", f"{name} is in use. Drain it and take it out before renewing its token.")
+        self._run("UPDATE machines SET heard=NULL,incarnation=NULL,seq=NULL,facts=NULL,load=NULL,workspaces=NULL "
+                  "WHERE name=?", name)
+        self._run("DELETE FROM retired WHERE machine=?", name)
+        self._admit(name)
+
+    def machine(self, fields, name=None):
+        with self._tx():
+            adding = name is None
+            name = name or fields["name"]
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+                raise ValueError("invalid machine name")
+            current = self._one("SELECT * FROM machines WHERE name=?", name)
+            # a machine that comes back to its record, restored at another address, still has the token
+            holds = current and fields.get("holds") and self._one(
+                "SELECT 1 FROM tokens WHERE role='runner' AND name=? AND digest=?", name, fields["holds"])
+            renew = adding and (not current or fields.get("renew") and not holds)
+            if not current and not adding:
+                self._machine(name)
+            if current and renew:
+                self._renew(current)
+            cfg = current["config"].copy() if current else dict(name=name, state="open", projects=[],
+                                                               permissions={}, ssh=None, owner=None, kind=None)
+            for key in ("state", "projects", "permissions", "ssh", "owner", "kind"):
+                if key in fields:
+                    cfg[key] = fields[key]
+            if cfg["state"] not in ("open", "draining", *AWAY):
+                raise ValueError("invalid machine state")
+            if cfg["state"] == "gone" and current and (current["waiting"] or self._one(
+                    _CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", name)):
+                fail(409, "machine-in-use", f"{name} has jobs, or a report of them is due.")
+            if cfg["projects"] != "all" and not isinstance(cfg["projects"], list):
+                raise ValueError("projects must be a list or all")
+            cfg["permissions"] = dict(start=False, stop=False, delete=False) | cfg["permissions"]
+            self._run("INSERT INTO machines(name,config) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET "
+                      "config=excluded.config", name, encode(cfg))
+            if not current or not renew and current["config"]["state"] in AWAY and cfg["state"] not in AWAY:
+                self._admit(name)
+            if (self._waiting() and cfg["state"] not in AWAY and (not current or current["heard"] is None)):
+                self._run("UPDATE machines SET waiting=1 WHERE name=?", name)
+            token = self._token("runner", name) if renew else None
+            self._plan()
+            return {"token": token} if token else cfg
+
+    def project(self, body):
+        """What stands in for `devenv/pool.toml` in this project's checkouts that have none; null: nothing."""
+        with self._tx():
+            if body["pool_toml"] is None:
+                self._run("DELETE FROM projects WHERE project=?", body["project"])
+            elif isinstance(body["pool_toml"], str) and isinstance(body["project"], str):
+                self._run("INSERT OR REPLACE INTO projects VALUES(?,?)", body["project"], body["pool_toml"])
+            else:
+                raise ValueError("expected a project and a text")
+        return {}
+
+    def first(self, body):
+        with self._tx():
+            if not positive(body["seconds"]) or not body["why"].strip():
+                raise ValueError("give the duration and the reason")
+            now = self.clock()
+            old = self._one("SELECT * FROM first_windows WHERE project=? AND until>?", body["project"], now)
+            if old:
+                fail(409, "first", f"{old['by']} has this window until {old['until']}: {old['why']}", **dict(old))
+            args = body["project"], now + body["seconds"], body["why"], body["by"]
+            self._run("INSERT INTO first_windows VALUES(?,?,?,?)", *args)
+            self._plan()
+            return dict(zip(("project", "until", "why", "by"), args))
+
+    def _windows(self, now):
+        return {r["project"]: dict(r) for r in self._run("SELECT * FROM first_windows WHERE until>?", now)}
+
+    def _view(self, row, now, windows):
+        s = row["submission"]
+        job = {k: s.get(k) for k in ("project", "worktree", "commit", "dirty", "name", "command", "by", "asked",
+                                      "needs", "limit_s", "background", "once", "on", "after", "in", "out")}
+        if "asked_in" in s:
+            job["in"] = s["asked_in"]
+        job.update({k: row[k] for k in ("id", "state", "submitted", "attempt", "machine", "granted", "ended",
+                                        "why", "reason", "estimate", "end")})
+        r = row["report"] or {}
+        unknown = row["state"] in ("granted", "running") and not reachable(row["heard"], now)
+        if unknown:
+            job["state"] = "unknown"
+        job.update(first=s["project"] in windows, began=r.get("began"), doing=r.get("doing", ""),
+                   use=row["use"] or {}, workspace=r.get("workspace"), outputs=r.get("outputs", []),
+                   rerun_of_unknown_end=False, unknown=unknown)
+        return job
+
+    def _job(self, job):
+        now = self.clock()
+        return self._view(self._row(job), now, self._windows(now))
+
+    def job(self, job):
+        with self._tx(False):
+            return self._job(job)
+
+    def jobs(self, state=None, project=None, limit=None):
+        with self._tx(False):
+            now = self.clock()
+            windows = self._windows(now)
+            result = []
+            for row in self._run(_CURRENT + "ORDER BY j.submitted DESC, j.id DESC"):
+                if limit is not None and len(result) >= limit:
+                    break
+                job = self._view(row, now, windows)
+                if (not project or job["project"] == project) and (not state or job["state"] == state):
+                    result.append(job)
+            return result
+
+    def _machines(self, now):
+        for m in self._run("SELECT * FROM machines ORDER BY name"):
+            view = dict(m["config"], heard=m["heard"], reachable=reachable(m["heard"], now), facts=m["facts"] or {},
+                        now=m["load"] or {}, running=[], granted=[])
+            for r in self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", m["name"]):
+                view[r["state"]].append(r["id"])
+            yield view
+
+    def machines(self):
+        with self._tx(False):
+            return list(self._machines(self.clock()))
+
+    def _waiting(self):
+        return [r[0] for r in self._run("SELECT name FROM machines WHERE waiting ORDER BY name")]
+
+    def top(self):
+        with self._tx(False):
+            now = self.clock()
+            windows = self._windows(now)
+            waiting = self._waiting()
+            jobs = self._run(_CURRENT + "WHERE " + _LIVE + " ORDER BY j.priority,j.submitted,j.id")
+            recent = self._run(_CURRENT + "WHERE j.ended IS NOT NULL ORDER BY j.ended DESC LIMIT 10")
+            return dict(now=now, generation=self._meta()["generation"], first=list(windows.values()),
+                        recover={"waiting_for": waiting} if waiting else None, copied=self._copied(), machines=list(self._machines(now)),
+                        jobs=[self._view(r, now, windows) for r in jobs],
+                        recent=[self._view(r, now, windows) for r in recent])
+
+    def _copied(self):
+        """When the record was last copied elsewhere, or None."""
+        row = self._one("SELECT started FROM backups")
+        return row["started"] if row and row["started"] > 1 else None
+
+    def _history(self):
+        return [History(**dict(r)) for r in self._run(
+            "SELECT project,name,seconds,machine,cores,gb,gpu,gpu_gb FROM use_history ORDER BY rowid DESC LIMIT 5000")]
+
+    def _fill(self, body):
+        needs = body["needs"].copy()
+        name = body.get("name") or body["command"]
+        recent = list(self._run("SELECT * FROM use_history WHERE project=? AND name=? ORDER BY rowid DESC LIMIT 10",
+                                body["project"], name))
+        for key, default in (("cores", 2), ("gb", 4), ("gpu_gb", 4 if needs.get("gpu") else 0)):
+            if needs.get(key) is None:
+                peak = max((r[key] for r in recent), default=0)
+                needs[key] = math.ceil(peak * 1.2) if peak and default else default
+            if not positive(needs[key]) and not (key == "gpu_gb" and not needs.get("gpu")
+                                                 and type(needs[key]) in (int, float) and needs[key] == 0):
+                raise ValueError(f"expected a positive {key} figure")
+        return dict(body, asked=body["needs"], needs=needs)
+
+    def _known(self, body):
+        row = self._one("SELECT id,submission FROM jobs WHERE key=?", body["key"])
+        if row:
+            original = row["submission"]
+            original["needs"] = original.pop("asked")
+            if "asked_in" in original:
+                original["in"] = original.pop("asked_in")
+            if original != body:
+                fail(409, "key-reused", "This key belongs to another submission.", id=row["id"])
+            return self._job(row["id"])
+
+    def submit(self, body, pack):
+        body = {k: v for k, v in body.items() if k not in ("asked", "asked_in")}
+        with self._tx(False):
+            known = self._known(body)
+            if known:
+                return known
+        check_submission(body)
+        # Index packs without holding up reports. Two concurrent submissions may have the same key.
+        if not body.get("in"):
+            self.sources.receive(body["project"], body["commit"], pack)
+        with self._tx():
+            known = self._known(body)
+            if known:
+                return known
+            s = self._fill(body)
+            for dep in s.get("after", []):
+                self._row(dep["job"])
+            prev = self._row(s["in"]) if s.get("in") else None
+            required = prev["machine"] if prev and prev["state"] not in ("queued", "granted") else None
+            _, why = eligible(s, required, self._places({}))
+            if why and why["kind"] in ("none-fits", "project"):       # neither ends by itself
+                fail(409, "none-fits", why["text"], reason=why)
+            job = self._meta()["next_id"]
+            self._run("UPDATE meta SET next_id=next_id+1")
+            self._run("INSERT INTO jobs(id,key,submission,submitted,state) VALUES(?,?,?,?,'queued')",
+                      job, s["key"], encode(s), self.clock())
+            self._plan()
+            return self._job(job)
+
+    def source(self, machine, project, commit, have, token=None):
+        with self._tx(False):
+            self._runner(machine, token)
+            if not any(r["submission"]["project"] == project and r["submission"]["commit"] == commit
+                       for r in self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine)):
+                fail(403, "forbidden", "No grant for this source state.")
+        return self.sources.pack(project, commit, have)
+
+    def _finish(self, job, state, why="", ended=None):
+        self._run("UPDATE jobs SET state=?,ended=?,why=?,reason=NULL,estimate=NULL WHERE id=?",
+                  state, ended if ended is not None else self.clock(), why, job)
+
+    def cancel(self, job):
+        with self._tx():
+            row = self._row(job)
+            if row["state"] not in wire.FINAL:
+                self._run("UPDATE jobs SET cancelled=1 WHERE id=?", row["id"])
+                if row["state"] == "queued" and not self._waiting():
+                    self._finish(row["id"], "cancelled", "Cancelled before a grant.")
+                self._plan()
+            return self._job(job)
+
+    def backup(self):
+        with self.backup_file() as (target, copy):
+            data = target.read_bytes()
+        self.copy_is_safe(copy)
+        return data
+
+    def copy_is_safe(self, copy):
+        """Whoever took it has it on disk. That lets the machines in it have work: a restore of it would know them."""
+        copied, pending = self.copies.get(copy) or fail(404, "not-known", "No such copy; take another.")
+        with self._tx():
+            self._run("UPDATE backups SET started=?", int(copied))
+            if pending:
+                self.db.executemany("DELETE FROM pending_admission WHERE machine=? AND change=?", pending)
+                self._plan()
+
+    @contextmanager
+    def backup_file(self):
+        """(a file, the name of this copy). A separate WAL reader lets reports commit during the copy."""
+        with self.copying, tempfile.TemporaryDirectory(dir=self.path) as folder:
+            with self._tx():
+                self._run("INSERT INTO backups SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM backups)")
+            target = pathlib.Path(folder) / "copy"
+            with closing(sqlite3.connect(self.path / "record.sqlite")) as reader, closing(sqlite3.connect(target)) as dest:
+                copied = self.clock()
+                reader.backup(dest)
+                pending = list(dest.execute("SELECT machine,change FROM pending_admission"))
+                with dest:
+                    dest.execute("DELETE FROM pending_admission")
+                    dest.execute("UPDATE meta SET disk_id='', copied=?", (copied,))
+            name = wire.token()
+            self.copies = dict([*self.copies.items(), (name, (copied, pending))][-8:])
+            yield target, name
+
+    def recover(self):
+        with self._tx():
+            self._recover(self._meta()["disk_id"])
+
+    def _recover(self, identity):
+        meta = self._meta()
+        now = self.clock()
+        generation = max(meta["generation"] + 1, int(now * 1_000_000))
+        self._run("UPDATE meta SET generation=?,disk_id=?,next_id=next_id+?,copied=?",
+                  generation, identity, 100000 + max(0, int(now - meta["copied"])), now)
+        for m in list(self._run("SELECT * FROM machines")):
+            busy = self._one(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", m["name"])
+            self._run("UPDATE machines SET waiting=?,heard=NULL WHERE name=?",
+                      m["waiting"] or m["config"]["state"] not in AWAY or bool(busy), m["name"])
+        # Wait for imports before ending even a queued job: the old writer may already have granted it.
+        known = {}
+        for r in list(self._run(_CURRENT + "WHERE " + _LIVE)):
+            self._run("INSERT OR IGNORE INTO before_recovery VALUES(?)", r["id"])
+            s = r["submission"]
+            if s["project"] not in known:
+                known[s["project"]] = set(self.sources.have(s["project"]))
+            self._run("UPDATE jobs SET missing=? WHERE id=?",
+                      not s.get("in") and s["commit"] not in known[s["project"]], r["id"])
+        self._plan()
+
+    def lost(self, machine):
+        with self._tx():
+            m = self._machine(machine)
+            cfg = dict(m["config"], state="out")
+            self._run("UPDATE machines SET waiting=0,heard=NULL,config=?,workspaces='[]' WHERE name=?",
+                      encode(cfg), machine)
+            if m["waiting"]:
+                self._run("INSERT OR IGNORE INTO missing_reports VALUES(?)", machine)
+            else:
+                self._lost_attempts(machine)
+            self._plan()
+
+    def _lost_attempts(self, machine):
+        for row in list(self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine)):
+            self._finish(row["id"], "cancelled" if row["cancelled"] else "lost", "Machine declared lost.")
+
+    def _reconciled(self):
+        # A refusal after the copy may have been followed by a grant elsewhere. Resolve losses *last*.
+        missing = list(self._run("SELECT machine FROM missing_reports"))
+        for machine, in missing:
+            self._lost_attempts(machine)
+        if missing:
+            for job, in list(self._run("SELECT id FROM jobs WHERE state='queued' AND cancelled=0 "
+                                       "AND id IN (SELECT job FROM before_recovery)")):
+                self._finish(job, "lost", "A lost machine may have run it since the last copy.")
+            self._run("DELETE FROM missing_reports")
+        self._run("DELETE FROM before_recovery")
+        for job, in list(self._run("SELECT id FROM jobs WHERE state='queued' AND cancelled")):
+            self._finish(job, "cancelled", "Cancelled before launch.")
+
+    def _signature(self, machine, grant):
+        data = encode([machine, grant]).encode()
+        return hmac.digest(self._meta()["signing_key"].encode(), data, "sha256").hex()
+
+    def _record_grant(self, machine, grant):
+        job, n = grant["job"], grant["attempt"]
+        self._run("INSERT INTO attempts(job,attempt,machine,incarnation,generation,granted,grant_body,state) "
+                  "VALUES(?,?,?,?,?,?,?,'granted')", job, n, machine, grant["incarnation"], grant["generation"],
+                  grant["granted"], encode(grant))
+        # A signed result may arrive after the machine was declared lost.
+        self._run("UPDATE jobs SET state=CASE WHEN ended IS NULL THEN 'granted' ELSE state END,"
+                  "attempt=?,reason=NULL,estimate=NULL WHERE id=? AND attempt<?", n, job, n)
+
+    def _import(self, machine, item):
+        # The runner can speak only for its machine, never introduce a command or change its figures.
+        grant = dict(item.get("grant") or {})
+        proof = grant.pop("signature", "")
+        job, n = item["job"], item["attempt"]
+        if ((job, n) != (grant.get("job"), grant.get("attempt")) or
+                not hmac.compare_digest(proof, self._signature(machine, grant))):
+            fail(403, "grant", "The record did not issue this grant to this machine.")
+        grant["signature"] = proof
+        s = grant["submission"]
+        known = self._one("SELECT * FROM jobs WHERE id=?", job)
+        if known and known["key"] != s["key"]:
+            fail(409, "collision", "Two recovered jobs have the same id.")
+        if not known:
+            other = self._one("SELECT * FROM jobs WHERE key=?", s["key"])
+            if other:
+                if other["attempt"]:
+                    fail(409, "collision", "Two granted jobs have the same key.")
+                self._run("INSERT INTO aliases VALUES(?,?)", other["id"], job)
+                self._run("UPDATE aliases SET job=? WHERE job=?", job, other["id"])
+                self._run("DELETE FROM jobs WHERE id=?", other["id"])
+            missing = not s.get("in") and s["commit"] not in self.sources.have(s["project"])
+            self._run("INSERT INTO jobs(id,key,submission,submitted,state,missing,cancelled) "
+                      "VALUES(?,?,?,?,'queued',?,?)", job, s["key"], encode(s), grant["submitted"], missing,
+                      bool(other and other["cancelled"]))
+            self._run("UPDATE meta SET next_id=max(next_id,?)", job + 1)
+        self._record_grant(machine, grant)
+        self._run("INSERT OR IGNORE INTO before_recovery VALUES(?)", job)
+
+    def _attempt(self, machine, job, n):
+        a = self._one("SELECT * FROM attempts WHERE job=? AND attempt=?", job, n)
+        if a and a["machine"] != machine:
+            fail(403, "attempt", "This attempt belongs to another machine.")
+        return a
+
+    def _refused(self, row):
+        # A later grant could be in the very same full report. Settle cancellation in _reconciled.
+        self._run("UPDATE jobs SET state='queued' WHERE id=?", row["id"])
+
+    def _failures(self, j, now):
+        """Job faults count toward a final refusal. Machine faults cool only that placement."""
+        faults, delays = [], {}
+        for machine, report in self._run("SELECT machine, report FROM attempts WHERE job=? AND state='refused' "
+                                         "ORDER BY attempt", j.id):
+            if report.get("job_fault"):
+                faults.append(report)
+            elif "refused_at" in report:
+                delays[machine] = min(600, delays.get(machine, 30) * 2)
+                until = report["refused_at"] + delays[machine]
+                if until > now:
+                    why = report.get("why") or "machine refused the job"
+                    j.refusals[machine] = dict(reason("local-rule", f"{machine}: {why}; waiting to retry.", machine),
+                                               until=until)
+        if len(faults) >= 3:
+            return faults[-1].get("why") or "Three refusals for a reason of the job's own."
+
+    def _ended(self, row, item):
+        end = item["end"]
+        if end["why"] not in wire.ENDS or not isinstance(end["log_bytes"], int) or end["log_bytes"] < 0:
+            raise ValueError("invalid end")
+        if row["state"] not in wire.FINAL:
+            state = {"interrupted": "lost", "cancelled": "cancelled"}.get(end["why"], "finished")
+            if row["cancelled"] and state == "lost":
+                state = "cancelled"
+            self._finish(row["id"], state, end["why"] if state != "finished" else "", end["ended"])
+        if end["why"] == "exit":
+            s, u = row["submission"], row["report"]["peak"]
+            seconds = max(.001, end["ended"] - end["began"])
+            self._run("INSERT OR IGNORE INTO use_history VALUES(?,?,?,?,?,?,?,?,?)",
+                      row["id"], s["project"], s.get("name") or s["command"], seconds, row["machine"],
+                      max(u.get("cores") or 0, (end.get("cpu_s") or 0) / seconds), end.get("peak_gb") or 0,
+                      u.get("gpu") or 0, end.get("gpu_gb") or 0)
+
+    def _observe(self, machine, item, full):
+        job, n, phase = item["job"], item["attempt"], item["state"]
+        if phase not in ("preparing", "running", "refused", "ended"):
+            raise ValueError("invalid attempt state")
+        old = self._attempt(machine, job, n)
+        if not old:
+            if not full:
+                return
+            if phase == "refused" and not item.get("grant"):
+                return  # a stop which arrived before its grant
+            self._import(machine, item)
+            old = self._attempt(machine, job, n)
+        if old["state"] == "refused" or old["state"] == "running" and phase in ("preparing", "refused"):
+            return
+        if old["state"] == "ended":
+            if phase == "ended":  # outputs may change, the end cannot
+                report = dict(old["report"], outputs=item.get("outputs", []), not_kept=item.get("not_kept", {}))
+                self._run("UPDATE attempts SET report=? WHERE job=? AND attempt=?", encode(report), job, n)
+            return
+        report = {k: v for k, v in item.items() if k not in ("grant", "refused_at")}
+        if phase == "refused" and not item.get("job_fault") and old["generation"] == self._meta()["generation"]:
+            report["refused_at"] = self.clock()
+        peak = (old["report"] or {}).get("peak", {})
+        report["peak"] = {k: max(peak.get(k, 0), (item.get("use") or {}).get(k) or 0)
+                          for k in ("cores", "gb", "gpu", "gpu_gb")}
+        self._run("UPDATE attempts SET state=?,report=?,use=?,end=? WHERE job=? AND attempt=?",
+                  phase, encode(report), encode(item.get("use") or {}),
+                  encode(item["end"]) if phase == "ended" else None, job, n)
+        row = self._row(job)
+        if row["attempt"] != n:
+            return
+        if phase == "ended":
+            self._ended(row, item)
+        elif row["state"] not in wire.FINAL:
+            if phase == "refused":
+                self._refused(row)
+            elif phase == "running":
+                self._run("UPDATE jobs SET state='running' WHERE id=?", job)
+
+    def report(self, machine, body, token=None):
+        with self._tx():
+            self._runner(machine, token)
+            m = self._machine(machine)
+            generation = self._meta()["generation"]
+            reply = dict(generation=generation, acked=[], gaps=[])
+            inc, seq, full = body["incarnation"], body["seq"], body["full"]
+            if not isinstance(inc, str) or inc.count("/") != 1 or not all(inc.split("/")):
+                raise ValueError("expected a boot id and a store id")
+            if type(seq) is not int or seq < 0 or type(full) is not bool:
+                raise ValueError("expected a report sequence and a full-report flag")
+            if m["incarnation"] and inc.split("/")[1] != m["incarnation"].split("/")[1]:
+                fail(409, "machine-changed", f"{machine} has a different runner store. Renew its token first.")
+            changed = inc != m["incarnation"]
+            if body["generation"] != generation or (changed or m["waiting"]) and not full:
+                return reply
+            if self._one("SELECT 1 FROM retired WHERE machine=? AND incarnation=?", machine, inc):
+                return reply
+            if m["seq"] is not None and seq <= m["seq"]:
+                return reply
+            check_report(body)
+            if changed and m["incarnation"]:
+                self._run("INSERT INTO retired VALUES(?,?)", machine, m["incarnation"])
+            now = self.clock()
+            self._run("UPDATE machines SET incarnation=?,seq=?,heard=?,facts=?,load=?,workspaces=?,waiting=0 "
+                      "WHERE name=?", inc, seq, now, encode(body["facts"]), encode(body["now"]),
+                      encode(body["workspaces"]), machine)
+            self._run("INSERT OR REPLACE INTO samples VALUES(?,?,?)", machine, int(now // 60), encode(body["now"]))
+            seen = set()
+            for item in body["attempts"]:
+                job, n = item["job"], item["attempt"]
+                if "state" not in item and "not_kept" in item:
+                    # A keep for an attempt already forgotten: not an end or an acknowledgement.
+                    a = self._attempt(machine, job, n)
+                    if a and a["state"] == "ended":
+                        r = a["report"]
+                        r.setdefault("not_kept", {}).update(item["not_kept"])
+                        r["outputs"] = [path for path in r.get("outputs", []) if path not in r["not_kept"]]
+                        self._run("UPDATE attempts SET report=? WHERE job=? AND attempt=?", encode(r), job, n)
+                    continue
+                self._observe(machine, item, full)
+                seen.add((job, n))
+                a = self._attempt(machine, job, n)
+                if not a:
+                    continue
+                size = self._size(job, n)
+                if size < (a["end"] or item).get("log_bytes", 0):
+                    reply["gaps"].append(dict(job=job, attempt=n, at=size))
+                elif a["state"] in ("ended", "refused"):
+                    reply["acked"].append([job, n])
+            if changed:
+                for row in list(self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine)):
+                    if (row["id"], row["attempt"]) not in seen:
+                        if row["state"] == "granted":
+                            self._refused(row)
+                        else:
+                            self._finish(row["id"], "cancelled" if row["cancelled"] else "lost",
+                                         "The machine restarted without the running attempt.")
+            self._plan()
+            return reply
+
+    def _workspace(self, row):
+        """Only the actual owner of an idle workspace may name its previous contents."""
+        if row["machine"]:
+            for w in self._machine(row["machine"])["workspaces"] or []:
+                if (w["job"], w["attempt"]) == (row["id"], row["attempt"]):
+                    return w["id"]
+
+    def _ticket(self, row, path):
+        job, n, machine = row["id"], row["attempt"], row["machine"]
+        expires = int(self.clock()) + 600
+        self._run("INSERT OR REPLACE INTO keeps VALUES(?,?,?)", job, path, expires)
+        if row["state"] not in wire.FINAL:
+            return None
+        report = row["report"] or {}
+        if path in report.get("not_kept", {}):
+            fail(410, "gone", report["not_kept"][path])
+        if path not in report.get("outputs", []) and not self._workspace(row):
+            fail(410, "gone", f"Job {job} no longer has {path} or its workspace.")
+        m = self._machine(machine)
+        serve = (m["facts"] or {}).get("serve")
+        if (not serve or m["config"]["state"] in AWAY or
+                m["incarnation"].split("/")[1] != row["grant_body"]["incarnation"].split("/")[1]):
+            fail(410, "gone", f"{machine} is not serving outputs.")
+        if path not in report.get("outputs", []):
+            return None
+        output = f"{job}-{n}/{path}"
+        key = self._one("SELECT digest FROM tokens WHERE role='runner' AND name=?", machine)[0]
+        return dict(job=job, attempt=n, path=path, url=serve.rstrip("/") + "/out/" + urllib.parse.quote(output),
+                    ticket=wire.ticket(key, output, expires))
+
+    def ticket(self, job, path):
+        with self._tx():
+            return self._ticket(self._row(job), output_path(path))
+
+    def _dependencies(self, j):
+        s = j.submission
+        waiting = None
+        if s.get("in"):
+            prev = self._row(s["in"])
+            if prev["state"] not in wire.FINAL:
+                waiting = reason("workspace", "Waiting for its workspace.", prev["machine"], [prev["id"]])
+            else:
+                j.machine, j.workspace = prev["machine"], self._workspace(prev)
+                if not j.workspace or prev["submission"]["project"] != s["project"]:
+                    fail(410, "gone", f"Job {prev['id']}'s workspace is not available to this project.")
+        # Claim *all* the named outputs now. Another predecessor may take longer than their retention.
+        for dep in s.get("after", []):
+            prev = self._row(dep["job"])
+            if prev["state"] not in wire.FINAL:
+                waiting = waiting or reason("input", "Waiting for the earlier job.", prev["machine"], [prev["id"]])
+            elif prev["state"] != "finished" or prev["end"]["exit"] != 0:
+                fail(410, "gone", f"Job {prev['id']} did not succeed.")
+            if dep.get("path") is not None:
+                ticket = self._ticket(prev, dep["path"])
+                if not ticket:
+                    waiting = waiting or reason("input", f"Keeping {dep['path']}.", prev["machine"], [prev["id"]])
+                j.inputs.append(dict(machine=prev["machine"], job=prev["id"], path=dep["path"]))
+        return waiting
+
+    def _holds(self):
+        """A queued continuation and a requested copy both claim the workspace until it is safe to reuse."""
+        pending = {}
+        for k in self._run("SELECT * FROM keeps WHERE until>?", self.clock()):
+            row = self._row(k["job"])
+            report = row["report"] or {}
+            if k["path"] not in report.get("outputs", []) and k["path"] not in report.get("not_kept", {}):
+                if ws := self._workspace(row):
+                    pending[row["machine"], ws] = None
+        for r in self._run("SELECT submission FROM jobs WHERE state='queued'"):
+            if prev := r["submission"].get("in"):
+                row = self._row(prev)
+                if ws := self._workspace(row):
+                    # Reserved for a continuation, not any particular one. The planner
+                    # chooses among them by the same priority as other jobs.
+                    pending.setdefault((row["machine"], ws), "continuation")
+        return pending
+
+    def wait(self, machine, incarnation, token=None):
+        with self._tx(False):
+            self._runner(machine, token)
+            m = self._machine(machine)
+            generation = self._meta()["generation"]
+            reply = dict(generation=generation, grants=[], stop=[], keep=[], reserved=[])
+            if m["incarnation"] == incarnation and not m["waiting"]:
+                for row in self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine):
+                    stale = row["generation"] < generation
+                    # 'preparing' may already have begun. The runner fences unlaunched
+                    # work on learning the generation; only withdraw unseen grants.
+                    if row["cancelled"] or stale and row["phase"] == "granted":
+                        reply["stop"].append([row["id"], row["attempt"]])
+                    elif row["phase"] == "granted" and not self._waiting():
+                        reply["grants"].append(row["grant_body"])
+                for key in self._run("SELECT * FROM keeps WHERE until>?", self.clock()):
+                    row = self._row(key["job"])
+                    if row["machine"] == machine and key["path"] not in (row["report"] or {}).get("not_kept", {}):
+                        reply["keep"].append(dict(job=row["id"], attempt=row["attempt"], path=key["path"]))
+                reserved = {ws for host, ws in self._holds() if host == machine}
+                reserved.update(r["grant_body"]["workspace"] for r in self._run(
+                    _CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine) if r["submission"].get("in"))
+                reply["reserved"] = sorted(reserved)
+            # A content version also survives process restarts and lost answers.
+            return dict(reply, n=int(wire.digest(encode(reply))[:13], 16))
+
+    def _block(self, row, j, d, m, held, now):
+        host = d.machine
+        if self._one("SELECT 1 FROM pending_admission WHERE machine=?", host):
+            return reason("recover", "Waiting for a backup that includes this machine.", host)
+        if host in j.refusals:
+            return j.refusals[host]
+        if not m or not reachable(m["heard"], now):
+            return reason("unreachable", "No recent report.", host)
+        cfg, facts, s = m["config"], m["facts"], row["submission"]
+        needs = s["needs"]
+        if cfg["state"] != "open" or not m["load"]["open"]:
+            return reason("local-rule", m["load"].get("why") or "Machine not open.", host)
+        if cfg["projects"] != "all" and s["project"] not in cfg["projects"]:
+            return reason("project", "Project not allowed.", host)
+        if (s.get("on") and s["on"] not in (host, cfg["kind"]) or
+                needs.get("os") and needs["os"] != facts["os"] or needs["cores"] > facts["cores"]):
+            return reason("none-fits", "Wrong kind, OS or processor count.", host)
+        if j.workspace and (j.machine, j.workspace) != (host, d.workspace):
+            return reason("workspace", "A continuation must use its own workspace.", j.machine)
+        active = list(self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", host))
+        if d.workspace:
+            reserved = (host, d.workspace) in held and (not j.workspace or not held[host, d.workspace])
+            available = any(w["id"] == d.workspace and w["project"] == s["project"] and not w["busy"]
+                            for w in m["workspaces"])
+            if not available or reserved or any(self._assigned(r) == d.workspace for r in active):
+                return reason("workspace", "Workspace not free.", host)
+        limits = [r["submission"]["needs"] for r in active]
+        ids = [r["id"] for r in active]
+        if active and (needs.get("alone") or any(n.get("alone") for n in limits)):
+            return reason("alone", "Exclusive use.", host, ids)
+        if needs["gb"] + sum(n["gb"] for n in limits) > facts["gb"] - facts["reserve_gb"]:
+            return reason("memory", "Memory reserved.", host, ids)
+        if needs.get("gpu"):
+            card = next((g for g in facts["gpus"] if g["index"] == d.gpu), None)
+            others = [r["submission"]["needs"] for r in active if r["grant_body"]["gpu"] == d.gpu]
+            if not card or others and (needs.get("risky") or any(n.get("risky") for n in others)):
+                return reason("gpu", "GPU unavailable.", host, ids)
+            if needs["gpu_gb"] + sum(n["gpu_gb"] for n in others) > card["gb"]:
+                return reason("gpu-memory", "GPU memory reserved.", host, ids)
+
+    def _assigned(self, row):
+        workspace = (row["report"] or {}).get("workspace")
+        return workspace["id"] if workspace else (row["grant_body"] or {}).get("workspace")
+
+    def _decision(self, d):
+        self._run("INSERT INTO decisions VALUES(?,?,?)", self.clock(), d.job, encode(dataclasses.asdict(d)))
+
+    def _hold(self, row, d):
+        why, old = d.reason, row["reason"]
+        if not old or any(why[k] != old[k] for k in ("kind", "machine", "holders")):
+            self._decision(d)
+        self._run("UPDATE jobs SET reason=?,estimate=? WHERE id=? AND state='queued'",
+                  encode(why), encode(dict(start=why.get("until"), end=d.finish)), d.job)
+
+    def _places(self, held):
+        for m in self._run("SELECT m.*, p.change FROM machines m LEFT JOIN pending_admission p ON p.machine=m.name"):
+            cfg = m["config"]
+            projects = ["*"] if cfg["projects"] == "all" else cfg["projects"]
+            workspaces = [dict(w, busy=True) if held.get((m["name"], w["id"]), 0) is None else w
+                          for w in m["workspaces"] or []]
+            yield Machine(m["name"], m["facts"] or {}, m["load"] or {}, projects, cfg["state"],
+                          m["heard"], workspaces, cfg["kind"], awaiting_copy=bool(m["change"]),
+                          reserved={ws for host, ws in held if host == m["name"]})
+
+    def tick(self):
+        with self._tx():
+            self._plan()
+
+    def _plan(self):
+        if waiting := self._waiting():
+            why = reason("recover", "Waiting for full reports from " + ", ".join(waiting) + ".")
+            for row in list(self._run("SELECT id,reason FROM jobs WHERE state='queued'")):
+                self._hold(row, Decision(row["id"], reason=why))
+            return
+        self._reconciled()
+        if not self._one("SELECT 1 FROM jobs WHERE state='queued'"):
+            return
+        now, jobs, queue = self.clock(), [], {}
+        windows = self._windows(now)
+        for r in list(self._run(_CURRENT + "WHERE " + _LIVE + " ORDER BY j.submitted,j.id")):
+            s = r["submission"]
+            j = Job(r["id"], s, r["submitted"], r["state"], s["project"] in windows,
+                    r["machine"], self._assigned(r), (r["grant_body"] or {}).get("gpu"),
+                    (r["report"] or {}).get("began"), r["use"] or {})
+            if r["state"] == "queued":
+                if r["attempt"] and (why := self._failures(j, now)):
+                    self._finish(j.id, "lost", why)
+                    continue
+                if r["missing"]:
+                    self._finish(j.id, "lost", "Its source state was not in the copy; submit it again.")
+                    continue
+                try:
+                    if why := self._dependencies(j):
+                        self._hold(r, Decision(j.id, reason=why))
+                        continue
+                except wire.WireError as e:
+                    self._finish(j.id, "lost", str(e))
+                    continue
+                queue[j.id] = j
+            jobs.append(j)
+        if not queue:
+            return
+        held = self._holds()
+        machines = list(self._places(held))
+        for rank, d in enumerate(self.planner(now, jobs, machines, self._history())):
+            if d.job not in queue:
+                continue
+            j = queue.pop(d.job)
+            row = self._row(j.id)
+            if row["state"] != "queued":
+                continue
+            self._run("UPDATE jobs SET priority=? WHERE id=?", rank, j.id)
+            why = d.reason
+            if d.machine is not None:
+                m = self._one("SELECT * FROM machines WHERE name=?", d.machine)
+                why = self._block(row, j, d, m, held, now)
+            if why:
+                self._hold(row, d if d.reason else Decision(j.id, reason=why))
+            elif d.machine:
+                self._decision(d)
+                inputs = [self._ticket(self._row(i["job"]), i["path"]) for i in j.inputs]
+                grant = dict(job=j.id, attempt=row["attempt"] + 1, generation=self._meta()["generation"],
+                             incarnation=m["incarnation"], submission=row["submission"], inputs=inputs,
+                             workspace=d.workspace, gpu=d.gpu, submitted=row["submitted"], granted=now)
+                if known := self._one("SELECT pool_toml FROM projects WHERE project=?", row["submission"]["project"]):
+                    grant["pool_toml"] = known["pool_toml"]
+                if s_in := row["submission"].get("in"):
+                    canonical = self._row(s_in)["id"]
+                    if canonical != s_in:
+                        # Import can then use the workspace even without this generation's aliases.
+                        grant["submission"] = row["submission"] | {"in": canonical, "asked_in": s_in}
+                grant["signature"] = self._signature(d.machine, grant)
+                self._record_grant(d.machine, grant)
+
+    def _size(self, job, n):
+        try:
+            return (self.logs / f"{job}-{n}").stat().st_size
+        except FileNotFoundError:
+            return 0
+
+    def append(self, machine, job, n, at, data, token=None):
+        with self._tx():
+            self._runner(machine, token)
+            attempt = self._attempt(machine, job, n)
+            if not attempt:
+                fail(404, "not-known", "Attempt not known; send a full report.")
+            size = self._size(job, n)
+            if at > size:
+                fail(409, "gap", "A piece of the log is missing.", at=size)
+            data = data[size - at:]
+            if data:
+                with open(self.logs / f"{job}-{n}", "ab") as f:
+                    f.write(data)
+                    f.flush()
+                    os.fsync(f.fileno())
+                if not size:
+                    wire.sync_dir(self.logs)
+            return {"at": size + len(data)}
+
+    def log(self, job, start):
+        with self._tx(False):
+            view = self._job(job)
+            try:
+                with open(self.logs / f"{view['id']}-{view['attempt']}", "rb") as f:
+                    f.seek(start)
+                    data = f.read(1024 * 1024)
+            except FileNotFoundError:
+                data = b""
+            return view, data

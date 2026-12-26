@@ -50,10 +50,10 @@ import sminos_move_git as gitside
 import sminos_move_landing as landing
 from sminos_move_landing import fresh, place, take_back, verify  # noqa: F401  (the destination's part of X4)
 from sminos_move_wire import (ANCHOR, BLOCK, V, Cancelled, FarError, LinkLost, Lock, Refused, at, blob_id, block_id, cargo_dir,
-                              clone, digest, entry_of, file_id, grid_from, grid_id, lexists, read_frame, read_json, remove,
+                              clone, digest, entry_of, file_id, grid_from, grid_id, lexists, look_at, read_frame, read_json, remove,
                               squeeze, state_root, tells, unchanged, walk, write_frame, write_json)
 
-FAR = '"${SMINOS_HOME:-$HOME/.claude/sminos}"/moves/far cargo'
+FAR = '"${SMINOS_HOME:-${DAEMON_HOME:-$HOME/.claude/sminos}}"/moves/far cargo'
 WINDOW = 64 << 20       # bytes read and not yet gone
 BATCH, BATCH_BYTES = 400, 4 << 20
 STALL = 120             # seconds without a word from the far end, which says it is alive every ten
@@ -332,7 +332,7 @@ def read_small(path):
 def branches_of(w):
     """(the branches its git folder is on or returns to, those with the ones a move carried, others it was on)."""
     own, side = gitside.branches_of(w["gitdir"])
-    known, elsewhere = landing.known_git(w["path"]).get("branches") or {}, gitside.occupied(w["repo"], w["gitdir"])
+    known, elsewhere = landing.known_git(w["path"], w["session"]).get("branches") or {}, gitside.occupied(w["repo"], w["gitdir"])
     return own, list(dict.fromkeys(own + [b for b in known if b not in elsewhere])), [b for b in side if b not in elsewhere]
 
 
@@ -410,7 +410,7 @@ class Pass:
         have, unread = self.s.entries(key), []
         found = walk(u, root, unread)
         for rel in unread:
-            self.notes.append([at(root, rel), "may not be read"])
+            self.unreadable(at(root, rel))
         far.post({"do": "begin", "key": key, "full": full}, then=lambda _: None)
         dirs, links, small, big = [], [], [], []
         for rel, what in found.items():
@@ -486,7 +486,7 @@ class Pass:
         try:
             got = read_small(path)
         except PermissionError:
-            self.notes.append([path, "may not be read"])
+            self.unreadable(path)
             got = None
         if got is None:
             self.gone(u, [rel])
@@ -500,6 +500,12 @@ class Pass:
         if not whole or started - st.st_mtime_ns < NOW:
             e[7] = 0
         return [e, data]
+
+    def unreadable(self, path):
+        """The check refuses these. One that became so since does not go missing quietly at the last."""
+        if self.last:
+            raise Refused("%s may not be read, so the copy would lack it" % path)
+        self.notes.append([path, "may not be read"])
 
     def gone(self, u, rels):
         """Files that went away, or may not be read, since they were listed: whatever was sent of them is dropped at both
@@ -543,7 +549,7 @@ class Pass:
         except FileNotFoundError:
             return self.gone(u, [rel])
         except PermissionError:
-            self.notes.append([path, "may not be read"])
+            self.unreadable(path)
             return self.gone(u, [rel])
         with f:
             st = os.fstat(f.fileno())
@@ -852,7 +858,7 @@ def ask_look(source, far, found, only=None):
         reserved, own, _ = branches_of(w)
         states.append({"key": w["path"], "path": w["path"], "repo": w["repo"], "branches": gitside.refs(w["repo"], *own),
                        "reserved": reserved})
-    said, unsure = far.call({"do": "look", "units": units, "worktrees": states, "checkouts": found["checkouts"]}), {}
+    said, unsure = far.call({"do": "look", "session": source.session, "units": units, "worktrees": states, "checkouts": found["checkouts"]}), {}
     for u in units:
         if u["rule"] == "own":   # the same size at both ends: whether it is the same file only its content says
             for rel, (_, _, now) in (said["units"][u["key"]].get("drift") or {}).items():
@@ -877,12 +883,13 @@ def weigh(source, found, said, only=None):
     for u in found["units"]:
         if only is not None and u["key"] not in only:
             continue
-        there, bad = said["units"][u["key"]], []
+        there, bad = said["units"][u["key"]], [(p, "may not be read") for p in unreadable(u, listed(found, u))]
         if not there["writable"] and not there["there"]:
             bad.append((u["path"], "cannot be made there: its folder is not writable"))
         if there["there"]:
             if u["rule"] == "strict" and not there["known"]:
-                bad.append((u["path"], "is there already, and no move put or left it there"))
+                bad.append((u["path"], "is there already, put there by another session's move: `--without` leaves it to that one"
+                            if there["others"] else "is there already, and no move put or left it there"))
             for rel, (what, base, now) in (there.get("drift") or {}).items():
                 path = at(u["path"], rel)
                 if u["rule"] == "strict":
@@ -913,6 +920,22 @@ def weigh(source, found, said, only=None):
         if there["tips"] and not gitside.existing(w["repo"], there["tips"]):
             refuse(key, top, "is another repository there: the two have no commit in common")
     return refused, dropped
+
+
+def listed(found, u):
+    """What a unit holds and the folders in it that may not be read, walked once a check."""
+    seen = found.setdefault("listed", {})
+    if u["key"] not in seen:
+        unread = []
+        seen[u["key"]] = walk(u, src_of(u), unread), unread
+    return seen[u["key"]]
+
+
+def unreadable(u, listing):
+    found, unread = listing
+    return [at(src_of(u), rel) for rel in unread + [
+        rel for rel, what in found.items() if what[0] == "f" and (what[1].st_uid != os.getuid() or not what[1].st_mode & 0o400)
+        and not os.access(at(src_of(u), rel), os.R_OK)]]
 
 
 def ours_yields(source, unit, rel, base, now, there):
@@ -956,7 +979,7 @@ def plan(session, link, config=None, options=None):
         if u["key"] in out:
             continue
         there, size, files, new = said["units"][u["key"]], 0, 0, 0
-        known, listing = source.known(u) if there["known"] else {}, walk(u, src_of(u))
+        known, listing = source.known(u) if there["known"] else {}, listed(found, u)[0]
         heavy = large(u["path"], listing)
         for rel, what in listing.items():
             if what[0] == "f":
@@ -1029,11 +1052,12 @@ def go(session, op, link, last, config=None, options=None, progress=None, cancel
         if not any(u["key"] == "transcript" for u in found["units"]):
             raise Refused("there is no conversation of %s on this machine" % session)
         let_be(found, leave)
-        with far_end(link, cancelled, counted(progress, began), rate) as far:
-            far.call({"do": "start", "op": op, "session": session, "calm": not last})
-            look_again(source, far, found)
-            p = Pass(source, far, last)
-            try:
+        p = None
+        try:
+            with far_end(link, cancelled, counted(progress, began), rate) as far:
+                far.call({"do": "start", "op": op, "session": session, "calm": not last})
+                look_again(source, far, found)
+                p = Pass(source, far, last)
                 states = p.run(found)
                 out = {"sent": far.sent, "read": p.read, "files": p.files}
                 if last:
@@ -1042,7 +1066,8 @@ def go(session, op, link, last, config=None, options=None, progress=None, cancel
                 else:
                     out["meanwhile"] = p.meanwhile()
                     out["moved"] = [u for u, _ in source.finder().transcripts()[:1]] != [u["path"] for u in found["units"] if u["key"] == "transcript"]
-            finally:
+        finally:
+            if p:   # and the connection closed: what it still answers is written down too
                 source.save()
         out.update(seconds=round(time.monotonic() - began, 2), notes=p.notes[:200])
         return out
@@ -1217,27 +1242,31 @@ def settle(op, remote=None):
     return {"settled": True, "remotes": landing.add_remotes([(w["repo"], w["repo_there"]) for w in last["worktrees"]], remote)}
 
 
-def clean(op):
-    """What is still here of a move that is over. At the machine the session left, the kept copy too: its conversation,
-    job record and own folders, as far as they are what the move left and no other session links into them. Worktrees and
-    folders outside stay: others use them."""
+def clean(op, kept=False):
+    """What is still here of a move that is over. At the machine the session left, its copy too: its conversation, job
+    record and own folders, as far as they are what the move left and no other session links into them. Worktrees and
+    folders outside stay: others use them. With `kept`, by a person's word, also what the move keeps for somebody here."""
+    if kept:
+        landing.clean_kept(op)
     if read_json(os.path.join(cargo_dir(op), "meta.json")):
         return landing.clean(op)
-    kept = read_json(os.path.join(cargo_dir(op), "source.json"))
-    if kept is None:
+    gone = read_json(os.path.join(cargo_dir(op), "source.json"))
+    if gone is None:
         return {"cleaned": False}
     out = {"cleaned": True, "removed": [], "stays": []}
-    fenced = finding.fence_file(kept["session"], op)
-    if kept["final"] and lexists(fenced):
-        source = Source(kept["session"], op)
-        for unit in kept["units"].values():
+    fenced = finding.fence_file(gone["session"], op)
+    if gone["final"] and lexists(fenced):
+        source = Source(gone["session"], op)
+        for unit in gone["units"].values():
             if unit["kind"] not in ("folder", "job", "tmp", "env", "history", "tasks", "images") or not lexists(unit["path"]):
                 continue
             rec = landing.known_of(unit)
             why = None
-            if rec is None or rec["op"] != op or rec["side"] != "left":
+            if os.path.realpath(unit["path"]) != unit["path"]:
+                why = "leads to another place now"
+            elif rec is None or rec["op"] != op or rec["side"] != "left":
                 why = "is no longer what this move left"
-            elif landing.Here(unit).drift():
+            elif landing.Here(unit, source.session).drift():
                 why = "changed since the move"
             elif unit["kind"] == "folder" and linked_into(source.finder(), unit["path"]):
                 why = "another session goes on from it"
@@ -1249,10 +1278,33 @@ def clean(op):
             else:
                 out["removed"].append(unit["path"])
             remove(landing.known_file(unit))
-        remove(os.path.dirname(fenced))
-        out["removed"].append(os.path.dirname(fenced))
+        odd = written_since(source, fenced)
+        out["stays"] += odd
+        if not odd:
+            remove(os.path.dirname(fenced))
+            out["removed"].append(os.path.dirname(fenced))
     remove(cargo_dir(op))
     return out
+
+
+def written_since(source, fenced):
+    """[[path, why]] behind a fence of all that is not, to the byte, what the last pass read of it: something held it
+    open and wrote on, or it never travelled."""
+    known, out = {}, []
+    for unit in source.kept["units"].values():
+        if unit["kind"] in ("transcript", "record"):
+            known.update({at(unit["path"], rel): e for rel, e in source.entries(unit["key"]).items()})
+    known = {dst: known.get(src) for src, dst in read_json(fenced)["moves"]}
+    for base, _, names in os.walk(os.path.dirname(fenced)):
+        for path in (os.path.join(base, n) for n in names):
+            if path == fenced or os.path.basename(path).startswith("adopt.json"):
+                continue
+            e, now = known.get(path), look_at(path)
+            if e is None:
+                out.append([path, "did not travel"])
+            elif now and not unchanged(path, now, e):
+                out.append([path, "was written to after the last pass read it"])
+    return sorted(out)
 
 
 def unloaded(unit, entries):
@@ -1260,10 +1312,13 @@ def unloaded(unit, entries):
     asked) is not the copy's. Returns whether something is left."""
     folders = []
     for rel, e in entries.items():
+        path = at(unit["path"], rel)
         if e[0] == "d":
             folders.append(rel)
-        else:
-            remove(at(unit["path"], rel))
+        elif os.path.realpath(os.path.dirname(path)) == os.path.dirname(path):
+            now = look_at(path)
+            if now and unchanged(path, now, e):
+                os.unlink(path)
     for rel in sorted(folders, key=lambda r: -r.count("/")) + [""]:
         with contextlib.suppress(OSError):
             os.rmdir(at(unit["path"], rel))
@@ -1271,16 +1326,18 @@ def unloaded(unit, entries):
 
 
 def linked_into(finder, folder):
+    """Whether another session's agents, those of its workflows too, point into this one's folder. What cannot be looked
+    through may."""
+    bad = []
     for d in finder.slug_dirs():
-        with contextlib.suppress(OSError):
-            for name in os.listdir(d):
-                sub = os.path.join(d, name, "subagents")
-                if os.path.join(d, name) == folder or not os.path.isdir(sub):
-                    continue
-                with os.scandir(sub) as it:
-                    if any(e.is_symlink() and finding.inside(os.path.realpath(e.path), folder) for e in it):
-                        return True
-    return False
+        for base, dirs, names in os.walk(d, onerror=bad.append):
+            if base == d:
+                dirs[:] = [n for n in dirs if os.path.join(d, n) != folder]
+            elif os.path.dirname(base) == d:
+                dirs[:] = [n for n in dirs if n == "subagents"]
+            elif any(os.path.islink(p) and finding.inside(os.path.realpath(p), folder) for p in (os.path.join(base, n) for n in dirs + names)):
+                return True
+    return bool(bad)
 
 
 # ------------------------------------------------------------------- the verb
