@@ -962,6 +962,7 @@ class Uplinked(Two):
         self.sync()
         self.move()
         self.at("ma")
+        self.assertEqual(marker.read(self.sid)["address"], self.p.name + "/alpha")
         saved = marker.read(self.sid)["member"]
         self.assertEqual((saved["session"], saved["project"]), (self.sid, self.p.id))
         link = self.link()
