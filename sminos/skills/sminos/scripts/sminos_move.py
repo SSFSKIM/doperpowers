@@ -185,7 +185,8 @@ def move(a):
     elif not a.json:
         print(parts.check.words(report))
         print("\nIt is on its way (move %s). It works on while its files are copied, then stands still for the last of "
-              "them. `sminos moves` says how far it is, `sminos moves cancel %s` calls it off." % (op, op), flush=True)
+              "them; a command that runs at that moment is waited for first, up to %s, and ended then. `sminos moves` says "
+              "how far it is, `sminos moves cancel %s` calls it off." % (op, span(limit), op), flush=True)
     return wait(op, a.json) if a.wait else 0
 
 
@@ -217,15 +218,35 @@ def begin(op):
                   "(`sminos daemon status`)")
 
 
+def span(seconds):
+    return "%d s" % seconds if seconds < 100 else "%d min" % round(seconds / 60)
+
+
+def waits(rec):
+    """What a session that comes to rest stands still for: its calls that still run, a sentence each."""
+    if rec["side"] != J.SOURCE or rec["state"] not in ("resting", "stopping"):
+        return []
+    got = J.get(J.files(rec["op"], "waits.json")) or {}
+    until = time.strftime(", and is ended at %H:%M:%S if it still runs", time.localtime(got["limit_at"] / 1000)) if got.get("limit_at") else ""
+    return ["waits for %s of %s%s%s" % (
+        "`%s`" % " ".join((w.get("what") or w.get("tool") or "a call").split())[:80],
+        "its agent \u201c%s\u201d" % (w.get("description") or w["loop"]) if w["loop"] != "main" else "its main agent",
+        ", which began %s ago" % span(max(0, time.time() - w["since"] / 1000)) if w.get("since") else "", until)
+        for w in got.get("for") or ()]
+
+
 def wait(op, quiet):
-    last = ""
+    last, held = "", []
     while True:
         rec = J.read(op)
         if rec is None:
             return 1
         if rec["state"] != last and not quiet:
             print("%s  %s" % (time.strftime("%H:%M:%S"), SAID[rec["state"]]), flush=True)
-        last = rec["state"]
+        last, was, held = rec["state"], held, [] if quiet else waits(rec)
+        for text in held:
+            if text.split(",")[0] not in {x.split(",")[0] for x in was}:
+                print("          it %s" % text, flush=True)
         if J.final(rec):
             if quiet:
                 print(json.dumps(shown(rec)))
@@ -246,7 +267,7 @@ def shown(rec):
             "to": other if out else mine, "side": rec["side"], "state": rec["state"], "at": rec["at"],
             "why": (rec["undo"] or {}).get("why") if rec["undo"] else rec.get("failure"),
             "owes": sorted(k for k, v in (rec.get("owed") or {}).items() if v), "problems": rec["problems"],
-            "kept": (rec.get("cargo") or {}).get("kept") or rec.get("kept") or []}
+            "kept": (rec.get("cargo") or {}).get("kept") or rec.get("kept") or [], "waits": waits(rec)}
 
 
 def cmd_moves(a):
@@ -273,7 +294,7 @@ def line(r):
         text += "\n    " + r["why"]
     elif r["problems"] and (r["owes"] or r["state"] not in J.FINAL[r["side"]]):
         text += "\n    " + r["problems"][-1]
-    return text
+    return "\n    it ".join([text, *r["waits"]])
 
 
 def cancel(op):

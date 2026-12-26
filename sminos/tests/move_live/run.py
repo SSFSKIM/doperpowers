@@ -1,7 +1,7 @@
 """One run whole: a subject brought to its state, written to, something done to it, then judged (README.md).
 
     run.py <scenario> --on <a|b> --do <none|restart|move> [--to b[,a…]] [--between S] [--writers] [--write-for 60] [--scale S] [--limit SECONDS]
-           [--after SECONDS] [--fault cut-log|cut-ssh:<state>[:<S>]|disk:<state>[:<S>]|fault:<point>:<kill|raise|pause=S>]
+           [--after SECONDS] [--fault cut-log|cut-ssh:<state>[:<S>]|disk:<state>[:<S>]|kill-engine|fault:<point>:<kill|raise|pause=S>]
            [--expect done|undone] [--model M] [--spawned] [--keep]
 
 `restart` stops the session's process and starts it again on the same machine, as the engine does it: what a judge says
@@ -60,7 +60,8 @@ class Fault:
     `f.said` afterwards. Everything is whole again when it is left, however the move went.
 
     `cut-log`: the project log, all along. `cut-ssh:<state>[:<seconds>]`, `disk:<state>[:<seconds>]`: once the move's journal
-    says that state, for so long. `fault:<point>:<kill|raise|pause=S>`: at that point of the mover's, once, at the side
+    says that state, for so long. `kill-engine`: the
+    session's process at the new machine, while its loops are brought back to work. `fault:<point>:<kill|raise|pause=S>`: at that point of the mover's, once, at the side
     its name says; the worker that meets it is started by that machine's daemon."""
 
     def __init__(self, sid, src, dst, what, say):
@@ -76,6 +77,9 @@ class Fault:
             self.said["on"] = time.time()
         elif self.what in ("cut-ssh", "disk"):
             self.thread = threading.Thread(target=self._breaks, daemon=True)
+            self.thread.start()
+        elif self.what == "kill-engine":
+            self.thread = threading.Thread(target=self._kills, daemon=True)
             self.thread.start()
         elif self.what == "fault":
             self.side = self.src if self.rest.startswith("a.") else self.dst
@@ -96,6 +100,14 @@ class Fault:
             self.said["fired"] = self.side.local("fault")["fired"]
         if self.said:
             self.say("the fault: %s" % json.dumps(self.said))
+
+    def _kills(self):
+        try:
+            got = self.dst.local("kill-reviving", self.sid, timeout=960)
+            self.said.update(got, fired=bool(got["killed"]), on=got.get("at"))
+            self.say("the session's process was killed: %s" % json.dumps(got))
+        except Exception as e:  # noqa: BLE001 — the judge reads it
+            self.said["error"] = "%s: %s" % (type(e).__name__, str(e)[-300:])
 
     def _state(self):
         out = self.src.sh("cat %s/s/moves/*.json 2>/dev/null; true" % shlex.quote(self.src.root))

@@ -146,7 +146,7 @@ class Case:
             if parent is None or not said:
                 continue
             # An agent written to after its end runs again and reports again, so its reports are counted, not taken for one.
-            made = sum(1 for t in said if "SubagentHandback" in t) or 1
+            made = sum(1 for t in said if 'SubagentHandback {"' in t) or 1
             for other_name, other in self.names.items():
                 n = sum(1 for _, _, t in self.read_by(other) if mark in t and self.reports(t, name))
                 if other_name == parent and n != made:

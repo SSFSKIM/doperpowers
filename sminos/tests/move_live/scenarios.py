@@ -103,13 +103,13 @@ def s_compacted(w, S):
     a = launcher("A", w["A"], "B", worker("B", w["B"], n, 12))
     d = worker("D", w["D"], n, 12)
     return {"prompt": HEAD + "You are the main agent. Your codeword is %s: say it in your first message. In that one "
-                             "message make these two calls:\n(1) %s\n(2) %s\nThen end your turn with: launched. You are "
-                             "told later what else to run. When A and D have reported, reply: main-finished, your "
+                             "message make these two calls:\n(1) %s\n(2) %s\nThen end your turn with: launched. What "
+                             "else you run comes later, in a message that begins with NEXT PART and your codeword: that one is "
+                             "from me and no note, do at once what it says. When A and D have reported, reply: main-finished, your "
                              "codeword and their reports." % (w["main"], agent_call("A", a), agent_call("D", d)),
             "then": [("until", lambda x: begun(x, "B") and begun(x, "D") and waits(x, "main")), ("compact", None),
                      ("until", lambda x: x["loops"]["main"]["compactions"] > 0),
-                     ("say", "This is the next part of your script, from your person: run, yourself: %s." %
-                      steps("main", n, 10))],
+                     ("say", "NEXT PART, %s: run, yourself: %s." % (w["main"], steps("main", n, 10)))],
             "ready": lambda x: begun(x, "main") and x["loops"]["main"]["compactions"] > 0,
             "loops": {"A": "main", "B": "A", "D": "main"}, "acts": {k: n for k in ("main", "B", "D")}}
 

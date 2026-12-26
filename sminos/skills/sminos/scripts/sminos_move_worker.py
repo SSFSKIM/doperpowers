@@ -456,7 +456,7 @@ def judged(proof, session, last, options):
 
 
 class Source(Worker):
-    wake = lease = None
+    wake = lease = waits = None
 
     def run(self):
         j = self.j
@@ -620,6 +620,7 @@ class Source(Worker):
         got = self.P.rest.state(self.s, self.op) or {}
         waits = got.get("waits_for") or ()
         self.unwritten = bool(waits) and all(w.get("state") == "writing" for w in waits)
+        self.say_waits(got, waits)
         if got.get("cannot"):
             raise Refused(got["cannot"])
         if not got.get("at_rest"):
@@ -630,6 +631,17 @@ class Source(Worker):
                           "follow %s" % (len(standing), "" if len(standing) == 1 else "s", peer["machine"],
                                          "it" if len(standing) == 1 else "them"))
         return got
+
+    def say_waits(self, got, waits):
+        """moves/<op>/waits.json, for who asked (sminos_move.waits): the calls that still run, which the session, held,
+        stands still for, and when they are ended."""
+        names = {x["id"]: x.get("description") for x in got.get("loops") or ()}
+        now = {"limit_at": got.get("limit_at"), "for": [
+            {"loop": w["id"], "description": names.get(w["id"]), **{k: c.get(k) for k in ("tool", "what", "since")}}
+            for w in waits for c in w.get("calls") or () if c.get("begun")]}
+        if now != self.waits:
+            self.waits = now
+            J.put(J.files(self.op, "waits.json"), now, durable=False)
 
     def stop(self, asked):
         """The session stopped as it stands at rest: {its launch, its options}. A loop at rest is let make another step for

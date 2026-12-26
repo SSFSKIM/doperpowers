@@ -455,6 +455,16 @@ class Verbs(Moves):
         self.assertIn("goes on here", self.run_verb("moves", "cancel", rec["op"])[1])
         self.assertIsNotNone(J.word(rec["op"], "cancel"))
 
+    def test_what_a_session_held_stands_still_for_is_said(self):
+        self.taken_up()
+        op = json.loads(self.run_verb("move", "mover", "--to", "far", "--json")[1])["op"]
+        J.put(J.files(op, "waits.json"), {"limit_at": time.time() * 1000 + 60000, "for": [
+            {"loop": "a1", "description": "D", "tool": "Bash", "what": "make\nall", "since": time.time() * 1000 - 70000}]})
+        self.assertNotIn("waits for", self.run_verb("moves")[1])     # it works on still
+        p = J.path(op, "json")
+        J.put(p, {**J.get(p), "state": "resting"})
+        self.assertIn("it waits for `make all` of its agent \u201cD\u201d, which began 70 s ago, and is ended at ", self.run_verb("moves")[1])
+
     def test_with_no_daemon_nothing_was_begun(self):
         code, _, err = self.run_verb("move", "mover", "--to", "far")
         self.assertEqual(code, 1)

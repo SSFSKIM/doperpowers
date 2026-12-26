@@ -8,6 +8,7 @@
     rig.py cut|restore log [<machine>...]     the project log's way between the machines
     rig.py cut|restore ssh         ssh between the machines, as the mover and the sessions use it
     rig.py disk <machine> <MB left>|free      that machine's disk filled for real, or given back
+    rig.py mcp on|off              real MCP servers in the sessions started from then on
     rig.py sh <machine> <command>  a shell line there, in the rig's environment
 """
 import concurrent.futures
@@ -220,6 +221,8 @@ def main():
         out = cut(rest[0], rest[1:], verb == "cut")
     elif verb == "disk":
         out = ms[rest[0]].local("disk-free") if rest[1] == "free" else ms[rest[0]].local("disk-fill", rest[1])
+    elif verb == "mcp":
+        out = each([m for m in ms.values() if m.key != "c"], lambda m: m.local("mcp", rest[0]))
     elif verb == "sh":
         code, text = ms[rest[0]].run(["/bin/sh", "-c", rest[1]])
         print(text, end="")

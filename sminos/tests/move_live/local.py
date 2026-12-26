@@ -5,6 +5,8 @@
     plugin                     the plugin tree under tree/ installed as the rig's sminos
     start | stop | status      endpoint stand-in and `sminos daemon run`; stop ends the rig's sessions too
     exec <JSON> | shell <cmd>  a program in the rig's environment
+    fault <point:act> | kill-reviving <session>    what is broken during a move (run.py)
+    mcp on|off                 real MCP servers in the sessions of this machine
     trees make|snapshot <run>  trees.py
     writer start|stop <run> …  writers.py's half on this machine
     big <session> <older> <MB> <agents> <MB>   that session made as large as the real ones (big.py)
@@ -15,6 +17,7 @@ import fcntl
 import json
 import os
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -190,6 +193,35 @@ def fault(point):
     return {"fired": was}
 
 
+def kill_reviving(sid, bound=400):
+    """The session's process here ended by SIGKILL while it brings a moved session's loops back to work: once its word
+    on them (sminos_move_gate's revival.json) is there and not yet done. What was killed, and how far it was."""
+    path = os.path.join(ROOT, "s", "gate", sid, "revival.json")
+
+    def ask():
+        now = C.read(path) or {}
+        rec = next((r for r, alive in C.sessions(ROOT) if alive and r["sessionId"] == sid), None)
+        return (rec["pid"], now) if rec and now.get("pid") == rec["pid"] and not now.get("done") else None
+    got = C.until(ask, float(bound), 0.05)
+    if not got:
+        return {"killed": None}
+    os.kill(got[0], signal.SIGKILL)
+    return {"killed": got[0], "at": time.time(), "agents": {k: v.get("state") for k, v in (got[1].get("agents") or {}).items()},
+            "main": got[1].get("main")}
+
+
+def mcp(on):
+    """Real MCP servers in every session of this machine, or none: a person's session has some, and their processes are
+    the engine's children beside its commands."""
+    path = os.path.join(C.config(ROOT), ".claude.json")
+    d = C.read(path, {})
+    d["mcpServers"] = {"everything": {"type": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-everything"]},
+                       "memory": {"type": "stdio", "command": "/bin/sh", "args": ["-c", "npx -y @modelcontextprotocol/server-memory"]},
+                       } if on == "on" else {}
+    C.write(path, d)
+    return {"mcp": sorted(d["mcpServers"])}
+
+
 def status():
     out = {"machine": C.me(ROOT).get("name"), **free(), "cut_ssh": os.path.exists(os.path.join(ROOT, "cut-ssh"))}
     for name in ("endpoint", "daemon", "surface", "sampler"):
@@ -340,6 +372,7 @@ def main():
     out = {"disk": lambda: disk(args[0]), "disk-fill": lambda: disk_fill(args[0]), "disk-free": disk_free,
            "undisk": undisk, "init": init, "plugin": plugin, "start": start, "stop": stop, "status": status,
            "fault": lambda: fault(args[0] if args else ""),
+           "kill-reviving": lambda: kill_reviving(args[0]), "mcp": lambda: mcp(args[0]),
            "exec": lambda: run(json.loads(args[0])), "sampler": sampler,
            "trees": lambda: __import__("trees").main(ROOT, args),
            "big": lambda: __import__("big").main(ROOT, args),
