@@ -45,9 +45,11 @@ wrote since, until it is sent again.
 What waits is counted by the queue's own rows, so an engine that writes them
 no more holds nothing back.
 
-**Stuck.** Where the oldest unread message has waited STUCK_S in a session
-that is working, the owner gets one task on the board an episode, withdrawn
-once it is read (Watch.tell).
+**Stuck.** The owner gets one task on the board an episode where the oldest
+unread message has waited STUCK_S while the session took STUCK_STEPS model
+steps, or STUCK_LONG whatever the session does (one long step, a dialog open:
+messages are read between steps). It is withdrawn once nothing has waited
+STUCK_S (tell).
 
 All of it is the work of `daemon run`: a push made while none runs is watched and held back by nothing, as before.
 The machine's policy turns all of it off (`sminos daemon policy
@@ -80,7 +82,9 @@ TAKEN = 15.0            # s after the engine closed the connection in which it s
 MS = 0.001              # a row's time is cut to the millisecond, on the clock hand-overs are timed by
 SETTLES = 2.0           # s after a hand-over before the absence of its row says anything
 YOUNG = 60.0            # s a push counts as waiting before its `enqueue` row is asked for
-STUCK_S = 900.0         # s the oldest unread message waits before the owner is told
+STUCK_S, STUCK_STEPS = 900.0, 3   # s the oldest unread message waits, and the model steps begun meanwhile, before
+#                         the owner is told: one long step on a loaded machine is no stuck queue
+STUCK_LONG = 3600.0     # s after which the owner is told whatever the session does
 KEPT = 14 * 86400.0     # s an entry is kept: a session stopped over a week still gets what its last process lost
 WAIT = 3.0              # s a hand-over waits for another one to the same session: the uplink's reader waits on it too
 LOOK = 5.0              # s between the watcher's looks while a ledger is open
@@ -89,6 +93,7 @@ BIG = 64 << 20          # a transcript met for the first time past its start is 
 
 HEAD_RE = re.compile(r"\[sminos (?:chat (.+?) ([^\s:]+:\d+) from [^\n]*|message from [^\n]* id=([^\s\]]+))\]$")
 REQUEST_RE = re.compile(rb'"id":"(msg_[^"]{1,80})"')
+STAMP_RE = re.compile(rb'.*"timestamp":"([^"]{1,40})"', re.S)   # the row's own is its last
 FULL_WORDS = "too many undelivered peer messages"
 
 
@@ -256,7 +261,9 @@ def _take(led, line):
         if m and led["sent"]:
             rid = m.group(1).decode("ascii", "replace")
             if all(rid != r[0] for r in led["requests"]):
-                led["requests"] = (led["requests"] + [[rid, time.time()]])[-50:]
+                at = STAMP_RE.match(line)
+                led["requests"] = (led["requests"] + [
+                    [rid, at and S._ts_epoch(at.group(1).decode("ascii", "replace")) or time.time()]])[-50:]
     elif b"Dropped a peer message" in line and b'"informational"' in line:
         row = S._record(line) or {}
         said, ts = row.get("content"), S._ts_epoch(row.get("timestamp"))
@@ -560,7 +567,7 @@ def visit(session, now=None):
                 if "lost" in x and (x["lost"][1] == "restarted" or now - x["lost"][0] >= GRACE)] \
             if whole and peer is not None else []
         waits, told = stuck(led, peer, now), led["told"]
-        tells = bool(waits) and not told and peer.get("status") == "busy"
+        tells = bool(waits) and not told and held_up(led, waits, now)
         if tells:
             led["told"] = {"task": "", "at": now}
         elif told and not waits:
@@ -571,7 +578,7 @@ def visit(session, now=None):
             _save(session, led)   # nothing waits: removed once its pace is past
         left = peer is not None and os.path.exists(_path(session))   # one no process runs waits for a pass
     if tells:
-        tell(session, led, waits, now)
+        tell(session, led, waits, now, peer.get("status"))
     elif told and not waits:
         untell(session, told)
     for x in sorted(ripe, key=lambda x: x["t0"]):
@@ -643,18 +650,31 @@ def stuck(led, peer, now):
     return waits if any(x.get("in") and now - x["t1"] >= STUCK_S for x in waits) else []
 
 
-def tell(session, led, waits, now):
-    """The owner's one task an episode (visit): made once in a session at work, withdrawn once nothing has waited
-    so long. The board's own lock is not waited for under the ledger's."""
+def _steps(led, x):
+    """The model steps the session began since the entry was handed over."""
+    return len([1 for r in led["requests"] if r[1] > x["t1"]])
+
+
+def held_up(led, waits, now):
+    """Whether what waits is a queue that is held rather than a step that is long."""
+    x = next(x for x in waits if x.get("in"))
+    return now - x["t1"] >= STUCK_LONG or _steps(led, x) >= STUCK_STEPS
+
+
+def tell(session, led, waits, now, status):
+    """The owner's one task an episode (visit): made once (held_up), withdrawn once nothing has waited STUCK_S. The
+    board's own lock is not waited for under the ledger's."""
     alias, project = _named(session)
     held = _held_count(session, led)
     n = len(waits)
     since = time.strftime("%H:%M", time.localtime(waits[0]["t1"]))
-    steps = len([1 for r in led["requests"] if r[1] > waits[0]["t1"] + 30])
+    steps = _steps(led, waits[0])
     cause = ("It has gone on working since (%d steps) without reading them, so something holds its queue: most "
-             "often a prompt of yours that is still queued there." % steps if steps > 2 else
+             "often a prompt of yours that is still queued there." % steps if steps >= STUCK_STEPS else
+             "It waits for you: a question or a permission prompt is open in its tab, and nothing is read until that is "
+             "answered." if status == "waiting" else
              "Its current step has run all that time, and messages are read between steps.")
-    body = ("**%s**%s is working and has not read %d message%s other sessions sent it, the oldest since %s.%s\n\n%s\n\n"
+    body = ("**%s**%s has not read %d message%s other sessions sent it, the oldest since %s.%s\n\n%s\n\n"
             "In that session's tab:\n\n"
             "1. If a prompt of yours is queued there, press **↑**: it comes back to your input line, and what waited "
             "behind it is read.\n"

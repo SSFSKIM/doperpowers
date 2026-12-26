@@ -1245,6 +1245,6 @@ A push is settled at the hand-over to a session's inbox, and the engine says not
 - A replay of the module over 38,782 messages of eight days' transcripts finds 41 lost and calls none lost that arrived. 35 are the known full queues of 22 and 26 December, 6 had no notice; the ones looked at were waiting when their session's process was replaced.
 - A message waited 15 minutes or more in 57 stretches over the last eight days, 40 of them while a single step ran.
 
-**Choices.** 20 unread at most (a session's own subagents share the 50); 25 pushes at once and one each 2 s after, under the engine's 30; three resends; 15 minutes to the owner's task. Nothing is owed again for a session that has no process: a loss wakes nobody. A person's words, which go through the bridge, and messages for a subagent are not watched.
+**Choices.** 20 unread at most (a session's own subagents share the 50); 25 pushes at once and one each 2 s after, under the engine's 30; three resends; the owner's task after 15 minutes and three model steps without a read, or after an hour (1.144.2; at first after 15 minutes alone, which one long step meets). Nothing is owed again for a session that has no process: a loss wakes nobody. A person's words, which go through the bridge, and messages for a subagent are not watched.
 
 Retrospective: pending, at the initiative's end.

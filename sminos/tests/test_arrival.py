@@ -39,7 +39,7 @@ class Queue:
 
     def row(self, **row):
         with open(S.transcript_now(self.sid), "a") as f:
-            f.write(json.dumps(dict(row, sessionId=self.sid)) + "\n")
+            f.write(json.dumps(dict(row, sessionId=self.sid), separators=(",", ":")) + "\n")
 
     def op(self, operation, at=None, **more):
         self.row(type="queue-operation", operation=operation, timestamp=stamp(at), **more)
@@ -553,6 +553,7 @@ class Arrival(DaemonRun, Rig):
         A.visit(self.sid, now=late)
         self.assertEqual(self.board(), [], "a session at rest is not stuck")
         self.busy()
+        self.steps(A.STUCK_STEPS)
         for _ in range(3):
             A.visit(self.sid, now=late)
         (one,) = self.board()
@@ -564,8 +565,31 @@ class Arrival(DaemonRun, Rig):
         self.assertEqual([t["state"] for t in self.board()], ["withdrawn"])
         self.event("m1")
         self.deliver()
+        self.steps(A.STUCK_STEPS)
         A.visit(self.sid, now=time.time() + A.STUCK_S + 60)
         self.assertEqual([t["state"] for t in self.board()], ["withdrawn", "open"], "the next episode is told again")
+
+    def test_one_long_step_is_told_only_after_an_hour(self):
+        self.event("m0")
+        self.deliver()
+        self.steps(A.STUCK_STEPS, at=time.time() - 60)   # begun before it was sent, their rows written late
+        self.steps(A.STUCK_STEPS - 1)
+        A.visit(self.sid, now=time.time() + A.STUCK_LONG - 60)
+        self.assertEqual(self.board(), [])
+        self.assertEqual(len(self.ledger()["requests"]), 2 * A.STUCK_STEPS - 1)
+        self.busy("waiting")
+        A.visit(self.sid, now=time.time() + A.STUCK_LONG + 60)
+        (one,) = self.board()
+        self.assertIn("It waits for you", one["body"])
+
+    def steps(self, n, at=None):
+        """`n` model steps begun now (or `at`), each of two rows, a later key of the row's name in its content."""
+        for _ in range(n):
+            rid = "msg_" + uuid.uuid4().hex
+            for _ in range(2):
+                self.queue.row(type="assistant", message={"id": rid, "role": "assistant", "content": [
+                    {"type": "tool_use", "input": {"timestamp": "2020-01-01T00:00:00.000Z"}}]},
+                    timestamp=stamp(at if at is not None else time.time() + 1))
 
     def board(self):
         state = tasks.read_state()
