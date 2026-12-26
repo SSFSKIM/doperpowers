@@ -4,6 +4,7 @@
     subject.py look <run>        the session as the files show it now
     subject.py stop <run>        its process ended
     subject.py resume <run>      started again, on the machine it is on
+    subject.py respond <run>     the person answers an `asks` subject's question and does its task
 
 A run is live/runs/<run>.json on the controlling machine: the session, its scenario, codewords and agents' ids."""
 import argparse
@@ -31,11 +32,8 @@ def save(d):
     C.write(os.path.join(RUNS, d["run"] + ".json"), d)
 
 
-def launch(m, args, cwd, env=None):
-    argv = ["claude", *args]
-    if env:
-        argv = ["/usr/bin/env"] + ["%s=%s" % kv for kv in env.items()] + argv
-    code, out = m.run(argv, cwd=cwd, timeout=300)
+def launch(m, args, cwd):
+    code, out = m.run(["claude", *args], cwd=cwd, timeout=300)
     got = re.search(r"backgrounded · ([0-9a-f]{8})", re.sub(r"\x1b\[[0-9;]*m", "", out))
     if code or not got:
         raise RuntimeError("claude did not start (%s): %s" % (code, out[-800:]))
@@ -55,15 +53,16 @@ def session_of(m, short):
 
 def start(kind, on, scale=1.0, model="haiku", wait=300, say=print):
     m = C.machines()[on]
-    sc = scenarios.make(kind, scale)
-    run = "%s-%s" % (kind, secrets.token_hex(3))
+    sc = scenarios.make(kind.replace("-", "_"), scale)
+    run = "%s-%s" % (kind.replace("-", ""), secrets.token_hex(3))
     cwd = os.path.join(m.root, "w", "app")
     if sc.get("trees"):
         got = m.local("trees", "make", run)
         cwd = got["one"]
     at = time.time()
-    short = launch(m, ["--bg", "--name", "rig-" + run, "--model", model, "--effort", "low", sc["prompt"]], cwd,
-                   sc.get("env"))
+    short = launch(m, ["--bg", "--name", "rig-" + run, "--model", model, "--effort", "low",
+                       *(["--settings", os.path.join(m.root, sc["settings"])] if sc.get("settings") else []), sc["prompt"]],
+                   cwd)
     sid = session_of(m, short)
     d = {"run": run, "scenario": kind, "scale": scale, "on": on, "session": sid, "words": sc["words"], "model": model,
          "loops": sc["loops"], "acts": sc["acts"], "cwd": cwd, "started": at, "steps": []}
@@ -76,16 +75,53 @@ def start(kind, on, scale=1.0, model="haiku", wait=300, say=print):
             code, out = m.run(["sminos", "compact", sid], timeout=240)
             if code:
                 raise RuntimeError("compact: %s" % out[-400:])
+        elif what == "inflate":
+            older = start("plain-agent", on, 0.3, model, wait, say)
+            C.until(lambda: named_done(m, older), 120, 2)
+            say("%s" % stop(older))
+            say("%s" % stop(d))
+            say("%s" % m.local("big", sid, older["session"], *arg, timeout=1800))
+            say("%s" % resume(d))
+            C.until(lambda: m.local("look", sid, timeout=300)["pid"], 120, 2)
         elif what == "say":
-            code, out = m.run(["sminos", "steer", sid, arg], timeout=60)
-            if code:
-                raise RuntimeError("steer: %s" % out[-400:])
+            tell(m, sid, arg)
     got = reach(m, sid, sc["ready"], wait)
-    d.update(agents={x["name"]: a for a, x in got["loops"].items() if a != "main"}, ready=time.time(), launched=short,
+    d.update(agents={x["name"]: a for a, x in got["loops"].items() if x["name"] in sc["loops"]}, ready=time.time(), launched=short,
              flags=(got["job"] or {}).get("respawnFlags"))
     save(d)
     say("%s: ready after %.0f s: %s" % (run, d["ready"] - at, ", ".join(sorted(d["agents"])) or "main alone"))
     return d
+
+
+def respond(d, say=print):
+    """What the person does about an `asks` subject: the question answered and the nested agent's task marked done, each
+    on the machine where it can be seen now, or on the one where it was asked."""
+    ms, out = C.machines(), {}
+    for k in ("b", "a") if d["on"] == "a" else ("a", "b"):
+        if "question" not in out:
+            code, text = ms[k].run(["sminos", "sheet", "answer", "--session", d["session"], "q1", "--pick", "1"])
+            if code == 0:
+                out["question"] = ms[k].name
+            else:
+                say("question on %s: %s" % (ms[k].name, text.strip()[-200:]))
+        code, text = ms[k].run(["sminos", "task", "list"])
+        for ln in text.splitlines():
+            got = re.search(r"^(t\d+)\b.*Rig task (\w+)", ln)
+            if got and got.group(2) == d["words"].get("B"):
+                code, text = ms[k].run(["sminos", "task", "done", got.group(1), "--note", "Seen by the person."])
+                out["task"] = "%s on %s%s" % (got.group(1), ms[k].name, "" if code == 0 else ": " + text[-200:])
+    return out
+
+
+def named_done(m, d):
+    return m.local("look", d["session"])["loops"].get("main", {}).get("done")
+
+
+def tell(m, sid, text):
+    """Words of the person's at that machine, as sminos delivers them: read in a running turn, or a turn of their own."""
+    code, out = m.run(["sminos", "say", "--to", "@rig-app/" + sid[:8], "--", text], timeout=60)
+    if code:
+        raise RuntimeError("say: %s" % out[-400:])
 
 
 def reach(m, sid, pred, wait):
@@ -117,14 +153,24 @@ def stop(d, on=None):
 
 
 def resume(d, on=None):
+    """Started again under its own id. Asked a moment after a stop, the engine starts a copy under a new id instead (its
+    supervisor still held the job, measured on 2.1.358): the copy is removed and it is asked again."""
     m = C.machines()[on or d["on"]]
-    code, out = m.run(["claude", "--bg", "--resume", d["session"]], cwd=d["cwd"], timeout=300)
-    return {"code": code, "said": re.sub(r"\x1b\[[0-9;]*m", "", out).strip()[-300:]}
+    copies = []
+    for _ in range(5):
+        code, out = m.run(["claude", "--bg", "--resume", d["session"]], cwd=d["cwd"], timeout=300)
+        got = re.search(r"backgrounded · ([0-9a-f]{8})", re.sub(r"\x1b\[[0-9;]*m", "", out))
+        if code or not got or got.group(1) == d["session"][:8]:
+            break
+        copies.append(got.group(1))
+        m.run(["claude", "rm", got.group(1)], timeout=60)
+        time.sleep(2)
+    return {"code": code, "short": got.group(1) if got else out.strip()[-300:], "copies removed": copies}
 
 
 def main():
     p = argparse.ArgumentParser(usage=__doc__)
-    p.add_argument("verb", choices=("start", "look", "stop", "resume"))
+    p.add_argument("verb", choices=("start", "look", "stop", "resume", "respond"))
     p.add_argument("what")
     p.add_argument("--on", default="a")
     p.add_argument("--scale", type=float, default=1.0)
@@ -138,7 +184,7 @@ def main():
     if a.verb == "look":
         print(json.dumps(brief(C.machines()[d["on"]].local("look", d["session"])), indent=1, ensure_ascii=False))
     else:
-        print(json.dumps((stop if a.verb == "stop" else resume)(d)))
+        print(json.dumps({"stop": stop, "resume": resume, "respond": respond}[a.verb](d)))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,211 @@
+import type { AgentInfo, EngineInterface } from 'claude-code'
+
+import { MAIN, caughtFile, homeOf, loopOf, moving, wakeAll, wakeLoop } from './move-state'
+import type { Loop, MoveCall, Owed, Rest } from './move-state'
+
+/**
+ * A session brought to rest for its move, with nothing cut in the middle (the session-move spec, D3).
+ *
+ * From the hold on: a tool call not begun yet is answered `NOT_RUN`, and that answer stands in the conversation, true
+ * whatever becomes of the move; a call that runs goes on, until the limit, then is answered `ENDED`; a report handed over
+ * passes; and each loop's next model request waits. That request is the one safe place: at the stop the engine loses a call
+ * left pending, on the main loop with its whole response, and on a subagent writes it as the person's refusal (2.1.358).
+ * A loop given something its held request does not carry (`owed`) is let make one more, so that nothing is left unread.
+ *
+ * The hold is a lease: the mover renews it with each look, and one it stops renewing lets go. The look that finds the
+ * session at rest may seal the hold for as long as a stop may take.
+ */
+
+/** The tools whose call hands an agent's report over: never held, since the report is what a parent waits for. */
+export const HAND_OVERS: ReadonlySet<string> = new Set(['SubagentHandback', 'StructuredOutput'])
+/** Tools that only wait for something else: ended at once, since nothing is lost. */
+const WAITERS: ReadonlySet<string> = new Set(['TaskOutput'])
+/** How many more requests a held loop is let make for one thing it was given. */
+export const EXTRA_STEPS = 2
+/** What the engine says for an agent that waits for its own work: no report, and never owed (2.1.358). */
+export const NOT_REPORTED = 'This agent has not reported yet'
+/** How long the engine lets a background subagent stand still, unless its variable says otherwise (2.1.358). */
+export const STALL_MS = 600_000
+/** How long before that a held subagent must be free again, at least: what the last calls, the stop and a doubt take. */
+const STALL_MARGIN_MS = 120_000
+export const REST_TICK_MS = 1_000
+
+export const notRun = (to: string) =>
+  `[sminos] This call was not run: this session is being moved to ${to}. Nothing is wrong with the call. Make it again now.`
+export const ended = (to: string) =>
+  `[sminos] This call had begun, and was ended because this session is being moved to ${to}. What it had done by then stands and the rest was not done: look at what is there before you make it again.`
+
+export const isHand = (tool: string) => HAND_OVERS.has(tool)
+
+/** The hold begun, or its lease renewed. */
+export function hold($: EngineInterface, now: number, ask: { op: string; to: string; leaseMs: number; limitMs: number; stallMs: number }): Rest {
+  const held = moving.rest
+  if (held !== undefined && held.op === ask.op) {
+    held.until = now + ask.leaseMs
+    held.leaseMs = ask.leaseMs
+    return held
+  }
+  const limit = Math.min(ask.limitMs, Math.max(0, ask.stallMs - STALL_MARGIN_MS))
+  const rest: Rest = { op: ask.op, to: ask.to, until: now + ask.leaseMs, leaseMs: ask.leaseMs, limitAt: now + limit, sealedUntil: 0, since: now, caught: [] }
+  moving.rest = rest
+  for (const loop of moving.loops.values()) {
+    for (const call of loop.calls) {
+      if (!isHand(call.tool) && (!call.begun || WAITERS.has(call.tool))) {
+        cutCall(call, 'not-run', notRun(rest.to))
+      }
+    }
+  }
+  moving.timer?.cancel()
+  moving.timer = $.clock.every(REST_TICK_MS, () => void tick($))
+  return rest
+}
+
+function cutCall(call: MoveCall, how: 'not-run' | 'ended', words: string) {
+  if (call.wasCut === undefined) {
+    call.wasCut = how
+    call.cut(words)
+  }
+}
+
+/** Once a second while the session is held: the lease, and the limit of the calls that run on. */
+async function tick($: EngineInterface) {
+  const rest = moving.rest
+  if (rest === undefined) {
+    return
+  }
+  const now = await $.clock.now()
+  if (rest !== moving.rest) {
+    return
+  }
+  if (now > Math.max(rest.until, rest.sealedUntil)) {
+    $.ui.log('move: nobody renewed the hold: the session goes on here', { to: 'debug' })
+    letGo($)
+    return
+  }
+  if (now >= rest.limitAt) {
+    for (const loop of moving.loops.values()) {
+      for (const call of loop.calls) {
+        if (!isHand(call.tool)) {
+          cutCall(call, call.begun ? 'ended' : 'not-run', call.begun ? ended(rest.to) : notRun(rest.to))
+        }
+      }
+    }
+  }
+}
+
+/** The hold over: every loop goes on, and what was caught meanwhile is given now. */
+export function letGo($: EngineInterface) {
+  const rest = moving.rest
+  moving.rest = undefined
+  moving.timer?.cancel()
+  moving.timer = undefined
+  $.state.set({ plugin: 'sminos', key: 'move' }, null).catch(() => undefined)
+  wakeAll()
+  if (rest !== undefined && rest.caught.length > 0) {
+    void homeOf($)
+      .then((home) => $.fs.remove(caughtFile(home, rest.op)))
+      .catch(() => undefined)
+  }
+  for (const c of rest?.caught ?? []) {
+    const given = c.to === MAIN ? $.prompt.submit({ text: c.text }) : $.session.send({ to: { agentId: c.to }, text: c.text })
+    void given.catch((error: unknown) => $.ui.log(`move: what came during the hold was not given: ${String(error)}`, { to: 'debug' }))
+  }
+}
+
+/** Whether a held loop must make one more request, for something its request does not carry; counted as it is let go. */
+export function mustRead(loop: Loop): boolean {
+  const due = loop.owed.filter((o) => o.steps < EXTRA_STEPS)
+  for (const o of due) {
+    o.steps++
+  }
+  return due.length > 0
+}
+
+export function owe(loop: Loop, item: Omit<Owed, 'steps'>) {
+  loop.owed.push({ ...item, steps: 0 })
+  if (loop.owed.length > 200) {
+    loop.owed.shift()
+  }
+  // A loop held for the move looks again: this is what it is let read.
+  if (moving.rest !== undefined) {
+    wakeLoop(loop)
+  }
+}
+
+/** A row a loop's conversation keeps: what it shows is owed no more. */
+export function rowShows(loop: Loop, text: string) {
+  if (loop.owed.length > 0 && text !== '') {
+    loop.owed = loop.owed.filter((o) => !text.includes(o.mark))
+  }
+}
+
+/** What an answer says of one loop. */
+export type LoopView = {
+  id: string
+  /** `held`: in a turn, at rest; `waiting`: its turn is over and work of its own goes on; `idle`: neither; else what keeps it from rest. */
+  state: 'held' | 'waiting' | 'idle' | 'request' | 'calls' | 'turn' | 'compacting' | 'unknown'
+  isAtRest: boolean
+  parent?: string
+  type?: string
+  description?: string
+  workflow?: string
+  lastRow?: string
+  calls: { id: string; tool: string; what: string; begun: boolean }[]
+  unread: { kind: string; text: string; from?: string }[]
+}
+
+const ENDED = new Set(['completed', 'failed', 'killed'])
+
+/**
+ * The session's loops as they stand: those of the table, and those only the engine lists (older than the module). A
+ * finished agent is left out unless something of it is still to be said. `isMainIdle`: whether the main loop, unseen by
+ * this module, is known to be between turns.
+ */
+export function viewLoops(listed: readonly Pick<AgentInfo, 'id' | 'status' | 'parentId' | 'type' | 'description'>[], isMainIdle: boolean): LoopView[] {
+  const views: LoopView[] = []
+  const byId = new Map(listed.map((a) => [a.id, a]))
+  for (const id of new Set([MAIN, ...moving.loops.keys(), ...byId.keys()])) {
+    const loop = moving.loops.get(id)
+    const info = byId.get(id)
+    const calls = [...(loop?.calls ?? [])].filter((c) => c.wasCut === undefined).map(({ id: callId, tool, what, begun }) => ({ id: callId, tool, what, begun }))
+    const unread = (loop?.owed ?? []).map(({ kind, text, from }) => ({ kind, text, ...(from !== undefined && { from }) }))
+    let state: LoopView['state']
+    if (loop !== undefined && loop.compacting > 0) {
+      state = 'compacting'
+    } else if (loop !== undefined && loop.phase !== 'idle') {
+      state = loop.phase === 'held' && calls.length === 0 ? 'held' : loop.phase === 'request' ? 'request' : calls.length > 0 ? 'calls' : 'turn'
+    } else if (id === MAIN) {
+      state = loop?.turnId !== undefined || isMainIdle ? 'idle' : 'unknown'
+    } else if (info === undefined || ENDED.has(info.status)) {
+      state = 'idle'
+    } else {
+      state = info.status === 'waiting' || info.status === 'idle' ? 'waiting' : 'unknown'
+    }
+    if (id !== MAIN && state === 'idle' && unread.length === 0) {
+      continue
+    }
+    const parent = info?.parentId ?? loop?.parent
+    const type = info?.type ?? loop?.type
+    const description = info?.description ?? loop?.description
+    views.push({
+      id,
+      state,
+      isAtRest: state === 'held' || state === 'waiting' || state === 'idle',
+      ...(parent !== undefined && { parent }),
+      ...(type !== undefined && { type }),
+      ...(description !== undefined && { description }),
+      ...(loop?.workflow !== undefined && { workflow: loop.workflow }),
+      ...(loop?.lastRow !== undefined && { lastRow: loop.lastRow }),
+      calls,
+      unread,
+    })
+  }
+  return views
+}
+
+/** The loop of a call, a request or a row that carries `agentId`, noted as in a turn (one whose start this module did not see). */
+export function inTurn(agentId: string | undefined, turnId: string): Loop {
+  const loop = loopOf(agentId)
+  loop.turnId = turnId
+  return loop
+}

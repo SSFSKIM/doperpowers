@@ -1,0 +1,485 @@
+#!/usr/bin/env python3
+"""The check of a session's move (sminos_move_check; D10 of
+docs/doperpowers/specs/2026-12-26-session-move-design.md).
+
+- What a command names: the programs, hosts, stored secrets and network
+  folders this shell itself uses, and nothing quoted, commented, in a here
+  document or run on another host.
+- The session's calls read from the end of its transcripts, main and its
+  subagents (through links too), whole or cut short by time.
+- ssh's configuration read as ssh reads it, and never run: a host whose
+  setup has a command is not connected to, any other with its options
+  spelled out and no configuration.
+- The other machine's answer, each part's failure its own.
+- The whole check: nothing in the way, each part missing, failed or late,
+  each thing about the other machine that refuses a move or is only said,
+  what the session would miss there, and what it says of it.
+
+Hermetic: HOME and SMINOS_HOME are temporary, fresh for each test
+(test_threads.Machine); `ssh`, `claude` and `gh` are stand-ins first on PATH.
+Run: python3 -B sminos/tests/test_move_check.py
+"""
+import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import json
+import os
+import sys
+import time
+import types
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+
+from test_threads import Machine, sminos  # noqa: E402
+import sminos_move_check as check  # noqa: E402
+
+SSH = """#!/bin/sh
+echo "$@" >> "$HOME/ssh-calls"
+for a in "$@"; do last2="$last"; last="$a"; done
+case "$last2" in
+  good*) exit 0 ;;
+  git.*) echo "no shell for you"; exit 1 ;;
+  nokey*) echo "me@nokey: Permission denied (publickey)." >&2; exit 255 ;;
+  new*) echo "Host key verification failed." >&2; exit 255 ;;
+  off*) echo "ssh: connect to host off port 22: Operation timed out" >&2; exit 255 ;;
+  *) echo "ssh: Could not resolve hostname $last2: nodename nor servname provided" >&2; exit 255 ;;
+esac
+"""
+
+
+def call(command, name="Bash", at=None, ident=None):
+    at = time.time() if at is None else at
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(at)) + ".000Z"
+    call.n += 1
+    return {"type": "assistant", "timestamp": stamp, "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": ident or "toolu_%d" % call.n, "name": name,
+         "input": {"command": command} if name == "Bash" else {}}]}}
+
+
+call.n = 0
+
+
+def names(cmd):
+    programs, hosts, secrets, mounts = check.read_command(cmd)
+    return programs, ["%s@%s" % h if h[0] else h[1] for h in hosts]
+
+
+class Commands(unittest.TestCase):
+    def test_programs_and_hosts(self):
+        for cmd, programs, hosts in (
+                ("ssh alpha uptime", ["ssh"], ["alpha"]),
+                ("ssh -p 22 -i ~/.ssh/k -oBatchMode=yes me@alpha.example 'docker ps'", ["ssh"], ["me@alpha.example"]),
+                ("ssh -l me -tt alpha", ["ssh"], ["me@alpha"]),
+                ("ssh -NfL 80:x:80 alpha", ["ssh"], ["alpha"]),
+                ("until ssh alpha 'grep -q done log'; do sleep 5; done", ["ssh", "sleep"], ["alpha"]),
+                ("out=\"$(ssh alpha 'cat x' | jq .a)\"; echo \"$out\"", ["ssh", "jq"], ["alpha"]),
+                ("ssh alpha 'ssh beta uptime'", ["ssh"], ["alpha"]),           # beta is alpha's way, not ours
+                ("ssh \"$host\" uptime; ssh $h ls", ["ssh", "ssh"], []),
+                ("ssh -O check alpha", ["ssh"], ["alpha"]),
+                ("timeout 30 rsync -az -e 'ssh -p 1' ./a/ me@alpha:b/ && scp alpha:x beta:y .", ["rsync", "scp"],
+                 ["me@alpha", "alpha", "beta"]),
+                ("rsync rsync://mirror/x . ; curl http://a:80/", ["rsync", "curl"], []),
+                ("sudo -n env A=1 nice -n 5 make -j4 | tee log", ["make", "tee"], []),
+                ("cat <<'EOF' > run.sh\nssh gamma docker\nEOF\nbash run.sh", ["cat", "bash"], []),
+                ("# ssh gamma\nls # ssh delta", ["ls"], []),
+                ("if ! command -v uv; then echo no; fi; (cd x && cargo build)", ["uv", "cargo"], []),
+                ("n=$((1 + 2)); ffmpeg -i a \\\n  b", ["ffmpeg"], []),
+                ("git commit -m \"ssh alpha; it's done\" && docker ps", ["git", "docker"], [])):
+            with self.subTest(cmd):
+                got, at = names(cmd)
+                self.assertEqual((got, at), (programs, hosts))
+
+    def test_secrets_and_mounts(self):
+        cmd = 'curl -H "$(cat ~/.config/claude-secrets/SOME_KEY)" x; ls /Volumes/share/a /System/Volumes/Data'
+        self.assertEqual(check.read_command(cmd)[2:], (["SOME_KEY"], ["/Volumes/share"]))
+
+
+class Scan(Machine):
+    def transcript(self, rows, *parts):
+        path = os.path.join(os.environ["HOME"], ".claude", "projects", "-w", *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.writelines(json.dumps(r, separators=(",", ":")) + "\n" for r in rows)
+        return path
+
+    def test_blocks(self):
+        path = self.transcript([call("c%d %s" % (i, "x" * (i * 7 % 90))) for i in range(60)], "s.jsonl")
+        with open(path, "rb") as f:
+            whole = f.read().split(b"\n")[:-1]
+        for block in (1, 13, 200, 1 << 20):
+            lines, read, ended = check.newest_lines(path, time.monotonic() + 9, 1 << 30, (b'"name":"Bash"',), block)
+            self.assertEqual((sorted(lines), read, ended), (sorted(whole), os.path.getsize(path), True), block)
+        self.assertEqual(check.newest_lines(path, time.monotonic() - 1, 1 << 30, (b"x",))[1:], (0, False))
+
+    def test_used(self):
+        old = time.time() - 30 * 86400
+        main = self.transcript([call("ssh longago ls", at=old), call("ssh alpha ls"), call("", name="mcp__plan__add"),
+                                {"type": "user", "message": {"content": 'he said "name":"Bash"'}}], "s.jsonl")
+        self.transcript([call("ssh beta ls; ssh alpha ls")], "s", "subagents", "agent-a.jsonl")
+        elsewhere = self.transcript([call("ssh gamma ls", ident="same")], "older", "subagents", "agent-b.jsonl")
+        os.symlink(elsewhere, main[:-6] + "/subagents/agent-b.jsonl")
+        self.transcript([call("ssh gamma ls", ident="same")], "s", "subagents", "workflows", "w", "agent-c.jsonl")
+        use = check.used("s", 9, main)
+        self.assertEqual({h: n for h, (n, _) in use["hosts"].items()}, {"longago": 1, "alpha": 2, "beta": 1, "gamma": 1})
+        self.assertEqual((list(use["mcp"]), use["whole"], use["read"]), (["plan"], True, use["total"]))
+        self.assertEqual(check.leaned_on(use)["hosts"], ["alpha", "gamma", "beta"])   # longago is no loss
+        self.assertFalse(check.used("s", 0, main)["whole"])
+        self.assertEqual(check.used("s", 9, "")["commands"], 0)
+
+    def test_context(self):
+        row = {"type": "assistant", "message": {"usage": {"input_tokens": 3, "cache_read_input_tokens": 1000}}}
+        path = self.transcript([row, {"type": "assistant", "isSidechain": True, "message": {
+            "usage": {"input_tokens": 9}}}], "s.jsonl")
+        self.assertEqual(check.context_size(path), 1003)
+        self.assertEqual(check.context_size(""), 0)
+
+
+class Stands(Machine):
+    """ssh, claude and gh stand-ins first on PATH."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = os.path.join(self.home, "bin")
+        os.makedirs(self.bin)
+        self.program("ssh", SSH)
+        self.program("claude", "#!/bin/sh\n[ \"$1\" = auth ] && echo '{\"loggedIn\": true}' || echo '2.1.400 (Claude Code)'\n")
+        self.program("gh", "#!/bin/sh\nexit 0\n")
+        patch = mock.patch.dict(os.environ, {"PATH": self.bin + ":/usr/bin:/bin:/usr/sbin:/sbin"})
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("SSH_CONNECTION", None)
+
+    def program(self, name, text):
+        path = os.path.join(self.bin, name)
+        with open(path, "w") as f:
+            f.write(text)
+        os.chmod(path, 0o755)
+
+    def config(self, text, name="config"):
+        d = os.path.join(os.environ["HOME"], ".ssh")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, name), "w") as f:
+            f.write(text)
+
+    def calls(self):
+        try:
+            with open(os.path.join(os.environ["HOME"], "ssh-calls")) as f:
+                return f.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+
+class Ssh(Stands):
+    def test_setup(self):
+        ran = os.path.join(self.home, "ran")
+        self.config("""
+Include more/*.conf
+Match originalhost paid exec "touch %s"
+Match originalhost shut !exec "touch %s"
+  ProxyCommand /usr/bin/false
+Host good !goodbye
+  HostName=good.example
+  Port 443
+  IdentityFile ~/.ssh/one
+Host *
+  User everyone
+  Port 1
+  IdentityFile ~/.ssh/two
+Host through
+  ProxyJump good
+Host plain
+  ProxyCommand none
+""" % (ran, ran))
+        os.makedirs(os.path.join(os.environ["HOME"], ".ssh", "more"))
+        self.config("Host good\n  User included\n", "more/a.conf")
+        got = check.ssh_setup("good")
+        got["options"].pop("sendenv", None)   # the system's own file
+        self.assertEqual((got["named"], got["runs"]), (True, False))
+        self.assertEqual(got["options"], {"user": "included", "hostname": "good.example", "port": "443",
+                                          "identityfile": ["~/.ssh/one", "~/.ssh/two"]})
+        self.assertEqual([check.ssh_setup(h)["runs"] for h in ("paid", "shut", "through", "plain", "other")],
+                         [True, True, True, False, False])
+        self.assertEqual((check.ssh_setup("other")["named"], check.ssh_setup("goodbye")["named"]), (False, False))
+        self.assertEqual(check.try_host("paid"), {"state": "command", "named": True})
+        self.assertFalse(os.path.exists(ran))
+        self.assertEqual(self.calls(), [])
+
+    def test_try(self):
+        self.config("Host good\n  User u\n  HostName good.%h\nHost newer\n  StrictHostKeyChecking accept-new\n")
+        self.assertEqual({h: r["state"] for h, r in check.try_hosts(
+            ["me@good", "good", "git.example", "nokey", "new", "newer", "off", "nowhere", "localhost"]).items()},
+            {"me@good": "ok", "good": "ok", "git.example": "ok", "nokey": "key", "new": "new", "newer": "ok",
+             "off": "silent", "nowhere": "unknown", "localhost": "self"})
+        for line in self.calls():
+            self.assertTrue(line.startswith("-F none "), line)
+            self.assertIn("StrictHostKeyChecking=yes", line)
+            self.assertIn("ControlPath=none", line)
+        self.assertEqual(sorted(line.split("User=")[1].split()[0] for line in self.calls() if "User=" in line), ["me", "u"])
+        self.assertTrue(any("HostName=good.good" in line for line in self.calls()))
+
+
+class There(Stands):
+    def test_answer(self):
+        with open(os.path.join(os.environ["HOME"], ".claude.json"), "w") as f:
+            json.dump({"projects": {self.root: {"hasTrustDialogAccepted": True}}, "mcpServers": {"plan": {}},
+                       "oauthAccount": {"accountUuid": "acc", "organizationUuid": "org", "emailAddress": "who@example"}}, f)
+        with open(os.path.join(os.environ["HOME"], ".claude", "settings.json"), "w") as f:
+            json.dump({"enabledPlugins": {"p@m": True, "q@m": False}, "env": {
+                "ANTHROPIC_BASE_URL": "http://user:pass@127.0.0.1:1/", "ANTHROPIC_AUTH_TOKEN": "sesame"}}, f)
+        os.makedirs(os.path.join(os.environ["HOME"], ".claude", "plugins"))
+        with open(os.path.join(os.environ["HOME"], ".claude", "plugins", "installed_plugins.json"), "w") as f:
+            json.dump({"plugins": {"p@m": [{"scope": "user", "version": "1.2"}], "q@m": [{"scope": "user", "version": "3"}]}}, f)
+        tree = os.path.join(self.root, ".claude", "worktrees", "t")
+        parts = types.SimpleNamespace(home=types.SimpleNamespace(there=lambda: {"moved": True}))
+        with mock.patch.object(check, "parts_here", lambda: parts):
+            got = check.there({"paths": [tree], "trust": [{"path": tree, "top": tree, "main": self.root},
+                                                          {"path": tree + "x", "top": tree + "x", "main": ""}],
+                               "hosts": ["good", "nokey"], "tools": ["ssh", "nosuch"], "gh": True,
+                               "mounts": ["/Volumes/none"], "secrets": ["K"]})
+        self.assertEqual(got["home_state"], {"moved": True})
+        text = json.dumps(got)
+        for secret in ("sesame", "user:pass", '"acc"', "who@example"):
+            self.assertNotIn(secret, text)
+        self.assertEqual(got["unread"], {})
+        self.assertEqual((got["claude"], got["signed_in"], got["plugins"], got["mcp"], got["gh"], got["daemon"]),
+                         ("2.1.400", True, {"p@m": "1.2"}, ["plan"], True, False))
+        self.assertEqual((got["route"]["via"], got["route"]["gateway"], len(got["route"]["account"])), ("this machine", True, 16))
+        self.assertEqual((got["tools"], got["secrets"], got["mounts"]),
+                         ({"ssh": True, "nosuch": False}, {"K": False}, {"/Volumes/none": False}))
+        self.assertEqual({h: r["state"] for h, r in got["hosts"].items()}, {"good": "ok", "nokey": "key"})
+        self.assertEqual(got["trust"], {tree: True, tree + "x": False})
+        self.assertGreater(got["disk"][tree]["free"], 0)
+        self.assertGreater(got["memory"]["physical"], 0)
+        self.assertEqual(got["move_v"], check.move_version())
+        self.assertLessEqual(got["clock"][0], got["clock"][1])
+
+    def test_trust(self):
+        projects = {"/r": {"hasTrustDialogAccepted": True}, "/w/deep": {"hasTrustDialogAccepted": False}, "/": {}}
+        for place, yes in (({"path": "/r/x", "top": "/r"}, True), ({"path": "/r/x", "top": "/r/x"}, False),
+                           ({"path": "/r/x", "top": "/r/x", "main": "/r"}, True), ({"path": "/w/deep"}, False)):
+            self.assertEqual(check.trusted(place, projects), yes, place)
+
+    def test_a_part_that_fails_is_named(self):
+        with mock.patch.object(check, "memory", side_effect=ValueError("no")), \
+                mock.patch.object(check, "try_hosts", side_effect=OSError("gone")):
+            got = check.there({"hosts": ["a"], "only": ["memory", "policy"]})
+        self.assertEqual((sorted(got["unread"]), "memory" in got, "policy" in got, "disk" in got),
+                         (["hosts", "memory"], False, True, False))
+
+    def test_a_keychain_ssh_cannot_open(self):
+        self.program("gh", "#!/bin/sh\nexit 1\n")
+        base = os.path.join(os.environ["HOME"], ".config", "gh")
+        os.makedirs(base)
+        with open(os.path.join(base, "hosts.yml"), "w") as f:
+            f.write("host:\n    user: someone\n")
+        with mock.patch.object(check.sys, "platform", "darwin"):
+            self.assertIs(check.gh_signed_in(), False)
+            with mock.patch.dict(os.environ, {"SSH_CONNECTION": "1 2 3 4"}):
+                self.assertIsNone(check.gh_signed_in())
+
+
+class Link:
+    host = "beta"
+
+    def __init__(self, answers):
+        self.answers = answers   # the first call's answer, then what was asked for
+
+    def call(self, verb, obj, timeout):
+        assert verb == "facts" and timeout > 0
+        got = self.answers(obj)
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+
+class Check(Stands):
+    def setUp(self):
+        super().setUp()
+        self.sid, self.proc = self.session(kind="bg", name="worker")
+        self.peer_set(self.proc, version="2.1.400")
+        self.config("Host alpha beta\n  User u\n")
+        path = os.path.join(os.environ["HOME"], ".claude", "projects", "-w", self.sid + ".jsonl")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            for row in (call("ssh alpha ls; ssh beta ls"), call("sometool; ssh alpha ls"), call("sometool"),
+                        call("cat ~/.config/claude-secrets/SOME_KEY")):
+                f.write(json.dumps(row, separators=(",", ":")) + "\n")
+        self.program("sometool", "#!/bin/sh\n")
+        d = os.path.join(os.environ["HOME"], ".config", "claude-secrets")
+        os.makedirs(d)
+        with open(os.path.join(d, "SOME_KEY"), "w") as f:
+            f.write("x")
+        self.plan = {"items": [{"what": "the conversation", "bytes": 3 * 10 ** 6, "files": 2},
+                               {"what": "a worktree", "bytes": 2 * 10 ** 9, "files": 9}], "left": ["~/big, 40 GB"]}
+        self.parts = types.SimpleNamespace(
+            home=types.SimpleNamespace(check=lambda s, to: {}, check_there=lambda far: {}),
+            rest=types.SimpleNamespace(facts=lambda s: {"options": {"permission_mode": "auto"}, "commands": []}),
+            cargo=types.SimpleNamespace(plan=lambda s, link: self.plan))
+        self.far, self.leaned, self.proved = {}, {}, lambda asked: {"holds": True}
+        self.asked = []
+
+    def answers(self, obj):
+        self.asked.append(obj)
+        if "prove" in obj:
+            return {"prove": self.proved(obj["prove"]), "unread": {}}
+        if obj.get("only") == []:
+            return {"tools": {t: True for t in obj["tools"]}, "hosts": {h: {"state": "ok", "named": True} for h in obj["hosts"]},
+                    "secrets": {k: True for k in obj["secrets"]}, "gh": True, "unread": {}, **self.leaned}
+        now = time.time()
+        return {"unread": {}, "machine": "beta", "move_v": check.move_version(), "sminos": "1.0", "claude": "2.1.400",
+                "signed_in": True, "daemon": True, "policy": {"read_only": False, "ceiling": "auto"},
+                "disk": {"/": {"free": 50 * check.GB, "size": 500 * check.GB, "device": 1}},
+                "memory": {"physical": 64 * check.GB, "swap_used": 0, "pressure": ""}, "sessions": {"count": 2, "rss": check.GB},
+                "plugins": {}, "route": check.route({}, {}), "mcp": [], "home": sminos.home_dir(), "uid": os.getuid(),
+                "os": sys.platform, "trust": {t["path"]: True for t in obj.get("trust") or ()}, "clock": [now, now], **self.far}
+
+    def run_check(self, limit=20):
+        return check.run(self.sid, "beta", Link(self.answers), self.parts, limit=limit)
+
+    def refused(self, **kw):
+        return sorted({f["code"] for f in self.run_check(**kw)["refusals"]})
+
+    def test_nothing_in_the_way(self):
+        report = self.run_check()
+        self.assertEqual((report["refusals"], report["warnings"], report["differs"]), ([], [], []))
+        self.assertEqual((report["cargo"]["bytes"], report["cargo"]["files"]), (2003 * 10 ** 6, 11))
+        self.assertIn(self.root, [t["path"] for t in self.asked[0]["trust"]])
+        text = check.words(report)
+        self.assertTrue(text.startswith("worker can move to beta."), text)
+        self.assertIn("~/big, 40 GB", text)
+        self.assertIn("2.0 GB comes along (50.0 GB is free there):", text)
+        json.dumps(report)
+
+    def test_a_part_missing_failed_or_late(self):
+        for part, verb in (("home", "check"), ("home", "check_there"), ("rest", "facts"), ("cargo", "plan")):
+            held = getattr(getattr(self.parts, part), verb)
+            with self.subTest(verb):
+                delattr(getattr(self.parts, part), verb)
+                self.assertIn("part", self.refused())
+
+                def fails(*a):
+                    raise check.sminos.sibling_module("sminos_move_journal").Refused("the reason")
+                setattr(getattr(self.parts, part), verb, fails)
+                self.assertTrue(any("the reason." in r["text"] for r in self.run_check()["refusals"]))
+                setattr(getattr(self.parts, part), verb, lambda *a: time.sleep(5))
+                began = time.monotonic()
+                self.assertTrue(any("try again" in r["text"] for r in self.run_check(limit=1.5)["refusals"]))
+                self.assertLess(time.monotonic() - began, 4)
+            setattr(getattr(self.parts, part), verb, held)
+
+    def test_a_part_s_findings(self):
+        self.parts.home.check = lambda s, to: {"refusals": ["Not this one."], "warnings": [{"code": "w", "text": "Mind it."}]}
+        self.proved = lambda asked: {"holds": False, "why": "the plugin did not load"}
+        report = self.run_check()
+        self.assertEqual([r["text"] for r in report["refusals"]], [
+            "Not this one.", "A trial session on beta was not held back as a moved one must be: the plugin did not load."])
+        self.assertIn("Mind it.", [w["text"] for w in report["warnings"]])
+        self.assertTrue(check.words(report).startswith("worker cannot move to beta now:\n  - Not this one."))
+
+    def test_the_other_machine_refuses(self):
+        now = time.time()
+        for far, code in (
+                ({"move_v": -1}, "version"), ({"home": "/elsewhere"}, "home"), ({"uid": -5}, "uid"), ({"daemon": False}, "daemon"),
+                ({"signed_in": False}, "signed-in"), ({"trust": {"/x": False}}, "trust"),
+                ({"policy": {"read_only": True, "ceiling": "auto"}}, "read-only"),
+                ({"policy": {"read_only": False, "ceiling": "default"}}, "ceiling"),
+                ({"disk": {"/": {"free": 6 * check.GB, "size": 500 * check.GB, "device": 1}}}, "disk"),
+                ({"clock": [now + 300, now + 300]}, "clock"), ({"unread": {"policy": "ValueError"}}, "there")):
+            with self.subTest(code):
+                self.far = far
+                self.assertEqual(self.refused(), [code])
+        self.far = {"disk": {"/": {"free": 3 * check.GB, "size": 8 * check.GB, "device": 1}}}
+        self.assertEqual(self.refused(), [])   # a tenth of a small disk stays free
+        with mock.patch.object(self, "answers", lambda obj: check.sminos.sibling_module("sminos_move_link").NoRoute("no way")):
+            self.assertEqual(self.refused(), ["gate", "home_there", "there"])
+
+    def test_the_trial_start(self):
+        self.proved = lambda asked: {"missing": "gate.prove"}
+        self.assertEqual([r["text"] for r in self.run_check()["refusals"]],
+                         ["This sminos cannot move sessions yet: gate.prove at beta."])
+        self.proved = lambda asked: None
+        self.assertEqual(self.refused(), ["gate"])
+        self.assertEqual(self.asked[-1].get("prove", {}).get("options") or self.asked[-2]["prove"]["options"],
+                         {"permission_mode": "auto"})
+        seen = []
+        parts = types.SimpleNamespace(gate=types.SimpleNamespace(
+            prove=lambda cwd, options: seen.append((cwd, options)) or {"holds": True}), home=types.SimpleNamespace())
+        with mock.patch.object(check, "parts_here", lambda: parts):
+            got = check.there({"only": [], "prove": {"cwds": ["/not/there", self.root], "options": {"a": 1}}})
+            self.assertEqual((got["prove"], seen), ({"holds": True}, [(self.root, {"a": 1})]))
+            self.assertIsNone(check.there({"only": [], "prove": {"cwds": []}})["prove"]["holds"])
+            del parts.gate.prove
+            self.assertEqual(check.there({"only": [], "prove": {"cwds": []}})["prove"], {"missing": "gate.prove"})
+
+    def test_clock(self):
+        self.assertEqual(check.skew_of(100, 110, [103, 104]), 0)        # within what the way took
+        self.assertEqual(check.skew_of(100, 110, [121, 122]), 12)
+        self.assertEqual(check.skew_of(100, 110, [80, 81]), -20)
+        self.far = {"clock": [time.time() + 30] * 2}
+        self.assertIn("clock", [w["code"] for w in self.run_check()["warnings"]])
+
+    def test_what_the_machine_changes(self):
+        self.far = {"claude": "2.1.300", "memory": {"physical": 8 << 30, "swap_used": 3 << 30, "pressure": "warning"}}
+        self.assertEqual([w["code"] for w in self.run_check()["warnings"]], ["claude", "memory"])
+        self.far = {"claude": "2.1.401"}
+        report = self.run_check()
+        self.assertEqual(report["warnings"], [])
+        self.assertIn("Claude Code is 2.1.401 here; the session ran under 2.1.400 before.", report["differs"])
+
+    def test_plugins(self):
+        f = check.Findings()
+        check.judge_plugins(f, "beta", {"plugins": {"a@m": "1", "b@m": "1"}, "mcp": ["plan"]}, {"plugins": {"b@m": "2"}, "mcp": []},
+                            {"mcp": {"plan": [1, 1], "sminos": [1, 1]}})
+        self.assertEqual([w["text"] for w in f.warnings], ["beta lacks a plugin the session has here: a.",
+                                                           "beta has not set up an MCP server the session uses: plan."])
+        self.assertIn("Plugins of another version here: b 2 (was 1).", f.differs)
+
+    def test_cache(self):
+        for a, b, said in (
+                ({"via": "Anthropic", "gateway": False, "account": "1"}, {"via": "Anthropic", "gateway": False, "account": "1"}, 0),
+                ({"via": "Anthropic", "gateway": False, "account": "1"}, {"via": "Anthropic", "gateway": False, "account": "2"}, 1),
+                ({"via": "this machine", "gateway": True, "account": "1"}, {"via": "this machine", "gateway": True, "account": "1"}, 1),
+                ({"via": "gw", "gateway": True, "account": ""}, {"via": "gw", "gateway": True, "account": ""}, 0)):
+            f = check.Findings()
+            check.judge_cache(f, "beta", {"route": a, "context": 123456}, {"route": b})
+            self.assertEqual(len(f.warnings), said, (a, b))
+
+    def test_what_it_would_miss(self):
+        self.program("gh", "#!/bin/sh\nexit 0\n")
+        self.leaned = {"tools": {"sometool": False, "git": True}, "gh": False, "secrets": {"SOME_KEY": False},
+                       "hosts": {"alpha": {"state": "unknown", "named": False}, "beta": {"state": "unknown", "named": False},
+                                 "good": {"state": "silent", "named": True}, "off": {"state": "silent", "named": True},
+                                 "nowhere": {"state": "unknown", "named": False},
+                                 "good2": {"state": "unknown", "named": False}, "paid": {"state": "command", "named": True}}}
+        report = self.run_check()
+        self.assertEqual({w["code"]: w["text"] for w in report["warnings"]}, {
+            "tools": "Not installed on beta: sometool.",
+            "gh": "`gh` is not signed in on beta, so pull requests and pushes over https fail there.",
+            "ssh": "These ssh hosts answer here and not from beta: good.",   # the last of two; off answers nowhere: no loss
+            "ssh-untried": "Not tried from beta, since connecting runs a command there that may start a machine: paid.",
+            "secrets": "beta lacks a stored secret the session uses: SOME_KEY."})
+        self.assertIn("beta does not know these ssh hosts the session uses: good2.", [w["text"] for w in report["warnings"]])
+        self.assertIn("`ssh beta` led to this machine: run such commands here, without ssh.", report["differs"])
+        text = check.words(report)
+        self.assertIn("`ssh beta` led to beta: run such commands there, without ssh.", text)
+        self.assertEqual(text.count("sometool"), 1)
+        with mock.patch.object(check, "used", side_effect=OSError("cut")):
+            report = self.run_check()
+        self.assertEqual((report["refusals"], [w["code"] for w in report["warnings"]]), ([], ["used"]))
+
+    def test_again(self):
+        self.assertEqual(check.again(self.sid, "0" * 16, Link(self.answers), self.parts), [])
+        self.assertEqual(self.asked[-1]["only"], ["policy", "disk", "daemon"])
+        self.far = {"policy": {"read_only": True}, "disk": {"/": {"free": check.GB, "size": 500 * check.GB, "device": 1}}}
+        self.parts.home.check = lambda s, to: {"refusals": ["Its owners changed."], "warnings": ["Not said now."]}
+        self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)],
+                         ["home", "read-only", "disk"])
+        self.parts.home.check = lambda s, to: time.sleep(9)
+        with mock.patch.object(check, "AGAIN_S", 0.5):
+            self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)][0], "home")
+
+
+if __name__ == "__main__":
+    unittest.main()

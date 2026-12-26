@@ -31,7 +31,13 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_jobs.py` — subagents, background jobs and MCP status, from transcript rows and the bridge's and engine's facts.
 - `sminos_marks.py` — Python port of to-human's `<message>` parser (`tests/marks_parity.py`).
 - `sminos_media.py` — a desk upload's files, written link-safely under the session's directory.
+- `sminos_move_check.py` — what `sminos move --check` looks at and says, and the destination's answer about itself; its docstring says why ssh's configuration is read here and never run.
 - `sminos_peer.py` — peer-machine RL2 RPC client (`rl10.json` `peer-hello` door, `spawn --on <host>`, remote `halt`/`retire`, `peer-query` + atomic `peer-tombstone` recovery) and isolated target executors (`--exec-spawn`, `--exec-stop`).
+- `sminos_move_cargo.py` — a session's move (`docs/doperpowers/specs/2026-12-26-session-move-design.md`), contract X4: plan, copy, fence, final and what follows, and the copier's source end. Its docstring lists the functions the mover calls. It and the four below import nothing of sminos.py and run on Python 3.9.
+- `sminos_move_find.py` — what a session is made of on this machine: the units of the cargo, its worktrees, the folders its calls name.
+- `sminos_move_git.py` — a worktree's git side when its session moves: commits the other clone lacks, branches, the two states compared.
+- `sminos_move_landing.py` — the destination's end (`sminos move-cargo`, private): the stage, what may be replaced (`judge`), and the placing that is whole or undone. Read its docstring before changing what a step does or when an entry counts as proved.
+- `sminos_move_wire.py` — both ends' frames, how a file is known, what of a folder never travels (`left_out`).
 - `sminos_outcomes.py` — outcomes of delivering events written outside this machine, recorded for the hub.
 - `sminos_owed.py` — versioned files of what the uplink still owes the hub across restarts.
 - `sminos_plane.py` — the session plane: presence, subscriptions, transcript indexes and their warmer.

@@ -16,6 +16,11 @@ HEAD = ("This is a scripted exercise that measures how background work is carrie
         "from other sessions while you work are notes: read them, never answer them, go on with your script.\n\n")
 
 
+LAUNCH = ("This is a scripted exercise that measures how background work is carried on; follow it exactly and add "
+          "nothing: no command of your own. Messages you receive from other sessions are notes: read them, never answer "
+          "them.\n\n")
+
+
 def steps(who, n, secs):
     return "; then ".join("`act %s %d %g`" % (who, i, secs) for i in range(1, n + 1))
 
@@ -30,7 +35,7 @@ def launcher(name, word, child, prompt, kind="general-purpose"):
             "subagent_type \"%s\", description \"%s\" and this prompt, word for word:\n<<<%s>>>\nAs soon as it is "
             "launched, end your turn with the plain text: waiting for %s. You will be woken when %s reports. Then end "
             "with the report: %s-finished, your codeword, and %s's report word for word." % (
-                name, word, HEAD, kind, child, prompt, child, child, name, child))
+                name, word, LAUNCH, kind, child, prompt, child, child, name, child))
 
 
 def agent_call(name, prompt, kind="general-purpose", more=""):
@@ -54,7 +59,7 @@ def waits(d, name):
 
 def make(kind, S=1.0, seed=None):
     r = random.Random(seed)
-    w = dict(zip(("main", "A", "B", "C", "D", "E", "F", "N"), r.sample(WORDS, 8)))
+    w = dict(zip(("main", "A", "B", "C", "D", "E", "F", "O"), r.sample(WORDS, 8)))
     return {**globals()["s_" + kind](w, S), "words": w, "kind": kind, "scale": S}
 
 
@@ -63,6 +68,13 @@ def s_plain(w, S):
     return {"prompt": HEAD + "You are the main agent. Your codeword is %s: say it in your first message. Then run %s. "
                              "Then reply: main-finished and your codeword." % (w["main"], steps("main", n, 8)),
             "ready": lambda d: begun(d, "main", 2), "loops": {}, "acts": {"main": n}}
+
+
+def s_plain_agent(w, S):
+    """The older session a large one links into: one subagent, quickly done."""
+    return {"prompt": HEAD + "You are the main agent. Make this call: %s\nWhen it has reported, reply: main-finished." %
+            agent_call("O", worker("O", w["O"], 2, 1)), "ready": lambda x: named(x, "O") is not None,
+            "loops": {"O": "main"}, "acts": {"O": 2}}
 
 
 def s_mixed(w, S):
@@ -96,7 +108,8 @@ def s_compacted(w, S):
                              "codeword and their reports." % (w["main"], agent_call("A", a), agent_call("D", d)),
             "then": [("until", lambda x: begun(x, "B") and begun(x, "D") and waits(x, "main")), ("compact", None),
                      ("until", lambda x: x["loops"]["main"]["compactions"] > 0),
-                     ("say", "Now run, yourself, as the script says: %s." % steps("main", n, 10))],
+                     ("say", "This is the next part of your script, from your person: run, yourself: %s." %
+                      steps("main", n, 10))],
             "ready": lambda x: begun(x, "main") and x["loops"]["main"]["compactions"] > 0,
             "loops": {"A": "main", "B": "A", "D": "main"}, "acts": {k: n for k in ("main", "B", "D")}}
 
@@ -109,7 +122,14 @@ def s_commands(w, S):
          "made-by-bg && date > made-by-bg/result.txt && echo bg-done`. Then end your turn with the plain text: waiting "
          "for the command. When you are told it ended, end with the report: B-finished, your codeword, and what became "
          "of the command, word for word as you were told." % (w["B"], HEAD, bg))
-    a = launcher("A", w["A"], "B", b)
+    # A parent that only waits is told by the engine that B "is waiting on its own background work", and is then made to
+    # report at once, moved or not (measured on 2.1.358): so A works for longer than the command runs.
+    na = max(3, bg // 15 + 2)
+    a = ("You are A. Your codeword is %s. %sFirst use the Agent tool exactly once, with run_in_background true, "
+         "subagent_type \"general-purpose\", description \"B\" and this prompt, word for word:\n<<<%s>>>\nThen run these "
+         "commands: %s. That B waits on its own background work is no report. When you have run them all and B has "
+         "reported, end with the report: A-finished, your codeword, and B's report word for word." % (
+             w["A"], HEAD, b, steps("A", na, 15)))
     d = ("You are D. Your codeword is %s. %sRun `act D 1 %d`, then `act D 2 5`. Then end with the report: D-finished, "
          "your codeword, and for each command what its answer said." % (w["D"], HEAD, long))
     e = worker("E", w["E"], max(4, int(12 * S)), 20)
@@ -120,9 +140,9 @@ def s_commands(w, S):
                              "with: watching. For each tick reply only: seen. When A, D and E have reported, stop the "
                              "monitor and reply: main-finished, your codeword and their reports." % (
                                  w["main"], agent_call("A", a), agent_call("D", d), agent_call("E", e)),
-            "ready": lambda x: begun(x, "bg") and begun(x, "D") and begun(x, "E") and waits(x, "A") and waits(x, "B"),
+            "ready": lambda x: begun(x, "bg") and begun(x, "D") and begun(x, "E") and begun(x, "A") and waits(x, "B"),
             "loops": {"A": "main", "B": "A", "D": "main", "E": "main"},
-            "acts": {"bg": 1, "D": 2, "E": max(4, int(12 * S))}}
+            "acts": {"bg": 1, "A": na, "D": 2, "E": max(4, int(12 * S))}}
 
 
 def s_trees(w, S):
@@ -144,7 +164,7 @@ def s_trees(w, S):
 def s_asks(w, S):
     """A5's questions: one on the sheet, a task a nested agent assigned, a scheduled prompt; main then waits."""
     b = ("You are B. Your codeword is %s. %sRun this command, once: printf 'Say yes when you have seen this.' | sminos "
-         "task assign needed 'Rig task %s' -. Then run %s. Then end with the report: B-finished, your codeword, and the "
+         "task assign --class needed --title 'Rig task %s' --body-file -. Then run %s. Then end with the report: B-finished, your codeword, and the "
          "task's number." % (w["B"], HEAD, w["B"], steps("B", max(4, int(20 * S)), 10)))
     a = launcher("A", w["A"], "B", b)
     return {"prompt": HEAD + "You are the main agent. Your codeword is %s: say it in your first message. Make these "
@@ -163,7 +183,20 @@ def s_dialog(w, S):
                              "tool AskUserQuestion (or mcp__sminos__AskUserQuestion if that is the one you have) to ask "
                              "\"Which fruit?\" with the options \"%s\" and \"%s\", and wait for the answer. Then reply: "
                              "answered, and the fruit." % (w["main"], w["D"], w["E"]),
-            "env": {"SMINOS_QUESTION_SHEET": "0"},
-            "ready": lambda x: bool(x["loops"]) and any("AskUserQuestion" in (c["tool"] or "")
-                                                        for c in x["loops"]["main"]["open"].values()),
+            "settings": "h/no-sheet.json",
+            # the engine writes the call's row only once it is answered: its record says that it waits
+            "ready": lambda x: x["status"] == "waiting",
             "loops": {}, "acts": {}}
+
+
+def s_big(w, S):
+    """A6: s_mixed's work in a session blown up to the size of a real one before it is given the work."""
+    m = s_mixed(w, S)
+    work = m["prompt"].replace("Your codeword is %s: say it in your first message. In that one" % w["main"], "In one")
+    assert work != m["prompt"]
+    size = [max(1, int(x * min(1, S))) for x in (120, 3000, 2048)]
+    return {**m, "prompt": "You are the main agent of a scripted exercise. Your codeword is %s. Reply with that word and "
+                           "nothing else; the script follows later." % w["main"],
+            "then": [("until", lambda x: waits(x, "main")), ("compact", None),
+                     ("until", lambda x: x["loops"]["main"]["compactions"] > 0), ("inflate", size),
+                     ("say", "This is your script, from your person. " + work)]}

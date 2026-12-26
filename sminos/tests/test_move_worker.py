@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""A session's move between two machines, as a model (the spec's A7): two sminos homes, `a` and `b`, real worker
+processes of sminos_move_worker started by its own `duty`, a stand-in ssh that runs the other home's far script, and
+the parts of the move as a small world both share (move_parts_standin.py).
+
+Each scenario runs once with every fault point it passes written down, its workers and far verbs started as in earnest
+(the runs after it fork them, which is what makes hundreds of moves a matter of seconds). Then each point is hit once in each way (the
+process killed, an error raised, the process paused beyond the lease), the way the link can go and each thing B can
+fail at are run too, and after every one of them the same must be true (`Case.judge`): the move ended done or undone,
+the session is open where that says and nowhere else, no two were ever open at once, every message was read once and in
+order, nothing is owed or held, and the asker was told once.
+"""
+import concurrent.futures
+import json
+import multiprocessing
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+SCRIPTS = os.path.join(HERE, "..", "skills", "sminos", "scripts")
+TIMES = {"poll": 0.02, "renew": 0.08, "ttl": 0.5, "pass_s": 20, "patience": 0.2, "rest_grace": 2, "settle": 0.05,
+         "offer_wait": 6, "link_wait": 1.5, "proof_age": 3, "proof_every": 0.3, "start_wait": 2, "ready_wait": 0.6,
+         "ask": 0.15, "ask_max": 0.5, "revive_wait": 2, "live_wait": 1, "again": 0.03, "again_max": 0.2,
+         "worker_life": 1.0, "later": 0.1, "hub_wait": 3600, "far": 10}
+os.environ.update(SMINOS_MOVE_TIMES=json.dumps(TIMES), SMINOS_MOVE_NO_SYNC="1", PYTHONDONTWRITEBYTECODE="",
+                  SMINOS_MOVE_PARTS=os.path.join(HERE, "move_parts_standin.py"), MODEL_FORKS="")
+sys.path[:0] = [SCRIPTS, HERE]
+import move_parts_standin as world  # noqa: E402
+import sminos_move_journal as J  # noqa: E402
+import sminos_move_worker as W  # noqa: E402
+
+AT_ONCE = 6
+LIMIT = 8          # a case that has not come to an end by then is one that never does
+S = "11111111-2222-4333-8444-555555555555"
+PAUSE = TIMES["ttl"] * 1.3
+TWO = "open at both ends"
+SSH = """#!/bin/sh
+at=$(cat "$MODEL_WORLD/cut-at" 2>/dev/null) && grep -q "$at" "$MODEL_WORLD"/a/moves/*.json && : > "$MODEL_WORLD/cut"
+[ -e "$MODEL_WORLD/cut" ] && exit 255
+SMINOS_HOME="$MODEL_WORLD/$1" exec /bin/sh -c "$2"
+"""
+# name -> (what goes wrong in the world, how the link goes, how it must end). The link: (a state of A's at which it is
+# cut, seconds), None never.
+SCENARIOS = {
+    "clean": ({}, None, "done"),
+    "B's engine fails": ({"start": True}, None, "undone"),
+    "the stop is refused": ({"stop": True}, None, "undone"),
+    "the word is late and the log too": ({"log_lags": True}, ("committed", 1.6), "done"),
+    "the hub refuses once": ({"hub_refuses": 1}, None, "done"),
+    "called off at rest": ({"cancel": "resting"}, None, "undone"),
+}
+MORE = {
+    "the check says no at once": ({"check": 1}, None, "undone"),
+    "B's disk is full": ({"disk_full": True}, None, "undone"),
+    "B's files differ": ({"differs": True}, None, "undone"),
+    "B's proof is another conversation": ({"bad_proof": True}, None, "undone"),
+    "B's engine starts another session": ({"copy": True}, None, "undone"),
+    "B's plugin is missing": ({"no_plugin": True}, None, "undone"),
+    "something stays unread": ({"unread": True}, None, "undone"),
+    "the word is late and the log brings it": ({}, ("committed", 1.6), "done"),
+    "B fails once after the commit": ({"start_later": 1}, ("committed", 1.2), "done"),
+    "B's session ends as it opens and the worker with it": ({"dies": 1}, None, "done", "b.call.gate.open:kill"),
+    **{"called off at %s" % s: ({"cancel": s}, None, None) for s in J.NEXT[J.SOURCE]},
+    **{"the link cut at %s for %ss" % (s, t): ({}, (s, t), None) for s in J.NEXT[J.SOURCE] for t in (0.15, 2.0)},
+}
+
+
+class Case:
+    def __init__(self, name, scenario, link, end, fault="", trace=False):
+        self.name, self.scenario, self.link, self.end = name, dict(scenario), link, end
+        self.fault, self.trace = fault, trace
+
+    def __str__(self):
+        return self.name + (" / " + self.fault if self.fault else "")
+
+    def go(self):
+        """What is wrong at the end ([] when nothing is), and the fault points passed. A move that did not end in
+        time, ended the other way, or never met its fault says as much of a busy machine as of the code: it is run
+        again with every time doubled, and is wrong when the last run says so too. What must never be is wrong at once."""
+        for scale in (3, 6, 12) if self.trace else (1, 2, 4, 8):
+            W.TIMES.update({k: v * scale for k, v in TIMES.items()})
+            os.environ["SMINOS_MOVE_TIMES"] = json.dumps(W.TIMES)
+            self.scale, self.late = scale, []
+            wrong, points = self.once()
+            if wrong or not self.late:
+                break
+        return wrong + self.late + (self.told() if wrong or self.late else []), points
+
+    def once(self):
+        self.root = tempfile.mkdtemp(prefix="mv.", dir="/tmp")
+        os.environ.update(MODEL_WORLD=self.root, SMINOS_MOVE_SSH=os.path.join(self.root, "ssh"), SMINOS_MOVE_FAULT="",
+                          MODEL_FORKS="" if self.trace else "1",
+                          SMINOS_MOVE_FAULT_TRACE="")
+        try:
+            wrong = self.run()
+            self.logs = self.read_logs()
+            points = []
+            if self.trace:
+                with open(os.path.join(self.root, "trace")) as f:
+                    points = f.read().split()
+            if self.fault and not any(os.path.exists(os.path.join(self.root, m, "moves", ".fault-fired")) for m in "ab"):
+                self.late.append("the fault never came")
+            return wrong, points
+        finally:
+            self.kill()
+            shutil.rmtree(self.root, ignore_errors=True)
+
+    def at(self, machine):
+        os.environ["SMINOS_HOME"] = os.path.join(self.root, machine)
+
+    def run(self):
+        with open(os.path.join(self.root, "ssh"), "w") as f:
+            f.write(SSH)
+        os.chmod(f.name, 0o700)
+        self.cut = os.path.join(self.root, "cut")
+        if self.link:
+            with open(self.cut + "-at", "w") as f:
+                f.write('"state": "%s"' % self.link[0])
+        later = self.scenario.pop("start_later", 0)
+        cancel = self.scenario.pop("cancel", None)
+        world.new(self.scenario)
+        for m in "ab":
+            self.at(m)
+            os.makedirs(os.environ["SMINOS_HOME"])
+            J.write_far()
+        self.at("a")
+        self.op = os.urandom(8).hex()
+        J.create(self.op, J.SOURCE, session=S, thread="t", alias="worker", project="p", limit=0.5, asker=None,
+                 self={"machine": "a", "ref": "ref-a"}, peer={"machine": "b", "ref": "ref-b", "ssh": "b", "back": "a"})
+        os.environ.update(SMINOS_MOVE_FAULT=self.fault and self.fault + (str(PAUSE * self.scale) if self.fault[-1] == "=" else ""),
+                          SMINOS_MOVE_FAULT_TRACE=os.path.join(self.root, "trace") if self.trace else "")
+        self.pids, cut, until, last = set(), None, time.time() + LIMIT * self.scale, 0
+        while time.time() < until:
+            state = J.read(self.op)["state"]
+            if self.link and cut is None and (state == self.link[0] or os.path.exists(self.cut)):
+                open(self.cut, "w").close()
+                cut = time.time() + self.link[1] * self.scale
+            if cut and time.time() > cut:
+                for p in (self.cut + "-at", self.cut):   # looked at each time: an ssh under way may have cut it late
+                    if os.path.exists(p):
+                        os.unlink(p)
+            if cancel == state and state not in ("committed", "done"):   # the verb's process, run again if it was cut
+                while subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1])\n"
+                                      "import sminos_move_journal as J; J.say_word(sys.argv[2], 'cancel')",
+                                      SCRIPTS, self.op], stderr=subprocess.DEVNULL).returncode:
+                    pass
+                cancel = None
+            if later and state == "committed":
+                with world.world() as w:
+                    w["scenario"]["start"] = later
+                later = 0
+            for m in "ab":
+                self.at(m)
+                self.pids.update(W.duty(print))
+                W.strays(print)
+            self.at("a")
+            if time.time() - last > 0.05:
+                last = time.time()
+                with world.world() as w:
+                    world.tick(w)
+            self.reap()
+            if self.over():
+                with world.world() as w:   # what waited is read now
+                    world.tick(w)
+                return self.judge()
+            time.sleep(0.01)
+        self.late.append("it did not end")
+        return [w for w in self.judge() if w == TWO]
+
+    def over(self):
+        for m in "ab":
+            self.at(m)
+            for rec in J.records():
+                if not J.final(rec) or J.owes(rec):
+                    return False
+                fd = J.lock(rec["op"])
+                if fd is None:
+                    return False
+                os.close(fd)
+        self.at("a")
+        return True
+
+    def reap(self):
+        while True:
+            try:
+                pid, _ = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                return
+            if not pid:
+                return
+            self.pids.discard(pid)
+
+    def kill(self):
+        for pid in getattr(self, "pids", ()):
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        self.reap()
+
+    def judge(self):
+        wrong = []
+
+        def must(ok, what):
+            if not ok:
+                wrong.append(what)
+        self.at("a")
+        a = J.read(self.op)
+        self.at("b")
+        b = J.read(self.op)
+        self.at("a")
+        with world.world(False) as w:
+            pass
+        done = a["state"] == "done"
+        if not (self.end in (None, a["state"]) or self.fault):
+            self.late.append("it ended %s" % a["state"])
+        must((a["undo"] is None) == done and ("committed" in a["at"]) == done, "two decisions, or none")
+        if done:
+            must(b and b["state"] == "live", "B is %s" % (b and b["state"]))
+            must(w["a"]["proc"] is None and w["a"]["fence"] is not None and not w["a"]["records"] and w["away"],
+                 "something of the session is still at work at A")
+        else:
+            must(b is None or b["state"] == "dropped", "B is %s" % (b and b["state"]))
+            must(w["b"]["proc"] is None and w["b"]["disk"] is None and not w["b"]["records"], "something stayed at B")
+            must(w["a"]["fence"] is None and w["a"]["records"] and not w["away"], "A is not whole again")
+            must(w["a"]["hold"] is None or w["a"]["hold"]["until"] < time.time() or "resting" not in a["at"],
+                 "A is still held")
+        here = w["b" if done else "a"]
+        must(here["proc"] and here["proc"]["open"], "the session is not open")
+        must(here["disk"] == list(range(1, w["sent"] + 1)), "messages read: %s of %d" % (here["disk"], w["sent"]))
+        open_ = set()
+        for _, m, what in w["events"]:
+            if what == "open":
+                must(not open_, TWO)
+                open_.add(m)
+            elif what == "closed":
+                open_.discard(m)
+        kinds = [t[1] for t in w["told"]]
+        must(kinds.count("done" if done else "undone") == 1 and kinds.count("undone" if done else "done") == 0,
+             "the asker heard %s" % kinds)
+        must(done or a["undo"] and kinds and a["undo"]["why"].rstrip(".") in w["told"][-1][2], "the reason was not told")
+        for m in "ab":
+            must(not [n for n in os.listdir(os.path.join(self.root, m)) if n == "moved"], "a marker stayed")
+        self.why = json.dumps({"events": [e[1:] for e in w["events"]], "told": w["told"], "a": a, "b": b})
+        return wrong
+
+    def told(self):
+        return [getattr(self, "why", "")] + self.logs
+
+    def read_logs(self):
+        out = []
+        for m in "ab":
+            p = os.path.join(self.root, m, "moves", self.op, "worker.log")
+            if os.path.exists(p):
+                with open(p) as f:
+                    out.append("--- %s\n%s" % (m, f.read()[-1800:]))
+        return out
+
+
+def go(case):
+    began = time.time()
+    try:
+        got = case.go()
+        case.took = time.time() - began
+        return (case, *got)
+    except BaseException as e:  # noqa: BLE001 — a case's own failure is the case's
+        import traceback
+        return case, ["the case broke: %r\n%s" % (e, traceback.format_exc())], []
+
+
+def forked(op, fd, start=W.start):
+    """W.start by a fork of this process, which has everything imported."""
+    if not os.environ["MODEL_FORKS"]:
+        return start(op, fd)
+    pid = os.fork()
+    if pid:
+        return pid
+    try:
+        os.setsid()
+        log = os.open(J.files(op, "worker.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        keep = os.dup(fd)   # no lock may stay open in a child but this one
+        for i, src in ((1, log), (2, log), (W.LOCK_FD, keep)):
+            os.dup2(src, i)
+        os.closerange(W.LOCK_FD + 1, 256)
+        sys.stdout = open(1, "w", closefd=False, buffering=1)
+        sys.stderr = open(2, "w", closefd=False, buffering=1)
+        W.main([op])
+        os._exit(0)
+    except BaseException:  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+    finally:
+        os._exit(1)
+
+
+W.start = forked
+
+
+class Moves(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pool = concurrent.futures.ProcessPoolExecutor(AT_ONCE, mp_context=multiprocessing.get_context("spawn"))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.pool.shutdown()
+
+    def all(self, cases):
+        began, got = time.time(), list(self.pool.map(go, cases))
+        bad = [(c, w) for c, w, _ in got if w]
+        slow = max((c for c, _, _ in got), key=lambda c: getattr(c, "took", 0))
+        print("%d moves in %.1f s, the longest %.1f s (%s)" % (
+            len(cases), time.time() - began, getattr(slow, "took", 0), slow), file=sys.stderr)
+        self.assertTrue(not bad, "\n\n".join("%s: %s" % (c, "\n".join(w)) for c, w in bad[:2]) + "\n\n%d of %d: %s" % (
+                                              len(bad), len(cases), [str(c) for c, _ in bad]))
+        return got
+
+    def test_1_whatever_goes_wrong(self):
+        self.all([Case(n, *s) for n, s in MORE.items()])
+
+    def test_2_a_fault_at_every_point(self):
+        traced = self.all([Case(n, *s, trace=True) for n, s in SCENARIOS.items()])
+        first = {}
+        for case, _, points in traced:
+            for p in points:
+                # A worker parks on a slow machine in any of them, and in one of them always.
+                first.setdefault(p, "the word is late and the log too" if ".park." in p else case.name)
+        self.assertEqual(sorted(set(J.points()) - set(first)), [], "points no scenario passes")
+        self.all([Case(n, *SCENARIOS[n], fault="%s:%s" % (p, how)) for p, n in sorted(first.items())
+                  for how in ("kill", "raise", "pause=")])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

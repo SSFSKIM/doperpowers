@@ -11,6 +11,10 @@ set -uo pipefail
 
 IFS= read -r -d '' input
 [[ -n $input ]] || exit 0
+home=${SMINOS_HOME:-${DAEMON_HOME:-$HOME/.claude/sminos}}
+# shellcheck source=smns-move-gate.sh
+. "$(dirname "${BASH_SOURCE[0]}")/smns-move-gate.sh"
+smns_held "$home" "$input" && exit 0   # a move's own notice says what became of them
 
 root=${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 if out=$(printf '%s' "$input" | "$root/skills/sminos/scripts/sminos" left-behind notice 2>/dev/null) && [[ -n $out ]]; then

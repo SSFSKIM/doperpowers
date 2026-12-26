@@ -5,6 +5,9 @@
     plugin                     the plugin tree under tree/ installed as the rig's sminos
     start | stop | status      endpoint stand-in and `sminos daemon run`; stop ends the rig's sessions too
     exec <JSON> | shell <cmd>  a program in the rig's environment
+    trees make|snapshot <run>  trees.py
+    writer start|stop <run> …  writers.py's half on this machine
+    big <session> <older> <MB> <agents> <MB>   that session made as large as the real ones (big.py)
     look <session>             that session as this machine's files show it (look.py)
     sampler | sampler-stop     which process holds which session, every second
 """
@@ -120,6 +123,8 @@ def init():
             "SubagentHandback", "MessageAgent", "ToolSearch", "CronCreate", "CronList", "CronDelete", "Skill",
             "mcp__sminos__AskUserQuestion"]}})
     C.write(os.path.join(cfg, "settings.json"), settings)
+    # for a scenario that wants the engine's own dialog: a settings file its launch names, which a move has to bring
+    C.write(os.path.join(ROOT, "h", "no-sheet.json"), {"env": {"SMINOS_QUESTION_SHEET": "0"}})
     ident = {"org": C.ORG, "hub": "http://127.0.0.1:9", "name": me["name"], "former": {}, "ref": "ref-%s" % me["name"],
              "enrolled": "2026-11-05T00:00:00.000Z", "cutover": "2026-11-05T00:00:01.000Z", "build": "b"}
     C.write(os.path.join(ROOT, "s", "daemon", "identity.json"), ident)
@@ -160,12 +165,15 @@ def start():
             raise RuntimeError("the endpoint stand-in did not come up")
     if not C.running(ROOT, "daemon"):
         C.spawn(ROOT, "daemon", [os.path.join(ROOT, "bin", "sminos"), "daemon", "run", "--interval", "1"], env)
+    if not C.running(ROOT, "surface"):
+        C.spawn(ROOT, "surface", [py, "-B", os.path.join(SMINOS, "tests", "sheet_surface.py")], env)
+    sampler()
     return status()
 
 
 def status():
     out = {"machine": C.me(ROOT).get("name"), **free(), "cut_ssh": os.path.exists(os.path.join(ROOT, "cut-ssh"))}
-    for name in ("endpoint", "daemon", "sampler"):
+    for name in ("endpoint", "daemon", "surface", "sampler"):
         out[name] = C.running(ROOT, name)
     out["sessions"] = [{k: r.get(k) for k in ("sessionId", "pid", "name", "kind", "status")}
                        for r, alive in C.sessions(ROOT) if alive]
@@ -303,6 +311,9 @@ def main():
     out = {"disk": lambda: disk(args[0]), "disk-fill": lambda: disk_fill(args[0]), "disk-free": disk_free,
            "undisk": undisk, "init": init, "plugin": plugin, "start": start, "stop": stop, "status": status,
            "exec": lambda: run(json.loads(args[0])), "sampler": sampler,
+           "trees": lambda: __import__("trees").main(ROOT, args),
+           "big": lambda: __import__("big").main(ROOT, args),
+           "writer": lambda: __import__("writers").here(ROOT, args),
            "look": lambda: __import__("look").look(ROOT, args[0]),
            "sampler-stop": lambda: {"sampler": C.stop(ROOT, "sampler")}}[verb]()
     print(json.dumps(out, ensure_ascii=False))

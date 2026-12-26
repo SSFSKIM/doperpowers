@@ -26586,7 +26586,8 @@ def build_parser():
     sub = p.add_subparsers(dest="cmd")
     # Hidden compatibility verb: `send` stays parseable for MAWS's `send --session <uuid>` and `codex:` only,
     # omitted from public subcommand choices, usage, and help.
-    sub.choices = sub._name_parser_map = _PublicChoices(("send", "thread-worker", "thread-ack", "registry", "env", "stop-thread", "left-behind"))
+    sub.choices = sub._name_parser_map = _PublicChoices(("send", "thread-worker", "thread-ack", "registry", "env", "stop-thread", "left-behind",
+                                                               "move", "moves", "move-worker", "move-far"))
 
     sp = sub.add_parser("spawn", add_help=False)
     sp.__class__ = _SpawnParser
@@ -27026,6 +27027,33 @@ def build_parser():
     lb.add_argument("agent", nargs="?")
     lb.set_defaults(fn=lambda a: sibling_module("sminos_left_behind").cmd_left_behind(a))
 
+    # A session moved to another machine (sminos_move): its two verbs answer only where main's PREVIEW look lets them.
+    mv = sub.add_parser("move", add_help=False)
+    mv.add_argument("thread", nargs="?")
+    mv.add_argument("--to")
+    mv.add_argument("--check", action="store_true")
+    mv.add_argument("--limit", default="10m")
+    mv.add_argument("--ssh")
+    mv.add_argument("--ssh-back", dest="ssh_back")
+    mv.add_argument("--wait", action="store_true")
+    mv.add_argument("--json", action="store_true")
+    mv.set_defaults(fn=lambda a: sibling_module("sminos_move").cmd_move(a))
+
+    ms = sub.add_parser("moves", add_help=False)
+    ms.add_argument("moves_op", nargs="?", choices=("cancel", "clean"))
+    ms.add_argument("op", nargs="?")
+    ms.add_argument("--json", action="store_true")
+    ms.set_defaults(fn=lambda a: sibling_module("sminos_move").cmd_moves(a))
+
+    mw = sub.add_parser("move-worker", add_help=False)
+    mw.add_argument("op")
+    mw.set_defaults(fn=lambda a: sibling_module("sminos_move").cmd_worker(a))
+
+    mf = sub.add_parser("move-far", add_help=False)
+    mf.add_argument("verb")
+    mf.add_argument("args", nargs="*")
+    mf.set_defaults(fn=lambda a: sibling_module("sminos_move").cmd_far(a))
+
     ev = sub.add_parser("env", add_help=False)
     ev.add_argument("--include-retired", dest="include_retired", action="store_true")
     ev.add_argument("--json", action="store_true")
@@ -27089,7 +27117,8 @@ def main(argv=None):
         return
     parser = _PARSER[0] if _PARSER else build_parser()
     verbs = next(x for x in parser._actions if isinstance(x, argparse._SubParsersAction)).choices
-    if not argv[0].startswith("-") and argv[0] not in dict.keys(verbs):
+    if not argv[0].startswith("-") and argv[0] not in dict.keys(verbs) \
+            or argv[0] in ("move", "moves") and os.environ.get("SMINOS_MOVE_PREVIEW") != "1":
         # argparse would print every public verb; say what was meant instead (a private verb still runs).
         print(unknown_verb(argv[0], list(verbs)), file=sys.stderr)
         sys.exit(EXIT_USAGE)
@@ -27140,6 +27169,10 @@ def main(argv=None):
         return
     if a.cmd in ("registry", "env") or (a.cmd == "find" and getattr(a, "read_only", False)):
         # Read-only discovery never imports or rewrites the registry.
+        a.fn(a)
+        return
+    if a.cmd in ("moves", "move-worker", "move-far"):
+        # The move's journals and its process's: nothing of the registry's records is read or migrated.
         a.fn(a)
         return
     if a.cmd == "thread-ack":
