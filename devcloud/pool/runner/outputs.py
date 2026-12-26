@@ -20,12 +20,11 @@ PORT = 8791
 CHUNK = 1 << 20
 
 
-def copy(source, to, stopped):
+def copy(source, to, stopped, durably=False):
     """`to` becomes a copy of `source`, sharing its blocks where the file system can, never its files."""
     to.parent.mkdir(parents=True, exist_ok=True)
-    aside = to.parent / f".new-{to.name}-{threading.get_ident()}"
-    shutil.rmtree(aside, ignore_errors=True)
-    aside.unlink(missing_ok=True)
+    aside = to.parent / f".new-{to.name}"
+    delete(aside)
     try:
         if procs.LINUX:
             run(["cp", "-aH", "--reflink=auto", str(source), str(aside)], stopped)
@@ -35,15 +34,32 @@ def copy(source, to, stopped):
             except subprocess.CalledProcessError:
                 delete(aside)
                 run(["cp", "-RpH", str(source), str(aside)], stopped)
+        if durably:
+            sync_tree(aside)
         put(aside, to)
+        if durably:
+            wire.sync_dir(to.parent)
     finally:
         delete(aside)
+
+
+def sync_tree(at):
+    for place, _, names in os.walk(at) if at.is_dir() and not at.is_symlink() else [(at.parent, [], [at.name])]:
+        for name in names:
+            path = os.path.join(place, name)
+            if os.path.isfile(path) and not os.path.islink(path):
+                try:
+                    with open(path, "rb") as f:
+                        os.fsync(f.fileno())
+                except PermissionError:
+                    pass
+        wire.sync_dir(place)
 
 
 def put(aside, to):
     """`aside` takes the place of whatever is at `to`."""
     if to.is_dir() and not to.is_symlink():
-        old = to.parent / f".old-{to.name}-{threading.get_ident()}"
+        old = to.parent / f".old-{to.name}"
         delete(old)
         os.rename(to, old)
         os.rename(aside, to)
@@ -202,7 +218,7 @@ def fetch(url, ticket, to, stopped):
     when it is there no longer."""
     parts = urllib.parse.urlsplit(url)
     to.parent.mkdir(parents=True, exist_ok=True)
-    aside = to.parent / f".new-{to.name}-{threading.get_ident()}"
+    aside = to.parent / f".new-{to.name}"
     delete(aside)
     connection = http.client.HTTPConnection(parts.hostname, parts.port, timeout=30)
     try:

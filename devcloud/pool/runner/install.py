@@ -31,6 +31,7 @@ RestartSec=1
 # jobs have units of their own; where they have not, they outlive the runner all the same
 KillMode=process
 OOMPolicy=continue
+CPUWeight=200
 
 [Install]
 WantedBy=default.target
@@ -72,8 +73,6 @@ def install(config_path):
         done = tell(["sudo", "-n", "sh", "-c", f"mkdir -p {os.path.dirname(path)} && cat > {path} && systemctl daemon-reload"], text)
         if done.returncode:
             notes.append(f"processors are not shared by weight here, which needs root to write {path}")
-        elif "cpu" not in controllers():
-            notes.append("processors are not shared by weight here until the next boot")
     where = pathlib.Path.home() / ".config/systemd/user"
     where.mkdir(parents=True, exist_ok=True)
     wanted = units(config_path)
@@ -83,7 +82,8 @@ def install(config_path):
         elif (where / name).exists():
             tell(["systemctl", "--user", "disable", "--now", name])
             (where / name).unlink()
-    tell(["systemctl", "--user", "daemon-reload"])
+    # a manager that was running when it was given the processors learns it only by starting over, which its units outlive
+    tell(["systemctl", "--user", "daemon-reload" if "cpu" in controllers("subtree_control") else "daemon-reexec"])
     if LOCK in wanted:
         tell(["systemctl", "--user", "enable", "--now", LOCK])     # started, not restarted: the lock is never let go
     tell(["systemctl", "--user", "enable", RUNNER])
@@ -95,10 +95,10 @@ def install(config_path):
     return 0, "; ".join([f"the runner of {config.get('name')} runs as {RUNNER}", *notes])
 
 
-def controllers():
+def controllers(what="controllers"):
+    """What this user's systemd was given to share out, or with "subtree_control" what it does share out."""
     try:
-        return pathlib.Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/cgroup.controllers"
-                            ).read_text().split()
+        return pathlib.Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/cgroup.{what}").read_text().split()
     except OSError:
         return []
 

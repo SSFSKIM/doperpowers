@@ -1,7 +1,7 @@
 """Source states and the directories they are worked on in.
 
 A project's objects lie in one bare repository. A workspace is a checkout of its own, `ws/<id>/<repository's name>/`, brought
-to a source state through an index that jobs never see (`ws/<id>/git/`), so that whatever a job did to its files or to git
+to a source state through an index that jobs never see (`ws/<id>/.index/`), so that whatever a job did to its files or to git
 there, tracked and untracked files become exactly the state's and only changed files are written: ignored files, the build
 tree, stay and stay valid."""
 
@@ -12,6 +12,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -41,14 +42,15 @@ class Stopped(Exception):
 
 def run(argv, stopped, data=None, **more):
     """A command's output. `stopped` is an Event that ends it early."""
-    process = subprocess.Popen(argv, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=held_open, **more)
+    with tempfile.TemporaryFile() as given:
+        given.write(data or b"")
+        given.seek(0)
+        process = subprocess.Popen(argv, stdin=given, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=held_open, **more)
     while True:
         try:
-            out, err = process.communicate(data, timeout=0.25)
+            out, err = process.communicate(timeout=0.25)
             break
         except subprocess.TimeoutExpired:
-            data = None
             if stopped.is_set():
                 process.kill()
                 process.communicate()
@@ -99,6 +101,8 @@ class Repos:
         if not re.fullmatch(r"[0-9a-f]{40,64}", commit):
             raise Refused(f"{commit!r} is no commit", job_fault=True)
         repo = self.path(project)
+        if (repo / "HEAD").exists() and self.has(repo, commit, stopped):
+            return repo           # without the lock, which may be held for as long as the coordinator is away
         with self.lock(project):
             if not (repo / "HEAD").exists():
                 shutil.rmtree(repo, ignore_errors=True)
@@ -139,7 +143,12 @@ class Workspace:
 
     def save(self, **changes):
         self.state = {**self.state, **changes}
-        wire.write_durably(self.at / "ws.json", self.state)
+        wire.write_durably(self.at / ".ws.json", self.state)
+
+    def empty(self):
+        for path in (self.tree, self.at / ".index", self.at / ".prepared"):
+            subprocess.run(["chmod", "-R", "u+rwX", str(path)], capture_output=True)
+            shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
 
 
 class Workspaces:
@@ -149,7 +158,7 @@ class Workspaces:
         self.base, self.all, self.reserved = base, {}, set()
         base.mkdir(parents=True, exist_ok=True)
         for at in base.iterdir():
-            state = record.read(at / "ws.json")
+            state = record.read(at / ".ws.json")
             if state and not at.name.startswith("."):
                 self.all[at.name] = Workspace(at, state)
 
@@ -211,7 +220,7 @@ class Workspaces:
 
 def bring(w, repo, commit, base, stopped):
     """The workspace's tracked and untracked files become exactly `commit`'s."""
-    index = w.at / "git"
+    index = w.at / ".index"
     w.tree.mkdir(exist_ok=True)
     if not (index / "HEAD").exists():
         shutil.rmtree(index, ignore_errors=True)

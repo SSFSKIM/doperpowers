@@ -46,6 +46,15 @@ class Jobs(standin.Case):
         c.until(lambda: c.spaces and not c.spaces[0]["busy"], "the workspace to be free")
         self.assertEqual(c.spaces, [{"id": "ws1", "busy": False, "project": "test/project", "worktree": "w", "commit": two, "job": 2, "attempt": 1}])
 
+    def test_a_broken_workspace_is_made_anew(self):
+        c, m = self.c, self.machine()
+        commit = c.state({".gitignore": "build\n", "a": "1"})
+        self.run_job(1, "mkdir -p stray/deep; touch build stray/deep/x; chmod 555 stray/deep stray", commit)
+        self.assertEqual((self.run_job(2, "ls", commit)["workspace"]["fresh"], c.log(2)), (False, "a\nbuild\n"))
+        c.until(lambda: not c.spaces[0]["busy"], "the workspace to be free")
+        (m.home / "ws/ws1/.index/index").write_bytes(b"not an index")
+        self.assertEqual((self.run_job(3, "ls", commit)["workspace"], c.log(3)), ({"id": "ws1", "fresh": True, "from": None}, "a\n"))
+
     def test_two_jobs_of_a_worktree_and_a_continuation(self):
         c = self.c
         self.machine()
@@ -237,7 +246,8 @@ class Jobs(standin.Case):
         self.assertEqual([p for p in map(int, pids.read_text().split()) if self.alive(p)], [])
 
     def test_prepared_wrapped_and_in_the_background(self):
-        c, m = self.c, self.machine()
+        c = self.c
+        self.machine()
         files = {".gitignore": "deps\n", "lock": "1", "tools/env": "#!/bin/sh\nWRAPPED=yes exec \"$@\"\n", "sub/x": "",
                  "devenv/pool.toml": 'wrap = "tools/env"\nprepare = "echo getting $(cat lock); cat lock > deps"\nprepare_on = ["lock"]\n'}
         commit = c.state(files)
@@ -428,6 +438,19 @@ class Cards(unittest.TestCase):
         self.assertEqual(gpu.fault("NVRM: Xid (PCI:0000:00:04): 13, pid='4242', name=x, Graphics Exception")[:2], (13, 4242))
         self.assertEqual(gpu.fault("NVRM: Xid (PCI:0000:01:00): 79, pid='<unknown>', name=<unknown>, GPU has fallen off the bus.")[:2], (79, None))
         self.assertIsNone(gpu.fault("NVRM: loading"))
+
+
+class Commands(unittest.TestCase):
+    def test_input_a_command_reads_late(self):
+        data = os.urandom(1 << 20)
+        out = workspace.run(["sh", "-c", "sleep 0.6; cat"], threading.Event(), data)
+        self.assertEqual(out, data)
+
+    def test_it_is_given_up(self):
+        stopped = threading.Event()
+        threading.Timer(0.1, stopped.set).start()
+        with self.assertRaises(workspace.Stopped):
+            workspace.run(["sleep", "60"], stopped)
 
 
 class Toml(unittest.TestCase):

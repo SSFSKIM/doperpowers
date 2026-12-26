@@ -162,6 +162,6 @@ def disk_free(base):
 
 
 def disk_wanted(base):
-    """Below this much free, room is made: a tenth or 30 GB, on a small disk never more than a quarter."""
-    total = shutil.disk_usage(base).total / 1e9
-    return max(total / 10, min(30.0, total / 4))
+    """Below this much free, room is made: a tenth of the disk, or 30 GB where that is less. (On a large disk that others
+    fill, a tenth would never be reached and every build tree would go in vain.)"""
+    return min(shutil.disk_usage(base).total / 1e10, 30.0)

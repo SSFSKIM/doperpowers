@@ -282,7 +282,12 @@ class Runner:
                     self.refuse(a, f"{a.doing or 'preparing'}: {text}", getattr(error, "errno", None) not in machines)
                 if not a.begun:
                     return
-            self.watch(a)
+            while a.state != "ended":
+                try:
+                    self.watch(a)
+                except OSError as error:       # a full disk, most likely: its end is there, and is told once it can be
+                    say(f"{a.key}: {error}")
+                    time.sleep(5)
         finally:
             with self.lock:
                 if a.workspace:
@@ -291,6 +296,8 @@ class Runner:
                 idle = not any(x.active for x in self.attempts.values())
             if idle:
                 self.awake(False)
+        if self.wanted(a):          # named while the last outputs were being kept
+            self.keep_late(a)
 
     def prepare(self, a):
         self.awake(True)
@@ -308,7 +315,15 @@ class Runner:
         if repo:
             self.changed(a, "checking out the source")
             w.save(**mine, commit=None)
-            bring(w, repo, asked["commit"], asked.get("base") or asked["commit"], a.stopped)
+            state = repo, asked["commit"], asked.get("base") or asked["commit"], a.stopped
+            try:
+                bring(w, *state)
+            except (OSError, subprocess.CalledProcessError) as error:
+                say(f"{w.id} is made anew: {outputs.why_failed(error)}")
+                a.origin = {**a.origin, "fresh": True, "from": None}
+                w.empty()
+                w.save(origin=a.origin)
+                bring(w, *state)
             w.save(commit=asked["commit"])
         for given in grant.get("inputs") or []:
             if given.get("path") is not None:
@@ -381,7 +396,7 @@ class Runner:
         if cwd is None:
             raise Refused(f"the directory {asked['cwd']!r} is not below the checkout", job_fault=True)
         mark = f"DEVCLOUD_ATTEMPT={self.id}/{a.key}/"
-        prepare, prepared = None, a.workspace.at / "prepared"
+        prepare, prepared = None, a.workspace.at / ".prepared"
         if said["prepare"]:
             digest = preparation(tree, said["prepare"], said["prepare_on"])
             if not prepared.exists() or prepared.read_text() != digest:
@@ -398,6 +413,8 @@ class Runner:
         closed = self.closed()
         if closed:
             raise Refused(closed)
+        if a.grant.get("gpu") is not None:
+            self.look_at_cards()
         with self.lock:
             if a.stopped.is_set():
                 raise Stopped()
@@ -439,8 +456,9 @@ class Runner:
         unit = launch.unit(self.id, a.key) if plan["unit"] else None
         error = "it did not come up"
         for _ in range(3):
-            error = launch.start(a.at, unit, plan, bool(a.asked.get("background"))) or error
-            until = time.monotonic() + COME_UP_S
+            failed = launch.start(a.at, unit, plan, bool(a.asked.get("background")))
+            error = failed or error
+            until = time.monotonic() + (1 if failed else COME_UP_S)
             while time.monotonic() < until:
                 if a.begun:
                     return
@@ -487,7 +505,7 @@ class Runner:
             else:
                 self.changed(a, f"keeping {path}")
                 try:
-                    outputs.copy(source, a.at / "out" / clean, threading.Event())
+                    outputs.copy(source, a.at / "out" / clean, threading.Event(), durably=True)
                     a.not_kept.pop(path, None)
                     a.outputs = sorted({*a.outputs, path})
                 except (OSError, subprocess.CalledProcessError) as error:
@@ -677,7 +695,7 @@ class Runner:
             if self.crowd:
                 self.count_crowd()
             if looks % 3 == 0:
-                why = self.closed()
+                why = self.closed() or ("the disk is full" if machine.disk_free(self.base) < LEAST_DISK_GB else None)
                 now = {"open": why is None, "why": why or "", "busy_cores": round(self.load.busy(), 1), "people": machine.people()}
                 if self.crowd:
                     now["load_cores"] = round(self.crowd.value, 1)
@@ -802,6 +820,17 @@ class Runner:
             subprocess.Popen([sys.executable, "-m", "pool.runner.hold", self.config["lock"], str(self.base)], cwd=launch.APP,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
+    def always(self, work):
+        """A thread that does `work` again and again: what fails once is said, and no thread is lost for it."""
+        def on():
+            while True:
+                try:
+                    work()
+                except Exception:
+                    say(traceback.format_exc())
+                    time.sleep(1)
+        threading.Thread(target=on, name=work.__name__, daemon=True).start()
+
     def thread(self, work, *given):
         t = threading.Thread(target=work, args=given, name=work.__name__, daemon=True)
         t.start()
@@ -819,9 +848,9 @@ class Runner:
         say(f"runner {self.config.get('name')} {self.incarnation}, generation {self.generation}, "
             f"{'systemd' if self.systemd else 'plain'} supervisors, outputs at {self.facts['serve']}")
         if self.cards or self.cards_why:
-            self.thread(self.watching_cards)
+            self.always(self.watching_cards)
             gpu.follow_faults(self.fault)
         for work in (self.measuring, self.reporting, self.housekeeping):
-            self.thread(work)
+            self.always(work)
         self.news.set()
         self.waiting()

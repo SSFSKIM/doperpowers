@@ -294,6 +294,7 @@ class Supervisor:
             pass
         if why == "memory":
             self.peak = max(self.peak, self.plan["gb"])
+        os.fsync(self.log.fileno())       # the end says how long the log is
         gone = status is None
         gpu = record.read(self.at / "gpu.json") or {}
         wire.write_durably(self.at / "end.json", {
