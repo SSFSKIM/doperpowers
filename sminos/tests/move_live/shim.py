@@ -47,8 +47,9 @@ def main(args):
     C.write(os.path.join(notes, str(os.getpid())), {"pid": os.getpid(), "start": C.started(os.getpid())})
     if command and "-O" not in opts:
         # ssh joins its words with spaces and gives the login shell the line: kept so, inside the rig's environment.
+        r = shlex.quote(root)
         command = ["RIG_ROOT=%s RIG_LIVE=%s exec %s/bin/python3 -B %s/rig/local.py shell %s" % (
-            root, C.LIVE, root, root, shlex.quote(" ".join(command)))]
+            r, shlex.quote(C.LIVE), r, r, shlex.quote(" ".join(command)))]
     os.execv("/usr/bin/ssh", ["ssh"] + opts + [("%s@" % user if user else "") + real] + command)
 
 

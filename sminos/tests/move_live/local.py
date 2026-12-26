@@ -44,7 +44,7 @@ def disk(gb):
     os.makedirs(ROOT, exist_ok=True)
     if not os.path.ismount(ROOT):
         if not os.path.exists(IMAGE):
-            call(["/usr/bin/hdiutil", "create", "-quiet", "-size", "%sg" % gb, "-type", "SPARSE", "-fs", "APFS",
+            call(["/usr/bin/hdiutil", "create", "-quiet", "-size", "%dg" % float(gb), "-type", "SPARSE", "-fs", "APFS",
                   "-volname", "session-move-rig", IMAGE])
         call(["/usr/bin/hdiutil", "attach", "-nobrowse", "-mountpoint", ROOT, IMAGE])
     return free()
@@ -248,16 +248,24 @@ def descendants(pids):
 
 
 def left_over():
-    """This user's processes whose command names the rig's root: a session's background commands and MCP children, which
-    outlive it. Not this command's own line, nor the controlling machine's calls to the other machines, whose roots have
-    the same name."""
+    """What the rig started here and nothing above it holds any more: processes that carry its environment (RIG_ROOT, as
+    ps reads it), the shells in which its engine runs a session's commands (a system binary shows no environment; the
+    engine's snapshot of this root's config is on its line), and everything below either. A process that only names
+    the root, someone's look at a log of it, is not the rig's; nor is this command, nor the controlling machine's calls
+    to the others, whose roots have the same name."""
     t, mine, p = table(), set(), os.getpid()
     while p in t and p > 1:
         mine.add(p)
         p = t[p][0]
-    named = {q for q, (_, _, cmd) in t.items() if ROOT + "/" in cmd and q not in mine and "/rig/local.py" not in cmd}
-    kids = {q for q, _ in descendants(list(named))} - mine
-    return [(q, t[q][1]) for q in sorted(named | kids) if q in t]
+    whole = {}
+    for ln in call(["/bin/ps", "-axEww", "-o", "pid=,command="], env=C.PLAIN).splitlines():
+        pid, _, cmd = ln.strip().partition(" ")
+        whole[int(pid)] = cmd.strip()
+    env, shells = " RIG_ROOT=%s " % ROOT, "source %s/h/.claude/shell-snapshots/" % ROOT
+    ours = {q for q, (_, _, cmd) in t.items() if q not in mine and "/rig/local.py" not in cmd
+            and (env in whole.get(q, "")[len(cmd):] + " " and whole[q].startswith(cmd) or shells in cmd.replace("'", ""))}
+    kids = {q for q, _ in descendants(list(ours))} - mine
+    return [(q, t[q][1]) for q in sorted(ours | kids) if q in t]
 
 
 # ------------------------------------------------------------ programs

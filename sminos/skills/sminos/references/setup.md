@@ -215,7 +215,7 @@ undone there. `--check-arrival on|off` (default `on`) is whether sminos
 checks that a message it wrote to a session's inbox entered the
 conversation: one the session dropped is sent again (three times at most,
 marked `Sent again`, each a line in `daemon.log`), further ones are held
-back while 20 wait unread there, and a session that has gone on working for
+back while 20 wait unread there (or 30 with those of its own subagents), and a session that has gone on working for
 15 minutes without reading them, or read nothing for an hour, puts one task on
 your board. Off, a push is final
 once written, as before 1.143. The policy is read at every use, so a change holds from

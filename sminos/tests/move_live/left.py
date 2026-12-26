@@ -5,10 +5,10 @@ Everything a person or a session could do there that would start it again is don
 no model step was made there. Then its conversation is put back by hand and it is started: it says where it lives and
 does nothing. What was put back is taken away again. Last, the addresses: a message from there, `list` and `who`."""
 import argparse
-import glob
 import json
 import os
 import re
+import shlex
 import sys
 import time
 
@@ -49,19 +49,17 @@ def main():
     code, out = here.run(["claude", "agents", "--json", "--all"], cwd=app)
     must(short not in out, "the agents view does not list it")
     # put back by hand
-    kept = here.sh("ls %s/s/moved/%s/*/%s.jsonl %s/s/moved/%s/*/*/%s.jsonl 2>/dev/null | tail -1; true" % (
-        here.root, sid, sid, here.root, sid, sid)).strip()
-    if not kept:
-        kept = here.sh("find %s/s/moved/%s -name '%s.jsonl' | tail -1" % (here.root, sid, sid)).strip()
+    q = shlex.quote
+    kept = here.sh("find %s -name %s | tail -1" % (q("%s/s/moved/%s" % (here.root, sid)), q(sid + ".jsonl"))).strip()
     slug = re.sub(r"[^A-Za-z0-9]", "-", app)
     back = "%s/h/.claude/projects/%s/%s.jsonl" % (here.root, slug, sid)
-    here.sh("mkdir -p %s && cp -p %s %s" % (os.path.dirname(back), kept, back))
+    here.sh("mkdir -p %s && cp -p %s %s" % (q(os.path.dirname(back)), q(kept), q(back)))
     try:
         code, out = here.run(["claude", "--bg", "--resume", sid, "Say hello and run `act extra 1 1`."], cwd=app)
         C.until(here_now, 40, 1)
         time.sleep(20)
-        rows = [json.loads(x) for x in here.sh("cat %s" % back).splitlines()]
-        n = int(here.sh("wc -l < %s" % kept))
+        rows = [json.loads(x) for x in here.sh("cat %s" % q(back)).splitlines()]
+        n = int(here.sh("wc -l < %s" % q(kept)))
         new = rows[n:]
         steps = [r for r in new if r.get("type") == "assistant" and (r.get("message") or {}).get("model") not in (None, "<synthetic>")]
         said = [t for t in re.findall(r"This session lives on [^\"\\]*", json.dumps(new, ensure_ascii=False))]
@@ -73,13 +71,13 @@ def main():
     finally:
         here.run(["claude", "stop", short], cwd=app)
         here.run(["claude", "rm", short], cwd=app)
-        here.sh("rm -f %s; rm -rf %s/h/.claude/jobs/%s/state.json" % (back, here.root, short))
+        here.sh("rm -f %s %s" % (q(back), q("%s/h/.claude/jobs/%s/state.json" % (here.root, short))))
     # the addresses
     word = "left-%d" % int(time.time())
     code, out = here.run(["sminos", "say", "--to", "@rig-app/" + short, "--", "[%s] a note; nothing to answer." % word], cwd=app)
     must(code == 0, "a message from %s is taken" % here.name, out.strip())
     path = home.local("look", sid)["loops"]["main"]["path"]
-    must(C.until(lambda: word in home.sh("cat %s" % path), 90, 3), "and read at %s" % home.name)
+    must(C.until(lambda: word in home.sh("cat %s" % q(path)), 90, 3), "and read at %s" % home.name)
     for m in ms.values():
         for argv in (["sminos", "list", "--json", "--all"], ["sminos", "who", sid, "--json"]):
             code, out = m.run(argv, cwd=os.path.join(m.root, "w", "app"))
@@ -87,7 +85,7 @@ def main():
     code, out = here.run(["sminos", "stop-thread", "--mode", "halt", "--", "@rig-app/" + short], cwd=app, timeout=200)
     must(code == 0 and C.until(lambda: home.local("look", sid)["pid"] is None, 60, 2), "halted from %s" % here.name, out.strip())
     code, out = here.run(["sminos", "say", "--to", "@rig-app/" + short, "--", "[again-%s] a note; nothing to answer." % word], cwd=app, timeout=200)
-    must(code == 0 and C.until(lambda: "again-" + word in home.sh("cat %s" % path), 120, 3), "woken at %s by a message from %s" % (
+    must(code == 0 and C.until(lambda: "again-" + word in home.sh("cat %s" % q(path)), 120, 3), "woken at %s by a message from %s" % (
         home.name, here.name), out.strip())
     must(not here_now(), "still no process of it at %s" % here.name)
     print("model steps at home meanwhile: %d" % (home.local("look", sid)["loops"]["main"]["steps"] - steps0))
