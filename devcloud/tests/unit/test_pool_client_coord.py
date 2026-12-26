@@ -4,13 +4,16 @@ stand-in of the client's other tests assumes of it."""
 import contextlib
 import io
 import json
+import os
+import plistlib
 import threading
 import time
+from unittest import mock
 
 import _path  # noqa: F401
 from pool_standin import ClientBase, git
 from pool import wire
-from pool.client import run
+from pool.client import backup, run
 from pool.client.common import ClientError
 from pool.client.link import Link
 from pool.coord.server import Server
@@ -111,3 +114,40 @@ class CoordinatorTest(ClientBase):
         self.assertIn("a demo", self.client("top")[1])
         self.assertEqual(self.client("machines", "blue", "--state", "draining")[0], 0)
         self.assertIn("draining", self.client("machines")[1])
+
+    def test_the_record_is_copied_here(self):
+        home = self.tmp / "home"
+        home.mkdir()
+        with mock.patch.dict(os.environ, {"HOME": str(home), "XDG_DATA_HOME": str(home / "data")}):
+            self.assertIn("has no copy anywhere", self.client("top")[1])
+            at = home / "data/devcloud-pool-record"
+            code, _, err = self.client("pool", "backup")
+            self.assertEqual(code, 0, err)
+            self.assertNotIn("copy", self.client("top")[1])
+            self.assertEqual((at / "record.sqlite").stat().st_mode & 0o777, 0o600)
+            # A copy of an earlier day is kept beside the new one, seven of them at most; what is broken replaces nothing.
+            for day in range(1, 9):
+                (at / f"record-2020-01-0{day}.sqlite").write_text("")
+            os.utime(at / "record.sqlite", (time.time() - 2 * 86400,) * 2)
+            self.assertEqual(self.client("pool", "backup")[0], 0)
+            names = sorted(path.name for path in at.iterdir())
+            self.assertEqual((len(names), names[0]), (8, "record-2020-01-03.sqlite"))
+            whole = (at / "record.sqlite").read_bytes()
+            with mock.patch.object(Link, "fetch", return_value=whole[:5000]):
+                code, _, err = self.client("pool", "backup")
+            self.assertEqual((code, (at / "record.sqlite").read_bytes()), (241, whole))
+            self.assertIn("not a whole record", err)
+            self.assertEqual(sorted(path.name for path in at.iterdir()), names)
+            # The copy serves as the record of a coordinator elsewhere, which first waits for the machine.
+            other = self.tmp / "other"
+            other.mkdir()
+            (other / "record.sqlite").write_bytes(whole)
+            store = Store(other)
+            self.addCleanup(store.close)
+            self.assertEqual(store.top()["recover"], {"waiting_for": ["blue"]})
+            with mock.patch("sys.platform", "darwin"), mock.patch.object(backup.subprocess, "run") as ran:
+                ran.return_value.returncode = 0
+                backup.install(ran)
+            plist = plistlib.loads((home / "Library/LaunchAgents" / f"{backup.LABEL}.plist").read_bytes())
+            self.assertEqual((plist["ProgramArguments"][1:], plist["StartInterval"]), (["pool", "backup"], 60))
+            self.assertEqual(plist["EnvironmentVariables"]["DEVCLOUD_POOL_FILE"], str(self.settings))

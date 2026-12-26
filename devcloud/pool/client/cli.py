@@ -118,9 +118,11 @@ def parser():
     p.add_argument("--renew", action="store_true", help="give it a new token")
     p.add_argument("--replace", action="store_true", help="put it in the place of the machine of that name, which is gone for good")
     p.add_argument("--wait", type=int, default=60, help="seconds to wait for its first report")
-    p = verb("pool", "set up the coordinator, and this Mac to use it")
-    p.add_argument("action", choices=("coordinator",))
-    p.add_argument("target", metavar="ssh-target")
+    p = verb("pool", "set up the coordinator and this Mac to use it, or copy its record here",
+             usage="devcloud pool coordinator <ssh-target> [--listen ADDRESS:PORT] | devcloud pool backup [--install]")
+    p.add_argument("action", choices=("coordinator", "backup"))
+    p.add_argument("target", metavar="ssh-target", nargs="?")
+    p.add_argument("--install", action="store_true", help="backup: from now on every minute, on a Mac that is always on")
     p.add_argument("--listen", metavar="ADDRESS:PORT", help="else its tailnet address, port 8733")
     return top
 
@@ -145,8 +147,10 @@ def dispatch(argv):
     if args.verb == "run":
         from .run import run
         return run(args, command)
-    if args.verb == "pool":
+    if args.verb == "pool" and args.action == "coordinator":
         from .install import coordinator
+        if not args.target:
+            raise ClientError(REFUSED, "say on which machine: devcloud pool coordinator <ssh target>")
         return coordinator(args)
     from .common import settings
     from .link import Link
@@ -155,6 +159,10 @@ def dispatch(argv):
 
 
 def serve(link, args, command):
+    if args.verb == "pool":
+        from .backup import backup, install
+        backup(link)
+        return install() if args.install else None
     if args.verb == "add":
         from .install import add
         return add(link, args)

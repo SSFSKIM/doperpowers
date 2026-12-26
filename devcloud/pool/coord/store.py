@@ -373,9 +373,14 @@ class Store:
             jobs = self._run(_CURRENT + "WHERE " + _LIVE + " ORDER BY j.priority,j.submitted,j.id")
             recent = self._run(_CURRENT + "WHERE j.ended IS NOT NULL ORDER BY j.ended DESC LIMIT 10")
             return dict(now=now, generation=self._meta()["generation"], first=list(windows.values()),
-                        recover={"waiting_for": waiting} if waiting else None, machines=list(self._machines(now)),
+                        recover={"waiting_for": waiting} if waiting else None, copied=self._copied(), machines=list(self._machines(now)),
                         jobs=[self._view(r, now, windows) for r in jobs],
                         recent=[self._view(r, now, windows) for r in recent])
+
+    def _copied(self):
+        """When the record was last copied elsewhere, or None."""
+        row = self._one("SELECT started FROM backups")
+        return row["started"] if row and row["started"] > 1 else None
 
     def _history(self):
         return [History(**dict(r)) for r in self._run(
@@ -467,7 +472,7 @@ class Store:
         A separate WAL reader lets reports commit during the copy."""
         with self.copying, tempfile.TemporaryDirectory(dir=self.path) as folder:
             with self._tx():
-                self._run("INSERT OR IGNORE INTO backups VALUES(1)")
+                self._run("INSERT INTO backups SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM backups)")
             target = pathlib.Path(folder) / "copy"
             with closing(sqlite3.connect(self.path / "record.sqlite")) as reader, closing(sqlite3.connect(target)) as dest:
                 copied = self.clock()
@@ -477,8 +482,9 @@ class Store:
                     dest.execute("DELETE FROM pending_admission")
                     dest.execute("UPDATE meta SET disk_id='', copied=?", (copied,))
             yield target
-            if pending:
-                with self._tx():
+            with self._tx():
+                self._run("UPDATE backups SET started=?", int(copied))
+                if pending:
                     self.db.executemany("DELETE FROM pending_admission WHERE machine=? AND change=?", pending)
                     self._plan()
 

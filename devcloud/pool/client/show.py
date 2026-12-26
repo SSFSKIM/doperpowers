@@ -10,6 +10,7 @@ from .link import refusal, unreachable
 from .run import OVER, Follow, account, follow, outcome, say, standing, why
 
 WIDTH = 60          # of a command in a list
+COPY_LATE_S = 600    # copied every minute, a record older than this elsewhere has stopped being copied
 
 
 def dump(value):
@@ -118,6 +119,9 @@ def top(link, args):
     if pool.get("recover"):
         print("recovering: nothing is started until these have reported: "
               + ", ".join(pool["recover"].get("waiting_for") or []))
+    if "copied" in pool and machines and (pool["copied"] or 0) < now - COPY_LATE_S:
+        said = f"was last copied {clock(pool['copied'], now)}" if pool["copied"] else "has no copy anywhere"
+        print(f"the coordinator's record {said}: on a Mac that is always on, devcloud pool backup --install")
     if not machines:
         print("no machines; add one: devcloud add <ssh target> --name <name> --projects <owner/repo|all>")
     rows = [_machine(machine, now) for machine in machines]

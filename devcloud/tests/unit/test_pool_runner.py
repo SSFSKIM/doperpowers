@@ -371,7 +371,7 @@ class Jobs(standin.Case):
         c.source_waits = None
         c.reached(1, "running")
         m.kill()
-        self.assertTrue(self.held(file), "a job runs and nothing keeps the machine awake")
+        c.until(lambda: self.held(file), "the job's own supervisor to hold it")
         file.unlink()
         m.start()
         c.until(lambda: self.held(file), "the file that is there now")

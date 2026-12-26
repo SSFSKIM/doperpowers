@@ -96,6 +96,15 @@ class Link:
         if self._connection.sock is None:
             self._connection.connect()
 
+    def fetch(self, path, timeout=60.0):
+        """The bytes at `path`, for a command that asks once."""
+        try:
+            return self.ask("GET", path, timeout=timeout)[1]
+        except wire.WireError as error:
+            raise refusal(error) from None
+        except wire.Unreachable as error:
+            raise unreachable(error) from None
+
     def call(self, method, path, body=None, timeout=30.0):
         """`ask` with JSON both ways, for a command that asks once: every failure is the sentence it ends with."""
         try:

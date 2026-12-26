@@ -10,6 +10,7 @@ import fcntl
 import json
 import os
 import pathlib
+import time
 
 from .. import wire
 
@@ -122,12 +123,15 @@ def shared(path):
         f = open(path, "a")
     except PermissionError:
         f = open(path)
-    try:
-        fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
-    except OSError:
-        f.close()
-        raise
-    return f
+    for left in range(10, -1, -1):
+        try:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return f
+        except OSError:              # whoever only looks whether it is held has it for an instant
+            if not left:
+                f.close()
+                raise
+            time.sleep(0.02)
 
 
 def stop(at, why):

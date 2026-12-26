@@ -20,7 +20,7 @@ from .. import wire
 from . import procs
 from .workspace import Refused, Stopped, below, open_up, run
 
-PORT = 8791
+PORTS = range(8791, 8800)     # what the tailnet lets workers reach of each other
 CHUNK = 1 << 20
 SCRATCH = ".scratch-"          # directories of this name beside a checkout, or in an attempt's directory, are for the taking
 
@@ -229,7 +229,7 @@ def where(config):
 def serve(host, config, attempts):
     """A Server that serves on `host`, or None when it cannot listen there."""
     chosen = str(config.get("serve") or "").partition(":")[2]
-    for port in ([int(chosen)] if chosen else [PORT, 0]):
+    for port in ([int(chosen)] if chosen else [*PORTS, 0]):
         try:
             server = Server((host, port), attempts, wire.digest(config["token"]))
         except OSError:
