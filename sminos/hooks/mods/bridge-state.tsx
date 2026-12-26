@@ -790,7 +790,7 @@ export const isObserver = () => state.isLaneMarked && state.laneVerdict !== 'mis
 export const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** An op whose effect may be in, though its call broke: the answer's code, which the daemon reports as an outcome nobody knows. */
-export const UNCONFIRMED = 'unconfirmed'
+export const UNCONFIRMED = 'unconfirmed' as const
 
 /** An effect's call that broke once made: nothing says whether it ran (runCommand answers it UNCONFIRMED). */
 export class MayHaveRun extends Error {}

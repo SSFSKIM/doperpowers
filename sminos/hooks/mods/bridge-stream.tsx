@@ -162,7 +162,8 @@ function track(e: BridgeEvent) {
       state.named.delete(String(e.agentId))
     }
   } else if (e.type === 'delivered' && e.outcome === 'refused') {
-    state.refusals = [...state.refusals, { key: e.key as Refusal['key'], reason: String(e.reason), ...(e.code === UNCONFIRMED && { code: UNCONFIRMED }) }].slice(-REFUSALS_HELD)
+    const refusal: Refusal = { key: e.key as Refusal['key'], reason: String(e.reason), ...(e.code === UNCONFIRMED && { code: UNCONFIRMED }) }
+    state.refusals = [...state.refusals, refusal].slice(-REFUSALS_HELD)
   }
 }
 
