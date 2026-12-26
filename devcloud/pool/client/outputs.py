@@ -33,8 +33,8 @@ def get(link, args):
 
 
 def _target(to, name):
-    to = pathlib.Path(to or ".")
-    return to / name if to.is_dir() else to
+    into = to is None or to.endswith("/") or os.path.isdir(to)
+    return pathlib.Path(to or ".") / (name if into else "")
 
 
 def _fetch(link, job, path, to, args):

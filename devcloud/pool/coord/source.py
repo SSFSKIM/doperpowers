@@ -8,6 +8,7 @@ import time
 
 from .. import wire
 
+STATES, LINES = 100, 5
 _SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
@@ -32,6 +33,18 @@ class Sources:
             return []
         return git(repo, "for-each-ref", "--sort=-refname", "--format=%(objectname)",
                    "refs/pool").decode().splitlines()
+
+    def offer(self, project):
+        """Commits held whole, for a clone to find ones of its own among: the newest source states, which only clones on that
+        Mac have, the commits these were edited from, and further and further ones of those lines behind them."""
+        found = self.have(project)[:STATES]
+        parents = list(dict.fromkeys(parent for line in git(self.repo(project), "log", "--no-walk=unsorted", "--stdin", "--format=%P",
+                                                            data="\n".join(found).encode()).decode().splitlines()
+                                     for parent in line.split())) if found else []
+        for parent in parents[:LINES]:
+            behind = git(self.repo(project), "rev-list", "--first-parent", parent).decode().split()
+            found += [behind[2 ** n] for n in range(len(behind).bit_length()) if 2 ** n < len(behind)]
+        return list(dict.fromkeys([*found[:STATES], *parents, *found[STATES:]]))
 
     def receive(self, project, commit, pack):
         if not _SHA.fullmatch(commit):
@@ -61,7 +74,7 @@ class Sources:
                             return
                 except subprocess.CalledProcessError:
                     pass
-        raise wire.WireError(409, dict(code="need-source", error="Send the missing source objects.", have=held))
+        raise wire.WireError(409, dict(code="need-source", error="Send the missing source objects.", have=self.offer(project)))
 
     def pack(self, project, commit, have):
         known = set(self.have(project))

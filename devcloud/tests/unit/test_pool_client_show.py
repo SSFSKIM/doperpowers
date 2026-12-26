@@ -164,6 +164,8 @@ class ShowTest(ClientBase):
         self.assertEqual((self.work / "there/deep/a").read_bytes(), b"A")
         self.assertEqual(os.readlink(self.work / "there/link"), "deep/a")
         self.assertTrue(os.access(self.work / "there/deep/a", os.X_OK))
+        self.assertEqual(self.client("get", "412:build/tool", "--to", "new/")[0], 0)
+        self.assertTrue((self.work / "new/tool").is_file())
 
     def test_all_of_a_jobs_outputs_and_what_is_there_already(self):
         self.made()

@@ -473,7 +473,8 @@ def account(job):
     if end.get("cpu_s") is not None and ran is not None:
         used.append(f"{number(round(end['cpu_s'] / max(ran, 0.1), 1))} of {number(needs.get('cores'))} cores")
     if end.get("peak_gb") is not None:
-        used.append(f"{number(round(end['peak_gb'], 1))} of {number(needs.get('gb'))} GB")
+        used.append(f"{number(round(end['peak_gb'], 1))} of {number(needs.get('gb'))} GB" if end["peak_gb"] >= 1 else
+                    f"{round(end['peak_gb'] * 1000)} MB of {number(needs.get('gb'))} GB")
     if end.get("gpu_gb") and needs.get("gpu"):
         used.append(f"{number(round(end['gpu_gb'], 1))} of {number(needs.get('gpu_gb'))} GPU GB")
     if used:
@@ -483,9 +484,11 @@ def account(job):
         times.append(f"waited {span(job['granted'] - job['submitted'])}")
     if job.get("granted") and began:
         tree = job.get("workspace") or {}
-        kind = "" if not tree else "a fresh tree " if tree.get("fresh") else f"the tree of job {tree['from']} " \
-            if tree.get("from") else "a used tree "
-        times.append(f"prepared {kind}{span(began - job['granted'])}")
+        kind = "" if not tree else " a new checkout" if tree.get("fresh") else (
+            f" job {tree['from']}'s checkout as it was" if job.get("in") is not None else
+            f" the checkout job {tree['from']} used, its ignored files (a build tree) kept,") if tree.get("from") \
+            else " a used checkout, its ignored files (a build tree) kept,"
+        times.append(f"prepared{kind} in {span(began - job['granted'])}")
     if ran is not None:
         times.append(f"ran {span(ran)}")
     if times:

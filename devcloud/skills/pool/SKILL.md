@@ -21,9 +21,13 @@ machine, there is none for you to use; run the work as you did before.
   comes back to it with its exit status. For a long job use `--detach`, then
   wait on `logs -f` in the background. Don't poll: one held connection does it.
 - **Later edits don't reach a job already submitted**, and a build and the
-  tests of it are two jobs with nothing in common unless you say so. Put them
-  in one command, or name the build with `--after <id>:<path>`. `--in <id>`
-  goes on in that job's workspace as it left it, without your newer edits.
+  tests of it are two jobs that may run in different checkouts. Put them in
+  one command, or name the build with `--after <id>:<path>`. `--in <id>` goes
+  on in that job's checkout as it left it, without your newer edits.
+- **A checkout is used again when it is free**, so a build tree of an earlier
+  job of your project may lie there, as it would in your worktree; the end of the run
+  says so. Where that must not be, begin the command with
+  `git clean -xffdq &&`.
 - **State true figures.** The end of each run says what the job used. Too high
   makes it wait longer; memory is a limit, and a job over it is ended. Without
   figures it takes what the same job (`--name`, else the command) used before.

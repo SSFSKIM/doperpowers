@@ -35,8 +35,8 @@ class RunTest(ClientBase):
         lines = err.splitlines()
         self.assertEqual(lines[0], "job 412 waits: blue's cores are held by job 398")
         self.assertEqual(lines[1], "job 412 goes to blue")
-        self.assertEqual(lines[2], "job 412 on blue: exit 3; used 5.2 of 8 cores, 9.1 of 16 GB; waited 3s, prepared the tree "
-                                   "of job 398 11s, ran 2m10s")
+        self.assertEqual(lines[2], "job 412 on blue: exit 3; used 5.2 of 8 cores, 9.1 of 16 GB; waited 3s, prepared the "
+                                   "checkout job 398 used, its ignored files (a build tree) kept, in 11s, ran 2m10s")
         self.assertEqual(len(lines), 3)
         asked = self.job()["submission"]
         self.assertRegex(asked.pop("key"), "^[0-9a-f]{32}$")

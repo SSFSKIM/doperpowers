@@ -78,8 +78,8 @@ class CoordinatorTest(ClientBase):
             "log_bytes": 6}})
         code, out, err = self.client("logs", "-f", str(first))
         self.assertEqual((code, out), (5, "built\n"), err)
-        self.assertRegex(err, rf"^job {first} on blue: exit 5; used 5 of 8 cores, 9\.5 of 16 GB; waited \S+, prepared a fresh "
-                              r"tree \S+, ran 30s\n$")
+        self.assertRegex(err, rf"^job {first} on blue: exit 5; used 5 of 8 cores, 9\.5 of 16 GB; waited \S+, prepared a new checkout "
+                              r"in \S+, ran 30s\n$")
 
     def test_a_machine_that_is_not_heard_from(self):
         """What the client reads of one, and that its name isn't given away while it may be at work."""
@@ -151,3 +151,18 @@ class CoordinatorTest(ClientBase):
             plist = plistlib.loads((home / "Library/LaunchAgents" / f"{backup.LABEL}.plist").read_bytes())
             self.assertEqual((plist["ProgramArguments"][1:], plist["StartInterval"]), (["pool", "backup"], 60))
             self.assertEqual(plist["EnvironmentVariables"]["DEVCLOUD_POOL_FILE"], str(self.settings))
+
+    def test_another_clone_sends_only_what_is_new(self):
+        for n in range(6):
+            (self.work / "main.c").write_text(f"{n}\n")
+            git(self.work, "commit", "-qam", str(n))
+        line = git(self.work, "rev-list", "HEAD").decode().split()
+        self.assertEqual(self.client("run", "--detach", "--", "make")[0], 0)
+        offered = self.store.sources.offer("someone/thing")
+        self.assertEqual((offered[:1], set(line[:3]) - set(offered)), ([line[0]], set()))
+        (self.work / "main.c").write_text("edited\n")
+        self.assertEqual(self.client("run", "--detach", "--", "make")[0], 0)
+        offered = self.store.sources.offer("someone/thing")
+        self.assertNotIn(offered[0], line)                  # that worktree's own state,
+        self.assertEqual(offered[1], line[0])               # and what everybody can have
+        self.assertEqual(self.store.sources.offer("some/other"), [])

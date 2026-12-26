@@ -62,7 +62,7 @@ def parser():
                    help="in the tree that job left, as it left it; this worktree is not sent")
     p.add_argument("--limit", metavar="DURATION", help="the longest it may run: 20m, 2h")
     p.add_argument("--out", action="append", default=[], metavar="PATH",
-                   help="keep this file or directory, named from the checkout's root")
+                   help="keep this file or directory, ignored by git or not, named from the checkout's root")
     p.add_argument("--name", metavar="TEXT", help="what the same work is called next time")
     p.add_argument("--background", action="store_true", help="give way to what someone waits for")
     p.add_argument("--detach", action="store_true", help="print the job's number and return")
@@ -87,7 +87,8 @@ def parser():
     p.add_argument("--tail", type=int, metavar="LINES")
     p = verb("get", "a file or directory a job made", usage="devcloud get <job>[:<path>] [--to PATH] [--force]")
     p.add_argument("what", metavar="job[:path]")
-    p.add_argument("--to", metavar="PATH", help="else its own name here, or job-<n>/ for all of a job's outputs")
+    p.add_argument("--to", metavar="PATH", help="a file, or a directory (one that is there, or with / at its end) to put it in; else its own name here, "
+                        "or job-<n>/ for all of a job's outputs")
     p.add_argument("--force", action="store_true", help="overwrite what is there")
     shows(p)
     p = verb("cancel", "end jobs, or take them out of the queue")
