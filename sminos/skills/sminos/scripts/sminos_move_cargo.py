@@ -57,6 +57,7 @@ WINDOW = 64 << 20       # bytes read and not yet gone
 BATCH, BATCH_BYTES = 400, 4 << 20
 STALL = 120             # seconds without a word from the far end, which says it is alive every ten
 OLD, AGED = 14 * 86400, 3 * 86400   # a transcript older than OLD arrives as AGED: gzip jobs take the old, the engine restarts the young
+LARGE = 200 << 20       # a folder worth naming in the check
 LOCK_WAIT, LOCK_STALE = 15, 600
 ROUNDS = 5              # tries to read a file, or a worktree's git state, that is written meanwhile
 NOW = 50 * 10 ** 6      # a file changed so many ns before it was read may change again within the same time stamp
@@ -65,7 +66,7 @@ NOW = 50 * 10 ** 6      # a file changed so many ns before it was read may chang
 # ------------------------------------------------------------ the connection
 
 class Far:
-    def __init__(self, argv, cancelled=None, progress=None):
+    def __init__(self, argv, cancelled=None, progress=None, rate=None):
         self.err = tempfile.TemporaryFile()
         try:
             self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, bufsize=1 << 18)
@@ -75,7 +76,7 @@ class Far:
         self.cond = threading.Condition()
         self.out, self.waiting, self.n, self.held = queue.SimpleQueue(), {}, 0, 0
         self.exc, self.sent, self.heard, self.closing, self.busy = None, 0, time.monotonic(), False, 0
-        self.pool = ThreadPoolExecutor(3)
+        self.pool, self.rate = ThreadPoolExecutor(3), rate
         self.threads = [threading.Thread(target=t, daemon=True) for t in (self.writer, self.reader)]
         for t in self.threads:
             t.start()
@@ -106,6 +107,9 @@ class Far:
                     z, payload = payload.result()
                     if z:
                         head = dict(head, z=1)
+                if self.rate and payload:
+                    self.p.stdin.flush()
+                    time.sleep(len(payload) / self.rate)
                 write_frame(self.p.stdin, head, payload)
                 with self.cond:
                     self.sent += len(payload) + 100
@@ -210,8 +214,8 @@ class Far:
 
 
 @contextlib.contextmanager
-def far_end(link, cancelled=None, progress=None):
-    far = Far(link.argv(FAR), cancelled, progress)
+def far_end(link, cancelled=None, progress=None, rate=None):
+    far = Far(link.argv(FAR), cancelled, progress, rate)
     try:
         said = far.call({"do": "hello", "v": V, "home": os.path.expanduser("~")})
         if said["v"] != V:
@@ -757,7 +761,7 @@ class Pass:
 
 # -------------------------------------------------------------------- X4: source
 
-def counted(progress, started, total=None):
+def counted(progress, started):
     """A caller's progress function, told at most once a second."""
     if progress is None:
         return None
@@ -853,7 +857,8 @@ def ours_unchanged(source, unit, rel, base, now):
 
 
 def plan(session, link, config=None, options=None):
-    """The check's part of the cargo (D10). `options`: `with` and `without`, lists of folders to bring or leave;
+    """The check's part of the cargo (D10). `options`: `with` and `without`, lists of folders to bring or leave, those
+    inside one that comes included (an item names its `large` ones);
     `folder_limit` and `folders_limit`, bytes a folder outside the session's own may have to come unasked."""
     source = Source(session, None, config, options)
     try:
@@ -874,8 +879,9 @@ def plan(session, link, config=None, options=None):
         if u["key"] in out:
             continue
         there, size, files, new = said["units"][u["key"]], 0, 0, 0
-        known = source.known(u) if there["known"] else {}
-        for rel, what in walk(u, src_of(u)).items():
+        known, listing = source.known(u) if there["known"] else {}, walk(u, src_of(u))
+        heavy = large(u["path"], listing)
+        for rel, what in listing.items():
             if what[0] == "f":
                 size += what[1].st_size
                 files += 1
@@ -883,6 +889,8 @@ def plan(session, link, config=None, options=None):
                     new += what[1].st_size
         need[there["device"]] = need.get(there["device"], 0) + new
         row = {"key": u["key"], "kind": u["kind"], "path": u["path"], "bytes": size, "files": files, "new": new}
+        if heavy:
+            row["large"] = heavy
         if u.get("why"):
             row["why"] = u["why"]
         items.append(row)
@@ -913,7 +921,24 @@ def plan(session, link, config=None, options=None):
             "free": min([said["free"][d] for d in need] or [0]), "fetch": "rsync -a {host}:{path} {folder}"}
 
 
-def go(session, op, link, last, config=None, options=None, progress=None, cancelled=None):
+def large(root, found):
+    """[[folder, bytes, files]] of what makes a unit large, the smallest folders that say it: what the caller may name in
+    `without`."""
+    size = {}
+    for rel, what in found.items():
+        if what[0] == "f":
+            while "/" in rel:
+                rel = rel.rsplit("/", 1)[0]
+                row = size.setdefault(rel, [0, 0])
+                row[0] += what[1].st_size
+                row[1] += 1
+    big = {rel: row for rel, row in size.items() if row[0] >= LARGE}
+    said = {rel.rsplit("/", 1)[0] for rel, row in big.items() if "/" in rel and row[0] > 0.8 * big[rel.rsplit("/", 1)[0]][0]}
+    rows = sorted(((row[0], rel, row[1]) for rel, row in big.items() if rel not in said), reverse=True)
+    return [[at(root, rel), n, files] for n, rel, files in rows[:10]]
+
+
+def go(session, op, link, last, config=None, options=None, progress=None, cancelled=None, rate=None):
     began = time.monotonic()
     with Lock(os.path.join(cargo_dir(op), "source.lock")):
         source = Source(session, op, config, options)
@@ -922,8 +947,8 @@ def go(session, op, link, last, config=None, options=None, progress=None, cancel
         found = source.finder().find()
         if not any(u["key"] == "transcript" for u in found["units"]):
             raise Refused("there is no conversation of %s on this machine" % session)
-        with far_end(link, cancelled, counted(progress, began)) as far:
-            far.call({"do": "start", "op": op, "session": session})
+        with far_end(link, cancelled, counted(progress, began), rate) as far:
+            far.call({"do": "start", "op": op, "session": session, "calm": not last})
             look_again(source, far, found)
             p = Pass(source, far, last)
             try:
@@ -970,10 +995,10 @@ def seal(source, far, found, states):
     return {"entries": sum(n for n, _ in digests.values()), "digest": whole}
 
 
-def copy(session, op, link, config=None, options=None, progress=None, cancelled=None):
+def copy(session, op, link, config=None, options=None, progress=None, cancelled=None, rate=None):
     """One pass: {sent, read, files, seconds, meanwhile, moved, notes}. `meanwhile` is what the next pass has at least,
-    `moved` that the conversation changed folder during this one."""
-    return go(session, op, link, False, config, options, progress, cancelled)
+    `moved` that the conversation changed folder during this one. `rate`, bytes a second, leaves room on the link."""
+    return go(session, op, link, False, config, options, progress, cancelled, rate)
 
 
 def final(session, op, link, progress=None, cancelled=None):
@@ -1025,9 +1050,10 @@ def unfence(session, op):
         return {"back": [], "aside": []}
     back, aside, seen = [], [], set()
     for src, dst in rec["moves"]:
-        if src in seen or not lexists(dst):
-            continue   # `again`: the first is the session's
+        first = src not in seen
         seen.add(src)
+        if not first or not lexists(dst):
+            continue   # `again`: the first is the session's, and may be back since before a crash
         if lexists(src):
             spare = dst + ".in-its-place"
             while lexists(spare):
@@ -1120,13 +1146,30 @@ def clean(op):
             if why:
                 out["stays"].append([unit["path"], why])
                 continue
-            remove(unit["path"])
+            if unloaded(unit, rec["entries"]):
+                out["stays"].append([unit["path"], "holds more than what the move left"])
+            else:
+                out["removed"].append(unit["path"])
             remove(landing.known_file(unit))
-            out["removed"].append(unit["path"])
         remove(os.path.dirname(fenced))
         out["removed"].append(os.path.dirname(fenced))
     remove(cargo_dir(op))
     return out
+
+
+def unloaded(unit, entries):
+    """The files of a left copy removed, each by its name: what never travelled (a worktree inside, a folder left out as
+    asked) is not the copy's. Returns whether something is left."""
+    folders = []
+    for rel, e in entries.items():
+        if e[0] == "d":
+            folders.append(rel)
+        else:
+            remove(at(unit["path"], rel))
+    for rel in sorted(folders, key=lambda r: -r.count("/")) + [""]:
+        with contextlib.suppress(OSError):
+            os.rmdir(at(unit["path"], rel))
+    return lexists(unit["path"])
 
 
 def linked_into(finder, folder):
