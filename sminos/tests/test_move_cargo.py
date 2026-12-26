@@ -6,6 +6,7 @@ Run: python3 -B sminos/tests/test_move_cargo.py
 """
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import errno
 import json
 import os
 import random
@@ -611,6 +612,31 @@ class Worktrees(Case):
         write(self.B.at("repo/.git/rebase-merge/head-name"), "refs/heads/b-one\n")
         self.assertIn("is checked out at", self.plan()["refused"][0]["why"])
 
+    def test_a_branch_carried_before_and_checked_out_there_since_refuses(self):
+        w = self.rig.worktree("one")
+        self.rig.session(w)
+        self.move()
+        there = self.rig.there(w)
+        with self.B.here():
+            git(there, "checkout", "-qb", "two")
+        self.move(OP2, back=True)
+        with self.B.here():
+            git(there, "checkout", "-q", "--detach")
+            git(self.B.repo, "checkout", "-q", "b-one")
+        with self.A.here():
+            git(w, "checkout", "-q", "b-one")
+            git(w, "commit", "-q", "--allow-empty", "-m", "on")
+            git(w, "checkout", "-q", "two")
+        self.assertIn(["refs/heads/b-one", "is checked out at " + self.B.repo], [[r["path"], r["why"]] for r in self.plan()["refused"]])
+
+    def test_a_worktree_without_an_index(self):
+        w = self.A.at("repo/.claude/worktrees/bare")
+        with self.A.here():
+            git(self.A.repo, "worktree", "add", "-q", "--no-checkout", "-b", "bare", w, "origin/main")
+        self.rig.session(w)
+        self.move()
+        self.assertEqual([".git"], os.listdir(self.rig.there(w)))
+
     def test_a_tracked_file_that_matches_an_ignore_pattern_is_work(self):
         w = self.rig.worktree("one")
         path = write(os.path.join(w, "kept.ign"), "tracked all the same\n")
@@ -1141,6 +1167,51 @@ class Failures(Case):
         self.assertEqual((read(self.path), read(self.rig.there(agent))), (read(there), read(agent)))
         self.assertEqual([], self.plan()["refused"])
 
+    def test_a_failed_start_on_the_way_back(self):
+        """The session's folder stands there: what the start changed and made in it is out of it again."""
+        self.move()
+        sub = os.path.join(self.rig.folder, SESSION, "subagents")
+        with open(self.rig.there(os.path.join(sub, "agent-big.jsonl")), "a") as f:
+            f.write("a row from B\n")
+        old = read(os.path.join(sub, "agent-big.jsonl"))
+        self.copy(OP2, back=True)
+        self.depart(OP2, back=True)
+        self.arrive(OP2, back=True)
+        write(os.path.join(sub, "agent-a1.meta.json"), '{"changed": 1}')
+        write(os.path.join(sub, "agent-new.jsonl"), "x\n")
+        with self.A.here():
+            said = {os.path.basename(p) for p, _ in cargo.take_back(OP2)["aside"]}
+        self.assertEqual({"agent-a1.meta.json", "agent-new.jsonl"}, said)
+        self.assertEqual(old, read(os.path.join(sub, "agent-big.jsonl")))
+        with self.B.here():
+            cargo.unfence(SESSION, OP2)
+        self.assertEqual([], self.plan(back=True)["refused"])
+        self.move(OP3, back=True)
+        self.assertEqual(b"{}", read(os.path.join(sub, "agent-a1.meta.json")))
+
+    def test_taking_back_cut_after_the_starts_work_was_kept(self):
+        there = self.rig.there(self.path)
+        write(there, read(self.path))
+        self.copy()
+        self.depart()
+        self.arrive()
+        with open(there, "a") as f:
+            f.write("a row\n")
+        salvage = landing.Landing.salvage
+
+        def cut(l, was):
+            salvage(l, was)
+            raise KeyboardInterrupt
+        with self.B.here():
+            with mock.patch.object(landing.Landing, "salvage", cut), self.assertRaises(KeyboardInterrupt):
+                cargo.take_back(OP)
+            with self.assertRaisesRegex(cargo.Refused, "taken back already"):
+                cargo.place(OP)
+            self.assertEqual([there], [p for p, _ in cargo.take_back(OP)["aside"]])
+        with self.A.here():
+            cargo.unfence(SESSION, OP)
+        self.assertEqual(read(self.path), read(there))
+
     def test_a_disk_that_stays_full(self):
         self.copy()
         self.depart()
@@ -1189,13 +1260,91 @@ class Failures(Case):
         write(self.rig.there(note), "B's, longer\n")
         self.copy(OP2, back=True)
         self.depart(OP2, back=True)
-        with open(note, "a") as left_behind:
+        with open(note, "r+") as left_behind:   # of the same size, and its time put back
+            at = os.fstat(left_behind.fileno()).st_mtime_ns
             self.arrive(OP2, back=True)
-            left_behind.write("ended\n")
+            left_behind.write("stopped\n")
             left_behind.flush()
+            os.utime(left_behind.fileno(), ns=(at, at))
             with self.A.here():
                 said = cargo.settle(OP2)
-        self.assertEqual([(note, b"started\nended\n")], [(p, read(kept)) for p, kept in said["aside"]])
+        self.assertEqual([(note, b"stopped\n")], [(p, read(kept)) for p, kept in said["aside"]])
+
+    def test_a_file_moved_aside_is_written_to_before_the_placing_ends(self):
+        note = write(os.path.join(self.A.config, "jobs", SESSION[:8], "tmp/run.log"), "started\n")
+        self.move()
+        write(self.rig.there(note), "B's, longer\n")
+        self.copy(OP2, back=True)
+        self.depart(OP2, back=True)
+        do = landing.do
+        for cut in (False, True):
+            with open(note, "a") as left_behind:
+                def late(op):
+                    out = do(op)
+                    if op[0] == "swap" and op[2] == note:
+                        left_behind.write("ended\n")
+                        left_behind.flush()
+                        if cut:
+                            raise KeyboardInterrupt
+                    return out
+                with self.A.here(), mock.patch.object(landing, "do", late):
+                    if cut:
+                        self.assertRaises(KeyboardInterrupt, cargo.place, OP2)
+                    else:
+                        cargo.place(OP2)
+                        cargo.take_back(OP2)
+                        self.assertEqual(b"started\nended\n", read(note))
+                        write(note, "started\n")
+            if not cut:
+                with self.B.here():
+                    cargo.final(SESSION, OP2, Link(self.A))
+        self.arrive(OP2, back=True)
+        with self.A.here():
+            said = cargo.settle(OP2)["aside"]
+        self.assertEqual([(note, b"started\nended\n")], [(p, read(kept)) for p, kept in said])
+
+    def test_a_file_torn_and_gone(self):
+        """Written to while it was read, and gone before it could be read again: no half of it stands for it."""
+        text = lambda letter: (b"start " * 20 + letter * ((1 << 20) - 120)) * 2
+        path = write(os.path.join(self.A.config, "jobs", SESSION[:8], "tmp/out"), text(b"a"))
+        self.copy()
+        write(path, text(b"b"))
+        grown, met = cargo.Pass.grown, []
+
+        def late(p, f, *args):
+            out = grown(p, f, *args)
+            if f.name == path:
+                met.append(1)
+                write(path, text(b"c"))
+                os.unlink(path)
+            return out
+        with mock.patch.object(cargo.Pass, "grown", late):
+            self.depart()
+        self.assertEqual([1], met)
+        self.arrive()
+        self.assertFalse(os.path.exists(self.rig.there(path)))
+
+    def test_a_large_file_that_never_holds_still(self):
+        versions, pieced = [], cargo.Pass.pieced
+        path = os.path.join(self.A.config, "jobs", SESSION[:8], "tmp/out")
+        again = lambda: versions.append(os.urandom(2 << 20)) or write(path, versions[-1])
+        again()
+        os.chmod(path, 0o700)
+        self.copy()
+        again()
+
+        def late(p, f, *args):
+            again()
+            return pieced(p, f, *args)
+        with mock.patch.object(cargo.Pass, "pieced", late):
+            try:
+                self.depart()
+            except cargo.Refused:   # where the filesystem has no way to hold it still
+                self.assertNotEqual("darwin", sys.platform)
+                return
+        self.arrive()
+        self.assertTrue(read(self.rig.there(path)) in versions)
+        self.assertEqual(0o100700, os.stat(self.rig.there(path)).st_mode)
 
     def test_a_pass_cut_short_after_the_first(self):
         note = os.path.join(self.A.config, "jobs", SESSION[:8], "tmp/deep/note")
@@ -1264,6 +1413,11 @@ class Wire(unittest.TestCase):
                 wire.rename_new(os.path.join(d, "a"), os.path.join(d, "b"))
             wire.rename_new(os.path.join(d, "a"), os.path.join(d, "c"))
             self.assertEqual((b"b", b"a"), (read(os.path.join(d, "b")), read(os.path.join(d, "c"))))
+            with mock.patch.object(wire, "_rename", lambda a, b: errno.ENOTSUP):   # a filesystem without it
+                with self.assertRaises(FileExistsError):
+                    wire.rename_new(os.path.join(d, "c"), os.path.join(d, "b"))
+                wire.rename_new(os.path.join(d, "c"), os.path.join(d, "a"))
+            self.assertEqual(["a", "b"], sorted(os.listdir(d)))
 
     def test_paths_that_leave(self):
         for rel in ("/a", "a/../b", "..", "a//b", "a/", "a\0b"):

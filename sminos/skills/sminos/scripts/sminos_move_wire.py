@@ -444,9 +444,14 @@ def rename_new(src, dst):
             _rename = lambda a, b: errno.EINVAL
     code = _rename(os.fsencode(src), os.fsencode(dst))
     if code in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP):   # a filesystem without it
-        if os.path.lexists(dst):
-            raise FileExistsError(errno.EEXIST, "exists", dst)
-        os.rename(src, dst)
+        if os.path.islink(src):
+            os.symlink(os.readlink(src), dst)
+            os.unlink(src)
+        elif os.path.isdir(src):   # replaces an empty folder at most
+            os.rename(src, dst)
+        else:
+            os.link(src, dst)
+            os.unlink(src)
     elif code:
         raise OSError(code, os.strerror(code), dst)
 

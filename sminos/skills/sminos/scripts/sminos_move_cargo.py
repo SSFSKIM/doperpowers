@@ -328,15 +328,17 @@ def read_small(path):
     return st, data, False
 
 
+def branches_of(w):
+    """(the branches its git folder is on or returns to, those with the ones a move carried, others it was on)."""
+    own, side = gitside.branches_of(w["gitdir"])
+    known, elsewhere = landing.known_git(w["path"]).get("branches") or {}, gitside.occupied(w["repo"], w["gitdir"])
+    return own, list(dict.fromkeys(own + [b for b in known if b not in elsewhere])), [b for b in side if b not in elsewhere]
+
+
 def git_state(w):
     """What git holds of a worktree beside its files. `wants` is every object it needs that a clone may lack."""
     common, gitdir, top = w["repo"], w["gitdir"], w["path"]
-    own, side = gitside.branches_of(gitdir)
-    reserved = own
-    known = landing.known_git(top).get("branches") or {}
-    checked = gitside.occupied(common, gitdir)
-    side = [b for b in side if b not in checked]
-    own = list(dict.fromkeys(own + [b for b in known if b not in checked]))
+    reserved, own, side = branches_of(w)
     now = gitside.refs(common, *own, *side)
     named = gitside.existing(common, gitside.named_objects(gitdir) | set(now.values()))
     upstream = {b: gitside.upstream(common, b) for b in now if b in own}
@@ -484,8 +486,9 @@ class Pass:
             got = read_small(path)
         except PermissionError:
             self.notes.append([path, "may not be read"])
-            return None
+            got = None
         if got is None:
+            self.gone(u, [rel])
             return None
         st, data, whole = got
         if max(st.st_size, len(data)) > BLOCK or self.last and not whole:   # large by now, or to be read again
@@ -496,6 +499,12 @@ class Pass:
         if not whole or started - st.st_mtime_ns < NOW:
             e[7] = 0
         return [e, data]
+
+    def gone(self, u, rels):
+        """Files that went away, or may not be read, since they were listed: whatever was sent of them is dropped at both
+        ends, so that no older version, and no half of one, passes for the file."""
+        part = {"dirs": [], "links": [], "gone": rels}
+        self.far.post(dict({"do": "tree", "key": u["key"]}, **part), then=self.tree_taken(u["key"], part))
 
     def offer(self, u, batch, size):
         self.far.reserve(size)
@@ -531,10 +540,10 @@ class Pass:
         try:
             f = open(path, "rb")
         except FileNotFoundError:
-            return
+            return self.gone(u, [rel])
         except PermissionError:
             self.notes.append([path, "may not be read"])
-            return
+            return self.gone(u, [rel])
         with f:
             st = os.fstat(f.fileno())
             size = st.st_size
@@ -614,7 +623,7 @@ class Pass:
     def rebuilt(self, path, size, head, old_size, old_grid, anchors):
         """A file something was cut out of, or put into: old blocks are found again by how they begin. Looked for in a
         copy: a mapped file that is cut short meanwhile ends the process that reads it."""
-        copy = self.copy_to()
+        copy = self.copy_to("pieces")
         try:
             clone(path, copy)
             if os.path.getsize(copy) != size:
@@ -626,8 +635,8 @@ class Pass:
         finally:
             remove(copy)
 
-    def copy_to(self):
-        path = os.path.join(self.s.dir, "copy")
+    def copy_to(self, name):
+        path = os.path.join(self.s.dir, name)
         remove(path)
         return path
 
@@ -712,6 +721,8 @@ class Pass:
                 u = self.s.kept["units"][key]
                 rels = sorted({r for x, r in more + torn if x["key"] == key})
                 found = {r: w for r, w in walk(dict(u, shape="files", only=rels), src_of(u)).items() if w[0] == "f"}
+                if set(rels) - set(found):
+                    self.gone(u, sorted(set(rels) - set(found)))
                 self.small(u, src_of(u), found, [r for r in found if found[r][1].st_size <= BLOCK], read=True)
                 for rel in [r for r in found if found[r][1].st_size > BLOCK]:
                     has = far.call({"do": "ask", "key": key, "files": [[rel, found[rel][1].st_size, None]]})["has"][0]
@@ -728,9 +739,12 @@ class Pass:
 
     def at_once(self, u, rel):
         """The last pass takes no half of two versions: a file that never holds still is sent as it was at one moment."""
-        path, copy = at(src_of(u), rel), self.copy_to()
+        path, copy = at(src_of(u), rel), self.copy_to("whole")
         try:
+            st = os.lstat(path)
             clone(path, copy, whole=True)
+            os.utime(copy, ns=(st.st_mtime_ns, st.st_mtime_ns))
+            os.chmod(copy, stat.S_IMODE(st.st_mode) | 0o400)   # Linux clones the bytes alone
             st = os.lstat(copy)
             if st.st_size <= BLOCK:
                 self.small(u, src_of(u), {rel: ("f", st)}, [rel], read=True, copy=copy)
@@ -739,7 +753,8 @@ class Pass:
                 self.big_file(u, rel, copy, ("f", st), has)
             self.far.drain()
         except FileNotFoundError:
-            return
+            self.gone(u, [rel])
+            return self.far.drain()
         except OSError:
             self.again.append((u, rel))
         finally:
@@ -833,9 +848,9 @@ def ask_look(source, far, found, only=None):
     worktrees = [w for w in found["worktrees"] if only is None or "wt:" + w["path"] in only]
     states = []
     for w in worktrees:
-        own, _ = gitside.branches_of(w["gitdir"])
+        reserved, own, _ = branches_of(w)
         states.append({"key": w["path"], "path": w["path"], "repo": w["repo"], "branches": gitside.refs(w["repo"], *own),
-                       "reserved": own})
+                       "reserved": reserved})
     said, unsure = far.call({"do": "look", "units": units, "worktrees": states, "checkouts": found["checkouts"]}), {}
     for u in units:
         if u["rule"] == "own":   # the same size at both ends: whether it is the same file only its content says
