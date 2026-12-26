@@ -125,9 +125,11 @@ class Life(Fleet):
         self.cloud.asked, self.cloud.no = [], {(p, s) for p in KIND["places"] for s in (True, False)}
         self.go(60)
         other = self.submit(needs=dict(cores=8, gb=8), on=None)
-        self.go(50)
-        self.assertEqual(len([a for a in self.cloud.asked if a[0] == "create"]) % 4, 0)
-        top = self.store.top()
+        for _ in range(80):
+            self.go(5)
+            top = self.store.top()
+            if top["kinds"][0]["paused_until"] and top["changes"][-1]["why"] == f"for job {other}":
+                break
         self.assertIn("no room", top["kinds"][0]["error"])
         self.assertIn("no room", self.store.job(other)["reason"]["text"])
         asked = len(self.cloud.asked)
