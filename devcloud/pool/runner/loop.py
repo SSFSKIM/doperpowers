@@ -660,7 +660,7 @@ class Runner:
                     self.seen = answer["n"]
                 pause = 0.2
             except (wire.Unreachable, wire.WireError, OSError) as error:
-                if pause > 1:
+                if 1 < pause < 2:        # once, not at every coordinator's restart
                     say(f"waiting: {error}")
                 time.sleep(pause)
                 pause = min(5, pause * 2)
