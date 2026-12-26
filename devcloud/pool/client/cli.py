@@ -132,6 +132,12 @@ def parser():
     p = verb("down", "switch a machine off that nothing uses, without waiting until it has been idle for long")
     p.add_argument("machine")
     p.add_argument("--delete", action="store_true", help="for good, with its disk; outputs of its jobs are kept elsewhere first")
+    p = verb("report", "what the machines cost, for whom, and what was wasted",
+             epilog="Costs are what the clouds charge for the machines, before tax, by their list prices. Traffic and the coordinator's own "
+                    "machine are not in them.")
+    p.add_argument("--since", default="7d", metavar="7d|DATE", help="a duration, or a date like 2027-01-31")
+    p.add_argument("--project", metavar="OWNER/REPO", help="this project's part alone")
+    shows(p)
     p = verb("pool", "set up the coordinator and this Mac to use it, say which machines it may make, copy its record here, look for "
                      "machines the record doesn't know, or say how a project's jobs run",
              usage="devcloud pool coordinator <ssh-target> [--listen ADDRESS:PORT] | devcloud pool profile [--file FILE]"
@@ -210,6 +216,9 @@ def serve(link, args, command):
     if args.verb == "get":
         from .outputs import get
         return get(link, args)
+    if args.verb == "report":
+        from .report import report
+        return report(link, args)
     from . import show
     if args.verb == "ps":
         return show.jobs(link, args, None if args.all or args.job else here(args.project))

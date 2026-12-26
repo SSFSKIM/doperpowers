@@ -1,0 +1,200 @@
+"""`devcloud report`: what the machines cost, for whom, and what was wasted. The coordinator works it out (coord/report.py); this
+says it in half a minute's reading, with the machine and the job named, and leaves out what is nothing."""
+
+import datetime
+import re
+import textwrap
+import time
+
+from .common import REFUSED, ClientError, clock, number, seconds, short, span, table
+from .show import dump
+
+WIDTH = 100
+FEW = 5         # of a kind of trouble, the worst; --json has all
+MACHINES = 10   # in the table, the dearest
+SIGNS = {"USD": "$", "EUR": "€"}
+
+
+def report(link, args):
+    now = time.time()
+    since = _since(args.since, now)
+    found = link.call("GET", f"/v1/report?from={since}&to={now}", timeout=120.0)
+    if args.project:
+        found = _of(found, args.project)
+    if args.json:
+        return dump(found)
+    print("\n".join(_project(found, args.project) if args.project else _pool(found)))
+    return None
+
+
+def _since(text, now):
+    if text[:4].isdigit() and "-" in text:
+        try:
+            at = datetime.datetime.fromisoformat(text).timestamp()
+        except ValueError:
+            raise ClientError(REFUSED, f"{text!r} is not a date: write it as 2027-01-31") from None
+    else:
+        at = now - seconds(text)
+    if at >= now:
+        raise ClientError(REFUSED, f"{text} is not over yet")
+    return at
+
+
+def _of(found, project):
+    mine = {part: [row for row in found[part] if row["project"] == project] for part in ("sessions", "waste", "asked", "cut_short", "first")}
+    return {"from": found["from"], "to": found["to"], "projects": [row for row in found["projects"] if row["name"] == project], **mine}
+
+
+# --- words -------------------------------------------------------------------------------------------------------------
+
+
+def _money(cost):
+    """$41.20, or `$41.20 and €3.10`: currencies are not converted. Nothing where no price is known."""
+    said = []
+    for currency, amount in sorted(cost.items(), key=lambda c: -c[1]):
+        amount = f"{amount:,.0f}" if amount >= 1000 else f"{amount:.2f}"
+        said.append(SIGNS[currency] + amount if currency in SIGNS else f"{amount} {currency}")
+    return " and ".join(said)
+
+
+def _add(cost, more):
+    for currency, amount in more.items():
+        cost[currency] = cost.get(currency, 0) + amount
+
+
+def _part(cost, name):
+    return {currency: parts[name] for currency, parts in cost.items() if parts[name] >= .005}
+
+
+def _h(hours):
+    return re.sub(r"(?<=d)0h$|(?<=h)00m$", "", span(3600 * hours))
+
+
+def _many(count, thing):
+    return f"{count} {thing}{'' if count == 1 else 's'}"
+
+
+def _line(text, indent=""):
+    return textwrap.fill(text, WIDTH, initial_indent=indent, subsequent_indent=indent + "  ", break_long_words=False, break_on_hyphens=False)
+
+
+def _most(rows, say, indent=""):
+    lines = [_line(say(row), indent) for row in rows[:FEW]]
+    return lines + ([f"{indent}and {len(rows) - FEW} more: --json has them all"] if len(rows) > FEW else [])
+
+
+def _when(found):
+    return f"in the {_h((found['to'] - found['from']) / 3600)} since {clock(found['from'])}"
+
+
+# --- the pool -------------------------------------------------------------------------------------------------------------
+
+
+def _pool(found):
+    machines, cost = found["machines"], found["cost"]
+    if not machines:
+        return [f"no machine was on {_when(found)}"]
+    lines = []
+    parts = [(_money(_part(cost, name)), what) for name, what in (
+        ("jobs", "while jobs ran"), ("idle", "while machines stood without one"), ("off", "for machines switched off"))]
+    if cost:
+        lines.append(_line(f"{_money(_part(cost, 'total')) or _money({c: 0 for c in cost})} {_when(found)}"
+                           + (": " if any(p for p, _ in parts) else "") + ", ".join(f"{p} {what}" for p, what in parts if p)))
+    bare = [m for m in machines if m["unpriced_h"]]
+    if bare:
+        on, busy = _h(sum(m["on_h"] for m in bare)), _h(sum(m["jobs_h"] for m in bare))
+        lines.append(_line(f"{'not in it' if cost else 'no costs ' + _when(found)}: no price is known for {', '.join(found['unpriced'])} "
+                           f"({on} on, {busy} of it with jobs)"))
+    lines += _waiting(found) + _wasted(found)
+    rows = [("machine", "on", "with jobs", "cores used", "cost", "without jobs", "switched off")]
+    for m in machines[:MACHINES]:
+        used, there = m["cores"]
+        rows.append((m["name"], _h(m["on_h"]), _h(m["jobs_h"]) if m["jobs_h"] else "-", f"{number(used)}/{number(there)}" if used is not None else "-",
+                     _money(m["cost"]) or "not known", _money(m["idle_cost"]) or _h(m["idle_h"]), _h(m["off_h"]) if m["off_h"] else "-"))
+    lines += ["", _columns(rows)]
+    if rest := machines[MACHINES:]:
+        kinds = ", ".join(sorted({m["kind"] or m["name"] for m in rest}))
+        cost = {}
+        for m in rest:
+            _add(cost, m["cost"])
+        lines.append(_line(f"and {len(rest)} more ({kinds}), {_h(sum(m['on_h'] for m in rest))} on" + (f", {_money(cost)}" if cost else "")))
+    if len(found["projects"]) > 1:
+        lines += ["", _columns([("project", "cost", "machine time", "jobs"), *map(_row, found["projects"][:10])])]
+    elif found["projects"]:
+        lines += ["", _all_of(found["projects"][0])]
+    if len(found["sessions"]) > 1:
+        lines += ["", _columns([("session", "cost", "machine time", "jobs", "project"),
+                                *((*_row(s), s["project"]) for s in found["sessions"][:FEW])])]
+        if len(found["sessions"]) > FEW:
+            lines.append(f"and {len(found['sessions']) - FEW} more sessions: --json has them all")
+    return lines
+
+
+def _columns(rows):
+    return table(rows).rstrip("\n")
+
+
+def _row(row):
+    return short(row["name"] or "?", 40), _money(row["cost"]) or "not known", _h(row["h"]), str(row["jobs"])
+
+
+def _all_of(row):
+    return _line(f"{row['name']}: {_many(row['jobs'], 'job')}, {_h(row['h'])} of machine time" + (f", {_money(row['cost'])}" if row["cost"] else "")
+                 + (f" and what {_h(row['unpriced_h'])} on machines without a known price cost" if row["cost"] and row["unpriced_h"] >= .01 else ""))
+
+
+def _project(found, project):
+    if not found["projects"]:
+        return [f"no job of {project} ran {_when(found)}"]
+    lines = [f"{_when(found)}:".capitalize(), _all_of(found["projects"][0])]
+    if found["waste"]:
+        lines += _sooner(found["waste"], len(found["waste"]), sum(w["lost_s"] for w in found["waste"]))
+    lines += _wasted(found)
+    if len(found["sessions"]) > 1:
+        lines += ["", _columns([("session", "cost", "machine time", "jobs"), *map(_row, found["sessions"][:10])])]
+    return lines
+
+
+# --- what was wasted ----------------------------------------------------------------------------------------------------------
+
+
+def _waiting(found):
+    waits = found["waits"]
+    if not waits["waited"]:
+        return []
+    lines = [_line(f"waiting: {waits['waited']} of {_many(waits['jobs'], 'job')} waited over a minute, {span(waits['s'])} in all"
+                   + (f"; {span(waits['starting_s'])} of it while their machine was starting" if waits["starting_s"] >= 1 else ""))]
+    return lines + (_sooner(found["waste"], waits["wasted"], waits["wasted_s"]) if waits["wasted"] else [])
+
+
+def _sooner(waste, count, lost):
+    """Waits that room somewhere would have spared."""
+    return [f"  {_many(count, 'job')} could have ended sooner, by {span(lost)} in all, in room that stood free:"] + _most(waste, lambda w: (
+        f"{w['job']} {short(w['name'], 40)} ({w['by'] or w['project']}): {span(w['lost_s'])} sooner "
+        + (f"on {w['better']}" if w["better"] != w["machine"] else f"on {w['better']} itself, which had room earlier") + f". {w['why']}"), "    ")
+
+
+def _wasted(found):
+    lines = _most(found.get("idle") or [], lambda g: (
+        f"idle: {g['machine']} stood {_h(g['h'])} without a job{' (' + _money(g['cost']) + ')' if g['cost'] else ''}, "
+        "in stretches longer than it should wait: " + (g["why"] or "the record doesn't say why")))
+    lines += _most([s for s in found.get("starts") or [] if s["waited_s"] >= 60], lambda s: (
+        f"starting: {s['name']} {'was made' if s['what'] == 'create' else 'was switched on'} {_many(s['times'], 'time')} and took {span(s['took_s'])}"
+        f"{'' if s['times'] == 1 else ' at the median'}; {_many(s['jobs'], 'job')} waited {span(s['waited_s'])} for that"))
+    failed = {}
+    for f in found.get("failed_starts") or []:
+        failed.setdefault(f["name"], []).append(f)
+    lines += _most(sorted(failed.items(), key=lambda f: -len(f[1])), lambda f: (
+        f"failed: {f[0]} did not come up {_many(len(f[1]), 'time')}, the last {clock(f[1][-1]['at'])}: {short(f[1][-1]['error'] or 'no reason is known', 200)}"))
+    lines += _most(found["asked"], lambda a: (
+        f"asks for more than it uses: {short(a['name'], 40)} ({a['project']}): "
+        + ", ".join(f"{number(a[f][0])} {unit}, uses {number(a[f][1])}" for f, unit in (("cores", "cores"), ("gb", "GB"), ("gpu_gb", "GB of GPU memory"))
+                    if f in a) + f" (median of {a['runs']} runs)"))
+    if cut := found["cut_short"]:
+        cost = {}
+        for c in cut:
+            _add(cost, c["cost"])
+        jobs = sorted({c["job"] for c in cut})
+        lines.append(_line(f"cut short: {_many(len(cut), 'run')} ended when their machine went away, after {_h(sum(c['h'] for c in cut))} of machine time"
+                           + (f" ({_money(cost)})" if cost else "") + f": job{'' if len(jobs) == 1 else 's'} {', '.join(map(str, jobs[:10]))}{', …' if len(jobs) > 10 else ''}"))
+    return lines + _most(found["first"], lambda w: f"put first until {clock(w['until'])}: {w['project']}, {w['why']} ({w['by']})")
