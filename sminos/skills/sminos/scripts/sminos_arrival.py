@@ -142,7 +142,10 @@ def load(session):
     if isinstance(d, dict) and d.get("v") == 1:
         out.update((k, d[k]) for k in out if k in d)
         if "queue" not in d:   # 1.143 to 1.144.2 kept a number, which could run short
-            out["queue"] = "m" * len(out["sent"])
+            out["queue"] = "m" * len([x for x in out["sent"] if x.get("in")])
+        if "notices" not in d:   # a copy of 1.143 to 1.145.0 kept it last, and may have read any entry's queue row
+            for x in out["sent"]:
+                x.setdefault("row", 0.0)
     return out
 
 
@@ -151,7 +154,9 @@ def _save(session, led):
     now = time.time()
     led["pace"] = [_paced(led, now), now] if _paced(led, now) else None
     if led["sent"] or led["held"] or led["again"] or led["told"] or led["pace"] or _full(led):
-        S.write_json(_path(session), led)
+        # `full`, and `in` in the entries: what a copy of 1.143 to 1.145.0, which a session keeps until it is restarted,
+        # holds its own pushes back by.
+        S.write_json(_path(session), dict(led, full=now if _full(led) else 0.0))
     else:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(_path(session))
@@ -273,8 +278,9 @@ def _take(led, line):
             name = NOTICE_RE.match(said)
             if name and ts >= led["since"]:
                 led["notices"] = (led["notices"] + [[ts, name.group(1)]])[-50:]
-            if FULL_WORDS in said and ts >= led["since"]:
-                # The notice's row may come after those of what left the queue since.
+            if FULL_WORDS in said and ts >= led["since"] and any(x["t0"] - MS <= ts for x in led["sent"]):
+                # The notice's row may come after those of what left the queue since, which `left` has from the first
+                # push on: an older notice may be of a queue read long ago.
                 n = QUEUE_FULL - len([t for t in led["left"] if t > ts]) - led["queue"].count("m")
                 led["queue"] = "m" * n + led["queue"]
     elif b"[sminos " in line and b'"peer"' in line:
@@ -302,9 +308,11 @@ def _operation(led, row, ts):
     if mine:
         led["queue"] = (led["queue"] + ("t" if task else "m"))[-500:]
     if not task:
-        for x in led["sent"]:
-            if x["t0"] - MS <= ts:
-                x.setdefault("row", ts)
+        may = [x for x in led["sent"] if x["t0"] - MS <= ts]
+        for x in may:
+            x.setdefault("row", ts)
+        for x in [x for x in may if "in" not in x][:1]:
+            x["in"] = ts   # for older copies (_save)
 
 
 def _arrived(led, head, text):
@@ -320,23 +328,33 @@ def _arrived(led, head, text):
         return   # another stream's of the same head, or a text the engine changed: it proves nothing of the others
     for x in led["sent"]:
         if x["t1"] + MARGIN < got["t0"] and not x.get("blind"):
-            x.setdefault("lost", [time.time(), "overtaken"])
+            _prove(x, "overtaken", time.time())
 
 
 # ------------------------------------------------------------------ what the ledger says
+
+
+def _prove(x, why, now):
+    """An entry said lost, from its first proof on. A notice's word (`dropped`), which later rows can take back, gives
+    way to a proof that stands."""
+    if x.get("lost", ["", "dropped"])[1] == "dropped":
+        x["lost"] = [x["lost"][0] if "lost" in x else now, why]
 
 
 def judge(led, peer, now):
     """Marks what the ledger proves lost. `peer`: the process that runs the session, or None."""
     proc, since = proc_of(peer), _since(peer) if peer else 0.0
     for x in led["sent"]:
-        if proc and x["proc"] != proc and since > x["t0"] and "lost" not in x and not x.get("blind"):
-            x["lost"] = [now, "restarted"]
-    led["notices"] = [n for n in led["notices"] if any(_meant(n, x) for x in led["sent"])]
+        if proc and x["proc"] != proc and since > x["t0"] and not x.get("blind"):
+            _prove(x, "restarted", now)
+        elif x.get("lost", ["", ""])[1] == "dropped" and x.get("notice") and x["notice"] not in led["notices"]:
+            led["notices"].append(x["notice"])   # an older copy's save leaves the ledger's own list out
+    led["notices"] = sorted(n for n in led["notices"] if any(_meant(n, x) for x in led["sent"]))
     dropped = _dropped(led)
     for x in led["sent"]:
         if x["key"] in dropped:
-            x.setdefault("lost", [now, "dropped"])
+            _prove(x, "dropped", now)
+            x["notice"] = dropped[x["key"]]
         elif x.get("lost", ["", ""])[1] == "dropped":
             del x["lost"]   # a row read since leaves it open again
 
@@ -351,22 +369,23 @@ def _meant(notice, x):
 
 
 def _dropped(led):
-    """The keys of the entries the drop notices are of. A notice is one message of its sender's, so where several may
-    be meant it says which only while none of them has a queue row: the first, since they are taken up in order."""
-    out = set()
+    """The entries the drop notices are of, each key with its notice. A notice is one hand-over of its sender's (all
+    the entries of one `t0`), so where several may be meant it says which only while none of them has a queue row: the
+    first, since they are taken up in order."""
+    out = {}
     for notice in led["notices"]:
         may = [x for x in led["sent"] if _meant(notice, x) and x["key"] not in out]
         if any(x.get("blind") or x.get("name") is None or x.get("lost", ["", "dropped"])[1] != "dropped" for x in may):
             continue   # whose it is cannot be told, or another proof found that one already
-        if may and (len(may) == 1 or all(x.get("row", float("inf")) > notice[0] for x in may)):
-            out.add(may[0]["key"])
+        if may and (len({x["t0"] for x in may}) == 1 or all(x.get("row", float("inf")) > notice[0] for x in may)):
+            out.update((x["key"], notice) for x in may if x["t0"] == may[0]["t0"])
     return out
 
 
 def _spend(led, x):
     """An entry taken off as lost: the notice that was of it says nothing of another."""
-    notice = next((n for n in led["notices"] if _meant(n, x)), None)
-    if notice is not None:
+    notice = x.get("notice") or next((n for n in led["notices"] if _meant(n, x)), None)
+    if notice in led["notices"]:
         led["notices"].remove(notice)
 
 

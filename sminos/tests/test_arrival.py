@@ -97,6 +97,8 @@ class Arrival(DaemonRun, Rig):
         self.sid, self.proc = self.opened(inbox=True)
         self.busy()
         self.writer = S.writer_id(str(uuid.uuid4()))
+        for name in ("QUEUE_FULL", "QUEUE_MAX"):
+            self.addCleanup(setattr, A, name, getattr(A, name))
         self.queue = Queue(self, self.sid)
         send = S.send_frame
 
@@ -105,8 +107,6 @@ class Arrival(DaemonRun, Rig):
             self.queue.take()
             time.sleep(0.002)   # a row's time is cut to the millisecond
             return ack
-        for name in ("QUEUE_FULL", "QUEUE_MAX"):
-            self.addCleanup(setattr, A, name, getattr(A, name))
         p = mock.patch.object(S, "send_frame", handed)
         p.start()
         self.addCleanup(p.stop)
@@ -493,11 +493,70 @@ class Arrival(DaemonRun, Rig):
         self.assertEqual(dropped([a, b], (40.0, "peer")), [], "either")
         self.assertEqual(dropped([b, entry("c", "peer", 31.0)], (40.0, "peer")), ["b"], "neither queued yet: the first")
         self.assertEqual(dropped([b, entry("c", "peer", 31.0)], (40.0, "peer"), (41.0, "peer")), ["b", "c"])
+        self.assertEqual(dropped([b, entry("c", "peer", 30.0, row=50.0)], (55.0, "peer")), ["b", "c"], "one frame's two")
         self.assertEqual(dropped([a], (9.0, "peer")), [], "before its hand-over")
         self.assertEqual(dropped([a], (10.0 + A.LAG + 1, "peer")), [])
         self.assertEqual(dropped([entry("n", "benchmark-evidence-audit", 1.0)], (2.0, "benchmark-evidence-a…")), ["n"])
         self.assertEqual(dropped([a, entry("x", "peer", 12.0, lost=[1, "overtaken"])], (40.0, "peer")), [])
         self.assertEqual(dropped([a, dict(entry("x", None, 12.0))], (40.0, "peer")), [], "one an older copy noted")
+
+    def test_two_drops_under_one_notice_go_again_in_order(self):
+        """The notice is of the first, and a later arrival proves both while the first's grace still runs."""
+        self.queue.limit = 0
+        self.event("a")
+        self.event("b")
+        with mock.patch.object(A, "look", return_value=(False, True)):
+            self.deliver()         # both handed over before the notice's row is read
+        self.queue.limit = 50
+        A.QUEUE_MAX = 100          # room for another's while the drops are looked into
+        with mock.patch.object(A, "GRACE", 3600.0):
+            self.turn()
+            self.assertEqual([x.get("lost", ["", ""])[1] for x in self.ledger()["sent"]], ["dropped", ""])
+            self.event("other", writer=S.writer_id(str(uuid.uuid4())))
+            self.deliver()
+            self.queue.read()
+            self.turn()
+            self.assertEqual([x["lost"][1] for x in self.ledger()["sent"]], ["overtaken"] * 2)
+        self.turn()
+        self.assertEqual(self.texts(), ["a", "b", "other", "a", "b"])
+
+    def test_a_ledger_an_older_copy_saved_keeps_what_was_proved_and_infers_no_more(self):
+        """A session restarted days ago still hands over with the copy it began with, which drops the keys it does
+        not know of the ledger's, keeps the entries' own, and may have read queue rows this copy never sees."""
+        def older(led):
+            S.write_json(A._path(self.sid), {k: v for k, v in led.items() if k not in ("notices", "left")})
+            return self.ledger()
+        entry = {"key": "a", "name": "peer", "t0": 10.0, "t1": 10.0, "proc": "", "writer": "w", "project": "p"}
+        os.makedirs(A.home(), exist_ok=True)
+        led = dict(A._empty(), sent=[entry], notices=[[20.0, "peer"]])
+        A.judge(led, None, 30.0)
+        led = older(led)
+        A.judge(led, None, 40.0)
+        self.assertEqual(led["sent"][0]["lost"], [30.0, "dropped"])
+        led = older(dict(A._empty(), sent=[entry, dict(entry, key="b", t0=11.0)]))
+        led["notices"] = [[20.0, "peer"]]
+        A.judge(led, None, 30.0)
+        self.assertEqual([x for x in led["sent"] if "lost" in x], [], "either may have a row that was read unseen")
+
+    def test_older_copies_hold_back_by_what_this_one_writes(self):
+        self.event("m0")
+        self.deliver()
+        A.QUEUE_FULL, A.QUEUE_MAX = 50, 30
+        self.turn()
+        self.assertTrue(self.ledger()["sent"][0]["in"])
+        self.assertEqual(S.json_at(A._path(self.sid))["full"], 0.0)
+        self.queue.row(type="system", subtype="informational", content=OTHERS, timestamp=stamp())
+        self.turn()
+        self.assertGreater(S.json_at(A._path(self.sid))["full"], 0.0)
+
+    def test_a_full_notice_older_than_every_push_fills_nothing(self):
+        self.event("m0")
+        self.deliver()
+        A.QUEUE_FULL, A.QUEUE_MAX = 50, 30
+        self.queue.row(type="system", subtype="informational", content=OTHERS, timestamp=stamp(time.time() - 60))
+        self.event("m1")
+        self.deliver()
+        self.assertEqual(self.texts(), ["m0", "m1"])
 
     def test_a_nearly_full_queue_is_sent_nothing_whoever_filled_it(self):
         self.event("m0")
