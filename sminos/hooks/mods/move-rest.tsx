@@ -150,7 +150,7 @@ export type LoopView = {
   description?: string
   workflow?: string
   lastRow?: string
-  calls: { id: string; tool: string; what: string; begun: boolean }[]
+  calls: { id: string; tool: string; what: string; begun: boolean; since?: number }[]
   unread: { kind: string; text: string; from?: string }[]
 }
 
@@ -167,7 +167,7 @@ export function viewLoops(listed: readonly Pick<AgentInfo, 'id' | 'status' | 'pa
   for (const id of new Set([MAIN, ...moving.loops.keys(), ...byId.keys()])) {
     const loop = moving.loops.get(id)
     const info = byId.get(id)
-    const calls = [...(loop?.calls ?? [])].filter((c) => c.wasCut === undefined).map(({ id: callId, tool, what, begun }) => ({ id: callId, tool, what, begun }))
+    const calls = [...(loop?.calls ?? [])].filter((c) => c.wasCut === undefined).map(({ id: callId, tool, what, begun, since }) => ({ id: callId, tool, what, begun, ...(since !== undefined && { since }) }))
     const unread = (loop?.owed ?? []).map(({ kind, text, from }) => ({ kind, text, ...(from !== undefined && { from }) }))
     let state: LoopView['state']
     if (loop !== undefined && loop.compacting > 0) {

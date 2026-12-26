@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""A session stopped at rest (sminos_move_rest, contract X3): what ends and what runs on, a stop refused, taken up again
+or thawed, on real processes standing in for the engine, its command and its helper. The bridge's answers and the supervisor
+are stand-ins; the module that gives those answers is tested in mods/move.test.ts."""
+import os.path, runpy  # noqa: E401
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import uuid
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "skills", "sminos", "scripts"))
+import sminos as S  # noqa: E402
+import sminos_move_rest as R  # noqa: E402
+
+# The engine: a command in a shell of its own session with a process beneath it, and a helper that ignores a closed pipe.
+ENGINE = """
+import subprocess, sys, time
+subprocess.Popen(["/bin/bash", "-c", "sleep 60 & wait"], stdout=open(sys.argv[1], "w"), start_new_session=True)
+subprocess.Popen(["sleep", "61"], stdin=subprocess.PIPE)
+print("up", flush=True)
+time.sleep(60)
+"""
+
+
+def row(kind, text="x"):
+    return {"type": kind, "uuid": str(uuid.uuid4()), "message": {"role": kind, "content": [{"type": "text", "text": text}]}}
+
+
+class Stop(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = os.path.realpath(tmp.name)
+        self.session, self.op = str(uuid.uuid4()), "op1"
+        for p in (mock.patch.dict(os.environ, {"SMINOS_HOME": os.path.join(self.dir, "s")}),
+                  mock.patch.object(S, "session_config_dir", lambda s: self.dir),
+                  mock.patch.object(R, "HELPERS_S", 0.3),
+                  mock.patch.object(R, "_transcript", lambda s: self.transcript),
+                  mock.patch.object(R, "_record", lambda s: self.record()),
+                  mock.patch.object(R, "ask", self.ask),
+                  mock.patch.object(R.subprocess, "run", self.run_)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.transcript = os.path.join(self.dir, "projects", "p", self.session + ".jsonl")
+        os.makedirs(os.path.join(self.transcript[:-6], "subagents"))
+        self.agent = os.path.join(self.transcript[:-6], "subagents", "agent-a1.jsonl")
+        self.rows = {self.transcript: row("user"), self.agent: row("assistant")}
+        for path, r in self.rows.items():
+            self.write(path, r)
+        self.output = os.path.join(self.dir, "tasks", "b1.output")
+        os.makedirs(os.path.dirname(self.output))
+        self.engine = subprocess.Popen([sys.executable, "-c", ENGINE, self.output], stdout=subprocess.PIPE, text=True)
+        self.engine.stdout.readline()
+        self.addCleanup(self.end)
+        self.tree = [p for p in R._under(R._table(), self.engine.pid)]
+        self.job = os.path.join(self.dir, "jobs", self.session[:8], "state.json")
+        self.record_path = os.path.join(self.dir, "sessions", "%d.json" % self.engine.pid)
+        for path, value in ((self.job, {"sessionId": self.session, "state": "working"}), (self.record_path, {"sessionId": self.session})):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            self.write(path, value)
+        self.during_stop = self.supervisor
+        self.asked, self.rest_is = [], True
+
+    def end(self):
+        for pid in [self.engine.pid, *self.tree]:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self.engine.wait()
+        self.engine.stdout.close()
+
+    def write(self, path, value):
+        with open(path, "a" if path.endswith("l") else "w") as f:
+            f.write(json.dumps(value, separators=(",", ":")) + "\n")
+
+    def record(self):
+        return {"pid": self.engine.pid, "jobId": self.session[:8]} if self.engine.poll() is None else None
+
+    def ask(self, session, op, body, wait_ms=0):
+        self.asked.append((op, body))
+        loops = [{"id": "main", "state": "idle", "lastRow": self.rows[self.transcript]["uuid"]},
+                 {"id": "a1", "parent": None, "state": "held", "lastRow": self.rows[self.agent]["uuid"]}]
+        return {"isAtRest": self.rest_is, "loops": loops, "waitsFor": [] if self.rest_is else [{"id": "a1", "state": "calls", "calls": []}],
+                "caught": [], "unread": []}
+
+    def supervisor(self):
+        self.write(self.job, {"sessionId": self.session, "state": "stopped"})
+
+    def run_(self, argv, **kw):
+        if argv[0] == "claude":
+            self.assertEqual(argv, ["claude", "stop", self.session[:8]])
+            self.assertEqual(R._stat(self.engine.pid)[:1], "T", "the supervisor is told of a frozen process only")
+            self.during_stop()
+            return None
+        return REAL_RUN(argv, **kw)
+
+    def alive(self):
+        return {R._table().get(p, (0, ""))[1].split()[-1] for p in self.tree if R.runs({"pid": p, "start": R.started(p)})}
+
+    # ----
+
+    def test_the_command_runs_on_and_the_helper_ends(self):
+        got = R.stop(self.session, self.op)
+        self.assertTrue(got["stopped"])
+        self.assertIsNotNone(self.engine.wait(5))
+        self.assertEqual([c["task"] for c in got["commands"]], ["b1"])
+        self.assertEqual([e["command"] for e in got["ended"]], ["sleep 61"])
+        self.assertEqual(got["left"], [])
+        self.assertTrue(R.runs(got["commands"][0]))
+        self.assertIn("60", self.alive())
+        self.assertNotIn("61", self.alive())
+        self.assertFalse(os.path.exists(self.record_path))
+        self.assertEqual({x["id"]: x["disk_row"] for x in got["rest"]["loops"]},
+                         {"main": self.rows[self.transcript]["uuid"], "a1": self.rows[self.agent]["uuid"]})
+        self.assertIn(("move-state", {"move": self.op, "sealMs": R.SEAL_S * 1000}), self.asked)
+        before = len(self.asked)
+        self.assertEqual(R.stop(self.session, self.op), got, "asked again: the same answer, and nothing done")
+        self.assertEqual(len(self.asked), before)
+        self.assertEqual(R.thaw(self.session, self.op), {"process": "gone"})
+
+    def test_not_at_rest(self):
+        self.rest_is = False
+        with self.assertRaisesRegex(R.Refused, r"not at rest: a1 \(calls\)"):
+            R.stop(self.session, self.op)
+        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+
+    def test_a_loop_whose_last_row_is_not_on_disk_is_not_at_rest(self):
+        self.rows[self.agent] = row("assistant")
+        got = R.state(self.session, self.op)
+        self.assertFalse(got["at_rest"])
+        self.assertEqual([(w["id"], w["state"]) for w in got["waits_for"]], [("a1", "writing")])
+
+    def test_a_row_written_after_the_answer_refuses_the_stop(self):
+        answered = R.state
+
+        def late(*a, **k):
+            rest = answered(*a, **k)
+            for x in rest["loops"]:
+                x["disk_row"] = None
+            return rest
+        with mock.patch.object(R, "state", late), mock.patch.object(R, "_last", side_effect=["r1", "r2", "r1", "r3"]):
+            with self.assertRaisesRegex(R.Refused, "loop .* wrote after"):
+                R.stop(self.session, self.op)
+        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+        self.assertFalse(os.path.exists(R._note_path(self.op)))
+
+    def test_a_supervisor_that_does_not_stop_the_job_leaves_the_session_running(self):
+        self.during_stop = lambda: None
+        with mock.patch.object(R, "_until", lambda is_so, s, step=0: UNTIL(is_so, min(s, 1), 0.05)):
+            with self.assertRaisesRegex(R.Refused, "supervisor did not stop"):
+                R.stop(self.session, self.op)
+        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+
+    def frozen(self):
+        """A mover that died after the freeze."""
+        with mock.patch.object(R, "_job_stopped", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                R.stop(self.session, self.op)
+        self.assertTrue(UNTIL(lambda: R._stat(self.engine.pid)[:1] == "T", 5))
+
+    def test_a_mover_that_died_after_the_freeze(self):
+        self.frozen()
+        self.assertEqual(R.thaw(self.session, self.op), {"process": "running"})
+        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+        self.assertTrue(R.stop(self.session, self.op)["stopped"], "and it can be stopped again")
+
+    def test_a_mover_that_died_after_the_supervisor_was_told(self):
+        self.frozen()
+        self.supervisor()
+        self.assertEqual(R.thaw(self.session, self.op), {"process": "gone"})
+        self.assertIsNotNone(self.engine.wait(5))
+        self.assertIn("60", self.alive())
+
+    def test_what_was_caught_after_the_last_answer_is_kept(self):
+        path = os.path.join(os.path.dirname(R._note_path(self.op)), "caught.json")
+        os.makedirs(os.path.dirname(path))
+        self.write(path, [{"text": "late", "origin": "person"}])
+        self.assertEqual(R.stop(self.session, self.op)["rest"]["caught"], [{"text": "late", "origin": "person"}])
+
+    def test_a_pid_taken_by_another_process_gets_no_signal(self):
+        with mock.patch.object(os, "kill") as kill:
+            self.assertFalse(R._signal({"pid": self.engine.pid, "start": "Mon Jan  1 00:00:00 2001"}, signal.SIGKILL))
+            self.assertFalse(R._signal({"pid": self.engine.pid, "start": ""}, signal.SIGKILL))
+        self.assertEqual({c.args[1] for c in kill.call_args_list} - {0}, set())
+
+    def test_the_note_of_another_session(self):
+        R.stop(self.session, self.op)
+        with self.assertRaisesRegex(R.Refused, "another session's"):
+            R.stop(str(uuid.uuid4()), self.op)
+
+
+REAL_RUN, UNTIL = subprocess.run, R._until
+
+if __name__ == "__main__":
+    unittest.main()

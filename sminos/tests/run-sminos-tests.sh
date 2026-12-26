@@ -814,6 +814,15 @@ run_suites_d() {
   if python3 -B "$SCRIPT_DIR/test_move_cargo.py"; then
     pass "a session's cargo: passes, the fence, worktrees, conflicts, the way back, cuts at every step (test_move_cargo.py)"
   else fail "a session's cargo: passes, the fence, worktrees, conflicts, the way back, cuts at every step (test_move_cargo.py)"; fi
+  # M4: rest and stop, the gate and the stand-ins, the shell hooks behind a gate (the module: tests/mods/move.test.ts).
+  if python3 -B "$SCRIPT_DIR/test_move_rest.py"; then
+    pass "a session stopped at rest: its commands run on, its helpers end, refused, taken up again, thawed (test_move_rest.py)"
+  else fail "a session stopped at rest: its commands run on, its helpers end, refused, taken up again, thawed (test_move_rest.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_move_gate.py"; then
+    pass "a moved session's gate: what each loop is told, the files, the proof, a stand-in over a link that drops (test_move_gate.py)"
+  else fail "a moved session's gate: what each loop is told, the files, the proof, a stand-in over a link that drops (test_move_gate.py)"; fi
+  if "$SCRIPT_DIR/test-move-hooks.sh"; then pass "the shell hooks behind a gate, and where a session lives elsewhere (test-move-hooks.sh)"; else
+    fail "the shell hooks behind a gate, and where a session lives elsewhere (test-move-hooks.sh)"; fi
   # M5: the mover.
   if python3 -B "$SCRIPT_DIR/test_move_journal.py"; then
     pass "a move's journal: its states, words, one worker, what came whole over the link (test_move_journal.py)"
