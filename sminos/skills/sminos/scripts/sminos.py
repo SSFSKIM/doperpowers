@@ -126,7 +126,7 @@ shared log, optional lead, and machine pool.
     sminos bridge   --session <id>                        # the bridge mod's child (not for a person to run)
     sminos project  init [--name N] [--remote URL] [--hub] | show [DIR] | attach [DIR]
                    # --hub: the project syncs through the desk hub of this machine's org, never git
-    sminos daemon   run [--interval 5] | tick | install | status | owed | policy [--read-only on|off] [--ceiling M] [--peer-rpc on|off] [--auto-trust on|off]
+    sminos daemon   run [--interval 5] | tick | install | status | owed | policy [--read-only on|off] [--ceiling M] [--peer-rpc on|off] [--auto-trust on|off] [--check-arrival on|off]
     sminos hub      show                                  # this machine's name, hub and org from its endpoint
     sminos rpc-query [--created T] -- <opId>              # diagnostic read of the daemon's RPC ledger
     sminos sync     [<thread>] [--all]                    # reconcile status from the harness
@@ -8967,12 +8967,13 @@ def _owed_kept(events, to, session, record):
 
 
 def delivery_addressees(project, events):
-    """addressees with the local obligations transferred to jobs. The
+    """addressees with the local obligations transferred to jobs, and those a
+    session never received (sminos_arrival), each a carried position. The
     projection selects these by their original offsets (Delivery.owed);
     the CLI uses the original addressee's share of the same merged log."""
     to = addressees(events)
     extra = {}
-    for sid in _lineage_index(events)[0]:
+    for sid in {*_lineage_index(events)[0], *sibling_module("sminos_arrival").sessions()}:
         record = delivered_load(project, sid)
         moved = carried_entries(record)
         if not moved:
@@ -11151,7 +11152,8 @@ def push_event(project, member, session, e, words=None, owing=None, looked=None)
     verdict = {} if words is None else {"words": words}   # a machine not cut over calls as it always has
     frame = frame_of(project, e, words=words)
     if isinstance(e, CarriedEvent):
-        frame += "\n\n[sminos] Forwarded after a background move; possibly repeated."
+        frame += "\n\n%s" % (sibling_module("sminos_arrival").copy_note(session, project.id, e)
+                             or "[sminos] Forwarded after a background move; possibly repeated.")
     outcome = push_member(member, frame, not e.get("wake"),
                           session=session, event=e, project=project, **verdict, **_th(owing),
                           **({} if looked is None else {"looked": looked}))
@@ -18105,7 +18107,9 @@ def send_frame(path, text, sender="", reply_to="", project="", reply_agent=""):
     harness delivers it as a
     peer message ("Another Claude session sent a message"), never as its
     user's words. Callers also put identity in the text's first line.
-    Raises SendFailed(phase) — see the class.
+    Raises SendFailed(phase) — see the class. Whether the engine closed the
+    connection within the wait: it has then queued the message or dropped it
+    (sminos_arrival tells which), and says neither here.
     """
     frame = {"type": "user", "message": {"role": "user", "content": peer_envelope(
         text, sender, reply_to, project, reply_agent)}}
@@ -18125,8 +18129,9 @@ def send_frame(path, text, sender="", reply_to="", project="", reply_agent=""):
             # The engine's inbox writes nothing back (tests/inbox_standin.py):
             # this returns at its close, which follows our end, or at the timeout.
             s.recv(4096)
+            return True
         except OSError:
-            pass
+            return False
     finally:
         s.close()
 
@@ -26208,7 +26213,7 @@ def tick(project):
 def cmd_daemon(a):
     if not a.op:
         die("usage: sminos daemon run [--interval N] | tick | install | status | owed | policy [--read-only on|off] "
-            "[--ceiling MODE|settings] [--peer-rpc on|off] [--auto-trust on|off] | profile [--seconds S] [--of uplink|run]")
+            "[--ceiling MODE|settings] [--peer-rpc on|off] [--auto-trust on|off] [--check-arrival on|off] | profile [--seconds S] [--of uplink|run]")
     daemon_module().cmd_daemon(a)
 
 
@@ -26557,6 +26562,7 @@ def build_parser():
     dp.add_argument("--ceiling", default=None)
     dp.add_argument("--peer-rpc", dest="peer_rpc", choices=("on", "off"), default=None)
     dp.add_argument("--auto-trust", dest="auto_trust", choices=("on", "off"), default=None)
+    dp.add_argument("--check-arrival", dest="check_arrival", choices=("on", "off"), default=None)
     dm.set_defaults(fn=cmd_daemon)
 
     # `hub` takes its words as `wake` does (no word is an option to argparse,
