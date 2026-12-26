@@ -78,7 +78,12 @@ def put_plugin(m, commit):
     ar = subprocess.run(["git", "-C", REPO, "archive", "--prefix=tree/", commit, ".claude-plugin", "sminos", "task"],
                         capture_output=True, check=True).stdout
     q = shlex.quote(m.root)
-    m.sh("rm -rf %s/tree && /usr/bin/tar -xf - -C %s" % (q, q), stdin=ar, binary=True)
+    # Moved aside first: a process of the old tree that ends late writes into its own.
+    line = "cd %s && rm -rf tree.old; mv tree tree.old 2>/dev/null; /usr/bin/tar -xf - -C %s && (rm -rf tree.old || true)" % (q, q)
+    try:
+        m.sh(line, stdin=ar, binary=True)
+    except RuntimeError:     # the kept connection is lost at times to a machine this busy
+        m.sh(line, stdin=ar, binary=True)
     return m.local("plugin", timeout=600)
 
 
