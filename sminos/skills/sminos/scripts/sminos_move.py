@@ -2,7 +2,8 @@
 """sminos_move — `sminos move`: a working session sent to another machine, and
 what became of its moves (docs/doperpowers/specs/2026-12-26-session-move-design.md).
 
-    sminos move <thread> --to <machine> [--check] [--limit 10m] [--ssh <host>] [--ssh-back <host>] [--wait] [--json]
+    sminos move <thread> --to <machine> [--check] [--limit 10m] [--ssh <host>] [--ssh-back <host>]
+                [--with <folder>]... [--without <folder>]... [--wait] [--json]
     sminos moves [--json]
     sminos moves cancel <op>       undone where it has not been committed yet
     sminos moves clean <op>        the copy kept here removed, once the session has lived elsewhere for a week
@@ -10,7 +11,9 @@ what became of its moves (docs/doperpowers/specs/2026-12-26-session-move-design.
 `move` looks (sminos_move_check) and says what it found; with nothing in the
 way it writes the move's journal, and this machine's `sminos daemon run`
 starts the worker that carries it (sminos_move_worker). The verb then ends,
-or with `--wait` stays until the move does; ending it changes nothing.
+or with `--wait` stays until the move does; ending it changes nothing. `--limit`
+is what a call under way may still take once the session comes to rest;
+`--with` and `--without` bring or leave a folder the check named.
 
 The verbs answer only where `SMINOS_MOVE_PREVIEW=1` is set, until moving
 sessions is ready for everybody; elsewhere they are verbs sminos does not
@@ -133,7 +136,7 @@ def asker():
 def cmd_move(a):
     if a.thread is None or not a.to:
         S().die("usage: sminos move <thread> --to <machine> [--check] [--limit 10m] [--ssh <host>] "
-                "[--ssh-back <host>] [--wait] [--json]")
+                "[--ssh-back <host>] [--with <folder>] [--without <folder>] [--wait] [--json]")
     try:
         sys.exit(move(a))
     except (Refused, L.NoRoute, L.NoFar, L.Broken) as e:
@@ -162,7 +165,8 @@ def move(a):
     if a.ssh_back and back != a.ssh_back:
         raise Refused("%s does not reach this machine as %r" % (to, a.ssh_back))
     parts = W.load_parts()
-    report = parts.check.run(who["session"], to, link, parts, say)
+    folders = {"with": [os.path.abspath(p) for p in a.include], "without": [os.path.abspath(p) for p in a.exclude]}
+    report = parts.check.run(who["session"], to, link, parts, say, folders=folders)
     if not back:
         report["warnings"].append({"code": "back", "text": (
             "%s cannot reach this machine by ssh: files that stay here cannot be read from there, and the session can "
@@ -171,7 +175,7 @@ def move(a):
         print(json.dumps({**report, "back": back}) if a.json else parts.check.words(report))
         return 1 if report["refusals"] else 0
     op = os.urandom(8).hex()
-    J.create(op, J.SOURCE, **who, limit=limit, asker=asker(), self=me,
+    J.create(op, J.SOURCE, **who, limit=limit, asker=asker(), self=me, folders=folders,
              peer={"machine": to, "ref": others[to], "ssh": link.host, "back": back}, differs=report["differs"])
     J.put(J.files(op, "check.json"), report, durable=False)
     begin(op)

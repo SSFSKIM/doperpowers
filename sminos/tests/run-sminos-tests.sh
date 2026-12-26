@@ -814,6 +814,16 @@ run_suites_d() {
   if python3 -B "$SCRIPT_DIR/test_move_cargo.py"; then
     pass "a session's cargo: passes, the fence, worktrees, conflicts, the way back, cuts at every step (test_move_cargo.py)"
   else fail "a session's cargo: passes, the fence, worktrees, conflicts, the way back, cuts at every step (test_move_cargo.py)"; fi
+  # M5: the mover.
+  if python3 -B "$SCRIPT_DIR/test_move_journal.py"; then
+    pass "a move's journal: its states, words, one worker, what came whole over the link (test_move_journal.py)"
+  else fail "a move's journal: its states, words, one worker, what came whole over the link (test_move_journal.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_move_worker.py"; then
+    pass "a session's move as a model: every step cut, failed and paused, every way the link goes, one home and every message once (test_move_worker.py)"
+  else fail "a session's move as a model: every step cut, failed and paused, every way the link goes, one home and every message once (test_move_worker.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_move_parts.py"; then
+    pass "a session's move at the engine, the telling, move and moves, the daemon's part (test_move_parts.py)"
+  else fail "a session's move at the engine, the telling, move and moves, the daemon's part (test_move_parts.py)"; fi
   # M2: where the session lives, and what sminos keeps of it and owes it.
   if python3 -B "$SCRIPT_DIR/test_home.py"; then
     pass "a session's home: the fold by home, each step cut at any write, messages read once and in order while it moves (test_home.py)"

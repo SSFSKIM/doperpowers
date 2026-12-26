@@ -27035,6 +27035,8 @@ def build_parser():
     mv.add_argument("--limit", default="10m")
     mv.add_argument("--ssh")
     mv.add_argument("--ssh-back", dest="ssh_back")
+    mv.add_argument("--with", dest="include", action="append", default=[])
+    mv.add_argument("--without", dest="exclude", action="append", default=[])
     mv.add_argument("--wait", action="store_true")
     mv.add_argument("--json", action="store_true")
     mv.set_defaults(fn=lambda a: sibling_module("sminos_move").cmd_move(a))

@@ -232,13 +232,13 @@ class There(Stands):
         with open(os.path.join(os.environ["HOME"], ".claude", "plugins", "installed_plugins.json"), "w") as f:
             json.dump({"plugins": {"p@m": [{"scope": "user", "version": "1.2"}], "q@m": [{"scope": "user", "version": "3"}]}}, f)
         tree = os.path.join(self.root, ".claude", "worktrees", "t")
-        parts = types.SimpleNamespace(home=types.SimpleNamespace(there=lambda: {"moved": True}))
+        parts = types.SimpleNamespace(home=types.SimpleNamespace(check_there=lambda facts: {"warnings": [facts["a"]]}))
         with mock.patch.object(check, "parts_here", lambda: parts):
             got = check.there({"paths": [tree], "trust": [{"path": tree, "top": tree, "main": self.root},
                                                           {"path": tree + "x", "top": tree + "x", "main": ""}],
                                "hosts": ["good", "nokey"], "tools": ["ssh", "nosuch"], "gh": True,
-                               "mounts": ["/Volumes/none"], "secrets": ["K"]})
-        self.assertEqual(got["home_state"], {"moved": True})
+                               "mounts": ["/Volumes/none"], "secrets": ["K"], "takes": {"a": "b"}})
+        self.assertEqual(got["takes"], {"warnings": ["b"]})
         text = json.dumps(got)
         for secret in ("sesame", "user:pass", '"acc"', "who@example"):
             self.assertNotIn(secret, text)
@@ -314,16 +314,18 @@ class Check(Stands):
         self.plan = {"items": [{"what": "the conversation", "bytes": 3 * 10 ** 6, "files": 2},
                                {"what": "a worktree", "bytes": 2 * 10 ** 9, "files": 9}], "left": ["~/big, 40 GB"]}
         self.parts = types.SimpleNamespace(
-            home=types.SimpleNamespace(check=lambda s, to: {}, check_there=lambda far: {}),
+            home=types.SimpleNamespace(check=lambda s, to, op=None: {"facts": {"session": s}}),
             rest=types.SimpleNamespace(facts=lambda s: {"options": {"permission_mode": "auto"}, "commands": []}),
-            cargo=types.SimpleNamespace(plan=lambda s, link: self.plan))
-        self.far, self.leaned, self.proved = {}, {}, lambda asked: {"holds": True}
+            cargo=types.SimpleNamespace(plan=lambda s, link, folders=None: self.plan))
+        self.far, self.leaned, self.proved, self.takes = {}, {}, lambda asked: {"holds": True}, lambda facts: {}
         self.asked = []
 
     def answers(self, obj):
         self.asked.append(obj)
         if "prove" in obj:
             return {"prove": self.proved(obj["prove"]), "unread": {}}
+        if "takes" in obj:
+            return {"takes": self.takes(obj["takes"]), "unread": {}}
         if obj.get("only") == []:
             return {"tools": {t: True for t in obj["tools"]}, "hosts": {h: {"state": "ok", "named": True} for h in obj["hosts"]},
                     "secrets": {k: True for k in obj["secrets"]}, "gh": True, "unread": {}, **self.leaned}
@@ -353,7 +355,7 @@ class Check(Stands):
         json.dumps(report)
 
     def test_a_part_missing_failed_or_late(self):
-        for part, verb in (("home", "check"), ("home", "check_there"), ("rest", "facts"), ("cargo", "plan")):
+        for part, verb in (("home", "check"), ("rest", "facts"), ("cargo", "plan")):
             held = getattr(getattr(self.parts, part), verb)
             with self.subTest(verb):
                 delattr(getattr(self.parts, part), verb)
@@ -370,11 +372,13 @@ class Check(Stands):
             setattr(getattr(self.parts, part), verb, held)
 
     def test_a_part_s_findings(self):
-        self.parts.home.check = lambda s, to: {"refusals": ["Not this one."], "warnings": [{"code": "w", "text": "Mind it."}]}
+        self.parts.home.check = lambda s, to: {"refusals": ["Not this one."], "warnings": [{"code": "w", "text": "Mind it."}],
+                                               "facts": {"session": s}}
+        self.takes = lambda facts: {"refusals": ["Not %s here." % facts["session"]]}
         self.proved = lambda asked: {"holds": False, "why": "the plugin did not load"}
         report = self.run_check()
         self.assertEqual([r["text"] for r in report["refusals"]], [
-            "Not this one.", "A trial session on beta was not held back as a moved one must be: the plugin did not load."])
+            "Not this one.", "Not %s here." % self.sid, "A trial session on beta was not held back as a moved one must be: the plugin did not load."])
         self.assertIn("Mind it.", [w["text"] for w in report["warnings"]])
         self.assertTrue(check.words(report).startswith("worker cannot move to beta now:\n  - Not this one."))
 
@@ -401,7 +405,7 @@ class Check(Stands):
                          ["This sminos cannot move sessions yet: gate.prove at beta."])
         self.proved = lambda asked: None
         self.assertEqual(self.refused(), ["gate"])
-        self.assertEqual(self.asked[-1].get("prove", {}).get("options") or self.asked[-2]["prove"]["options"],
+        self.assertEqual(next(a for a in reversed(self.asked) if "prove" in a)["prove"]["options"],
                          {"permission_mode": "auto"})
         seen = []
         parts = types.SimpleNamespace(gate=types.SimpleNamespace(
@@ -410,6 +414,7 @@ class Check(Stands):
             got = check.there({"only": [], "prove": {"cwds": ["/not/there", self.root], "options": {"a": 1}}})
             self.assertEqual((got["prove"], seen), ({"holds": True}, [(self.root, {"a": 1})]))
             self.assertIsNone(check.there({"only": [], "prove": {"cwds": []}})["prove"]["holds"])
+            self.assertEqual(check.there({"only": [], "takes": {"a": 1}})["takes"], {"missing": "home.check_there"})
             del parts.gate.prove
             self.assertEqual(check.there({"only": [], "prove": {"cwds": []}})["prove"], {"missing": "gate.prove"})
 
@@ -473,10 +478,10 @@ class Check(Stands):
         self.assertEqual(check.again(self.sid, "0" * 16, Link(self.answers), self.parts), [])
         self.assertEqual(self.asked[-1]["only"], ["policy", "disk", "daemon"])
         self.far = {"policy": {"read_only": True}, "disk": {"/": {"free": check.GB, "size": 500 * check.GB, "device": 1}}}
-        self.parts.home.check = lambda s, to: {"refusals": ["Its owners changed."], "warnings": ["Not said now."]}
+        self.parts.home.check = lambda s, to, op: {"refusals": ["Its owners changed."], "warnings": ["Not said now."]}
         self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)],
                          ["home", "read-only", "disk"])
-        self.parts.home.check = lambda s, to: time.sleep(9)
+        self.parts.home.check = lambda s, to, op: time.sleep(9)
         with mock.patch.object(check, "AGAIN_S", 0.5):
             self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)][0], "home")
 

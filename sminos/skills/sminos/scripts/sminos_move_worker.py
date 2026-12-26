@@ -47,7 +47,8 @@ is undone here: a start that fails is tried until it works.
 
 **Bringing a session up** (`bring_up`), at B and at A after an undone move,
 has one order: main's transcript and the job record as they were at the stop,
-the options in effect written into that record, the gate's plan written, the
+the options in effect and a wakeup that was pending written back into that
+record's folder (the stop deletes the wakeup), the gate's plan written, the
 agents' files aged so that the engine starts none by itself, the engine started with the session's id and no other option, and the gate's own
 word that it holds; anything else is stopped again.
 
@@ -110,7 +111,7 @@ SOURCE_CALLS = (
     "engine.hold_wake", "rest.stop", "cargo.fence", "home.export", "cargo.final", "link.send", "link.place",
     "link.committed", "home.transfer", "home.transferred", "cargo.settle", "rest.thaw", "rest.release", "home.release",
     "cargo.unfence", "home.retake", "tell", "link.undone")
-BRING_UP_CALLS = ("cargo.fresh", "engine.options", "gate.write", "gate.age", "engine.start", "gate.open")
+BRING_UP_CALLS = ("cargo.fresh", "engine.prepare", "gate.write", "gate.age", "engine.start", "gate.open")
 DESTINATION_CALLS = ("cargo.place", "cargo.verify", "home.install", "home.arrived", "cargo.settle", "engine.end",
                      "gate.clear", "home.uninstall", "cargo.take_back")
 J.declare(*("a.call.%s" % c for c in SOURCE_CALLS + BRING_UP_CALLS),
@@ -239,7 +240,7 @@ class Worker:
     def failing(self, rounds):
         pass
 
-    def bring_up(self, plan, launch, options):
+    def bring_up(self, plan, launch, options=None):
         """The session up here and gated, and the gate's word for it. One an earlier worker of this move brought up
         is taken as it is."""
         s, op = self.s, self.op
@@ -253,10 +254,10 @@ class Worker:
             self.P.engine.end(s)
         if not self.rec.get("opening"):   # once it may have gone on, what it wrote is the conversation
             self.call("cargo.fresh", s, op)
-        self.call("engine.options", s, options)   # in the job record, which has just come fresh
+        self.call("engine.prepare", s, options, None if self.rec.get("opening") else launch.get("wakeup"))
         self.call("gate.write", s, op, plan)
         self.call("gate.age", s)
-        got = self.call("engine.start", s, launch.get("cwd") or "", launch.get("settings") or "")
+        got = self.call("engine.start", s, launch["cwd"], launch["settings"])
         if got.get("session") != s:
             raise Refused("the engine started another session (%s) in place of this one"
                           % str(got.get("session") or got.get("short") or "?")[:8])
@@ -390,7 +391,7 @@ class Source(Worker):
         if self.P.engine.running(s):
             raise Refused("something started the session again while it was being moved")
         self.call("home.export", s, op, transcripts=moved)
-        self.over("cargo.final", self.P.cargo.final, s, op, self.link)
+        self.over("cargo.final", self.P.cargo.final, s, op, self.link, self.called_off)
         self.over("link.send", self.link.send, op, "home", J.files(op, "home"), tries=1)
         j.to("offered")
         self.over("link.place", self.far, "place", {"plan": self.plan(), "launch": launch, "options": options,
@@ -403,7 +404,8 @@ class Source(Worker):
         """The copy made while the session works: passes until one was short, then a moment with no long call."""
         def one():
             self.cancelled()
-            got = self.over("cargo.copy", self.P.cargo.copy, self.s, self.op, self.link, cancelled=self.called_off) or {}
+            got = self.over("cargo.copy", self.P.cargo.copy, self.s, self.op, self.link, self.called_off,
+                            self.rec.get("folders")) or {}
             return got.get("seconds") or 0, got.get("bytes") or 0
         for _ in range(PASSES):
             seconds, sent = one()
@@ -656,7 +658,7 @@ class Source(Worker):
         self.call("cargo.unfence", s, op)
         self.call("home.retake", s, op)
         if "opened" not in j.rec["did"]:
-            self.bring_up(self.plan(undone=j.rec["undo"]["why"]), j.rec["launch"], None)
+            self.bring_up(self.plan(undone=j.rec["undo"]["why"]), j.rec["launch"])
             self.let_go()
         j.did("opened")
         self.revival("tree")
@@ -733,8 +735,8 @@ class Destination(Worker):
         with self.failure():
             if "placed" not in self.rec["did"]:
                 self.call("cargo.place", self.op)
-                cargo = self.call("cargo.verify", self.op)   # before anything runs on it
                 self.call("home.install", self.s, self.op)
+                cargo = self.call("cargo.verify", self.op)   # before the job record is edited or anything runs on it
                 self.j.did("placed", cargo=cargo)
             self.prove(self.up())
             self.j.to("ready")
@@ -806,7 +808,10 @@ class Destination(Worker):
     def revived(self):
         """The tree first, then the mail (D9)."""
         self.revival("tree")
-        self.call("home.arrived", self.s, self.op)
+        behind = (self.call("home.arrived", self.s, self.op) or {}).get("behind")
+        if behind:
+            self.j.problem("what is written to it in %s waits until this machine has all that the other one had of it"
+                           % ", ".join(behind))
         self.j.rec["revival"] = self.revival("done")
         self.settled({"name": self.rec["peer"]["machine"], "host": self.rec["peer"].get("ssh") or ""})
 

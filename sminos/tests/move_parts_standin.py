@@ -99,7 +99,7 @@ class check:
 
 class cargo:
     @staticmethod
-    def copy(session, op, link, cancelled):
+    def copy(session, op, link, cancelled, folders):
         link_up()
         with world() as w:
             w["cargo"] = {"disk": list(w["a"]["disk"]), "whole": False}
@@ -141,7 +141,7 @@ class cargo:
                 w["a"]["disk"], w["a"]["fence"] = w["a"]["fence"], None
 
     @staticmethod
-    def final(session, op, link):
+    def final(session, op, link, cancelled):
         link_up()
         with world() as w:
             w["cargo"] = {"disk": list(w["a"]["fence"]), "whole": True}
@@ -355,7 +355,7 @@ class engine:
 
     @staticmethod
     def launch(session):
-        return {"cwd": "/", "settings": ""}
+        return {"cwd": "/", "settings": "", "wakeup": "soon"}
 
     @staticmethod
     def hold_wake(thread, session):
@@ -368,8 +368,9 @@ class engine:
         return Hold(f)
 
     @staticmethod
-    def options(session, options):
+    def prepare(session, options, wakeup):
         assert options == (OPTIONS if me() == "b" else None), options
+        assert wakeup == (None if J.read(op_here()).get("opening") else "soon"), wakeup
 
     @staticmethod
     def start(session, cwd, settings):

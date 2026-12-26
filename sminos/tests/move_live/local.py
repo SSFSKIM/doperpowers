@@ -56,18 +56,16 @@ def free():
 
 
 def disk_fill(left):
-    """All but `left` MB of the root's disk taken by one file: allocated, so nothing has to be written."""
+    """All but `left` MB of the root's disk taken by one file: held, never written, so the image under it does not grow
+    and the machine's own disk is not touched."""
     if not os.path.ismount(ROOT):
         raise RuntimeError("the root is no disk of its own here")
     want = free()["free_mb"] - int(left)
     fd = os.open(os.path.join(ROOT, "ballast"), os.O_RDWR | os.O_CREAT, 0o600)
-    done = os.fstat(fd).st_size
-    want = (want << 20) + done
-    while done < want:
-        step = min(64 << 20, want - done)
-        fcntl.fcntl(fd, 42, struct.pack("=Iiqqq", 4, 3, 0, step, 0))   # F_PREALLOCATE, all of it, past the end
-        done += step
-        os.ftruncate(fd, done)
+    while want > 0:
+        step = min(64, want)
+        fcntl.fcntl(fd, 42, struct.pack("=Iiqqq", 4, 3, 0, step << 20, 0))   # F_PREALLOCATE, all of it, past the end
+        want -= step
     os.close(fd)
     return free()
 
@@ -110,6 +108,10 @@ def init():
     for d in [os.path.join(ROOT, "w")] + [os.path.join(ROOT, "w", n) for n in ("app", "side")]:
         state.setdefault("projects", {}).setdefault(d, {})["hasTrustDialogAccepted"] = True
     C.write(os.path.join(cfg, ".claude.json"), state)
+    # The config dir is named, so that the engine keeps its hands off the person's keychain item; what looks for the
+    # file where it is without a named one finds it too.
+    if not os.path.lexists(os.path.join(ROOT, "h", ".claude.json")):
+        os.symlink(os.path.join(cfg, ".claude.json"), os.path.join(ROOT, "h", ".claude.json"))
     settings = C.read(os.path.join(cfg, "settings.json"), {})
     settings.update({
         "prependPlugins": ["sminos@doperpowers"], "enableWorkflows": True, "skipWorkflowUsageWarning": True,
