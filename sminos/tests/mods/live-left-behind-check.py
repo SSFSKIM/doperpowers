@@ -14,7 +14,7 @@ Everything runs on this worktree's plugin loaded with --plugin-dir under live-br
 it extends; the background host is the run's own, stopped at the end. It spends model calls (haiku), so no suite runs
 it: run it by hand with the model gateway's keys in the environment.
 
-    sminos/tests/mods/live-left-behind-check.py [bg] [left] [--keep]     # no case named: both
+    sminos/tests/mods/live-left-behind-check.py [bg] [left] [respawn] [--keep]     # no case named: all
 """
 import glob
 import hashlib
@@ -39,6 +39,9 @@ WAIT = "python3 -c 'import time; time.sleep(280)'"
 
 class LeftBehind(LB.Live):
     typed = None
+    ask = ("Read what sminos told you at this session's start about subagents that were not carried over. Call MessageAgent "
+           "once for each id it lists, with this message: Do not run the command again. Reply with only the word you were told "
+           "to remember. Then reply with one word: sent.")
 
     def setup(self):
         super().setup()
@@ -99,23 +102,36 @@ class LeftBehind(LB.Live):
                 out[rec.get("sessionId")] = rec["pid"]
         return out
 
-    def run(self):
-        word = "lantern-" + secrets.token_hex(3)
-        long = "Run this Bash command in the foreground with timeout 300000, exactly as written: %s . Then reply with one word: awake." % WAIT
-        child = "The word to remember is %s. %s" % (word, long)
-        lead = ("Use the Agent tool exactly once (subagent_type general-purpose, description \"nested keeper\", run_in_background "
-                "true) with this as its whole prompt: <<%s>> Then end your turn at once with the reply: started. Do not wait for it." % child)
+    def open(self):
         self.setup()
         self.start_session()
-        self.session = x = wait_for("the bridge's socket", 90, self.bridges)[0]
+        self.session = wait_for("the bridge's socket", 90, self.bridges)[0]
         time.sleep(3)
-        self.prompt("Make two Agent tool calls, both with subagent_type general-purpose and run_in_background true. The first: "
-                    "description \"lone keeper\", prompt <<%s>> The second: description \"lead\", prompt <<%s>> Then reply "
-                    "with one word: started." % (long, lead))
-        lone = wait_for("the lone subagent at its command", 180, lambda: self.waits(x, "lone keeper"))
-        nested = wait_for("the nested subagent at its command", 180, lambda: self.waits(x, "nested keeper"))
-        wait_for("the lead's end", 120, lambda: self.agents(x)["lead"][1].get("finished"))
+        return self.session
+
+    def tell(self, sid, text):
+        """A prompt through the session's bridge, as a desk's; one in the terminal is typed (`prompt`)."""
+        LB.request(os.path.join(self.smh, "bridge", sid + ".sock"), "POST", "/command?wait=8000", {
+            "op": "deliver", "key": {"writer": "hub/live", "seq": int(time.time() * 1000)}, "text": text}, timeout=15)
+
+    def start_agents(self, sid, send):
+        """The two subagents and the child, started by a prompt `send` delivers: {name: id} once both wait."""
+        self.word = "lantern-" + secrets.token_hex(3)
+        long = "Run this Bash command in the foreground with timeout 300000, exactly as written: %s . Then reply with one word: awake." % WAIT
+        lead = ("Use the Agent tool exactly once (subagent_type general-purpose, description \"nested keeper\", run_in_background "
+                "true) with this as its whole prompt: <<The word to remember is %s. %s>> Then end your turn at once with the "
+                "reply: started. Do not wait for it." % (self.word, long))
+        send("Make two Agent tool calls, both with subagent_type general-purpose and run_in_background true. The first: "
+             "description \"lone keeper\", prompt <<%s>> The second: description \"lead\", prompt <<%s>> Then reply with one "
+             "word: started." % (long, lead))
+        ids = {"lone": wait_for("the lone subagent at its command", 180, lambda: self.waits(sid, "lone keeper")),
+               "nested": wait_for("the nested subagent at its command", 180, lambda: self.waits(sid, "nested keeper"))}
+        wait_for("the lead's end", 120, lambda: self.agents(sid)["lead"][1].get("finished"))
+        ids["lead"] = self.agents(sid)["lead"][0]
         time.sleep(3)
+        return ids
+
+    def move(self, x):
         if self.typed:
             self.prompt(self.typed)
         else:
@@ -128,35 +144,39 @@ class LeftBehind(LB.Live):
                                                               if r.get("type") == "continued-in"), None))
         wait_for("the moved session's bridge", 60, lambda: y in self.bridges())
         time.sleep(5)
-        held = {d: a for d, (a, _) in self.agents(y).items()}
-        lost = {lone, nested} - set(held.values())
-        print("  seen: %s moved to %s; carried over %s; the old process is %s" % (
-            x[:8], y[:8], sorted(held) or "none", "up" if x in self.running() else "gone"), flush=True)
-        t = time.time()
-        code, _ = LB.request(os.path.join(self.smh, "bridge", y + ".sock"), "POST", "/command?wait=8000", {
-            "op": "deliver", "key": {"writer": "hub/live", "seq": int(t * 1000)},
-            "text": "Read what sminos told you at this session's start about subagents that were not carried over. Call "
-                    "MessageAgent once for each id it lists, with this message: Do not run the command again. Reply with only "
-                    "the word you were told to remember. Then reply with one word: sent."}, timeout=15)
-        starts = lambda: [(r.get("attachment") or {}).get("content") or "" for r in self.main_rows(y)
+        return y
+
+    def brought_back(self, sid, ids, lost, saying):
+        """The notice `saying` names `lost`, and the message asked for (`ask`) brings the child back."""
+        self.tell(sid, self.ask.format(**ids))
+        starts = lambda: [(r.get("attachment") or {}).get("content") or "" for r in self.main_rows(sid)
                           if (r.get("attachment") or {}).get("hookEvent") == "SessionStart"]
-        said = wait_for("the notice in the moved session", 90, lambda: [s for s in starts() if "not carried over" in s])
+        said = wait_for("the notice", 90, lambda: [s for s in starts() if saying in s])
         print("    " + said[0].replace("\n", "\n    "), flush=True)
         named = re.findall(r"^- (a[0-9a-f]{16}) ", said[0], re.M)
-        self.check("the notice is given once, and names those at work that were not carried over, the child among them",
-                   len(said) == 1 and nested in named and sorted(named) == sorted(lost), "named %s, lost %s" % (named, sorted(lost)))
-        answer = lambda: next((r for r in self.agent_rows(y, nested) if r.get("type") == "assistant" and r.get("sessionId") == y
-                               and word in json.dumps(r["message"]["content"])), None)
+        self.check("the notice is given once, and names those at work that were left behind, the child among them",
+                   len(said) == 1 and ids["nested"] in named and sorted(named) == sorted(lost),
+                   "named %s, lost %s" % (named, sorted(lost)))
+        answer = lambda: any(r.get("type") == "assistant" and self.word in json.dumps(r["message"]["content"])
+                             for r in self.agent_rows(sid, ids["nested"]))
         try:
             got = wait_for("the lost subagent's answer", 180, answer)
         except TimeoutError:
-            got = None
-        results = [json.dumps(b.get("content"))[:300] for r in self.main_rows(y) if r.get("type") == "user"
-                   and isinstance(r["message"].get("content"), list) for b in r["message"]["content"]
-                   if isinstance(b, dict) and b.get("type") == "tool_result"]
-        self.check("a message brings it back, and it answers with the word its own context holds", bool(got),
-                   "delivered %s; the message's result %s" % (code, results[-1:]))
-        path = next(iter(glob.glob(os.path.join(self.cfg, "projects", "*", y, "subagents", "agent-%s.jsonl" % nested))), "")
+            got = False
+        last = [(r["timestamp"][11:19], r.get("sessionId", "")[:8], json.dumps(r["message"]["content"])[-160:])
+                for r in self.agent_rows(sid, ids["nested"]) if r.get("type") in ("user", "assistant")][-3:]
+        self.check("a message brings it back, and it answers with the word its own context holds", got, "its last rows: %s" % last)
+
+    def run(self):
+        x = self.open()
+        ids = self.start_agents(x, self.prompt)
+        y = self.move(x)
+        held = {d: a for d, (a, _) in self.agents(y).items()}
+        print("  seen: %s moved to %s; carried over %s; the old process is %s" % (
+            x[:8], y[:8], sorted(held) or "none", "up" if x in self.running() else "gone"), flush=True)
+        self.brought_back(y, ids, {ids["lone"], ids["nested"]} - set(held.values()), "not carried over")
+        path = next(iter(glob.glob(os.path.join(self.cfg, "projects", "*", y, "subagents",
+                                                "agent-%s.jsonl" % ids["nested"]))), "")
         self.check("its transcript is a link to the old session's file", os.path.islink(path) and "/%s/" % x in os.path.realpath(path),
                    os.path.realpath(path)[-90:])
 
@@ -179,11 +199,36 @@ class Bg(LeftBehind):
     typed = "/bg"
 
 
+class Left(LeftBehind):
+    ask = ("Call MessageAgent with to {lead} and this message: <<Call MessageAgent with to {nested} and the message: Do not run "
+           "the command again. Reply with only the word you were told to remember. Then reply with one word: sent.>> Then reply "
+           "with one word: sent.")
+
+
+class Respawn(LeftBehind):
+    """The moved session starts the subagents, and its process is started again under the same id."""
+    typed = "/bg"
+
+    def run(self):
+        x = self.open()
+        self.prompt("Reply with one word: ready.")      # the engine moves no session that holds nothing
+        wait_for("the first answer", 90, lambda: [r for r in self.main_rows(x) if r.get("type") == "assistant"])
+        time.sleep(3)
+        y = self.move(x)
+        ids = self.start_agents(y, lambda text: self.tell(y, text))
+        r = subprocess.run(["env", "-i", "/bin/bash", "--noprofile", "--norc", "-c", ". %s; cd %s; exec claude respawn %s" % (
+            self.envfile, self.work, y[:8])], capture_output=True, text=True, timeout=120)
+        print("  seen: %s" % (r.stdout + r.stderr).strip()[:200], flush=True)
+        wait_for("the session's start again", 90, lambda: any(
+            (r.get("attachment") or {}).get("hookName") == "SessionStart:resume" for r in self.main_rows(y)) or None)
+        self.brought_back(y, ids, {ids["nested"]}, "not started again")
+
+
 def main():
-    cases = {"bg": Bg, "left": LeftBehind}
+    cases = {"bg": Bg, "left": Left, "respawn": Respawn}
     named = [a for a in sys.argv[1:] if not a.startswith("--")]
     if set(named) - set(cases):
-        sys.exit("live-left-behind-check: no case %s (bg, left)" % ", ".join(sorted(set(named) - set(cases))))
+        sys.exit("live-left-behind-check: no case %s (bg, left, respawn)" % ", ".join(sorted(set(named) - set(cases))))
     failed = 0
     for name in named or cases:
         live = cases[name]("--keep" in sys.argv)

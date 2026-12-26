@@ -1,7 +1,7 @@
 """The subagents a session leaves behind when it is moved to the background
-(/bg, or ← in the terminal), behind the private verb `sminos left-behind`:
-`notice` names them for the main agent, once, at the moved session's start;
-`link <agent id>` puts one within the session's reach when a message to it
+(/bg, or ← in the terminal) or its process is restarted, behind the private
+verb `sminos left-behind`: `notice` names them for the main agent, once, at
+the session's next start; `link <agent id>` puts one within the session's reach when a message to it
 found no transcript (MessageAgent, hooks/mods/tools.tsx).
 
 The move starts a new process under a new session id, forked from the old
@@ -14,19 +14,31 @@ finished ones after, for minutes in a session of hundreds (measured on
 by the end of its id alone, and says nothing of a finished agent's child. A
 message to an agent with no link fails: no transcript found.
 
+A process restarted under the same id (`claude respawn`, a resume) leaves the
+transcripts where they are, so a message alone brings a subagent back. The
+engine starts those of the main loop again, or reports them, and says nothing
+of one whose parent had ended its turn to wait for it (measured on 2.1.358,
+`claude respawn`). So after a restart the notice names those alone: at work,
+under a parent that was not, or under one so named (`cut_off`).
+
 What a subagent at work is, read as of the move (`at_work`): its meta is not
 `finished` (the engine writes that at each turn's end, a turn that waits on
-a child or a background command included, and takes it back when the agent
-is resumed) and nobody stopped it; its last conversation row leaves the turn
-open, or is the interruption the move itself made; that row is of the
-process that was moved, since a session closed and opened again ran none of
-its subagents on; and it is under a day old.
+a child or a background command included; of an agent revived since, the
+transcript decides) and neither a person nor the loop that started it
+stopped it; its last conversation row leaves the turn open, or is the
+interruption the move itself made; that row is of the process that was
+moved, since a session closed and opened again ran none of its subagents on;
+and it is under a day old.
 
 A link is made only for an agent that runs nowhere (`busy`): the session's
 own engine has just said it has no transcript, the process moved from runs
 none once the conversation left it, and any other running session that
-reaches the same transcript must show it at rest. Nothing of the old
-session's folder is written, and a file the engine put meanwhile stays.
+reaches the same transcript must show it at rest, and not have linked it just
+now. The link is made first and that asked again, so of two sessions moved
+from one, each asked for the same subagent at once, at most one keeps its
+link. sminos writes nothing in the old session's folder (the subagent brought
+back writes on in its own transcript, as every one the engine carries does),
+and a file the engine put meanwhile stays.
 """
 import contextlib
 import json
@@ -46,6 +58,8 @@ INTERRUPTED = "[Request interrupted by user"
 MOVE_SECONDS = 60
 SILENT_SECONDS = 86400   # an open turn with no row for this long is taken for one that was abandoned
 TAIL = 1 << 20           # how far from a transcript's end the notice looks for the move, which was a moment ago
+STOP_SECONDS = 120       # a stopped subagent writes its interruption at most this long after the TaskStop (76 s seen)
+CLAIM_SECONDS = 300      # another session's link this new is a claim: its engine may be resuming the subagent now
 RECENT = 86400           # the transcripts it looks in were written this lately
 SETTLE_SECONDS = 4       # how long the notice waits for a link the engine may still be making
 ENDED_PROCESS = b'{"type":"cost-state"'   # a row the engine writes as a process leaves the session, no time on it
@@ -140,6 +154,17 @@ def _last_row(path, until=float("inf")):
         mm.close()
 
 
+def _finished(meta):
+    """Whether the engine's own word on the subagent is that its turn ended. Its `finished` can stand while a revived
+    one runs, so for one ever revived it says nothing."""
+    return meta.get("finished") is True and not meta.get("revivedAt")
+
+
+def _stopped(loop, agent, since, until):
+    """Whether the loop whose transcript is `loop` stopped the subagent (TaskStop) in that time."""
+    return any(at is not None and since <= at <= until for at in A.LoopStops(loop).reach(since).stops.get(agent, ()))
+
+
 def _interrupted(row, msg):
     content = msg.get("content")
     texts = [content] if isinstance(content, str) else \
@@ -147,8 +172,8 @@ def _interrupted(row, msg):
     return row.get("type") == "user" and any(isinstance(t, str) and t.startswith(INTERRUPTED) for t in texts)
 
 
-def _process_since(transcript, end, since, moved):
-    """Whether another process took the session up after `since`, before the move at `moved` (the offset `end`)."""
+def _process_since(transcript, end, since, until):
+    """Whether another process took the session up between `since` and `until`, by the rows before the offset `end`."""
     mm = A._open_map(transcript)
     if mm is None:
         return False
@@ -159,51 +184,87 @@ def _process_since(transcript, end, since, moved):
             hook = row.get("attachment") if isinstance(row.get("attachment"), dict) else {}
             at = A._epoch(row.get("timestamp"))
             if hook.get("hookEvent") == "SessionStart" and hook.get("hookName") != "SessionStart:compact" \
-                    and at is not None and since < at:
+                    and at is not None and since < at < until:
                 return True
         for s, _ in A._lines_holding(mm, ENDED_PROCESS, start, end):
             if mm[s:s + len(ENDED_PROCESS)] == ENDED_PROCESS:
-                nxt, at = s, None      # it was written before the first row after it that has a time
-                while nxt < end and at is None:
-                    at, nxt = A._stamp(mm, nxt)
-                if at is not None and since < at < moved - MOVE_SECONDS:
+                at, nxt = None, mm.find(b"\n", s) + 1      # it was written before the first row after it with a time
+                while at is None and 0 < nxt < end:
+                    eol = mm.find(b"\n", nxt)
+                    at = A._epoch((S._record(mm[nxt:eol]) or {}).get("timestamp"))
+                    nxt = eol + 1
+                if at is not None and since < at < until:
                     return True
         return False
     finally:
         mm.close()
 
 
-def at_work(transcript, move, agent):
-    """The meta of a subagent that was at work when the session of `transcript` moved, else None."""
+def at_work(transcript, move, agent, restart=False):
+    """The meta of a subagent that was at work when the session of `transcript` moved, else None. With `restart`,
+    `move` is when the process that runs it now took it up (and the offset its transcript is read to): an
+    interruption is then no sign of work, since how long before that the old process ended is not known."""
     moved, offset = move
     folder = _folder(transcript)
     meta = _meta(folder, agent)
-    if meta is None or meta.get("finished") is True or meta.get("stoppedByUser") is True:
+    if meta is None or _finished(meta) or meta.get("stoppedByUser") is True:
         return None
-    last = _last_row(_file(folder, agent), until=moved + MOVE_SECONDS)
+    grace = 0 if restart else MOVE_SECONDS
+    last = _last_row(_file(folder, agent), until=moved + grace)
     if last is None:
         return None
     row, msg, at = last
-    if A._closes(row, msg) or at < moved - SILENT_SECONDS or _interrupted(row, msg) and at < moved - MOVE_SECONDS:
+    cut = _interrupted(row, msg)
+    if A._closes(row, msg) or at < moved - SILENT_SECONDS or cut and (restart or at < moved - MOVE_SECONDS):
         return None
-    return None if _process_since(transcript, offset, at, moved) else meta
+    if _stopped(_loop(transcript, meta), agent, at - (STOP_SECONDS if cut else 0), moved):
+        return None
+    return None if _process_since(transcript, offset, at, moved - grace) else meta
+
+
+def _parent(meta):
+    parent = meta.get("parentAgentId")
+    return parent if isinstance(parent, str) and AGENT_ID.fullmatch(parent) else ""
+
+
+def _loop(transcript, meta):
+    """The transcript of the loop that started the subagent."""
+    return _file(_folder(transcript), _parent(meta)) if _parent(meta) else transcript
+
+
+def _agents(folder):
+    with contextlib.suppress(OSError):
+        return [n[len("agent-"):-len(".jsonl")] for n in sorted(os.listdir(folder))
+                if n.startswith("agent-") and n.endswith(".jsonl") and AGENT_ID.fullmatch(n[len("agent-"):-len(".jsonl")])]
+    return []
+
+
+def cut_off(transcript, since):
+    """[(agent id, meta)] of the subagents the process that took the session of `transcript` up at `since` neither
+    started again nor told of."""
+    folder = _folder(transcript)
+    move = since, os.path.getsize(transcript)
+    working = {a: m for a in _agents(folder) if (m := at_work(transcript, move, a, restart=True)) is not None}
+    lost = {a: m for a, m in working.items() if _parent(m) and _parent(m) not in working}
+    while more := {a: m for a, m in working.items() if a not in lost and _parent(m) in lost}:
+        lost.update(more)
+    mm = A._open_map(transcript) if lost else None
+    if mm is None:
+        return []
+    try:
+        start = A.offset_since(mm, since)
+        return [(a, m) for a, m in sorted(lost.items()) if mm.find(b"<task-id>%s</task-id>" % a.encode(), start) < 0
+                and (_last_row(_file(folder, a)) or (0, 0, 0))[2] <= since]
+    finally:
+        mm.close()
 
 
 def left_behind(session, own, transcript, move):
     """[(agent id, meta)] of the subagents at work at the move that `own`, the moved session's folder, does not hold."""
-    out, folder = [], _folder(transcript)
-    try:
-        names = os.listdir(folder)
-    except OSError:
-        return []
-    for name in sorted(names):
-        agent = name[len("agent-"):-len(".jsonl")] if name.startswith("agent-") and name.endswith(".jsonl") else ""
-        if not AGENT_ID.fullmatch(agent) or os.path.lexists(_file(own, agent)):
-            continue
-        meta = at_work(transcript, move, agent)
-        if meta is not None and not busy(session, os.path.realpath(_file(folder, agent)), agent):
-            out.append((agent, meta))
-    return out
+    folder = _folder(transcript)
+    return [(agent, meta) for agent in _agents(folder) if not os.path.lexists(_file(own, agent))
+            and (meta := at_work(transcript, move, agent)) is not None
+            and not busy(session, os.path.realpath(_file(folder, agent)), agent)]
 
 
 def busy(session, source, agent):
@@ -215,16 +276,17 @@ def busy(session, source, agent):
             if not isinstance(sid, str) or sid == session or not S.UUID_RE.fullmatch(sid) or not S.peer_running(rec):
                 continue
             transcript = S.transcript_now(sid)
-            if not transcript or os.path.realpath(_file(_folder(transcript), agent)) != source \
-                    or not os.path.exists(_file(_folder(transcript), agent)):
+            entry = _file(_folder(transcript), agent) if transcript else ""
+            if not os.path.exists(entry) or os.path.realpath(entry) != source:
                 continue
             last = _last_row(source)
             to = S.continued_in(sid)
             move = _move(transcript, to) if to else None
             if move and (last is None or last[0].get("sessionId") != sid or last[2] <= move[0] + MOVE_SECONDS):
                 continue
-            meta = _meta(_folder(transcript), agent) or {}
-            if meta.get("finished") is True or last and (A._closes(*last[:2]) or _interrupted(*last[:2])):
+            claimed = os.path.islink(entry) and time.time() - os.lstat(entry).st_mtime < CLAIM_SECONDS
+            if not claimed and (_finished(_meta(_folder(transcript), agent) or {})
+                                or last and (A._closes(*last[:2]) or _interrupted(*last[:2]))):
                 continue
             return sid
     return ""
@@ -257,19 +319,24 @@ def link(session, agent):
     if not source or os.path.lexists(here):
         return False, ""
     other = busy(session, source, agent)
-    if other:
-        return False, "its transcript is in session %s, which is running and may have it at work" % other[:8]
-    os.makedirs(own, exist_ok=True)
-    made = _bring_meta(_file(folder, agent, ".meta.json"), _file(own, agent, ".meta.json"))
-    try:
-        os.symlink(source, here)
-    except FileExistsError:
-        return os.path.exists(here), ""
-    except OSError as e:
-        if made:
-            os.unlink(_file(own, agent, ".meta.json"))
-        return False, "its transcript could not be linked: %s" % e
-    return True, ""
+    if not other:
+        os.makedirs(own, exist_ok=True)
+        details = _file(own, agent, ".meta.json")
+        made = _bring_meta(_file(folder, agent, ".meta.json"), details)
+        try:
+            os.symlink(source, here)
+        except FileExistsError:
+            return os.path.exists(here), ""
+        except OSError as e:
+            if made:
+                os.unlink(details)
+            return False, "its transcript could not be linked: %s" % e
+        other = busy(session, source, agent)
+        if not other:
+            return True, ""
+        for path in (here, details) if made else (here,):
+            os.unlink(path)
+    return False, "its transcript is in session %s, which is running and may have it at work" % other[:8]
 
 
 def _bring_meta(theirs, mine):
@@ -292,30 +359,43 @@ def _said(meta):
     return '"%s"' % (text[:99] + "…" if len(text) > 100 else text) if text else "(no description)"
 
 
-def notice_text(old, folder, lost):
-    """What the main agent reads of the subagents `lost`."""
+def notice_text(what, end, folder, lost):
+    """What the main agent reads of the subagents `lost`: `what` happened to its session, and what the engine did not
+    do for them (`end`)."""
     lines = []
     for agent, meta in lost:
-        parent = meta.get("parentAgentId")
-        whose = "yours" if not parent else "started by subagent %s %s" % (parent, _said(_meta(folder, parent) or {})) \
-            if isinstance(parent, str) and AGENT_ID.fullmatch(parent) else "started by another subagent"
+        parent = _parent(meta)
+        whose = "started by subagent %s %s" % (parent, _said(_meta(folder, parent) or {})) if parent else \
+            "started by another subagent" if meta.get("parentAgentId") else "yours"
         lines.append("- %s %s (%s)" % (agent, _said(meta), whose))
     n = len(lost)
-    return ("sminos: this session was moved to the background from %s, and %s at work then %s not carried over:\n%s\n"
+    return ("sminos: this session%s, and %s at work then %s not %s:\n%s\n"
             "%s running now. MessageAgent to an id brings that subagent back with its context, from you or from the "
-            "subagent that started it; say in the message what to go on with, since the move cut off its last step. "
+            "subagent that started it; say in the message what to go on with, since its last step was cut off. "
             "Nothing was restarted for you, and what is no longer wanted can be left."
-            % (old[:8], "a subagent" if n == 1 else "%d subagents" % n, "was" if n == 1 else "were", "\n".join(lines),
-               "It is not" if n == 1 else "None of them is"))
+            % (what, "a subagent" if n == 1 else "%d subagents" % n, "was" if n == 1 else "were", end,
+               "\n".join(lines), "It is not" if n == 1 else "None of them is"))
+
+
+def _taken_up(session):
+    """When the one process that runs the session took it up; None where none is recorded, or another runs it too."""
+    recs = [r for r in S.peer_records() if r.get("sessionId") == session and S.peer_running(r)]
+    at = (recs[0].get("sessionSince") or recs[0].get("startedAt")) if len(recs) == 1 else None
+    return at / 1000 if isinstance(at, (int, float)) else None
 
 
 def notice(payload):
-    """The notice for a SessionStart payload, "" for none: a session that was not moved, or left none behind."""
-    session, transcript = payload.get("session_id"), payload.get("transcript_path")
-    if payload.get("source") != "fork" or payload.get(S.TOOLS_MARK) is not True \
+    """The notice for a SessionStart payload, "" for none: a session neither moved nor taken up again, or one that
+    left none behind."""
+    session, transcript, source = payload.get("session_id"), payload.get("transcript_path"), payload.get("source")
+    if source not in ("fork", "resume") or payload.get(S.TOOLS_MARK) is not True \
             or not isinstance(session, str) or not S.UUID_RE.fullmatch(session) \
             or not isinstance(transcript, str) or os.path.basename(transcript) != session + ".jsonl":
         return ""
+    if source == "resume":
+        since = _taken_up(session)
+        lost = cut_off(transcript, since) if since and os.path.isfile(transcript) else []
+        return notice_text("'s process was restarted", "started again", _folder(transcript), lost) if lost else ""
     old = moved_from(session, transcript)
     move = _move(old, session) if old else None
     if move is None:
@@ -323,7 +403,8 @@ def notice(payload):
     end = time.monotonic() + SETTLE_SECONDS
     while (lost := left_behind(session, _folder(transcript), old, move)) and time.monotonic() < end:
         time.sleep(0.5)
-    return notice_text(os.path.basename(old)[:-len(".jsonl")], _folder(old), lost) if lost else ""
+    return notice_text(" was moved to the background from %s" % os.path.basename(old)[:8], "carried over",
+                       _folder(old), lost) if lost else ""
 
 
 def cmd_left_behind(a):

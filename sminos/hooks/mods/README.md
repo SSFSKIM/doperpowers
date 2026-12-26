@@ -1216,7 +1216,8 @@ again, so the call reads as an ordinary resume. Whichever loop sends it, the
 main one or the subagent that started the other. Where there is nothing to
 link, or the subagent may be at work in another running session, the engine's
 answer stands (`sminos_left_behind.py`, which also writes the notice such a
-session starts with). Known limits: an agent id alone is looked for, not a
+session starts with, and the one of a session whose process was restarted
+under the same id, where the engine finds the transcript itself). Known limits: an agent id alone is looked for, not a
 name; a link is made from the session moved from, not from one further back;
 and the original session, opened again after a link was made, can resume the
 same subagent on its own.

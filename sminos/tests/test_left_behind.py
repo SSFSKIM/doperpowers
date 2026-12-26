@@ -56,7 +56,7 @@ class Moved(Rig):
         sid = sid or self.old
         os.makedirs(os.path.dirname(self.file(sid, aid(n))), exist_ok=True)
         with open(self.file(sid, aid(n)), "w") as f:
-            f.writelines(json.dumps({"sessionId": sid, **r}) + "\n" for r in rows)
+            f.writelines(json.dumps({"sessionId": sid, **r}, separators=(",", ":")) + "\n" for r in rows)
         with open(self.file(sid, aid(n), ".meta.json"), "w") as f:
             json.dump({"agentType": "general-purpose", "description": "job %d" % n, "spawnDepth": 1, **meta}, f)
         return aid(n)
@@ -121,7 +121,6 @@ class Notice(Moved):
         self.working(1)
         self.assertEqual(self.notice(), "", "a fork that is no move")
         self.move()
-        self.assertEqual(self.notice(source="resume"), "")
         self.assertEqual(self.notice(sminos_tools=False), "", "no MessageAgent to bring it back with")
         self.assertIn(aid(1), self.notice())
 
@@ -134,6 +133,30 @@ class Notice(Moved):
         self.assertIn(aid(1), self.notice())
         self.assertNotIn(aid(2), self.notice())
         self.assertNotIn(aid(3), self.notice())
+
+    def test_one_the_loop_that_started_it_stopped_is_not_named(self):
+        def stop(t, agent):
+            return [Rows.call(t, "s-%s" % agent, "TaskStop", {"task_id": agent}), Rows.result(t + 1, "s-%s" % agent)]
+        self.working(1, silent=2000)
+        cut = [Rows.call(self.at - 90, "t1", "Bash"), Rows.prompt(self.at - 9, "[Request interrupted by user]")]
+        self.agent(2, cut)
+        lead = self.agent(3, stop(self.at - 1500, aid(4)) + [Rows.reply(self.at - 1400)], finished=True)
+        self.working(4, silent=2000, parentAgentId=lead)
+        self.main(self.old, stop(self.at - 1500, aid(1)) + stop(self.at - 30, aid(2)))
+        self.agent(5, [Rows.prompt(self.at - 300, "go on"), Rows.call(self.at - 200, "t2", "Bash")])
+        self.main(self.old, stop(self.at - 1200, aid(5)))      # stopped, then sent a message
+        self.move()
+        text = self.notice()
+        self.assertIn(aid(5), text)
+        for n in (1, 2, 4):
+            self.assertNotIn(aid(n), text)
+
+    def test_a_revived_one_is_told_by_its_rows_not_by_the_finished_its_meta_kept(self):
+        self.working(1, finished=True, revivedAt=ts(self.at - 300))
+        self.agent(2, [Rows.reply(self.at - 100)], finished=True, revivedAt=ts(self.at - 300))
+        self.move()
+        self.assertIn(aid(1), self.notice())
+        self.assertNotIn(aid(2), self.notice())
 
     def test_one_abandoned_long_ago_is_not_named(self):
         self.working(1, silent=2 * 86400)
@@ -181,6 +204,67 @@ class Notice(Moved):
         self.assertIn(aid(1), run())
         self.assertEqual(run(SMNS_INTERNAL="1"), "")
         self.assertEqual(run(payload={"transcript_path": "/nowhere/%s.jsonl" % uuid.uuid4()}), "")
+
+
+class Restarted(Moved):
+    """The same session id in a new process (`claude respawn`, a resume)."""
+
+    def restart(self, sid=None):
+        """The old process ended a little before; the new one is recorded and has begun to write."""
+        self.main(self.old, [{"type": "cost-state", "totalCostUSD": 1},
+                             {"type": "queue-operation", "timestamp": ts(self.at + 3), "operation": "enqueue"}])
+        _, proc = self.live(sid=self.old, kind="bg")
+        self.peer_set(proc, startedAt=self.at * 1000)
+        return proc
+
+    def said(self):
+        S.forget_caches()
+        return self.notice(self.old, source="resume")
+
+    def test_it_names_only_the_ones_whose_parent_had_ended_its_turn(self):
+        waiting = self.agent(1, [Rows.reply(self.at - 200)], finished=True, description="parent")
+        child = self.working(2, parentAgentId=waiting)
+        grandchild = self.working(3, parentAgentId=child)
+        mine = self.working(4)                                   # the engine starts it again, and it its own
+        its = self.working(5, parentAgentId=mine)
+        self.restart()
+        text = self.said()
+        self.assertIn("this session's process was restarted, and 2 subagents at work then were not started again", text)
+        self.assertIn('%s "job 2" (started by subagent %s "parent")' % (child, waiting), text)
+        self.assertIn("- " + grandchild, text)
+        self.assertNotIn("- " + mine, text)
+        self.assertNotIn("- " + its, text)
+
+    def test_one_that_goes_on_or_was_told_of_is_not_named(self):
+        parent = self.agent(1, [Rows.reply(self.at - 200)], finished=True)
+        going, told, over = (self.working(n, parentAgentId=parent) for n in (2, 3, 4))
+        self.restart()
+        with open(self.file(self.old, going), "a") as f:
+            f.write(json.dumps({**Rows.result(self.at + 5, "t1"), "sessionId": self.old}) + "\n")
+        self.main(self.old, [{"type": "queue-operation", "operation": "enqueue", "timestamp": ts(self.at + 4),
+                              "content": "<task-notification>\n<task-id>%s</task-id>" % told}])
+        text = self.said()
+        self.assertIn("- " + over, text)
+        self.assertNotIn(going, text)
+        self.assertNotIn(told, text)
+
+    def test_it_is_said_at_one_restart_and_not_the_next(self):
+        parent = self.agent(1, [Rows.reply(self.at - 200)], finished=True)
+        self.working(2, parentAgentId=parent)
+        proc = self.restart()
+        self.assertIn(aid(2), self.said())
+        self.end(proc)
+        self.at += 20
+        self.restart()
+        self.assertEqual(self.said(), "")
+
+    def test_a_session_another_process_runs_too_says_nothing(self):
+        parent = self.agent(1, [Rows.reply(self.at - 200)], finished=True)
+        self.working(2, parentAgentId=parent)
+        self.assertEqual(self.said(), "", "no process of its own on record")
+        self.restart()
+        self.live(sid=self.old)
+        self.assertEqual(self.said(), "")
 
 
 class Link(Moved):
@@ -259,6 +343,44 @@ class Link(Moved):
         linked, why = self.link(a)
         self.assertFalse(linked)
         self.assertIn(twin[:8], why)
+
+    def test_two_sessions_moved_from_one_never_both_keep_a_link(self):
+        a, twin = self.agent(1, [Rows.call(self.at - 90, "t1", "Bash"), Rows.prompt(self.at - 1, "[Request interrupted by user]")]), \
+            str(uuid.uuid4())
+        self.move(at=self.at - 30, new=twin)
+        self.move()
+        self.live(sid=twin, kind="bg")
+        self.live(sid=self.new, kind="bg")
+        self.assertTrue(self.link(a, sid=twin)[0])
+        self.assertFalse(self.link(a)[0], "the other has just linked it")
+        self.assertFalse(os.path.lexists(self.file(self.new, a, ".meta.json")))
+        old = time.time() - 3600
+        os.utime(self.file(twin, a), (old, old), follow_symlinks=False)
+        self.assertTrue(self.link(a)[0], "it rests there")
+        os.unlink(self.file(self.new, a))
+        os.unlink(self.file(self.new, a, ".meta.json"))
+        os.unlink(self.file(twin, a))
+        real = os.symlink
+
+        def both(source, here):         # the other links it between this one's look and its link
+            real(source, here)
+            real(source, self.file(twin, a))
+        with mock.patch.object(L.os, "symlink", both), \
+                mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": self.new}):
+            linked, why = L.link(self.new, a)
+        self.assertFalse(linked)
+        self.assertIn(twin[:8], why)
+        self.assertEqual(os.listdir(os.path.dirname(self.file(self.new, a))), [])
+
+    def test_a_revived_one_running_elsewhere_is_not_linked(self):
+        a, twin = self.working(1, finished=True, revivedAt=ts(self.at - 300)), str(uuid.uuid4())
+        self.move(at=self.at - 30, new=twin)
+        self.carry(a, new=twin)
+        old = time.time() - 3600
+        os.utime(self.file(twin, a), (old, old), follow_symlinks=False)
+        self.move()
+        self.live(sid=twin, kind="bg")
+        self.assertFalse(self.link(a)[0])
 
     def test_after_a_second_move_the_link_names_the_transcript_itself(self):
         a, last = self.working(1), str(uuid.uuid4())
