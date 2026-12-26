@@ -610,6 +610,8 @@ run_suites_c() {
   while IFS= read -r line; do
     case "$line" in "ok "*) pass "route fixture: ${line#ok }" ;; *) fail "route fixture: ${line#FAIL }" ;; esac
   done < <(python3 "$SCRIPT_DIR/routes_check.py" "$SCRIPT_DIR"/routes-*.json 2>&1)
+  if python3 -B "$SCRIPT_DIR/test_left_behind.py"; then pass "subagents a background move left behind: the notice, the link (test_left_behind.py)"; else
+    fail "subagents a background move left behind: the notice, the link (test_left_behind.py)"; fi
   if python3 "$SCRIPT_DIR/test_subagents.py"; then
     pass "list --subagents: each agent's lifecycle from the engine or the disk, the tree, --done (test_subagents.py)"
   else fail "list --subagents: each agent's lifecycle from the engine or the disk, the tree, --done (test_subagents.py)"; fi

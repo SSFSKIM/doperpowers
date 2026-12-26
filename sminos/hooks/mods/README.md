@@ -1208,6 +1208,19 @@ goes through `run.tsx`'s `runCli`, which starts one again in the session's
 root when the session's directory is gone; the bridge's child, a process kept
 for the session, is started as before.
 
+A message to a subagent the session left behind when it was moved to the
+background (`/bg`, ←) is sent twice at most: the engine answers the first with
+`No transcript found for agent ID`, `sminos left-behind link <id>` links the
+transcript in from the session it was moved from, and the same message goes
+again, so the call reads as an ordinary resume. Whichever loop sends it, the
+main one or the subagent that started the other. Where there is nothing to
+link, or the subagent may be at work in another running session, the engine's
+answer stands (`sminos_left_behind.py`, which also writes the notice such a
+session starts with). Known limits: an agent id alone is looked for, not a
+name; a link is made from the session moved from, not from one further back;
+and the original session, opened again after a link was made, can resume the
+same subagent on its own.
+
 `MessageAgent`'s call draws its own row (`message-row.tsx`): `Message → <who>`
 with what each recipient is (a thread and its project or channel, a
 subagent by its own name and task, a broadcast, a log note in an old row), each one's
