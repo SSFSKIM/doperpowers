@@ -127,7 +127,7 @@ def sessions():
 
 def _empty():
     return {"v": 1, "at": None, "sent": [], "again": {}, "held": {}, "pace": None, "drops": [], "requests": [],
-            "depth": 0, "op": 0.0, "full": 0.0, "proc": "", "since": 0.0, "told": None}
+            "queue": "", "op": 0.0, "full": 0.0, "proc": "", "since": 0.0, "told": None}
 
 
 def load(session):
@@ -140,6 +140,8 @@ def load(session):
     out = _empty()
     if isinstance(d, dict) and d.get("v") == 1:
         out.update((k, d[k]) for k in out if k in d)
+        if "queue" not in d:   # 1.143 to 1.144.2 kept a number, which could run short
+            out["queue"] = "m" * len([x for x in out["sent"] if x.get("in")])
     return out
 
 
@@ -200,7 +202,7 @@ def _in_process(led, peer):
     """The ledger told which process runs the session now: another one starts with an empty queue, and the rows the
     last one left say nothing of it (`since`)."""
     if peer is not None and led["proc"] != proc_of(peer):
-        led.update(proc=proc_of(peer), since=_since(peer), depth=0, full=0.0)
+        led.update(proc=proc_of(peer), since=_since(peer), queue="", full=0.0)
 
 
 def proc_of(peer):
@@ -218,7 +220,7 @@ def _start(session, led):
     except OSError:
         st = None
     led["at"] = [st.st_dev, st.st_ino, st.st_size] if st else None
-    led["depth"], led["requests"] = 0, []
+    led["queue"], led["requests"] = "", []
 
 
 def look(session, led):
@@ -279,18 +281,23 @@ def _take(led, line):
 
 
 def _operation(led, row, ts):
-    """A row of the queue's own log: what it holds, when it last moved, and which push an `enqueue` is of."""
+    """A row of the queue's own log: what it holds, when it last moved, and which push an `enqueue` is of.
+    `queue` is what waits, in order: `m` a message or prompt, `t` a task's notice. A row that says what it takes out
+    takes the first of that kind, so a notice queued before the ledger began takes no message's place."""
     if not ts:
         return
     led["op"] = max(led["op"], ts)
     task = str(row.get("content") or "").startswith("<task-notification")
     mine = ts >= led["since"]   # a row of the process that runs it now
     if row.get("operation") != "enqueue":
-        led["depth"] = max(0, led["depth"] - 1) if mine else led["depth"]
+        kind = "" if row.get("content") is None else "t" if task else "m"   # "" for the first of either
+        if mine and kind in led["queue"]:
+            led["queue"] = led["queue"].replace(kind, "", 1) if kind else led["queue"][1:]
         if not task and ts > led["full"]:
             led["full"] = 0.0   # a place came free after the engine said it had none
         return
-    led["depth"] += 1 if mine else 0
+    if mine:
+        led["queue"] = (led["queue"] + ("t" if task else "m"))[-500:]
     if task:
         return
     near = [x for x in led["sent"] if not x.get("in") and x["t0"] - MS <= ts <= x["t1"] + TAKEN]
@@ -353,7 +360,7 @@ def unread(led, peer, now):
         return []
     mine = [x for x in led["sent"] if x["proc"] == proc_of(peer) and "lost" not in x]
     old = [x for x in mine if x.get("in") and now - x["t1"] >= YOUNG]
-    old = old[len(old) - min(len(old), led["depth"]):]
+    old = old[len(old) - min(len(old), led["queue"].count("m")):]
     return old + [x for x in mine if now - x["t1"] < YOUNG]
 
 
