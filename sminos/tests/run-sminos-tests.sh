@@ -612,6 +612,8 @@ run_suites_c() {
   done < <(python3 "$SCRIPT_DIR/routes_check.py" "$SCRIPT_DIR"/routes-*.json 2>&1)
   if python3 -B "$SCRIPT_DIR/test_left_behind.py"; then pass "subagents a background move left behind: the notice, the link (test_left_behind.py)"; else
     fail "subagents a background move left behind: the notice, the link (test_left_behind.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_move_check.py"; then pass "a move's check: what a session uses, ssh read and not run, the other machine's answer, the words (test_move_check.py)"; else
+    fail "a move's check: what a session uses, ssh read and not run, the other machine's answer, the words (test_move_check.py)"; fi
   if python3 "$SCRIPT_DIR/test_subagents.py"; then
     pass "list --subagents: each agent's lifecycle from the engine or the disk, the tree, --done (test_subagents.py)"
   else fail "list --subagents: each agent's lifecycle from the engine or the disk, the tree, --done (test_subagents.py)"; fi
