@@ -1177,6 +1177,8 @@ Accepted by antigravity 0.8.2's review (Neon in code mode, `antigravity/hooks/mo
 ## A session moved to another machine (`sminos_home.py`)
 
 - **T3** — a blocking task on the board of the machine it left, done and then reopened, no longer keeps its thread from the three-day rule where it lives: a human's reopen tells nobody, another session's sends a comment, and the notice that said it was done still stands. Left because it would need a state of its own sent from board to board, and the thread is only ended after three idle days, its conversation kept. **Trigger:** seen once.
+- **T3** — a task notice, or a person's reply passed on to the machine the session went to, that was queued while this machine had no head for its writer (just enrolled again), and whose sending ended before it was recorded, goes a second time: only the log is looked at for the first. Left because it needs a crash inside that short state. **Trigger:** a message seen twice after an enrollment.
+- **T3** — of several message calls a session made side by side, one answered and one cut off by the move's stop, the answered one can reach its human twice: the export's position stays before both. **Trigger:** seen once.
 
 ## The mover of a session (`sminos_move_worker.py`)
 

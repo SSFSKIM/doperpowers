@@ -624,10 +624,12 @@ def hold(session, op, to):
         project = S.last_project(session)
         peer = S.session_running(session)
         kept = {k: m[k] for k in KEPT if k in m}
+        alias = (_joined_args(project, session) or {}).get("alias") if project else None
         m = _mark(session, {
             "op": op, "state": "moving", "home": m.get("home", 0),
             "machine": {"name": str(to.get("machine") or ""), "ref": str(to.get("ref") or "")},
             "thread": thread["thread"] if thread else "", "project": project.id if project else "",
+            "address": "%s/%s" % (project.name, alias) if alias else "",
             "started": S.sibling_module("sminos_arrival")._since(peer) if peer else None, **kept,
             **({"before": {k: v for k, v in m.items() if k != "before"}} if m else {})})
         try:

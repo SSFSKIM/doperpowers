@@ -4,7 +4,7 @@
 
     $SMINOS_HOME/moved/<session>.json   0600, written whole, by rename
     {"v": 1, "session", "op", "state", "home", "machine": {"name", "ref"},
-     "project", "thread", "at", "cut"?, ...}      what else it holds is sminos_home's
+     "project", "thread", "address": "<project's name>/<alias>" as a person reads it, "at", "cut"?, ...}      what else it holds is sminos_home's
 
 `state`:
   moving  (the source, from the hold until it is let go of or gone) nothing
