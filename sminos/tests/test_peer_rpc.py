@@ -135,6 +135,7 @@ class PeerRpcBase(unittest.TestCase):
         os.environ["SMINOS_CHECKOUTS_DIR"] = self.gh
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
         os.environ.pop("SMINOS_RL10", None)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)   # the engine's config is this home's, never the caller's profile
         sminos.forget_caches()
 
     def tearDown(self):

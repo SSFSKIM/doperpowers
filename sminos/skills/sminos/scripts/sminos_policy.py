@@ -295,9 +295,21 @@ def endpoint_policy(frame):
     return out
 
 
+def changing():
+    """Held by each reader that then writes the file whole (an `--auto-trust
+    off` beside the endpoint's word would else be written over)."""
+    os.makedirs(os.path.dirname(policy_path()), mode=0o700, exist_ok=True)
+    return sminos.flocked(policy_path() + ".lock")
+
+
 def take_endpoint(p):
     """The endpoint's policy written as the machine's, with its record: a
     ceiling of `settings` is the file naming none."""
+    with changing():
+        _take_endpoint(p)
+
+
+def _take_endpoint(p):
     body = {"read_only": p["read_only"], **({} if p["ceiling"] == FROM_SETTINGS else {"ceiling": p["ceiling"]})}
     if "allow_peer_rpc" in p:
         body["allow_peer_rpc"] = p["allow_peer_rpc"]
@@ -425,6 +437,19 @@ def cmd_policy(a):
     if a.ceiling is not None and a.ceiling not in MODES + (FROM_SETTINGS,):
         sminos.die("the ceiling is one of %s, or `%s` for your settings' defaultMode" % (
             ", ".join(MODES), FROM_SETTINGS))
+    try:
+        with changing():
+            _change(a, peer_rpc, auto_trust)
+    except OSError as e:
+        sminos.die("the policy could not be written to %s: %s" % (policy_path(), e), 1)
+    sminos.nudge_daemon()
+    print(describe(load()))
+    if (a.read_only, a.ceiling, peer_rpc) != (None, None, None) and sminos.sibling_module("sminos_rl10").cut_over():
+        print("This machine's policy is its endpoint's: the daemon's uplink asks the endpoint for this change, and "
+              "the policy settles on its answer.")
+
+
+def _change(a, peer_rpc, auto_trust):
     d = stored()
     if d is None:
         # A file that was no policy read as read-only, trusting no folder: a change keeps that unless it says.
@@ -440,12 +465,4 @@ def cmd_policy(a):
     if auto_trust is not None:
         d["auto_trust"] = auto_trust == "on"
     d.setdefault("read_only", False)
-    try:
-        write(d)
-    except OSError as e:
-        sminos.die("the policy could not be written to %s: %s" % (policy_path(), e), 1)
-    sminos.nudge_daemon()
-    print(describe(load()))
-    if (a.read_only, a.ceiling, peer_rpc) != (None, None, None) and sminos.sibling_module("sminos_rl10").cut_over():
-        print("This machine's policy is its endpoint's: the daemon's uplink asks the endpoint for this change, and "
-              "the policy settles on its answer.")
+    write(d)

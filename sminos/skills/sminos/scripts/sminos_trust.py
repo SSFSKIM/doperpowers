@@ -69,6 +69,10 @@ class Refused(Exception):
     """Why sminos does not trust the folder itself, as the spawn says it."""
 
 
+class Uncertain(Refused):
+    """A write that was made and not confirmed: the file may hold it."""
+
+
 # ------------------------------------------------------------------ Claude Code's config file
 
 
@@ -186,7 +190,8 @@ def change(path, edit, guard=lambda: None, before_rename=lambda: None):
     under Claude Code's lock, the file read under it, one atomic replace
     that keeps its mode, read back. `edit` answers whether it changed
     anything; `guard` raises to stop, last thing before the write. Refused,
-    with the file as it was, for anything else."""
+    with the file as it was, for anything else; Uncertain where the write
+    was made and the reading back does not show it."""
     with ConfigLock(path) as lock:
         target = os.path.realpath(path)   # a config behind a link is replaced where it is, as Claude Code does
         for _ in range(5):
@@ -225,8 +230,12 @@ def change(path, edit, guard=lambda: None, before_rename=lambda: None):
                     os.fsync(dfd)
                 finally:
                     os.close(dfd)
-            if edit(copy.deepcopy(read_config(target).get("projects", {}))):   # it asks for nothing more: it is there
-                raise Refused("Claude Code's config file does not hold what was written to it")
+            try:
+                more = edit(copy.deepcopy(read_config(target).get("projects", {})))   # nothing more to do: it is there
+            except Refused as e:
+                raise Uncertain(str(e))
+            if more:
+                raise Uncertain("Claude Code's config file does not hold what was written to it")
             return True
     raise Refused("Claude Code's config file kept changing while it was being written, so nothing was written")
 
@@ -317,8 +326,9 @@ LOADED_DIRS = {".claude-plugin", "hooks", "mods", "plugins", "routines", "workfl
 GRANTS_RE = re.compile(r"(hooks|mcp[-_]?servers|allowed[-_]?tools|permission[-_]?mode|initial[-_]?prompt)[\"']?\s*:"
                        r"|\\[xuU]", re.I)
 RUNS_RE = re.compile(r"!`|^\s*(?:```|~~~)!", re.M)
-ROOT_RE = re.compile(r"\$\{?(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_ROOT|PWD)\}?/?")
-WORD_RE = re.compile(r"[^\s\"'`;|&()<>=,]+")
+RUN_RE = re.compile(r"!`([^`]*)`|^\s*(?:```|~~~)!(.*?)(?:```|~~~|\Z)", re.M | re.S)
+ROOT_RE = re.compile(r"\$\{?(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_ROOT|CLAUDE_SKILL_DIR|PWD)\}?/?")
+WORD_RES = (re.compile(r"[^\s\"'`;|&()<>=,]+"), re.compile(r"[^\s\"'`;|&()<>=,:{}\[\]]+"))
 
 
 def _canon(value):
@@ -343,8 +353,11 @@ def _strings(value):
 
 class Brought:
     """What Claude Code, once told to trust `top`, would run or apply from
-    its files without asking: {identity: how it is listed}. An identity holds
-    the content and never the folder, so that two folders' are compared.
+    its files without asking: {(scope, identity): how it is listed}. An
+    identity holds the content and never the folder, so that two folders'
+    are compared; its scope is "" for what a session started in `top` meets
+    at once, else the subfolder it is in, relative: what a checkout keeps in
+    a test fixture is not what it runs at its root (`has`).
 
     Read are the folder's own files and those beneath it (a session started
     in a subfolder is trusted by the same record, and one started here meets
@@ -359,7 +372,7 @@ class Brought:
 
     def __init__(self, top, beneath=True):
         self.top, self.items, self.deadline = top, {}, time.monotonic() + SCAN_MAX_S
-        self.seen = set()
+        self.seen, self.scope = set(), ""
         repo = sminos._checkout_root(top)
         home = os.path.realpath(sminos.home_dir())
         self.bases = [top] + ([repo] if repo and repo != top else [])
@@ -377,7 +390,12 @@ class Brought:
             self.walk(top)
 
     def add(self, identity, label):
-        self.items.setdefault(identity, label)
+        self.items.setdefault((self.scope, identity), label)
+
+    def has(self, item):
+        """Whether a session here meets the item of another folder's: at the
+        same subfolder, or everywhere."""
+        return item in self.items or ("", item[1]) in self.items
 
     def tick(self):
         if time.monotonic() > self.deadline:
@@ -420,6 +438,7 @@ class Brought:
             d = stack.pop()
             entries = self.listing(d)
             if d != top:
+                self.scope = os.path.relpath(d, top)
                 for e in entries:   # APFS finds a name in any case, and so does Claude Code
                     if e.name.casefold() == ".claude":
                         self.config(d, e.name)
@@ -467,20 +486,21 @@ class Brought:
                 elif loaded or low in LOADED_NAMES:
                     self.file(e.path, os.path.join(".claude", at))
                 elif low.endswith((".md", ".markdown", ".mdx")):
-                    self.markdown(e.path, os.path.join(".claude", at))
+                    self.markdown(e.path, os.path.join(".claude", at), base)
 
     def file(self, path, rel):
         raw = self.read(path)
         if raw is not None:
             self.add(("file", rel.casefold(), hashlib.sha256(raw).hexdigest()), "file %s" % self.rel(path))
 
-    def markdown(self, path, rel):
+    def markdown(self, path, rel, base):
         raw = self.read(path)
         if raw is None:
             return
         text = raw.decode("utf-8", "replace").lstrip("\ufeff \t\r\n")
         front = text.split("---", 2)[1] if text.startswith("---") else ""
         if GRANTS_RE.search(front) or RUNS_RE.search(text):
+            self.named([front] + [m for found in RUN_RE.findall(text) for m in found], base, os.path.dirname(path))
             self.add(("file", rel.casefold(), hashlib.sha256(raw).hexdigest()),
                      "%s, which grants tools or runs commands" % self.rel(path))
 
@@ -497,15 +517,16 @@ class Brought:
         self.add(("unparsed", hashlib.sha256(raw).hexdigest()), "%s, which does not parse" % self.rel(path))
         return None
 
-    def named(self, value, base):
+    def named(self, value, *bases):
         """The files a value's words name from the folder (a hook's script,
         a server's), as items: the same command over another script is not
         the same thing."""
         for text in _strings(value):
-            for word in WORD_RE.findall(ROOT_RE.sub("", text)):
+            text = ROOT_RE.sub("", text)
+            for word in dict.fromkeys(w for words in WORD_RES for w in words.findall(text)):
                 if len(word) > 1024 or "\0" in word:
                     continue
-                for at in dict.fromkeys([base] + self.bases):
+                for at in dict.fromkeys(list(bases) + self.bases):
                     # A quoted root ("$CLAUDE_PROJECT_DIR"/x) leaves its file's name a leading slash.
                     path = os.path.normpath(os.path.join(at, word.lstrip("/")))
                     if path != at and not sminos.withheld(os.path.realpath(path)) and os.path.isfile(path):
@@ -622,17 +643,24 @@ def main_checkout(path, project, projects, ledger):
 
 def refuse_brought(path, project, projects, ledger):
     """Refused, naming each, where the folder brings what the project's main
-    checkout does not have."""
-    mine = {**Brought(path).items, **kept_entry(projects.get(unicodedata.normalize("NFC", path)))}
+    checkout does not have. The main checkout it was compared with, or ""
+    where it brings nothing."""
+    entry = kept_entry(projects.get(unicodedata.normalize("NFC", path)))
+    mine = {**Brought(path).items, **{("", k): v for k, v in entry.items()}}
     if not mine:
-        return
+        return ""
     main = main_checkout(path, project, projects, ledger)
-    for beneath in ((False, True) if main else ()):   # beneath it only where its own files do not answer
-        theirs = Brought(main, beneath).items
-        theirs.update(kept_entry(projects.get(unicodedata.normalize("NFC", main))))
-        mine = {k: v for k, v in mine.items() if k not in theirs}
-        if not mine:
-            return
+    if main:
+        # A subfolder of a checkout is compared with the same one of the main checkout, where it has it.
+        inside = os.path.relpath(path, sminos._checkout_root(path) or path)
+        twin = os.path.realpath(os.path.join(main, inside))
+        twin = twin if holds(main, twin) and os.path.isdir(twin) else main
+        approved = kept_entry(projects.get(unicodedata.normalize("NFC", main)))
+        for beneath in (False, True):   # beneath it only where its own files do not answer
+            theirs = Brought(twin, beneath)
+            mine = {k: v for k, v in mine.items() if not theirs.has(k) and not (k[0] == "" and k[1] in approved)}
+            if not mine:
+                return main
     said = sorted(set(mine.values()))
     more = "; and %d more" % (len(said) - LISTED_MAX) if len(said) > LISTED_MAX else ""
     raise Refused("it brings what %s: %s%s" % (
@@ -696,7 +724,10 @@ def trust(cwd, project, env, scratch=False):
         belongs(path, project, scratch)
         config = config_file(env)
         with _ledger() as held:
-            refuse_brought(path, project, read_config(config).get("projects", {}), held)
+            projects = read_config(config).get("projects", {})
+            main = refuse_brought(path, project, projects, held)
+            checked = [(unicodedata.normalize("NFC", p), projects.get(unicodedata.normalize("NFC", p)))
+                       for p in (path, main) if p]
             before = {}
 
             def guard():
@@ -709,14 +740,37 @@ def trust(cwd, project, env, scratch=False):
                     raise Refused("Claude Code's config file is not of the shape it writes, so it was left as it is")
                 if entry is not None and entry.get(KEY) is True:
                     return False
+                for at, was in checked:   # what was checked is what is trusted: another process may have saved since
+                    now = projects.get(at)
+                    if kept_entry(now) != kept_entry(was) or \
+                            (at != key and not (isinstance(now, dict) and now.get(KEY) is True)):
+                        raise Refused("Claude Code's config changed what it holds for %s during the check" % at)
                 before["entry"] = copy.deepcopy(entry)
                 projects[key] = {**(entry or {}), KEY: True}
+                return True
+
+            def untell(projects):
+                entry = projects.get(key)
+                if not isinstance(entry, dict) or entry.get(KEY) is not True:
+                    return False
+                was = before["entry"]
+                rest = {k: v for k, v in entry.items() if k != KEY}
+                if was is None and not rest:
+                    del projects[key]
+                elif was is None or KEY not in was:
+                    projects[key] = rest
+                else:
+                    entry[KEY] = was[KEY]
                 return True
 
             _keep({**held, key: {"project": project.id, "at": sminos.now(ms=True)}})
             try:
                 told = change(config, tell, guard)
-            except BaseException:
+            except Uncertain:
+                change(config, untell)   # a failure here leaves the folder in the record: it may be trusted
+                _keep(held)
+                raise
+            except (Refused, OSError):
                 _keep(held)
                 raise
             if not told:
@@ -729,21 +783,6 @@ def trust(cwd, project, env, scratch=False):
     def undo():
         if not told:
             return
-
-        def untell(projects):
-            entry = projects.get(key)
-            if not isinstance(entry, dict) or entry.get(KEY) is not True:
-                return False
-            was = before["entry"]
-            rest = {k: v for k, v in entry.items() if k != KEY}
-            if was is None and not rest:
-                del projects[key]
-            elif was is None or KEY not in was:
-                projects[key] = rest
-            else:
-                entry[KEY] = was[KEY]
-            return True
-
         with _ledger() as held:
             change(config, untell)
             held.pop(key, None)

