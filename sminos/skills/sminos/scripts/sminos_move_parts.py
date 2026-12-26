@@ -235,7 +235,19 @@ class cargo(metaclass=_Part):
 
     @staticmethod
     def changed_since(op):
-        return [c["path"] for c in _module("sminos_move_cargo").changed_since(op)]
+        """What was written here after the last pass read it: of the cargo, and of the checkout the session works in where
+        that is shared and stayed (by git's word on what is not as committed, and the time)."""
+        c = _module("sminos_move_cargo")
+        out = [x["path"] for x in c.changed_since(op)]
+        source, last = c.departed(op)
+        top = _git((J.read(op).get("launch") or {}).get("cwd") or "/", "rev-parse", "--show-toplevel").strip()
+        if top and not any(top == u["path"] or top.startswith(u["path"] + "/") for u in source.kept["units"].values()):
+            for rel in _git(top, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all").split("\0"):
+                path = os.path.join(top, rel[3:])
+                with contextlib.suppress(OSError):
+                    if rel and os.lstat(path).st_mtime > last["when"] and path not in out:
+                        out.append(path)
+        return out
 
     @staticmethod
     def take_back(op):
@@ -258,6 +270,12 @@ KINDS = {"transcript": "the conversation", "record": "its job record", "folder":
          "env": "its shell environment", "plans": "its plans", "linked": "agents' conversations of an older session it goes on from",
          "alias": "the names its agents go by", "launch": "a file its launch names", "rerere": "a clone's kept conflict answers"}
 SHOWN = ("worktree", "outside", "launch")
+
+
+def _git(cwd, *args):
+    """What git says there, "" where it says nothing or is asked in vain."""
+    p = subprocess.run(["git", "-C", cwd, "--no-optional-locks", *args], capture_output=True, stdin=subprocess.DEVNULL)
+    return p.stdout.decode("utf-8", "surrogateescape") if p.returncode == 0 else ""
 
 
 def _clone(src, dst):

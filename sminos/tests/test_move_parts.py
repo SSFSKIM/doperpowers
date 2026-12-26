@@ -13,6 +13,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -40,7 +41,7 @@ engine = parts.engine
 
 def load_tests(loader, _tests, _pattern):
     """This file's classes alone: Wakers is a base here."""
-    return unittest.TestSuite(loader.loadTestsFromTestCase(c) for c in (Engine, Flags, Unread, Tell, Verbs, Daemon))
+    return unittest.TestSuite(loader.loadTestsFromTestCase(c) for c in (Engine, Flags, Unread, Changed, Tell, Verbs, Daemon))
 
 
 class Engine(Wakers):
@@ -178,6 +179,24 @@ class Unread(unittest.TestCase):
                                        "loops": [{"id": "a", "unread": [{"text": frame}, {"text": "a report"}]}, {"id": "main"}]})
         self.assertEqual([c["text"] for c in rest["caught"]], [typed, quoted])
         self.assertEqual((rest["unread"], [x["unread"] for x in rest["loops"]]), ([], [[{"text": "a report"}], []]))
+
+
+class Changed(Machine):
+    def test_what_a_command_left_behind_wrote_in_the_shared_checkout_is_named(self):
+        top = os.path.realpath(os.path.join(self.root, "app"))
+        for args in (["init", "-q", top], ["-C", top, "commit", "-q", "--allow-empty", "-m", "x"]):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True)
+        for name in ("before.txt", "after.txt"):
+            with open(os.path.join(top, name), "w") as f:
+                f.write(name)
+        os.utime(os.path.join(top, "before.txt"), (1, 1))
+        fake = types.SimpleNamespace(changed_since=lambda op: [{"path": "/w/log"}],
+                                     departed=lambda op: (types.SimpleNamespace(kept={"units": {"a": {"path": "/w"}}}), {"when": 1000}))
+        with mock.patch.dict(sys.modules, {"sminos_move_cargo": fake}), \
+                mock.patch.object(J, "read", lambda op: {"launch": {"cwd": top}}):
+            self.assertEqual(parts.cargo.changed_since(OP), ["/w/log", os.path.join(top, "after.txt")])
+            fake.departed = lambda op: (types.SimpleNamespace(kept={"units": {"a": {"path": os.path.dirname(top)}}}), {"when": 1000})
+            self.assertEqual(parts.cargo.changed_since(OP), ["/w/log"])   # it came along
 
 
 class Moves(Machine):
