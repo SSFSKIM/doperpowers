@@ -19,6 +19,7 @@ import {
 } from '../../hooks/mods/tools-schema'
 import { registerTools, runAgentRegistry, runListEnv, runMessageAgent, runSearchThreads, runSpawnThread, runStopThread, sendMessageRefusal } from '../../hooks/mods/tools'
 import { messageView } from '../../hooks/mods/message-row'
+import { STILL_STOPPED, registerStopped, resetStopped } from '../../hooks/mods/stopped'
 
 tier('user')
 
@@ -31,6 +32,8 @@ function mockEngine(options: {
   session?: string
   mode?: string
   agents?: AgentInfo[]
+  /** `$.state` as an earlier module left it: whether the person has written since their Stop. */
+  written?: boolean
   proc?: ProcAnswer[] | ((argv: string[], opts?: { stdin?: string; env?: Record<string, string> }) => ProcAnswer)
   agentCall?: CallAnswer[] | ((args: { tool: string; input: Record<string, unknown>; agentId?: string }) => CallAnswer)
 } = {}) {
@@ -47,8 +50,9 @@ function mockEngine(options: {
         if (ref.plugin === 'engine' && ref.key === 'mode') {
           return { value: options.mode ?? 'default', version: 1 }
         }
-        return { value: undefined, version: 0 }
+        return { value: ref.key === 'writtenSinceStop' ? options.written : undefined, version: 0 }
       },
+      set: async () => ({ isSet: true, version: 1 }),
     },
     agent: {
       list: async () => options.agents ?? [],
@@ -198,7 +202,7 @@ describe('tools-schema helpers', () => {
 })
 
 describe('registerTools hooks', () => {
-  test('registers classic.SessionStart TOOLS_MARK, tool.offer lists no SendMessage & hides Explore/Plan Spawn/Stop, tool.describe names MessageAgent', async () => {
+  test('registers classic.SessionStart TOOLS_MARK, tool.offer lists SendMessage to main alone & hides Explore/Plan Spawn/Stop, tool.describe names MessageAgent', async () => {
     type HookRec = { event: string; matcher?: Record<string, unknown>; fn: (...args: unknown[]) => unknown; onCatch?: (...args: unknown[]) => unknown }
     const hooks: HookRec[] = []
     const on = ((event: string, a: unknown, b?: unknown) => {
@@ -225,9 +229,9 @@ describe('registerTools hooks', () => {
     })
     expect(passed[TOOLS_MARK]).toBe(true)
 
-    // tool.offer lists SendMessage in no loop, and runs a call a model makes of it anyway
+    // tool.offer lists SendMessage to the main conversation alone, and runs a call any model makes of it anyway
     const offerSend = hooks.find((h) => h.event === 'tool.offer' && h.matcher?.tool === SEND_MESSAGE_AGENT_TOOL)!
-    expect(await offerSend.fn($, { tool: SEND_MESSAGE_AGENT_TOOL, for: 'list' }, async () => ({ isOffered: true }))).toEqual({ isOffered: false })
+    expect(await offerSend.fn($, { tool: SEND_MESSAGE_AGENT_TOOL, for: 'list' }, async () => ({ isOffered: true }))).toEqual({ isOffered: true })
     expect(await offerSend.fn($, { tool: SEND_MESSAGE_AGENT_TOOL, for: 'list', agentId: 'a1' }, async () => ({ isOffered: true }))).toEqual({ isOffered: false })
     expect(await offerSend.fn($, { tool: SEND_MESSAGE_AGENT_TOOL, for: 'call', agentId: 'a1' }, async () => ({ isOffered: true }))).toEqual({ isOffered: true })
 
@@ -400,11 +404,88 @@ describe('MessageAgent', () => {
   })
 
   test('an engine answer that it could not deliver is a failure, not a delivery', async () => {
-    const notResumed = { text: '{"success":false,"message":"Agent \\"lead\\" was not resumed: the session was stopped and nobody has sent input since."}' }
+    const notResumed = { text: '{"success":false,"message":"Agent \\"lead\\" was not resumed: this session has no room for it."}' }
     const alone = mockEngine({ agents: [makeAgent('a1', { name: 'lead' })], agentCall: [notResumed] })
-    expect(denyOf(await runMessageAgent(alone.$, { to: 'lead', message: 'hi' }))).toBe('lead: Agent "lead" was not resumed: the session was stopped and nobody has sent input since.')
+    expect(denyOf(await runMessageAgent(alone.$, { to: 'lead', message: 'hi' }))).toBe('lead: Agent "lead" was not resumed: this session has no room for it.')
     const mixed = mockEngine({ agents: [makeAgent('a1', { name: 'lead' })], agentCall: [notResumed], proc: [{ exitCode: 0, stdout: 'peer: sent\n' }] })
-    expect(okOf(await runMessageAgent(mixed.$, { to: ['lead', '@peer'], message: 'hi' }))).toBe('peer: sent\nfailed: lead: Agent "lead" was not resumed: the session was stopped and nobody has sent input since.')
+    expect(okOf(await runMessageAgent(mixed.$, { to: ['lead', '@peer'], message: 'hi' }))).toBe('peer: sent\nfailed: lead: Agent "lead" was not resumed: this session has no room for it.')
+  })
+
+  describe('after the person stopped the session', () => {
+    const NOT_RESUMED = 'Agent "a1" was not resumed: the session was stopped and nobody has sent input since.'
+    const NOT_MESSAGED = 'The main conversation was not messaged: the session was stopped and nobody has sent input since.'
+    const refusing = (args: { input: Record<string, unknown> }) => {
+      if (args.input.to === 'live') return { text: '{"success":true,"message":"Message queued for delivery to live at its next tool round."}' }
+      return { text: JSON.stringify({ success: false, message: args.input.to === 'main' ? NOT_MESSAGED : NOT_RESUMED }) }
+    }
+    const agents = [makeAgent('a1', { description: 'ended one' }), makeAgent('a2', { description: 'asker' }), makeAgent('live')]
+    const orderOf = (run: { argv: string[]; stdin?: string } | undefined) => {
+      expect(run?.argv.slice(1)).toEqual(['bridge-work', '--session', SESSION])
+      return JSON.parse(run?.stdin ?? '{}') as { op: string; text: string; sender: string }
+    }
+
+    test('until they have written, every refused message says to wait and nothing else is tried', async () => {
+      for (const written of [undefined, false]) {
+        for (const agentId of [undefined, 'a2']) {
+          resetStopped()
+          const { $, runs } = mockEngine({ agents, agentCall: refusing, ...(written !== undefined && { written }) })
+          const said = denyOf(await runMessageAgent($, { to: agentId === undefined ? 'a1' : ['main', 'a1'], message: 'go on', ...(agentId !== undefined && { agentId }) }))
+          expect(said).toBe(`${agentId === undefined ? 'a1' : 'main, a1'}: ${STILL_STOPPED}`)
+          expect(runs).toEqual([])
+        }
+      }
+    })
+
+    test('once they have written, the main conversation is told once to use its own SendMessage, and a live subagent has the message', async () => {
+      resetStopped()
+      const { $, runs } = mockEngine({ agents, agentCall: refusing, written: true })
+      const said = okOf(await runMessageAgent($, { to: ['a1', 'live', 'a2'], message: 'go on' }))
+      expect(said).toContain('Message queued for delivery to live')
+      expect(said.match(/Your own SendMessage is not refused: send the same message with it to a1, a2\./g)).toHaveLength(1)
+      expect(runs).toEqual([])
+    })
+
+    test("a subagent's message to main goes through the inbox, and one to a stopped subagent is handed to main", async () => {
+      resetStopped()
+      const { $, runs } = mockEngine({ agents, agentCall: refusing, written: true, proc: () => ({ exitCode: 0 }) })
+      const said = okOf(await runMessageAgent($, { to: ['main', 'a1'], message: 'the finding', agentId: 'a2' }))
+      expect(said).toContain('main: sent to the main conversation through its inbox.')
+      expect(said).toContain('a1: handed to the main conversation to send on')
+      const [toMain, relay] = runs.map(orderOf)
+      expect(toMain).toMatchObject({ op: 'inbox', sender: 'subagent' })
+      expect(toMain!.text).toBe('[MessageAgent] From this session\'s own subagent a2 ("asker"):\nthe finding\n[To reply, use MessageAgent with to: "a2"]')
+      expect(relay!.text).toContain('is sending the message below to a1')
+      expect(relay!.text.endsWith('From subagent a2 ("asker"):\nthe finding')).toBe(true)
+    })
+
+    test('an inbox that did not take it is a failure; one that may have is uncertain', async () => {
+      resetStopped()
+      const none = mockEngine({ agents, agentCall: refusing, written: true, proc: [{ exitCode: 1, stderr: 'sminos bridge: the wake did not go: refused' }] })
+      expect(denyOf(await runMessageAgent(none.$, { to: 'main', message: 'x', agentId: 'a2' }))).toContain('not sent: sminos bridge: the wake did not go')
+      const maybe = mockEngine({ agents, agentCall: refusing, written: true, proc: [{ exitCode: 1, stderr: 'sminos bridge: the wake may not have arrived: reset' }] })
+      expect(okOf(await runMessageAgent(maybe.$, { to: 'main', message: 'x', agentId: 'a2' }))).toContain('failed or uncertain: main: sminos bridge: the wake may not have arrived')
+    })
+
+    test('a Stop forgets what was written before it; only the person\'s own words count', async () => {
+      resetStopped()
+      const hooks = new Map<string, (...args: unknown[]) => unknown>()
+      registerStopped(((event: string, a: unknown, b?: unknown) => {
+        hooks.set(event, (typeof a === 'function' ? a : b) as (...args: unknown[]) => unknown)
+        return { catch: () => undefined }
+      }) as unknown as On)
+      const { $ } = mockEngine({ agents, agentCall: refusing })
+      const next = async (e: unknown) => e
+      const submit = (origin: Record<string, unknown>) => hooks.get('prompt.submit')!($, { text: 'go on', origin, turnId: 't1' }, next)
+      const answer = async () => denyOf(await runMessageAgent($, { to: 'a1', message: 'go on' }))
+      await submit({ kind: 'composer' })
+      await hooks.get('session.stop')!($, { isTurnRunning: true, source: 'user' }, next)
+      expect(await answer()).toContain(STILL_STOPPED)
+      for (const origin of [{ kind: 'peer' }, { kind: 'task-notification' }, { kind: 'plugin', name: 'x', asUser: true }]) await submit(origin)
+      expect(await answer()).toContain(STILL_STOPPED)
+      await submit({ kind: 'bridge' })
+      expect(await answer()).toContain('Your own SendMessage is not refused')
+      resetStopped()
+    })
   })
 
   describe('a subagent left behind by a background move', () => {

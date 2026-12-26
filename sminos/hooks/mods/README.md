@@ -1198,7 +1198,8 @@ tool is known once a session has loaded the plugin.
 Adds six top-level non-MCP tools in `tool.list` (`MessageAgent` and `AgentRegistry`
 eager; `SpawnThread`, `ListEnv`, `SearchThreads`, and `StopThread` deferred,
 removing built-in `ListAgents` atomically), lists native `SendMessage` in no
-loop (`tool.offer` for `list`) while delegating local subagent/teammate
+subagent's loop (`tool.offer` for `list`; the main conversation finds it through
+ToolSearch, for the case below) while delegating local subagent/teammate
 deliveries through `$.agent.call({ tool: 'SendMessage' })` to preserve
 sender attribution and ended-subagent revival, and still runs a SendMessage
 call a model makes (`for: 'call'`: a loop whose list predates the hiding
@@ -1209,6 +1210,22 @@ lists it, and refusing it stranded one), hides `SpawnThread` and
 goes through `run.tsx`'s `runCli`, which starts one again in the session's
 root when the session's directory is gone; the bridge's child, a process kept
 for the session, is started as before.
+
+**After a Stop** (`stopped.tsx`): the engine refuses a plugin's messages inside
+a session its person stopped (Esc) until their input starts a turn, and what
+they write into a running turn does not count. The module notes the last Stop
+and the person's words since. Until they have written, MessageAgent's refusal
+says to wait. Once they have, a subagent's message to the main conversation
+goes through the session's inbox, one to an ended subagent is handed to the
+main conversation that way, and the main model is told to wake a subagent with
+its own SendMessage, which the engine does not refuse. A subagent still running
+is reached as ever. Known limits: a conversation whose tool list was made while
+SendMessage was withheld from it finds none until it compacts or starts again
+(the text then says that a message sent while the session is idle lifts the
+refusal); a Stop from before the module loaded reads as not written since; the
+owner's words sent through the bridge are not counted; an inbox message is not
+sent again if the engine's full queue drops it. Live check:
+`tests/mods/live-stopped-check.py`.
 
 A message to a subagent the session left behind when it was moved to the
 background (`/bg`, ←) is sent twice at most: the engine answers the first with

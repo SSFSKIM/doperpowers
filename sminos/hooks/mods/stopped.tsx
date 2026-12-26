@@ -1,0 +1,112 @@
+import type { EngineInterface, On } from 'claude-code'
+
+import { runCli } from './run'
+
+/**
+ * MessageAgent inside a session its person stopped (Esc, the app's Stop).
+ *
+ * After a Stop the engine refuses every message a plugin sends inside the session, MessageAgent's among them, until the
+ * person's input starts a turn. That keeps the Stop: nothing of a plugin's goes on by itself. But what they write while
+ * a turn runs (a peer's message or a notification can start one after a Stop) enters that turn and lifts nothing, so
+ * the refusal stood for hours after they had written (measured on 2.1.358; tests/mods/live-stopped-check.py).
+ *
+ * So this module notes whether the person has written since their last Stop, and only then takes the ways the engine
+ * leaves open: a message to the main conversation goes through the session's inbox, and a stopped subagent is woken by
+ * the main model's own SendMessage, which the engine never refuses there. A message to a subagent still running is not
+ * refused at all. Until the person has written, the refusal stands, and says so.
+ */
+
+/** Whether the person has written since their last Stop, kept for a module reload; never written: no Stop seen. */
+const WRITTEN = { plugin: 'sminos', key: 'writtenSinceStop' } as const
+
+/** The origins the engine stamps on the person's own words: typed, by Remote Control, or an SDK host's turn. */
+const PERSON: ReadonlySet<string> = new Set(['composer', 'bridge', 'sdk'])
+
+/** The engine's refusal, for a subagent it did not resume and for the main conversation. */
+const REFUSAL = /the session was stopped and nobody has sent input since/
+
+export const isStopRefusal = (said: string) => REFUSAL.test(said)
+
+let isWritten: boolean | undefined
+
+/** Forgets what this process knows (the tests' own start). */
+export function resetStopped() {
+  isWritten = undefined
+}
+
+async function note($: EngineInterface, value: boolean): Promise<void> {
+  if (isWritten === value) return
+  isWritten = value
+  await $.state.set(WRITTEN, value).catch((error: unknown) => $.ui.log(`stopped: not kept for a reload: ${String(error)}`, { to: 'debug' }))
+}
+
+/** Whether the person has written since the last Stop. Where neither was seen (the module loaded after the Stop), no. */
+export async function hasWrittenSinceStop($: EngineInterface): Promise<boolean> {
+  if (isWritten === undefined) {
+    const kept = await $.state.get(WRITTEN).then(
+      (read) => read.value,
+      () => undefined,
+    )
+    isWritten ??= kept
+  }
+  return isWritten === true
+}
+
+export function registerStopped(on: On) {
+  on('session.stop', ($, e, next) => {
+    void note($, false)
+    return next(e)
+  }).catch((_$, e, next) => next(e))
+  on('prompt.submit', { text: /^/ }, ($, e, next) => {
+    if (PERSON.has(e.origin.kind)) void note($, true)
+    return next(e)
+  }).catch((_$, e, next) => next(e))
+}
+
+/** A subagent as the main conversation is told of it: its id, and its task where it has one. */
+export type Sender = { id: string; description?: string }
+
+const senderOf = ({ id, description }: Sender) => (description ? `${id} ("${description}")` : id)
+
+/** A subagent's message to the main conversation, as its inbox carries it. */
+export const toMainText = (from: Sender, body: string) =>
+  `[MessageAgent] From this session's own subagent ${senderOf(from)}:\n${body}\n[To reply, use MessageAgent with to: "${from.id}"]`
+
+/** A subagent's message to stopped subagents, handed to the main conversation to send on. */
+export const relayText = (from: Sender, to: readonly string[], body: string) =>
+  [
+    `[MessageAgent] This session's own subagent ${senderOf(from)} is sending the message below to ${to.join(', ')}, which ended or was stopped.`,
+    `Since the user's Stop only your own SendMessage can wake a subagent. ${OWN_SEND} Send it to ${to.length === 1 ? 'that id' : 'each of those ids'}, word for word, with its first line, unless the user has said that work should stay stopped.`,
+    '',
+    `From subagent ${senderOf(from)}:`,
+    body,
+  ].join('\n')
+
+/** How a main model reaches the tool no list shows it (tools.tsx hides SendMessage from every loop's list). */
+const OWN_SEND =
+  'Load it with ToolSearch ("select:SendMessage") if you do not have it; if that finds nothing, tell the user that a message they send while this session is idle lifts the refusal.'
+
+/** What the main model is told of the subagents its MessageAgent could not wake. */
+export const useOwnSend = (to: readonly string[]) =>
+  `The user stopped this session and has written since, but Claude Code still refuses a plugin's message to a stopped subagent. Your own SendMessage is not refused: send the same message with it to ${to.join(', ')}. ${OWN_SEND}`
+
+/** What any loop is told while the person has not written since their Stop. */
+export const STILL_STOPPED =
+  'The user stopped this session and has not written since, so MessageAgent sends nothing inside it. Do not try another way. Send it again once they have written, or put what matters in your final report.'
+
+/**
+ * One text to the main conversation through the session's own inbox, which the engine takes after a Stop: undefined once
+ * sent, else why it was not. Throws where it may have arrived.
+ */
+export async function sendToOwnInbox($: EngineInterface, cli: string, session: string, text: string): Promise<string | undefined> {
+  const r = await runCli($, [cli, 'bridge-work', '--session', session], {
+    stdin: JSON.stringify({ v: 1, op: 'inbox', text, sender: 'subagent' }),
+    env: { CLAUDE_CODE_SESSION_ID: session },
+    timeoutMs: INBOX_TIMEOUT_MS,
+  })
+  if (r.exitCode === 0) return undefined
+  const why = r.stderr.trim() || `exit ${r.exitCode}`
+  if (/may not have arrived/.test(why)) throw new Error(why)
+  return why
+}
+const INBOX_TIMEOUT_MS = 30_000
