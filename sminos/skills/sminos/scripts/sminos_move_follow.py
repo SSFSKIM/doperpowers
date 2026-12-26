@@ -11,8 +11,9 @@ The order, written by sminos_move_gate.write:
     `reach`: what runs, on the command's machine, the shell command appended to it (ssh); null: this machine.
     `copy`: where the log is kept here too, the path the agent knows it by. `changed`: prints the files the command's
     machine has that this one does not, a line each, asked once it ended.
-  {"kind": "report", "task", "agent", "description"}
-    waits for an agent whose report the engine cannot bring to its parent (hooks/mods/move-gate.tsx, takeReport).
+  {"kind": "report", "task", "op", "agent", "description"}
+    waits for an agent whose report the engine cannot bring to its parent (hooks/mods/move-gate.tsx, takeReport); nobody waits
+    any more once the engine it runs under is gone, or the gate another move's.
 
 Nothing is said until the session's agents are all started again (`live` in the gate's folder): a stand-in that ended before
 would wake an agent whose turn is still to be ended. What ended is left in `ends/<task>.json`, from which the engine's
@@ -39,6 +40,7 @@ RETRY_S = (2, 5, 10, 20, 40, 60, 120, 300)
 LOST_S = 24 * 3600
 SHOWN = 4000           # of the log's end, in the words the agent is woken with
 CHANGED_MAX = 60
+ORPHAN_S = 20          # how often it is looked whether the engine is still there
 
 # What runs beside the command: the log from an offset, a line of JSON a piece, until the process is gone.
 FAR = r'''
@@ -136,6 +138,15 @@ def follow(order, write, say=lambda text: None, sleep=time.sleep, clock=time.mon
         tries += 1
 
 
+def _op(gate):
+    """The move whose gate it is, None where there is none."""
+    try:
+        with open(os.path.join(gate, "gate.json")) as f:
+            return json.load(f).get("op")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def _close(p):
     p.kill()
     p.wait()
@@ -167,13 +178,27 @@ def changed(order):
     return "Files on %s that changed since they were copied, not here:\n%s%s" % (order["machine"], "\n".join(files[:CHANGED_MAX]), more)
 
 
+def _above():
+    """The shell this runs in, and what that runs in: the engine, until it is gone."""
+    shell = os.getppid()
+    return shell, subprocess.run(["ps", "-o", "ppid=", "-p", str(shell)], capture_output=True, text=True).stdout.strip()
+
+
 def main(argv):
     path = os.path.abspath(argv[1])
+    above, looked = _above(), time.monotonic()
+
+    def is_left():
+        nonlocal looked
+        if time.monotonic() - looked < ORPHAN_S:
+            return False
+        looked = time.monotonic()
+        return _above() != above
     gate = os.path.dirname(os.path.dirname(path))
     with open(path) as f:
         order = json.load(f)
     while not os.path.exists(os.path.join(gate, "live")):
-        if not os.path.isdir(gate):
+        if not os.path.isdir(gate) or is_left():
             return 1
         time.sleep(0.5)
     end = os.path.join(gate, "ends", "%s.json" % order["task"])
@@ -181,6 +206,8 @@ def main(argv):
         report = os.path.join(gate, "reports", "%s.json" % order["agent"])
         print("Waiting for the report of agent %s (%s)." % (order["agent"], order.get("description") or ""), flush=True)
         while not os.path.exists(report):
+            if is_left() or _op(gate) != order.get("op"):
+                return 1
             time.sleep(1)
         with open(report) as f:
             said = json.load(f)

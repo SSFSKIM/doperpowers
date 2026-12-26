@@ -345,7 +345,8 @@ def _work(session, transcript, loops, agents):
     """What the loops started that runs beside them: `commands` (left to run at the stop), `monitors` and `workflows`
     (which end with the process), and `queued`: a command's end the engine has queued and the loop has not read.
 
-    Which command runs is the process table's word, whose is the loops' transcripts'. A shell of the engine's that no output
+    A command that stands for one an earlier move left on another machine goes by that one's task, and carries its order as
+    `stands_for`. Which command runs is the process table's word, whose is the loops' transcripts'. A shell of the engine's that no output
     names is known by its text, and one that not even that tells is left to run as main's: only what is surely no command
     is ended (_after)."""
     rec = _record(session)
@@ -356,6 +357,13 @@ def _work(session, transcript, loops, agents):
     each = list(shells)
     main = A.LoopStops(transcript).reach(0)
     commands, monitors, queued, owned = [], [], [], set()
+    for task, (loop, order) in _stand_ins(session).items():   # no row of the agent's tells of these: the module started them
+        if task in running:
+            owned.add(task)
+            pid, output = running[task]
+            if order.get("kind") == "command":   # known to the agent as the command it stands for
+                commands.append({"task": order["task"], "loop": loop, "description": order.get("description") or "", "command": order.get("command") or "",
+                                 "output": output, "pid": pid, "start": started(pid), "stands_for": order})
 
     def shell_of(command, alone=False):
         """The shell among those no output names that runs this text and no more, taken from them; `alone`: only where one does."""
@@ -415,6 +423,20 @@ def _work(session, transcript, loops, agents):
             runs_.setdefault(x["workflow"], []).append(x["id"])
     return {"commands": sorted(commands, key=lambda c: c["task"]), "monitors": monitors, "queued": queued,
             "workflows": [{"run": r, "agents": sorted(a)} for r, a in sorted(runs_.items())]}
+
+
+def _stand_ins(session):
+    """{the engine's id: (loop, order)} of what an earlier move of the session started for its loops here (sminos_move_gate)."""
+    folder, out = os.path.join(S.root(), "gate", session), {}
+    try:
+        made = S.json_at(os.path.join(folder, "revival.json")).get("commands") or {}
+    except (OSError, ValueError, AttributeError):
+        return out
+    for task, c in made.items():
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            if c.get("id"):
+                out[c["id"]] = (c.get("loop") or MAIN, S.json_at(os.path.join(folder, "commands", task + ".json")))
+    return out
 
 
 def _plain(text):
